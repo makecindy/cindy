@@ -211,7 +211,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   const now = () => deps.now?.() ?? Date.now();
   let disposed = false;
   const current = () => !disposed && deps.current();
-  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number }>();
+  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number; catchUp: boolean }>();
   const queuedRetries = new Map<string, symbol>();
   let chain: Promise<void> = Promise.resolve();
   const lastWarning = new Map<string, number>();
@@ -258,7 +258,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return thread ? reply.thread_root_id === record.questionMessageId : reply.quote?.message_id === record.questionMessageId;
   }
 
-  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string } | Retry | null> {
+  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string; hasMore: boolean } | Retry | null> {
     let seq = thread ? record.threadSeq : record.mainSeq;
     const replies: ProjectedReply[] = [];
     for (let page = 0; page < MAX_PAGES; page += 1) {
@@ -285,13 +285,13 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       const read = readPage(outcome);
       replies.push(...read.messages.filter(reply => isAnswer(record, reply, thread)));
       const next = laterSeq(seq, read.newestSeq);
-      if (!read.hasMore || next === seq) return { replies, seq: next };
+      if (!read.hasMore || next === seq) return { replies, seq: next, hasMore: false };
       seq = next;
     }
-    return { replies, seq };
+    return { replies, seq, hasMore: true };
   }
 
-  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending, attempt: ScanAttempt) {
+  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending, attempt: ScanAttempt, more = false) {
     attempt.stage = 'deliver';
     const result = await deps.deliver({
       sessionId: record.sessionId,
@@ -318,7 +318,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       deliveries: latest.deliveries + 1,
       pending: undefined,
     });
-    if (record.pending && record.deliveries + 1 < GROUP_REPLY_FOLLOW_MAX_DELIVERIES) schedule(key);
+    if ((record.pending || more) && record.deliveries + 1 < GROUP_REPLY_FOLLOW_MAX_DELIVERIES) schedule(key, 0, 0, true);
   }
 
   async function scan(key: string, attempt: ScanAttempt, retrying: boolean): Promise<Retry | undefined> {
@@ -343,6 +343,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     if ('retryAfter' in thread || 'retryAfter' in main) {
       return { retryAfter: Math.max('retryAfter' in thread ? thread.retryAfter : 0, 'retryAfter' in main ? main.retryAfter : 0) };
     }
+    const more = retrying && (thread.hasMore || main.hasMore);
     const seen = new Set<string>();
     const replies = [...thread.replies, ...main.replies]
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
@@ -350,6 +351,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     if (!replies.length) {
       attempt.stage = 'save-cursor';
       patch(key, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
+      if (more) schedule(key, 0, 0, true);
       return;
     }
     const lastReply = replies.at(-1)!;
@@ -369,19 +371,19 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
     attempt.stage = 'load';
     const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) return deliverPending(key, record, saved, attempt);
+    if (saved) return deliverPending(key, record, saved, attempt, more);
   }
 
-  function enqueueScan(key: string, retryMs: number) {
+  function enqueueScan(key: string, retryMs: number, catchUp: boolean) {
     if (queuedRetries.has(key)) return chain;
-    const request = retryMs ? Symbol() : undefined;
+    const request = catchUp ? Symbol() : undefined;
     if (request) queuedRetries.set(key, request);
     chain = chain.then(async () => {
       if (queuedRetries.get(key) !== request) return;
       if (request) queuedRetries.delete(key);
       if (!current() || timers.get(key)?.retryMs) return;
       const attempt: ScanAttempt = { stage: 'load' };
-      const retry = await scan(key, attempt, retryMs > 0).catch(error => {
+      const retry = await scan(key, attempt, catchUp).catch(error => {
         warnFailure(attempt.stage, error);
         return { retryAfter: 0 };
       });
@@ -392,17 +394,18 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return chain;
   }
 
-  function schedule(key: string, retryMs = 0, minimum = 0) {
+  function schedule(key: string, retryMs = 0, minimum = 0, catchUp = false) {
     if (!current()) return;
     if (queuedRetries.has(key)) return;
     const existing = timers.get(key);
-    if (existing?.retryMs) return;
+    if (existing?.retryMs || (existing?.catchUp && !retryMs)) return;
+    const resume = catchUp || retryMs > 0;
     if (existing) clearTimeout(existing.timer);
     const timer = setTimeout(() => {
       timers.delete(key);
-      void enqueueScan(key, retryMs);
+      void enqueueScan(key, retryMs, resume);
     }, Math.min(GROUP_REPLY_FOLLOW_MS, Math.max(minimum, retryMs || SIGNAL_DEBOUNCE_MS)));
-    timers.set(key, { timer, retryMs });
+    timers.set(key, { timer, retryMs, catchUp: resume });
   }
 
   return {
@@ -449,10 +452,10 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     flush(): Promise<void> {
-      for (const [key, { timer, retryMs }] of timers) {
+      for (const [key, { timer, retryMs, catchUp }] of timers) {
         clearTimeout(timer);
         timers.delete(key);
-        void enqueueScan(key, retryMs);
+        void enqueueScan(key, retryMs, catchUp);
       }
       return chain;
     },

@@ -461,6 +461,35 @@ describe('group reply follow-ups', () => {
     expect(h.deliveries.map(d => d.messageId)).toEqual(['quote']);
   });
 
+  it.each([false, true])('continues a queued retry through two page limits with an earlier answer: %s', async earlier => {
+    const h = harness();
+    h.start();
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const quote = { thread_root_id: null, quote: { message_id: QUESTION } };
+    for (let i = 0; i < 1_000; i++) {
+      h.groupMessages.push(message(String(i), 11 + i, earlier && !i ? quote : { thread_root_id: null }));
+    }
+    for (let i = 0; i < 2; i++) {
+      h.groupMessages.push(message(`answer-${i}`, 1011 + i, quote));
+      h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+      await vi.advanceTimersByTimeAsync(1_500);
+    }
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(earlier ? ['0', 'answer-1'] : ['answer-1']);
+    expect(h.deliveries.at(-1)?.message).toContain('answer-0');
+    expect(h.records()[0]?.mainSeq).toBe('1012');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('drops the follow-up when the asking task is gone', async () => {
     const h = harness({ deliver: () => 'gone' });
     h.start();
