@@ -1,27 +1,10 @@
-import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
-import { isCsvPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { isSafetyDowngradedAttachment } from '@/lib/chatAttachmentSave';
-import { extractExt, SUPPORTED_OFFICE_EXTS } from '@/lib/fileTypes';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 import { useChatSessionFile, type ChatSessionFileContextValue } from './ChatSessionFileContext';
 import { SidebarPreviewAction } from './SidebarPreviewAction';
-
-export function isDirectSidebarFileCandidate(filePath: string): boolean {
-  const kind = attachmentPreviewKind(filePath);
-  if (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'model') return false;
-  return (
-    kind === 'text' ||
-    kind === 'markdown' ||
-    kind === 'html' ||
-    kind === 'pdf' ||
-    kind === 'diagram' ||
-    SUPPORTED_OFFICE_EXTS.has(extractExt(filePath)) ||
-    isCsvPath(filePath)
-  );
-}
 
 export function resolveSidebarFileTarget({
   target,

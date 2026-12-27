@@ -70,10 +70,23 @@ it.each([
   ['sheet.xls', 'card'],
   ['notes.DOC', 'link'],
   ['slides.ppt', 'link'],
+  ['notes.rtf', 'card'],
+  ['notes.rtf', 'link'],
+  ['report.odt', 'card'],
+  ['report.odt', 'link'],
+  ['book.epub', 'card'],
+  ['book.epub', 'link'],
+  ['archive.zip', 'card'],
+  ['archive.zip', 'link'],
+  ['data.sqlite', 'card'],
+  ['data.sqlite', 'link'],
 ] as const)('opens %s from the %s in the project file tab when requested', async (name, entry) => {
   renderDocument(name, entry);
   const media = screen.getByRole('radiogroup', { name: i18n.t('settings.linkOpen.preview.ariaLabel') });
   fireEvent.click(within(media).getByRole('radio', { name: i18n.t('settings.linkOpen.preview.options.sidebar') }));
+  if (entry === 'card' && name === 'data.sqlite') {
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.generatedFiles.relatedFiles', { count: 1 }) }));
+  }
   fireEvent.click(await screen.findByRole('button', { name: label => label.includes(name) }));
   await waitFor(() => {
     expect(getBucket('s').tabs).toMatchObject([{ kind: 'file-browser', state: { selectedFilePath: name } }]);

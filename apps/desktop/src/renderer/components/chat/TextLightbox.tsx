@@ -2,7 +2,6 @@ import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
 import {
   FileSidebarAction,
-  isDirectSidebarFileCandidate,
   openResolvedFileInSidebar,
   resolveSidebarFileTarget,
 } from './FileSidebarAction';
@@ -136,7 +135,7 @@ export function TextLightbox(props: TextLightboxProps) {
     !hasInitialLineTarget(props.initialLine) &&
     getMediaPreviewOpenPreference() === 'sidebar';
   const isMermaid = isMermaidDocumentPath(props.filePath);
-  const directTarget = !isMermaid && isDirectSidebarFileCandidate(props.filePath)
+  const directTarget = !isMermaid && !isMediaKind
     ? resolveSidebarFileTarget({
         target,
         ctx,
