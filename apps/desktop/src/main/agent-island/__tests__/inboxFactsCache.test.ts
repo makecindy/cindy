@@ -153,3 +153,39 @@ it('reports a different cause even while refusals are being throttled', async ()
   expect(onReadFailed.mock.calls.map(([error]) => error.cause.code)).toEqual(['DB_TRANSPORT_NOT_SENT', 'SQLITE_IOERR']);
   cache.reset();
 });
+
+it('re-reads only the edited task right away during the delay, once per edit', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(1);
+  const { cache, reads } = setup();
+  cache.sync(wanted('x', 'y'));
+  reads[0]!.reject(new Error('refused'));
+  await settle();
+  cache.discard('x');
+  cache.sync(wanted('x', 'y', 'z'));
+  expect(reads.map((read) => read.ids)).toEqual([['x', 'y'], ['x']]);
+  reads[1]!.reject(new Error('refused'));
+  await settle();
+  cache.sync(wanted('x', 'y', 'z'));
+  expect(reads).toHaveLength(2);
+
+  await vi.advanceTimersByTimeAsync(500);
+  expect(reads.map((read) => read.ids)).toEqual([['x', 'y'], ['x'], ['x', 'y', 'z']]);
+  cache.reset();
+});
+
+it('re-reads an edited task right away when the batch it left is refused', async () => {
+  const { cache, reads } = setup();
+  cache.sync(wanted('x', 'y'));
+  cache.sync(wanted('x', 'y', 'z'));
+  cache.discard('x');
+  cache.sync(wanted('x', 'y', 'z'));
+  expect(reads.map((read) => read.ids)).toEqual([['x', 'y'], ['z']]);
+  reads[0]!.reject(new Error('refused'));
+  await settle();
+  expect(reads.map((read) => read.ids)).toEqual([['x', 'y'], ['z'], ['x']]);
+  reads[2]!.resolve(new Map([['x', archived]]));
+  await settle();
+  expect(cache.get('x')).toEqual(archived);
+  expect(reads).toHaveLength(3);
+  cache.reset();
+});

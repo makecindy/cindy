@@ -193,6 +193,37 @@ describe('inbox facts reads under database load', () => {
     expect(unread()).toBe(TASKS - 2);
   });
 
+  it('shows a task archived during the retry delay without waiting for the delay', async () => {
+    await loadAll();
+    service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });
+    refuse = true;
+    service.handleScheduleEvent({ type: 'changed', scheduleId: 'schedule' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toBe(1);
+
+    refuse = false;
+    archive('task-0');
+    service.handleSessionInboxFactsChanged('task-0');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unread()).toBe(TASKS - 1);
+    expect(sent).toBeLessThanOrEqual(3);
+  });
+
+  it('does not read tasks again that were closed while their read was running', async () => {
+    await loadAll();
+    const slow = Promise.withResolvers<void>();
+    gate = slow.promise;
+    service.handleScheduleEvent({ type: 'changed', scheduleId: 'first' });
+    unread();
+    service.handleScheduleEvent({ type: 'changed', scheduleId: 'second' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toBe(1);
+    for (const id of taskIds) service.handleSessionClosed(id);
+    slow.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sent).toBe(2);
+  });
+
   it('settles on tasks that no longer exist instead of reading them again', async () => {
     sqlite.exec("DELETE FROM sessions WHERE id = 'task-0'");
     service.subscribeTaskOverview(() => { service.getLocalTaskOverview(); });

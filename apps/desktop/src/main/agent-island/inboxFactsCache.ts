@@ -39,6 +39,7 @@ export class InboxFactsCache {
   private readonly entries = new Map<string, CachedFacts>();
   private readonly reading = new Map<string, FactsRead>();
   private readonly activeBatches = new Set<symbol>();
+  private readonly edited = new Set<string>();
   private wanted: ReadonlyMap<string, string> = new Map();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
@@ -58,14 +59,17 @@ export class InboxFactsCache {
     this.wanted = wanted;
     for (const id of this.entries.keys()) if (!wanted.has(id)) this.entries.delete(id);
     for (const id of this.reading.keys()) if (!wanted.has(id)) this.reading.delete(id);
+    for (const id of this.edited) if (!wanted.has(id)) this.edited.delete(id);
     this.flush();
   }
 
   discard(sessionId: string): boolean {
     const cached = this.entries.get(sessionId);
     if (cached) cached.stamp = null;
-    const wasReading = this.reading.delete(sessionId);
-    return Boolean(cached) || wasReading;
+    this.reading.delete(sessionId);
+    if (!this.wanted.has(sessionId)) return false;
+    this.edited.add(sessionId);
+    return true;
   }
 
   markAllStale(): boolean {
@@ -83,20 +87,25 @@ export class InboxFactsCache {
   private flush(): void {
     this.followDatabase();
     this.forgetSettledFailures();
-    if (this.retryTimer || this.activeBatches.size >= MAX_ACTIVE_BATCHES) return;
+    const due = this.dueReads();
+    if (!due.length) return;
     const batch = Symbol();
-    const ids: string[] = [];
-    for (const [id, stamp] of this.wanted) {
-      if (this.entries.get(id)?.stamp === stamp || this.reading.get(id)?.stamp === stamp) continue;
+    const ids = due.map(([id]) => id);
+    for (const [id, stamp] of due) {
       this.reading.set(id, { stamp, batch, stale: false });
-      ids.push(id);
+      this.edited.delete(id);
     }
-    if (!ids.length) return;
     this.activeBatches.add(batch);
     void this.deps.read(ids).then(
       (facts) => this.settle(batch, ids, { facts }),
       (error: unknown) => this.settle(batch, ids, { error }),
     );
+  }
+
+  private dueReads(): Array<[string, string]> {
+    if (this.activeBatches.size >= MAX_ACTIVE_BATCHES) return [];
+    return [...this.wanted].filter(([id, stamp]) => (!this.retryTimer || this.edited.has(id))
+      && this.entries.get(id)?.stamp !== stamp && this.reading.get(id)?.stamp !== stamp);
   }
 
   private settle(
@@ -128,7 +137,8 @@ export class InboxFactsCache {
     if ('error' in outcome) this.failed(outcome.error, ids.length, owned > 0);
     else if (this.succeeded()) changed = true;
     if (changed) this.deps.onChanged();
-    this.flush();
+    this.forgetSettledFailures();
+    if (this.dueReads().length) this.deps.refresh();
   }
 
   private failed(error: unknown, sessions: number, retry: boolean): void {
@@ -185,6 +195,7 @@ export class InboxFactsCache {
 
   private forgetReads(): void {
     this.reading.clear();
+    this.edited.clear();
     this.activeBatches.clear();
     this.cancelRetry();
     this.failures = 0;
