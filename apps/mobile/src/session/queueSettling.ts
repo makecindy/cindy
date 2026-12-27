@@ -1,4 +1,5 @@
 export interface QueueSettlingInput<T extends { clientId: string }> {
+  queueHoldPerMessage?: boolean;
   previous: readonly T[];
   current: readonly T[];
   previousSteeringClientIds: ReadonlySet<string>;
@@ -7,7 +8,7 @@ export interface QueueSettlingInput<T extends { clientId: string }> {
   locallyRemovedClientIds: ReadonlySet<string>;
 }
 
-export function computeVanishedQueueItems<T extends { clientId: string }>(
+export function computeVanishedQueueItems<T extends { clientId: string; held?: boolean }>(
   input: QueueSettlingInput<T>,
 ): T[] {
   const currentIds = new Set(input.current.map((item) => item.clientId));
@@ -18,9 +19,18 @@ export function computeVanishedQueueItems<T extends { clientId: string }>(
   ) {
     vanishedPrefixEnd++;
   }
+  const vanishedUnheldIds = new Set<string>();
+  if (input.queueHoldPerMessage === true) {
+    for (const item of input.previous) {
+      if (item.held === true) continue;
+      if (currentIds.has(item.clientId)) break;
+      vanishedUnheldIds.add(item.clientId);
+    }
+  }
   return input.previous.filter((item, index) => !currentIds.has(item.clientId)
     && (
       index < vanishedPrefixEnd
+      || vanishedUnheldIds.has(item.clientId)
       || input.previousSteeringClientIds.has(item.clientId)
       || input.currentSteeringClientIds.has(item.clientId)
     )
