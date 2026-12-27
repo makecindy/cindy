@@ -25,7 +25,7 @@ export type ExecutorAction =
     cwd: string;
     shell?: CatastrophicDeleteShell;
     program?: 'unfamiliar' | 'unverified';
-    nested?: { command: string; shell: CatastrophicDeleteShell };
+    nested?: { commands: readonly string[]; shell: CatastrophicDeleteShell };
   }
   | { kind: 'fetch'; url: string };
 
@@ -188,8 +188,7 @@ export class ExecutorGate {
     if (!this.confirmsCredentials()) return false;
     if (action.kind === 'fetch') return false;
     if (action.kind === 'exec') {
-      const commands = action.nested ? [action.command, action.nested.command] : [action.command];
-      return commands.some((command) => isShareCredentialCommand(command, this.workspace.allRoots(), {
+      return [action.command, ...(action.nested?.commands ?? [])].some((command) => isShareCredentialCommand(command, this.workspace.allRoots(), {
         cwd: action.cwd,
         platform: process.platform,
         resolveFilePath: (operand, cwd) => fs.realpathSync.native(this.workspace.resolve(operand, cwd)),
@@ -199,7 +198,7 @@ export class ExecutorGate {
   }
 
   credentialGitReads(action: ExecutorAction): GitRead[] | null {
-    if (!this.confirmsCredentials() || action.kind !== 'exec') return null;
+    if (!this.confirmsCredentials() || action.kind !== 'exec' || action.nested) return null;
     return shareCredentialGitReads(action.command, this.workspace.allRoots(), {
       cwd: action.cwd,
       platform: process.platform,
@@ -224,8 +223,13 @@ export class ExecutorGate {
         shell,
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
       });
-    return find(action.command, this.execShell(action))
-      ?? (action.nested ? find(action.nested.command, action.nested.shell) : null);
+    const match = find(action.command, this.execShell(action));
+    if (match || !action.nested) return match;
+    for (const command of action.nested.commands) {
+      const nestedMatch = find(command, action.nested.shell);
+      if (nestedMatch) return nestedMatch;
+    }
+    return null;
   }
 
   authorize(action: ExecutorAction): ExecutorGateDecision {

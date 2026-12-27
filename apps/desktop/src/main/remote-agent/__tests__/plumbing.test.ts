@@ -877,7 +877,15 @@ describe('exec-server relay gate', () => {
       expect(allowed('plan', [...start, 'echo hi'])).toEqual([false]);
       expect(allowed('full', [...start, 'cat .env'])).toEqual([false]);
     }
-    expect(allowed('full', ['cmd.exe', '/c', 'rd /s /q', path.join(path.parse(root).root, 'Users')])).toEqual([false]);
+    const users = path.join(path.parse(root).root, 'Users');
+    for (const shell of [['bash', '--noprofile', '-c'], [path.join(root, 'bash'), '-c'], ['bash', '-e', '-c', '-u']]) {
+      expect(allowed('full', [...shell, "echo 'hi'"])).toEqual([true]);
+      expect(allowed('full', [...shell, `rm -rf '${users}'`])).toEqual([false]);
+      expect(allowed('full', [...shell, "cat '.env'"])).toEqual([false]);
+      expect(allowed('full', [...shell, "git show HEAD:a.txt; cat '.env'"])).toEqual([false]);
+    }
+    expect(allowed('plan', ['./link/../../usr/bin/ls'])).toEqual([false]);
+    expect(allowed('full', ['cmd.exe', '/c', 'rd /s /q', users])).toEqual([false]);
     expect(allowed('normal', [path.join(root, 'tool'), 'x'])).toEqual([true]);
     expect(allowed('plan', [path.join(root, 'tool'), 'x'])).toEqual([false]);
     expect(allowed('plan', ['ls', '-la'])).toEqual([true]);

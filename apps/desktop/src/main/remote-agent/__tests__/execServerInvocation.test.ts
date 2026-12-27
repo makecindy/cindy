@@ -45,26 +45,32 @@ describe.skipIf(process.platform === 'win32')('exec-server start command', () =>
     vi.stubEnv('PATH', [path.dirname(first), path.dirname(second)].join(path.delimiter));
     vi.stubEnv('SHELL', configured);
     for (const shell of [first, configured]) expect(invoke([shell, '-lc', 'ls'])).toEqual({ command: 'ls', shell: 'posix' });
-    expect(invoke([second, '-lc', 'ls'])).toEqual({ command: `${second} -lc ls`, shell: 'posix', program: 'unverified' });
+    expect(invoke([second, '-lc', 'ls'])).toEqual({
+      command: `${second} -lc ls`, shell: 'posix', program: 'unverified', nested: { commands: ['ls'], shell: 'posix' },
+    });
   });
 
   it('keeps the program and arguments of a shell kept in the project', () => {
     const bash = addProgram(project, 'bash');
-    for (const name of [bash, './bash', `/usr/bin/../..${bash}`]) {
-      expect(invoke([name, '-c', 'ls'])).toEqual({ command: `${bash} -c ls`, shell: 'posix', program: 'unverified' });
+    for (const [name, shown] of [[bash, bash], ['./bash', bash], ['bin/../bash', `${project}/bin/../bash`], [`/usr/bin/../..${bash}`, `/usr/bin/../..${bash}`]]) {
+      expect(invoke([name, '-c', 'ls'])).toEqual({
+        command: `${shown} -c ls`, shell: 'posix', program: 'unverified', nested: { commands: ['ls'], shell: 'posix' },
+      });
     }
   });
 
   it.each([
-    [['/bin/bash', '-c', 'pwd', '-c', 'ls'], '/bin/bash -c pwd -c ls'],
-    [['/bin/bash', '-c', 'echo "$1"', 'a b', 'c'], `/bin/bash -c 'echo "$1"' 'a b' c`],
-    [['/bin/bash', '--rcfile', 'settings', '-i', '-c', 'ls'], '/bin/bash --rcfile settings -i -c ls'],
-    [['/bin/bash', '-ic', 'ls'], '/bin/bash -ic ls'],
-    [['/bin/bash', '-c', '-i'], '/bin/bash -c -i'],
-    [['/bin/bash', 'script.sh'], '/bin/bash script.sh'],
-    [['bash', '-c', 'ls'], 'bash -c ls'],
-  ])('keeps every argument of the shell start %j', (argv, command) => {
-    expect(invoke(argv)).toEqual({ command, shell: 'posix', program: 'unverified' });
+    [['/bin/bash', '-c', 'pwd', '-c', 'ls'], '/bin/bash -c pwd -c ls', ['pwd', '-c', 'ls']],
+    [['/bin/bash', '-c', 'echo "$1"', 'a b', 'c'], `/bin/bash -c 'echo "$1"' 'a b' c`, ['echo "$1"', 'a b', 'c']],
+    [['/bin/bash', '--rcfile', 'settings', '-i', '-c', 'ls'], '/bin/bash --rcfile settings -i -c ls', ['ls']],
+    [['/bin/bash', '-ic', 'ls'], '/bin/bash -ic ls', ['ls']],
+    [['/bin/bash', '-c', '-i'], '/bin/bash -c -i', ['-i']],
+    [['/bin/bash', 'script.sh'], '/bin/bash script.sh', undefined],
+    [['bash', '-c', 'ls'], 'bash -c ls', ['ls']],
+  ])('keeps every argument of the shell start %j', (argv, command, commands) => {
+    expect(invoke(argv)).toEqual({
+      command, shell: 'posix', program: 'unverified', ...(commands ? { nested: { commands, shell: 'posix' } } : {}),
+    });
   });
 
   it('keeps every argument of other programs', () => {
@@ -77,6 +83,8 @@ describe.skipIf(process.platform === 'win32')('exec-server start command', () =>
     for (const [argv, command] of [
       [['bin/env', 'ls'], `${project}/bin/env ls`],
       [['A=b/run', 'ls'], `${project}/A=b/run ls`],
+      [['./link/../../usr/bin/ls'], `${project}/./link/../../usr/bin/ls`],
+      [['/usr/lib/../bin/ls'], '/usr/lib/../bin/ls'],
       [['A=b', 'ls'], 'A=b ls'],
       [['', 'ls'], "'' ls"],
     ] as const) expect(invoke(argv)).toEqual({ command, shell: 'posix', program: 'unfamiliar' });
@@ -84,7 +92,7 @@ describe.skipIf(process.platform === 'win32')('exec-server start command', () =>
 
   it('shows the name given to the program', () => {
     expect(invoke(['/bin/bash', '-c', 'ls'], 'other name')).toEqual({
-      command: "exec -a 'other name' /bin/bash -c ls", shell: 'posix', program: 'unverified',
+      command: "exec -a 'other name' /bin/bash -c ls", shell: 'posix', program: 'unverified', nested: { commands: ['ls'], shell: 'posix' },
     });
     expect(invoke(['/bin/ls'], '')).toEqual({ command: "exec -a '' /bin/ls", shell: 'posix', program: 'unverified' });
   });

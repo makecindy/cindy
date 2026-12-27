@@ -122,12 +122,28 @@ function joinArguments(parts: readonly string[]): string {
   return parts.map(quoteArgument).join(' ');
 }
 
-function nestedCommand(kind: CatastrophicDeleteShell | null, args: readonly string[]): ExecAction['nested'] {
-  if (kind !== 'cmd' && kind !== 'powershell') return undefined;
-  const selector = kind === 'cmd' ? /^\/\/?[ckr]$/i : /^-(?:c|command)$/i;
-  const index = args.findIndex((arg) => selector.test(arg));
+const COMMAND_SELECTORS: Record<CatastrophicDeleteShell, RegExp> = {
+  posix: /^-[a-z]*c[a-z]*$/i,
+  cmd: /^\/\/?[ckr]$/i,
+  powershell: /^-(?:c|command)$/i,
+};
+
+function nestedCommands(kind: CatastrophicDeleteShell, args: readonly string[]): ExecAction['nested'] {
+  const index = args.findIndex((arg) => COMMAND_SELECTORS[kind].test(arg));
   const rest = index < 0 ? [] : args.slice(index + 1);
-  return rest.length === 0 ? undefined : { command: rest.length === 1 ? rest[0] : joinArguments(rest), shell: kind };
+  if (rest.length === 0) return undefined;
+  return { commands: kind === 'posix' || rest.length === 1 ? rest : [joinArguments(rest)], shell: kind };
+}
+
+function locateProgram(name: string, cwd: string): { program: string; familiar: boolean } {
+  if (!name.includes('/') && !(isWindows() && name.includes('\\'))) {
+    return { program: name, familiar: PLAIN_PROGRAM_NAME.test(name) };
+  }
+  if (name.split(/[\\/]/).includes('..')) {
+    return { program: path.isAbsolute(name) ? name : `${cwd}${path.sep}${name}`, familiar: false };
+  }
+  const program = path.resolve(cwd, name);
+  return { program, familiar: isSystemProgram(program) };
 }
 
 function isSystemProgram(program: string): boolean {
@@ -148,11 +164,10 @@ export function execServerInvocation(
   if (!renamed && shell && isLocalShell(name, projectDir) && runsOnlyCommand(shell, args)) {
     return { command: args[args.length - 1], shell };
   }
-  const located = name.includes('/') || (isWindows() && name.includes('\\'));
-  const program = located ? path.resolve(cwd, name) : name;
+  const { program, familiar } = locateProgram(name, cwd);
   const command = joinArguments([program, ...args]);
   if (renamed || shell) {
-    const nested = nestedCommand(shell, args);
+    const nested = shell ? nestedCommands(shell, args) : undefined;
     return {
       command: renamed ? `exec -a ${quoteArgument(String(arg0))} ${command}` : command,
       shell: 'posix',
@@ -160,6 +175,5 @@ export function execServerInvocation(
       ...(nested ? { nested } : {}),
     };
   }
-  const familiar = located ? isSystemProgram(program) : PLAIN_PROGRAM_NAME.test(name);
   return { command, shell: 'posix', ...(familiar ? {} : { program: 'unfamiliar' }) };
 }

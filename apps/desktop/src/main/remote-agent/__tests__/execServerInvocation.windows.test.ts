@@ -52,7 +52,7 @@ describe('exec-server start command on Windows', () => {
       [[CMD, '/c', 'dir', 'a b'], `'${CMD}' /c dir 'a b'`, 'cmd', "dir 'a b'"],
       [['cmd.exe', '//d', '//c', 'dir'], 'cmd.exe //d //c dir', 'cmd', 'dir'],
     ] as const) {
-      expect(invoke([...argv])).toEqual({ command, shell: 'posix', program: 'unverified', nested: { command: nested, shell } });
+      expect(invoke([...argv])).toEqual({ command, shell: 'posix', program: 'unverified', nested: { commands: [nested], shell } });
     }
     expect(invoke([PWSH, '-File', 'a.ps1'])).toEqual({ command: `'${PWSH}' -File a.ps1`, shell: 'posix', program: 'unverified' });
     expect(invoke(['C:\\work\\app\\tool.exe', 'x']))
