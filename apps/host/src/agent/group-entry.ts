@@ -469,6 +469,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
       supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      supportsTopicRename: () => capabilities.supportsTopicRename === true,
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -1370,6 +1371,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             emitChanged(id);
             break;
           case 'lockTopic':
+          case 'renameTopic':
             await operations.manage(id, action);
             emitChanged(id);
             break;
@@ -1560,6 +1562,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
     topicLockManagement: true,
+    topicRenameManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
