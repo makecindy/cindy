@@ -3072,10 +3072,16 @@ interface ElectronAPI {
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<WechatChannelSettingsState>;
     setSyncDesktopReplies?: (enabled: boolean) => Promise<WechatChannelSettingsState>;
     onChannelSettingsChange: (callback: (state: WechatChannelSettingsState) => void) => () => void;
-    chooseWorkingDirectory: () => Promise<{
-      canceled: boolean;
-      state: WechatChannelSettingsState;
-    }>;
+    chooseWorkingDirectory: () => Promise<
+      | {
+          canceled: true;
+          state?: WechatChannelSettingsState;
+        }
+      | {
+          canceled: false;
+          state: WechatChannelSettingsState;
+        }
+    >;
     resetWorkingDirectory: () => Promise<WechatChannelSettingsState>;
     onStateChange: (callback: (state: WechatBotState) => void) => () => void;
   };
