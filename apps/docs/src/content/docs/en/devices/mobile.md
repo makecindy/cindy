@@ -111,13 +111,15 @@ Rotating your phone during a video preview keeps your playback position. When yo
 
 ## Get and share files on your phone
 
-In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file list below the reply show a thumbnail. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
+In a task or a companion chat, ask Cindy to send the PDFs. In the file list below the reply, pictures show a thumbnail and most videos show a cover. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
 
 On phones and computers, the list shows the first five files. Expand it to see the rest. Cards link to the original file, including videos over 100 MB. Transfer and preview support depend on the connection and file format.
 
 On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
 
-Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
+Tap the share icon beside a file to save or forward it. You can tap several files; they download one after another, each with its own progress. Tap the progress ring to cancel that file; tap again to continue from the part already downloaded. You can switch to another task while files download.
+
+For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
 

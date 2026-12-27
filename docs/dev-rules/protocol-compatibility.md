@@ -470,6 +470,8 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 同账号 Agent-Net 手机预览在 `device-link:media:fetch` 的 `prepareOnly: true, metadataOnly: true` 请求上可追加 `mediaStart: 'image' | 'video'`。仅在显式请求时，电脑可随元数据带回不超过 512 KiB 的完整图片，或在 `transferRequired: true` 的视频上带回 `playbackOffset: 0` 和 `playbackBase64`（开头最多 128 KiB）。缓存复核、缩略图、普通文件导出与共享任务沿用原路径。仅收到元数据的手机继续用原文件通道。未发送新字段的旧手机行为不变。
 
+视频封面沿用 `device-link:media:fetch` 的 `{ url, prepareOnly: true, metadataOnly: true, thumbnail: true }`，不加新字段。目标是电脑本机的视频时，电脑随响应带回 `mimeType: 'image/jpeg'` 的 `inlineBase64` 小图；取不到画面、SSH 文件或旧电脑只返回元数据，不传视频内容，控制端显示文件图标。控制端只认 JPEG 封面，不为封面下载原片。
+
 同账号手机在中继上点开原图时可额外传 `inlineOriginal: true`。电脑仍要求 `mediaStart: 'image'`，此时图片上限为 768 KiB，对应手机已支持的 1 MiB Base64 上限。请求走后台数据通道。旧电脑忽略字段，旧手机及其他路径保留原上限。
 
 iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，值为 `mobile` 或 `compact`。仅同账号、非共享、非兼容转码的 MP4 可用。Mac 对 4–128 MiB、3–150 秒且原码率较高的片段按需生成预览。用授权句柄复制，在私有临时目录里转换，结束时清理。转换失败、预览过大、繁忙或不支持时返回原画。桌面仅在实际返回预览时回传档位，使用独立的版本和长度。缓存按账号、对端、授权代次、源版本和档位隔离，限制为四项、每项 16 MiB，空闲十分钟过期。原画按钮与下载重新请求原文件。
