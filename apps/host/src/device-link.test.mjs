@@ -1079,21 +1079,22 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const remoteAgentDenied = await scheduleCall(clients[0], 'update', scheduleId, {
     agentDeviceId: 'other-device', model: 'fixture-model', providerId: 'fixture-provider',
   });
-  const boundModelDenied = await scheduleCall(clients[0], 'create', {
-    ...draft, name: 'Must not persist bound model override', targetSessionId: 'task',
+  const unavailableBoundModel = await scheduleCall(clients[0], 'create', {
+    ...draft, name: 'Must not persist an unavailable bound model', targetSessionId: 'task',
     modelAgentKind: 'pi', model: 'fixture-model',
   });
   const hostI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const gapRefusal = gap => ({ ok: false, error: { code: 'IPC_ERROR',
     message: `[INVALID_PARAMS] ${hostScheduleGapMessage(gap, key => hostI18n.t(key))}` } });
-  assert.deepEqual([notificationDenied, remoteAgentDenied, boundModelDenied], [
+  assert.deepEqual([notificationDenied, remoteAgentDenied], [
     { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
     gapRefusal('agent-location'),
-    gapRefusal('bound-model-selection'),
   ]);
+  assert.equal(unavailableBoundModel.ok, false);
+  assert.match(unavailableBoundModel.error.message, /^\[INVALID_PARAMS\] .*\[MODEL_SELECTION_UNAVAILABLE\] Scheduled model "fixture-model" is unavailable/);
   const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
   assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);
-  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist bound model override'), false);
+  assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist an unavailable bound model'), false);
   assert.equal(schedulesAfterRefusals.find(row => row.id === scheduleId).agentDeviceId, undefined);
 
   const refusalKey = 'logic.errors.scheduleDesktopNotificationUnsupported';

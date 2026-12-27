@@ -26102,6 +26102,8 @@
       "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
+      "scheduleBoundModelOtherDevice": "Das für diese Automatisierung gewählte Modell liegt auf einem anderen Gerät als die verknüpfte Aufgabe. Wähle ein Modell auf dem Gerät dieser Aufgabe",
+      "scheduleBoundModelPluginCompanion": "Dieser Freund nutzt eine Plugin-Engine. Seine Automatisierungen können nur sein eigenes Modell verwenden. Entferne das für diese Automatisierung gewählte Modell",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",
       "scheduleBoundModelSelectionUnsupported": "Dieses Gerät kann Modell, Anbieter oder Denkeinstellungen einer geplanten Aufgabe, die mit einer bestehenden Aufgabe verknüpft ist, noch nicht überschreiben.",
       "schedulePluginEngineUnsupported": "Dieses Gerät kann Automatisierungen noch nicht mit einer Plugin-Engine ausführen",

@@ -26426,6 +26426,8 @@
       "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente. Se for um computador na nuvem, abra o cartão de gerenciamento de versões do Pi correspondente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
+      "scheduleBoundModelOtherDevice": "O modelo escolhido para esta automação está em um dispositivo diferente do da tarefa vinculada. Escolha um modelo no dispositivo dessa tarefa",
+      "scheduleBoundModelPluginCompanion": "Este amigo usa um mecanismo de plugin, então as automações dele só podem usar o modelo do amigo. Remova o modelo escolhido para esta automação",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
       "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automações com um mecanismo de plugin",

@@ -25926,6 +25926,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。クラウド上のコンピューターの場合は、そのコンピューターの Pi バージョン管理カードを開いてください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
+      "scheduleBoundModelOtherDevice": "この自動化で選んだモデルは、紐づくタスクとは別のデバイスにあります。タスクと同じデバイスのモデルを選んでください",
+      "scheduleBoundModelPluginCompanion": "この仲間はプラグインエンジンで動作しているため、自動化では仲間自身のモデルだけを使えます。この自動化で選んだモデルを解除してください",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
       "scheduleBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
       "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",

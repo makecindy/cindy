@@ -25926,6 +25926,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。如果是雲端電腦，請開啟該電腦的 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
       "scheduleRemoteAgentLocationUnsupported": "這台裝置暫不支援在其他裝置上執行排程任務的 Agent",
+      "scheduleBoundModelOtherDevice": "這個自動化選的模型和它繫結的任務不在同一台裝置上，請改選任務所在裝置上的模型",
+      "scheduleBoundModelPluginCompanion": "這個夥伴用的是插件引擎，自動化只能用夥伴自己的模型，請清除自動化裡單獨選的模型",
       "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
       "scheduleBoundModelSelectionUnsupported": "這台裝置暫不支援覆寫已繫結任務的模型、供應商或推理設定",
       "schedulePluginEngineUnsupported": "這台裝置暫不支援用插件引擎執行自動化",

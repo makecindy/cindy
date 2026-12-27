@@ -25926,6 +25926,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
+      "scheduleBoundModelOtherDevice": "이 자동화에 선택한 모델이 연결된 작업과 다른 기기에 있습니다. 작업과 같은 기기의 모델을 선택하세요",
+      "scheduleBoundModelPluginCompanion": "이 동반자는 플러그인 엔진을 사용하므로 자동화에서는 동반자의 모델만 쓸 수 있습니다. 이 자동화에 선택한 모델을 지워 주세요",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
       "scheduleBoundModelSelectionUnsupported": "이 기기에서는 기존 작업에 연결된 예약 작업의 모델, 제공자 또는 추론 설정을 아직 변경할 수 없습니다.",
       "schedulePluginEngineUnsupported": "이 기기는 아직 플러그인 엔진으로 자동화를 실행할 수 없습니다",
