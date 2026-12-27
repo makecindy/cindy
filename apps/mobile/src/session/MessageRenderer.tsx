@@ -77,7 +77,6 @@ import {
 import {
   COMPANION_FIRST_UNREAD_CONTEXT_PX,
   COMPANION_UNREAD_BACKFILL_PAGES,
-  COMPANION_UNREAD_SETTLE_FRAMES,
   companionReplyTime,
   companionUnreadMayPrecedeLoaded,
   findFirstUnreadCompanionReplyIndex,
@@ -4163,7 +4162,7 @@ export function MessageRenderer(incomingProps: {
     anchoredTurnTopTargetIndexRef.current = null;
     explicitBottomOverrideKeyRef.current = findMobileLatestTurnReply(listDataRef.current)?.key ?? null;
   }, []);
-  const settleCompanionUnreadAtEnd = useCallback((framesLeft: number) => {
+  const settleCompanionUnreadAtEnd = useCallback((expires: number) => {
     companionUnreadSettleFrameRef.current = null;
     if (nearBottomRef.current || userScrollForOlderRef.current || isUserControllingScroll()) return;
     const state = listRef.current?.getState();
@@ -4186,8 +4185,8 @@ export function MessageRenderer(incomingProps: {
       acknowledgeCompanionReadRef.current();
       return;
     }
-    if (settled || framesLeft <= 0) return;
-    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(framesLeft - 1));
+    if (settled || Date.now() > expires) return;
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(expires));
   }, [getCurrentHistoryTopOffsetAdjustment, holdCompanionLatestReplyAtBottom, isUserControllingScroll, setIsAwayFromBottom]);
   useEffect(() => cancelCompanionUnreadSettle, [cancelCompanionUnreadSettle, historyViewportKey]);
 
@@ -4202,9 +4201,10 @@ export function MessageRenderer(incomingProps: {
     anchoredTurnTopKeyRef.current = null;
     anchoredTurnTopTargetIndexRef.current = null;
     explicitBottomOverrideKeyRef.current = null;
+    const expires = Date.now() + 3000;
     reopeningAnchorRef.current = {
       anchor: { key: target.key, ...(identityKey && identityKey !== target.key ? { identityKey } : {}), viewportOffset },
-      expires: Date.now() + 3000,
+      expires,
       corrections: 0,
     };
     nearBottomRef.current = false;
@@ -4214,7 +4214,7 @@ export function MessageRenderer(incomingProps: {
     void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: viewportOffset });
     reconcileReopeningAnchor();
     cancelCompanionUnreadSettle();
-    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(COMPANION_UNREAD_SETTLE_FRAMES));
+    companionUnreadSettleFrameRef.current = requestAnimationFrame(() => settleCompanionUnreadAtEnd(expires));
     return target.key;
   }, [
     cancelCompanionUnreadSettle, cancelHistoryPrependTransaction, markProgrammaticScroll, reconcileReopeningAnchor,

@@ -524,6 +524,12 @@ describe('a scroll the screen never carried out while the list believes it did',
   const lost = () => sim.log.filter(line => line.startsWith('lost'));
   const jump = (r: ReturnType<typeof open>) => r.host.querySelector('[data-testid="message.jumpToLatestButton"]');
   const touch = () => act(() => { sim.touch!({ nativeEvent: { pageY: 300 } }); });
+  const frames = (count: number) => {
+    for (let frame = 0; frame < count; frame++) {
+      act(() => { vi.advanceTimersByTime(16); });
+      act(() => { for (const run of sim.pending.splice(0)) run(); });
+    }
+  };
 
   it.each([2, 5])('still reaches the first unread reply when the first %i scrolls are lost', (losing) => {
     const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), losing);
@@ -541,6 +547,48 @@ describe('a scroll the screen never carried out while the list believes it did',
     expect(lost()).toHaveLength(5);
     expect(r.view()).toMatchObject({ lastVisible: key('m30'), latestClear: true, atLatest: true });
     expect(jump(r)).toBeNull();
+    r.unmount();
+  });
+
+  it('marks a single unread reply read and follows the next one when the screen gets there after 90 frames', () => {
+    const onCompanionReadThrough = vi.fn();
+    const r = open(conversation(30), { ...entry(at('m28')), onCompanionReadThrough }, {}, Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.losing = 0;
+    sim.queueing = true;
+    frames(120);
+    expect(sim.offset).toBe(0);
+    act(() => simRelease());
+    act(() => {
+      for (const run of sim.pending.splice(0)) run();
+      sim.props.onViewableItemsChanged({ viewableItems: [{ item: sim.data.at(-1), key: key('m30'), index: 29, isViewable: true }], changed: [] });
+    });
+    expect(r.view().atLatest).toBe(true);
+    expect(jump(r)).not.toBeNull();
+    frames(5);
+    expect(jump(r)).toBeNull();
+    expect(onCompanionReadThrough).toHaveBeenLastCalledWith(at('m30'));
+    for (const id of ids(31, 32)) sim.heights.set(key(id), 96);
+    r.rerender({ items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+    expect(r.view()).toMatchObject({ lastVisible: key('m32'), latestClear: true, atLatest: true });
+    expect(jump(r)).toBeNull();
+    r.unmount();
+  });
+
+  it.each([true, false])('asks for no more frames once the time to reach a single unread reply is up, with the chat on screen: %s', (active) => {
+    const r = open(conversation(30), entry(at('m28')), {}, Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.queueing = true;
+    frames(20);
+    if (!active) r.rerender({ active });
+    const asked = vi.spyOn(globalThis, 'requestAnimationFrame');
+    frames(100);
+    expect(asked).toHaveBeenCalled();
+    frames(100);
+    asked.mockClear();
+    frames(60);
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockRestore();
     r.unmount();
   });
 
@@ -615,12 +663,6 @@ describe('a scroll the screen never carried out while the list believes it did',
 
   it('lands right after the content grows when the screen could only go part of the way', () => {
     const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
-    const frames = (count: number) => {
-      for (let frame = 0; frame < count; frame++) {
-        act(() => { vi.advanceTimersByTime(16); });
-        act(() => { for (const run of sim.pending.splice(0)) run(); });
-      }
-    };
     sim.losing = 0;
     sim.short = 300;
     sim.believed = null;
