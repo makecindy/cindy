@@ -630,12 +630,8 @@ it('keeps freshly typed text when a card immediately adds a composer attachment'
   }
 });
 
-it('restores the saved draft when the first editor expires before mount effects run', async () => {
-  const sessionId = 'composer-regression';
-  const saved = plainTextToTiptapDoc('unsent draft');
-  saveDraft(sessionId, { text: saved, attachments: [] });
-  const expired: Editor[] = [];
-  function LateMountEffects({ children }: { children: ReactNode }) {
+function lateMountEffects(expired: Editor[]) {
+  return function LateMountEffects({ children }: { children: ReactNode }) {
     useLayoutEffect(() => {
       const first = h.editor!;
       expect(first.isDestroyed).toBe(false);
@@ -644,7 +640,15 @@ it('restores the saved draft when the first editor expires before mount effects 
       expired.push(first);
     }, []);
     return children;
-  }
+  };
+}
+
+it('restores the saved draft when the first editor expires before mount effects run', async () => {
+  const sessionId = 'composer-regression';
+  const saved = plainTextToTiptapDoc('unsent draft');
+  saveDraft(sessionId, { text: saved, attachments: [] });
+  const expired: Editor[] = [];
+  const LateMountEffects = lateMountEffects(expired);
   vi.useFakeTimers();
   try {
     const view = renderComposer({}, false, LateMountEffects);
@@ -659,6 +663,36 @@ it('restores the saved draft when the first editor expires before mount effects 
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
     view.unmount();
     expect(getDraft(sessionId)?.text).toEqual(plainTextToTiptapDoc('continued draft'));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('inserts references queued while the composer was hidden when its first editor expires', () => {
+  supplyRangeGeometry();
+  const sessionId = 'composer-regression';
+  saveDraft(sessionId, { text: plainTextToTiptapDoc('review'), attachments: [] });
+  const expired: Editor[] = [];
+  const LateMountEffects = lateMountEffects(expired);
+  let attachmentState!: ReturnType<typeof useAttachments>;
+  function Page({ composerVisible }: { composerVisible: boolean }) {
+    attachmentState = useAttachments(undefined, sessionId);
+    return composerVisible ? <LateMountEffects><ChatInput draftKey={sessionId} deviceLinkDeviceId={null}
+      attachmentState={attachmentState} hideRuntimeControls showFolderPicker={false}
+      disableAutofocus onSend={vi.fn().mockResolvedValue(true)} /></LateMountEffects> : null;
+  }
+  vi.useFakeTimers();
+  try {
+    const view = render(<Page composerVisible={false} />);
+    act(() => {
+      attachmentState.addFolderPath('docs', 'task');
+      attachmentState.addFileMention({ type: 'file', relPath: 'src/main.ts', name: 'main.ts' });
+    });
+    view.rerender(<Page composerVisible />);
+    expect(expired).toHaveLength(1);
+    expect(h.editor!.getText()).toContain('review');
+    const chips = view.container.querySelectorAll('[data-mention-chip]');
+    expect(Array.from(chips, chip => chip.getAttribute('data-path'))).toEqual(['docs', 'src/main.ts']);
   } finally {
     vi.useRealTimers();
   }

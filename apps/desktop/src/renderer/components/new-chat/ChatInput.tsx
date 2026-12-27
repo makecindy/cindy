@@ -4236,7 +4236,7 @@ export function ChatInput({
   }, [folderTransfers.hasPending, folderTransfers.wait]);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (pendingFoldersVersion === 0) return;
     const paths = consumePendingFolders();
     if (paths.length === 0) return;
@@ -4244,7 +4244,7 @@ export function ChatInput({
   }, [editor, consumePendingFolders, pendingFoldersVersion, folderTransfers.add]);
 
   useEffect(() => {
-    if (!editor) return;
+    if (!editor || editor.isDestroyed) return;
     if (pendingFileMentionsVersion === 0) return;
     const payloads = consumePendingFileMentions();
     if (payloads.length === 0) return;
