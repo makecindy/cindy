@@ -301,16 +301,17 @@ async function nearestVisibleProject(
   const keys = mode === 'preview' ? inspectSidebarHiddenProjectKeys() : loadSidebarSettingsSnapshot().hiddenProjectKeys;
   const hidden = keys && new Set(keys.map(key => projectKeyComparisonKey(key, process.platform)));
   const requested = path.normalize(workingDir);
+  const grouped = collapseWorktreeDirForGrouping(requested);
   for (let directory = requested; ;) {
     const match = rows.find((row) => workingDirEquals(row.path, directory));
-    const existingProject = !match && mode !== 'registered' && directory === requested &&
-      !hidden?.has(identity(workingDir)) && (
-        await hasImportedProject(context, workingDir) ||
-        await hasVisibleLocalProjectSession(context, workingDir)
+    const candidate = match?.path ?? (directory === requested ? workingDir : normalizeWorkingDirForStorage(directory) ?? directory);
+    const existingProject = !match && mode !== 'registered' && (directory === requested || directory === grouped) &&
+      !hidden?.has(identity(candidate)) && (
+        await hasImportedProject(context, candidate) ||
+        await hasVisibleLocalProjectSession(context, candidate)
       );
     if (match || existingProject) {
       if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
-      const candidate = match?.path ?? workingDir;
       if (!hidden.has(identity(candidate))) {
         const checked = await validateExistingLocalProjectDirectory(candidate).catch(() => null);
         context.assertCurrent();

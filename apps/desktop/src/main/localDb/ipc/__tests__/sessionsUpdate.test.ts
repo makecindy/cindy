@@ -3269,6 +3269,42 @@ it.each(['direct', 'bootstrap', 'deferred'])('keeps device project selection for
   await expect(create('phone-hidden')).resolves.toMatchObject({ workspaceKind: 'dialogue', workingDir, projectDir: null });
 });
 
+it.each([
+  ['send', '.cindy-worktrees', 'pi'],
+  ['goal', '.worktrees', 'codex'],
+  ['plugin', '.claude/worktrees', 'acp'],
+  ['legacy', '.xdt-worktrees', 'cc'],
+] as const)('keeps an existing worktree under the visible unregistered project on %s creation', async (entry, container, agentKind) => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/repo`;
+  const workingDir = `${projectDir}/${container}/feature`;
+  await mkdir(workingDir, { recursive: true });
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status, created_at, updated_at)
+    VALUES ('repo-task', ?, ?, 'codex', 'project', 'desktop', 'active', 1, 1)
+  `).run(projectDir, projectDir);
+  const task = {
+    id: `existing-wt-${entry}`, agentKind, model: 'fixture', workingDir, workspaceKind: 'project',
+    ...(agentKind === 'acp' ? { providerId: 'acp-plugin:fixture:marker' } : {}),
+  };
+  const membership = { workspaceKind: 'project', projectDir, workingDir };
+  await expect(invokeCreate(task)).resolves.toMatchObject(membership);
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(
+    expect.arrayContaining([expect.objectContaining({ id: task.id, ...membership })]),
+  );
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  expect(await projectForNewTask(workingDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await readNewTaskWorkspaceKind(`${projectDir}/${container}`)).toBe('dialogue');
+  const settings = path.join(root, 'sidebar-settings.json');
+  for (const hidden of [projectDir, workingDir]) {
+    await writeFile(settings, JSON.stringify({ hiddenProjectKeys: [`local:${hidden}`] }));
+    expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  }
+  await expect(invokeCreate({ ...task, id: 'hidden-selection' }))
+    .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null, workingDir });
+});
+
 it.each(['all', 'archived'] as const)('keeps an unregistered local project whose sessions are all archived (%s)', async listFilter => {
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
@@ -3308,10 +3344,11 @@ it.each(['all', 'archived'] as const)('keeps an unregistered local project whose
     .toEqual({ ok: true, projectDir: workingDir });
 
   expect(await readNewTaskWorkspaceKind(worktreeProjectDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(worktreeDir)).toBe('project');
+  expect(await projectForUserTask(worktreeDir)).toEqual({ workspaceKind: 'project', projectDir: worktreeProjectDir });
   await expect(invokeCreate({
     id: `create-from-archived-wt-main-${listFilter}`, workingDir: worktreeProjectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: worktreeProjectDir, projectDir: worktreeProjectDir });
-  expect(await readNewTaskWorkspaceKind(worktreeDir)).toBe('dialogue');
 
   expect(await readNewTaskWorkspaceKind(deletedDir)).toBe('dialogue');
   await expect(invokeCreate({
@@ -3633,6 +3670,15 @@ it('keeps a new local task in an existing visible project when only null-project
   const nestedWtOwner = await createWorktreeCase('wt-nested-owner', '.claude/worktrees/a/.worktrees/b');
   const nestedWtDir = `${nestedWtOwner.projectDir}/.claude/worktrees/a`;
 
+  for (const [dir, projectDir] of [
+    [plainClaudeWt.workingDir, plainClaudeWt.projectDir],
+    [plainWorktreesWt.workingDir, plainWorktreesWt.projectDir],
+    [nestedWtDir, nestedWtOwner.projectDir],
+  ]) {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('project');
+    expect(await projectForUserTask(dir)).toEqual({ workspaceKind: 'project', projectDir });
+  }
+
   for (const dir of [
     containerOnlyClaude.projectDir,
     containerTrailingSlash.projectDir,
@@ -3645,9 +3691,11 @@ it('keeps a new local task in an existing visible project when only null-project
     sharedImportWt.projectDir,
     prefixBase,
     wildcardSibling,
-    plainClaudeWt.workingDir,
-    plainWorktreesWt.workingDir,
-    nestedWtDir,
+    explicitOtherProject.workingDir,
+    hiddenWt.workingDir,
+    remoteWt.workingDir,
+    failedImportWt.workingDir,
+    sharedImportWt.workingDir,
   ]) {
     expect(await readNewTaskWorkspaceKind(dir)).toBe('dialogue');
   }
