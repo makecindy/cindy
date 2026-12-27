@@ -75,7 +75,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
     }) as never,
     isRemoteAttachmentRef,
     parseRemoteAttachmentRef,
-    materializeRemoteAttachment: createRemoteAttachmentCore({
+    materializeRemoteAttachment: (parsed, destination, integrity, peer) => createRemoteAttachmentCore({
       copyPeerAttachment: async () => { throw new Error('unexpected direct download'); },
       downloadToFile: async (key, destination) => {
         await beforeDownload();
@@ -83,7 +83,7 @@ async function queuedRelayImage(onTestFinished: (cleanup: () => Promise<void>) =
         if (!data) throw new Error('relay file is gone');
         await fs.writeFile(destination, data);
       },
-    }),
+    })(parsed, destination, integrity, undefined, peer),
     removeRemote: async (key: string) => { relay.delete(key); },
   });
   const delivered: Buffer[][] = [];
@@ -209,7 +209,7 @@ describe('a queued edit that is not applied', () => {
 
   it('keeps the original image when the download for the edit arrives incomplete', async ({ onTestFinished }) => {
     const h = await queuedRelayImage(onTestFinished);
-    h.beforeDownload.mockRejectedValueOnce(new AttachmentIntegrityError());
+    h.beforeDownload.mockRejectedValueOnce(new AttachmentIntegrityError('size', 'incomplete download'));
     await expect(h.edit(h.message(h.ref, 'Look closer'))).rejects.toThrow('Attachment transfer failed');
     expect(h.pending()[0]?.files?.[0]?.url).toBe(h.ref);
     await h.finishTurn();
