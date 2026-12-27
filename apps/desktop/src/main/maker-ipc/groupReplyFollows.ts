@@ -212,7 +212,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   let disposed = false;
   const current = () => !disposed && deps.current();
   const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number }>();
-  const queued = new Map<string, symbol>();
+  const queuedRetries = new Map<string, symbol>();
   let chain: Promise<void> = Promise.resolve();
   const lastWarning = new Map<string, number>();
 
@@ -373,12 +373,12 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   }
 
   function enqueueScan(key: string, retryMs: number) {
-    if (queued.has(key)) return chain;
-    const request = Symbol();
-    queued.set(key, request);
+    if (queuedRetries.has(key)) return chain;
+    const request = retryMs ? Symbol() : undefined;
+    if (request) queuedRetries.set(key, request);
     chain = chain.then(async () => {
-      if (queued.get(key) !== request) return;
-      queued.delete(key);
+      if (queuedRetries.get(key) !== request) return;
+      if (request) queuedRetries.delete(key);
       if (!current() || timers.get(key)?.retryMs) return;
       const attempt: ScanAttempt = { stage: 'load' };
       const retry = await scan(key, attempt, retryMs > 0).catch(error => {
@@ -394,8 +394,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
 
   function schedule(key: string, retryMs = 0, minimum = 0) {
     if (!current()) return;
-    if (retryMs) queued.delete(key);
-    else if (queued.has(key)) return;
+    if (queuedRetries.has(key)) return;
     const existing = timers.get(key);
     if (existing?.retryMs) return;
     if (existing) clearTimeout(existing.timer);
@@ -422,7 +421,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
         records.set(keyOf(record), record);
       });
       const key = keyOf(record);
-      queued.delete(key);
+      queuedRetries.delete(key);
       const existing = timers.get(key);
       if (existing) {
         clearTimeout(existing.timer);
@@ -462,7 +461,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       disposed = true;
       for (const { timer } of timers.values()) clearTimeout(timer);
       timers.clear();
-      queued.clear();
+      queuedRetries.clear();
     },
   };
 }

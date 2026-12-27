@@ -441,6 +441,26 @@ describe('group reply follow-ups', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps both ordinary scans when the first one stops at the page limit', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    for (let i = 0; i < 500; i++) h.groupMessages.push(message(String(i), 11 + i, { thread_root_id: null }));
+    h.groupMessages.push(message('quote', 511, { thread_root_id: null, quote: { message_id: QUESTION } }));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['quote']);
+  });
+
   it('drops the follow-up when the asking task is gone', async () => {
     const h = harness({ deliver: () => 'gone' });
     h.start();
