@@ -44,6 +44,7 @@ export interface OrcaPeerCollabStore {
       action: 'connect' | 'disconnect';
     }>;
     excludeMessageIds?: string[];
+    confirmedQueuedMessageIds?: string[];
     now?: number;
   }): Promise<OrcaPeerCollabTxResult>;
   listLinks(params: {
@@ -149,8 +150,13 @@ export interface OrcaPeerCollabStore {
     reasonCode: string;
     reasonMessage: string;
     excludeMessageIds?: string[];
+    confirmedQueuedMessageIds?: string[];
     now?: number;
   }): Promise<OrcaTeamMessageRecord[]>;
+  voidIfLinkStale(params: {
+    messageId: string;
+    now?: number;
+  }): Promise<OrcaTeamMessageRecord | null>;
   listMessages(params: {
     teamId: string;
     callerSessionId: string;
@@ -191,6 +197,9 @@ export function createOrcaPeerCollabStore(
           action: c.action,
         })),
         ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
       }),
     listLinks: async (params) => {
       const res = await runTx({
@@ -326,9 +335,20 @@ export function createOrcaPeerCollabStore(
         reasonCode: params.reasonCode,
         reasonMessage: params.reasonMessage,
         ...(params.excludeMessageIds?.length ? { excludeMessageIds: params.excludeMessageIds } : {}),
+        ...(params.confirmedQueuedMessageIds?.length
+          ? { confirmedQueuedMessageIds: params.confirmedQueuedMessageIds }
+          : {}),
         now: params.now ?? Date.now(),
       });
       return res.ok && res.voidedMessages ? res.voidedMessages : [];
+    },
+    voidIfLinkStale: async (params) => {
+      const res = await runTx({
+        action: 'voidIfLinkStale',
+        messageId: params.messageId,
+        now: params.now ?? Date.now(),
+      });
+      return res.ok ? (res.message ?? null) : null;
     },
     listMessages: async (params) => {
       const res = await runTx({

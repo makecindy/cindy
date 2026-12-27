@@ -519,6 +519,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         await deps.getOrca?.()?.peerCollabHub.confirmPeerMessageDelivered({ sessionId: id, item, mode: 'reconcile' }).catch(() => undefined);
       }
     },
+    onPeerDeliveryNotHandedOff: async (id, item) => {
+      if (isOrcaPeerDeliveryItem(item)) {
+        await deps.getOrca?.()?.peerCollabHub.reconcileUndispatchedPeerMessage({ sessionId: id, item }).catch(() => undefined);
+      }
+    },
     workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
       const bookkeeping = ctx.autoResume.autoResumeBookkeeping;

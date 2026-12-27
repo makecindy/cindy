@@ -27059,6 +27059,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await orcaPeerCollabHubForEvents.confirmPeerMessageDelivered({ sessionId, item, mode: 'reconcile' }).catch(() => undefined);
       }
     },
+    onPeerDeliveryNotHandedOff: async (sessionId, item) => {
+      if (isOrcaPeerDeliveryItem(item) && orcaPeerCollabHubForEvents) {
+        await orcaPeerCollabHubForEvents.reconcileUndispatchedPeerMessage({ sessionId, item }).catch(() => undefined);
+      }
+    },
     getSchedulerRunSignal: (sessionId, item) => schedulerQueueBridgeHolder?.runSignalFor(sessionId, item),
     onAcceptedQueuedMessage: async (sessionId, item, restoredFromSnapshot): Promise<void> => {
       if (item.clientId.startsWith('plugin-target:')) {

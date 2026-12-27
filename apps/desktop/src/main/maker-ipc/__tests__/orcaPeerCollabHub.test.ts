@@ -127,6 +127,7 @@ interface HarnessOptions {
   onBeforeSaveSnapshot?: (sessionId: string, items: unknown[]) => void | Promise<void>;
   onWrapTx?: (args: OrcaPeerCollabTxArgs) => void | Promise<void>;
   onAfterTx?: (args: OrcaPeerCollabTxArgs) => void | Promise<void>;
+  onAfterFakeReceive?: (channel: 'turn' | 'steer', sessionId: string, clientId: string) => void | Promise<void>;
   onSendToAgent?: (sessionId: string, clientId: string, text: string) => void | Promise<void>;
   onSteerToAgent?: (sessionId: string, text: string, sendOpts: Record<string, unknown>) => void | Promise<void>;
   omitVoidNoticeCallback?: boolean;
@@ -151,7 +152,10 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
     capabilities: { sameTurnSteer: { supported: boolean } };
     isTurnRunning: () => boolean;
     getTurnGeneration: () => number;
-    send: (message: { type: 'user'; content: string | unknown[] }) => Promise<{ accepted: true }>;
+    send: (
+      message: { type: 'user'; content: string | unknown[] },
+      sendOpts?: { onAccepted?: () => void | Promise<void> },
+    ) => Promise<{ accepted: true }>;
   }>();
   const voidNotices: OrcaPeerVoidNotice[] = [];
   const cancelledSeals: Array<{ sessionId: string; clientId: string }> = [];
@@ -214,6 +218,9 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
         )
         .run(randomUUID(), clientId, sessionId, text, Date.now());
       await sendOpts.persistUserMessage?.onPersisted?.();
+      if (opts.onAfterFakeReceive) {
+        await opts.onAfterFakeReceive('turn', sessionId, clientId);
+      }
       setImmediate(() => {
         coordinator.onTurnEvent(sessionId, 'done');
       });
@@ -227,6 +234,13 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
       const list = steeredTurns.get(sessionId) ?? [];
       list.push({ clientId: sendOpts.persistUserMessage?.clientId ?? String((sendOpts as unknown as Record<string, unknown>).messageUuid ?? 'unknown'), text });
       steeredTurns.set(sessionId, list);
+      if (opts.onAfterFakeReceive) {
+        await opts.onAfterFakeReceive(
+          'steer',
+          sessionId,
+          sendOpts.persistUserMessage?.clientId ?? String((sendOpts as unknown as Record<string, unknown>).messageUuid ?? 'unknown'),
+        );
+      }
     },
     createUserMessage: async (sessionId, msg) => {
       const cid = typeof msg.clientId === 'string' ? msg.clientId : randomUUID();
@@ -267,6 +281,9 @@ function createDesktopHubHarness(opts: HarnessOptions = {}) {
     },
     onPeerSteerReconciled: async (sessionId, item) => {
       if (hubRef) await hubRef.confirmPeerMessageDelivered({ sessionId, item, mode: 'reconcile' });
+    },
+    onPeerDeliveryNotHandedOff: async (sessionId, item) => {
+      if (hubRef) await hubRef.reconcileUndispatchedPeerMessage({ sessionId, item });
     },
     onDiscardedQueuedMessage: (sessionId, item, discardOpts) => {
       const sealPeer = Boolean(item.orcaPeerDelivery) && !discardOpts?.mergedInto && !discardOpts?.admissionFailed;
@@ -2172,5 +2189,504 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
     });
     expect(failCbRow.message?.deliveryStatus).toBe('voided_disconnected');
     expect(failCbRow.message?.voidNotifiedAt).toBeNull();
+  });
+
+  it('3.04-C & 3.09-C review #3b: protects in-flight direct/turn/steer handoffs and reopen-after-confirm-failure across disconnect and archive, while voiding definite failures', async () => {
+    const createDeferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    for (const omitVoidNoticeCallback of [true, false]) {
+      const hDirect = createDesktopHubHarness({ omitVoidNoticeCallback });
+      activeDisposers.push(() => hDirect.dispose(true));
+      seedTeam(hDirect.rawDb, 'team-3b-dir', 'lead-3b-dir', [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      ]);
+      await hDirect.hub.setTeamLinks({
+        teamId: 'team-3b-dir',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+      });
+      const liveB = hDirect.ensureLiveSession('sess-b');
+      const origSend = liveB.send;
+      let directReceived = false;
+      const directGate = createDeferred();
+      liveB.send = async (msg, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        const receipt = await origSend(msg);
+        directReceived = true;
+        await directGate.promise;
+        return receipt;
+      };
+      const pendingDirect = hDirect.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: 'r3b-direct',
+        body: 'DESKTOP_DIRECT_AFTER_RECEIVE',
+      });
+      let beforeStatus = '';
+      let interimStatus = '';
+      let directId = '';
+      let pendingNotices = -1;
+      try {
+        await settleUntil(() => directReceived, 'desktop direct fake engine recorded receipt');
+        expect(hDirect.deliveredTurns.get('sess-b')).toHaveLength(1);
+        expect(hDirect.deliveredTurns.get('sess-b')?.[0]?.text).toContain('DESKTOP_DIRECT_AFTER_RECEIVE');
+        const beforeRow = hDirect.rawDb
+          .prepare(`SELECT id, delivery_status FROM orca_team_messages WHERE request_id = 'r3b-direct'`)
+          .get() as { id: string; delivery_status: string };
+        directId = beforeRow.id;
+        beforeStatus = beforeRow.delivery_status;
+        expect(
+          (
+            hDirect.rawDb
+              .prepare(`SELECT COUNT(*) AS n FROM messages WHERE session_id = ? AND client_id = ?`)
+              .get('sess-b', directId) as { n: number }
+          ).n,
+        ).toBe(1);
+        const disc = await hDirect.hub.setTeamLinks({
+          teamId: 'team-3b-dir',
+          actor: 'user',
+          changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+        });
+        expect(disc.ok).toBe(true);
+        interimStatus = (
+          hDirect.rawDb
+            .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`)
+            .get(directId) as { delivery_status: string }
+        ).delivery_status;
+        pendingNotices = (await hDirect.store.listPendingVoidNotices({ teamId: 'team-3b-dir' })).length;
+      } finally {
+        directGate.resolve();
+      }
+      const directRes = await pendingDirect;
+      expect(directRes.ok).toBe(true);
+      if (!directRes.ok) throw new Error('expected directRes ok');
+      expect(directRes.dispatchMode).toBe('dispatched');
+      expect(beforeStatus).toBe('pending');
+      expect(interimStatus).toBe('pending');
+      expect(pendingNotices).toBe(0);
+      expect(hDirect.voidNotices.filter((n) => n.messageId === directId)).toHaveLength(0);
+      const finalDirect = await readMessageRecord(hDirect.store, {
+        teamId: 'team-3b-dir',
+        messageId: directId,
+        callerSessionId: 'sess-a',
+        callerRole: 'worker',
+      });
+      expect(finalDirect.message?.deliveryStatus).toBe('accepted');
+      expect(finalDirect.message?.voidNotifiedAt).toBeNull();
+    }
+
+    for (const channel of ['turn', 'steer'] as const) {
+      for (const omitVoidNoticeCallback of [true, false]) {
+        let received = false;
+        const gate = createDeferred();
+        const h = createDesktopHubHarness({
+          omitVoidNoticeCallback,
+          onAfterFakeReceive: async (ch) => {
+            if (ch !== channel) return;
+            received = true;
+            await gate.promise;
+          },
+        });
+        activeDisposers.push(() => h.dispose(true));
+        seedTeam(h.rawDb, 'team-3b-inf', 'lead-3b-inf', [
+          { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+          { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+        ]);
+        await h.hub.setTeamLinks({
+          teamId: 'team-3b-inf',
+          actor: 'lead',
+          changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+        });
+        h.setBusy('sess-b', true);
+        const queued = await h.hub.sendPeerMessage({
+          senderSessionId: 'sess-a',
+          recipientSessionId: 'sess-b',
+          requestId: `r3b-${channel}`,
+          body: `DESKTOP_${channel.toUpperCase()}_AFTER_RECEIVE`,
+        });
+        expect(queued.ok).toBe(true);
+        if (!queued.ok) throw new Error('expected queued ok');
+        expect(queued.dispatchMode).toBe('queued');
+        await awaitAgentInputQueueSnapshotPersistence('sess-b');
+        const id = queued.message.id;
+        const liveB = h.liveSessions.get('sess-b')!;
+        const actionPromise =
+          channel === 'steer'
+            ? h.coordinator.steerControlInputWithOutcome(
+                'sess-b',
+                { queuedClientId: id },
+                { session: liveB, turnGeneration: liveB.turnGeneration },
+              )
+            : Promise.resolve().then(() => {
+                h.setBusy('sess-b', false);
+              });
+        let interimStatus = '';
+        let pendingDuringFlight = -1;
+        try {
+          await settleUntil(() => received, `desktop ${channel} fake engine recorded receipt`);
+          if (channel === 'turn') {
+            expect((h.deliveredTurns.get('sess-b') ?? []).some((t) => t.text.includes('DESKTOP_TURN_AFTER_RECEIVE'))).toBe(true);
+          } else {
+            expect((h.steeredTurns.get('sess-b') ?? []).some((t) => t.text.includes('DESKTOP_STEER_AFTER_RECEIVE'))).toBe(true);
+          }
+          const disc = await h.hub.setTeamLinks({
+            teamId: 'team-3b-inf',
+            actor: 'user',
+            changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+          });
+          expect(disc.ok).toBe(true);
+          interimStatus = (
+            h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id) as { delivery_status: string }
+          ).delivery_status;
+          pendingDuringFlight = (await h.store.listPendingVoidNotices({ teamId: 'team-3b-inf' })).filter((r) => r.id === id).length;
+        } finally {
+          gate.resolve();
+        }
+        await actionPromise;
+        await settleUntil(
+          () =>
+            (
+              h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id) as {
+                delivery_status: string;
+              }
+            ).delivery_status === 'accepted',
+          `desktop ${channel} confirmed accepted`,
+        );
+        expect(interimStatus).toBe('queued');
+        expect(pendingDuringFlight).toBe(0);
+        expect(h.voidNotices.filter((n) => n.messageId === id)).toHaveLength(0);
+        expect((await h.store.listPendingVoidNotices({ teamId: 'team-3b-inf' })).filter((r) => r.id === id)).toHaveLength(0);
+      }
+    }
+
+    for (const channel of ['turn', 'steer'] as const) {
+      let entered = false;
+      const gate = createDeferred();
+      const hFail = createDesktopHubHarness({
+        onSendToAgent:
+          channel === 'turn'
+            ? async () => {
+                entered = true;
+                await gate.promise;
+                throw new Error('ENGINE_LAUNCH_FAILED');
+              }
+            : undefined,
+        onSteerToAgent:
+          channel === 'steer'
+            ? async () => {
+                entered = true;
+                await gate.promise;
+                throw Object.assign(new Error('[STEER_REJECTED] engine rejected steer'), { code: 'STEER_REJECTED' });
+              }
+            : undefined,
+      });
+      activeDisposers.push(() => hFail.dispose(true));
+      seedTeam(hFail.rawDb, 'team-3b-fail', 'lead-3b-fail', [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      ]);
+      await hFail.hub.setTeamLinks({
+        teamId: 'team-3b-fail',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+      });
+      hFail.setBusy('sess-b', true);
+      const qFail = await hFail.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: `r3b-fail-${channel}`,
+        body: `DESKTOP_DEFINITE_FAIL_${channel.toUpperCase()}`,
+      });
+      expect(qFail.ok).toBe(true);
+      if (!qFail.ok) throw new Error('expected qFail ok');
+      await awaitAgentInputQueueSnapshotPersistence('sess-b');
+      const id = qFail.message.id;
+      const liveB = hFail.liveSessions.get('sess-b')!;
+      const pending =
+        channel === 'steer'
+          ? hFail.coordinator.steerControlInputWithOutcome(
+              'sess-b',
+              { queuedClientId: id },
+              { session: liveB, turnGeneration: liveB.turnGeneration },
+            )
+          : Promise.resolve().then(() => {
+              hFail.setBusy('sess-b', false);
+            });
+      let interimStatus = '';
+      try {
+        await settleUntil(() => entered, `desktop fail ${channel} entered`);
+        await hFail.hub.setTeamLinks({
+          teamId: 'team-3b-fail',
+          actor: 'user',
+          changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+        });
+        interimStatus = (
+          hFail.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id) as { delivery_status: string }
+        ).delivery_status;
+      } finally {
+        gate.resolve();
+      }
+      await pending;
+      await settleUntil(
+        () => {
+          const row = hFail.rawDb
+            .prepare(`SELECT delivery_status, void_notified_at FROM orca_team_messages WHERE id = ?`)
+            .get(id) as { delivery_status: string; void_notified_at: number | null };
+          return row.delivery_status === 'voided_disconnected' && row.void_notified_at !== null;
+        },
+        `desktop fail ${channel} settled voided_disconnected and notified`,
+      );
+      expect(interimStatus).toBe('queued');
+      expect(hFail.voidNotices.filter((n) => n.messageId === id)).toHaveLength(1);
+      expect(hFail.coordinator.hasPendingQueueItem('sess-b', id)).toBe(false);
+    }
+
+    let activeLinkFailOnce = true;
+    const hRetry = createDesktopHubHarness({
+      onSendToAgent: async () => {
+        if (activeLinkFailOnce) {
+          activeLinkFailOnce = false;
+          throw new Error('TEMPORARY_LAUNCH_FAILURE');
+        }
+      },
+    });
+    activeDisposers.push(() => hRetry.dispose(true));
+    seedTeam(hRetry.rawDb, 'team-3b-retry', 'lead-3b-retry', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+    ]);
+    await hRetry.hub.setTeamLinks({
+      teamId: 'team-3b-retry',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+    });
+    hRetry.setBusy('sess-b', true);
+    const qRetry = await hRetry.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'r3b-active-retry',
+      body: 'DESKTOP_ACTIVE_LINK_RETRYABLE',
+    });
+    expect(qRetry.ok).toBe(true);
+    if (!qRetry.ok) throw new Error('expected qRetry ok');
+    await awaitAgentInputQueueSnapshotPersistence('sess-b');
+    hRetry.setBusy('sess-b', false);
+    await settleUntil(() => !activeLinkFailOnce && hRetry.coordinator.getProjection('sess-b').error !== null, 'active link launch failure recorded');
+    const retryRow = await readMessageRecord(hRetry.store, {
+      teamId: 'team-3b-retry',
+      messageId: qRetry.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(retryRow.message?.deliveryStatus).toBe('queued');
+    expect(hRetry.coordinator.hasPendingQueueItem('sess-b', qRetry.message.id)).toBe(true);
+    expect(hRetry.voidNotices).toHaveLength(0);
+
+    for (const omitVoidNoticeCallback of [true, false]) {
+      let confirmFailed = 0;
+      const hReopen = createDesktopHubHarness({
+        omitVoidNoticeCallback,
+        onWrapTx: (txArgs) => {
+          if (txArgs.action === 'finalizeDelivery' && txArgs.nextStatus === 'accepted') {
+            confirmFailed += 1;
+            throw new Error('CONFIRM_BUSY');
+          }
+        },
+      });
+      const reopenTempDir = hReopen.tempDir;
+      const reopenDbPath = hReopen.dbPath;
+      let reopenDisposed = false;
+      activeDisposers.push(async () => {
+        if (!reopenDisposed) await hReopen.dispose(true);
+        else fs.rmSync(reopenTempDir, { recursive: true, force: true });
+      });
+      seedTeam(hReopen.rawDb, 'team-3b-reopen', 'lead-3b-reopen', [
+        { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+        { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+        { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
+      ]);
+      await hReopen.hub.setTeamLinks({
+        teamId: 'team-3b-reopen',
+        actor: 'lead',
+        changes: [
+          { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
+          { memberASessionId: 'sess-a', memberBSessionId: 'sess-c', action: 'connect' },
+        ],
+      });
+      hReopen.setBusy('sess-b', true);
+      hReopen.setBusy('sess-c', true);
+      const mDisc = await hReopen.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-b',
+        requestId: 'r3b-reopen-disc',
+        body: 'DESKTOP_REOPEN_DISC',
+      });
+      const mArch = await hReopen.hub.sendPeerMessage({
+        senderSessionId: 'sess-a',
+        recipientSessionId: 'sess-c',
+        requestId: 'r3b-reopen-arch',
+        body: 'DESKTOP_REOPEN_ARCH',
+      });
+      expect(mDisc.ok && mArch.ok).toBe(true);
+      if (!mDisc.ok || !mArch.ok) throw new Error('expected mDisc & mArch ok');
+      await awaitAgentInputQueueSnapshotPersistence('sess-b');
+      await awaitAgentInputQueueSnapshotPersistence('sess-c');
+      hReopen.setBusy('sess-b', false);
+      hReopen.setBusy('sess-c', false);
+      await settleUntil(() => confirmFailed >= 2, 'desktop confirm failures observed');
+      await awaitAgentInputQueueSnapshotPersistence('sess-b');
+      await awaitAgentInputQueueSnapshotPersistence('sess-c');
+      await hReopen.dispose(false);
+      reopenDisposed = true;
+
+      const hAfterReopen = createDesktopHubHarness({ dbPath: reopenDbPath, omitVoidNoticeCallback });
+      activeDisposers.push(() => hAfterReopen.dispose(false));
+      await hAfterReopen.hub.setTeamLinks({
+        teamId: 'team-3b-reopen',
+        actor: 'user',
+        changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+      });
+      await hAfterReopen.hub.handleWorkerArchivedOrRemoved({
+        teamId: 'team-3b-reopen',
+        workerSessionId: 'sess-c',
+      });
+      const rowDisc = await readMessageRecord(hAfterReopen.store, {
+        teamId: 'team-3b-reopen',
+        messageId: mDisc.message.id,
+        callerSessionId: 'sess-a',
+        callerRole: 'worker',
+      });
+      const rowArch = await readMessageRecord(hAfterReopen.store, {
+        teamId: 'team-3b-reopen',
+        messageId: mArch.message.id,
+        callerSessionId: 'sess-a',
+        callerRole: 'worker',
+      });
+      expect(rowDisc.message?.deliveryStatus).toBe('uncertain');
+      expect(rowArch.message?.deliveryStatus).toBe('uncertain');
+      expect(rowDisc.message?.voidNotifiedAt).toBeNull();
+      expect(rowArch.message?.voidNotifiedAt).toBeNull();
+      expect(hAfterReopen.voidNotices).toHaveLength(0);
+      expect(await hAfterReopen.store.listPendingVoidNotices({ teamId: 'team-3b-reopen' })).toHaveLength(0);
+    }
+
+    let archReceived = false;
+    const archGate = createDeferred();
+    const hPrepArch = createDesktopHubHarness({
+      omitVoidNoticeCallback: true,
+      onAfterFakeReceive: async (ch, sid) => {
+        if (ch === 'turn' && sid === 'sess-d') {
+          archReceived = true;
+          await archGate.promise;
+        }
+      },
+    });
+    activeDisposers.push(() => hPrepArch.dispose(true));
+    seedTeam(hPrepArch.rawDb, 'team-3b-arch', 'lead-3b-arch', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+      { workerId: 'w-c', sessionId: 'sess-c', label: 'Carol' },
+      { workerId: 'w-d', sessionId: 'sess-d', label: 'Dave' },
+    ]);
+    await hPrepArch.hub.setTeamLinks({
+      teamId: 'team-3b-arch',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' },
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-c', action: 'connect' },
+        { memberASessionId: 'sess-a', memberBSessionId: 'sess-d', action: 'connect' },
+      ],
+    });
+    hPrepArch.setBusy('sess-b', true);
+    hPrepArch.setBusy('sess-c', true);
+    hPrepArch.setBusy('sess-d', true);
+    const mPrep = await hPrepArch.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'r3b-prep-row',
+      body: 'DESKTOP_PREPARING_USER_ROW',
+    });
+    const mSenderArch = await hPrepArch.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-c',
+      requestId: 'r3b-sender-arch',
+      body: 'DESKTOP_SENDER_ARCHIVED_VOID',
+    });
+    const mInFlightArch = await hPrepArch.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-d',
+      requestId: 'r3b-inflight-arch',
+      body: 'DESKTOP_INFLIGHT_ARCHIVE_PROTECTED',
+    });
+    expect(mPrep.ok && mSenderArch.ok && mInFlightArch.ok).toBe(true);
+    if (!mPrep.ok || !mSenderArch.ok || !mInFlightArch.ok) throw new Error('expected messages ok');
+    await awaitAgentInputQueueSnapshotPersistence('sess-b');
+    await awaitAgentInputQueueSnapshotPersistence('sess-c');
+    await awaitAgentInputQueueSnapshotPersistence('sess-d');
+
+    hPrepArch.rawDb
+      .prepare(`INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`)
+      .run(randomUUID(), mPrep.message.id, 'sess-b', 'DESKTOP_PREPARING_USER_ROW', Date.now());
+    await hPrepArch.hub.setTeamLinks({
+      teamId: 'team-3b-arch',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'disconnect' }],
+    });
+    const prepRow = await readMessageRecord(hPrepArch.store, {
+      teamId: 'team-3b-arch',
+      messageId: mPrep.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(prepRow.message?.deliveryStatus).toBe('uncertain');
+    expect((await hPrepArch.store.listPendingVoidNotices({ teamId: 'team-3b-arch' })).filter((r) => r.id === mPrep.message.id)).toHaveLength(0);
+
+    hPrepArch.setBusy('sess-d', false);
+    let archInterim = '';
+    try {
+      await settleUntil(() => archReceived, 'desktop archive in-flight turn received');
+      await hPrepArch.hub.handleWorkerArchivedOrRemoved({
+        teamId: 'team-3b-arch',
+        workerSessionId: 'sess-d',
+      });
+      archInterim = (
+        hPrepArch.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(mInFlightArch.message.id) as {
+          delivery_status: string;
+        }
+      ).delivery_status;
+    } finally {
+      archGate.resolve();
+    }
+    await settleUntil(
+      () =>
+        (
+          hPrepArch.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(mInFlightArch.message.id) as {
+            delivery_status: string;
+          }
+        ).delivery_status === 'accepted',
+      'desktop archive in-flight turn confirmed accepted',
+    );
+    expect(archInterim).toBe('queued');
+    expect((await hPrepArch.store.listPendingVoidNotices({ teamId: 'team-3b-arch' })).filter((r) => r.id === mInFlightArch.message.id)).toHaveLength(0);
+
+    await hPrepArch.hub.handleWorkerArchivedOrRemoved({
+      teamId: 'team-3b-arch',
+      workerSessionId: 'sess-a',
+    });
+    const senderArchRow = await readMessageRecord(hPrepArch.store, {
+      teamId: 'team-3b-arch',
+      messageId: mSenderArch.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(senderArchRow.message?.deliveryStatus).toBe('voided_disconnected');
+    expect((await hPrepArch.store.listPendingVoidNotices({ teamId: 'team-3b-arch' })).filter((r) => r.id === mSenderArch.message.id)).toHaveLength(1);
   });
 });

@@ -236,6 +236,10 @@ export interface OrcaPeerCollabHub {
     errorCode?: string;
     errorMessage?: string;
   }): Promise<void>;
+  reconcileUndispatchedPeerMessage(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
+  }): Promise<void>;
   flushPendingVoidNotices(params?: {
     teamId?: string;
     limit?: number;
@@ -294,7 +298,39 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     string,
     { messageId: string; mergedMessageIds?: string[]; confirmedAt: number }
   >();
+  const inFlightPeerDispatches = new Set<string>();
   const inFlightVoidNoticeIds = new Set<string>();
+
+  async function collectDisconnectQueueEvidence(sessionIds: Iterable<string>): Promise<{
+    excludeMessageIds: string[];
+    confirmedQueuedMessageIds: string[];
+  }> {
+    const uniqueSessions = [...new Set(sessionIds)].filter((sid) => typeof sid === 'string' && sid.length > 0);
+    if (deps.awaitQueuePersistence) {
+      for (const sid of uniqueSessions) {
+        await deps.awaitQueuePersistence(sid).catch(() => undefined);
+      }
+    }
+    const exclude = new Set<string>([...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches]);
+    const confirmedQueued = new Set<string>();
+    const coordinator = deps.getCoordinator();
+    if (coordinator) {
+      for (const sid of uniqueSessions) {
+        for (const id of coordinator.getInFlightPeerDeliveryClientIds(sid)) {
+          exclude.add(id);
+        }
+        const plain = coordinator.getPlainQueuedPeerDeliveryClientIds(sid);
+        if (plain) {
+          for (const id of plain) confirmedQueued.add(id);
+        }
+      }
+    }
+    for (const id of exclude) confirmedQueued.delete(id);
+    return {
+      excludeMessageIds: [...exclude],
+      confirmedQueuedMessageIds: [...confirmedQueued],
+    };
+  }
 
   async function flushPendingDeliveryConfirmations(): Promise<void> {
     if (pendingDeliveryConfirmations.size === 0) return;
@@ -351,6 +387,30 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         now: now(),
       });
     } catch {
+    }
+  }
+
+  async function reconcileUndispatchedPeerMessage(params: {
+    sessionId: string;
+    item: AgentInputQueuedMessage;
+  }): Promise<void> {
+    if (!checkEnabled() || !isOrcaPeerDeliveryItem(params.item)) return;
+    const candidateIds = new Set<string>([peerMessageIdOf(params.item)]);
+    for (const absorbedId of params.item.mergedDeliveryClientIds ?? []) {
+      if (absorbedId) candidateIds.add(absorbedId);
+    }
+    const voidedMessages: OrcaTeamMessageRecord[] = [];
+    for (const id of candidateIds) {
+      if (pendingDeliveryConfirmations.has(id) || inFlightPeerDispatches.has(id)) continue;
+      try {
+        const voided = await deps.store.voidIfLinkStale({ messageId: id, now: now() });
+        if (voided) voidedMessages.push(voided);
+      } catch {
+      }
+    }
+    if (voidedMessages.length > 0) {
+      discardFromCoordinator(params.sessionId, params.item.clientId);
+      await emitVoidNoticesOnce(voidedMessages);
     }
   }
 
@@ -470,12 +530,25 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       }
     }
     await flushPendingDeliveryConfirmations();
+    const disconnectedSessions = new Set<string>();
+    for (const change of params.changes) {
+      if (change.action === 'disconnect') {
+        disconnectedSessions.add(change.memberASessionId);
+        disconnectedSessions.add(change.memberBSessionId);
+      }
+    }
+    const disconnectEvidence = disconnectedSessions.size > 0
+      ? await collectDisconnectQueueEvidence(disconnectedSessions)
+      : { excludeMessageIds: [...pendingDeliveryConfirmations.keys(), ...inFlightPeerDispatches], confirmedQueuedMessageIds: [] };
     const res = await deps.store.setLinksBatch({
       teamId: params.teamId,
       actor: params.actor,
       changes: params.changes,
-      ...(pendingDeliveryConfirmations.size > 0
-        ? { excludeMessageIds: [...pendingDeliveryConfirmations.keys()] }
+      ...(disconnectEvidence.excludeMessageIds.length > 0
+        ? { excludeMessageIds: disconnectEvidence.excludeMessageIds }
+        : {}),
+      ...(disconnectEvidence.confirmedQueuedMessageIds.length > 0
+        ? { confirmedQueuedMessageIds: disconnectEvidence.confirmedQueuedMessageIds }
         : {}),
       now: now(),
     });
@@ -615,21 +688,27 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       };
     }
 
-    const dispatchResult = await deps.dispatchPeerMessage({
-      targetSessionId: params.recipientSessionId,
-      senderSessionId: params.senderSessionId,
-      senderWorkerId: senderCtx.workerId,
-      senderLabel: senderCtx.workerLabel ?? params.senderSessionId,
-      messageId: reservedMsg.id,
-      linkEpoch: reservedMsg.linkEpoch!,
-      messageKind,
-      expectsReply,
-      ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
-      ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
-      ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
-      body,
-      delivery,
-    });
+    inFlightPeerDispatches.add(reservedMsg.id);
+    let dispatchResult: Awaited<ReturnType<OrcaPeerCollabHubDeps['dispatchPeerMessage']>>;
+    try {
+      dispatchResult = await deps.dispatchPeerMessage({
+        targetSessionId: params.recipientSessionId,
+        senderSessionId: params.senderSessionId,
+        senderWorkerId: senderCtx.workerId,
+        senderLabel: senderCtx.workerLabel ?? params.senderSessionId,
+        messageId: reservedMsg.id,
+        linkEpoch: reservedMsg.linkEpoch!,
+        messageKind,
+        expectsReply,
+        ...(replyToMessageIds.length ? { replyToMessageIds } : {}),
+        ...(params.correctsMessageId ? { correctsMessageId: params.correctsMessageId } : {}),
+        ...(params.assignmentId !== undefined ? { assignmentId: params.assignmentId } : {}),
+        body,
+        delivery,
+      });
+    } finally {
+      inFlightPeerDispatches.delete(reservedMsg.id);
+    }
 
     if (dispatchResult.ok) {
       const nextStatus =
@@ -666,6 +745,22 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
       } catch (err) {
         if (nextStatus !== 'accepted') throw err;
         finalMsg = { ...reservedMsg, deliveryStatus: 'accepted', updatedAt: confirmedAt };
+      }
+      if (nextStatus === 'queued') {
+        const staleVoided = await deps.store.voidIfLinkStale({
+          messageId: reservedMsg.id,
+          now: now(),
+        }).catch(() => null);
+        if (staleVoided) {
+          discardFromCoordinator(params.recipientSessionId, reservedMsg.id);
+          await emitVoidNoticesOnce([staleVoided]);
+          return {
+            ok: false as const,
+            errorCode: staleVoided.errorCode ?? 'LINK_DISCONNECTED',
+            message: staleVoided.errorMessage ?? 'Peer link was disconnected',
+            record: staleVoided,
+          };
+        }
       }
       if (nextStatus === 'uncertain') {
         return {
@@ -1250,13 +1345,20 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     await flushPendingDeliveryConfirmations();
     const teamId = params.teamId ?? (await deps.resolveTeamContext(params.workerSessionId))?.teamId;
     if (!teamId) return { voidedMessages: [] };
+    const roster = await deps.resolveTeamById(teamId).catch(() => null);
+    const affectedSessions = new Set<string>([params.workerSessionId]);
+    if (roster) {
+      for (const worker of roster.workers) affectedSessions.add(worker.sessionId);
+    }
+    const evidence = await collectDisconnectQueueEvidence(affectedSessions);
     const voidedMessages = await deps.store.voidPendingForMember({
       teamId,
       memberSessionId: params.workerSessionId,
       reasonCode: params.reasonCode ?? 'MEMBER_ARCHIVED',
       reasonMessage: params.reasonMessage ?? 'Peer worker was archived or removed',
-      ...(pendingDeliveryConfirmations.size > 0
-        ? { excludeMessageIds: [...pendingDeliveryConfirmations.keys()] }
+      ...(evidence.excludeMessageIds.length > 0 ? { excludeMessageIds: evidence.excludeMessageIds } : {}),
+      ...(evidence.confirmedQueuedMessageIds.length > 0
+        ? { confirmedQueuedMessageIds: evidence.confirmedQueuedMessageIds }
         : {}),
       now: now(),
     });
@@ -1359,6 +1461,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     validatePeerDequeue,
     confirmPeerMessageDelivered,
     markPeerMessageUncertain,
+    reconcileUndispatchedPeerMessage,
     flushPendingVoidNotices,
     handleWorkerArchivedOrRemoved,
     listTeamMessages,

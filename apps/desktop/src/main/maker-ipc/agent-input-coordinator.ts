@@ -691,6 +691,7 @@ export interface AgentInputCoordinatorDeps {
   onSteerAccepted?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerSteerUncertain?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   onPeerSteerReconciled?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
+  onPeerDeliveryNotHandedOff?: (sessionId: string, item: AgentInputQueuedMessage) => void | Promise<void>;
   workerInputs?: WeakSet<object>;
   bindSchedulerRetryDispatch?: (sessionId: string, runId: string, attemptToken: number, clientId: string,
     autoResume: boolean, turn: { sessionInstanceId: string; turnGeneration: number }) => (() => void) | undefined;
@@ -1545,6 +1546,7 @@ export class AgentInputCoordinator {
   }>();
   private static readonly IDLE_HEAD_MS = 60_000;
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
+  private readonly inFlightPeerSteerClientIds = new Map<string, Map<string, number>>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
@@ -2109,6 +2111,98 @@ export class AgentInputCoordinator {
       pendingQueue: [...state.pendingQueue],
       steeringQueueClientIds: [...state.steeringQueueClientIds],
     };
+  }
+
+  private collectPeerItemClientIds(
+    item: AgentInputQueuedMessage | null | undefined,
+    out: Set<string>,
+  ): void {
+    if (!item || !isOrcaPeerDeliveryItem(item)) return;
+    out.add(item.clientId);
+    const msgId = item.orcaPeerDelivery?.teamMessageId;
+    if (typeof msgId === 'string' && msgId) out.add(msgId);
+    if (Array.isArray(item.mergedDeliveryClientIds)) {
+      for (const id of item.mergedDeliveryClientIds) {
+        if (typeof id === 'string' && id) out.add(id);
+      }
+    }
+  }
+
+  private markInFlightPeerSteer(sessionId: string, item: AgentInputQueuedMessage): void {
+    if (!isOrcaPeerDeliveryItem(item)) return;
+    const ids = new Set<string>();
+    this.collectPeerItemClientIds(item, ids);
+    let counts = this.inFlightPeerSteerClientIds.get(sessionId);
+    if (!counts) {
+      counts = new Map<string, number>();
+      this.inFlightPeerSteerClientIds.set(sessionId, counts);
+    }
+    for (const id of ids) {
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+  }
+
+  private clearInFlightPeerSteer(sessionId: string, item: AgentInputQueuedMessage): void {
+    if (!isOrcaPeerDeliveryItem(item)) return;
+    const counts = this.inFlightPeerSteerClientIds.get(sessionId);
+    if (!counts) return;
+    const ids = new Set<string>();
+    this.collectPeerItemClientIds(item, ids);
+    for (const id of ids) {
+      const next = (counts.get(id) ?? 0) - 1;
+      if (next <= 0) counts.delete(id);
+      else counts.set(id, next);
+    }
+    if (counts.size === 0) this.inFlightPeerSteerClientIds.delete(sessionId);
+  }
+
+  getInFlightPeerDeliveryClientIds(sessionId: string): string[] {
+    const state = this.states.get(sessionId);
+    const ids = new Set<string>();
+    const steerCounts = this.inFlightPeerSteerClientIds.get(sessionId);
+    if (steerCounts) {
+      for (const id of steerCounts.keys()) ids.add(id);
+    }
+    if (state) {
+      if (state.activeTurn?.sendStarted) {
+        for (const member of state.activeTurn.batchItems ?? (state.activeTurn.item ? [state.activeTurn.item] : [])) {
+          this.collectPeerItemClientIds(member, ids);
+        }
+      }
+      for (const item of state.directSteeringItems) {
+        this.collectPeerItemClientIds(item, ids);
+      }
+      for (const item of state.pendingQueue) {
+        if (isUncertainPeerSteerItem(item) || state.steeringQueueClientIds.includes(item.clientId)) {
+          this.collectPeerItemClientIds(item, ids);
+        }
+      }
+    }
+    return [...ids];
+  }
+
+  getPlainQueuedPeerDeliveryClientIds(sessionId: string): string[] | null {
+    if (!this.restoredQueueSessions.has(sessionId)) return null;
+    const state = this.states.get(sessionId);
+    if (!state) return [];
+    const inFlight = new Set(this.getInFlightPeerDeliveryClientIds(sessionId));
+    const ids = new Set<string>();
+    const addIfPlain = (item: AgentInputQueuedMessage | null | undefined): void => {
+      if (!item || !isOrcaPeerDeliveryItem(item)) return;
+      if (isUncertainPeerSteerItem(item)) return;
+      if (this.orcaBatchDispatch.has(item)) return;
+      if (this.acceptedHistoryReplays.has(item)) return;
+      if (inFlight.has(item.clientId) || state.steeringQueueClientIds.includes(item.clientId)) return;
+      this.collectPeerItemClientIds(item, ids);
+    };
+    if (state.activeTurn && !state.activeTurn.sendStarted && !state.activeTurn.persisted) {
+      for (const member of state.activeTurn.batchItems ?? (state.activeTurn.item ? [state.activeTurn.item] : [])) {
+        addIfPlain(member);
+      }
+    }
+    for (const item of state.pendingQueue) addIfPlain(item);
+    for (const entry of state.unsentInputs.values()) addIfPlain(entry.item);
+    return [...ids];
   }
 
   getQueueInspection(sessionId: string): SessionQueueInspectionEntry[] {
@@ -4103,8 +4197,16 @@ export class AgentInputCoordinator {
     const createdAt = new Date().toISOString();
     const steerGeneration = state.generation;
     const steerRequestToken = this.beginSteerRequest(sessionId, item.clientId);
+    let markedInFlightPeerSteer = false;
     const finishSteerRequest = (result: boolean): boolean => {
+      if (markedInFlightPeerSteer) {
+        markedInFlightPeerSteer = false;
+        this.clearInFlightPeerSteer(sessionId, item);
+      }
       this.settleSteerRequest(sessionId, item.clientId, steerRequestToken);
+      if (!result && !observation.uncertainIsolated && isOrcaPeerDeliveryItem(item)) {
+        void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, item)).catch(() => undefined);
+      }
       return result;
     };
     const steerOwnerTurn = state.activeTurn;
@@ -4403,6 +4505,10 @@ export class AgentInputCoordinator {
       });
       attemptedSteer = true;
       observation.attempted = true;
+      if (isOrcaPeerDeliveryItem(item)) {
+        markedInFlightPeerSteer = true;
+        this.markInFlightPeerSteer(sessionId, item);
+      }
       await this.deps.steerToAgent(sessionId, steerMessage, {
         [STEER_HANDOFF_PHASE]: handoffPhase,
         ...(opts?.beforeMutation ? { beforeProviderStart: async () => {
@@ -9827,6 +9933,9 @@ export class AgentInputCoordinator {
         if (!stopRequested) {
           this.notifyUndispatchedInputFailure(sessionId, head, latest, 'queue-head');
         }
+        if (!deliveryUncertain && isOrcaPeerDeliveryItem(head)) {
+          void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, head)).catch(() => undefined);
+        }
         return;
       }
       if (head.autoResume) {
@@ -10275,6 +10384,9 @@ export class AgentInputCoordinator {
       }
       if (!cancelledByUserBoundary && !stopRequested) {
         this.notifyUndispatchedInputFailure(sessionId, item, latest, 'queue-head');
+      }
+      if (isOrcaPeerDeliveryItem(item)) {
+        void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, item)).catch(() => undefined);
       }
       return;
     }

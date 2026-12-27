@@ -161,6 +161,7 @@ async function openHostHubEnv(opts = {}) {
   const dispatcher = createOrcaInterAgentDispatcher({
     createId: () => `host-orca-${randomUUID()}`,
     isOrcaPeerCollabEnabled: () => enabled,
+    planOrcaRosterNote: async () => null,
     getLiveSession: (id) => maker.getSession(id) ?? null,
     getSessionMeta: async (id) => ({
       id,
@@ -1804,4 +1805,331 @@ test('3.07-N & 3.03-N review #5: real createHostOrca + createInputQueue delivers
     if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
   }
+});
+
+test('3.04-N & 3.09-N review #3b: Host protects in-flight direct/turn/steer handoffs and reopen-after-confirm-failure across disconnect and archive, while voiding definite failures', async () => {
+  for (const omitVoidNoticeCallback of [true, false]) {
+    const hDirect = await openHostHubEnv({ omitVoidNoticeCallback });
+    seedTeam(hDirect.rawDb, 'team-h3b-dir', 'lead-h3b-dir', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+    ]);
+    await hDirect.hub.setTeamLinks({
+      teamId: 'team-h3b-dir',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    const liveDir = await hDirect.maker.createSession({
+      id: 'sh-b',
+      agentKind: 'claude-code',
+      workingDir: '/tmp/orca-pr3-host',
+      model: 'claude-sonnet-4-6',
+      permissionMode: 'default',
+    });
+    const origDirSend = liveDir.send.bind(liveDir);
+    let dirReceived = false;
+    let releaseDir = null;
+    const dirGate = new Promise((resolve) => {
+      releaseDir = resolve;
+    });
+    liveDir.send = async (payload, sendOpts) => {
+      const receipt = await origDirSend(payload, sendOpts);
+      dirReceived = true;
+      await dirGate;
+      return receipt;
+    };
+    const pendingDirect = hDirect.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'h3b-direct',
+      body: 'HOST_DIRECT_AFTER_RECEIVE',
+    });
+    let dirInterim;
+    let dirPendingBeforeRelease = -1;
+    try {
+      await settleUntil(() => dirReceived, 'host direct fake engine recorded receipt');
+      assert.equal((hDirect.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_DIRECT_AFTER_RECEIVE')), true);
+      const disc = await hDirect.hub.setTeamLinks({
+        teamId: 'team-h3b-dir',
+        actor: 'user',
+        changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'disconnect' }],
+      });
+      assert.equal(disc.ok, true);
+      dirInterim = hDirect.rawDb.prepare(`SELECT id, delivery_status FROM orca_team_messages WHERE request_id = 'h3b-direct'`).get();
+      dirPendingBeforeRelease = (await hDirect.store.listPendingVoidNotices({ teamId: 'team-h3b-dir' })).length;
+    } finally {
+      releaseDir?.();
+    }
+    const dirOut = await pendingDirect;
+    assert.equal(dirOut.ok, true);
+    assert.equal(dirOut.dispatchMode, 'dispatched');
+    assert.notEqual(dirInterim.delivery_status, 'voided_disconnected');
+    assert.equal(dirPendingBeforeRelease, 0);
+    assert.equal(hDirect.voidNotices.filter((n) => n.messageId === dirInterim.id).length, 0);
+    const dirFinal = await hDirect.store.getMessageById({ teamId: 'team-h3b-dir', messageId: dirInterim.id, callerSessionId: 'sh-a', callerRole: 'worker' });
+    assert.equal(dirFinal.message?.deliveryStatus, 'accepted');
+    assert.equal(dirFinal.message?.voidNotifiedAt, null);
+  }
+
+  for (const channel of ['turn', 'steer']) {
+    for (const omitVoidNoticeCallback of [true, false]) {
+      const h = await openHostHubEnv({ omitVoidNoticeCallback });
+      seedTeam(h.rawDb, 'team-h3b-inf', 'lead-h3b-inf', [
+        { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+        { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      ]);
+      await h.hub.setTeamLinks({
+        teamId: 'team-h3b-inf',
+        actor: 'lead',
+        changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+      });
+      const liveB = channel === 'steer' ? await h.startBusyTurn('sh-b') : (await h.setBusy('sh-b', true), h.maker.getSession('sh-b'));
+      const queued = await h.hub.sendPeerMessage({
+        senderSessionId: 'sh-a',
+        recipientSessionId: 'sh-b',
+        requestId: `h3b-${channel}`,
+        body: `HOST_${channel.toUpperCase()}_AFTER_RECEIVE`,
+      });
+      assert.equal(queued.ok, true);
+      assert.equal(queued.dispatchMode, 'queued');
+      await awaitAgentInputQueueSnapshotPersistence('sh-b');
+      const id = queued.message.id;
+      let received = false;
+      let release = null;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      const steeredTexts = [];
+      if (channel === 'turn') {
+        const origSend = liveB.send.bind(liveB);
+        liveB.send = async (payload, sendOpts) => {
+          const r = await origSend(payload, sendOpts);
+          received = true;
+          await gate;
+          return r;
+        };
+      } else {
+        liveB.steer = async (payload) => {
+          steeredTexts.push(typeof payload === 'string' ? payload : JSON.stringify(payload));
+          received = true;
+          await gate;
+        };
+      }
+      const actionPromise =
+        channel === 'steer'
+          ? h.coordinator.steerControlInputWithOutcome('sh-b', { queuedClientId: id }, { session: liveB, turnGeneration: liveB.getTurnGeneration?.() ?? 0 })
+          : h.setBusy('sh-b', false);
+      let interimStatus = '';
+      let pendingDuringFlight = -1;
+      try {
+        await settleUntil(() => received, `host ${channel} recorded receipt`);
+        if (channel === 'turn') {
+          assert.equal((h.deliveredTurns.get('sh-b') ?? []).some((t) => t.text.includes('HOST_TURN_AFTER_RECEIVE')), true);
+        } else {
+          assert.equal(steeredTexts.some((t) => t.includes('HOST_STEER_AFTER_RECEIVE')), true);
+        }
+        const disc = await h.hub.setTeamLinks({
+          teamId: 'team-h3b-inf',
+          actor: 'user',
+          changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'disconnect' }],
+        });
+        assert.equal(disc.ok, true);
+        interimStatus = h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id).delivery_status;
+        pendingDuringFlight = (await h.store.listPendingVoidNotices({ teamId: 'team-h3b-inf' })).filter((r) => r.id === id).length;
+      } finally {
+        release?.();
+      }
+      await actionPromise;
+      await settleUntil(
+        () => h.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id).delivery_status === 'accepted',
+        `host ${channel} confirmed accepted`,
+      );
+      assert.notEqual(interimStatus, 'voided_disconnected');
+      assert.equal(pendingDuringFlight, 0);
+      assert.equal(h.voidNotices.filter((n) => n.messageId === id).length, 0);
+      assert.equal((await h.store.listPendingVoidNotices({ teamId: 'team-h3b-inf' })).filter((r) => r.id === id).length, 0);
+    }
+  }
+
+  for (const channel of ['turn', 'steer']) {
+    const hFail = await openHostHubEnv({});
+    seedTeam(hFail.rawDb, 'team-h3b-fail', 'lead-h3b-fail', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+    ]);
+    await hFail.hub.setTeamLinks({
+      teamId: 'team-h3b-fail',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+    });
+    const liveB = channel === 'steer' ? await hFail.startBusyTurn('sh-b') : (await hFail.setBusy('sh-b', true), hFail.maker.getSession('sh-b'));
+    const qFail = await hFail.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: `h3b-fail-${channel}`,
+      body: `HOST_EXPLICIT_REJECT_${channel.toUpperCase()}`,
+    });
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    const id = qFail.message.id;
+    let entered = false;
+    let release = null;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    if (channel === 'turn') {
+      liveB.send = async () => {
+        entered = true;
+        await gate;
+        throw new Error('HOST_EXPLICIT_LAUNCH_REJECTED');
+      };
+    } else {
+      liveB.steer = async () => {
+        entered = true;
+        await gate;
+        throw Object.assign(new Error('[STEER_REJECTED] engine rejected steer'), { code: 'STEER_REJECTED' });
+      };
+    }
+    const pending =
+      channel === 'steer'
+        ? hFail.coordinator.steerControlInputWithOutcome('sh-b', { queuedClientId: id }, { session: liveB, turnGeneration: liveB.getTurnGeneration?.() ?? 0 })
+        : hFail.setBusy('sh-b', false);
+    let interimStatus = '';
+    try {
+      await settleUntil(() => entered, `host reject ${channel} entered`);
+      await hFail.hub.setTeamLinks({
+        teamId: 'team-h3b-fail',
+        actor: 'user',
+        changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'disconnect' }],
+      });
+      interimStatus = hFail.rawDb.prepare(`SELECT delivery_status FROM orca_team_messages WHERE id = ?`).get(id).delivery_status;
+    } finally {
+      release?.();
+    }
+    await pending;
+    await settleUntil(
+      () => {
+        const row = hFail.rawDb.prepare(`SELECT delivery_status, void_notified_at FROM orca_team_messages WHERE id = ?`).get(id);
+        return row.delivery_status === 'voided_disconnected' && row.void_notified_at !== null;
+      },
+      `host definite fail ${channel} settled voided_disconnected and notified`,
+    );
+    assert.notEqual(interimStatus, 'voided_disconnected');
+    assert.equal(hFail.voidNotices.filter((n) => n.messageId === id).length, 1);
+    assert.equal(hFail.coordinator.hasPendingQueueItem('sh-b', id), false);
+  }
+
+  for (const omitVoidNoticeCallback of [true, false]) {
+    let confirmFailed = 0;
+    const hReopen = await openHostHubEnv({
+      omitVoidNoticeCallback,
+      onWrapTx: (txArgs) => {
+        if (txArgs.action === 'finalizeDelivery' && txArgs.nextStatus === 'accepted') {
+          confirmFailed += 1;
+          throw new Error('HOST_CONFIRM_BUSY');
+        }
+      },
+    });
+    seedTeam(hReopen.rawDb, 'team-h3b-reopen', 'lead-h3b-reopen', [
+      { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+      { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+      { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+    ]);
+    await hReopen.hub.setTeamLinks({
+      teamId: 'team-h3b-reopen',
+      actor: 'lead',
+      changes: [
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+        { memberASessionId: 'sh-a', memberBSessionId: 'sh-c', action: 'connect' },
+      ],
+    });
+    await hReopen.setBusy('sh-b', true);
+    await hReopen.setBusy('sh-c', true);
+    const mDisc = await hReopen.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-b',
+      requestId: 'h3b-reopen-disc',
+      body: 'HOST_REOPEN_CONFIRM_FAIL_DISC',
+    });
+    const mArch = await hReopen.hub.sendPeerMessage({
+      senderSessionId: 'sh-a',
+      recipientSessionId: 'sh-c',
+      requestId: 'h3b-reopen-arch',
+      body: 'HOST_REOPEN_CONFIRM_FAIL_ARCH',
+    });
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    await awaitAgentInputQueueSnapshotPersistence('sh-c');
+    await hReopen.setBusy('sh-b', false);
+    await hReopen.setBusy('sh-c', false);
+    await settleUntil(() => confirmFailed >= 2, 'host confirm failures recorded');
+    await awaitAgentInputQueueSnapshotPersistence('sh-b');
+    await awaitAgentInputQueueSnapshotPersistence('sh-c');
+    const { profileDir, ownerId } = hReopen;
+    await hReopen.closeWithoutDelete();
+
+    const hReopened = await openHostHubEnv({ profileDir, ownerId, omitVoidNoticeCallback });
+    await hReopened.inputQueue.ensureQueueRestored('sh-b');
+    await hReopened.inputQueue.ensureQueueRestored('sh-c');
+    await hReopened.hub.setTeamLinks({
+      teamId: 'team-h3b-reopen',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'disconnect' }],
+    });
+    await hReopened.hub.handleWorkerArchivedOrRemoved({
+      teamId: 'team-h3b-reopen',
+      workerSessionId: 'sh-c',
+    });
+    const rowDisc = await hReopened.store.getMessageById({ teamId: 'team-h3b-reopen', messageId: mDisc.message.id, callerSessionId: 'sh-a', callerRole: 'worker' });
+    const rowArch = await hReopened.store.getMessageById({ teamId: 'team-h3b-reopen', messageId: mArch.message.id, callerSessionId: 'sh-a', callerRole: 'worker' });
+    assert.equal(rowDisc.message?.deliveryStatus, 'uncertain');
+    assert.equal(rowArch.message?.deliveryStatus, 'uncertain');
+    assert.equal(hReopened.voidNotices.length, 0);
+    assert.equal((await hReopened.store.listPendingVoidNotices({ teamId: 'team-h3b-reopen' })).length, 0);
+  }
+
+  const hPrep = await openHostHubEnv({ omitVoidNoticeCallback: true });
+  seedTeam(hPrep.rawDb, 'team-h3b-prep', 'lead-h3b-prep', [
+    { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+    { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+    { workerId: 'wh-c', sessionId: 'sh-c', label: 'Carol' },
+  ]);
+  await hPrep.hub.setTeamLinks({
+    teamId: 'team-h3b-prep',
+    actor: 'lead',
+    changes: [
+      { memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' },
+      { memberASessionId: 'sh-a', memberBSessionId: 'sh-c', action: 'connect' },
+    ],
+  });
+  await hPrep.setBusy('sh-b', true);
+  await hPrep.setBusy('sh-c', true);
+  const mPrep = await hPrep.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3b-prep-user-row',
+    body: 'HOST_PREPARING_ROW_ONLY',
+  });
+  const mQueuedForSenderArch = await hPrep.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-c',
+    requestId: 'h3b-sender-arch',
+    body: 'HOST_SENDER_ARCHIVE_VOID',
+  });
+  await awaitAgentInputQueueSnapshotPersistence('sh-b');
+  await awaitAgentInputQueueSnapshotPersistence('sh-c');
+  hPrep.rawDb
+    .prepare(`INSERT OR IGNORE INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`)
+    .run(randomUUID(), mPrep.message.id, 'sh-b', 'HOST_PREPARING_ROW_ONLY', Date.now());
+  await hPrep.hub.setTeamLinks({
+    teamId: 'team-h3b-prep',
+    actor: 'user',
+    changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'disconnect' }],
+  });
+  const prepRow = await hPrep.store.getMessageById({ teamId: 'team-h3b-prep', messageId: mPrep.message.id, callerSessionId: 'sh-a', callerRole: 'worker' });
+  assert.equal(prepRow.message?.deliveryStatus, 'uncertain');
+  assert.equal((await hPrep.store.listPendingVoidNotices({ teamId: 'team-h3b-prep' })).filter((r) => r.id === mPrep.message.id).length, 0);
+
+  await hPrep.hub.handleWorkerArchivedOrRemoved({ teamId: 'team-h3b-prep', workerSessionId: 'sh-a' });
+  const senderArchRow = await hPrep.store.getMessageById({ teamId: 'team-h3b-prep', messageId: mQueuedForSenderArch.message.id, callerSessionId: 'sh-a', callerRole: 'worker' });
+  assert.equal(senderArchRow.message?.deliveryStatus, 'voided_disconnected');
+  assert.equal((await hPrep.store.listPendingVoidNotices({ teamId: 'team-h3b-prep' })).filter((r) => r.id === mQueuedForSenderArch.message.id).length, 1);
 });
