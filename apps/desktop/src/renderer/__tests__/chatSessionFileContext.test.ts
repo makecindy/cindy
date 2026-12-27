@@ -199,6 +199,20 @@ describe('collectSessionImageSrcs 与渲染改写同源契约', () => {
     ]);
   });
 
+  it('加载不了的中转地址不进图集', () => {
+    const pending = [{
+      type: 'message',
+      key: 'u2',
+      message: {
+        clientId: 'u2',
+        role: 'user',
+        content: 'hi',
+        images: [{ url: 'cindy-oss-attach://m/pending' }, { url: 'xdt-image://sess/up.png' }],
+      } as never,
+    }] satisfies RenderItem[];
+    expect(collectSessionImageSrcs(pending, undefined).map((g) => g.src)).toEqual(['xdt-image://sess/up.png']);
+  });
+
   it('device 远程会话输出与 rewriteToRemoteMediaOrigin 逐条一致(lightbox src 匹配前提)', () => {
     const origin: RemoteMediaOrigin = { kind: 'device', deviceId: 'dev-A' };
     const out = collectSessionImageSrcs(items, origin).map((g) => g.src);
