@@ -126,7 +126,7 @@ export class InboxFactsCache {
       this.entries.set(id, { stamp: read.stale ? null : read.stamp, facts });
     }
     if ('error' in outcome) this.failed(outcome.error, ids.length, owned > 0);
-    else this.succeeded();
+    else if (this.succeeded()) changed = true;
     if (changed) this.deps.onChanged();
     this.flush();
   }
@@ -151,12 +151,13 @@ export class InboxFactsCache {
     this.retryTimer.unref?.();
   }
 
-  private succeeded(): void {
-    if (!this.failures || this.failedIds.size) return;
+  private succeeded(): boolean {
+    if (!this.failures || this.failedIds.size) return false;
     const attempts = this.failures;
     this.failures = 0;
     this.failureLoggedAt.clear();
     this.deps.onReadRecovered({ attempts });
+    return true;
   }
 
   private forgetSettledFailures(): void {

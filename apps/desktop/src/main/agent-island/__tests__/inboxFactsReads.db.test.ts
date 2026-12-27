@@ -239,8 +239,9 @@ describe('inbox facts reads under database load', () => {
     expect(sent).toBeLessThanOrEqual(20);
   });
 
-  it('asks for a fresh overview once the database recovers, even if the facts did not change', async () => {
+  it.each([false, true])('asks for a fresh overview once when the database recovers (facts changed: %s)', async (factsChanged) => {
     await loadAll();
+    if (factsChanged) archive('task-0');
     refuse = true;
     service.handleScheduleEvent({ type: 'changed', scheduleId: 'schedule' });
     unread();
