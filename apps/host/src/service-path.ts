@@ -21,7 +21,8 @@ function loginShellPath(shell: string, env: NodeJS.ProcessEnv, timeoutMs: number
     let output = '';
     const finish = () => {
       clearTimeout(timer);
-      child.stdout.destroy();
+      child.stdout?.destroy();
+      child.unref();
       resolve(output.split(MARK)[1]?.split(':').filter(directory => path.posix.isAbsolute(directory)) ?? []);
     };
     const stop = () => {
@@ -54,6 +55,7 @@ export function withServicePath<T extends AuthAdapter>(adapter: T, ready: Promis
   if (!ready) return adapter;
   return {
     ...adapter,
+    peekState: options => adapter.getState(options),
     async getState(options?: AuthAdapterOptions) {
       await ready;
       return adapter.getState(options);

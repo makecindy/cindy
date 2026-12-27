@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import type { AuthAdapter } from '@cindy/maker-core';
 import { restoreServicePath, withServicePath } from './service-path.js';
 
@@ -45,6 +47,18 @@ test('the PATH is used even when the profile leaves something running', posix, a
   assert.ok(env.PATH!.split(':').includes('/fixture/node/bin'), env.PATH);
 });
 
+test('a shell that is slow to log out does not keep the service running', posix, async t => {
+  const { env, home } = fixture(t, `export PATH="/fixture/node/bin:$PATH"\ntrap 'sleep 20' EXIT\n`);
+  const script = path.join(home, 'read.mjs');
+  fs.writeFileSync(script, `import { restoreServicePath } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, 'service-path.ts')).href)};
+await restoreServicePath(process.env, 'linux', 15_000);
+process.stdout.write(process.env.PATH);`);
+  const started = Date.now();
+  const child = spawnSync(process.execPath, [...process.execArgv.filter(value => !value.startsWith('--test')), script], { env: { ...process.env, ...env }, encoding: 'utf8', timeout: 25_000 });
+  assert.ok(child.stdout.split(':').includes('/fixture/node/bin'), child.stderr);
+  assert.ok(Date.now() - started < 18_000);
+});
+
 test('a login shell that hangs, fails or is missing keeps the service PATH', posix, async t => {
   const hanging = fixture(t, 'echo $$ > "$HOME/pid"\nsleep 20\n');
   await restoreServicePath(hanging.env, 'linux', 1_500);
@@ -71,11 +85,14 @@ test('an inherited user PATH and Windows are left alone without starting a shell
   assert.equal(fs.existsSync(path.join(home, 'started')), false);
 });
 
-test('an engine waits for the PATH before it reads its environment', async () => {
+test('an engine waits for the PATH before it reads its environment, and showing its sign-in state does not', async () => {
   let ready!: () => void;
   const events: string[] = [];
   const adapter = { async getState() { events.push('engine'); return { authenticated: true }; } } as unknown as AuthAdapter;
-  const waiting = withServicePath(adapter, new Promise<void>(resolve => { ready = () => { events.push('path'); resolve(); }; })).getState();
+  const waits = withServicePath(adapter, new Promise<void>(resolve => { ready = () => { events.push('path'); resolve(); }; }));
+  assert.deepEqual(await waits.peekState!(), { authenticated: true });
+  assert.deepEqual(events.splice(0), ['engine']);
+  const waiting = waits.getState();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events, []);
   ready();
