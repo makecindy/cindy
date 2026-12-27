@@ -15,6 +15,7 @@ interface PlanReviewCardsProps {
   onCancel?: (requestId: string) => void;
   onRespond: (requestId: string, approved: boolean, feedback?: string) => void;
   keyboardShortcutsEnabled?: boolean;
+  inputDeviceActionsEnabled?: boolean;
   onPlanContentChange?: (
     requestId: string,
     planFilePath: string,
@@ -35,6 +36,7 @@ export function PlanReviewCards({
   onCancel,
   onRespond,
   keyboardShortcutsEnabled,
+  inputDeviceActionsEnabled,
   onPlanContentChange,
 }: PlanReviewCardsProps) {
   const annotations = pending.annotations ?? EMPTY_PLAN_ANNOTATIONS;
@@ -65,6 +67,7 @@ export function PlanReviewCards({
       />
       <PlanActionCard
         keyboardShortcutsEnabled={keyboardShortcutsEnabled}
+        inputDeviceActionsEnabled={inputDeviceActionsEnabled}
         requestId={pending.requestId}
         submitting={pending.submitting}
         onRespond={onRespond}
