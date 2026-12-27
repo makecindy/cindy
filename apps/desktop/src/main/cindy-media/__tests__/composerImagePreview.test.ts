@@ -31,7 +31,7 @@ afterEach(() => {
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
-async function fixture(width = 960, height = width / 2) {
+async function fixture(width = 1920, height = width / 2) {
   const buffer = await sharp({
     create: { width, height, channels: 4, background: { r: 240, g: 80, b: 40, alpha: 0.5 } },
   }).png().toBuffer();
@@ -46,13 +46,27 @@ it('serves a bounded transparent composer preview and keeps the original bytes a
   expect(response.status).toBe(200);
   expect(response.headers.get('Content-Type')).toBe('image/webp');
   expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({
-    width: 448, height: 224, hasAlpha: true,
+    width: 1024, height: 512, hasAlpha: true,
   });
   expect(h.touch).toHaveBeenCalledWith(hash);
   const original = await handler(new Request(url));
   expect(original.headers.get('Content-Type')).toBe('image/png');
   expect(Buffer.from(await original.arrayBuffer()).equals(buffer)).toBe(true);
   expect((await handler(new Request(preview + '&extra=1'))).status).toBe(403);
+});
+
+it.each([
+  [1600, 900, 1024, 576],
+  [1920, 1080, 1024, 576],
+  [1440, 900, 1024, 640],
+  [1000, 420, 1000, 420],
+  [900, 1600, 576, 1024],
+])('keeps enough pixels for a %ix%i inline image at double display scale', async (width, height, expectedWidth, expectedHeight) => {
+  const { preview } = await fixture(width, height);
+  const response = await handler(new Request(preview));
+  expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({
+    width: expectedWidth, height: expectedHeight,
+  });
 });
 
 it.each([
@@ -84,11 +98,11 @@ it('serves an SVG original without scripts or network access', async () => {
 
 it('leaves small images alone and keeps images viewable when resizing fails', async () => {
   const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp').mockRejectedValue(new Error('decode'));
-  for (const width of [96, 960]) {
+  for (const width of [96, 960, 1920]) {
     const { preview, buffer } = await fixture(width);
     const response = await handler(new Request(preview));
     expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
-    expect(render).toHaveBeenCalledTimes(width === 96 ? 0 : 1);
+    expect(render).toHaveBeenCalledTimes(width === 1920 ? 1 : 0);
   }
 });
 
