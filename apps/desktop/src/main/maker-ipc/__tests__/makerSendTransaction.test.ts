@@ -43,6 +43,7 @@ import { setDownloadedDraftImageReader } from '../draftImageOrigins.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { assertSharedTaskReferences, setSharedTaskQueueReader, sharedTaskOwnedQueueReferences, type SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
+import { forgetNotedChannelSessionsForTest } from '../../im/shared/channelSessionLanes.js';
 import { buildUserMessageAttachmentPayload } from '../../../renderer/lib/messageAttachmentPayload.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
@@ -5092,8 +5093,8 @@ describe('maker SEND transaction', () => {
       };
     }
 
-    async function editableQueue(onTestFinished: (cleanup: () => Promise<void>) => void) {
-      const h = await phoneQueue(onTestFinished);
+    async function editableQueue(onTestFinished: (cleanup: () => Promise<void>) => void, session = createSession()) {
+      const h = await phoneQueue(onTestFinished, {}, session);
       let busy = true;
       const queue = h.createQueue({ isTurnRunning: () => busy });
       const { accept, update } = createInputEditHarness(queue, { materialize: h.normalizer.materializeQueuedOssAttachmentsDeferred });
@@ -5204,7 +5205,7 @@ describe('maker SEND transaction', () => {
       const guest = { sharedTaskId: 'shared', sessionId: '', memberId: 'member', accountId: 'guest', displayName: 'Guest' };
 
       async function guestQueue(onTestFinished: (cleanup: () => Promise<void>) => void) {
-        const h = await editableQueue(onTestFinished);
+        const h = await editableQueue(onTestFinished, createSession({ id: 'shared-phone-image' }));
         h.relay.set(pdfKey, bytes);
         const author = { ...guest, sessionId: h.sid };
         const capture = { author, isCurrent: () => true, authorize: () => true } as unknown as SharedTaskPeerCapture;
@@ -5212,7 +5213,10 @@ describe('maker SEND transaction', () => {
           const item = h.queue.getProjection(sessionId).pendingQueue.find(pending => pending.clientId === clientId);
           return item ? { sessionId, authorAccountId: 'guest', state: 'pending', attachments: item.files } : undefined;
         });
-        onTestFinished(async () => { setSharedTaskQueueReader(null); });
+        onTestFinished(async () => {
+          setSharedTaskQueueReader(null);
+          forgetNotedChannelSessionsForTest();
+        });
         const item = phoneMessage(checkedRef);
         delete item.sourceDevice;
         item.sharedTaskAuthor = author as never;
