@@ -181,16 +181,21 @@ function renderPanelDrag(extra?: ReturnType<typeof createElement>) {
 }
 
 describe('拖拽收尾后整窗仍可点可滚', () => {
-  beforeEach(() => {
+  beforeEach(({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => {
+      try {
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   afterEach(() => {
     try {
       cleanup();
-      vi.runOnlyPendingTimers();
     } finally {
-      vi.useRealTimers();
       document.body.removeAttribute('style');
       document.body.classList.remove('resizing-pane');
       document.documentElement.removeAttribute('style');
