@@ -422,6 +422,21 @@ test('a relayed message keeps its sender and platform, and a guest never speaks 
   assertSlowFsObserved(t);
 });
 
+test('a task inside a project removed from IM is not reached through the project above it', async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('alpha', { imProject: f.alpha }));
+  const nested = path.join(f.alpha, 'nested');
+  await fs.mkdir(nested);
+  f.db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(nested, task.taskId);
+  await f.turn(task.taskId, 'still part of alpha');
+  f.state.removed = { nested };
+  assert.equal(refused(await f.say(task.taskId, 'removed')).code, 'PROJECT_MISMATCH');
+  assert.equal(refused(await f.follow(task.taskId, { imProject: f.alpha })).code, 'PROJECT_MISMATCH');
+  f.state.removed = {};
+  await f.turn(task.taskId, 'added back');
+  assertSlowFsObserved(t);
+});
+
 const unprintable = '\u0001';
 for (const [name, sender, shown] of [
   ['a guest whose nickname shows nothing', { id: 'id-guest', name: unprintable, isOwner: false }, { id: 'id-guest', name: 'id-guest', isOwner: false }],

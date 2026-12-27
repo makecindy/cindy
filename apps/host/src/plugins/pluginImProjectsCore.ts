@@ -85,7 +85,8 @@ export function createHostPluginImProjects(ports: HostPluginImProjectPorts & { a
       alias, approval, source, workingDir,
       permissionMode: () => normalizeImProjectPermissionMode(permission),
       settings: JSON.stringify([source.projectFingerprint(alias), permission]),
-      matches: (task: PluginTaskView) => pluginTaskMatchesImProject(task, workingDir, Object.values(source.projectWorkspaces())),
+      matches: (task: PluginTaskView) => pluginTaskMatchesImProject(task, workingDir,
+        [...Object.values(source.projectWorkspaces()), ...Object.values(source.removedProjects?.() ?? {})]),
     };
   }
 
