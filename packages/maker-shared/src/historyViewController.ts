@@ -380,6 +380,10 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     this.publish({ ...cached, loading: this.state.loading, error: this.state.error, stale: true }, 'cache');
   }
 
+  private retainedItems(): HistoryViewItem<T>[] {
+    return this.pendingGap?.windows.flatMap((window) => window.items) ?? [];
+  }
+
   private attachCachedHistory(cached: HistoryViewSnapshot<T>): void {
     if (this.pendingGap || !cached.items.length || !this.state.hasMore) return;
     this.commitGapBridge({
@@ -391,7 +395,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       fetchedPages: 0, seenCursors: new Set(), failedAttempts: 0, paused: false,
       awaitingLatest: false,
     }, undefined, false);
-    const retained = this.pendingGap?.windows.flatMap((window) => window.items) ?? [];
+    const retained = this.retainedItems();
     const details = this.mergePriorDetails(retained, cached.details);
     const present = new Set(historyWorkSummaries(retained).map((summary) => summary.key));
     const restoredExpanded = [...cached.expanded].filter((key) => present.has(key) && !this.state.expanded.has(key));
