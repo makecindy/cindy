@@ -124,11 +124,17 @@ function getEffectiveAuxiliaryModelChain(custom: readonly string[] = readAuxilia
 }
 
 function getEffectiveAuxiliaryModelChainSnapshot(): string {
-  const chain = resolveEffectiveAuxiliaryModelChain(
-    readAuxiliaryModelSettings().models,
-    expandRouteRefStable ?? expandRouteRef,
-  );
-  return JSON.stringify({ source: chain.source, refs: chain.refs });
+  const custom = readAuxiliaryModelSettings().models;
+  const expand = expandRouteRefStable ?? expandRouteRef;
+  const chain = resolveEffectiveAuxiliaryModelChain(custom, expand);
+  if (chain.source !== 'custom') {
+    return JSON.stringify({ source: chain.source, refs: chain.refs });
+  }
+  const slots = custom.map((ref) => {
+    const routeId = auxiliaryRouteRefId(ref);
+    return routeId ? { ref, members: expand?.(routeId) ?? [] } : { ref };
+  });
+  return JSON.stringify({ source: chain.source, slots });
 }
 
 function getEffectiveAuxiliaryModelRefs(): string[] {

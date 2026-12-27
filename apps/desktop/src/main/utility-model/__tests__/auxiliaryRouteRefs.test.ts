@@ -178,6 +178,7 @@ describe('auxiliary models that point at a smart route', () => {
   describe('route refresh preferred reorder stability', () => {
     function buildInflightRouteHarness(
       onFirstFetch: (resolveRoute: (result: ModelGroupResolveResult) => void) => Promise<void> | void,
+      firstUrl = 'prov-a',
     ) {
       const route = {
         id: 'route-inflight',
@@ -242,7 +243,7 @@ describe('auxiliary models that point at a smart route', () => {
       const urls: string[] = [];
       const undiciFetch = vi.fn(async (url: unknown) => {
         urls.push(String(url));
-        if (String(url).includes('prov-a')) {
+        if (String(url).includes(firstUrl)) {
           await onFirstFetch(resolveRoute);
           return new Response('Upstream error', { status: 502 });
         }
@@ -282,7 +283,15 @@ describe('auxiliary models that point at a smart route', () => {
         getMaker: () => maker,
         requestText: (prompt, opts) => oneShot.requestUtilityText(maker, prompt, opts),
       });
-      return { route, urls, chainResolver, oneShot, titleCore };
+      return {
+        route,
+        urls,
+        chainResolver,
+        oneShot,
+        titleCore,
+        maker,
+        resolveRoute: (result: ModelGroupResolveResult) => resolveRoute(result),
+      };
     }
 
     it('keeps the chain snapshot stable when route refresh promotes a preferred member, while preserving pick order', async () => {
@@ -469,6 +478,77 @@ describe('auxiliary models that point at a smart route', () => {
       });
       expect(cancelledResult.ok).toBe(false);
       expect(edited.urls).toEqual(['https://prov-a.example/v1/chat/completions']);
+    });
+
+    const promotedRouteResult = {
+      outcome: 'routed',
+      groupName: 'Inflight Route',
+      modelName: 'Model B',
+      sourceName: 'Prov B',
+      why: 'quota',
+      trace: [],
+      route: { agentKind: 'codex', providerId: 'prov-b', model: 'model-b' },
+    } as unknown as ModelGroupResolveResult;
+
+    async function buildPromotedRouteHarness(
+      onFirstFetch: () => Promise<void> | void,
+    ) {
+      const harness = buildInflightRouteHarness(onFirstFetch, 'prov-b');
+      harness.chainResolver.getEffectiveAuxiliaryModelChain();
+      harness.resolveRoute(promotedRouteResult);
+      await flush();
+      await flush();
+      h.models = [`route:${harness.route.id}`, pin('prov-a', 'model-a')];
+      return harness;
+    }
+
+    it('keeps the snapshot stable across route refresh while distinguishing swapped pinned-member slots', async () => {
+      const harness = buildInflightRouteHarness(() => {}, 'prov-b');
+      h.models = [`route:${harness.route.id}`, pin('prov-a', 'model-a')];
+      const beforeRefresh = harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot();
+      harness.chainResolver.getEffectiveAuxiliaryModelChain();
+      harness.resolveRoute(promotedRouteResult);
+      await flush();
+      await flush();
+      expect(harness.chainResolver.getEffectiveAuxiliaryModelChain().refs).toEqual([
+        pin('prov-b', 'model-b'),
+        pin('prov-a', 'model-a'),
+      ]);
+      expect(harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot()).toBe(beforeRefresh);
+
+      h.models = [pin('prov-a', 'model-a'), `route:${harness.route.id}`];
+      expect(harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(beforeRefresh);
+    });
+
+    it('cancels an in-flight default utility request when swapping a route slot with one of its pinned members', async () => {
+      let routeId = '';
+      const harness = await buildPromotedRouteHarness(() => {
+        h.models = [pin('prov-a', 'model-a'), `route:${routeId}`];
+      });
+      routeId = harness.route.id;
+      const beforeSwap = harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot();
+      const result = await harness.oneShot.requestUtilityText(harness.maker, '起个标题', { sessionId: 'sess-148-default-slot-swap' });
+      expect(result.ok).toBe(false);
+      expect(harness.urls).toEqual(['https://prov-b.example/v1/chat/completions']);
+      expect(harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(beforeSwap);
+    });
+
+    it('cancels an in-flight custom auto-review fallback when swapping a route slot with one of its pinned members', async () => {
+      let routeId = '';
+      const harness = await buildPromotedRouteHarness(() => {
+        h.models = [pin('prov-a', 'model-a'), `route:${routeId}`];
+      });
+      routeId = harness.route.id;
+      const beforeSwap = harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot();
+      const fallback = harness.oneShot.createCustomAutoReviewFallback();
+      expect(fallback).toBeDefined();
+      const result = await fallback!('review\n<review_input>\ncheck', {
+        timeoutMs: 5000,
+        validateResponse: () => true,
+      });
+      expect(result.ok).toBe(false);
+      expect(harness.urls).toEqual(['https://prov-b.example/v1/chat/completions']);
+      expect(harness.chainResolver.getEffectiveAuxiliaryModelChainSnapshot()).not.toBe(beforeSwap);
     });
   });
 });
