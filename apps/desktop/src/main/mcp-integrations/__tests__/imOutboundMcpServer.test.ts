@@ -1999,6 +1999,122 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'U03456789', name: 'Grace Hopper' },
     ]);
   });
+
+  it('parses adjacent name-first, mixed-order, and secondary-field Slack records without blank separators', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              { name: 'slack_list_channels', inputSchema: { properties: { limit: { type: 'integer' } } } },
+              { name: 'slack_search_users', inputSchema: { properties: { query: { type: 'string' }, limit: { type: 'integer' } } } },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_list_channels') {
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: [
+                'Channel Name: #eng-primary',
+                'Channel ID: C01234567',
+                'Channel Name: #eng-secondary',
+                'Channel ID: C02345678',
+                'Name: #eng-tertiary',
+                'Channel ID: C03456789',
+                'Channel ID: C04567890 | Channel Name: #eng-inline',
+                'Channel ID: C05678901',
+                'Channel Name: #eng-id-first',
+                'Name: eng-alias',
+                'Channel ID: C06789012',
+                'Channel Name: #eng-after-id-first',
+              ].join('\n'),
+            }],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        const searchQuery = String((args.arguments as Record<string, unknown> | undefined)?.query ?? '');
+        if (searchQuery === 'secondary') {
+          return {
+            ok: true as const,
+            result: { content: [{ type: 'text', text: JSON.stringify({ results: [] }) }] },
+          };
+        }
+        return {
+          ok: true as const,
+          result: {
+            content: [{
+              type: 'text',
+              text: [
+                'Real Name: Alex Smith',
+                'User ID: U01234567',
+                'Username: asmith',
+                'Real Name: Alex Jones',
+                'User ID: U02345678',
+                'User ID: U03456789',
+                'Username: alovelace',
+                'Real Name: Ada Lovelace',
+                'User ID: U04567890',
+                'Real Name: Grace Hopper',
+                'Username: ghopper',
+                'Real Name: Alan Turing',
+                'User ID: U05678901',
+              ].join('\n'),
+            }],
+          },
+        };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T01', teamName: 'XD Inc' }],
+      }),
+      callTool,
+    };
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: vi.fn() });
+    const noop = () => {};
+
+    const secondaryChannel: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(secondaryChannel, [], { query: 'secondary' }, true, noop);
+    expect(secondaryChannel.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C02345678', name: '#eng-secondary' },
+    ]);
+
+    const allChannels: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(allChannels, [], {}, true, noop);
+    expect(allChannels.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'C01234567', name: '#eng-primary' },
+      { id: 'C02345678', name: '#eng-secondary' },
+      { id: 'C03456789', name: '#eng-tertiary' },
+      { id: 'C04567890', name: '#eng-inline' },
+      { id: 'C05678901', name: '#eng-id-first' },
+      { id: 'C06789012', name: '#eng-after-id-first' },
+    ]);
+
+    const userTargets: Parameters<typeof helper.listTargets>[0] = [];
+    await helper.listTargets(userTargets, [], { query: '@alex' }, true, noop);
+    expect(userTargets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+      { id: 'U01234567', name: 'Alex Smith' },
+      { id: 'U02345678', name: 'Alex Jones' },
+      { id: 'U03456789', name: 'Ada Lovelace' },
+      { id: 'U04567890', name: 'Grace Hopper' },
+      { id: 'U05678901', name: 'Alan Turing' },
+    ]);
+  });
 });
 
 describe('personal Telegram MP4 delivery', () => {

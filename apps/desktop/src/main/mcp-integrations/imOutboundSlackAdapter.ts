@@ -199,6 +199,125 @@ function unwrapMcpCallResult(raw: unknown): {
   return { isError, text: JSON.stringify(raw), parsed: raw };
 }
 
+interface SlackTextEntrySpec {
+  idPattern: RegExp;
+  nameFieldPattern: RegExp;
+  isSecondaryNameKey: (key: string) => boolean;
+  matchInline: (line: string) => { id: string; name: string } | null;
+  matchHeading: (trimmed: string) => string | null;
+  pushEntry: (id: string, name: string | null) => number;
+  setEntryName: (index: number, name: string) => void;
+  hasEntryName: (index: number) => boolean;
+}
+
+function normalizeNameFieldKey(rawKey: string): string {
+  return rawKey.trim().toLowerCase().replace(/\s+/g, '_');
+}
+
+function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): void {
+  const lines = parseText.split('\n');
+  let pendingName: string | null = null;
+  let pendingIsSecondary = false;
+  let pendingKeys = new Set<string>();
+  let activeRecord: {
+    index: number;
+    seenKeys: Set<string>;
+    idFirst: boolean;
+    nameIsSecondary: boolean;
+  } | null = null;
+
+  const clearPending = (): void => {
+    pendingName = null;
+    pendingIsSecondary = false;
+    pendingKeys = new Set<string>();
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      activeRecord = null;
+      continue;
+    }
+    if (/^[-=]{3,}$/.test(trimmed)) {
+      clearPending();
+      activeRecord = null;
+      continue;
+    }
+    const inline = spec.matchInline(line);
+    if (inline) {
+      const idx = spec.pushEntry(inline.id, inline.name);
+      clearPending();
+      activeRecord =
+        idx >= 0
+          ? { index: idx, seenKeys: new Set(['inline']), idFirst: false, nameIsSecondary: false }
+          : null;
+      continue;
+    }
+
+    const lineIds = Array.from(line.matchAll(spec.idPattern), (m) => m[1]!).filter(Boolean);
+    const nameMatch = line.match(spec.nameFieldPattern);
+    if (nameMatch?.[1] && nameMatch[2]) {
+      const key = normalizeNameFieldKey(nameMatch[1]);
+      const label = cleanSlackLabel(nameMatch[2]);
+      if (label) {
+        const isSecondary = spec.isSecondaryNameKey(key);
+        const belongsToActive =
+          lineIds.length === 0 &&
+          activeRecord !== null &&
+          !activeRecord.seenKeys.has(key) &&
+          (!spec.hasEntryName(activeRecord.index) || activeRecord.idFirst || isSecondary);
+        if (belongsToActive && activeRecord !== null) {
+          if (
+            !spec.hasEntryName(activeRecord.index) ||
+            (activeRecord.nameIsSecondary && !isSecondary)
+          ) {
+            spec.setEntryName(activeRecord.index, label);
+            activeRecord.nameIsSecondary = isSecondary;
+          }
+          activeRecord.seenKeys.add(key);
+        } else {
+          activeRecord = null;
+          if (pendingName === null || pendingKeys.has(key) || lineIds.length > 0) {
+            pendingName = label;
+            pendingIsSecondary = isSecondary;
+            pendingKeys = new Set([key]);
+          } else if (pendingIsSecondary && !isSecondary) {
+            pendingName = label;
+            pendingIsSecondary = false;
+            pendingKeys.add(key);
+          } else {
+            pendingKeys.add(key);
+          }
+        }
+      }
+    } else {
+      const headingLabel = spec.matchHeading(trimmed);
+      if (headingLabel) {
+        activeRecord = null;
+        pendingName = headingLabel;
+        pendingIsSecondary = false;
+        pendingKeys = new Set(['heading']);
+      }
+    }
+
+    for (const id of lineIds) {
+      const idFirst = pendingName === null;
+      const idx = spec.pushEntry(id, pendingName);
+      if (idx >= 0) {
+        activeRecord = {
+          index: idx,
+          seenKeys: new Set(pendingKeys),
+          idFirst,
+          nameIsSecondary: pendingIsSecondary,
+        };
+      } else {
+        activeRecord = null;
+      }
+      clearPending();
+    }
+  }
+}
+
 function parseSlackChannelsFromResult(
   parsed: unknown,
   text: string,
@@ -251,6 +370,13 @@ function parseSlackChannelsFromResult(
         inspectList(parsed[key] as unknown[]);
       }
     }
+    if (!recognizedContainer) {
+      const singleId = asString(parsed.id) ?? asString(parsed.channel_id);
+      if (singleId && /^[CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/.test(singleId)) {
+        recognizedContainer = true;
+        inspectList([parsed]);
+      }
+    }
   }
 
   const parseText =
@@ -268,57 +394,34 @@ function parseSlackChannelsFromResult(
         : '';
 
   if (parseText) {
-    const lines = parseText.split('\n');
-    let pendingName: string | null = null;
-    let lastEntryIndex = -1;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        lastEntryIndex = -1;
-        continue;
-      }
-      if (/^[-=]{3,}$/.test(trimmed)) {
-        pendingName = null;
-        lastEntryIndex = -1;
-        continue;
-      }
-      const inlineMatch = line.match(
-        /[*`]*([#@][^\s(|*`]+)[*`]*\s*\(\s*[*`]*([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/,
-      );
-      if (inlineMatch?.[1] && inlineMatch?.[2]) {
-        const id = inlineMatch[2];
-        const kind: ImOutboundTargetKind = id.startsWith('D') ? 'dm' : 'channel';
-        lastEntryIndex = pushChannel(id, inlineMatch[1], kind, true);
-        pendingName = null;
-        continue;
-      }
-      const nameMatch = line.match(/(?:Channel\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i);
-      if (nameMatch?.[1]) {
-        const label = cleanSlackLabel(nameMatch[1]);
-        if (label) {
-          if (lastEntryIndex >= 0) {
-            if (out[lastEntryIndex]?.name === null) {
-              out[lastEntryIndex]!.name = normalizeChannelName(label, out[lastEntryIndex]!.kind, true);
-            }
-          } else if (!pendingName) {
-            pendingName = label;
-          }
-        }
-      } else {
+    parseSlackTextEntries(parseText, {
+      idPattern: SLACK_CHANNEL_ID_RE,
+      nameFieldPattern: /(Channel\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
+      isSecondaryNameKey: () => false,
+      matchInline: (line) => {
+        const inlineMatch = line.match(
+          /[*`]*([#@][^\s(|*`]+)[*`]*\s*\(\s*[*`]*([CDG](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/,
+        );
+        return inlineMatch?.[1] && inlineMatch[2]
+          ? { id: inlineMatch[2], name: inlineMatch[1] }
+          : null;
+      },
+      matchHeading: (trimmed) => {
         const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?[*`]*(#[^\s(|*`]+)[*`]*/);
-        if (headingMatch?.[1]) {
-          pendingName = cleanSlackLabel(headingMatch[1]);
-          lastEntryIndex = -1;
-        }
-      }
-      for (const match of line.matchAll(SLACK_CHANNEL_ID_RE)) {
-        const id = match[1]!;
+        return headingMatch?.[1] ? cleanSlackLabel(headingMatch[1]) : null;
+      },
+      pushEntry: (id, name) => {
         const kind: ImOutboundTargetKind = id.startsWith('D') ? 'dm' : 'channel';
-        const idx = pushChannel(id, pendingName, kind, true);
-        if (idx >= 0) lastEntryIndex = idx;
-        pendingName = null;
-      }
-    }
+        return pushChannel(id, name, kind, true);
+      },
+      setEntryName: (index, name) => {
+        const entry = out[index];
+        if (entry) {
+          entry.name = normalizeChannelName(name, entry.kind, true);
+        }
+      },
+      hasEntryName: (index) => out[index]?.name !== null && out[index]?.name !== undefined,
+    });
   }
 
   return out;
@@ -396,7 +499,7 @@ function parseSlackUsersFromResult(
     }
     if (!recognizedContainer) {
       const singleId = asString(parsed.id) ?? asString(parsed.user_id);
-      if (singleId && /^[UW][A-Z0-9]{7,15}$/.test(singleId)) {
+      if (singleId && /^[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}$/.test(singleId)) {
         recognizedContainer = true;
         inspectList([parsed]);
       }
@@ -418,65 +521,42 @@ function parseSlackUsersFromResult(
         : '';
 
   if (parseText) {
-    const lines = parseText.split('\n');
-    let pendingName: string | null = null;
-    let lastEntryIndex = -1;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        lastEntryIndex = -1;
-        continue;
-      }
-      if (/^[-=]{3,}$/.test(trimmed)) {
-        pendingName = null;
-        lastEntryIndex = -1;
-        continue;
-      }
-      const mentionMatch = line.match(/<@([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})\|([^>]+)>/);
-      if (mentionMatch?.[1] && mentionMatch?.[2]) {
-        lastEntryIndex = pushUser(mentionMatch[1], mentionMatch[2], true);
-        pendingName = null;
-        continue;
-      }
-      const inlineMatch = line.match(
-        /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?[*`]*([^(\n<|*`][^(\n<|*`]*?)[*`]*\s*(?:<[^>\n]+>\s*)?\(\s*[*`]*([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/i,
-      );
-      if (inlineMatch?.[1] && inlineMatch?.[2]) {
-        lastEntryIndex = pushUser(inlineMatch[2], inlineMatch[1], true);
-        pendingName = null;
-        continue;
-      }
-      const nameMatch = line.match(
-        /(?:Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
-      );
-      if (nameMatch?.[1]) {
-        const label = cleanSlackLabel(nameMatch[1]);
-        if (label) {
-          if (lastEntryIndex >= 0) {
-            if (out[lastEntryIndex]?.name === null) {
-              out[lastEntryIndex]!.name = label;
-            }
-          } else if (!pendingName) {
-            pendingName = label;
-          }
+    parseSlackTextEntries(parseText, {
+      idPattern: SLACK_USER_ID_RE,
+      nameFieldPattern:
+        /(Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
+      isSecondaryNameKey: (key) => key === 'username' || key === 'user_name',
+      matchInline: (line) => {
+        const mentionMatch = line.match(/<@([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})\|([^>]+)>/);
+        if (mentionMatch?.[1] && mentionMatch[2]) {
+          return { id: mentionMatch[1], name: mentionMatch[2] };
         }
-      } else {
+        const inlineMatch = line.match(
+          /^(?:[-*•]\s+|\d+\.\s+|#{1,4}\s+|User\s*:\s*)?[*`]*([^(\n<|*`][^(\n<|*`]*?)[*`]*\s*(?:<[^>\n]+>\s*)?\(\s*[*`]*([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})[*`]*\s*\)/i,
+        );
+        return inlineMatch?.[1] && inlineMatch[2]
+          ? { id: inlineMatch[2], name: inlineMatch[1] }
+          : null;
+      },
+      matchHeading: (trimmed) => {
+        if (/\b[UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15}\b/.test(trimmed)) return null;
         const headingMatch = trimmed.match(/^#{1,4}\s+(?:\d+\.\s+)?(.+)$/);
-        if (headingMatch?.[1]) {
-          const headingLabel = cleanSlackLabel(headingMatch[1]);
-          if (headingLabel && !/^(?:search\s+results?|users?|results?)$/i.test(headingLabel)) {
-            pendingName = headingLabel;
-            lastEntryIndex = -1;
-          }
+        if (!headingMatch?.[1]) return null;
+        const headingLabel = cleanSlackLabel(headingMatch[1]);
+        if (!headingLabel || /^(?:search\s+results?|users?|results?)$/i.test(headingLabel)) {
+          return null;
         }
-      }
-      for (const match of line.matchAll(SLACK_USER_ID_RE)) {
-        const id = match[1]!;
-        const idx = pushUser(id, pendingName, true);
-        if (idx >= 0) lastEntryIndex = idx;
-        pendingName = null;
-      }
-    }
+        return headingLabel;
+      },
+      pushEntry: (id, name) => pushUser(id, name, true),
+      setEntryName: (index, name) => {
+        const entry = out[index];
+        if (entry) {
+          entry.name = cleanSlackLabel(name);
+        }
+      },
+      hasEntryName: (index) => out[index]?.name !== null && out[index]?.name !== undefined,
+    });
   }
 
   return out;
