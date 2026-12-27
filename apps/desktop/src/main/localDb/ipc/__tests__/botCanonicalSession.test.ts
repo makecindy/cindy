@@ -34,6 +34,7 @@ import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../../maker-ipc/botModelSelectionCoordinator';
+import { capabilitiesFollowingDefault, capabilitiesWithModelChain, modelSelectionPatch } from '../../../../renderer/features/bots/botModelChainPatch';
 import { createBotSettingsAutosave, normalizeBotSettingsPayload, type BotAutosaveStatus } from '../../../../renderer/features/bots/botSettingsAutosave';
 import { createScheduledModelScope, writeScheduledModelBaselineIfProfileCurrent, ScheduledModelSelectionBusyError, type ScheduledModelSelection } from '../../../maker-ipc/scheduledModelSelection';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
@@ -55,6 +56,8 @@ import { createBotDmThreadToolCallbacks } from '../../botDmThreadToolCore.js';
 import { resolveHelperSurface } from '../../../mcp-integrations/helperSurface.js';
 import { getCurrentDbClientSnapshot } from '../../client/current.js';
 import { withSessionPermissionChange } from '../../../maker-ipc/sessionPermissionChange';
+import { commitSessionPermissionModeWith } from '../../../maker-ipc/sessionPermissionSettings';
+import { syncBotLinkedLanePermissions } from '../../../maker-ipc/botPermissionSync';
 import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../maker-host/index';
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
@@ -1849,6 +1852,53 @@ describe('Bot canonical Session lifecycle', () => {
     expect(live.stablePermissionModeState.mode).toBe('ask');
     expect(live.setPermissionMode).toHaveBeenCalledWith('ask');
     expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(lane.sessionId)).toBe('ask');
+  });
+
+  it.each([
+    ['选择模型', capabilitiesWithModelChain],
+    ['改回跟随默认', capabilitiesFollowingDefault],
+  ])('给伙伴换模型时保留当前权限：%s', async (_label, select) => {
+    const initial = await invoke('local-db:bots:get', 'bot-1');
+    const main = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: initial.currentVersion,
+    });
+    const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:1', title: 'Fixture' });
+    if (!lane.ok) throw new Error(lane.message);
+    const ids: string[] = [main.session.id, lane.sessionId];
+    const live = new Map(ids.map(id => {
+      const session = { compactSession: vi.fn(), stablePermissionModeState: { mode: 'bypassPermissions' },
+        setPermissionMode: vi.fn(async (mode: string) => { session.stablePermissionModeState = { mode }; }) };
+      return [id, session] as const;
+    }));
+    h.getSession.mockImplementation(id => live.get(id ?? '') ?? null);
+    const modes = () => ids.flatMap(id => [
+      h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(id),
+      live.get(id)!.stablePermissionModeState.mode,
+    ]);
+    const onBotPermissionChanged = vi.fn();
+    const choose = (sessionId: string, mode: string) => commitSessionPermissionModeWith({
+      maker: { getSession: h.getSession } as never, assertPermissionSettingsEditable: async () => {},
+      broadcastSessionPatched() {}, syncBotLinkedLanePermissions, onBotPermissionChanged,
+      markRemoteSettingPersistedInsideHandler() {}, log: { warn() {} } as never,
+    }, sessionId, mode);
+
+    expect(modes()).toEqual(Array(4).fill('bypassPermissions'));
+    await choose(main.session.id, 'ask');
+    await choose(main.session.id, 'ask');
+    expect(onBotPermissionChanged.mock.calls).toEqual([['bot-1']]);
+
+    const route: BotModelRoute = { harness: 'pi', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+    const next = select(initial.capabilities, [route])!;
+    const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: modelSelectionPatch(initial.capabilities, next) });
+    expect(saved.capabilities).toMatchObject({ permissions: 'ask', modelChainOverride: next.modelChainOverride });
+    expect(modes()).toEqual(Array(4).fill('ask'));
+
+    await choose(lane.sessionId, 'auto');
+    expect(onBotPermissionChanged.mock.calls).toEqual([['bot-1'], ['bot-1']]);
+    expect(modes()).toEqual(Array(4).fill('auto'));
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'trusted' } });
+    expect(modes()).toEqual(Array(4).fill('bypassPermissions'));
   });
 
   it('commits an explicit same-value permission after a concurrent composer choice', async () => {
