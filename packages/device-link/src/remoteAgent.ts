@@ -58,6 +58,12 @@ export const REMOTE_AGENT_METHODS = [
 ] as const;
 export type RemoteAgentMethod = (typeof REMOTE_AGENT_METHODS)[number];
 
+export function isLegacyRemoteChannelDenial(code: unknown, message: unknown): boolean {
+  if (code !== 'CHANNEL_NOT_ALLOWED' || typeof message !== 'string') return false;
+  if (/\bchannel '[^']+' not allowed\b/i.test(message)) return true;
+  return !/\b(?:encrypted|untrusted) transport\b|\btransport disabled\b|\bhost policy\b/i.test(message);
+}
+
 export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_INVALID',
   'REMOTE_AGENT_NOT_FOUND',

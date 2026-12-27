@@ -8,7 +8,8 @@ import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/own
 import type { DocumentRegistration, RequestDocumentScope } from '../assembly/request-document.js';
 import type { ImRegionalPush, RegistrationOperation } from './wave4/imRegionalPush.js';
 import { imChatMembersAllowed } from '../../../desktop/src/main/im/shared/chatSettingsStore.js';
-import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { imChatMemberSettingsBotId } from '../../../desktop/src/main/im/shared/guestGate.js';
+import { clearPersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createDomesticImBindings } from '../assembly/im-domestic-stage5.js';
 import type { createCredentialStore } from '../credentials/store.mjs';
@@ -205,8 +206,8 @@ export function createDomesticImSources(ports: DomesticImSources) {
       admitMember(chatId) {
         account();
         slots.wecom.assertCurrent();
-        return !readPersonalChannelChoice('wecom', root).companionBotId &&
-          imChatMembersAllowed('wecom', controllers.wecom.getConfigState().botId ?? '', chatId, root);
+        const botId = imChatMemberSettingsBotId('wecom', controllers.wecom.getConfigState().botId ?? '', root);
+        return imChatMembersAllowed('wecom', botId, chatId, root);
       },
     }));
   let registration: RegistrationOperation | undefined;

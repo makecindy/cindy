@@ -19,6 +19,7 @@ import {
 describe('durable Subagent runs', () => {
   let rawDb: Database.Database;
   let client: DbClient;
+  let walDirectory: string | undefined;
 
   beforeEach(() => {
     rawDb = new Database(':memory:');
@@ -112,6 +113,63 @@ describe('durable Subagent runs', () => {
   afterEach(() => {
     clearCurrentDbClient(client);
     rawDb.close();
+    if (walDirectory) rmSync(walDirectory, { recursive: true, force: true });
+    walDirectory = undefined;
+  });
+
+  it('persists every progress update without rewriting unchanged run identity indexes', async () => {
+    walDirectory = mkdtempSync(join(tmpdir(), 'subagent-progress-wal-'));
+    const dbPath = join(walDirectory, 'progress.db');
+    await rawDb.backup(dbPath);
+    rawDb.close();
+    rawDb = new Database(dbPath);
+    client.drizzle = drizzle(rawDb, { schema });
+    rawDb.pragma('journal_mode = WAL');
+    rawDb.pragma('wal_autocheckpoint = 0');
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1);
+    const base = {
+      provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn', status: 'running',
+      lastToolName: 'Bash', usage: { toolUses: 100, totalTokens: 10000, durationMs: 10000 },
+    };
+    const created = await persistSubagentTaskUpdate('session-1', observed(base), undefined, 1000);
+    await persistSubagentTaskUpdate('session-1', observed(base, { kind: 'progress' }), undefined, 1001);
+    rawDb.pragma('wal_checkpoint(TRUNCATE)');
+
+    for (let step = 1; step <= 30; step += 1) {
+      const usage = { toolUses: 100 + step, totalTokens: 10000 + step, durationMs: 10000 + step };
+      expect(await persistSubagentTaskUpdate(
+        'session-1', observed({ ...base, usage }, { kind: 'progress' }), undefined, 1001 + step,
+      )).toEqual({ runId: created!.runId, created: false, firstForSession: false });
+      expect(await getSubagentRunDetail('session-1', 'claude-code', 'child')).toMatchObject({
+        status: 'running', startedAt: 1000, updatedAt: 1001 + step, usage,
+      });
+    }
+
+    const wal = readFileSync(`${dbPath}-wal`);
+    const pageSize = rawDb.pragma('page_size', { simple: true }) as number;
+    const indexPages = new Set(rawDb.prepare(
+      "SELECT pageno FROM dbstat WHERE name IN ('subagent_runs_session_idx', 'subagent_runs_parent_tool_use_idx')",
+    ).all().map(row => (row as { pageno: number }).pageno));
+    const writtenPages: number[] = [];
+    for (let offset = 32; offset < wal.length; offset += pageSize + 24) {
+      writtenPages.push(wal.readUInt32BE(offset));
+    }
+    expect(writtenPages.filter(page => indexPages.has(page))).toEqual([]);
+    expect(writtenPages).toHaveLength(30);
+  });
+
+  it('persists a newly discovered parent identity without changing the original start time', async () => {
+    const base = { provider: 'claude-code', taskId: 'child', status: 'running' };
+    const created = await persistSubagentTaskUpdate('session-1', observed(base), undefined, 1000);
+    insertMessage('parent', 'tool_use', '{}', 'spawn', 1001);
+    await persistSubagentTaskUpdate('session-1', observed({
+      ...base, parentToolUseId: 'spawn', lastToolName: 'Bash',
+    }, { kind: 'progress' }), undefined, 2000);
+    expect(await getSubagentRunDetail('session-1', 'claude-code', 'spawn')).toMatchObject({
+      id: created!.runId, parentToolUseId: 'spawn', startedAt: 1000, updatedAt: 2000,
+    });
+    expect(rawDb.prepare('SELECT parent_tool_use_id, started_at FROM subagent_runs WHERE id = ?')
+      .get(created!.runId)).toEqual({ parent_tool_use_id: 'spawn', started_at: 1000 });
   });
 
   it.each(['acp', 'codex'] as const)('reopens, tails and deletes %s child conversations', async provider => {

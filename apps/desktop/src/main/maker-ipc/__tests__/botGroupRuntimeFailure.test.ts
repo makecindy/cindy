@@ -90,8 +90,17 @@ describe('group runtime failure diagnostics', () => {
     [{ reason: 'pi-prompt-timeout', message: '[REDACTED]' }, 'RUNTIME_TIMEOUT'],
     [{ sdkError: 'pi rpc timeout after 60000ms: prompt' }, 'RUNTIME_TIMEOUT'],
     [{ code: 'unknown', message: 'private prompt' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable' }, 'AUTH_REQUIRED'],
+    [{ reason: 'provider_auth_or_access', message: 'Invalid access token' }, 'AUTH_REQUIRED'],
   ])('classifies structured terminal diagnostics %j', (error, code) => {
     expect(botGroupRuntimeFailureCode(error)).toBe(code);
+  });
+
+  it('uses the generic runtime failure for the fixed ACP source-unavailable notice', () => {
+    const notice = Object.assign(new Error('The current model source is unavailable.'), { reason: 'provider_auth_or_access' });
+    expect(botGroupRuntimeFailureCode(notice)).toBe('RUNTIME_ERROR');
+    expect(botGroupRuntimeFailureCode({ code: 'provider_auth_or_access', message: 'The current model source is unavailable.' })).toBe('AUTH_REQUIRED');
   });
 
   it('accepts only exact public codes from stored failure details', () => {
@@ -128,6 +137,19 @@ describe('group runtime failure diagnostics', () => {
     );
     await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
     expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
+  });
+
+  it('marks an ACP tool-free refusal as a chat-only engine capability notice', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'guest-input', 'failed',
+      'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane', activeInputClientId: 'guest-input', outcome: 'error', failureCode: 'RUNTIME_ERROR',
+      capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED', undispatched: true,
+    }));
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'SEND_FAILED: session not found');
+    const last = service.settleLaneTurn.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined;
+    expect(last).not.toHaveProperty('capabilityNotice');
   });
 
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {

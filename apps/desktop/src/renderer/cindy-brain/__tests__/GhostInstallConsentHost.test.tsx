@@ -329,6 +329,9 @@ describe('GhostInstallConsentHost', () => {
   });
 
   it.each([
+    ['messageAccess:read', '[["notes","apply","read"]]', 'Read this AI reply when you click the plugin button.'],
+    ['messageAccess:append', '[["notes","apply","append"]]', 'Read this AI reply and add content alongside it when you click the plugin button.'],
+    ['messageAccess:transform', '[["notes","apply","transform"]]', 'temporarily hide, reorder or replace its displayed content'],
     ['composerPet', '{"view":"buddy"}', 'It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.'],
     ['capability:context', 'context', 'Read the current session and selected text'],
     ['contribution:header', '{"position":"composer.header","kind":"button","tool":"refresh"}', 'Show a button in the area above the input box'],

@@ -275,6 +275,7 @@ export function createNativeHistoryTransfer(root: string, storage: NativeHistory
       }
     }
     const entry = transfers.get(command.id);
+    if (!entry && command.action === 'release') return { ok: true };
     if (!entry || entry.scope !== scope) throw new Error('REMOTE_AGENT_NOT_FOUND');
     if (command.action === 'release') entry.assertReleaseAllowed();
     else entry.assertCurrent();
@@ -366,6 +367,7 @@ export async function transferNativeHistory(source: NativeHistoryEndpoint, targe
     }
     assertCurrent();
     const restored = text(record(await target({ action: 'restore', id: imported })).nativeId);
+    imported = undefined;
     assertCurrent();
     return restored;
   } finally {

@@ -8,7 +8,7 @@ import { PluginPage } from '@/plugins/PluginPage';
 type PageProps = { onMessage(event: { nativeEvent: { data: string } }): Promise<void> };
 const h = vi.hoisted(() => ({
   state: 'active', listeners: new Set<(state: string) => void>(),
-  invoke: vi.fn(), post: vi.fn(), props: null as PageProps | null, owner: {},
+  invoke: vi.fn(), post: vi.fn(), props: null as PageProps | null, owner: {}, preview: null as null | { reconnecting?: boolean; readPreview: (...args: any[]) => Promise<unknown> },
 }));
 
 vi.mock('@/auth/authOwnerGeneration', () => ({
@@ -39,7 +39,7 @@ vi.mock('@/theme', () => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: { getItem: async () => null, setItem: async () => {} },
 }));
-vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => el('article') }));
+vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: (props: any) => { h.preview = props; return el('article'); } }));
 vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: { retainsPreviewOnBackground: true } }));
 vi.mock('@/plugins/PluginDirectoryPicker', () => ({ PluginDirectoryPicker: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
@@ -59,6 +59,7 @@ beforeEach(() => {
   container = document.createElement('div');
   root = createRoot(container);
   h.props = null;
+  h.preview = null;
   h.state = 'active';
   h.invoke.mockReset();
   h.post.mockReset();
@@ -119,6 +120,34 @@ it('preserves a covered plugin preview without polling under notification center
   await show(false);
   expect(actions).toEqual(['poll', 'poll', 'suspend']);
   expect(container.querySelector('article')).toBeNull();
+});
+
+it('waits silently for active before fetching a plugin page preview resource requested during inactive', async () => {
+  const intent = { id: 'preview', kind: 'preview', url: 'https://example.test/' };
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') return { result: page };
+    if (action.actionId === 'asset') return { result: { mime: file.mime, base64: btoa(html) } };
+    if (action.actionId === 'poll') return { result: { events: [], confirms: [], intents: [intent] } };
+    if (action.actionId === 'preview:fetch') return { result: { status: 200, mime: 'text/plain', base64: '', revision: 'rev-1' } };
+    return { result: {} };
+  });
+  await show(true);
+  await ready(page.pageId);
+  await changeAppState('inactive');
+  expect(h.preview?.reconnecting).toBe(false);
+  const pending = h.preview!.readPreview(intent.url, 0);
+  const settled = vi.fn();
+  void pending.then(settled, settled);
+  await act(async () => { await Promise.resolve(); });
+  expect(settled).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'preview:fetch' })], expect.anything());
+  await changeAppState('active');
+  await pending;
+  expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
+    actionId: 'preview:fetch',
+    input: expect.objectContaining({ pageId: 'a', intentId: 'preview', url: intent.url, offset: 0 }),
+  })], expect.anything());
 });
 
 it('keeps a retained plugin preview when its resume confirmation poll fails once', async () => {

@@ -776,7 +776,7 @@ export class RemotePluginManagement {
     };
     prompt.uiCapabilityApproval = input.uiConsentVersion === 1 || petConsent;
     prompt.composerPetApproval = petConsent;
-    prompt.sessionBadgeApproval = input.uiConsentVersion === 3;
+    prompt.messageActionApproval = false;
     const work = (async () => {
       try {
         assertCurrent();

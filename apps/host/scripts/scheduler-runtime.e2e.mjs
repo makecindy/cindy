@@ -147,8 +147,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
   await secondHost.resetScheduler();
   secondHost = null;
-  const desktopOnly = await host.getScheduleStorage().insert({ ...schedule,
-    id: 'desktop-only-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
+  const unsupportedOnce = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'unsupported-once', recurring: false, manual: false, intervalMs: 150, status: 'paused', nextFireAt: undefined,
+    persistentSession: true, modelAgentKind: 'claude-code',
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
@@ -923,8 +924,7 @@ setInterval(() => {}, 1000);
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
   providerReads = 0;
-  assert.equal((await invoke('pause', desktopOnly.id)).status, 'paused');
-  assert.equal((await invoke('resume', desktopOnly.id)).status, 'active');
+  assert.equal((await invoke('resume', unsupportedOnce.id)).status, 'active');
 
   let run;
   for (let remaining = 150; remaining > 0; remaining -= 1) {
@@ -939,9 +939,9 @@ setInterval(() => {}, 1000);
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
-  assert.deepEqual(await invoke('list-runs', desktopOnly.id, 10), []);
-  const persistedDesktopOnly = await invoke('get', desktopOnly.id);
-  assert.equal(persistedDesktopOnly.status, 'active', 'unsupported saved plan can be resumed without execution');
+  const refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  assert.deepEqual(refused.map(row => [row.status, row.sessionId || null]), [['failed', null]],
+    'an unsupported saved plan can be resumed, runs nothing and says so once');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },
@@ -1052,6 +1052,7 @@ setInterval(() => {}, 1000);
   selectionTasks.add(selectionId);
   const readRoute = (id = selectionId) => opened.db.prepare('SELECT model, provider_id AS providerId, agent_device_id AS agentDeviceId FROM sessions WHERE id = ?').get(id);
   const readAxes = (id = selectionId) => opened.db.prepare('SELECT effort, fast_mode AS fastMode FROM sessions WHERE id = ?').get(id);
+  const readPendingChoice = () => opened.db.prepare('SELECT pending_model_choice IS NOT NULL AS saved FROM sessions WHERE id = ?').get(selectionId).saved;
   const readNativeId = id => opened.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id).sdk_session_id;
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'ios'] });
   const createWebSocket = (address, headers) => new WebSocket(address, { headers });
@@ -1115,6 +1116,7 @@ setInterval(() => {}, 1000);
     assert.equal(accepted.ok, true, JSON.stringify(accepted));
     assert.equal(accepted.result.pendingUntilSend, true);
     assert.deepEqual(readRoute(), before, 'the picker only stages the change');
+    assert.equal(readPendingChoice(), 0, 'Host must keep remote selections in memory');
     const axesBefore = readAxes();
     await call('maker:set-effort', selectionId, 'high');
     await call('maker:set-fast-mode', selectionId, true);
@@ -1125,6 +1127,7 @@ setInterval(() => {}, 1000);
     }
     assert.deepEqual(readRoute(), before);
     assert.deepEqual(readAxes(), axesBefore);
+    assert.equal(readPendingChoice(), 0, 'editing remote axes must not persist a local choice');
     const sendsBeforeSwitch = remoteSends.length;
     await queue.enqueue(selectionId, { clientId: 'remote-model-picked', text: 'Use the selected model' }, undefined, {});
     await waitFor(() => Boolean(queue.projection(selectionId).error) ||

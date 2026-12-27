@@ -1,4 +1,4 @@
-import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import fs, { realpath, mkdtemp, mkdir, readdir, readFile, writeFile, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -114,6 +114,35 @@ it('creates missing project parent directories before reserving the repository f
   expect(await readdir(parent)).toEqual(['demo']);
   await reserved.cleanup();
   expect(await readdir(parent)).toEqual([]);
+});
+it('reserves a previewed folder when a missing creation root is under a symlinked parent', async () => {
+  const realParent = path.join(root, 'real');
+  const linkedParent = path.join(root, 'link');
+  await mkdir(realParent);
+  await symlink(realParent, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+  const missingRoot = path.join(linkedParent, 'missing', 'projects');
+  const preview = await inspectProjectFolder('demo', missingRoot);
+  const reserved = await reserveNewProject(
+    { repositoryUrl: 'https://git.example.com/demo.git', previewPath: preview.availablePath },
+    () => {},
+    { ...deps(), root: async () => missingRoot },
+  );
+  expect(reserved.directory).toBe(path.join(realParent, 'missing', 'projects', 'demo'));
+  await reserved.cleanup();
+});
+it.runIf(process.platform !== 'win32')('preserves trailing spaces in an existing parent of a missing root', async () => {
+  const parent = path.join(root, 'Work ');
+  await mkdir(parent);
+  const missingRoot = path.join(parent, 'Projects');
+  const preview = await inspectProjectFolder('demo', missingRoot);
+  expect(preview.availablePath).toBe(path.join(missingRoot, 'demo'));
+  const reserved = await reserveNewProject(
+    { name: 'demo', previewPath: preview.availablePath },
+    () => {},
+    { ...deps(), root: async () => missingRoot },
+  );
+  expect(reserved.directory).toBe(preview.availablePath);
+  await reserved.cleanup();
 });
 it('allocates non-conflicting directories atomically without replacing existing contents', async () => {
   await mkdir(path.join(root, 'Demo'));

@@ -86,9 +86,14 @@ type Result = RegionalReceipt | null | WechatChannelSettingsState | WriteResult
 export type RegionalReply = { result: Result; capabilities?: readonly string[]; stage?: typeof stages[number]; proofAccepted?: boolean };
 
 function settings(r: unknown) {
-  return (exact(r, 'version workingDir workingDirAvailable')
-    || (exact(r, 'version workingDir workingDirAvailable companionBotId') && id(r.companionBotId)))
-    && r.version === 1 && (r.workingDir === null || directory(r.workingDir)) && typeof r.workingDirAvailable === 'boolean';
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  const fields = r as Fields;
+  if (!['version', 'workingDir', 'workingDirAvailable'].every(key => Object.hasOwn(fields, key))) return false;
+  if (Object.keys(fields).some(key => !['version', 'workingDir', 'workingDirAvailable', 'companionBotId', 'syncDesktopReplies'].includes(key))) return false;
+  return fields.version === 1 && (fields.workingDir === null || directory(fields.workingDir))
+    && typeof fields.workingDirAvailable === 'boolean'
+    && (fields.companionBotId === undefined || id(fields.companionBotId))
+    && (fields.syncDesktopReplies === undefined || typeof fields.syncDesktopReplies === 'boolean');
 }
 function writeResult(op: string, r: unknown, now: number): boolean {
   switch (op) {

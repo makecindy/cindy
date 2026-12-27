@@ -2,9 +2,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import { getDefaultImageResizer } from '@cindy/maker-core';
+
+import { onLines } from './lines';
 
 export const EXECUTOR_RAW_READ_MAX_BYTES = 16 * 1024 * 1024;
 export const CC_READ_MAX_FULL_BYTES = 256 * 1024;
@@ -67,9 +68,20 @@ export async function rawReadFile(absPath: string): Promise<Buffer> {
   return fsp.readFile(absPath);
 }
 
-function textOrNull(data: Buffer): string | null {
+function utf8OrNull(data: Buffer): string | null {
   const text = data.toString('utf8');
-  return data.includes(0) || !Buffer.from(text, 'utf8').equals(data) ? null : text;
+  return Buffer.from(text, 'utf8').equals(data) ? text : null;
+}
+
+function textOrNull(data: Buffer): string | null {
+  return data.includes(0) ? null : utf8OrNull(data);
+}
+
+function notUtf8Result(displayPath: string): ToolResult {
+  return textResult(
+    `Cannot edit ${displayPath}: the file is not valid UTF-8, so editing it as text would damage its contents. Use Bash with a tool that keeps the file's original encoding instead.`,
+    true,
+  );
 }
 
 export async function readExistingText(absPath: string): Promise<string | null> {
@@ -167,24 +179,20 @@ export function createRipgrepRunner(rgPath: string): RipgrepRunner {
     const lines: string[] = [];
     let stderr = '';
     let stopped = false;
-    const reader = readline.createInterface({ input: child.stdout });
-    reader.on('line', (line) => {
+    onLines(child.stdout, (line) => {
       if (stopped) return;
       lines.push(line);
       if (lines.length >= maxLines) {
         stopped = true;
         child.kill();
+        return false;
       }
-    });
+    }).catch(reject);
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr += chunk.toString();
     });
-    child.on('error', (error) => {
-      reader.close();
-      reject(error);
-    });
+    child.on('error', reject);
     child.on('close', (code) => {
-      reader.close();
       if (!stopped && code !== 0 && code !== 1) {
         reject(new ExecutorToolError(stderr.trim() || `ripgrep exited with code ${String(code)}`));
         return;
@@ -393,17 +401,15 @@ export async function ccRead(
 }
 
 async function readLineRange(absPath: string, start: number, limit: number): Promise<{ lines: string[]; total: number }> {
-  const stream = fs.createReadStream(absPath, { encoding: 'utf8' });
-  const reader = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  const stream = fs.createReadStream(absPath);
   const lines: string[] = [];
   let total = 0;
   try {
-    for await (const line of reader) {
+    await onLines(stream, (line) => {
       total += 1;
       if (total >= start && lines.length < limit) lines.push(line);
-    }
+    });
   } finally {
-    reader.close();
     stream.destroy();
   }
   return { lines, total };
@@ -622,7 +628,8 @@ export async function ccEdit(
   }
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const original = await fsp.readFile(absPath, 'utf8');
+  const original = utf8OrNull(await fsp.readFile(absPath));
+  if (original === null) return notUtf8Result(displayPath);
   const crlf = original.includes('\r\n');
   const originalText = crlf ? original.replace(/\r\n/g, '\n') : original;
   const edit = mapEdit?.(oldString, newString, originalText) ?? { oldString, newString };
@@ -687,6 +694,7 @@ export async function ccNotebookEdit(
   readState: ReadStateTracker,
   hooks: FileWriteHooks,
   mapSource: (source: string, original?: string) => string = (source) => source,
+  displayPath = absPath,
 ): Promise<ToolResult> {
   if (path.extname(absPath).toLowerCase() !== '.ipynb') {
     return textResult('File must be a Jupyter notebook (.ipynb file). For editing other file types, use the Edit tool.', true);
@@ -695,7 +703,8 @@ export async function ccNotebookEdit(
   if (!stat) return textResult('Notebook file does not exist.', true);
   const problem = await readState.check(absPath);
   if (problem) return textResult(problem, true);
-  const raw = await fsp.readFile(absPath, 'utf8');
+  const raw = utf8OrNull(await fsp.readFile(absPath));
+  if (raw === null) return notUtf8Result(displayPath);
   let notebook: Notebook;
   try {
     notebook = JSON.parse(raw) as Notebook;

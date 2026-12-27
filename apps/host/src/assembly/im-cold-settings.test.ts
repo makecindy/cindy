@@ -28,6 +28,12 @@ import { readTelegramBehavior, readTelegramPersona } from '../../../desktop/src/
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { botProfiles, botSessionLinks, hookGroupMessages, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { createSessionModelChoiceStore } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
+import {
+  capturePendingAgentSwitchForClear,
+  clearPendingAgentSwitchIfUnchanged,
+  createPendingAgentSwitchRegistry,
+} from '../../../desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
@@ -126,6 +132,26 @@ async function createFixture(context: TestContext, options: {
 
   let currentOwner = await openOwner('owner-alpha');
   t.after(() => currentOwner.close());
+
+  const pendingChoices = createSessionModelChoiceStore(() => currentOwner.client);
+  const pendingSwitches = createPendingAgentSwitchRegistry({
+    ...pendingChoices,
+    scopeKey: () => getActiveDataOwnerPushStamp().dataOwnerId ?? null,
+  });
+  const pendingClearedBroadcasts: string[] = [];
+  const pendingSwitchRuntime = {
+    capturePendingSwitchForRestart: (sessionId: string) =>
+      capturePendingAgentSwitchForClear(pendingSwitches, sessionId),
+    clearPendingSwitchForRestart: (sessionId: string, captured: unknown) =>
+      clearPendingAgentSwitchIfUnchanged(
+        pendingSwitches,
+        sessionId,
+        captured as Awaited<ReturnType<typeof capturePendingAgentSwitchForClear>>,
+      ),
+    publishPendingSwitchCleared: (sessionId: string) => {
+      pendingClearedBroadcasts.push(sessionId);
+    },
+  };
 
   const credentials = await createPreparedLinuxCredentialStore({
     userDataDir: profile,
@@ -336,6 +362,7 @@ async function createFixture(context: TestContext, options: {
     interactionBroker: interactionBroker as never,
     profileDir: profile,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    runtimeSelection: pendingSwitchRuntime,
     get sessionControlAdmission() { return sessionAdmission; },
     taskWriteAdmission: {
       assertWritable,
@@ -497,6 +524,9 @@ async function createFixture(context: TestContext, options: {
     wired,
     runningSessions,
     restartEvents,
+    pendingSwitches,
+    pendingChoices,
+    pendingClearedBroadcasts,
     setMyNameCalls,
     feishuLifecycleApplied,
     get hostDiscord() { return hostDiscord; },
@@ -739,6 +769,33 @@ test('im-cold-settings manifest and IPC channels work end-to-end over real HTTP/
   const dmAfterReset = (reset.body.result as { lanes: Array<{ sessionId: string; state: string }> }).lanes
     .find(lane => lane.sessionId === seeded.dmId)!;
   assert.equal(dmAfterReset.state, 'idle');
+});
+
+test('botImConnection:reset-lane clears a stale pending model choice that blocks sending', async context => {
+  const f = await createFixture(context);
+  const seeded = await seedTeammateConnectionWithLanes(f.currentOwner.client.drizzle);
+  await f.pendingSwitches.set(seeded.dmId, {
+    sameAgentSelection: true,
+    targetAgentKind: 'pi',
+    model: 'small-a',
+    providerId: 'B',
+    targetAgentDeviceId: null,
+    rememberLocalSelection: true,
+    requiresModelReselection: true,
+    reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  });
+  assert.equal(f.pendingSwitches.get(seeded.dmId)?.requiresModelReselection, true);
+  assert.equal((await f.pendingChoices.read(seeded.dmId))?.choice.kind, 'manual');
+
+  const reset = await f.primaryDoc.call('botImConnection:reset-lane', [{
+    id: seeded.connection.id,
+    sessionId: seeded.dmId,
+  }]);
+  assert.equal(reset.status, 200);
+  assert.equal(reset.body.ok, true);
+  assert.equal(f.pendingSwitches.get(seeded.dmId), undefined);
+  assert.equal(await f.pendingChoices.read(seeded.dmId), null);
+  assert.deepEqual(f.pendingClearedBroadcasts, [seeded.dmId]);
 });
 
 test('feishu lifecycle failure does not mutate wsClient, and invalid params / remote / disconnected document calls are rejected', async context => {

@@ -370,7 +370,21 @@ export interface CodexLocalCredentialModeSwitchContext {
   activeSubscriptions: number;
 }
 
+export type LocalModelRefreshPhase =
+  | 'codex-host-acquire'
+  | 'codex-host-start'
+  | 'codex-model-list'
+  | 'codex-models-apply';
+
+export type LocalModelRefreshPhaseObserver = <T>(
+  phase: LocalModelRefreshPhase,
+  work: () => T | Promise<T>,
+) => T | Promise<T>;
+
+export type LocalModelRefreshPhaseSource = () => LocalModelRefreshPhaseObserver;
+
 export interface RefreshLocalModelsOptions {
+  observePhases?: LocalModelRefreshPhaseSource;
   assertCurrent?: () => void;
   assertDeliveryCurrent?: () => void;
   signal?: AbortSignal;
@@ -636,6 +650,8 @@ export interface AgentDeps {
     snapshotRoot?: string;
     startupTraceId?: string;
     palettePreview?: boolean;
+    paletteRefreshId?: string;
+    forceReload?: boolean;
   }) => Promise<{
     extensions: string[];
     skills: Array<{ path: string; name: string; description?: string }>;
@@ -1076,8 +1092,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1648,6 +1665,8 @@ export interface AgentSessionHandle {
   findBackgroundTaskOutputFile?(taskId: string): string | undefined;
 
   countPendingWakeContinuations?(): number;
+
+  isAwaitingBackgroundTasks?(): boolean;
 
   hasPendingHostOperation?(): boolean;
 

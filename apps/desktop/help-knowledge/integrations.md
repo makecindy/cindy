@@ -24,7 +24,7 @@ The IM bots page lists one chat app per row: the ones you've connected first, th
 - Members who @mention the bot get answers at Auto review at most. By default, after 10 questions in a row while you're away, member questions pause until you @mention the bot there or click **Resume**. Change the limit under **Questions in a row while you’re away**. Commands only work for you.
 - On **Feishu / Lark**, **WeCom** and **Discord**, member access is saved separately for **Start new sessions** and for each buddy. After you change who replies, open each group again and check **Members can ask too**.
 - **WeCom** lists only groups where the bot has been used. If a group is missing, the bound user must @mention the bot there once, then reopen the WeCom page and turn on **Members can ask too** for that group.
-- If this app is connected to a separate Cindy Host that runs the bot, some of this is limited. When a buddy replies on WeCom, only the bound user can ask questions, even with the switch on. Feishu / Lark, Telegram and Discord group settings can't be changed from this app.
+- If this app is connected to a separate Cindy Host that runs the bot, the Host manages the bot and its group settings.
 - A buddy's separate connection has no **Members can ask too** switch. The steps above are for **Your own bot**. See the Feishu bot topic for group list permissions.
 - **Projects and models** at the bottom of the list sets the model and permissions for each project, shared by official bots, personal bots and plugins.
 - Buddies can also bring their own separate bots from their **Messaging platforms** page. A bot can be connected in only one place.

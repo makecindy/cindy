@@ -89,6 +89,7 @@ describe('AboutSection app version check-for-updates control', () => {
     relaunchToUpdate = vi.fn();
     getUpdateStatus = vi.fn().mockImplementation(async () => ({ ...mainSnapshot }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
+      appVersion: '0.1.190',
       appDisplayVersion: '0.1.190',
       appDisplayVersionDetail: '0.1.190 (beta)',
       hostClientMode: false,
@@ -522,4 +523,74 @@ describe('AboutSection app version check-for-updates control', () => {
     ).toBeNull();
     await waitFor(() => expect(getUpdateStatus).toHaveBeenCalledTimes(1));
   });
+
+  it('describes a same-version ready patch as the Apple silicon switch in the row and toast', async () => {
+    mainSnapshot = { status: 'ready', version: '0.1.190' };
+    checkForUpdate.mockResolvedValue({ result: 'ready' });
+
+    render(<AboutSection />);
+
+    const button = await screen.findByRole('button', { name: 'update.banner.nativeBuildTitle' });
+    expect(button.getAttribute('title')).toBe('update.banner.nativeBuildSubtitle');
+    fireEvent.click(button);
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith('update.banner.nativeBuildTitle', {
+        duration: 4500,
+      });
+    });
+    expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps downloading copy generic for a same-version Apple silicon patch', async () => {
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    emitStatus({ status: 'downloading', version: '0.1.190', progress: 40 });
+    emitProgress({
+      progress: 40,
+      received: 40,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 40,
+        total: 100,
+        percent: 40,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
+
+    const button = screen.getByRole('button', {
+      name: 'settings.about.checkForUpdates.downloadingProgress:40',
+    });
+    expect(button.getAttribute('title')).toBe(
+      'settings.about.checkForUpdates.downloadingTooltip',
+    );
+  });
+
+  it.each([
+    ['linux_installation_unsupported', 'update.linuxInstallation.description'],
+    ['windows_vc_runtime_missing', 'update.windowsRuntimeMissing.description'],
+  ] as const)(
+    'explains the prerequisite instead of claiming restart applies when ready update has %s',
+    async (errorCode, descriptionKey) => {
+      mainSnapshot = { status: 'ready', version: '0.1.192', errorCode };
+      checkForUpdate.mockResolvedValue({ result: 'ready' });
+
+      render(<AboutSection />);
+
+      const button = await screen.findByRole('button', {
+        name: 'settings.about.checkForUpdates.ready',
+      });
+      expect(button.getAttribute('title')).toBe(descriptionKey);
+      fireEvent.click(button);
+
+      await waitFor(() => {
+        expect(toast.warning).toHaveBeenCalledExactlyOnceWith(descriptionKey);
+      });
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
+    },
+  );
 });

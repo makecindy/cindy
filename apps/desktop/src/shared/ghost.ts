@@ -24,7 +24,7 @@ import { isValidGhostNetworkHostPattern as isValidPluginNetworkHostPattern, ghos
 export { ghostNetworkTargetMatches } from '@cindy/plugin-protocol';
 import { isGhostNavIconPath, isSafeGhostRelativePath as isSafePluginUiPath, getPluginToolUi, validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps } from '@cindy/plugin-protocol';
 import { type GhostUiBrowserFeature, pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermissionsExpand } from '@cindy/plugin-protocol';
-import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, isMessageAction, messageActionApproval, type GhostHostUi } from '@cindy/plugin-protocol';
 import { GHOST_COMPOSER_STATE_EVENT, GHOST_COMPOSER_STATE_TOPIC, type GhostComposerState, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 export { GHOST_SUBSCRIBE_TOPICS, type GhostSubscribeTopic } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
@@ -1114,7 +1114,7 @@ export interface InstalledGhost {
   deferredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
-  approvedSessionBadges?: string[];
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   manifest: GhostManifest;
@@ -1320,10 +1320,11 @@ export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | und
   if (!ghost.enabled || ghost.approval.state !== 'approved') return;
   const host = getPluginHostUi(ghost.manifest);
   if (!host) return;
+  const messages = !!ghost.approvedMessageActions && messageActionApproval(host) === ghost.approvedMessageActions;
   const projected = { ...host,
     ...(composerPetApproval(host) !== ghost.approvedComposerPet ? { composerPet: undefined } : {}),
-    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)
-      && (item.position !== 'session.badge' || ghost.approvedSessionBadges?.includes(item.id))) } : {}),
+    ...(host.contributions ? { contributions: host.contributions.filter(item => isHostUiPosition(item.position)).map(item =>
+      item.messageAccess === undefined || messages && isMessageAction(item) ? item : { ...item, messageAccess: undefined }) } : {}),
     ...(host.capabilities ? { capabilities: host.capabilities.filter(capability => HOST_UI_CAPABILITIES.some(known => known === capability)) } : {}),
     ...(host.appearance ? { appearance: { ...host.appearance,
       ...(host.appearance.fields ? { fields: host.appearance.fields.filter(field => PLUGIN_APPEARANCE_FIELDS.some(known => known === field)) } : {}),
@@ -2132,7 +2133,8 @@ export function diffInstalledGhostPermissionItems(
     const unapprovedBadges = new Set(declaredSessionBadges(installed.manifest)
       .filter(id => !installed.approvedSessionBadges?.includes(id)).map(id => `ui:host:contribution:${id}`));
     const hostItems = ghostHostUiPermissionItems(installed.manifest).filter(item =>
-      !unapprovedBadges.has(item.key) && (item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet));
+      item.key.startsWith('ui:host:messageAccess:') ? item.detailArgs?.access === installed.approvedMessageActions :
+        item.key !== 'ui:host:composerPet' || item.detailArgs?.access === installed.approvedComposerPet);
     const previousItems = [...hostItems, ...ghostPermissionItems(previous)];
     const diff = compareGhostPermissionItems(previous, next, previousItems);
     const legacyGithub = installed.manifest.id === 'cindy-github' && installed.namespace == null &&

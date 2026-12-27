@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => ({
   generation: 1,
   extra: false,
   startupError: undefined as Error | undefined,
-  confirm: vi.fn(async (..._args: any[]) => true),
+  confirm: vi.fn<(...args: any[]) => Promise<unknown>>(async () => true),
   window: undefined as any,
   handlers: new Map<string, (...args: any[]) => any>(),
   listeners: new Map<string, Set<(...args: any[]) => any>>(),
@@ -754,4 +754,44 @@ it('keeps readiness across window hide and same-document navigation but resets o
   readyListeners[0]({ sender: mock.window.webContents, senderFrame: mock.window.webContents.mainFrame }, true);
   expect(await pending).toBe(true);
   expect(mock.confirm).toHaveBeenCalledTimes(2);
+});
+
+it('sends three-button authorization options and defaults visible sessions on for always and once decisions', async () => {
+  mock.confirm.mockResolvedValueOnce({ decision: 'always' });
+  const alwaysResult = await mock.deps.approve(new AbortController().signal, {
+    id: 'cn.taptap.pc',
+    name: 'TapTap PC',
+    version: '1.0',
+  });
+  expect(alwaysResult).toEqual({ mode: 'always', createVisibleSessions: true });
+  expect(mock.confirm.mock.calls[0][0]).toMatchObject({
+    tertiaryText: expect.any(String),
+  });
+  expect(mock.confirm.mock.calls[0][0]).not.toHaveProperty('checkboxLabel');
+  expect(mock.confirm.mock.calls[0][0]).not.toHaveProperty('checkboxDefaultChecked');
+
+  mock.confirm.mockResolvedValueOnce({ decision: 'once' });
+  const onceResult = await mock.deps.approve(new AbortController().signal, {
+    id: 'cn.taptap.pc',
+    name: 'TapTap PC',
+  });
+  expect(onceResult).toEqual({ mode: 'once', createVisibleSessions: true });
+
+  mock.confirm.mockResolvedValueOnce({ decision: 'deny' });
+  const denyResult = await mock.deps.approve(new AbortController().signal, {
+    id: 'cn.taptap.pc',
+    name: 'TapTap PC',
+  });
+  expect(denyResult).toBe(false);
+});
+
+it('rejects malformed structured confirmation answers while allowing valid decisions', async () => {
+  mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const pending = mock.deps.approve(new AbortController().signal, { id: 'a', name: 'Notes' });
+  const id = mock.confirm.mock.calls[0][0].requestId;
+  expect(answer(id, { decision: 'once', createVisibleSessions: true })).toBe(false);
+  expect(answer(id, { decision: 'unknown' })).toBe(false);
+  expect(answer(id, { decision: 'deny', extra: true })).toBe(false);
+  expect(answer(id, { decision: 'once' })).toBe(true);
+  expect(await pending).toEqual({ mode: 'once', createVisibleSessions: true });
 });

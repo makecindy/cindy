@@ -10,7 +10,7 @@ import {
   readBoundedFileNoFollowSyncWithStat,
   type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
-import { composerPetApproval, getPluginHostUi, isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, isValidPluginNamespace, isValidPluginResourceId, messageActionApproval } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
 import {
@@ -214,6 +214,7 @@ export interface GhostInstallReceipt {
   declaredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   approvedSessionBadges?: string[];
   checksCapabilityApproved?: true;
@@ -1310,10 +1311,8 @@ export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { 
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
 
-export function approvedSessionBadgesField(raw: unknown, manifest: GhostManifest): { approvedSessionBadges?: string[] } {
-  if (!Array.isArray(raw)) return {};
-  const approved = declaredSessionBadges(manifest).filter(id => raw.includes(id));
-  return approved.length ? { approvedSessionBadges: approved } : {};
+function approvedMessageActionsField(raw: unknown, manifest: GhostManifest) {
+  return typeof raw === 'string' && raw === messageActionApproval(getPluginHostUi(manifest)) ? { approvedMessageActions: raw } : {};
 }
 
 function approvedComposerPetField(raw: unknown, manifest: GhostManifest) {
@@ -1345,6 +1344,7 @@ export function createGhostInstallReceipt(input: {
   deferredDownloadHosts?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: readonly string[];
   approvedSessionBadges?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1404,6 +1404,7 @@ export function createGhostInstallReceipt(input: {
     ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedComposerPetField(input.approvedComposerPet, input.manifest),
+    ...approvedMessageActionsField(input.approvedMessageActions, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...approvedSessionBadgesField(input.approvedSessionBadges, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -1630,6 +1631,7 @@ function validateReceipt(
       ...(declaredDownloadHosts ? { declaredDownloadHosts } : {}),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedComposerPetField(value.approvedComposerPet, manifestResult.manifest),
+      ...approvedMessageActionsField(value.approvedMessageActions, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...approvedSessionBadgesField(value.approvedSessionBadges, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
