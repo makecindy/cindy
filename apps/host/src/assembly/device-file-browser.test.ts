@@ -1256,55 +1256,88 @@ test('a real phone link reads, is refused while held, receives changes and relea
   await until(() => remote.removed.length === 1);
 });
 
+function pauseOneDrizzleMethod(
+  baseDrizzle: World['db']['drizzle'],
+  method: 'select' | 'selectDistinct',
+  shouldPause: () => boolean,
+  onEntered: () => void,
+  release: Promise<void>,
+  onSettled?: () => void,
+) {
+  const wrapQuery = <T extends object>(query: T): T => new Proxy(query, {
+    get(target, prop) {
+      if (prop === 'then') {
+        return (onFulfilled?: (value: unknown) => unknown, onRejected?: (reason: unknown) => unknown) => {
+          onEntered();
+          return release
+            .then(() => Promise.resolve(target as PromiseLike<unknown>))
+            .finally(() => onSettled?.())
+            .then(onFulfilled, onRejected);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const result = value.apply(target, args);
+        return result && typeof result === 'object' ? wrapQuery(result) : result;
+      };
+    },
+  });
+  return new Proxy(baseDrizzle, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (prop !== method || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        const query = value.apply(target, args);
+        return shouldPause() && query && typeof query === 'object' ? wrapQuery(query) : query;
+      };
+    },
+  });
+}
+
 test('dispose during watch startup skips post-dispose visibility scan and opens no directory handle', async t => {
   const w = setup(t);
   const watchers = fakeWatch(t);
   const { files } = routed(t, w);
   t.after(() => subscriptions.clearAll());
-  const origStat = fs.promises.stat;
-  const origRealpath = fs.promises.realpath;
-  const statStarted = Promise.withResolvers<void>();
-  const releaseStat = Promise.withResolvers<void>();
-  const statSettled = Promise.withResolvers<void>();
-  let intercepted = false;
-  let realpathCallsAfterDispose = 0;
+  const lookupEntered = Promise.withResolvers<void>();
+  const releaseLookup = Promise.withResolvers<void>();
+  const lookupSettled = Promise.withResolvers<void>();
+  let pauseLookup = true;
+  let drizzleReadsAfterDispose = 0;
   let disposed = false;
-  fs.promises.stat = (async (...args: Parameters<typeof origStat>) => {
-    if (!intercepted && path.resolve(String(args[0])) === path.resolve(w.repo)) {
-      intercepted = true;
-      statStarted.resolve();
-      await releaseStat.promise;
-      try {
-        return await origStat(...args);
-      } finally {
-        statSettled.resolve();
-      }
-    }
-    return origStat(...args);
-  }) as never;
-  fs.promises.realpath = (async (...args: Parameters<typeof origRealpath>) => {
-    if (disposed && path.resolve(String(args[0])) === path.resolve(w.repo)) {
-      realpathCallsAfterDispose += 1;
-    }
-    return origRealpath(...args);
-  }) as never;
-  syncBuiltinESMExports();
+  const gatedDrizzle = pauseOneDrizzleMethod(
+    w.db.drizzle,
+    'selectDistinct',
+    () => {
+      if (!pauseLookup) return false;
+      pauseLookup = false;
+      return true;
+    },
+    () => lookupEntered.resolve(),
+    releaseLookup.promise,
+    () => lookupSettled.resolve(),
+  );
+  setCurrentDbClient({
+    get drizzle() {
+      if (disposed) drizzleReadsAfterDispose += 1;
+      return gatedDrizzle;
+    },
+  } as never, 'A');
   try {
     subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
-    await statStarted.promise;
+    await lookupEntered.promise;
     disposed = true;
     files.dispose();
-    releaseStat.resolve();
-    await statSettled.promise;
+    releaseLookup.resolve();
+    await lookupSettled.promise;
     for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
-    assert.equal(realpathCallsAfterDispose, 0);
+    assert.equal(drizzleReadsAfterDispose, 0);
     assert.equal(watchers.length, 0);
     assert.equal(files.watching(), 0);
   } finally {
-    releaseStat.resolve();
-    fs.promises.stat = origStat;
-    fs.promises.realpath = origRealpath;
-    syncBuiltinESMExports();
+    releaseLookup.resolve();
+    setCurrentDbClient(w.db, 'A');
   }
 });
 
@@ -1316,10 +1349,24 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
   subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
   await until(() => watchers.length === 1);
   let drizzleReads = 0;
+  let pauseNextQuery = false;
+  const firstScanEntered = Promise.withResolvers<void>();
+  const releaseFirstScan = Promise.withResolvers<void>();
+  const gatedDrizzle = pauseOneDrizzleMethod(
+    w.db.drizzle,
+    'select',
+    () => {
+      if (!pauseNextQuery) return false;
+      pauseNextQuery = false;
+      return true;
+    },
+    () => firstScanEntered.resolve(),
+    releaseFirstScan.promise,
+  );
   setCurrentDbClient({
     get drizzle() {
       drizzleReads += 1;
-      return w.db.drizzle;
+      return gatedDrizzle;
     },
   } as never, 'A');
   watchers[0].change('note.txt');
@@ -1328,26 +1375,14 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
   assert.ok(readsPerBatch > 0);
   drizzleReads = 0;
   pushes.length = 0;
+  pauseNextQuery = true;
 
-  const origRealpath = fs.promises.realpath;
-  const firstScanEntered = Promise.withResolvers<void>();
-  const releaseFirstScan = Promise.withResolvers<void>();
-  let pausedOnce = false;
-  fs.promises.realpath = (async (...args: Parameters<typeof origRealpath>) => {
-    if (!pausedOnce && path.resolve(String(args[0])) === path.resolve(w.repo)) {
-      pausedOnce = true;
-      firstScanEntered.resolve();
-      await releaseFirstScan.promise;
-    }
-    return origRealpath(...args);
-  }) as never;
-  syncBuiltinESMExports();
   try {
     watchers[0].change('note.txt');
     await firstScanEntered.promise;
     watchers[0].change('second.txt');
     // real-wait: 等待 WorkdirWatchManager 50ms 合并定时器把第二批变更推入 send 队列
-    await new Promise(resolve => setTimeout(resolve, 90));
+    await new Promise(resolve => setTimeout(resolve, 120));
     files.dispose();
     releaseFirstScan.resolve();
     await until(() => drizzleReads >= readsPerBatch);
@@ -1358,7 +1393,5 @@ test('dispose while a watch batch awaits visibility skips queued follow-up scans
   } finally {
     releaseFirstScan.resolve();
     setCurrentDbClient(w.db, 'A');
-    fs.promises.realpath = origRealpath;
-    syncBuiltinESMExports();
   }
 });
