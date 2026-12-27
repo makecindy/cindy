@@ -18,13 +18,13 @@ let relay: ExecServerRelay;
 async function captureExecServerEnv(env?: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
   const captured = path.join(root, 'env.json');
   const codexPath = path.join(root, 'codex');
-  fs.writeFileSync(codexPath, [
-    `#!${process.execPath}`,
+  fs.writeFileSync(codexPath, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
+  fs.writeFileSync(`${codexPath}.cjs`, [
     'const fs = require("node:fs");',
     `fs.writeFileSync(${JSON.stringify(captured + '.partial')}, JSON.stringify(process.env));`,
     `fs.renameSync(${JSON.stringify(captured + '.partial')}, ${JSON.stringify(captured)});`,
     '',
-  ].join('\n'), { mode: 0o700 });
+  ].join('\n'));
   relay = new ExecServerRelay({
     codexPath,
     cwd: root,

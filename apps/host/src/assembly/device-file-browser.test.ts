@@ -431,14 +431,21 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   };
   fs.writeFileSync(path.join(w.repo, 'src', 'note.txt'), 'nested');
   if (process.platform !== 'win32') {
-    fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'src\\note.txt'));
+    const literal = path.join(w.repo, 'src\\note.txt');
+    fs.symlinkSync(path.join(w.companion, 'note.txt'), literal);
     fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'direct-companion.txt'));
     fs.symlinkSync(path.join(w.ssh, 'note.txt'), path.join(w.repo, 'direct-ssh.txt'));
+    await refused(call('exportFileStart', { relPath: 'src\\note.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-companion.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-ssh.txt' }));
+    fs.unlinkSync(literal);
+    fs.writeFileSync(literal, 'literal-backslash');
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'literal-backslash');
+  } else {
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'nested');
   }
-  assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
-  assert.equal(String(remote.puts[0]?.body), 'nested');
 
   const pub = path.join(w.root, 'public');
   fs.mkdirSync(pub, { recursive: true });
@@ -447,13 +454,17 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   const fromRoot = path.relative(fsRoot, w.companion).split(path.sep).join('/');
   fs.mkdirSync(path.join(w.root, fromRoot), { recursive: true });
   fs.writeFileSync(path.join(w.root, fromRoot, 'open.txt'), 'visible-drive');
+  const mixed = 'team/companion/..\\..\\public\\x/../open.txt';
   for (const [relPath, expected] of [
-    ['team/companion/..\\..\\public\\x/../open.txt', 'visible'],
-    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'],
-  ] as const) {
+    ...(process.platform === 'win32' ? [[mixed, 'visible'] as const] : []),
+    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'] as const,
+  ]) {
     const before = remote.puts.length;
     assert.equal((await send({ workdir: w.root, relPath })).state, 'done', relPath);
     assert.equal(String(remote.puts[before]?.body), expected, relPath);
+  }
+  if (process.platform !== 'win32') {
+    await refused(call('exportFileStart', { workdir: w.root, relPath: mixed }));
   }
   await refused(call('exportFileStart', { workdir: w.root, relPath: 'team\\companion\\note.txt' }));
 
@@ -719,7 +730,7 @@ test('protected symlinks neither consume maxEntries nor leak docMode across phon
 test('RIPGREP_CONFIG_PATH with --follow cannot traverse workspace symlinks into protected folders across phone, writable guest and read-only guest', { skip: !REAL_RG }, async t => {
   const w = setup(t);
   const { call, state } = routed(t, w, REAL_RG!);
-  fs.rmSync(path.join(w.repo, 'outside'), { force: true });
+  fs.unlinkSync(path.join(w.repo, 'outside'));
   const leak = 'marker-rg-follow-secret-99123';
   const inner = path.join(w.repo, 'inner');
   fs.mkdirSync(inner, { recursive: true });
@@ -1060,7 +1071,8 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
   fs.mkdirSync(accented);
   w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',stored(?),'bot')").run(accented);
   const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
-  const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
+  fs.writeFileSync(rg, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  const search = (honours: boolean) => fs.writeFileSync(`${rg}.cjs`, `
 const args = process.argv.slice(2);
 const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
@@ -1068,7 +1080,7 @@ require('node:fs').writeFileSync(${JSON.stringify(rg)} + '.left', args.filter(ar
 const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
 process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
   JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
-`, { mode: 0o755 });
+`);
   const { call } = routed(t, w, rg);
   for (const honours of [false, true]) {
     search(honours);

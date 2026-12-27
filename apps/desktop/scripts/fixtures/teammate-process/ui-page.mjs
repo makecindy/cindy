@@ -23,7 +23,7 @@ export default {
     'disclosure-live': { about: 'Inspection survives completion, late updates and explicit follow', data: { disclosure: true } },
     'disclosure-reduced': { about: 'Reduced motion preserves the same reading position', data: { done: true, disclosure: true, reduced: true } },
     'live-refresh': { about: 'Loading work details does not add a row while the teammate is working', data: { refresh: true } },
-    'history-refresh': { about: 'History detail loading uses the existing heading; failures can still be retried', data: { refresh: true, done: true } },
+    'history-refresh': { about: 'The first load and its retry use the heading spinner; subsequent refreshes stay quiet', data: { refresh: true, done: true } },
     'artifacts-wide': { about: 'Avatar, long reply, Excel preview and related file align in the production stream' },
     'artifacts-narrow': { about: 'A narrow companion column preserves card sizing', viewport: { width: 320, height: 850 } },
     'artifacts-thread': { about: 'The production topic panel and compact styles retain reply/artifact alignment', viewport: { width: 640, height: 950 } },
@@ -287,23 +287,28 @@ export default {
       const height = (await journal.boundingBox()).height;
       const title = heading.locator(':scope > span:not([aria-hidden])');
       const titleX = (await title.boundingBox()).x;
+      const checkHeading = async (spinning, reason) => {
+        assert.equal((await journal.boundingBox()).height, height, 'Loading must not change the process height');
+        assert.equal(await heading.locator('.animate-spinner').count(), spinning ? 1 : 0, reason);
+        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), spinning ? 0 : 1, 'The resting icon and spinner are mutually exclusive');
+        assert.equal((await title.boundingBox()).x, titleX, 'Loading details keeps the title in place');
+        assert.equal(await journal.getByText(await ui.t('chat.teammateProcess.thinking'), { exact: true }).count(), 0, 'No redundant thinking row after prose');
+      };
+      await page.getByTestId('refresh-start').click();
+      await ui.capture('first-load');
+      await checkHeading(true, 'The existing heading shows the first detail load');
+      await page.getByTestId('refresh-fail').click();
+      await journal.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
+      await checkHeading(true, 'Retry still starts a detail load');
+      await page.getByTestId('refresh-end').click();
+      await checkHeading(!ui.data.done, 'Only an active teammate keeps spinning after the details arrive');
       for (let cycle = 0; cycle < 3; cycle++) {
         await page.getByTestId('refresh-start').click();
         await ui.capture(`refresh-${cycle}`);
-        assert.equal((await journal.boundingBox()).height, height, 'Background loading must not change the process height');
-        assert.equal(await heading.locator('.animate-spinner').count(), 1, 'Existing heading carries the loading state');
-        assert.equal((await title.boundingBox()).x, titleX, 'Loading details keeps the title in place');
-        assert.equal(await journal.getByText(await ui.t('chat.teammateProcess.thinking'), { exact: true }).count(), 0, 'No redundant thinking row after prose');
+        await checkHeading(!ui.data.done, 'Refreshing existing details must not restart a completed heading');
         await page.getByTestId('refresh-end').click();
-        assert.equal((await journal.boundingBox()).height, height);
-        assert.equal(await heading.locator('.animate-spinner').count(), ui.data.done ? 0 : 1);
-        assert.equal(await heading.locator(':scope > span[aria-hidden] > svg').count(), ui.data.done ? 1 : 0, 'Completed heading restores the resting icon after refresh');
-        assert.equal((await title.boundingBox()).x, titleX, 'Finishing the refresh keeps the title in place');
+        await checkHeading(!ui.data.done, 'Finishing a refresh keeps the heading unchanged');
       }
-      await page.getByTestId('refresh-fail').click();
-      await journal.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).click();
-      assert.equal(await heading.locator('.animate-spinner').count(), 1, 'Retry still starts a detail load');
-      assert.equal((await journal.boundingBox()).height, height);
       return;
     }
     if (ui.case.startsWith('artifacts-')) {
