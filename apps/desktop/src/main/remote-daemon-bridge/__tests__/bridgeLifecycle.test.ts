@@ -239,6 +239,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
 
   it.runIf(process.platform === 'darwin')('logs the standby launchd state code without paths or launch details', async () => {
     const { startDesktopStandby } = await import('../standby.js');
+    const bridge = await import('../index.desktop.js');
     const manager = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
       '../../../../../remote-daemon/src/service/serviceManager.js',
     );
@@ -266,6 +267,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     vi.mocked(uninstallPlatformService).mockImplementation(options => manager.uninstallPlatformService({ ...options, ...isolated }));
     const settings = { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] };
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const attach = vi.spyOn(bridge, 'ensureAndAttachIndependentRemoteDaemon');
     const stop = startDesktopStandby({
       profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner',
       settings: () => settings, config: async () => null, loadIce: async () => ({ kind: 'stun' }),
@@ -274,6 +276,8 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     try {
       vi.advanceTimersByTime(30_000);
       await vi.waitFor(() => expect(prints).toBe(4));
+      expect(attach).toHaveBeenCalledTimes(4);
+      await Promise.all(attach.mock.results.map(result => result.value));
       const stateLogs = desktopLog.warn.mock.calls.filter(([message]) => message === 'macOS remote desktop standby state');
       expect(stateLogs).toEqual([[
         'macOS remote desktop standby state',
@@ -286,6 +290,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(serialized).not.toContain('Trace/BPT');
     } finally {
       stop();
+      attach.mockRestore();
       vi.useRealTimers();
       vi.mocked(installPlatformService).mockReset();
       vi.mocked(uninstallPlatformService).mockReset();
