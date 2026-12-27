@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readDisabledSkillPathsForListing, skillActivationKey } from '../skillhub/activationPreferences.js';
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 import {
   activeOwnerScopeKey,
   isAppSessionBoundaryPending,
@@ -103,7 +103,11 @@ interface ManagedSkillCandidate {
 async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Promise<ManagedSkill | null> {
   try {
     const file = await fsp.realpath(path.join(candidate.directory, 'SKILL.md'));
-    const { data } = matter(await fsp.readFile(file, 'utf8'));
+    const raw = await fsp.readFile(file, 'utf8');
+    let data: Record<string, unknown> = {};
+    try {
+      data = parseFrontmatterDocument(raw).data;
+    } catch {}
     return {
       kind: 'agent-skill',
       cindyOfficial: candidate.cindyOfficial,

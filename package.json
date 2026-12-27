@@ -140,9 +140,6 @@
     "dev:host": "node scripts/dev-with-host.mjs",
     "personal:build": "node scripts/personal-build.mjs"
   },
-  "dependencies": {
-    "gray-matter": "^4.0.3"
-  },
   "devDependencies": {
     "@types/ws": "^8.18.1",
     "js-yaml": "^4.3.3",

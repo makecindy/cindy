@@ -20,7 +20,7 @@ import {
   type BotMemoryUpdateInput,
 } from '../../shared/botMemory.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 const PREVIEW_CHARS = 240;
 const DESCRIPTION_MAX = 200;
@@ -351,7 +351,7 @@ export function createBotMemoryService(deps: BotMemoryServiceDeps) {
       }
       if (!target.parsed) throwIpcError('INVALID_PARAMS', 'Invalid memory');
       const { type, slug: name } = target.parsed;
-      const parsed = matter(raw);
+      const parsed = parseFrontmatterDocument(raw);
       const data = parsed.data as { title?: unknown; description?: unknown; bodyLength?: unknown };
       const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, BOT_MEMORY_TITLE_MAX) : name;
       const exact = Number.isSafeInteger(data.bodyLength) && parsed.content.length === (data.bodyLength as number) + 1 && parsed.content.endsWith('\n');

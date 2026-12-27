@@ -472,3 +472,31 @@ test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destruc
   );
   assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });
+
+test('noDirectFrontmatterParser keeps frontmatter parsing in the shared package', (t) => {
+  const violations = (file, code) => scanFileSource(file, code).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length;
+  const forms = [
+    `import matter from 'gray-matter';`,
+    `import type { GrayMatterFile } from 'gray-matter';`,
+    `export { default } from 'gray-matter';`,
+    `import matter = require('gray-matter');`,
+    `const matter = require("gray-matter");`,
+    'const matter = await import(`gray-matter`);',
+    `const engines = requireDesktop('gray-matter/lib/engines');`,
+  ];
+  for (const source of forms) {
+    for (const file of ['apps/host/src/skills/demo.ts', 'packages/maker-core/src/demo.ts', 'apps/desktop/scripts/demo.mjs']) {
+      assert.equal(violations(file, source), 1, source);
+    }
+    assert.equal(violations('packages/frontmatter/src/index.js', source), 0);
+  }
+  assert.equal(violations('packages/maker-core/src/demo.ts', `import { parseFrontmatterDocument } from '@cindy/frontmatter';`), 0);
+
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-engineering-guards-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [index, source] of forms.entries()) {
+    mkdirSync(path.join(root, `packages/demo${index}`), { recursive: true });
+    writeFileSync(path.join(root, `packages/demo${index}/index.ts`), `${source}\n`);
+  }
+  assert.equal(scanRepository(root).filter((hit) => hit.rule === 'noDirectFrontmatterParser').length, forms.length);
+});

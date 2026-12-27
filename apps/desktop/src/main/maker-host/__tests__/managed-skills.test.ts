@@ -133,6 +133,21 @@ describe('Cindy managed skill catalog', () => {
     expect((await markCindyOfficialSkills(catalog)).map(skill => skill.cindyOfficial)).toEqual([false, false]);
   });
 
+  it.each([
+    ['an unsupported language', '---js\n{ "description": "From header" }\n---\nBody'],
+    ['a malformed header', '---\ndescription: [unclosed-managed-skill\n---\nBody'],
+  ])('keeps the catalog available when one skill has %s', async (_label, raw) => {
+    const dir = path.join(state.root, 'shared-system-skills', 'skills', 'learn');
+    await fs.writeFile(path.join(dir, 'SKILL.md'), raw);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const skills = await listCindyManagedSkills();
+      expect(skills.map((skill) => [skill.name, skill.description])).toEqual([
+        ['learn', undefined],
+        ['demo', 'Approved description'],
+      ]);
+    }
+  });
+
   it('keeps same-name root and in-place organization skills distinct through Codex projection', async () => {
     state.organization = true;
     await writeSkill(path.join(state.root, 'a', 'ghost-install-state', 'skill-snapshots', 'organization'), 'demo', 'demo');

@@ -68,6 +68,7 @@ export const STRICT_RULES = [
   'noUnapprovedNativeMessageBox',
   'noLocalModelVocabulary',
   'noAdHocExecutionPolicyGates',
+  'noDirectFrontmatterParser',
 ];
 
 export const RATCHET_RULES = [
@@ -125,6 +126,8 @@ const SECURITY_HOOK_METHOD_NAMES = new Set([
 ]);
 const SECURITY_NAV_EVENTS = new Set(['will-navigate', 'will-redirect']);
 const STAT_FUNC_NAMES = new Set(['stat', 'lstat', 'fstat', 'statSync', 'lstatSync', 'fstatSync']);
+const FRONTMATTER_PACKAGE_PREFIX = 'packages/frontmatter/';
+const FRONTMATTER_PARSER_MODULE_RE = /^gray-matter(?:\/|$)/;
 const NATIVE_MESSAGE_BOX_ALLOWLIST = new Set([
   'apps/desktop/src/main/agent-island/archiveConfirmation.ts',
   'apps/desktop/src/main/agent-island/service.ts',
@@ -592,6 +595,13 @@ export function scanFileSource(relPath, code) {
   }
 
   function visit(node) {
+    if (
+      !rel.startsWith(FRONTMATTER_PACKAGE_PREFIX) &&
+      ts.isStringLiteralLike(node) &&
+      FRONTMATTER_PARSER_MODULE_RE.test(node.text)
+    ) {
+      add('noDirectFrontmatterParser', lineOf(sf, node), 'parse and write frontmatter through @cindy/frontmatter instead of gray-matter');
+    }
     if (
       inMobile &&
       (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
@@ -1116,7 +1126,7 @@ function walkSourceFiles(rootDir, gitFiles) {
 }
 
 const FAST_PREFILTER_RE =
-  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b/;
+  /apps\/(?:desktop|mobile)|['"`](?:electron|node:)|\bimport\s*\(|\bconsole\.log\b|\bBrowserWindow\b|\bonHeadersReceived\b|\bsetWindowOpenHandler\b|\bsetPermissionRequestHandler\b|will-navigate|will-redirect|\bIpcErrorCode\b|\.message\.match\b|\banimate-(?:spinner|spin|pulse|bounce|ping)\b|\bsendSync\b|\.prepare\s*\(|\.ino\b|\b0n\b|\bisInteger\s*\(|\bmemo\s*(?:<[^>]*>)?\s*\(|\bshowMessageBox\b|\bforceConfirmToolCall\b|\bchannel(?:Guest)?ForceConfirm(?:Mutating)?ToolCall\b|\bsharedTaskGuestForceConfirmToolCall\b|\bcreateSharedTaskGuestMemoryTurnPolicy\b|\bcheck(?:Channel)?DestructiveToolCall\b|\bbuildDestructiveDenyMessage\b|\bSUBJECT_SEAL\b|\buseDeviceLink\s*\(|<Stack\.Screen\b|['"`]gray-matter\b/;
 
 export function scanRepository(rootDir = ROOT) {
   const allHits = [];

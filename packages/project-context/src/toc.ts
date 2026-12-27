@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument } from '@cindy/frontmatter';
 
 import { CONTEXT_DIR, type ResolvedPaths } from './config.js';
 import { readManifest } from './manifest.js';
@@ -63,7 +63,7 @@ export function writeToc(paths: ResolvedPaths): RenderTocResult {
 function extractSummary(raw: string): string {
   let body: string;
   try {
-    body = matter(raw).content;
+    body = parseFrontmatterDocument(raw).content;
   } catch {
     body = raw;
   }

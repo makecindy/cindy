@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { parseFrontmatterDocument, stringifyFrontmatterDocument } from '@cindy/frontmatter';
 import { SCHEMA_VERSION, type KnowledgeFrontmatter, type KnowledgeType } from './types.js';
 
 export interface KnowledgeFile {
@@ -10,7 +10,7 @@ export interface KnowledgeFile {
 
 export function readKnowledgeFile(filePath: string): KnowledgeFile {
   const raw = fs.readFileSync(filePath, 'utf8');
-  const parsed = matter(raw);
+  const parsed = parseFrontmatterDocument(raw);
   const fm = parsed.data as Partial<KnowledgeFrontmatter>;
   if (!fm.id || !fm.type || !Array.isArray(fm.covers)) {
     throw new Error(`Invalid frontmatter in ${filePath}: missing id/type/covers`);
@@ -37,7 +37,7 @@ export function writeKnowledgeFile(
   frontmatter: KnowledgeFrontmatter,
   body: string,
 ): void {
-  const serialized = matter.stringify(body, frontmatter as unknown as Record<string, unknown>);
+  const serialized = stringifyFrontmatterDocument(body, frontmatter as unknown as Record<string, unknown>);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
   fs.writeFileSync(tmpPath, serialized, 'utf8');

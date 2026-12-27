@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import matter from 'gray-matter';
+import { load } from 'js-yaml';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findBareColors, matchBareColors } from '../shared/hardcoded-color-match.mjs';
@@ -23,7 +23,7 @@ const runBash = script => bash ? spawnSync(bash, ['-e', '-c', script]) : null;
 test('GitHub workflows parse with a trigger and at least one job on both runner tiers', () => {
   const dir = path.join(root, '.github/workflows');
   for (const file of fs.readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
-    const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const workflow = load(fs.readFileSync(path.join(dir, file), 'utf8'));
     assert.ok(workflow?.on && Object.keys(workflow.jobs ?? {}).length > 0, file);
   }
 });
@@ -344,7 +344,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   assert.equal(cli('--base-ref',commit,'--worktree','--report').status,0);
   assert.equal(cli('--base-ref',commit,'--head-ref',commit).status,0);
   for (const args of [['--base-ref'], ['--bogus'], ['--base-ref','missing-ref'], ['--head-ref',commit,'--worktree']]) assert.equal(cli(...args).status,2);
-  const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
+  const workflow = load(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
   const summary = workflow.jobs.verify.steps[0];
   const verifyDefaults = {
     $CHANGES_RESULT: 'success',
@@ -507,7 +507,7 @@ test('actual layer reporter keeps visible keycap and chart marks separate from t
 });
 
 test('PR closure uses the standard closed event and shares only the PR client CI group without checkout', () => {
-  const readWorkflow = name => matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
+  const readWorkflow = name => load(fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8'));
   const ci = readWorkflow('ci.yml');
   const cleanup = readWorkflow('cancel-closed-pr-ci.yml');
   assert.deepEqual(cleanup.on, { pull_request: { types: ['closed'] } });
@@ -523,7 +523,7 @@ test('PR closure uses the standard closed event and shares only the PR client CI
 });
 
 test('CI design commands feed the existing verify job and preserve Windows aggregation', (t) => {
-  const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
+  const workflow = load(fs.readFileSync(path.join(root,'.github/workflows/ci.yml'),'utf8'));
   const pkg = JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
   const checks = workflow.jobs['verify-checks'];
   const colors = checks.steps.find(step => step.name === 'Check added design colours');
@@ -895,7 +895,7 @@ test('plus-signed radii and Tailwind arbitrary properties are checked', () => {
 
 test('Host channel coverage base uses HEAD^1 for PR merge commits and EVENT_BASE for merge_group and push', (t) => {
   if (!bash) return t.skip('Git Bash is unavailable on this host');
-  const workflow = matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
+  const workflow = load(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
   const step = workflow.jobs['host-regressions'].steps.find(s => s.id === 'channel-base');
   assert.ok(step);
   assert.equal(step.env.EVENT_NAME, '${{ github.event_name }}');
