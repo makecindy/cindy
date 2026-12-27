@@ -53,7 +53,7 @@ export interface ProviderShareLocalPolicySources {
   capturePolicy?(providerId?: string, memberId?: string, action?: string): () => void;
   readonly limits: ProviderShareRunLimitsLocalSources['limits'];
   usage?: ProviderShareRunLimitsLocalSources['usage'];
-  readonly access: Pick<ProviderShareModelAccessPorts, 'read' | 'save'> & {
+  readonly access: Pick<ProviderShareModelAccessPorts, 'read' | 'save' | 'readInheritedReserve'> & {
     readOwnerLimit?: OwnerTokenLimitCommandPorts['readLimit'];
     setOwnerLimit?: OwnerTokenLimitCommandPorts['setLimit'];
     readLimit: MemberTokenLimitCommandPorts['readLimit'];
@@ -150,6 +150,7 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
       shareLabel,
       listProviders,
       read: (providerId, memberId) => sources.access.read(providerId, memberId),
+      readInheritedReserve: (providerId, context) => sources.access.readInheritedReserve(providerId, context),
       save: (...args) => sources.access.save(...args),
       afterSaved,
     };
