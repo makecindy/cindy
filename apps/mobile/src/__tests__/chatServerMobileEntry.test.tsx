@@ -2827,6 +2827,32 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(chat.verified).toBe(true);
   });
 
+  it.each(['room', 'list'] as const)('reconnects the %s at once when the app returns to the foreground during a service restart wait', async surface => {
+    vi.useFakeTimers();
+    useLongestRetryWait();
+    const { opened, deliver } = fakeSockets();
+    const tick = async (ms: number) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
+    const appState = async (state: 'background' | 'active') => {
+      await act(async () => { h.appState = state; for (const listener of [...h.foreground]) listener(state); });
+      await tick(0);
+    };
+    showChat = surface === 'room'; await render();
+    const count = opened.length;
+    const dropped = opened.at(-1)!;
+    await deliver(dropped, { type: 'ready', actorId: self });
+    await tick(12_000);
+    await act(async () => { dropped.onclose!({ code: 1012 }); });
+    await tick(2_000);
+    await appState('background');
+    await tick(1_000);
+    expect(opened).toHaveLength(count);
+    await appState('active');
+    expect(opened).toHaveLength(count + 1);
+    await deliver(opened.at(-1)!, { type: 'ready', actorId: self });
+    await tick(10_000);
+    expect(opened).toHaveLength(count + 1);
+  });
+
   it('reconnects on a real close and preserves exponential retries through consecutive failed sockets', async () => {
     vi.useFakeTimers();
     useLongestRetryWait();

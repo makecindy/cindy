@@ -466,4 +466,91 @@ describe('reconnect pacing', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sockets).toHaveLength(2);
   });
+
+  describe('when the close code arrives after the socket was retired', () => {
+    const retire = async (cause: 'failed' | 'timed out', failure: object = { status: 503 }, random = 1) => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, 'random').mockReturnValue(random);
+      let isCurrent = true, holdToken = false;
+      const unavailable = vi.fn();
+      const token = vi.fn(async () => { if (holdToken) await new Promise<void>(() => {}); return 'fixture'; });
+      const ready = vi.fn(async () => {
+        if (ready.mock.calls.length > 1) return { scope, cursor: '0' };
+        if (cause === 'failed') throw Object.assign(new Error('UNAVAILABLE'), failure);
+        return new Promise<never>(() => {});
+      });
+      stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token, current: () => isCurrent,
+        socket, ready, readyTimeoutMs: 20_000, changed: vi.fn(), unavailable });
+      await vi.advanceTimersByTimeAsync(0);
+      const retired = sockets[0];
+      retired.close.mockImplementation(() => {});
+      await connected();
+      if (cause === 'timed out') await vi.advanceTimersByTimeAsync(20_000);
+      expect(retired.close).toHaveBeenCalledOnce();
+      expect(unavailable).toHaveBeenCalledOnce();
+      return { retired, token, unavailable, switchAccount: () => { isCurrent = false; }, holdToken: () => { holdToken = true; } };
+    };
+
+    it.each([['failed', 0, 1_000], ['failed', 1, 10_000], ['timed out', 0, 1_000], ['timed out', 1, 10_000]] as const)(
+      'spreads the pending retry once after initialization %s (random %d)', async (cause, random, waitMs) => {
+        const { retired, unavailable } = await retire(cause, undefined, random);
+        await vi.advanceTimersByTimeAsync(100);
+        drop(retired, 1012);
+        await reconnectsAfter(waitMs);
+        expect(unavailable).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(sockets).toHaveLength(2);
+        drop(sockets[1], 1006);
+        await reconnectsAfter(random ? 2_000 : 1_000);
+      });
+
+    it.each([[60_000, 59_900], [5_000, 10_000]])('never reconnects before a Retry-After of %d ms', async (retryAfterMs, waitMs) => {
+      vi.useFakeTimers();
+      const { retired } = await retire('failed', { status: 503, retryAt: Date.now() + retryAfterMs });
+      await vi.advanceTimersByTimeAsync(100);
+      drop(retired, 1012);
+      await reconnectsAfter(waitMs);
+    });
+
+    it.each([undefined, 1000, 1006])('keeps the pending retry for an ordinary close code (%s)', async code => {
+      const { retired } = await retire('failed');
+      await vi.advanceTimersByTimeAsync(100);
+      retired.onclose?.({ code } as CloseEvent);
+      await reconnectsAfter(900);
+    });
+
+    it('leaves a retry that has already started alone', async () => {
+      const { retired, token, holdToken } = await retire('failed');
+      holdToken();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(token).toHaveBeenCalledTimes(2);
+      drop(retired, 1012);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(token).toHaveBeenCalledTimes(2);
+      expect(sockets).toHaveLength(1);
+    });
+
+    it('does not disturb the replacement connection or its own retry', async () => {
+      const { retired, unavailable } = await retire('failed');
+      await reconnectsAfter(1_000);
+      await connected();
+      drop(retired, 1012);
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(sockets).toHaveLength(2);
+      expect(unavailable).toHaveBeenCalledOnce();
+      drop(sockets[1], 1006);
+      drop(retired, 1012);
+      await reconnectsAfter(2_000);
+    });
+
+    it.each(['disposal', 'account switch'])('stays disconnected after %s', async reason => {
+      const { retired, token, switchAccount } = await retire('failed');
+      if (reason === 'disposal') stop(); else switchAccount();
+      drop(retired, 1012);
+      expect(vi.getTimerCount()).toBe(reason === 'disposal' ? 0 : 1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(token).toHaveBeenCalledOnce();
+      expect(sockets).toHaveLength(1);
+    });
+  });
 });
