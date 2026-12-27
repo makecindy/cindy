@@ -13,6 +13,15 @@ const LOW_QUEUE_PROBE_GAIN: u64 = 1050;
 const LOW_QUEUE_PROBE_MAX_GAIN: u64 = 1250;
 const ACK_AGGREGATION_WINDOW_ROUNDS: u32 = 5;
 const ACK_EPOCH_RESET_BYTES: u64 = 1 << 30;
+const PROBE_STREAK_STEP: u64 = 250;
+const PROBE_STREAK_MAX_GAIN: u64 = 1500;
+const PROBE_PAID_PERMILLE: u64 = 400;
+const QUEUED_PROBE_CYCLES: u32 = 8;
+const PROBE_VERDICT_PHASE: usize = 2;
+const LOW_QUEUE_BOLD_MIN_RTT_US: u64 = 80_000;
+const STALL_SILENCE_US: u64 = 60_000;
+const STALL_SILENCE_PACKETS: u64 = 8;
+const STALL_MAX_ROUNDS: u32 = 8;
 const HEADROOM_CRUISE_GAIN: u64 = 900;
 const FAIR_BETA: u64 = 700;
 const FAIR_UNIT_BYTES: u64 = 1400;
@@ -239,6 +248,13 @@ pub(crate) struct Bbr {
     round_send_rates: [u64; 2],
     low_queue_probe_step: u64,
     low_queue_probe_bw: u64,
+    probe_streak: u32,
+    probe_base_bw: u64,
+    probe_base_gain: u64,
+    queued_probes: u32,
+    round_stalled: bool,
+    last_round_stalled: bool,
+    stalled_rounds: u32,
 }
 
 impl Bbr {
@@ -358,6 +374,13 @@ impl Bbr {
             round_send_rates: [0; 2],
             low_queue_probe_step: LOW_QUEUE_PROBE_GAIN - 1000,
             low_queue_probe_bw: 0,
+            probe_streak: 0,
+            probe_base_bw: 0,
+            probe_base_gain: 1000,
+            queued_probes: 0,
+            round_stalled: false,
+            last_round_stalled: false,
+            stalled_rounds: 0,
         }
     }
 
@@ -402,12 +425,50 @@ impl Bbr {
     }
 
     fn cycle_gain(&self) -> u64 {
-        if self.cycle_index == 0 && self.low_queue {
+        if self.cycle_index == 0 && self.probes_boldly() && (self.probe_streak > 0 || self.queued_probes == 0) {
+            (PROBE_CYCLE[0] + PROBE_STREAK_STEP * self.probe_streak as u64).min(PROBE_STREAK_MAX_GAIN)
+        } else if self.cycle_index == 0 && self.low_queue {
             1000 + self.low_queue_probe_step
         } else if self.cycle_index == 0 && self.gentle_probes > 0 {
             GENTLE_PROBE_GAIN
         } else {
             PROBE_CYCLE[self.cycle_index]
+        }
+    }
+
+    fn arrivals_stalled(&self) -> bool {
+        self.stalled_rounds <= STALL_MAX_ROUNDS && (self.round_stalled || self.last_round_stalled)
+    }
+
+    fn delivery_was_held(&self, silence_us: u64, rtt_us: u64) -> bool {
+        silence_us >= STALL_SILENCE_US
+            && self.min_rtt_us > 0
+            && rtt_us >= self.min_rtt_us + silence_us / 2
+            && self.btl_bw.saturating_mul(silence_us) / 1_000_000 >= STALL_SILENCE_PACKETS * FAIR_UNIT_BYTES
+    }
+
+    fn probes_boldly(&self) -> bool {
+        self.gentle_probes == 0
+            && (!self.low_queue || self.min_rtt_us >= LOW_QUEUE_BOLD_MIN_RTT_US)
+    }
+
+    fn judge_probe(&mut self) {
+        let queued = self.queue_is_building() && !self.arrivals_stalled();
+        if queued {
+            self.queued_probes = QUEUED_PROBE_CYCLES;
+        }
+        let target = 1000 + (self.probe_base_gain - 1000) * PROBE_PAID_PERMILLE / 1000;
+        let paid = !queued
+            && self.probe_base_bw > 0
+            && self.rate_cap == 0
+            && self.probes_boldly()
+            && !self.overflowing
+            && self.btl_bw.saturating_mul(1000) >= self.probe_base_bw.saturating_mul(target);
+        if paid {
+            self.probe_streak += 1;
+            self.cycle_index = 0;
+        } else {
+            self.probe_streak = 0;
         }
     }
 
@@ -864,6 +925,8 @@ impl Bbr {
         }
         let gain = if self.mode == Mode::Startup {
             self.startup_gain()
+        } else if self.low_queue && self.mode == Mode::ProbeBw {
+            LOW_QUEUE_CWND_GAIN.max(self.cycle_gain())
         } else if self.low_queue {
             LOW_QUEUE_CWND_GAIN
         } else {
@@ -1041,6 +1104,7 @@ impl Bbr {
         self.period_unsettled |= self.queue_is_building();
         self.period_startup |= self.mode == Mode::Startup;
         let silence = now_us.saturating_sub(self.last_ack_at);
+        self.round_stalled |= self.last_ack_at > 0 && self.delivery_was_held(silence, sample.rtt_us);
         if self.last_ack_at > 0
             && self.min_rtt_us > 0
             && silence > (OUTAGE_SILENCE_RTTS * self.min_rtt_us).max(OUTAGE_SILENCE_MIN_US)
@@ -1130,6 +1194,8 @@ impl Bbr {
             if !self.queue_above(self.foreign_margin_us()) {
                 self.foreign_queue = false;
             }
+            self.last_round_stalled = core::mem::take(&mut self.round_stalled);
+            self.stalled_rounds = if self.last_round_stalled { self.stalled_rounds.saturating_add(1) } else { 0 };
             self.round_min_rtt_us = u64::MAX;
             self.round_rtt_samples = 0;
             self.last_round_loaded = self.round_loaded;
@@ -1152,7 +1218,8 @@ impl Bbr {
         }
         let jitter = self.rtt_jitter_us.max(self.idle_rtt_excess_us);
         let jitter_masks_queue = jitter.saturating_mul(3) > QUEUE_MARGIN_MAX_US && !sample.app_limited && self.full_bw_rounds == 0;
-        if self.mode == Mode::Startup && !jitter_masks_queue && self.queue_floor_loaded() && self.queue_is_building() {
+        let stalled = self.arrivals_stalled();
+        if self.mode == Mode::Startup && !stalled && !jitter_masks_queue && self.queue_floor_loaded() && self.queue_is_building() {
             self.filled_pipe = true;
             if self.window_limited {
                 self.enter_probe_bw(now_us);
@@ -1164,7 +1231,7 @@ impl Bbr {
             if self.btl_bw >= self.full_bw.saturating_mul(FULL_BW_GROWTH) / 1000 {
                 self.full_bw = self.btl_bw;
                 self.full_bw_rounds = 0;
-            } else {
+            } else if !stalled {
                 self.full_bw_rounds += 1;
                 if self.full_bw_rounds >= FULL_BW_ROUNDS {
                     self.filled_pipe = true;
@@ -1196,8 +1263,15 @@ impl Bbr {
                 self.probe_lost = 0;
                 self.probe_total = 0;
             }
+            if self.cycle_index == PROBE_VERDICT_PHASE {
+                self.judge_probe();
+            } else if self.cycle_index == 0 {
+                self.queued_probes = self.queued_probes.saturating_sub(1);
+            }
             if self.cycle_index == 0 {
                 self.escalate_low_queue_probe();
+                self.probe_base_bw = self.btl_bw;
+                self.probe_base_gain = self.cycle_gain();
             }
             self.cycle_started = now_us;
         }
