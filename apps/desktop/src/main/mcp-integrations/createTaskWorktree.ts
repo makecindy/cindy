@@ -3,6 +3,7 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { sessions } from '../localDb/schema.js';
 import { broadcastWorktreeChanged, recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
 import { prepareTaskWorktree } from '../maker-ipc/handoffWorktree.js';
+import { hasAppliedTaskSnapshot } from '../worktree/appliedTaskSnapshot.js';
 import { hasNothingToRestore, restoreWorktreeForSession, WorktreeManager } from '../worktree/index.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
@@ -28,7 +29,7 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
     if (pending) return pending;
     const run = withLocalProjectContext<Omit<Extract<CreateTaskWorktreeResult, { ok: true }>, 'ok'>>(
       callerSessionId,
-      async ({ client, assertCurrent }) => {
+      async ({ client, owner, assertCurrent }) => {
         const [caller] = await client.drizzle
           .select({ workingDir: sessions.workingDir, worktreePath: sessions.worktreePath, status: sessions.status, source: sessions.source })
           .from(sessions)
@@ -39,7 +40,15 @@ export function createTaskWorktreeHost(): CreateTaskWorktree {
           return { ok: false, errorCode: 'NO_SESSION_CONTEXT', message: 'The calling task is not available in this account.' };
         }
         const result = await prepareTaskWorktree({
-          ...worktree, restore: id => restoreWorktreeForSession(id), nothingToRestore: id => hasNothingToRestore(id),
+          ...worktree,
+          hasAppliedTaskSnapshot,
+          restore: id => restoreWorktreeForSession(id, { task: { owner, assertCurrent, path: caller.worktreePath! } }),
+          nothingToRestore: async id => {
+            assertCurrent();
+            const missing = await hasNothingToRestore(id);
+            assertCurrent();
+            return missing;
+          },
         }, {
           sessionId: callerSessionId,
           caller,

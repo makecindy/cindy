@@ -16,6 +16,7 @@ import {
 } from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import type { WorktreeStoreSetOptions } from './worktreeStoreCore';
 import type { WorktreeMeta } from './types';
 import { hasRecordedRecovery } from './recycleRecordCore';
 import { sameRestoredWorktreeFiles } from './recoveryArchiveIO';
@@ -107,11 +108,11 @@ async function createRestoreRoot(worktreePath: string, posixUmask?: number): Pro
   });
 }
 
-async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): Promise<boolean> {
+async function finishRestore(record: RecycleRecord, guardHeld: () => boolean, write?: WorktreeStoreSetOptions): Promise<boolean> {
   if (!guardHeld()) return false;
   record.phase = 'restored';
   delete record.multiboxRestore;
-  await writeRecycleRecord(record);
+  await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
   if (!guardHeld()) return false;
   if (record.snapshot && await releaseSnapshotRef(record.meta.baseRepo, record.snapshot) && record.losslessVerify?.lfsTree) {
     await releaseLfsRecovery(record.snapshot).catch(() => undefined);
@@ -140,7 +141,7 @@ function matchesLegacyRestoreIdentity(recorded: string, stat: BigIntStats): bool
   return isUnprovableLegacyDirectoryIdentity(recorded) && recorded === formatLegacyDirectoryIdentity(stat);
 }
 
-async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: string, guardHeld: () => boolean): Promise<boolean> {
+async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: string, guardHeld: () => boolean, write?: WorktreeStoreSetOptions): Promise<boolean> {
   const snapshot = record.snapshot!;
   if (!(await gitMetadataUsable(worktreePath))) {
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
@@ -175,7 +176,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
       };
     }
     if (!guardHeld()) return false;
-    await writeRecycleRecord(record);
+    await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
   }
   const identity = await fs.lstat(worktreePath, { bigint: true });
   const currentIdentity = formatDirectoryIdentity(identity);
@@ -229,9 +230,9 @@ async function checkRestoreReferences(meta: WorktreeMeta, sessionId: string): Pr
 
 export async function restoreRecordedWorktreeWith(
   sessionId: string, worktreePath: string,
-  { extractRecoveryArchive, inventoryWorktree, verifyRecoveryArchive, withRuntimeGuard }: Pick<typeof archive,
+  { extractRecoveryArchive, inventoryWorktree, verifyRecoveryArchive, withRuntimeGuard, write }: Pick<typeof archive,
     'extractRecoveryArchive' | 'inventoryWorktree' | 'verifyRecoveryArchive'
-  > & { withRuntimeGuard: typeof withLegacyWorktreeRuntimeGuard },
+  > & { withRuntimeGuard: typeof withLegacyWorktreeRuntimeGuard; write?: Pick<WorktreeStoreSetOptions, 'owner' | 'assertWriteAllowed'> },
 ): Promise<RecordedWorktreeRestoreResult> {
   const pending = await readRecycleRecord(worktreePath, sessionId);
   if (!restorableRecord(pending)) return null;
@@ -256,7 +257,7 @@ export async function restoreRecordedWorktreeWith(
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
     const registered = store.get(sessionId);
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
-      return finishRestore(record, legacyGuardHeld);
+      return finishRestore(record, legacyGuardHeld, write);
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
     for (const entry of store.getAll()) {
@@ -287,7 +288,7 @@ export async function restoreRecordedWorktreeWith(
       if ((await fs.readdir(worktreePath)).length !== 0) return false;
       record.directoryIdentity = identity;
       if (!legacyGuardHeld()) return false;
-      await writeRecycleRecord(record);
+      await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
     }
     if (identity !== null) {
       if (record.phase === 'snapshotted') {
@@ -296,7 +297,7 @@ export async function restoreRecordedWorktreeWith(
           ? sameRestoredWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files)
           : await worktreeContentMatches(worktreePath, record.snapshot);
         if (!sameContent) return false;
-        return finishRestore(record, legacyGuardHeld);
+        return finishRestore(record, legacyGuardHeld, write);
       }
       if (posixUmask !== undefined) {
         const stat = await fs.lstat(worktreePath, { bigint: true });
@@ -330,7 +331,7 @@ export async function restoreRecordedWorktreeWith(
     }
     if (identity === null) {
       if (!legacyGuardHeld()) return false;
-      await ensureManagedWorktreeExcluded(record.meta.baseRepo, worktreePath);
+      await ensureManagedWorktreeExcluded(record.meta.baseRepo, worktreePath, write?.assertWriteAllowed);
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
@@ -338,7 +339,7 @@ export async function restoreRecordedWorktreeWith(
         record.multiboxRestore = true;
       }
       if (!legacyGuardHeld()) return false;
-      await writeRecycleRecord(record);
+      await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
       if (!legacyGuardHeld()) return false;
       await createRestoreRoot(worktreePath, posixUmask);
       const stat = await fs.lstat(worktreePath, { bigint: true });
@@ -348,8 +349,8 @@ export async function restoreRecordedWorktreeWith(
     record.phase = 'restoring';
     record.restoredGeneration ??= randomUUID();
     if (!legacyGuardHeld()) return false;
-    await writeRecycleRecord(record);
-    if (record.multiboxRestore && !(await restoreMultiboxSnapshot(record, worktreePath, legacyGuardHeld))) return false;
+    await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
+    if (record.multiboxRestore && !(await restoreMultiboxSnapshot(record, worktreePath, legacyGuardHeld, write))) return false;
     const gitLink = path.join(worktreePath, '.git');
     if (!(await gitMetadataUsable(worktreePath)) || record.restoreCheckoutPath) {
       const checkout = record.restoreCheckoutPath ?? path.join(
@@ -359,7 +360,7 @@ export async function restoreRecordedWorktreeWith(
       if (record.restoreCheckoutPath !== checkout) {
         record.restoreCheckoutPath = checkout;
         if (!legacyGuardHeld()) return false;
-        await writeRecycleRecord(record);
+        await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
       }
       const checkoutRoot = path.dirname(checkout);
       let checkoutEntries: string[] | null = null;
@@ -397,7 +398,7 @@ export async function restoreRecordedWorktreeWith(
       await fs.rm(checkoutRoot, { recursive: true, force: true });
       record.restoreCheckoutPath = undefined;
       if (!legacyGuardHeld()) return false;
-      await writeRecycleRecord(record);
+      await writeRecycleRecord(record, undefined, write?.assertWriteAllowed);
     }
     await assertManagedResourcePath(record.meta, [worktreePath]);
     await assertWorktreeGitIdentity(record.meta);
@@ -482,7 +483,7 @@ export async function restoreRecordedWorktreeWith(
       ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),
       generation: record.restoredGeneration, quarantinePath: undefined }, () => {
       if (!legacyGuardHeld()) throw new Error('Worktree recovery lost write admission');
-    });
-    return finishRestore(record, legacyGuardHeld);
+    }, write);
+    return finishRestore(record, legacyGuardHeld, write);
   }));
 }
