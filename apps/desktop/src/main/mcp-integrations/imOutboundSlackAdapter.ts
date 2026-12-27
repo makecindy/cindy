@@ -217,6 +217,16 @@ function normalizeNameFieldKey(rawKey: string): string {
   return normalized === 'user_name' ? 'username' : normalized;
 }
 
+const SLACK_TEXT_FIELD_VALUE_RE_SOURCE = String.raw`((?:(?!,\s*[A-Za-z][A-Za-z\s]{0,20}[*` + '`' + String.raw`]*\s*:)[^\n|])+)`;
+const SLACK_CHANNEL_NAME_FIELD_RE = new RegExp(
+  String.raw`(Channel\s+Name|Name)[*` + '`' + String.raw`]*\s*:\s*[*` + '`' + String.raw`]*${SLACK_TEXT_FIELD_VALUE_RE_SOURCE}`,
+  'i',
+);
+const SLACK_USER_NAME_FIELD_RE = new RegExp(
+  String.raw`(Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)[*` + '`' + String.raw`]*\s*:\s*[*` + '`' + String.raw`]*${SLACK_TEXT_FIELD_VALUE_RE_SOURCE}`,
+  'i',
+);
+
 function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): void {
   const lines = parseText.split('\n');
   let pendingName: string | null = null;
@@ -226,7 +236,6 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
     id: string;
     index: number;
     seenKeys: Set<string>;
-    idFirst: boolean;
     nameIsSecondary: boolean;
   } | null = null;
 
@@ -251,18 +260,9 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
     }
     const inline = spec.matchInline(line);
     if (inline) {
-      const res = spec.upsertEntry(inline.id, inline.name);
+      spec.upsertEntry(inline.id, inline.name);
       clearPending();
-      activeRecord =
-        res.index >= 0
-          ? {
-              id: inline.id,
-              index: res.index,
-              seenKeys: new Set(['inline']),
-              idFirst: false,
-              nameIsSecondary: false,
-            }
-          : null;
+      activeRecord = null;
       continue;
     }
 
@@ -274,13 +274,7 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
       if (label) {
         const isSecondary = spec.isSecondaryNameKey(key);
         const belongsToActive =
-          lineIds.length === 0 &&
-          activeRecord !== null &&
-          !activeRecord.seenKeys.has(key) &&
-          (!spec.hasEntryName(activeRecord.index) ||
-            activeRecord.idFirst ||
-            isSecondary ||
-            (activeRecord.nameIsSecondary && !isSecondary));
+          lineIds.length === 0 && activeRecord !== null && !activeRecord.seenKeys.has(key);
         if (belongsToActive && activeRecord !== null) {
           if (
             !spec.hasEntryName(activeRecord.index) ||
@@ -316,7 +310,6 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
     }
 
     for (const id of lineIds) {
-      const idFirst = pendingName === null;
       const res = spec.upsertEntry(id, pendingName);
       if (res.index >= 0) {
         if (res.created) {
@@ -324,7 +317,6 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
             id,
             index: res.index,
             seenKeys: new Set(pendingKeys),
-            idFirst,
             nameIsSecondary: pendingIsSecondary,
           };
         } else if (activeRecord !== null && activeRecord.id === id) {
@@ -341,7 +333,6 @@ function parseSlackTextEntries(parseText: string, spec: SlackTextEntrySpec): voi
             id,
             index: res.index,
             seenKeys: new Set(pendingKeys),
-            idFirst,
             nameIsSecondary: pendingIsSecondary,
           };
         }
@@ -438,7 +429,7 @@ function parseSlackChannelsFromResult(
   if (parseText) {
     parseSlackTextEntries(parseText, {
       idPattern: SLACK_CHANNEL_ID_RE,
-      nameFieldPattern: /(Channel\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
+      nameFieldPattern: SLACK_CHANNEL_NAME_FIELD_RE,
       isSecondaryNameKey: () => false,
       matchInline: (line) => {
         const inlineMatch = line.match(
@@ -578,8 +569,7 @@ function parseSlackUsersFromResult(
   if (parseText) {
     parseSlackTextEntries(parseText, {
       idPattern: SLACK_USER_ID_RE,
-      nameFieldPattern:
-        /(Real\s+Name|Display\s+Name|Full\s+Name|Username|User\s+Name|Name)[*`]*\s*:\s*[*`]*([^\n,|]+)/i,
+      nameFieldPattern: SLACK_USER_NAME_FIELD_RE,
       isSecondaryNameKey: (key) => key === 'username',
       matchInline: (line) => {
         const mentionMatch = line.match(/<@([UW](?=[A-Z0-9]*\d)[A-Z0-9]{7,15})\|([^>]+)>/);

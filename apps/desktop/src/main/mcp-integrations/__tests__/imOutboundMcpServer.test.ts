@@ -2025,6 +2025,7 @@ describe('Slack adapter for cindy_im', () => {
                 'Channel ID: C01234567',
                 'Channel Name: #eng-secondary',
                 'Channel ID: C02345678',
+                '',
                 'Name: #eng-tertiary',
                 'Channel ID: C03456789',
                 'Channel ID: C04567890 | Channel Name: #eng-inline',
@@ -2090,6 +2091,13 @@ describe('Slack adapter for cindy_im', () => {
                 'Real Name: Dennis Ritchie',
                 'User ID: U09234567',
                 'Real Name: Ken Thompson',
+                '',
+                'Real Name: Smith, Alex',
+                'User ID: U09345678',
+                'Display Name: Alex',
+                'Real Name: Smith, Brian',
+                'User ID: U09456789',
+                'Display Name: Brian',
               ].join('\n'),
             }],
           },
@@ -2146,6 +2154,8 @@ describe('Slack adapter for cindy_im', () => {
       { id: 'U09012345', name: 'Brian Kernighan' },
       { id: 'U09123456', name: 'Dennis Ritchie' },
       { id: 'U09234567', name: 'Ken Thompson' },
+      { id: 'U09345678', name: 'Smith, Alex' },
+      { id: 'U09456789', name: 'Smith, Brian' },
     ]);
   });
 });
