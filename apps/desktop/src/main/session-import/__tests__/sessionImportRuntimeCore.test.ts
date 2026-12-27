@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { setNewMakerDraftCache, type NewMakerDraftSnapshot } from '../../maker-host/newMakerDefaultsCache.js';
+import { pickPluginEngineRoute } from '../executor.js';
 import { createSessionImportRuntimeCore, readsHostImportHistory } from '../sessionImportRuntimeCore.js';
 import type { ImportJobView } from '../types.js';
 
@@ -45,6 +46,20 @@ it('resolves plugin routes first only for non-native imports', async () => {
   expect(f.fallback).not.toHaveBeenCalled();
   expect(await f.runtime.resolveRoute('pi', undefined, pick)).toMatchObject({ agentKind: 'pi', model: 'fallback' });
   expect(pick).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  undefined,
+  { providerId: 'acp-plugin:demo:demo', modelId: 'extra', deviceId: 'peer' },
+])('skips plugin lookup without a source preference or local plugin draft (%j)', async selectedPluginEngine => {
+  setNewMakerDraftCache({
+    selectedPluginEngine, lastByVendor: {}, fastModeByModel: {}, effortByModel: {},
+  }, activeOwnerScopeKey());
+  const f = fixture();
+  expect(await f.runtime.resolveRoute(undefined, undefined, pickPluginEngineRoute)).toMatchObject({
+    agentKind: 'cc', model: 'fallback',
+  });
+  expect(f.listPluginEngineViews).not.toHaveBeenCalled();
 });
 
 it('waits for the selected local plugin model before picking an import route', async () => {

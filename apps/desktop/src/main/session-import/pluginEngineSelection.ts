@@ -12,13 +12,13 @@ export function matchesPreferredPluginEngine(preferred: Preferred, view: PluginE
   return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
 }
 
-export function listImportPluginEngineViews(
+export async function listImportPluginEngineViews(
   list: typeof listPluginEngineViewsForAdmission,
   preferred: Preferred,
   selected: NewTaskPluginEngineSelection | undefined,
 ) {
   const local = selected?.deviceId ? undefined : selected;
-  if (!preferred) return list(local?.providerId, local?.modelId);
+  if (!preferred) return local?.providerId ? list(local.providerId, local.modelId) : [];
   return list({
     selection: local ? [{ providerId: local.providerId, model: local.modelId }] : [],
     includeCatalog: view => !!view.accounts && !view.boundByokModels && view.defaultModelAllowed === false && !view.models.length
