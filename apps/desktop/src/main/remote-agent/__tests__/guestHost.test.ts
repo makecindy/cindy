@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   MAIN_OWNED_SEND_CONTEXT,
+  TurnDispatchRejectedError,
   type AgentEvent,
   type AgentSessionHandle,
   type SendOptions,
@@ -46,6 +47,7 @@ function makeHost(
     withPollAuthorizationSnapshot?: Parameters<typeof createRemoteAgentHost>[0]['withPollAuthorizationSnapshot'];
     authorized?: () => boolean;
     directGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution'];
+    captureGuestExecution?: Parameters<typeof createRemoteAgentHost>[0]['captureGuestExecution'];
     forkHosted?: Parameters<typeof createRemoteAgentHost>[0]['forkHosted'];
     purge?: (ids: readonly string[], nativeIds: readonly string[]) => Promise<void>;
     events?: AgentEvent[] | (() => AsyncIterable<AgentEvent>);
@@ -58,6 +60,8 @@ function makeHost(
     bindGuestProviderRoute?: false | Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
     bindOwnerProviderRoute?: Parameters<typeof createRemoteAgentHost>[0]['bindOwnerProviderRoute'];
     isTurnRunning?: (input: HostedStartInput) => boolean;
+    send?: AgentSessionHandle['send'];
+    setModel?: AgentSessionHandle['setModel'];
     managedSkills?: Parameters<typeof createRemoteAgentHost>[0]['managedSkills'];
     pluginEngines?: Parameters<typeof createRemoteAgentHost>[0]['pluginEngines'];
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
@@ -77,6 +81,7 @@ function makeHost(
   return createRemoteAgentHost({
     forkHosted: options.forkHosted,
     directGuestExecution: options.directGuestExecution,
+    captureGuestExecution: options.captureGuestExecution,
     isAgentAvailable: () => true,
     ...(options.readLimits ? { readLimits: options.readLimits } : {}),
     checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok'),
@@ -93,6 +98,7 @@ function makeHost(
         model: input.options.model,
         async send(message, opts) {
           record.sends.push({ message, opts });
+          await options.send?.(message, opts);
         },
         async steer() {},
         async abort() {},
@@ -121,6 +127,7 @@ function makeHost(
         setInteractionResolver() {},
         ...(options.compactSession ? { compactSession: options.compactSession } : {}),
         ...(options.isTurnRunning ? { isTurnRunning: () => options.isTurnRunning!(input) } : {}),
+        ...(options.setModel ? { setModel: options.setModel } : {}),
       };
       return handle;
     },
@@ -2300,4 +2307,346 @@ describe('purgeController under a share write guard', () => {
       await host.dispose();
     }
   });
+});
+
+it.each([false, true])('binds late authorization and switches receipt midturn (recovered=%s)', async recovered => {
+  const recordFirst = vi.fn();
+  const recordNext = vi.fn();
+  const guestUsage = vi.fn();
+  const redeem = vi.fn().mockResolvedValueOnce({ receipt: RUN_1, record: recordFirst })
+    .mockResolvedValueOnce({ receipt: RUN_2, record: recordNext });
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }), redeem });
+  const snapshot = (inputTokens: number): AgentEvent => ({ type: 'status', source: 'codex', data: {
+    status: 'Running', isRunning: true, requestUsage: { epoch: 'run', models: [{ model: 'gpt-5', inputTokens }] },
+  } });
+  let begin!: () => void;
+  let afterFirst!: () => void;
+  let afterNext!: () => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const first = new Promise<void>(resolve => { afterFirst = resolve; });
+  const next = new Promise<void>(resolve => { afterNext = resolve; });
+  let guestCurrent = true;
+  const sends: Started[] = [];
+  const host = makeHost(sends, {
+    isTurnRunning: () => recovered,
+    captureGuestExecution: () => ({ current: () => guestCurrent, recordGuestUsage: guestUsage }),
+    async *events() {
+      await started;
+      yield snapshot(100);
+      await first;
+      yield snapshot(105);
+      await next;
+      yield snapshot(112);
+      guestCurrent = false;
+      yield snapshot(120);
+    },
+  });
+  const grant = async () => {
+    await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+    expect(await host.handle(GUEST, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })).toEqual({ authorized: true });
+  };
+  try {
+    await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload(RUN_1) } });
+    await vi.waitFor(async () => {
+      const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: { data?: string }[] };
+      expect(Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString()).toContain('"t":"started"');
+    });
+    if (recovered) await grant();
+    else {
+      await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send',
+        payload: { json: [{ content: 'test', attachments: [] }] } });
+      await vi.waitFor(() => expect(sends[0].sends).toHaveLength(1));
+    }
+    begin();
+    await vi.waitFor(() => expect(guestUsage).toHaveBeenCalledTimes(1));
+    expect(recordFirst).not.toHaveBeenCalled();
+    if (!recovered) await grant();
+    afterFirst();
+    await vi.waitFor(() => expect(recordFirst).toHaveBeenCalledExactlyOnceWith([
+      { model: 'gpt-5', input: 5, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ]));
+    await grant();
+    afterNext();
+    await vi.waitFor(() => expect(recordNext).toHaveBeenCalledExactlyOnceWith([
+      { model: 'gpt-5', input: 7, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ]));
+    expect(await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 })).toBeNull();
+  } finally {
+    begin();
+    afterFirst();
+    afterNext();
+    host.dispose();
+    installExecutionReporting(undefined);
+  }
+});
+
+it('reports only newly observed root receipts for a recovered Pi turn', async () => {
+  const record = vi.fn();
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+    redeem: async () => ({ receipt: RUN_2, record }) });
+  let report!: () => void;
+  const ready = new Promise<void>(resolve => { report = resolve; });
+  const root = (id: string, inputTokens: number) => ({ id, model: 'gpt-5', inputTokens, outputTokens: 0 });
+  const baseline = root('pi:3', 100);
+  const current = root('pi:4', 5);
+  const child = root('pi-child:child:1', 11);
+  const host = makeHost([], {
+    isTurnRunning: () => true,
+    async *events() {
+      await ready;
+      yield { type: 'account_usage', source: 'pi', data: { type: 'pi/request_usage', usage: {
+        settlementId: 'same-turn', receipts: [baseline],
+      } } };
+      yield { type: 'account_usage', source: 'pi', data: { type: 'pi/request_usage', usage: {
+        settlementId: 'same-turn', receipts: [current, child],
+      } } };
+      yield { type: 'done', source: 'pi', data: { usage: {
+        settlementId: 'same-turn', receipts: [root('pi:1', 15), root('pi:2', 25), baseline, current, child],
+      } } };
+    },
+  });
+  try {
+    await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+    await host.handle(GUEST, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' });
+    await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'pi', payload: { json: openPayload(RUN_1) } });
+    report();
+    await vi.waitFor(async () => {
+      const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: { data?: string }[] };
+      expect(Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString()).toContain('"type":"done"');
+    });
+    expect(record).toHaveBeenCalledExactlyOnceWith([{ model: 'gpt-5', input: 5, output: 0, cacheRead: 0, cacheWrite: 0 }]);
+  } finally {
+    report();
+    host.dispose();
+    installExecutionReporting(undefined);
+  }
+});
+
+it.each(['owner changed', 'challenge replaced'])('rejects a delayed reporting grant when %s', async reason => {
+  let ownerCurrent = true;
+  const record = vi.fn();
+  let complete!: (value: { receipt: string; record: typeof record }) => void;
+  const pending = new Promise<{ receipt: string; record: typeof record }>(resolve => { complete = resolve; });
+  const redeem = vi.fn(() => pending);
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }), redeem });
+  const host = makeHost([], { ownerCurrent: () => ownerCurrent });
+  try {
+    await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+    const granting = host.handle(GUEST, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' });
+    await vi.waitFor(() => expect(redeem).toHaveBeenCalledOnce());
+    if (reason === 'owner changed') ownerCurrent = false;
+    else await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+    complete({ receipt: RUN_2, record });
+    expect(await granting).toEqual({});
+    expect(record).not.toHaveBeenCalled();
+  } finally {
+    complete({ receipt: RUN_2, record });
+    host.dispose();
+    installExecutionReporting(undefined);
+  }
+});
+
+const reportingStatus = (inputTokens: number): AgentEvent => ({ type: 'status', source: 'codex', data: {
+  requestUsage: { epoch: 'remote', models: [{ model: 'gpt-5', inputTokens }] },
+} });
+
+async function waitForReportingCall(host: ReturnType<typeof makeHost>, callId: string, ok: boolean, controller = GUEST) {
+  await vi.waitFor(async () => {
+    const poll = await host.handle(controller, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: { data?: string }[] };
+    const output = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString();
+    expect(output).toContain(JSON.stringify({ t: 'result', callId, ok }).slice(0, -1));
+  });
+}
+
+it('preserves the recovered company turn across a rejected send before the state timer fires', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const record = vi.fn();
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+    redeem: async () => ({ receipt: RUN_2, record }) });
+  const start = Promise.withResolvers<void>();
+  const host = makeHost([], {
+    isTurnRunning: () => true,
+    send: async () => { throw new TurnDispatchRejectedError('busy'); },
+    async *events() {
+      await start.promise;
+      yield reportingStatus(100);
+      yield reportingStatus(105);
+    },
+  });
+  try {
+    await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+    await host.handle(GUEST, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' });
+    await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload(RUN_1) } });
+    await waitForStarted(host, GUEST, RUN_1);
+    await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send',
+      payload: { json: [{ content: 'test', attachments: [] }] } });
+    await waitForReportingCall(host, CALL_1, false);
+    start.resolve();
+    await vi.waitFor(() => expect(record).toHaveBeenCalledExactlyOnceWith([
+      { model: 'gpt-5', input: 5, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ]));
+  } finally {
+    start.resolve();
+    await host.dispose();
+    installExecutionReporting(undefined);
+    vi.useRealTimers();
+  }
+});
+
+it.each(['non-direct at start', 'owner route lost'])('does not add company samples when the route is %s', async (scenario) => {
+  let provider: string | null = 'shared-provider';
+  let direct = scenario === 'owner route lost';
+  const record = vi.fn();
+  const productRecord = vi.fn();
+  installExecutionReporting({ available: () => true, direct: () => direct, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }),
+    redeem: async () => ({ receipt: RUN_2, record }) });
+  const start = Promise.withResolvers<void>();
+  const host = makeHost([], {
+    bindOwnerProviderRoute: () => ({ currentProvider: () => provider, setProvider() {}, release() {} }),
+    recordOwnerUsage: productRecord,
+    async *events() {
+      await start.promise;
+      yield { type: 'text', source: 'codex', data: { text: 'running' } };
+      yield reportingStatus(100);
+    },
+  });
+  try {
+    await host.handle(OWNER, { op: 'company-reporting-challenge', runId: RUN_1 });
+    await host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' });
+    await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload(RUN_1) } });
+    await waitForStarted(host, OWNER, RUN_1);
+    await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send',
+      payload: { json: [{ content: 'test', attachments: [] }] } });
+    await waitForReportingCall(host, CALL_1, true, OWNER);
+    if (scenario === 'owner route lost') provider = null;
+    else direct = true;
+    start.resolve();
+    await vi.waitFor(() => expect(productRecord).toHaveBeenCalledOnce());
+    expect(record).not.toHaveBeenCalled();
+  } finally {
+    start.resolve();
+    await host.dispose();
+    installExecutionReporting(undefined);
+  }
+});
+
+it('rejects a challenge from before a provider switch even after switching back', async () => {
+  let provider = 'shared-provider';
+  const redeem = vi.fn(async () => ({ receipt: RUN_2, record: vi.fn() }));
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }), redeem });
+  const host = makeHost([], {
+    setModel: async () => undefined,
+    bindOwnerProviderRoute: () => ({
+      currentProvider: () => provider,
+      setProvider: id => { provider = id; },
+      release() {},
+    }),
+  });
+  const switchProvider = async (callId: string, providerId: string) => {
+    await host.handle(OWNER, { op: 'call', runId: RUN_1, callId, method: 'setModel',
+      payload: { json: ['gpt-5', { providerId }] } });
+    await waitForReportingCall(host, callId, true, OWNER);
+    expect(provider).toBe(providerId);
+  };
+  try {
+    await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload(RUN_1) } });
+    await waitForStarted(host, OWNER, RUN_1);
+    expect(await host.handle(OWNER, { op: 'company-reporting-challenge', runId: RUN_1 })).toMatchObject({ nonce: expect.any(String) });
+    await switchProvider(CALL_1, 'other-provider');
+    await switchProvider(RUN_2, 'shared-provider');
+    expect(await host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })).toEqual({});
+    expect(redeem).not.toHaveBeenCalled();
+    await host.handle(OWNER, { op: 'company-reporting-challenge', runId: RUN_1 });
+    expect(await host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })).toEqual({ authorized: true });
+  } finally {
+    await host.dispose();
+    installExecutionReporting(undefined);
+  }
+});
+
+it.each(['after switch back', 'in-flight redeem'] as const)('rejects a pre-open challenge invalidated by native provider switch (%s)', async (mode) => {
+  let provider = 'shared-provider';
+  const record = vi.fn();
+  const productRecord = vi.fn();
+  const gate = Promise.withResolvers<void>();
+  const redeemed = Promise.withResolvers<void>();
+  let redeemCalls = 0;
+  const redeem = vi.fn(async () => {
+    redeemCalls += 1;
+    if (mode === 'in-flight redeem' && redeemCalls === 1) {
+      redeemed.resolve();
+      await gate.promise;
+    }
+    return { receipt: RUN_2, record };
+  });
+  installExecutionReporting({ available: () => true, direct: () => true, issue: async () => null,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }), redeem });
+  const start = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const end = Promise.withResolvers<void>();
+  const host = makeHost([], {
+    setModel: async () => undefined,
+    recordOwnerUsage: productRecord,
+    bindOwnerProviderRoute: () => ({
+      currentProvider: () => provider,
+      setProvider: id => { provider = id; },
+      release() {},
+    }),
+    async *events() {
+      await start.promise;
+      yield reportingStatus(100);
+      await second.promise;
+      yield reportingStatus(200);
+      await end.promise;
+    },
+  });
+  const switchProvider = async (callId: string, providerId: string) => {
+    await host.handle(OWNER, { op: 'call', runId: RUN_1, callId, method: 'setModel',
+      payload: { json: ['gpt-5', { providerId }] } });
+    await waitForReportingCall(host, callId, true, OWNER);
+    expect(provider).toBe(providerId);
+  };
+  const sendCallId = '44444444-4444-4444-8444-444444444444';
+  try {
+    expect(await host.handle(OWNER, { op: 'company-reporting-challenge', runId: RUN_1 })).toMatchObject({ nonce: expect.any(String) });
+    const granting = mode === 'in-flight redeem'
+      ? host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })
+      : null;
+    if (granting) await redeemed.promise;
+    await host.handle(OWNER, { op: 'open', runId: RUN_1, agentKind: 'codex', payload: { json: openPayload(RUN_1) } });
+    await waitForStarted(host, OWNER, RUN_1);
+    await switchProvider(CALL_1, 'other-provider');
+    if (mode === 'after switch back') {
+      await switchProvider(RUN_2, 'shared-provider');
+      expect(await host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })).toEqual({});
+      expect(redeem).not.toHaveBeenCalled();
+    } else {
+      gate.resolve();
+      expect(await granting).toEqual({});
+    }
+    await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: sendCallId, method: 'send',
+      payload: { json: [{ content: 'test', attachments: [] }] } });
+    await waitForReportingCall(host, sendCallId, true, OWNER);
+    start.resolve();
+    await vi.waitFor(() => expect(productRecord).toHaveBeenCalledTimes(1));
+    expect(record).not.toHaveBeenCalled();
+    await host.handle(OWNER, { op: 'company-reporting-challenge', runId: RUN_1 });
+    expect(await host.handle(OWNER, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' })).toEqual({ authorized: true });
+    second.resolve();
+    await vi.waitFor(() => expect(productRecord).toHaveBeenCalledTimes(2));
+    expect(record).toHaveBeenCalledTimes(1);
+  } finally {
+    gate.resolve();
+    start.resolve();
+    second.resolve();
+    end.resolve();
+    await host.dispose();
+    installExecutionReporting(undefined);
+  }
 });
