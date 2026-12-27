@@ -453,9 +453,17 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       onRevoke: cancel => onRemoteControlAccessChanged(scope => {
         if (scope === 'all' || scope.deviceId === peer) cancel();
       }),
-      upload: (signal, onProgress) => uploadLocalFile(absPath, {
-        assertCurrent: owner, signal, onProgress, maxBytes: metadata.size, extHint: uploadExtHint,
-      }),
+      upload: (signal, onProgress) => {
+        // Both export watchdogs need to see slow reads as well as batch receipts.
+        // Give each half the progress range only when the encrypted reader is active.
+        let read = 0, confirmed = 0;
+        const report = () => onProgress(read ? Math.floor((read + confirmed) / 2) : confirmed);
+        return uploadLocalFile(absPath, {
+          assertCurrent: owner, signal, maxBytes: metadata.size, extHint: uploadExtHint,
+          onSourceRead: bytes => { read = bytes; report(); },
+          onProgress: bytes => { confirmed = bytes; report(); },
+        });
+      },
       verify: async () => {
         const current = await resolveAuthorizedMedia({ url });
         if (absPath !== current.absPath || (await prepareLocalFile()).version !== metadata.version)
