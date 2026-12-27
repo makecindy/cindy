@@ -24,6 +24,7 @@ import {
   AUTO_AUXILIARY_MODEL_CHAIN,
   AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS,
 } from '../../../shared/auxiliaryModelChain';
+import { decodeCatalogModelPin } from '../../../shared/catalogModelPin';
 import type {
   AuxiliaryModelOption,
   AuxiliaryModelSettingsState,
@@ -112,6 +113,7 @@ export function AuxiliaryModelSection() {
   const options = useMemo(() => {
     const providersById = new Map(providers.map((provider) => [provider.id, provider]));
     return (settings?.options ?? []).map((option) => {
+      if (decodeCatalogModelPin(option.id)?.agentDeviceId) return option;
       const customIcon = providersById.get(option.providerId)?.customIcon;
       return {
         ...option,
@@ -431,6 +433,9 @@ export function AuxiliaryModelSectionView({
               </span>
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.compatibilityHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.remoteModelsHint')}
               </span>
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.autoReviewBillingHint')}

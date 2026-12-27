@@ -1,5 +1,6 @@
 import { ipcMain } from 'electron';
 
+import { notifyAppSettingsChanged } from '../app-settings/changes.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import type { AppSettingsWriteGuard } from '../app-settings/service.js';
 import type { AuxiliaryModelSettingsTestResult } from '../../shared/auxiliaryModelSettings.js';
@@ -26,11 +27,14 @@ import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js
 import { MAKER_INVOKE } from './channels.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { buildAuxiliaryRouteOptions, expandAuxiliaryRouteRef } from '../utility-model/auxiliaryRouteRefs.js';
+import { remoteUtilityText } from '../utility-model/remoteUtilityText.js';
 import { getEffectiveAuxiliaryModelChain } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { dismissAuxiliaryModelNotice, getAuxiliaryModelHealthSnapshot, observeAuxiliarySettingsReads, recoverTestedAuxiliaryRoutes, retainAuxiliaryModelRoutes } from '../utility-model/auxiliary-model-health.js';
 import { createAuxiliaryModelSettings } from './auxiliaryModelSettingsCore.js';
 
 export { parseAuxiliaryModelSettingsPatch } from './auxiliaryModelSettingsCore.js';
+
+const log = createLogger('maker-ipc/auxiliary-model-settings');
 
 const desktopSettings = createAuxiliaryModelSettings({
   ownerScopeKey: () => activeOwnerScopeKey(),
@@ -56,7 +60,19 @@ const desktopSettings = createAuxiliaryModelSettings({
   retainRoutes: (chain, saved) => retainAuxiliaryModelRoutes(chain, saved),
   dismissNotice: (sessionId, noticeId) => dismissAuxiliaryModelNotice(sessionId, noticeId),
   refreshHealth: () => refreshAuxiliaryModelHealth(),
-  log: createLogger('maker-ipc/auxiliary-model-settings'),
+  remote: {
+    options: () => remoteUtilityText.options(),
+    describe: (route) => remoteUtilityText.describe(route),
+    refresh: () => remoteUtilityText.refresh(),
+    refreshInBackground: () => {
+      void remoteUtilityText.refresh().then((changed) => {
+        if (!changed) return;
+        notifyAppSettingsChanged('auxiliary-models');
+        refreshAuxiliaryModelHealth();
+      }).catch((error: unknown) => log.warn('failed to refresh remote auxiliary models', { error }));
+    },
+  },
+  log,
 });
 type Instance = typeof desktopSettings;
 
