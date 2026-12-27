@@ -19,6 +19,41 @@ afterEach(async () => {
 });
 
 describe('PermissionPrompt i18n', () => {
+  it.each([
+    ['No verified user request authorizes this action; confirm to proceed.', '未找到可核实的用户请求来授权此操作，请确认是否继续。'],
+    ['This action is too large for automatic review in full, so it needs your confirmation.', '操作内容过长，自动审批无法完整检查，请确认是否继续。'],
+    ["Someone other than the owner asked for this. Reading or changing the owner's saved memory needs the owner's confirmation.", '此请求由其他人发起。读取或修改账户所有者保存的记忆，需要本人确认。'],
+    ['No verified user request authorizes this action; confirm to proceed. Additional context.', 'No verified user request authorizes this action; confirm to proceed. Additional context.'],
+    ['Unknown review explanation.', 'Unknown review explanation.'],
+  ])('renders the review explanation in the active language: %s', async (reason, translated) => {
+    const command = 'printf "%s" "中文 --flag"';
+    const onRespond = vi.fn();
+    render(<PermissionPrompt permission={{
+      requestId: 'review', toolName: 'Bash', input: { command }, autoReviewReason: reason,
+    }} onRespond={onRespond} />);
+    expect(screen.getByText(`自动审批需要你决定：${translated}`)).toBeTruthy();
+    await act(async () => { await i18n.changeLanguage('en'); });
+    expect(screen.getByText(`Auto review needs your decision: ${reason}`)).toBeTruthy();
+    expect(screen.getByText(command)).toBeTruthy();
+    expect(onRespond).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['This action is too large for automatic review in full, so it needs your confirmation.', '操作内容过长，自动审批无法完整检查，请确认是否继续。'],
+    ['Automatic review could not complete, so this action needs your confirmation.', '自动审批没完成，请确认要不要允许这次操作。'],
+  ])('localizes the host explanation on MCP App cards: %s', (autoReviewReason, translated) => {
+    const snapshot = { ...makerChatStore.getSnapshot('review-app'), pendingAppPermissions: [{
+      requestId: 'review-app', toolName: 'read', input: {},
+      autoReviewReason,
+      mcpApp: { clientId: 'card', serverId: 'fixture', title: 'Fixture', scope: 'once' as const },
+    }] };
+    const getSnapshot = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+    try {
+      render(<McpAppPermissionPrompt sessionId="review-app" />);
+      expect(screen.getByText(translated)).toBeTruthy();
+    } finally { getSnapshot.mockRestore(); }
+  });
+
   it('asks through the companion identity while retaining the exact operation and decision', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt companion={{ id: 'writer', name: '阿橘' }}

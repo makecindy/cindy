@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { localizeAutoReviewReason } from '@/lib/autoReviewReason';
 import {
   describePermissionAction,
   formatPermissionPreview,
@@ -321,7 +322,7 @@ export function PermissionPrompt({
       )}
       {!autoReviewUnavailable && autoReviewReason && (
         <p className="mt-1.5 whitespace-pre-wrap break-words text-13 font-normal leading-snug text-[var(--chat-input-text)]">
-          {t('newChat.permissionPrompt.autoReviewReason', { reason: autoReviewReason })}
+          {t('newChat.permissionPrompt.autoReviewReason', { reason: localizeAutoReviewReason(autoReviewReason, t) })}
         </p>
       )}
 
