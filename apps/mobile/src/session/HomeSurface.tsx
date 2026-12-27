@@ -319,6 +319,7 @@ import {
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
   mobileHomeSessionItems,
+  resolveMobileHomePrimaryDevice,
   type MobileHomeDeviceFilterItem,
   type MobileHomeProjectGroup,
 } from '@/session/mobileHome';
@@ -1635,6 +1636,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       });
       if (
         homeAccountGenerationRef.current !== expectedAccountGeneration
+        || getSelfHostedRelayRouteGeneration() !== expectedRelayRouteGeneration
         || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
       ) {
         return { failure: null, offline: false, superseded: true };
@@ -3770,8 +3772,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     openSession(toRemoteSessionListItem(hydrated));
   });
 
-  const newSessionTargetRef = useRef({ primaryDevice: home.primaryDevice, newSessionDeviceOptions, selectedDeviceId });
-  newSessionTargetRef.current = { primaryDevice: home.primaryDevice, newSessionDeviceOptions, selectedDeviceId };
+  const newSessionTargetRef = useRef({
+    primaryDevice: listVisible
+      ? home.primaryDevice
+      : resolveMobileHomePrimaryDevice(deviceModels, homeSessions, selectedDeviceId),
+    newSessionDeviceOptions,
+    selectedDeviceId,
+  });
+  newSessionTargetRef.current = {
+    primaryDevice: listVisible
+      ? home.primaryDevice
+      : resolveMobileHomePrimaryDevice(deviceModels, homeSessions, selectedDeviceId),
+    newSessionDeviceOptions,
+    selectedDeviceId,
+  };
   const openNewSession = useStableCallback((project?: MobileHomeProjectGroup, suggestion?: RemoteTaskSuggestionId, explicitDeviceId?: string, origin?: ComposerMorphOrigin) => {
     const { primaryDevice, newSessionDeviceOptions, selectedDeviceId } = newSessionTargetRef.current;
     const deviceId = project?.deviceId ?? explicitDeviceId ?? primaryDevice?.deviceId;

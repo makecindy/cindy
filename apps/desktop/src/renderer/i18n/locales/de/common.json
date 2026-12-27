@@ -7060,7 +7060,9 @@
         "lowest": "Niedrigste"
       },
       "capThreads": "Toolchain-Parallelität begrenzen",
-      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben."
+      "capThreadsHint": "Setzt Umgebungsvariablen wie VITEST_MAX_FORKS und MAKEFLAGS, damit ein einzelner Test- oder Build-Befehl nicht alle CPU-Kerne belegen kann. Gilt nur für neu gestartete Agents. Variablen, die du selbst gesetzt hast, werden nie überschrieben.",
+      "delegationDepth": "Begrenzung der Delegationstiefe",
+      "delegationDepthHint": "Maximale Anzahl verschachtelter Aufgaben-Delegationen entlang der Quellkette. Standard 4; 0 deaktiviert die Tiefenprüfung (Parallelitäts- und Ratenlimits gelten weiterhin). Änderungen wirken sofort."
     },
     "piPackages": {
       "title": "Pi-Erweiterungen",
@@ -20498,6 +20500,7 @@
       "byokPluginBindingRemoved": "Dein Administrator hat diese Plugin-Engine für das Modell deaktiviert. Wähle ein anderes Modell, um fortzufahren.",
       "acpModelNotOffered": "Beim Start bot die Plugin-Engine das ausgewählte Modell nicht an.",
       "piModelUnavailable": "Das ausgewählte Modell ist derzeit nicht im Pi-Modellkatalog enthalten. Wähle ein anderes Modell und versuche es erneut.",
+      "modelToolsUnsupported": "Dieses Modell unterstützt keine Tool-Aufrufe. Wechsle zu einem Modell, das Tool-Aufrufe unterstützt, und versuche es erneut.",
       "turnPolicyUnsupported": "Diese Unterhaltung erfordert eine Berechtigungsabfrage pro Nachricht. Wechsle zu einer anderen Engine wie Codex und sende die Nachricht im ursprünglichen Chat erneut.",
       "chooseAnotherModel": "Anderes Modell wählen",
       "imageOmitted": "Das Bild „{{name}}“ ist beschädigt und wurde übersprungen. Dein Text bleibt erhalten. Sende bei Bedarf ein anderes Bild.",

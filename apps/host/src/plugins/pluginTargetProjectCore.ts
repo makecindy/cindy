@@ -16,6 +16,7 @@ import {
   preparePluginTaskCreation, type HostPluginTaskExecutionPorts, type TaskCreation,
 } from './pluginTaskCreationCore.js';
 import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
+import type { HostPluginWorktreePlace } from './pluginTargetWorktreeCore.js';
 
 export interface HostPluginTargetProjects {
   assertCreatePermission(pluginId: string, permissionMode: PluginTaskPermissionMode, guard: () => void): void;
@@ -27,6 +28,7 @@ export interface HostPluginTargetProjects {
     route: PluginTaskRoute | undefined;
     autoTitle?: boolean;
     permissionMode?: PluginTaskPermissionMode;
+    place?: HostPluginWorktreePlace;
   }, guard: () => void): Promise<void>;
   assertDispatch(pluginId: string, taskId: string, guard: () => void): Promise<void>;
   scheduleAutoTitle(pluginId: string, taskId: string, text: string): void;
@@ -85,7 +87,7 @@ export function createHostPluginTargetProjects(deps: {
         modelRouteSources: deps.modelRouteSources,
         readSession: id => deps.readSession(client, id, check),
         getGhost: deps.getGhost,
-        target: { taskId: input.taskId, workingDir: input.project },
+        target: { taskId: input.taskId, workingDir: input.project, ...input.place },
       });
       const created = await deps.serializeWrite(run);
       check();
