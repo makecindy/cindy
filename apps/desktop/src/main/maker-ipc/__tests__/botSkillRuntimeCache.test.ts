@@ -7,6 +7,7 @@ import { cachedBotSkillRuntime, disposeBotSkillRuntimeCache, invalidateBotSkillR
 import { projectBotSkillMounts } from '../botSkillRuntimeProjection';
 import { iterateBotSkillRuntimeSummaries } from '../botSkillRuntimeSource';
 import { botSkillRootDir } from '../botSkillStore';
+import { queryBotSkillIndex } from '../botSkillQueryIndex';
 
 const warn = vi.hoisted(() => vi.fn());
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn }) }));
@@ -464,6 +465,25 @@ it('checks directly mounted skill metadata on macOS even if the initial edit eve
   expect(build).toHaveBeenCalledTimes(2);
   await fs.unlink(file);
   expect((await read()).skills).toEqual([]);
+});
+
+it('refreshes enabled and disabled search results on macOS without serializing source versions', async () => {
+  mockFileWatchers('darwin');
+  const bot = 'example';
+  const home = botSkillRootDir(root, bot);
+  const files = ['skills', 'disabled-skills'].map(shelf => path.join(home, shelf, 'report', 'SKILL.md'));
+  const write = async (file: string, description: string) => {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, `---\nname: report\ndescription: ${description}\n---\nSteps`);
+  };
+  for (const file of files) await write(file, 'Saved');
+  const query = (query: string) => queryBotSkillIndex(home, root, bot, { query });
+  expect((await query('Saved')).total).toBe(2);
+  for (const file of files) await write(file, 'Updated');
+  expect((await query('Updated')).skills).toMatchObject([{ slug: 'report' }, { slug: 'report', enabled: false }]);
+  expect((await query('Saved')).total).toBe(0);
+  const index = await fs.readFile(path.join(home, '.runtime-skills', 'query-catalog.jsonl'), 'utf8');
+  expect(index).not.toContain('sourceVersion');
 });
 
 it.each(['runtime', 'query'] as const)('observes edits through a hard link created after the first read (%s)', async kind => {

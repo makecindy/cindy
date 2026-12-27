@@ -144,10 +144,13 @@ describe('complete personal Skills with bounded startup projection', () => {
       const scans = vi.spyOn(runtimeSource, 'iterateBotSkillQuerySummaries');
       const firstPage = await listBotSkillsForSession({ callerSessionId: 'session', query: 'workflow' }, deps());
       expect(firstPage).toMatchObject({ ok: true, total: count, nextOffset: 20 });
+      const stats = vi.spyOn(fs, 'stat');
       const lastPage = await listBotSkillsForSession({ callerSessionId: 'session', query: 'workflow', offset: count - 1 }, deps());
       expect(lastPage).toMatchObject({ ok: true, skills: [{ slug: 'skill-02047' }] });
       expect(lastPage).not.toHaveProperty('nextOffset');
       expect(scans).toHaveBeenCalledTimes(1);
+      expect(stats.mock.calls.filter(([file]) => path.basename(String(file)).toLowerCase() === 'skill.md')).toHaveLength(0);
+      stats.mockRestore();
     }, largeFixtureTimeout);
   });
 

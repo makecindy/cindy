@@ -123,10 +123,18 @@ export async function queryBotSkillIndex(
   params: { query?: string; offset?: number; limit?: number },
 ) {
   const catalog = path.join(root, '.runtime-skills/query-catalog.jsonl');
-  await cachedBotSkillRuntime(root, async () => ({
-    pluginRoot: root, skills: [],
-    artifacts: [await buildBotSkillQueryIndex(root, iterateBotSkillQuerySummaries(userDataDir, botId))],
-  }), 'query', path.relative(root, botSkillsDir(userDataDir, botId)));
+  await cachedBotSkillRuntime(root, async () => {
+    let bytes = 0;
+    const directSources: { file: string; version: string }[] = [];
+    const summaries = iterateBotSkillQuerySummaries(userDataDir, botId, (file, version) => {
+      if (bytes > BOT_SKILL_RUNTIME_INDEX_BYTES) return;
+      bytes += Buffer.byteLength(file) + Buffer.byteLength(version);
+      if (bytes > BOT_SKILL_RUNTIME_INDEX_BYTES) directSources.length = 0;
+      else directSources.push({ file, version });
+    });
+    const index = await buildBotSkillQueryIndex(root, summaries);
+    return { pluginRoot: root, skills: [], artifacts: [index], directSources };
+  }, 'query', path.relative(root, botSkillsDir(userDataDir, botId)));
   return searchBotSkillQueryIndex(catalog, params);
 }
 

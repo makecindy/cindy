@@ -24,7 +24,7 @@ async function readRuntimeHeader(filePath: string, slug: string, migrate = true,
   let size = 0;
   let sourceVersion: string | undefined;
   try {
-    if (!fullMetadata && platform() === 'darwin') {
+    if (platform() === 'darwin') {
       const stat = await handle.stat({ bigint: true });
       size = Number(stat.size);
       sourceVersion = skillSourceVersion(stat);
@@ -124,7 +124,17 @@ export async function* iterateBotSkillRuntimeSummaries(userDataDir: string, botI
   yield* iterateHeaders(userDataDir, botId, true, false);
 }
 
-export async function* iterateBotSkillQuerySummaries(userDataDir: string, botId: string): AsyncGenerator<BotSkillSummary> {
-  yield* iterateHeaders(userDataDir, botId, true, true);
-  yield* iterateHeaders(userDataDir, botId, false, true);
+export async function* iterateBotSkillQuerySummaries(
+  userDataDir: string, botId: string, onSource?: (file: string, version: string) => void,
+): AsyncGenerator<BotSkillSummary> {
+  for (const enabled of [true, false]) {
+    for await (const item of iterateHeaders(userDataDir, botId, enabled, true)) {
+      if (!item.sourceVersion) yield item;
+      else {
+        const { sourceVersion, ...summary } = item;
+        onSource?.(item.filePath, sourceVersion);
+        yield summary;
+      }
+    }
+  }
 }

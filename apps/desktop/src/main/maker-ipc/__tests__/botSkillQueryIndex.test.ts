@@ -6,6 +6,7 @@ import { buildBotSkillQueryIndex, queryBotSkillIndex, searchBotSkillQueryIndex }
 import { botSkillRootDir, botSkillsDir, setBotProjectSkillsDir, listBotSkills, saveBotSkill, deleteBotSkill } from '../botSkillStore';
 import { removeProjectPersonalSkill } from '../botProjectTemplate';
 import { listBotSkillsForSession } from '../botSkillService';
+import * as runtimeSource from '../botSkillRuntimeSource';
 
 const observation = vi.hoisted(() => ({ native: true, changes: new Map<string, (filename: string) => void>() }));
 vi.mock('node:fs', async importOriginal => {
@@ -98,15 +99,19 @@ it('refreshes saved/deleted/disabled/external metadata and missing catalogs with
   await deleteBotSkill(home, bot, 'alpha');
   expect((await query()).skills.map(item => item.slug)).toEqual(['off']);
   await write('off', 'Off', 'Hand edited disabled', true);
-  expect(await query({ query: 'edited' })).toMatchObject({ total: 0 });
+  const catalog = path.join(root(), '.runtime-skills/query-catalog.jsonl');
+  expect(await searchBotSkillQueryIndex(catalog, { query: 'edited' })).toMatchObject({ total: 0 });
+  expect(await query({ query: 'edited' })).toMatchObject({ total: process.platform === 'darwin' ? 1 : 0 });
   const changed = observation.changes.get(path.join(root(), 'disabled-skills'));
   expect(changed).toBeTypeOf('function');
+  const scans = vi.spyOn(runtimeSource, 'iterateBotSkillQuerySummaries');
   changed!(path.join('off', 'SKILL.md'));
   expect(await query({ query: 'edited' })).toMatchObject({ total: 1 });
+  expect(scans).toHaveBeenCalledTimes(1);
+  scans.mockRestore();
   await fs.mkdir(botSkillsDir(home, bot), { recursive: true });
   await fs.rename(path.join(root(), 'disabled-skills/off'), path.join(root(), 'skills/off'));
   expect((await query()).skills[0].enabled).toBeUndefined();
-  const catalog = path.join(root(), '.runtime-skills/query-catalog.jsonl');
   await fs.unlink(catalog);
   expect((await query()).total).toBe(1);
   const other = path.join(home, 'other-owner');
