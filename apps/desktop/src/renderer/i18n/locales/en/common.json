@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
-    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -13411,6 +13412,10 @@
     "completeSignIn": "Complete sign-in",
     "preparing": "Connecting to sign-in",
     "preparingSubtitle": "Loading the methods available for this region",
+    "localBlocked": "Local data unavailable",
+    "stalledInstance": "Another copy of Cindy is using local data and may have stopped responding. Quit that copy before continuing.",
+    "quitOtherInstance": "Quit the other copy of Cindy using this data, then retry.",
+    "localRetry": "Try again shortly to access your local data.",
     "recoveringTitle": "Restoring sign-in",
     "recoveringSubtitle": "Your saved sign-in is kept and will resume automatically once connected",
     "signInAnotherWay": "Use another account",
@@ -15128,6 +15133,7 @@
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
       "silentTasks": "Silent sessions",
+      "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
       "outputs": "Outputs",
@@ -16012,6 +16018,8 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Skipped empty file",
+        "skippedOversizedFile": "Skipped file over the size limit",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
@@ -16905,6 +16913,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "taskListAfterSwitch": "Changing the main computer doesn’t move sessions in the sidebar. To refresh the previous computer’s session list, you still need to connect to it.",
       "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
@@ -26092,6 +26101,8 @@
       "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
+      "scheduleBoundModelOtherDevice": "The model chosen for this automation is on a different device from its linked session. Choose a model on the session’s device",
+      "scheduleBoundModelPluginCompanion": "This buddy runs on a plugin engine, so its automations can only use the buddy’s own model. Clear the model chosen for this automation",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
       "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing session yet.",
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
@@ -29956,6 +29967,7 @@
       "deleteMergedRouteConfirmDescription": "Sessions already started are not affected.",
       "delete": "Delete",
       "cancel": "Cancel",
+      "saveConflict": "Smart routing changed elsewhere. Your changes weren’t saved. Review the latest settings and try again.",
       "saveFailed": "Could not save. Try again.",
       "exceptions": {
         "title": "Exceptions",
@@ -30769,8 +30781,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",

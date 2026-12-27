@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "无法确认资料目录或后台服务的身份。请保留原文件，核对资料位置，并将下方代码发给支持团队。",
     "HOST_OFFLINE": "未连接到 Cindy 后台服务。请启动本机的 Cindy 后台服务，再打开 Cindy。",
     "HOST_BUSY": "Cindy 后台服务正在启动或忙碌。请稍候再试，若仍无响应，请将下方代码发给支持团队。",
-    "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。"
+    "HANDOVER_PENDING": "资料切换尚未完成。请启动相同或更高版本的 Cindy 后台服务继续切换。请勿退回旧版或手动删除文件。",
+    "ROUTINES_WAITING": "部分伙伴的旧版例行任务还没转成自动化，Cindy 暂未切换到后台服务，任务和资料都保留在原处。请重新打开 Cindy 再试一次。若仍看到这条提示，请将下方的伙伴名单发给支持团队。"
   },
   "antigravityVerification": {
     "title": "Google 账号需要验证",
@@ -13316,6 +13317,10 @@
     "completeSignIn": "完成登录",
     "preparing": "正在连接登录服务",
     "preparingSubtitle": "将为你加载当前区域可用的登录方式",
+    "localBlocked": "本地数据暂时不可用",
+    "stalledInstance": "另一个 Cindy 正在使用本地数据，可能已无响应。请先退出它，再继续启动。",
+    "quitOtherInstance": "请退出正在使用本地数据的另一个 Cindy，再重试。",
+    "localRetry": "暂时无法访问本地数据，请稍后重试。",
     "recoveringTitle": "正在恢复登录状态",
     "recoveringSubtitle": "已保留你的登录状态，连接恢复后会自动进入",
     "signInAnotherWay": "使用其他账号登录",
@@ -15026,6 +15031,7 @@
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
       "silentTasks": "静默任务",
+      "channelSessions": "消息平台任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
@@ -15910,6 +15916,8 @@
         "threadRecent": "话题里最近的消息",
         "threadNew": "话题里的新消息",
         "replyingTo": "回复「{{name}}」：{{text}}",
+        "skippedEmptyFile": "已跳过空文件",
+        "skippedOversizedFile": "已跳过超出大小限制的文件",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
         "modelFallback": "默认模型未确定或无法使用，已改用执行电脑上的 {{model}}。",
@@ -16799,6 +16807,7 @@
       "switchDescription": "从现在起 {{name}} 在「{{device}}」上运行，对话记录一起带过去。工作目录、连接和本机文件留在原来的电脑上。",
       "switchAction": "换到「{{device}}」",
       "switched": "{{name}} 已换到「{{device}}」运行",
+      "taskListAfterSwitch": "更换主力电脑不会移动侧栏里的任务。要刷新原电脑的任务列表，仍需连接那台电脑。",
       "operationResultUnknown": "伙伴操作的结果暂未确认。请先刷新状态，再决定是否重试。",
       "switchConflict": "{{name}} 的主力电脑已经变了，这次没有更换",
       "switchOffline": "连接不上，{{name}} 的主力电脑没有变",
@@ -25917,6 +25926,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上选定的 Pi 版本不可用。请在那台电脑上恢复可用的 Pi 版本。使用桌面版时，入口在「设置 → 关于 → 管理 Pi 版本」。重启 {{appName}} 后重试。如果是云端电脑，请打开该电脑的 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "当前服务器或电脑暂不支持此操作。",
       "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
+      "scheduleBoundModelOtherDevice": "这个自动化选的模型和它绑定的任务不在同一台设备上，请改选任务所在设备上的模型",
+      "scheduleBoundModelPluginCompanion": "这个伙伴用的是插件引擎，自动化只能用伙伴自己的模型，请清除自动化里单独选的模型",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
       "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
       "schedulePluginEngineUnsupported": "这台设备暂不支持用插件引擎运行自动化",
@@ -29752,6 +29763,7 @@
       "deleteMergedRouteConfirmDescription": "已经开始的任务不受影响。",
       "delete": "删除",
       "cancel": "取消",
+      "saveConflict": "智能路由已在别处更改，本次未保存。请核对最新设置后重试。",
       "saveFailed": "没有保存成功，请重试。",
       "exceptions": {
         "title": "例外",
@@ -30559,8 +30571,7 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "关闭",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",

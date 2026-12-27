@@ -928,6 +928,7 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
   const body = result => JSON.parse(result.content[0].text);
   for (const [tool, args] of [
     ['list_history_devices', {}],
+    ['list_sessions', { device: 'peer' }],
     ['list_sessions', { device: 'all' }],
     ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
     ['send_to_session', { device: 'peer', message: 'create a task' }],
@@ -972,6 +973,24 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
     try {
       await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+      if (provider === helper) {
+        const list = async args => body(await client.callTool({ name: 'list_tools', arguments: args }));
+        const { tool } = await list({ name: 'send_to_session' });
+        assert.match(tool.description.split('\n')[0], /当前宿主尚不支持作为发起端.*新建/);
+        assert.match(tool.description, /- DELIVERY_UNKNOWN:.*可能已送达/);
+        assert.match(tool.description, /DELIVERY_UNKNOWN \/ CREATED_NOT_DELIVERED.*target_session_id.*get_chat_history.*list_session_queue.*不能重复 create/);
+        assert.doesNotMatch(tool.description, /远程新建|远程创建|list_machines|list_projects\(device\)|deviceId::sessionId/);
+        for (const [key, field] of Object.entries(tool.inputSchema.properties)) {
+          assert.doesNotMatch(field.description ?? '', /远程任务电脑|远程创建|远程采用|远程缺省|跨电脑 device|list_machines/, key);
+        }
+        const { categories } = await list({});
+        for (const name of ['handoff', 'history']) {
+          const { description } = categories.find(category => category.name === name);
+          assert.match(description, /当前宿主尚不支持作为发起端/, name);
+          assert.doesNotMatch(description, /device=all|deviceId::sessionId/, name);
+        }
+        assert.equal((await list({ category: 'handoff' })).tools.find(t => t.name === tool.name).description, tool.description);
+      }
       for (const name of names) {
         const { tool } = body(await client.callTool({ name: 'list_tools', arguments: { name } }));
         assert.match(tool.description, /当前宿主尚不支持|This host does not support|this host does not support/i, name);
@@ -982,7 +1001,7 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
       await Promise.all([client.close(), server.close()]);
     }
   };
-  await describeTools(helper, ['list_sessions', 'search_chat_history', 'get_chat_history', 'list_projects', 'create_project',
+  await describeTools(helper, ['list_history_devices', 'list_sessions', 'search_chat_history', 'get_chat_history', 'list_projects', 'create_project',
     'get_project_info', 'get_project_icon', 'update_project_info', 'get_plugin_runtime_status', 'read_host_logs', 'host_devices']);
   await describeTools(schedulerProvider, ['schedule_list', 'schedule_get', 'schedule_list_runs', 'schedule_create',
     'schedule_update', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_delete']);

@@ -218,7 +218,7 @@ describe('runQuitDisposers', () => {
     return imRegistration;
   }
 
-  it.each(['recheck', 'both', 'mismatch', 'legacy', 'success', 'retire', 'launch'])(
+  it.each(['recheck', 'both', 'mismatch', 'legacy', 'routines', 'success', 'retire', 'launch'])(
     'settles IM once before post-async cleanup during handover (%s)', async mode => {
       vi.useFakeTimers();
       const { onQuit, runQuitDisposers, observeQuitSteps } = await freshLifecycle();
@@ -232,7 +232,7 @@ describe('runQuitDisposers', () => {
       });
       const pendingManagedRetirement = vi.fn(() => {
         if (mode === 'recheck' || mode === 'both') throw refused;
-        return mode === 'mismatch' || mode === 'legacy' ? undefined : proceed;
+        return ['mismatch', 'legacy', 'routines'].includes(mode) ? undefined : proceed;
       });
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
@@ -246,7 +246,8 @@ describe('runQuitDisposers', () => {
       });
       const deps = {
         onQuit, resolveBusinessUserDataDir, pendingManagedRetirement, stopImConnection, retireDesktopTransports,
-        hasManagedRetirement: () => mode !== 'legacy',
+        hasManagedRetirement: () => mode !== 'legacy' && mode !== 'routines',
+        routineHandover: { blocked: async () => mode === 'routines' },
         process: { platform: 'darwin', argv: ['--handover-to-host'], env: {} },
         app: { isPackaged: true, getPath: () => watchdogTmpDir },
         getActiveAppSession: () => ({ dataOwnerId: 'synthetic', generation: 1 }),
@@ -255,7 +256,7 @@ describe('runQuitDisposers', () => {
       onQuit('after-im', after, 'post-async');
       const quitting = runQuitDisposers();
       await vi.advanceTimersByTimeAsync(0);
-      const ordinary = ['recheck', 'both', 'mismatch'].includes(mode);
+      const ordinary = ['recheck', 'both', 'mismatch', 'routines'].includes(mode);
       expect(stopImConnection.mock.calls).toEqual([[ordinary ? 'quit' : 'profile-handover']]);
       expect(after).not.toHaveBeenCalled();
       expect(proceed).not.toHaveBeenCalled();

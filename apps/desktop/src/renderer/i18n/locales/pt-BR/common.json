@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Preserve os arquivos, confira o local e envie o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível conectar ao serviço em segundo plano do Cindy. Inicie o serviço neste computador e abra o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está iniciando ou ocupado. Tente novamente em instantes. Se continuar sem resposta, envie o código abaixo ao suporte.",
-    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente."
+    "HANDOVER_PENDING": "A transferência do perfil está incompleta. Inicie a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não volte à versão anterior nem exclua arquivos manualmente.",
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automações, por isso o Cindy não mudou para o serviço em segundo plano. Suas rotinas e seus dados continuam intactos. Abra o Cindy novamente para tentar outra vez. Se a mensagem voltar a aparecer, envie ao suporte os nomes dos Amigos abaixo."
   },
   "antigravityVerification": {
     "title": "Verifique sua Conta do Google",
@@ -13552,6 +13553,10 @@
     "completeSignIn": "Concluir login",
     "preparing": "Conectando ao login",
     "preparingSubtitle": "Carregando os métodos disponíveis para esta região",
+    "localBlocked": "Dados locais indisponíveis",
+    "stalledInstance": "Outra instância do Cindy está usando os dados locais e pode ter parado de responder. Feche essa instância antes de continuar.",
+    "quitOtherInstance": "Feche a outra instância do Cindy e tente novamente.",
+    "localRetry": "Tente novamente em instantes.",
     "recoveringTitle": "Restaurando seu acesso",
     "recoveringSubtitle": "Seu acesso salvo foi mantido e será retomado automaticamente assim que reconectar",
     "signInAnotherWay": "Usar outra conta",
@@ -15286,6 +15291,7 @@
       "doneCount_other": "{{count}} concluídas",
       "recentTasks": "Tarefas recentes",
       "silentTasks": "Tarefas silenciosas",
+      "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -16180,6 +16186,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Arquivo vazio ignorado",
+        "skippedOversizedFile": "Arquivo ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Alguns links apontam para pastas ou arquivos vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os arquivos fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo padrão não está definido ou não pode ser usado, então foi substituído por {{model}} no computador de execução.",
@@ -17085,6 +17093,7 @@
       "switchDescription": "A partir de agora, {{name}} será executado em “{{device}}”, junto com o histórico de conversa. Diretórios de trabalho, conexões e arquivos locais permanecem nos computadores onde estão.",
       "switchAction": "Mover para “{{device}}”",
       "switched": "{{name}} agora funciona em “{{device}}”",
+      "taskListAfterSwitch": "Mudar o computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, você ainda precisa se conectar a ele.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualize o status do amigo antes de tentar novamente.",
       "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
       "switchOffline": "Não foi possível conectar. O computador principal de {{name}} não mudou",
@@ -26417,6 +26426,8 @@
       "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente. Se for um computador na nuvem, abra o cartão de gerenciamento de versões do Pi correspondente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
+      "scheduleBoundModelOtherDevice": "O modelo escolhido para esta automação está em um dispositivo diferente do da tarefa vinculada. Escolha um modelo no dispositivo dessa tarefa",
+      "scheduleBoundModelPluginCompanion": "Este amigo usa um mecanismo de plugin, então as automações dele só podem usar o modelo do amigo. Remova o modelo escolhido para esta automação",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",
       "scheduleBoundModelSelectionUnsupported": "Este dispositivo ainda não pode substituir o modelo, o provedor ou as configurações de raciocínio de uma tarefa agendada vinculada a uma tarefa existente.",
       "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automações com um mecanismo de plugin",
@@ -30344,6 +30355,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Excluir",
       "cancel": "Cancelar",
+      "saveConflict": "O roteamento mudou em outro lugar. Suas alterações não foram salvas. Confira as configurações atuais e tente novamente.",
       "saveFailed": "Não foi possível salvar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",
@@ -31166,8 +31178,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",

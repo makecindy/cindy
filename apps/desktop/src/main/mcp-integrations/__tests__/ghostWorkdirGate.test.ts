@@ -4815,6 +4815,41 @@ describe('plugin page audience and shared tool execution', () => {
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();
     expect(listInstalledMock).not.toHaveBeenCalled();
   });
+  function callRemotePage(ghost = pageGhost()) {
+    ghost.manifest.sessionContext = true;
+    ghost.instanceKey = '_root__art';
+    ghost.namespace = null;
+    listMock.mockReturnValue([ghost]);
+    const grant = { instance: installedGhostStoragePart(ghost), revision: 'approved-ui',
+      sessionId: 'remote-session', deviceId: 'device-b', clientId: 'card', tool: 'run', assertCurrent: async () => {} };
+    sessionSnapshotMock.mockClear();
+    return withPluginPageTicket(grant, ticket => consumePluginPageTicket(ticket,
+      grant.instance, grant.revision, grant.tool, pageCall =>
+        getCindyGhostsMcpDeps({ sessionId: 'remote-session', deviceId: 'device-b', agentKind: '', workingDir: '' }, {}, pageCall)
+          .callGhostTool({ ghostId: grant.instance, tool: grant.tool, args: {} })));
+  }
+  it('keeps viewer plugin setup out of the remote conversation', async () => {
+    ensureReadyMock.mockResolvedValueOnce({ ok: false, errorCode: 'SETUP_REQUIRED', message: 'Setup required' });
+    expect(await callRemotePage()).toMatchObject({ ok: false, errorCode: 'SETUP_REQUIRED' });
+    expect(ensureReadyMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: null }));
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+  it('injects the remote Device Link session and device identity without reading local session state', async () => {
+    const ghost = pageGhost();
+    const result = await callRemotePage(ghost);
+    expect(result).toMatchObject({ ok: true, result: 'done' });
+    expect(sessionSnapshotMock).not.toHaveBeenCalled();
+    expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: installedGhostStoragePart(ghost), tool: 'run', agentCall: false,
+      args: expect.objectContaining({ session_context: {
+        session_id: 'remote-session',
+        device_id: 'device-b',
+        workdir: null,
+        workdir_is_local: false,
+        workdir_is_read_only: true,
+      } }),
+    }));
+  });
   function legacyPageCopies(): [InstalledGhost, InstalledGhost] {
     const bound: InstalledGhost = { ...pageGhost(), instanceKey: 'art', namespace: null };
     const other: InstalledGhost = { ...bound, instanceKey: '_ns__acme__art', namespace: 'acme',

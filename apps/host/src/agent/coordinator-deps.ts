@@ -9,6 +9,8 @@ import { shouldTouchInputActivity, type AgentInputQueuedMessage } from '../../..
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { toDesktopSessionDispatchOutcome } from '../../../desktop/src/main/maker-host/send-outcome.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import type { SchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
@@ -214,10 +216,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
-      try {
+      const prepares = ctx.scheduleBridge().hasPendingPreparation(id, clientId);
+      let scheduledRemoteDeviceId = null as string | null;
+      const deliver = async (): ReturnType<Deps['sendToAgent']> => {
+        if (prepares && sendOpts.signal?.aborted)
+          return toDesktopSessionDispatchOutcome({ accepted: false, reason: 'cancelled-before-dispatch' },
+            { source: 'host', context: `SEND/${id}/before-preparation` });
+        if (prepares && deps.getMaker()?.getSession(id)?.isTurnRunning?.() === true)
+          return { kind: 'host-send', accepted: false, code: 'SESSION_RUNNING', message: `Session ${id} is already running a turn` };
         await ctx.scheduleBridge().runSchedulerQueuedPreparation(id, clientId);
         assertQueuedDispatch(id);
-        let scheduledRemoteDeviceId: string | null = null;
         if (createOpts && typeof createOpts === 'object') {
           if (ctx.workerInputs || ctx.remoteStartupRecovery) {
             const row = await deps.readSession(id).catch(() => null);
@@ -237,7 +245,10 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         assertQueuedDispatch(id);
         const dispatch = () => executor.send(id, message, createOpts, sendOpts);
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
-        let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        return ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send();
+      };
+      try {
+        let result = await (prepares ? withSendToSessionLock(id, deliver, () => 'scheduler-queued-preparation') : deliver());
         if (
           scheduledRemoteDeviceId
           && result.kind === 'host-send'

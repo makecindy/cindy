@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "配置所在或后台服务身份未明。请留原件，核其所在，以下码告客服。",
     "HOST_OFFLINE": "未接 Cindy 后台服务。请先启本机后台服务，再开 Cindy。",
     "HOST_BUSY": "Cindy 后台服务初启或正忙。请稍候再试，若仍未应，以下码告客服。",
-    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。"
+    "HANDOVER_PENDING": "配置交接未竟。请启同版或新版 Cindy 后台服务以续之。勿退旧版，勿自行删档。",
+    "ROUTINES_WAITING": "有同伴之旧常务未转为自运，Cindy 故未移至后台服务，诸务与资料皆存原处。请重开 Cindy 再试。若仍见此示，请将下列同伴之名送交支援。"
   },
   "antigravityVerification": {
     "title": "验 Google 账户",
@@ -13316,6 +13317,10 @@
     "completeSignIn": "毕登门",
     "preparing": "方连登录服务",
     "preparingSubtitle": "将为君载当前区域可用之登录方式",
+    "localBlocked": "本机数据暂不可用",
+    "stalledInstance": "另一 Cindy 正用本机资料，或已无应。请先退之，再续启。",
+    "quitOtherInstance": "请先退占用数据之另一 Cindy，再试。",
+    "localRetry": "本机数据暂不可取，请稍后再试。",
     "recoveringTitle": "复其登录中",
     "recoveringSubtitle": "已存原有登录之态，通网即自动入内",
     "signInAnotherWay": "改以他号登录",
@@ -15026,6 +15031,7 @@
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
       "silentTasks": "默行差事",
+      "channelSessions": "传讯差事",
       "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
@@ -15910,6 +15916,8 @@
         "threadRecent": "话题近言",
         "threadNew": "话题新言",
         "replyingTo": "答「{{name}}」：{{text}}",
+        "skippedEmptyFile": "文件为空，已略",
+        "skippedOversizedFile": "文件过大，已略",
         "filesUnavailable": "部分链接指向目录、空文件或已不存在的文件，这些项目未附上。",
         "filesOutsideWorkingDir": "部分文件不在工作目录内，未附上。",
         "modelFallback": "预设模型未定或不可用，已改用执行之机上之 {{model}}。",
@@ -16799,6 +16807,7 @@
       "switchDescription": "自今 {{name}} 行于「{{device}}」，言谈记录一并携去。工作目录、连接与此机之卷仍留原机。",
       "switchAction": "移至「{{device}}」",
       "switched": "{{name}} 已移至「{{device}}」行事",
+      "taskListAfterSwitch": "易主机，侧栏诸事不随迁。欲更新原机之差事，仍须连其机。",
       "operationResultUnknown": "事未可确。先察同伴之状，而后复试。",
       "switchConflict": "{{name}} 之主机已变，此番未换",
       "switchOffline": "连接不通，{{name}} 之主机未变",
@@ -25916,6 +25925,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」所择 Pi 版本不可用。请于彼端复可用之 Pi 版本。用桌面版者，可自「规制 → 关于 → 理 Pi 版本」复之。重启 {{appName}} 后再试。若为云端电脑，请启其 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "当前服务器或电脑尚不支此操作。",
       "scheduleRemoteAgentLocationUnsupported": "此装置尚不支援使自运之 Agent 行于他机",
+      "scheduleBoundModelOtherDevice": "此自运之务所择模型，与所系差事不在一机，请改择差事所在之机之模型",
+      "scheduleBoundModelPluginCompanion": "此同伴用法器引擎，自运惟可用其本有之模型，请除自运所择之模型",
       "scheduleDesktopNotificationUnsupported": "此装置尚不支援桌面通知",
       "scheduleBoundModelSelectionUnsupported": "此装置尚不可覆写所系差事之模型、供方及思之设定",
       "schedulePluginEngineUnsupported": "此装置尚不支援以法器引擎行自运之务",
@@ -29750,6 +29761,7 @@
       "deleteMergedRouteConfirmDescription": "已起之差事不受影响。",
       "delete": "删除",
       "cancel": "罢",
+      "saveConflict": "他处已改路由，此次未存。请核新设，再试。",
       "saveFailed": "未能存之，请再试。",
       "exceptions": {
         "title": "例外",
@@ -30561,8 +30573,7 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "闭之",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",

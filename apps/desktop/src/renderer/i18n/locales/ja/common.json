@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "プロファイルのフォルダーまたはバックグラウンドサービスを確認できません。ファイルを残したまま保存場所を確認し、下のコードをサポートにお送りください。",
     "HOST_OFFLINE": "Cindy のバックグラウンドサービスに接続できません。このパソコンでサービスを起動してから Cindy を開いてください。",
     "HOST_BUSY": "Cindy のバックグラウンドサービスは起動中または処理中です。少し待ってから再試行し、応答がない場合は下のコードをサポートにお送りください。",
-    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。"
+    "HANDOVER_PENDING": "プロファイルの引き継ぎが完了していません。同じか新しいバージョンの Cindy バックグラウンドサービスを起動して再開してください。旧版に戻したり、手動でファイルを削除したりしないでください。",
+    "ROUTINES_WAITING": "一部の仲間の旧ルーティンが自動化にまだ変換されていないため、Cindy はバックグラウンドサービスに切り替わっていません。ルーティンとデータは元のまま残っています。Cindy を開き直して、もう一度お試しください。このメッセージが再び表示される場合は、下記の仲間の名前をサポートチームに送ってください。"
   },
   "antigravityVerification": {
     "title": "Google アカウントの確認",
@@ -13316,6 +13317,10 @@
     "completeSignIn": "ログインを完了",
     "preparing": "ログインサービスに接続中",
     "preparingSubtitle": "この地域で利用可能な方法を読み込んでいます",
+    "localBlocked": "ローカルデータを利用できません",
+    "stalledInstance": "ローカルデータを使用中の別の Cindy が応答していない可能性があります。そちらを終了してから続行してください。",
+    "quitOtherInstance": "データを使用中の別の Cindy を終了し、再試行してください。",
+    "localRetry": "しばらくしてから再試行してください。",
     "recoveringTitle": "ログイン状態を復元しています",
     "recoveringSubtitle": "保存済みのログイン状態は維持され、接続が回復すると自動で再開します",
     "signInAnotherWay": "別のアカウントでログイン",
@@ -15026,6 +15031,7 @@
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
       "silentTasks": "サイレントタスク",
+      "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -15910,6 +15916,8 @@
         "threadRecent": "スレッドの最近のメッセージ",
         "threadNew": "スレッドの新しいメッセージ",
         "replyingTo": "「{{name}}」への返信：{{text}}",
+        "skippedEmptyFile": "空のためスキップしたファイル",
+        "skippedOversizedFile": "サイズ上限を超えたためスキップしたファイル",
         "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
         "modelFallback": "デフォルトモデルが未設定か使用できないため、実行コンピューターの {{model}} に切り替えました。",
@@ -16799,6 +16807,7 @@
       "switchDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
       "switchAction": "「{{device}}」に移す",
       "switched": "{{name}} は「{{device}}」で実行されるようになりました",
+      "taskListAfterSwitch": "メインのコンピューターを変更しても、サイドバーのタスクは移動しません。元のコンピューターのタスク一覧を更新するには、そのコンピューターへの接続が必要です。",
       "operationResultUnknown": "操作結果を確認できませんでした。もう一度試す前に、仲間の状態を更新してください。",
       "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
       "switchOffline": "接続できません。{{name}} のメインのパソコンは変わっていません",
@@ -25917,6 +25926,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」で選択した Pi のバージョンを使用できません。そのコンピューターで使用できる Pi のバージョンに戻してください。デスクトップ版では「設定 → 情報 → Pi のバージョンを管理」から操作できます。{{appName}} を再起動してから再試行してください。クラウド上のコンピューターの場合は、そのコンピューターの Pi バージョン管理カードを開いてください。",
       "remoteCapabilityUnavailable": "現在のサーバーまたはコンピューターは、この操作にまだ対応していません。",
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
+      "scheduleBoundModelOtherDevice": "この自動化で選んだモデルは、紐づくタスクとは別のデバイスにあります。タスクと同じデバイスのモデルを選んでください",
+      "scheduleBoundModelPluginCompanion": "この仲間はプラグインエンジンで動作しているため、自動化では仲間自身のモデルだけを使えます。この自動化で選んだモデルを解除してください",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
       "scheduleBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
       "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",
@@ -29750,6 +29761,7 @@
       "deleteMergedRouteConfirmDescription": "開始済みのタスクには影響しません。",
       "delete": "削除",
       "cancel": "キャンセル",
+      "saveConflict": "別の場所でルーティングが変更されたため、保存できませんでした。最新の設定を確認してから、もう一度お試しください。",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
       "exceptions": {
         "title": "例外",
@@ -30561,8 +30573,7 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",
