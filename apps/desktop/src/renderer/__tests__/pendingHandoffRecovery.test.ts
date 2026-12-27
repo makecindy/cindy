@@ -269,3 +269,101 @@ describe('降级:副本是尽力而为,不能反过来弄坏发送', () => {
     expect(m.takeRecoverableHandoff('good', 'message')).toBe('ok');
   });
 });
+
+describe('setPending 60s 到期回调边界', () => {
+  it('60 秒未消费时触发一次 onExpire 且立即失效，消费接口随后返回 null', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const onExpire = vi.fn();
+    m.setPending('s-exp', { text: '/cmd test', onExpire });
+
+    vi.advanceTimersByTime(59_999);
+    expect(onExpire).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onExpire).toHaveBeenCalledTimes(1);
+    expect(m.consumePending('s-exp')).toBeNull();
+  });
+
+  it('60 秒内已消费时取消定时器，不再触发 onExpire', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const onExpire = vi.fn();
+    m.setPending('s-consumed', { text: '/issue check', onExpire });
+
+    vi.advanceTimersByTime(30_000);
+    expect(m.consumePending('s-consumed')?.text).toBe('/issue check');
+
+    vi.advanceTimersByTime(60_000);
+    expect(onExpire).not.toHaveBeenCalled();
+  });
+
+  it('被新条目替换后旧回调不得执行', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const oldExpire = vi.fn();
+    const newExpire = vi.fn();
+    m.setPending('s-replace', { text: '/cmd old', onExpire: oldExpire });
+    vi.advanceTimersByTime(30_000);
+    m.setPending('s-replace', { text: '/cmd new', onExpire: newExpire });
+
+    vi.advanceTimersByTime(30_000);
+    expect(oldExpire).not.toHaveBeenCalled();
+    expect(newExpire).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(30_000);
+    expect(oldExpire).not.toHaveBeenCalled();
+    expect(newExpire).toHaveBeenCalledTimes(1);
+  });
+
+  it('切换账号后清掉旧账号的待处理条目与到期回调', async () => {
+    vi.useFakeTimers();
+    const m = await loadModule();
+    const onExpire = vi.fn();
+    m.setPendingHandoffOwner('owner-a');
+    m.setPending('s-owner', { text: '/goal plan', onExpire });
+
+    m.setPendingHandoffOwner('owner-b');
+    vi.advanceTimersByTime(60_000);
+    expect(onExpire).not.toHaveBeenCalled();
+    expect(m.consumePending('s-owner')).toBeNull();
+  });
+
+  it('恢复记录支持保存并取回完整草稿（富文本、附件与浏览器评论）', async () => {
+    const m = await loadModule();
+    const screenshot = { id: 's1', name: 'shot.png', path: '/rehomed/shot.png', ext: 'png', size: 16, category: 'image' as const, mimeType: 'image/png' };
+    const draft = {
+      text: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '/issue fix' }] }] },
+      attachments: [{ id: 'a1', name: 'log.txt', path: '/rehomed/log.txt', ext: 'txt', size: 10, category: 'text' as const, mimeType: 'text/plain' }],
+      browserComments: [{
+        id: 'c1',
+        markerNumber: 1,
+        pageUrl: 'https://example.test',
+        target: {
+          kind: 'text' as const,
+          point: { x: 10, y: 20 },
+          viewport: { width: 800, height: 600 },
+          region: null,
+          selectedText: 'q',
+          immediate: false,
+          targetTag: null,
+          targetLabel: null,
+          targetRole: null,
+          targetSelector: null,
+          targetPath: null,
+          nearbyText: null,
+          themeVariant: null,
+          designBaseline: null,
+          markerNumber: 1,
+        },
+        comment: 'note',
+        screenshot,
+      }],
+    };
+    m.rememberRecoverableHandoff('s-rich', 'message', '/issue fix', undefined, draft);
+
+    const payload = m.takeRecoverableHandoffPayload('s-rich', 'message');
+    expect(payload).toMatchObject({ kind: 'message', text: '/issue fix', draft });
+    expect(m.takeRecoverableHandoffPayload('s-rich', 'message')).toBeNull();
+  });
+});
