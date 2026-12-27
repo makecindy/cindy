@@ -270,17 +270,17 @@ export function createHostGroupRecoveryWiring<T extends Terminal, S extends Host
         forgetOwnedSchedulerRun(sessionId, runId, attemptToken);
         registry.clear(sessionId, runId, attemptToken);
       },
-      notifyFailed(sessionId, runId, attemptToken) {
+      notifyFailed(sessionId, runId, attemptToken, stopped) {
         if (!live()) return;
         forgetOwnedSchedulerRun(sessionId, runId, attemptToken);
-        registry.notifyFailed(sessionId, runId, attemptToken);
+        registry.notifyFailed(sessionId, runId, attemptToken, stopped);
       },
-      failPending(sessionId, attemptToken) {
+      failPending(sessionId, attemptToken, stopped) {
         if (!live()) return;
         if (attemptToken === undefined || ownedSchedulerRuns.get(sessionId)?.attemptToken === attemptToken) {
           ownedSchedulerRuns.delete(sessionId);
         }
-        registry.failPending(sessionId, attemptToken);
+        registry.failPending(sessionId, attemptToken, stopped);
       },
       finishScheduledUsageLimitWait(sessionId, retryClientId) { if (live()) registry.finishScheduledUsageLimitWait(sessionId, retryClientId); },
       bindRetryDispatch: (sessionId, runId, attemptToken, clientId, autoResume, turn) =>

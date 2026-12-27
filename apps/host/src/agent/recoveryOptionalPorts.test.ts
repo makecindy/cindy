@@ -11,6 +11,7 @@ import {
   botSessionLinks, messages, scheduleRuns, schedules, scheduleSessionLatestRuns, sessions,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostAutoResume } from './auto-resume.ts';
@@ -27,11 +28,72 @@ const quiet = { debug() {}, info() {}, warn() {} } as never;
 function autoResume(recovery?: Parameters<typeof createHostAutoResume>[0]['recovery']) {
   const dir = mkdtempSync(path.join(tmpdir(), 'auto-resume-ports-'));
   const instance = createHostAutoResume({
-    userDataDir: () => dir, coordinator: () => ({}) as never, history: () => ({}) as never, getSession: () => null,
+    userDataDir: () => dir, coordinator: () => ({ abandonAutoResume() {} }) as never, history: () => ({}) as never, getSession: () => null,
     createDbMessage: (async () => ({})) as never, rearmScheduledModelPreparation: (() => {}) as never,
     isProfileHeld: () => false, log: quiet, ...(recovery ? { recovery } : {}),
   });
   return { instance, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+for (const route of ['failPending', 'notifyFailed'] as const) {
+  test('group recovery wiring forwards the explicit stop via ' + route, async t => {
+    const { createHostGroupRecoveryWiring } = await import('../assembly/provider-group-recovery-wiring.ts');
+    const { createUsageLimitRecoveryStore } = await import('../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.ts');
+    const dir = mkdtempSync(path.join(tmpdir(), 'group-recovery-stop-'));
+    configureUserDataDir(dir);
+    const coordinator = {} as AgentInputCoordinator;
+    const wiring = createHostGroupRecoveryWiring({
+      queue: () => ({
+        orcaCoordinator: () => coordinator,
+        profileHoldGeneration: () => 0,
+        isHeldForDesktop: () => false,
+        captureHeldTurnError: () => null,
+        persistHeldTurnError: () => assert.fail('no held turn to persist'),
+        drainHistories: async () => {},
+      }),
+      usage: {
+        now: Date.now, random: () => 0, setTimer: () => assert.fail('no usage wait to arm'), clearTimer() {},
+        isEligible: async () => false, resolveResetAt: async () => null, readRow: async () => null,
+        isScheduleOriginCurrent: async () => true,
+        store: createUsageLimitRecoveryStore({ filePath: () => path.join(dir, 'waits.json'), scopeKey: () => 'fixture', log: quiet }),
+        settleTerminalChildTaskFailure() {}, log: quiet,
+      },
+      scheduler: { clearNetworkWait() {}, teardown() {}, failureDetail: error => error, log: quiet },
+      held: {
+        surface() {}, settleFailure() {}, deliverTerminal() {}, noteUserAction() {}, log: quiet,
+        bookkeeping: { stashSuppressedError() {}, stashOrcaSuppressedTerminal() {}, stashBotGroupSuppressedTerminal() {} },
+      },
+      evidence: { getSession: () => undefined, isLocalAccountPoolTurn: () => false, hasLocalAccountGroupBinding: () => false, isTerminalError: () => false },
+      turnEnd: { readMarker: async () => null, markEnded: async () => {} },
+      log: quiet,
+    });
+    const binding = wiring.bindRuntime({
+      coordinator: () => coordinator, isOwnerCurrent: () => true,
+      isWorker: () => false, acceptsAccountsExhausted: () => false,
+    });
+    const { instance, cleanup } = autoResume(binding.recovery);
+    t.after(async () => {
+      try { await wiring.beforeExit(); }
+      finally {
+        cleanup();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    const scheduler = instance.schedulerAutoResume;
+    const failures: Array<[error: string | undefined, stopped: true | 'during-recovery' | undefined]> = [];
+    scheduler.onFailed('session', 'ordinary', (error, stopped) => failures.push([error, stopped]));
+    scheduler.begin('session', 'ordinary', 1, 'stream aborted');
+    scheduler.fail('session', route === 'notifyFailed' ? 1 : undefined);
+    assert.deepEqual(failures, [['stream aborted', undefined]]);
+
+    scheduler.onFailed('session', 'stopped', (error, stopped) => failures.push([error, stopped]));
+    scheduler.begin('session', 'stopped', 2, 'stream aborted');
+    if (route === 'failPending') instance.resetForExplicitStop('session');
+    else scheduler.fail('session', 2, 'during-recovery');
+    assert.equal(scheduler.isPending('session', 'stopped'), false);
+    assert.deepEqual(failures, [['stream aborted', undefined], ['stream aborted', 'during-recovery']]);
+  });
 }
 
 test('without recovery ports the turn executor sees no usage-limit wait and nothing is stashed', () => {
