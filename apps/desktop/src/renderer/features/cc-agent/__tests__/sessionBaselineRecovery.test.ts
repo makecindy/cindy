@@ -135,6 +135,7 @@ function setup(options: {
   cachedCommands?: UnifiedCommand[];
   allowManagedSourceSwitch?: boolean;
   runtimeEffective?: { agentKind: 'codex' | 'claude-code' | 'pi'; model: string; providerId: string | null; agentDeviceId?: string | null };
+  running?: boolean;
 }) {
   const order: string[] = [];
   const auth = vi.fn(async () => {
@@ -176,7 +177,7 @@ function setup(options: {
       agentDeviceId: options.currentAgentDeviceId, remoteHostId: options.remoteHostId,
       source: 'user', status: options.status ?? 'active', workingDir: '/repo' }, sessionId: 'session-1',
     folderPickerOpen: false, sessionHandoffPreparing: false, isOrcaLeadSession: () => false,
-    isRunningRef: { current: false }, confirmSessionAction: vi.fn(), t: (key: string) => key,
+    isRunningRef: { current: options.running ?? false }, confirmSessionAction: vi.fn(), t: (key: string) => key,
     offerSessionRebalance: async () => (options.rebalance ? recordRebalance : undefined),
     botChatIdentity: null, readSendFollowCancelGeneration: () => 0, requestFollowLatest: vi.fn(),
     sendMessage: storeSend, steerMessage: storeSend,
@@ -336,12 +337,12 @@ it.each(['queue', 'steer'] as const)(
   });
 
 it.each([
-  ['auto', 'cc'],
-  ['steer', 'cc'],
-  ['queue', 'pi'],
-] as const)('authenticates %s sends against the %s running engine while a Pi switch is pending', async (deliveryMode, vendor) => {
+  ['auto', 'cc', true],
+  ['steer', 'cc', true],
+  ['queue', 'pi', false],
+] as const)('authenticates %s sends against the %s running engine while a Pi switch is pending', async (deliveryMode, vendor, running) => {
   const { send, auth, storeSend } = setup({
-    proceed: true, agentKind: 'claude-code', pendingVendor: 'pi', switchAgentDeviceId: 'device-2',
+    proceed: true, agentKind: 'claude-code', pendingVendor: 'pi', switchAgentDeviceId: 'device-2', running,
   });
   await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
     literalText: true, deliveryMode,
@@ -350,9 +351,23 @@ it.each([
   expect(storeSend).toHaveBeenCalledOnce();
 });
 
+it.each(['auto', 'queue'] as const)('authenticates idle %s sends against the pending Pi target', async (deliveryMode) => {
+  const check = vi.fn(async (vendor: string) => ({ proceed: vendor === 'pi' }));
+  const { send, storeSend, enqueue } = setup({
+    proceed: false, agentKind: 'claude-code', pendingVendor: 'pi', switchAgentDeviceId: 'device-2',
+    gate: { checkAndConfirm: check } as unknown as ReturnType<typeof useVendorAuthGate>,
+  });
+  await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
+    literalText: true, deliveryMode,
+  })).resolves.toBe(true);
+  expect(check).toHaveBeenCalledWith('pi', expect.anything());
+  expect(storeSend).toHaveBeenCalledOnce();
+  expect(enqueue).toHaveBeenCalledOnce();
+});
+
 it('bypasses built-in auth for an Auto send into a running plugin engine while a built-in switch is pending', async () => {
   const { send, auth, storeSend } = setup({
-    proceed: false, pluginEngineTask: true, switchTarget: 'claude-code',
+    proceed: false, pluginEngineTask: true, switchTarget: 'claude-code', running: true,
   });
   await expect(send('hello', 'model', '', 'ask', undefined, undefined, {
     literalText: true, deliveryMode: 'auto',

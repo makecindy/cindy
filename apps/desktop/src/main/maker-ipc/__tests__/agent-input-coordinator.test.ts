@@ -15433,6 +15433,58 @@ describe('AgentInputCoordinator steer transaction', () => {
     );
   });
 
+  it('auto-steer retains the input at the tail when an earlier row is held during provider preparation', async () => {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const h = createHarness();
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(25);
+    const sid = 'auto-steer-hold-provider-start';
+    await h.coordinator.ensureQueueRestored(sid);
+    const earlier = makeItem('q-earlier-provider', 'earlier queued row');
+    h.coordinator.enqueue(sid, earlier);
+    const session = {
+      id: sid, agentKind: 'codex', capabilities: { sameTurnSteer: { supported: true } },
+      isTurnRunning: () => true, getTurnGeneration: () => 25,
+      steer: vi.fn(async () => {}),
+    };
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 't' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => {
+        entered.resolve();
+        await gate.promise;
+        return message as never;
+      },
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: async () => [],
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined,
+      getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    h.steerToAgent.mockImplementation(async (...args) => { await steer(...args); });
+    const item = makeItem('q-auto-provider-hold', 'auto during provider prep');
+
+    const pending = h.coordinator.enqueueAutoSteer(sid, item);
+    await entered.promise;
+    h.coordinator.hold(sid, earlier.clientId);
+    gate.resolve();
+    const result = await pending;
+    await flush();
+
+    expect(session.steer).not.toHaveBeenCalled();
+    expect(result.delivery).toBe('queued');
+    expect(result.projection.pendingQueue.map((row) => row.clientId))
+      .toEqual([earlier.clientId, item.clientId]);
+    expect(result.projection.pendingQueue[0]?.held).toBe(true);
+  });
+
   it.each(['screening', 'references'] as const)(
     'auto-steer drops the canceled input when Stop precedes a replacement turn during %s',
     async (stage) => {
@@ -23935,6 +23987,40 @@ describe('Orca report durable recovery', () => {
       expect.objectContaining({ clientId: 'report-1', steerUnconfirmed: true }),
     ]);
     expect(inFlightRows[0]?.orcaReportDelivery).not.toHaveProperty('steerUnconfirmed');
+  });
+
+  it('preserves prior Orca report uncertainty when a queued Steer retry is undelivered', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
+    const restored = {
+      ...report(),
+      orcaReportDelivery: { workerId: 'worker-1', steerUnconfirmed: true },
+    };
+    h.setLoadQueueSnapshot(async () => [JSON.parse(JSON.stringify(restored))]);
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(3);
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.resume('lead');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.steerToAgent.mockRejectedValueOnce(new Error('[NO_ACTIVE_TURN] Session has no active turn'));
+    h.reconcileTurnIdle.mockImplementationOnce(() => {
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      return true;
+    });
+
+    const queued = h.coordinator.getProjection('lead').pendingQueue[0];
+    expect(queued).toBeDefined();
+    const accepted = await h.coordinator.steer('lead', queued!, {
+      removeFromQueue: true,
+      touchUserSend: true,
+    });
+    await flush();
+
+    expect(accepted).toBe(true);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain('Possible duplicate');
   });
 
   it('does not acknowledge an uncertain report until its paused snapshot is durable', async () => {

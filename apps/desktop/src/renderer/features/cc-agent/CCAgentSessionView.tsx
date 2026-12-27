@@ -5492,16 +5492,17 @@ function CCAgentSessionContent({
         displayAgentKind === (managedHostRoute?.agentKind ?? dbToMakerAgentKind(session.agentKind)) &&
         (opts?.providerId ?? null) === (managedHostRoute
           ? managedHostRoute.providerId ?? null : session.providerId ?? null);
-      const authAgentKind = deliveryMode === 'steer' || deliveryMode === 'auto'
+      const liveTurnSteer = deliveryMode === 'steer' || (deliveryMode === 'auto' && isRunningRef.current);
+      const authAgentKind = liveTurnSteer
         ? dbToMakerAgentKind(session?.agentKind) : displayAgentKind;
       const authVendor = authAgentKind === 'pi' ? 'pi' : authAgentKind === 'codex' ? 'codex' : 'cc';
-      const authCatalogDeviceId = deliveryMode === 'queue' && agentSwitchIntent?.agentDeviceId !== undefined
+      const authCatalogDeviceId = !liveTurnSteer && agentSwitchIntent?.agentDeviceId !== undefined
         ? modelCatalogKey(agentSwitchIntent.agentDeviceId ?? undefined, controlledModelRoute.catalogHostDeviceId)
         : catalogDeviceId;
-      const pluginEngineRoute = deliveryMode === 'steer' || deliveryMode === 'auto'
+      const pluginEngineRoute = liveTurnSteer
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const assignedDeviceRoute = deliveryMode === 'queue' &&
+      const assignedDeviceRoute = !liveTurnSteer &&
         !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
         !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
         dbToMakerAgentKind(session.agentKind) === authAgentKind &&
@@ -5516,7 +5517,7 @@ function CCAgentSessionContent({
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
-        deliveryMode === 'queue' && session?.status !== 'archived' && !deferredSkill;
+        !liveTurnSteer && session?.status !== 'archived' && !deferredSkill;
       if (!remoteDeviceId && !recoveringBaseline && !deferVendorAuthGate) {
         if (!(await passesVendorAuthGate())) return false;
       }
