@@ -25567,6 +25567,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     pendingRuntimeRebuildAutoResumes,
     closeSessionForRebuild: (sessionId) => maker.closeSession(sessionId, 'runtime-refresh'),
     rearmScheduledModelPreparation: (sessionId, item) => schedulerQueueBridgeHolder?.rearmModelPreparation(sessionId, item),
+    onScheduledStartupRejected: (sessionId, item, message) => schedulerQueueBridgeHolder?.rejectStartup(sessionId, item, message),
     maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
     providerGroupHeldErrors, providerGroupHeldTerminals, pendingSchedulerAutoResumeRunBySession,
     notifySchedulerAutoResumeFailed, autoResumeAttemptToken, log,

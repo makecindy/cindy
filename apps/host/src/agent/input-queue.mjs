@@ -554,6 +554,7 @@ export function createInputQueue(deps) {
       maybeApplySessionRuntimeFallback: deps.maybeApplySessionRuntimeFallback,
       pendingSessionRuntimeFallbackRebuilds: deps.pendingSessionRuntimeFallbackRebuilds,
       rearmScheduledModelPreparation: (id, item) => scheduleBridge.rearmModelPreparation(id, item),
+      onScheduledStartupRejected: (id, item, message) => scheduleBridge.rejectStartup(id, item, message),
       readModelGroupInputMode: deps.readModelGroupAutoSwitchMode ? (createOpts => modelGroupInputs.get(createOpts)) : undefined,
       isCurrent: () => !closing && (owner === undefined || isCurrent()),
       isProfileHeld: () => profileHold !== null,
