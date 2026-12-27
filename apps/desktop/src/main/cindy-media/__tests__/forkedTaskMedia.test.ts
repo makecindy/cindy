@@ -1,15 +1,21 @@
 import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import JSZip from 'jszip';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch';
 
 const state = vi.hoisted(() => ({ root: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => state.root } }));
+vi.mock('electron', () => ({ app: { getPath: () => state.root, getVersion: () => '9.9.9' } }));
+vi.mock('../../device-link/sharedTaskRuntime.js', () => ({ closeSharedTaskForTask: async () => undefined }));
+vi.mock('../../maker-host/model-route-guard-live.js', () => ({
+  resolveNewTaskDefaultModelRoute: async () => ({ model: 'model', providerId: 'provider' }),
+}));
 
 const schema = await import('../../localDb/schema');
 const { runMigrationReplay } = await import('../../localDb/migrationRunner');
@@ -27,6 +33,11 @@ const { reconcileSessionMediaRefsForDeletedSessions } = await import('../session
 const { createStorageIpcHandlers } = await import('../storageIpc');
 const blobStore = await import('../blobStore.desktop');
 const ledger = await import('../ledger');
+const { ingestMedia } = await import('../ingest');
+const { commitShareImport, inspectShareFile } = await import('../../session-share/sessionShareImport');
+const { buildPlainFile } = await import('../../session-share/xdtshareCrypto');
+const { installImportRuntime } = await import('../../session-import/sessionImportOwnership');
+const { createMessageSink } = await import('../../session-import/writer');
 
 let template = '';
 let drizzleDir = '';
@@ -219,4 +230,100 @@ it.each([false, true])('creates no fork when its images cannot be registered (in
   await expect(forks.forkSessionAtMessage('source', 'answer')).rejects.toThrow('refs refused');
   expect(await client.query('SELECT id FROM sessions')).toEqual([{ id: 'source' }]);
   expect(await client.query("SELECT id FROM messages WHERE session_id <> 'source'")).toEqual([]);
+});
+
+const sharedImage = (name: string) => `cindy-media://blobs/${createHash('sha256').update(name).digest('hex')}.png`;
+const imageFile = (name: string) => blobStore.resolveSafe(sharedImage(name)).absPath;
+const OLD_IMAGE = 'xdt-image://sender-task/old.png';
+
+async function importTeam(urls: { lead: string[]; member: string[] }, contents: Record<string, string>) {
+  const zip = new JSZip();
+  const task = (prefix: string, images: string[]) => {
+    zip.file(`${prefix}session.json`, JSON.stringify({ model: 'model', createdAt: 1, userSendAt: 1 }));
+    zip.file(`${prefix}messages.jsonl`, [
+      ['user', { text: 'look', images: images.map(url => ({ url })) }], ['assistant', 'done'],
+    ].map(([role, content], index) => JSON.stringify({
+      id: `${prefix}${index}`, clientId: `${prefix}${index}`, role, content: JSON.stringify(content),
+      toolUseId: null, agentMeta: null, agentKind: 'cc', createdAt: 100 + index, rewindAt: null,
+    })).join('\n'));
+  };
+  task('', urls.lead);
+  task('orca/workers/0/', urls.member);
+  zip.file('media-map.json', JSON.stringify({ entries: Object.entries(contents).map(([url, content], index) => {
+    const zipPath = `media/${index}.png`;
+    zip.file(zipPath, content);
+    return { url, scheme: url.split(':')[0], kind: url === OLD_IMAGE ? 'image' : 'blob', zipPath, filename: path.basename(url) };
+  }) }));
+  zip.file('manifest.json', JSON.stringify({
+    formatVersion: 2, minReaderVersion: 2, appVersion: '9.9.9', platform: 'linux', exportedAt: '2026-07-04T00:00:00.000Z',
+    agentKind: 'cc', title: 'Shared', workspaceKind: 'project', originalWorkingDir: '/original', sdkSessionIds: [],
+    activeSdkSessionId: null, exportFidelity: 'db-only', counts: { messages: 2, media: Object.keys(contents).length },
+    entries: [], transcripts: [],
+    orca: { teamStatus: 'active', workers: [{
+      index: 0, agentKind: 'cc', title: 'Member', role: 'developer', label: 'dev', status: 'idle', focused: false,
+      sdkSessionIds: [], activeSdkSessionId: null, counts: { messages: 2 }, transcripts: [],
+    }] },
+  }));
+  const file = path.join(state.root, 'team.cindyshare');
+  fs.writeFileSync(file, buildPlainFile(await zip.generateAsync({ type: 'nodebuffer' })));
+  const { draftId } = await inspectShareFile(file);
+  const { sessionId: lead } = await commitShareImport({ draftId, workingDir: state.root }, {
+    dbClient: client, assertStillValid: () => undefined,
+    refCompensationScope: { journalDir: path.join(state.root, 'refs'), ownerStorageKey: 'a'.repeat(20), assertStillValid: () => undefined },
+  });
+  const { id: member } = (await client.queryOne<{ id: string }>(
+    'SELECT w.session_id AS id FROM orca_workers w JOIN orca_teams t ON t.id = w.team_id WHERE t.lead_session_id = ?', [lead]))!;
+  return { lead, member };
+}
+
+const teamImages = { [sharedImage('lead')]: 'lead', [sharedImage('member')]: 'member', [sharedImage('both')]: 'both', [OLD_IMAGE]: 'old' };
+const importTeamImages = () => importTeam({
+  lead: [sharedImage('lead'), sharedImage('both'), OLD_IMAGE], member: [sharedImage('member'), sharedImage('both')],
+}, teamImages);
+
+it('lets a guest open only the images shown in each task of a shared file', async () => {
+  await addTask('other');
+  const { lead, member } = await importTeamImages();
+  await client.exec("UPDATE sessions SET sdk_session_id = 'native', last_turn_ended_at = 900 WHERE id = ?", [lead]);
+  const fork = await forks.forkSessionAtMessage(lead, (await client.queryOne<{ client_id: string }>(
+    "SELECT client_id FROM messages WHERE session_id = ? AND role = 'assistant'", [lead]))!.client_id);
+  const opens = Object.fromEntries(await Promise.all(Object.entries({ lead, member, fork: fork.id, other: 'other' })
+    .map(async ([name, id]) => [name, (await Promise.all(Object.values(teamImages).map(async image =>
+      await guestOpens(id, sharedImage(image)).then(() => [image], () => [])))).flat()])));
+  expect(opens).toEqual({ lead: ['lead', 'both', 'old'], member: ['member', 'both'], fork: ['lead', 'both', 'old'], other: [] });
+  expect(await chatAttachmentOrigin(blobStore.parseBlobUrl(sharedImage('lead'))!.hash, client.drizzle)).toBeNull();
+});
+
+it('keeps the images of an imported member after its lead is deleted', async () => {
+  const { lead, member } = await importTeamImages();
+  await deleteTask(lead);
+  await cleanStorage();
+  expect(Object.values(teamImages).filter(name => fs.existsSync(imageFile(name)))).toEqual(['member', 'both']);
+  await expect(guestOpens(member, sharedImage('both'))).resolves.toBeUndefined();
+  await deleteTask(member);
+  await cleanStorage();
+  expect(Object.values(teamImages).filter(name => fs.existsSync(imageFile(name)))).toEqual([]);
+});
+
+it('leaves no image registered when a shared file cannot be imported', async () => {
+  await client.exec("CREATE TRIGGER refuse_messages BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'messages refused'); END");
+  await expect(importTeamImages()).rejects.toThrow('messages refused');
+  expect(Object.values(teamImages).every(name => fs.existsSync(imageFile(name)))).toBe(true);
+  expect(await client.query('SELECT ref_id FROM media_refs')).toEqual([]);
+});
+
+it('lets a guest open an image from imported local history only in that task', async () => {
+  await addTask('history');
+  await addTask('other');
+  installImportRuntime({ media: async () => ({ ingest: ingestMedia, refs: commitMessageMediaRefs }) } as never);
+  const sink = createMessageSink({ sessionId: 'history', agentKind: 'cc' });
+  await sink.push({
+    key: 'question', role: 'user', content: 'look', createdAt: 100,
+    images: [{ mimeType: 'image/png', base64Data: Buffer.from('history').toString('base64') }],
+  });
+  await sink.flush();
+  const row = await client.queryOne<{ content: string }>("SELECT content FROM messages WHERE session_id = 'history'");
+  expect(JSON.parse(row!.content).images[0].url).toBe(sharedImage('history'));
+  await expect(guestOpens('history', sharedImage('history'))).resolves.toBeUndefined();
+  await expect(guestOpens('other', sharedImage('history'))).rejects.toThrow('PERMISSION_DENIED');
 });

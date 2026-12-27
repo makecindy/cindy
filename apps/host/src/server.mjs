@@ -852,8 +852,10 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
+        const pluginAppCall = url.pathname === hostIpcPath('plugin-ui:views') && isTrustedNativeClient();
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
-          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
+            : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           logPreAdmissionRefusal('deletion_admission', ownerRuntimeReason(deps.ownerUnavailableReason?.(), 'OWNER_NOT_READY'));
@@ -1177,7 +1179,7 @@ export function createHostServer(input) {
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0 ||
-            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true) || event.channel === 'plugin-ui:action';
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'

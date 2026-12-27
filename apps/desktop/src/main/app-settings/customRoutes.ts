@@ -25,7 +25,8 @@ import {
 } from '../../shared/modelGroups.js';
 import { isPluginEngineSelectable, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
-import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
+import type { PluginModelTarget } from '../maker-ipc/pluginEnginesIpc.js';
+import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readStoredModelGroupsConfig, writeModelGroupsConfig } from '../model-groups/store.js';
 
 type Change = Extract<AppModelsRequest, { operation: 'customRoutes' }>['change'];
@@ -36,7 +37,87 @@ type MemberInput = NonNullable<Extract<Change, { action: 'createMerged' }>['sour
 
 export interface CustomRouteSources {
   refresh?(): Promise<void>;
-  pluginEngines?(): readonly PluginEngineView[];
+  pluginEngines?(
+    selection?: 'all' | readonly PluginModelTarget[],
+  ): readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
+}
+
+function candidatePluginTarget(
+  candidate: Pick<ModelGroupCandidate, 'agentKind' | 'agentDeviceId' | 'providerId' | 'model'>,
+): PluginModelTarget | null {
+  if (candidate.agentKind !== 'acp' || candidate.agentDeviceId) return null;
+  if (pluginEngineHostProviderIdFromProviderId(candidate.providerId)) return null;
+  return { providerId: candidate.providerId, model: candidate.model, requireEfforts: false };
+}
+
+export function customRoutePluginEngineSelection(
+  change: Change,
+  config: ModelGroupsConfig = readModelGroupsConfig(),
+): 'all' | PluginModelTarget[] | false {
+  if (change.action === 'delete' || change.action === 'deleteMerged') return false;
+  if (change.action === 'list') return localPluginModelTargets(config);
+  if (change.action === 'get') {
+    const route = userRoutesOf(config).find((item) => item.id === change.routeId);
+    if (!route) return [];
+    const targets = new Map<string, PluginModelTarget>();
+    for (const candidate of route.candidates) {
+      if (candidate.merged) continue;
+      const target = candidatePluginTarget(candidate);
+      if (target) targets.set(`${target.providerId}\u0000${target.model}`, target);
+    }
+    return [...targets.values()];
+  }
+  if (change.action === 'setNote') {
+    const target = userRoutesOf(config).find((route) => route.id === change.routeId);
+    return target ? localPluginModelTargets(config, [target]) : [];
+  }
+  if (change.action === 'create' || change.action === 'update') {
+    if (change.action === 'update' && change.candidates === undefined) {
+      const current = userRoutesOf(config).find((route) => route.id === change.routeId);
+      if (!current) return [];
+      const targets = new Map<string, PluginModelTarget>();
+      for (const candidate of current.candidates) {
+        if (candidate.merged) continue;
+        const target = candidatePluginTarget(candidate);
+        if (target) targets.set(`${target.providerId}\u0000${target.model}`, target);
+      }
+      for (const target of localPluginModelTargets(config, [current])) {
+        targets.set(`${target.providerId}\u0000${target.model}`, target);
+      }
+      return [...targets.values()];
+    }
+    const targets = new Map<string, PluginModelTarget>();
+    for (const item of change.candidates ?? []) {
+      if ('mergedRouteId' in item || 'mergedSource' in item) {
+        const child = 'mergedRouteId' in item
+          ? config.routes.find((route) => route.id === item.mergedRouteId && !!route.parent)
+          : config.routes.find((route) => route.parent?.id === item.mergedSource.routeId && (route.parent.model ?? route.id) === item.mergedSource.model);
+        if (child) {
+          for (const target of localPluginModelTargets(config, [child])) {
+            targets.set(`${target.providerId}\u0000${target.model}`, target);
+          }
+        }
+        continue;
+      }
+      if (item.agent !== 'acp' || item.agentDeviceId) continue;
+      if (pluginEngineHostProviderIdFromProviderId(item.providerId)) continue;
+      targets.set(`${item.providerId}\u0000${item.model}`, {
+        providerId: item.providerId,
+        model: item.model,
+        requireEfforts: false,
+      });
+    }
+    return [...targets.values()];
+  }
+  const existing = change.action === 'updateMerged'
+    ? new Set(((config.sourceRoutes ?? []).find((route) => route.id === change.routeId)?.sources ?? []).map(modelGroupSourceKey))
+    : new Set<string>();
+  const needsPluginMemberCheck = (change.sources ?? []).some((item) => {
+    if (item.agentDeviceId || item.accountId) return false;
+    if (!pluginEngineKeyFromProviderId(item.providerId) || pluginEngineHostProviderIdFromProviderId(item.providerId)) return false;
+    return !existing.has(modelGroupSourceKey({ providerId: item.providerId }));
+  });
+  return needsPluginMemberCheck ? 'all' : [];
 }
 
 export interface CustomRouteContext {

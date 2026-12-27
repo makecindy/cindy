@@ -1,6 +1,7 @@
 import { createId } from '@paralleldrive/cuid2';
 import { eq } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import { invalidateShownCards } from '../../git-context/shownCards.js';
 import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
 import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
@@ -363,7 +364,10 @@ export async function rotateOversizedBotGroupMainLanes(
     );
     if (!decision.shouldRotate) continue;
     const hard = isHardRotationReason(decision.reason);
-    if (!hard && ports.hasDraft && await ports.hasDraft(row.sessionId)) continue;
+    if (!hard && ports.hasDraft) {
+      if (await ports.hasDraft(row.sessionId)) continue;
+      ports.assertCurrent();
+    }
     if (!hard && await hasActiveBotDelegation(ports.client, row.sessionId)) continue;
     ports.assertCurrent();
 
@@ -400,6 +404,7 @@ export async function rotateOversizedBotGroupMainLanes(
         }
 
         const built = await buildBotNativeRotationHandoff({
+          assertCurrent: ports.assertCurrent,
           client: ports.client,
           sessionId: row.sessionId,
           agentKind: current.agentKind,
@@ -668,8 +673,12 @@ export async function compactBotActiveSessionPrefixes(
           },
           undefined,
           ports.assertWritable,
-        );
+        ).catch((error: unknown) => {
+          invalidateShownCards(ports.client, row.sessionId);
+          throw error;
+        });
         batches += 1;
+        if (result.compactedRows > 0) invalidateShownCards(ports.client, row.sessionId);
         compactedRows += result.compactedRows;
         originalBytes += result.originalBytes;
         deletedSubagentTranscriptRows += result.deletedSubagentTranscriptRows ?? 0;

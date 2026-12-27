@@ -1,4 +1,5 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
+import { createComposerClipboardBridge } from './composerClipboard';
 import { createAttachmentSelection } from './attachmentSelectionCore';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
@@ -86,7 +87,9 @@ if (selectedAttachments) {
 }
 
 let windowHidden = true;
-onPayload<boolean>('window-hidden-change', (hidden) => {
+let physicalWindowHidden: boolean | undefined;
+onPayloadWithMetadata<boolean, boolean>('window-hidden-change', (hidden, physicalHidden) => {
+  physicalWindowHidden = physicalHidden;
   windowHidden = hidden;
 });
 
@@ -150,9 +153,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
-  onWindowHiddenChange: (cb: (hidden: boolean) => void): (() => void) => {
-    const off = onPayload('window-hidden-change', cb);
-    cb(windowHidden);
+  composerClipboard: createComposerClipboardBridge(),
+  onWindowHiddenChange: (cb: (hidden: boolean, physicalHidden?: boolean) => void): (() => void) => {
+    const notify = (hidden: boolean, physicalHidden?: boolean) => {
+      if (physicalHidden === undefined) cb(hidden);
+      else cb(hidden, physicalHidden);
+    };
+    const off = onPayloadWithMetadata('window-hidden-change', notify);
+    notify(windowHidden, physicalWindowHidden);
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),

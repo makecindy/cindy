@@ -85,7 +85,7 @@ function decideHostRetention<Owner>(pool: Pool<Owner>, view: RetentionView<Owner
   closing: boolean;
   waitingForThisCaller: boolean;
 }): { retained: Pool<Owner>; evicted: Pool<Owner>; reply: 'keep-waiting' | 'evict' | 'resume' | 'invalid'; consumedWaiter: boolean } {
-  if (!view.caller.startsWith('renderer:') || !input.plugin || !input.suspended || input.resuming || input.closing)
+  if (!/^(?:renderer|window):/.test(view.caller) || !input.plugin || !input.suspended || input.resuming || input.closing)
     return { retained: pool, evicted: [], reply: 'resume', consumedWaiter: false };
   if (input.windowHidden && !input.hiddenSuspended)
     return { retained: pool, evicted: [], reply: 'evict', consumedWaiter: false };
