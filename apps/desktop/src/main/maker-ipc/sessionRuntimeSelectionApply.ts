@@ -1187,13 +1187,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               logColdPiRehydrationFailure({ log }, coldPiFailureContext, error);
               coldPiRecoveryError = error;
               coldPiRehydrationFailed = true;
-              coldPiRouteWithoutLiveWindowCheck = true;
             }
             liveSessionBeforeRouteChange = maker.getSession(sessionId);
             const coldPiRehydrationOutcome = classifyColdPiRehydrationOutcome({
               rehydrationFailed: coldPiRehydrationFailed,
               liveAfterBootstrap: liveSessionBeforeRouteChange !== undefined,
             });
+            coldPiRouteWithoutLiveWindowCheck = coldPiRehydrationOutcome === 'degraded';
             if (coldPiRehydrationOutcome === 'fail-closed') {
               reportColdPiRehydrationFailure(
                 {

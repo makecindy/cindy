@@ -383,12 +383,31 @@ describe('Pi model changes under the session lock', () => {
     },
   );
 
-  it('checks the final Pi window even after a verified same-route scheduled refresh', async () => {
+  it.each([
+    { concurrentStart: false, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 200_000 },
+    { concurrentStart: true, finalWindow: 0 },
+  ])('checks the final Pi window $finalWindow after a verified refresh (concurrent start: $concurrentStart)', async ({
+    concurrentStart, finalWindow,
+  }) => {
     const f = await scheduledPiSession();
+    if (concurrentStart) {
+      f.releaseRuntime();
+      const start = f.rehydrate.getMockImplementation()!;
+      f.rehydrate.mockImplementationOnce(async () => {
+        await start();
+        throw new ColdPiRehydrationError('bootstrap-failed', 'another start won the race');
+      });
+    }
     f.live.setModel.mockImplementationOnce(async () => {
-      f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow: 200_000 });
+      f.live.getUsageSnapshot = () => ({ contextTokens: f.row.contextTokens, contextWindow: finalWindow });
     });
-    await expect(f.refresh()).resolves.toMatchObject({ contextWindowConfirmationRequired: 200_000 });
+    if (finalWindow) {
+      await expect(f.refresh()).resolves.toMatchObject({ contextWindowConfirmationRequired: finalWindow });
+    } else {
+      await expect(f.refresh()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    }
+    expect(f.rehydrate).toHaveBeenCalledTimes(concurrentStart ? 1 : 0);
     expect(f.live.setModel).toHaveBeenCalledOnce();
     expect(f.closeSession).toHaveBeenCalledOnce();
     expect(f.row.sdkSessionId).toBe('native-history');
