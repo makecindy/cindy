@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -165,6 +166,55 @@ describe('startupCore transient open retry', () => {
     expect(h.log.error).toHaveBeenCalledWith(JSON.stringify({
       event: 'localDb.open.unverifiedTarget', attempt: 1, sqliteCode: 'UNKNOWN',
     }));
+  });
+
+  it('rejects a replacement before the factory can checkpoint its WAL', async () => {
+    const dbPath = path.join(tmpDir, 'owner-1.db');
+    const staging = path.join(tmpDir, 'replacement.db');
+    const suffixes = ['', '-wal', '-shm'];
+    const seed = new Database(path.join(tmpDir, 'source.db'));
+    try {
+      seed.exec('CREATE TABLE replacement (value TEXT)');
+      seed.pragma('journal_mode = WAL');
+      seed.pragma('wal_autocheckpoint = 0');
+      seed.exec("INSERT INTO replacement VALUES ('committed in WAL')");
+      expect(fs.statSync(seed.name + '-wal').size).toBeGreaterThan(32);
+      for (const suffix of suffixes) fs.copyFileSync(seed.name + suffix, staging + suffix);
+    } finally {
+      seed.close();
+    }
+    const [main, wal, shm] = suffixes.map(suffix => fs.readFileSync(staging + suffix));
+    const mainHash = createHash('sha256').update(main).digest('hex');
+
+    const { createBetterSqliteDatabase } = await vi.importActual<typeof import('../betterSqliteFactory')>('../betterSqliteFactory');
+    h.createDb.mockImplementationOnce(createBetterSqliteDatabase);
+
+    const realOpen = fs.openSync;
+    const realClose = fs.closeSync;
+    const createFlags = fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR;
+    let startupFd: number | undefined;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      const fd = realOpen(file, flags, mode);
+      if (file === dbPath && flags === createFlags) startupFd = fd;
+      return fd;
+    });
+    vi.spyOn(fs, 'closeSync').mockImplementation(fd => {
+      realClose(fd);
+      if (fd !== startupFd) return;
+      startupFd = undefined;
+      fs.renameSync(dbPath, dbPath + '.moved');
+      for (const suffix of suffixes) fs.renameSync(staging + suffix, dbPath + suffix);
+    });
+
+    await expect(openOwnerDatabase(allowOpen()).then(opened => opened.db.close())).rejects.toMatchObject({
+      code: 'MIGRATE_FAILED', message: 'Database target changed during startup',
+    });
+    expect(createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex')).toBe(mainHash);
+    expect(fs.readFileSync(dbPath + '-wal')).toEqual(wal);
+    expect(fs.readFileSync(dbPath + '-shm')).toEqual(shm);
+    expect(h.createDb).not.toHaveBeenCalled();
+    expect(h.runPolicy).not.toHaveBeenCalled();
+    expect(h.log.error).toHaveBeenCalledWith(expect.stringContaining('localDb.open.targetChanged'));
   });
 
   it('closes a replacement returned by the factory before changing its journal mode', async () => {

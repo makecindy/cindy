@@ -105,6 +105,7 @@ function createStartupTarget(dbPath: string): string | null {
 }
 
 function openWithPragmas(dbPath: string, target: string | null): Database.Database {
+  if (target !== null && startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
   const db = createBetterSqliteDatabase(dbPath, { fileMustExist: target !== null && target !== 'missing' });
   try {
     if (startupOpenTarget(dbPath) !== target) throw new StartupOpenTargetError('targetChanged');
