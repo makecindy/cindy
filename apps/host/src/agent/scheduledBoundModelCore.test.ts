@@ -64,3 +64,23 @@ test('an automation leaves the model alone while the task already has a reply op
   await use();
   assert.deepEqual(steps, ['save', 'switch', 'apply']);
 });
+
+test('an automation without a model waits for an open reply before the task returns to its own model', async () => {
+  let open = true;
+  let baseline: string | null = JSON.stringify({ agentKind: 'claude-code', model: 'own', providerId: 'own-provider',
+    agentDeviceId: null, effort: null, fastMode: false, permissionMode: 'ask', scopeId: 'scope' });
+  let reads = 0;
+  const bound = createScheduledBoundModel({
+    createId: () => 'next', ownerEpoch: () => 'owner',
+    store: { read: async () => { reads++; return baseline ? { profile: {}, baseline, profileRevision: null, pendingModelChoice: null } : null; } },
+    isTurnRunning: () => false, hasOpenTurn: () => open, hasUserPick: () => false, hasPendingRoute: () => false,
+  } as unknown as ScheduledBoundModelPorts);
+  const restore = () => bound.restoreBeforeFire('task', { scheduled: true }, () => {});
+  await assert.rejects(restore(), ScheduledModelSelectionBusyError);
+  assert.equal(reads, 1, 'nothing beyond the saved model is read');
+  baseline = null;
+  await restore();
+  open = false;
+  await restore();
+  assert.equal(reads, 3);
+});

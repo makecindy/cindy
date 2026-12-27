@@ -1662,7 +1662,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       };
       assertCurrent();
       if (!options.modelOverride)
-        await scheduledModel.restoreBeforeSend(sessionId, { scheduled: true, signal: options.signal }, assertCurrent);
+        await scheduledModel.restoreBeforeFire(sessionId, { scheduled: true, signal: options.signal }, assertCurrent);
       if (pendingSwitches.get(sessionId)) {
         await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
           assertCurrent, pendingSwitches.revision?.(sessionId));

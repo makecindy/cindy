@@ -889,6 +889,27 @@ setInterval(() => {}, 1000);
     await invoke('delete', plan.id);
   }
   {
+    const task = await boundTask('own-model-running');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    const plan = await task.plan(chosen('codex'));
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('automation').length; remaining--) await delay(50);
+    const during = task.route();
+    assert.deepEqual([task.turnsOf('automation'), during.model, queue.isTurnRunning(task.id)], [[['codex', 'chosen-model']], 'chosen-model', true]);
+    const follow = await task.plan({ modelAgentDeviceId: undefined, prompt: 'follows the task' });
+    for (let remaining = 200; remaining > 0 && !queue.projection(task.id).pendingQueue.length && task.route().baseline; remaining--) await delay(50);
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.turnsOf('follows the task'), task.route()], [1, [], during],
+      'another automation coming due does not take the model back mid-reply');
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    for (const due of [plan, follow]) {
+      const [run, ...extra] = await task.settled(due);
+      assert.deepEqual([run.status, extra], ['success', []], JSON.stringify(run));
+      await invoke('delete', due.id);
+    }
+    assert.deepEqual([task.turnsOf('automation'), task.turnsOf('follows the task')], [[['codex', 'chosen-model']], [['claude-code', 'fixture-model']]]);
+    assert.deepEqual(task.route(), task.own);
+  }
+  {
     const task = await boundTask('own-model-picked');
     const plan = await task.plan(chosen('claude-code'));
     await task.settled(plan);
@@ -1080,7 +1101,11 @@ setInterval(() => {}, 1000);
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
-  const refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  let refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  for (let remaining = 150; remaining > 0 && refused[0]?.status !== 'failed'; remaining--) {
+    await delay(100);
+    refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  }
   assert.deepEqual(refused.map(row => [row.status, row.sessionId || null]), [['failed', null]],
     'an unsupported saved plan can be resumed, runs nothing and says so once');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
@@ -1119,6 +1144,8 @@ setInterval(() => {}, 1000);
     assert.ok(matches.includes(true), 'preservation writes to the task computer and the original task directory');
   }
   const remotePlan = await invoke('create', remoteInput);
+  const closeIdleTask = maker.closeSessionIfCurrent;
+  maker.closeSessionIfCurrent = async () => 'busy';
   const manualRemote = await invoke('run-now', remotePlan.id);
   let [remoteRun] = await invoke('list-runs', remotePlan.id, 1);
   assert.equal(remoteRun.id, manualRemote.runId);
@@ -1128,6 +1155,7 @@ setInterval(() => {}, 1000);
   assert.equal((await storage.get(remoteRun.sessionId)).agentDeviceId, remotePeer);
   assert.equal(path.normalize((await storage.get(remoteRun.sessionId)).workDir), path.normalize(profile));
   await assertRecoveredAttachment(remoteRun.sessionId, 7);
+  maker.closeSessionIfCurrent = closeIdleTask;
   await maker.closeSession(remoteRun.sessionId);
 
   assert.deepEqual(remoteMemory, [{ enabled: true, index: 'fixture Host memory index' }]);

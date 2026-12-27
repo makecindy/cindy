@@ -87,6 +87,11 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
       await begin(sessionId, selection.modelGroupId ?? null, options.check);
       return apply(sessionId, selection, options);
     },
+    async restoreBeforeFire(sessionId: string, options: RestoreOptions, check: () => void) {
+      if (!(await ports.store.read(sessionId))?.baseline) return;
+      if (ports.hasOpenTurn(sessionId)) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      await scope(check).restoreBeforeSend(sessionId, options);
+    },
     async restoreBeforeSend(sessionId: string, options: RestoreOptions, check: () => void) {
       if ((await ports.store.read(sessionId))?.baseline) await scope(check).restoreBeforeSend(sessionId, options);
     },
