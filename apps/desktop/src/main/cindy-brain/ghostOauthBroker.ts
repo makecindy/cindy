@@ -19,7 +19,7 @@ export function tokenBrokerIssuesClientId(slug: string | undefined): boolean {
   return slug !== undefined && CLIENT_ISSUING_TOKEN_BROKERS.has(slug);
 }
 
-const UPSTREAM_REJECTION_CODES: ReadonlySet<string> = new Set([
+export const UPSTREAM_REJECTION_CODES: ReadonlySet<string> = new Set([
   'FEISHU_OAUTH_FAILED',
   'JIRA_OAUTH_FAILED',
   'SLACK_OAUTH_FAILED',
