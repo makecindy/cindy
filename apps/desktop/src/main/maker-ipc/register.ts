@@ -1918,7 +1918,7 @@ import {
   sanitizeLocalCustomModelGroupSelection,
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
-import { buildAiModelGroupDiscovery } from '../model-groups/aiDiscovery.js';
+import { buildAiModelGroupDiscovery, localPluginModelTargets } from '../model-groups/aiDiscovery.js';
 import { describeModelGroupTurnSwitchCause, runModelGroupBeforeSend, writeModelGroupSwitchNote, type RunModelGroupBeforeSendPorts } from '../model-groups/applyTurnRouting.js';
 import { botModelGroupPreviewOptions, botModelGroupsSignature, expandBotModelGroups, modelGroupCandidateRoute } from '../model-groups/botRoutes.js';
 import {
@@ -11365,7 +11365,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }) {
     if (target.fastMode) throw new Error('Plugin engines do not support Fast');
     const agentDeviceId = target.agentDeviceId && target.agentDeviceId !== getSelfDeviceId() ? target.agentDeviceId : null;
-    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : await listPluginEngineViewsForAdmission(target.providerId);
+    const engines = agentDeviceId ? await readOfferedRemotePluginEngines(agentDeviceId) : await listPluginEngineViewsForAdmission(target.providerId, target.model);
     const admitted = admitDispatchedPluginEngineTarget(
       target,
       engines,
@@ -14952,7 +14952,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             effort: route.effort,
             permissionMode: route.permissionMode,
           };
-          const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId);
+          const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId, target.model);
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
             : admitLocalPluginEngineSwitchTargetFromEngines(target, engines);
@@ -19237,7 +19237,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setSessionOpeningModelAdmission(async (body, sourceSessionId) => {
     if (isPluginEngineKind(body.agentKind)) {
-      if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId);
+      if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId, body.model);
       const overrides = readModelDisableOverrides();
       const isRemoteDisabled = (deviceId: string, providerId: string) =>
         isProviderDisabled(overrides, remoteProviderDisableKey(deviceId, providerId));
@@ -20899,7 +20899,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   setGhostLibraryExtraDirSync(syncLibraryReadonlyExtraDir);
-  setPluginModelPickerPluginEnginesProvider(listPluginEngineViewsForAdmission);
+  setPluginModelPickerPluginEnginesProvider((providerId, model) => providerId
+    ? listPluginEngineViewsForAdmission(providerId, model)
+    : listPluginEngineViewsForAdmission({ selection: 'all' }));
   setGhostAgentModelLocationSources({
     peerAccessRevision: getPeerAccessRevision,
     listLocations: readWorkerAgentLocations,
@@ -24866,11 +24868,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (sshLead) return { customRoutes: [], mergedProviderRoutes: [], pluginEngines: [] };
           if (!snapshotOnly) await refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
           const includeHostRoutes = includePlugins && includeHostRoutedPluginEngines && !isDeviceLinkInvoke();
-          const localProviders = await getDesktopProviderService({ allowSideEffects: false })
-            .listProviders({ allowSideEffects: false, snapshotOnly: true })
-            .catch(() => []);
-          const engines = listPluginEngineViews();
-          const discovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+          const modelGroupsConfig = readModelGroupsConfig();
+          const [localProviders, engines] = await Promise.all([
+            getDesktopProviderService({ allowSideEffects: false })
+              .listProviders({ allowSideEffects: false, snapshotOnly: true })
+              .catch(() => []),
+            snapshotOnly
+              ? listPluginEngineViews()
+              : listPluginEngineViewsForAdmission(
+                  includePlugins ? { selection: 'all' } : { selection: localPluginModelTargets(modelGroupsConfig) },
+                ),
+          ]);
+          const discovery = buildAiModelGroupDiscovery(modelGroupsConfig, {
             providers: localProviders,
             pluginEngines: engines,
           });

@@ -1785,7 +1785,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertProviderExecutionSupported,
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
-    admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId), readModelDisableOverrides()),
+    admitPluginEngine: async input => admitDispatchedPluginEngineTarget(input, await listPluginEngineViewsForAdmission(input.providerId, input.model), readModelDisableOverrides()),
     selfDeviceId: () => currentDeviceId,
     remoteInvoke: async (peer, channel, args, assertRequestCurrent) => {
       if (!deviceLink) throw new Error('[DEVICE_LINK_NOT_CONNECTED] Worker execution computer is unavailable');
@@ -2648,7 +2648,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         ? (await listProviders({ gateway: currentGateway(), ownerId })).providers
         : providerConfig?.publicViews(Boolean(currentGateway())) ?? [],
       listPluginEngineViews: () => pluginEngines?.list() ?? [],
-      listPluginEngineViewsForAdmission: async providerId => pluginEngines ? listPluginEngineViewsForAdmission(providerId) : [],
+      listPluginEngineViewsForAdmission: async (providerId, model) => pluginEngines ? listPluginEngineViewsForAdmission(providerId, model) : [],
       readGatewayKey: () => currentGateway()?.credential ?? null,
       pendingHandoff, createMessage: insertSessionMessage,
       sessionCreated: sessionDraftPorts.emitSessionCreated,
@@ -2947,7 +2947,7 @@ setOnSessionTurnEndedPersisted(
 );
 setSessionOpeningModelAdmission(async body => {
   if (isPluginEngineKind(body.agentKind)) {
-    if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId);
+    if (!body.agentDeviceId && !body.remoteHostId) await refreshPluginEngineModelsForAdmission(body.providerId, body.model);
     return admitPluginEngineSession(
       body,
       getPluginHarnessRegistry().list(),
