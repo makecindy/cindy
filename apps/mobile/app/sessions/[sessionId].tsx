@@ -5100,16 +5100,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       && attemptedMessageReloadKeyRef.current === attemptKey) return;
     handledMessageReloadRevisionRef.current = messageReloadRevision;
     attemptedMessageReloadKeyRef.current = attemptKey;
+    const epochPending = syncedConnectionEpochRef.current !== connectionEpoch;
+    const presencePending = targetAvailableForDispatch === true
+      && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true);
+    if (epochPending || presencePending) {
+      latchOutboxTransportHold(null);
+    }
     syncedConnectionEpochRef.current = connectionEpoch;
+    if (presencePending) {
+      targetAvailableDeviceRef.current = deviceId ?? null;
+      targetAvailableRef.current = targetAvailableForDispatch;
+    }
     void load();
   }, [
     appStateActive,
     connectionEpoch,
+    deviceId,
+    latchOutboxTransportHold,
     load,
     messageReloadRevision,
     remoteHistoryAvailable,
     remoteSyncContextKey,
     sessionSyncBlocked,
+    targetAvailableForDispatch,
   ]);
   useEffect(function syncOnSubscriptionAcked() {
     if (!contentRecoveryKey || status !== 'online') return;
@@ -5258,6 +5271,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const attemptKey = `${messageReloadRevisionRef.current}:${remoteSyncContextKey}`;
         if (attemptedMessageReloadKeyRef.current === attemptKey) return;
         attemptedMessageReloadKeyRef.current = attemptKey;
+        const epochPending = syncedConnectionEpochRef.current !== connectionEpoch;
+        const presencePending = targetAvailableForDispatch === true
+          && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true);
+        if (epochPending || presencePending) {
+          latchOutboxTransportHold(null);
+        }
+        syncedConnectionEpochRef.current = connectionEpoch;
+        if (presencePending) {
+          targetAvailableDeviceRef.current = deviceId ?? null;
+          targetAvailableRef.current = targetAvailableForDispatch;
+        }
         void load();
         return;
       }
@@ -5307,7 +5331,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       dismissNewSessionCreation(sessionId);
       triggerPostCreationSync();
     }
-  }, [appStateActive, creationTask, deviceId, deviceName, load, navigation, pendingHostCreationStatus, remoteHistoryAvailable, remoteSyncContextKey, router, sessionId, setComposerDraft]);
+  }, [appStateActive, connectionEpoch, creationTask, deviceId, deviceName, latchOutboxTransportHold, load, navigation, pendingHostCreationStatus, remoteHistoryAvailable, remoteSyncContextKey, router, sessionId, setComposerDraft, targetAvailableForDispatch]);
 
   const sendingQueueBadgeClientIds = useMemo(() => {
     const creationPendingClientId = creationTask?.status === 'running'
@@ -5417,8 +5441,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!appStateActive || !messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
     if (!remoteHistoryAvailable || sessionSyncBlocked) return;
     syncedConnectionEpochRef.current = connectionEpoch;
+    if (targetAvailableForDispatch === true
+      && (targetAvailableDeviceRef.current !== deviceId || targetAvailableRef.current !== true)) {
+      targetAvailableDeviceRef.current = deviceId ?? null;
+      targetAvailableRef.current = targetAvailableForDispatch;
+    }
     void load();
-  }, [appStateActive, connectionEpoch, latchOutboxTransportHold, load, remoteHistoryAvailable, sessionSyncBlocked, status]);
+  }, [appStateActive, connectionEpoch, deviceId, latchOutboxTransportHold, load, remoteHistoryAvailable, sessionSyncBlocked, status, targetAvailableForDispatch]);
 
   useEffect(() => {
     const sameDevice = targetAvailableDeviceRef.current === deviceId;

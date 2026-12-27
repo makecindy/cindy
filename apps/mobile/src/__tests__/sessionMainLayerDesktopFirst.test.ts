@@ -116,8 +116,12 @@ describe('mobile session page async controls', () => {
     const bindings = {
       appStateActive: false,
       connectionEpoch: 1,
+      deviceId: 'd1',
       status: 'online',
       syncedConnectionEpochRef: { current: 1 },
+      targetAvailableForDispatch: false as boolean | null,
+      targetAvailableDeviceRef: { current: 'd1' as string | null },
+      targetAvailableRef: { current: false as boolean | null },
       messageScreenFocusedRef: { current: true },
       messageAppActiveRef: { current: false },
       remoteHistoryAvailable: false,
@@ -125,19 +129,22 @@ describe('mobile session page async controls', () => {
       latchOutboxTransportHold: vi.fn(),
       load: vi.fn(),
     };
-    const run = () => effect(['appStateActive', 'connectionEpoch', 'latchOutboxTransportHold', 'load', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status'], bindings)();
+    const run = () => effect(['appStateActive', 'connectionEpoch', 'deviceId', 'latchOutboxTransportHold', 'load', 'remoteHistoryAvailable', 'sessionSyncBlocked', 'status', 'targetAvailableForDispatch'], bindings)();
+    const runPresence = () => effect(['deviceId', 'latchOutboxTransportHold', 'load', 'status', 'targetAvailableForDispatch'], bindings)();
     run();
     bindings.connectionEpoch = 2; bindings.status = 'offline'; run();
     expect(bindings.load).not.toHaveBeenCalled();
     bindings.status = 'online'; run();
     expect(bindings.load).not.toHaveBeenCalled();
     expect(bindings.syncedConnectionEpochRef.current).toBe(1);
-    bindings.appStateActive = true; bindings.messageAppActiveRef.current = true; bindings.remoteHistoryAvailable = true; run();
+    bindings.appStateActive = true; bindings.messageAppActiveRef.current = true; bindings.remoteHistoryAvailable = true; bindings.targetAvailableForDispatch = true; run();
     expect(bindings.load).not.toHaveBeenCalled();
     expect(bindings.syncedConnectionEpochRef.current).toBe(1);
-    bindings.sessionSyncBlocked = false; run(); run();
+    expect(bindings.targetAvailableRef.current).toBe(false);
+    bindings.sessionSyncBlocked = false; run(); runPresence(); run();
     expect(bindings.load).toHaveBeenCalledTimes(1);
     expect(bindings.syncedConnectionEpochRef.current).toBe(2);
+    expect(bindings.targetAvailableRef.current).toBe(true);
     expect(bindings.latchOutboxTransportHold).toHaveBeenCalledWith(null);
   });
 
