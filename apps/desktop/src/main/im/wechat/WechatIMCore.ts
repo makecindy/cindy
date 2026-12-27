@@ -797,16 +797,17 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       resolvePending(decision);
     });
     try {
-      await this.sendText(userId, formatWechatInteractionPrompt(request, words));
+      for (const part of chunkWechatText(formatWechatInteractionPrompt(request, words))) {
+        if (this.#pendingInteractions.get(userId) !== entry) break;
+        await this.sendText(userId, part);
+      }
       if (shared) void shared.result.then((decision) => this.sendText(userId,
         permissionOutcomeText(decision, request.kind === 'permission' ? request.toolName : undefined),
       )).catch(() => {});
     } catch {
-      const pending = this.#pendingInteractions.get(userId);
-      if (pending?.request.requestId === request.requestId) {
-        clearTimeout(pending.timer);
-        this.#pendingInteractions.delete(userId);
-      }
+      if (this.#pendingInteractions.get(userId) !== entry) return result;
+      clearTimeout(timer);
+      this.#pendingInteractions.delete(userId);
       return shared ? shared.result : withSource(defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed'));
     }
     return result;

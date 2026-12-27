@@ -225,6 +225,7 @@ export function createHostClaudeAccountsCore(ports: HostClaudeAccountsPorts) {
     isOrphanedCodexAccount: () => false,
     isStandaloneApiKeyPoolConnection: () => false,
     observeSubscriptionAccountUsage: () => {},
+    readLegacySubscriptionBelowReserve: async () => undefined,
     rediscoverSubscriptionPoolCodexModels: async () => false,
     captureOpenAiGroupApiResponse: () => undefined,
     settleOpenAiGroupAccountHealth: async () => {},

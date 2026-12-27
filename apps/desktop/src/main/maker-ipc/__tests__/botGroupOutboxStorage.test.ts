@@ -191,13 +191,24 @@ function plainText(clientId: string, groupId = 'room') {
   return row;
 }
 
-it('keeps a rejected text but releases its group queue in FIFO order across restart', async () => {
+it.each([
+  'INVALID_PARAMS',
+  'MENTION_UNAVAILABLE',
+  'ALL_BOTS_MENTION_DISABLED',
+  'ALL_HUMANS_MENTION_FORBIDDEN',
+  'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN',
+  'TOPIC_LOCKED',
+  'TOPIC_LOCK_FORBIDDEN',
+  'TOPIC_RENAME_FORBIDDEN',
+  'TOPIC_TITLE_REQUIRED',
+] as const)('keeps a %s-rejected group text but releases its group queue in FIFO order across restart', async errorCode => {
   const rejected = plainText('rejected-text'); const first = plainText('first-text'); const second = plainText('second-text');
   const control = plainText('control-text', 'other');
   let storage = make(); const sender = windowSender().sender;
   for (const row of [rejected, first, second, control]) await enqueue(storage, sender, row);
   const deliver = vi.fn<(input: BotGroupSendInput) => Promise<BotGroupSendResult>>(async input =>
-    input.clientId === rejected.input.clientId ? { ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' }
+    input.clientId === rejected.input.clientId ? { ok: false, errorCode, message: 'refused' }
       : { ok: true, messageId: input.clientId });
   const send = async (row: BotGroupOutboxStoredEntry) =>
     storage.send(sender, row.input as unknown as BotGroupSendInput, await claim(storage, sender, row), deliver);
@@ -212,6 +223,35 @@ it('keeps a rejected text but releases its group queue in FIFO order across rest
   const saved = (await command(make(), sender, { action: 'snapshot' })).entries.filter(row => row.input.groupId === 'room');
   expect(saved.map(row => [row.queueOrdinal, row.status])).toEqual([[1, 'failed'], [2, 'sent'], [3, 'sent']]);
   expect(saved[0]).toMatchObject({ input: rejected.input, retryable: false });
+});
+
+it.each([
+  ['attachment', { files: [{ id: 'f', name: 'a.png', url: 'cindy-media://a.png' }] }],
+  ['direct conversation', { input: { conversationKind: 'direct' as const } }],
+] as const)('keeps a MENTION_UNAVAILABLE %s ahead of later texts on recovery', async (_reason, overrides) => {
+  const sender = windowSender().sender;
+  const head = plainText('head-mention'); const next = plainText('next-mention');
+  if ('files' in overrides) head.files = overrides.files;
+  if ('input' in overrides) {
+    head.input.conversationKind = overrides.input.conversationKind;
+    next.input.conversationKind = overrides.input.conversationKind;
+  }
+  const storage = make();
+  await enqueue(storage, sender, head);
+  await enqueue(storage, sender, next);
+  const headClaim = await claim(storage, sender, head);
+  if ('files' in overrides) {
+    await command(storage, sender, { action: 'prepared', execution: headClaim, prepared: overrides.files, attachments: [] });
+  }
+  const sendInput = 'files' in overrides
+    ? { ...head.input, attachments: [{ ...overrides.files[0], originalName: overrides.files[0].name }] }
+    : head.input;
+  await storage.send(sender, sendInput as unknown as BotGroupSendInput, headClaim,
+    async () => ({ ok: false, errorCode: 'MENTION_UNAVAILABLE', message: 'refused' }));
+  const reopened = make();
+  const execution = await claim(reopened, sender, next);
+  await expect(reopened.send(sender, next.input as unknown as BotGroupSendInput, execution, success)).rejects.toThrow('WAITING_FOR_HEAD');
+  expect(success).not.toHaveBeenCalled();
 });
 
 it.each(['PERMISSION_DENIED', 'NOT_FOUND', 'AUTH_REQUIRED', 'SERVICE_ERROR', 'SLOWMODE_LIMITED'] as const)(

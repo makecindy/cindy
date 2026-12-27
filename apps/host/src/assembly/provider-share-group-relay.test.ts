@@ -76,6 +76,7 @@ function fixture(...rows: Row[]) {
       state.onRead();
       return id === 'p' ? state.config : null;
     },
+    readLocalReservePercent: () => 0,
     reshareAllows: (device, key) => state.allows && device === 'share:s' && key === 'guest',
     reshareNeedsUpdate: () => true,
     noteReshareDenied(device, key) { state.denied.push([device, key]); },
