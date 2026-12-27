@@ -1,4 +1,3 @@
-import { requestExplicitUtilityText } from '../../utility-model/oneShotCandidates.js';
 import { agentNetPoolGuest, beginPoolTurn, capturePoolExecution, isAgentNetPoolGuest, poolModelAllowed } from '../../device-link/agentNetPoolGuest.js';
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
@@ -84,7 +83,7 @@ import { bindHostedSessionProvider, hasHostedSessionModelAccess } from '../../ma
 import { hostedProviderOffersModel } from '../../maker-host/guest-provider-route-store.js';
 import { isRemoteProviderInvocationAllowed } from '../../maker-host/remote-provider-access-store.js';
 import { createGuestProviderRouteBinder, guestProviderModelIds, resolveGuestProviderId, resolveSharedProviderId } from './providerAccess';
-import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RunUsageRecord } from './runHost';
+import { createRemoteAgentHost, type GroupRelayLoad, type HostedStartInput, type RemoteAgentHost, type RemoteAgentHostDeps, type RunUsageRecord } from './runHost';
 import { relayKeyFor, reshareKeyForGuest } from './groupRelay.js';
 import { purgeClaudeHostedSessionArtifacts, purgeClaudeHostedTranscripts, purgePiHostedSubagentRuns } from './transcripts';
 import { captureGeneratedImageStorage, generatedImageErrorCode, handleGeneratedImageArtifacts, prepareGeneratedImageTransport } from '../../cindy-media/generatedImageStorage';
@@ -139,6 +138,7 @@ function shareTaskModelAllowed(controller: string, model: string, sessionId?: st
 }
 
 export function installRemoteAgentHost(options: {
+  getTextGenerator?: RemoteAgentHostDeps['getTextGenerator'];
   getMaker: () => Maker;
   userDataDir: string;
   managedSkills?: () => Promise<Array<{ command: string; dir: string }>>;
@@ -965,7 +965,7 @@ export function installRemoteAgentHost(options: {
   };
 
   host = createRemoteAgentHost({
-    getTextGenerator: () => requestExplicitUtilityText,
+    getTextGenerator: options.getTextGenerator,
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,

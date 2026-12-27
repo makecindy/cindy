@@ -324,7 +324,7 @@ import { resolveDesktopClaudeSubagentModelAccess } from './subagent-model-access
 import { claudeSubagentUsageBridge } from './claude-subagent-usage-bridge.js';
 import { createAutoPermissionReviewer } from './auto-permission-reviewer.js';
 import { createToolLoopReviewer } from './tool-loop-reviewer.js';
-import { createCustomAutoReviewFallback, requestUtilityText } from '../utility-model/oneShotCandidates.js';
+import { createCustomAutoReviewFallback, requestExplicitUtilityText, requestUtilityText } from '../utility-model/oneShotCandidates.js';
 import {
   AUTO_REVIEW_ROUTER_GUARD_TIMEOUT_MS,
   createAutoReviewModelRouter,
@@ -2664,6 +2664,7 @@ export function getMaker(): Maker {
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>
       withRehydrateCloseSuppressed(session.id, () => baseRecyclePiRuntimeIfResourcesDrifted(session));
     installRemoteAgentHost({
+      getTextGenerator: () => requestExplicitUtilityText,
       getMaker: () => getMaker(),
       userDataDir: app.getPath('userData'),
       settleContextWindowBudget: (kind, providerId, model, budget, settleOptions) =>

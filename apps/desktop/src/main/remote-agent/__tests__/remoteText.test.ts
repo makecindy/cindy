@@ -90,6 +90,7 @@ it('wires Desktop hosting to the explicit local text entry', async () => {
   const capture = vi.spyOn(runHost, 'createRemoteAgentHost').mockImplementationOnce(() => { throw new Error('captured'); });
   try {
     expect(() => installRemoteAgentHost({
+      getTextGenerator: () => requestExplicitUtilityText,
       userDataDir: 'unused', getMaker: () => { throw new Error('unexpected'); }, settleContextWindowBudget: () => null,
     })).toThrow('captured');
     const generate = capture.mock.calls[0][0].getTextGenerator?.();
