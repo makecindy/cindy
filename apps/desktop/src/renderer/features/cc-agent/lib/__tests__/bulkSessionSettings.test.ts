@@ -50,6 +50,21 @@ describe('sidebar session settings', () => {
     });
     expect(api.switchSessionAgent).not.toHaveBeenCalled();
   });
+  it('uses the persisted runtime baseline for permission preconditions', async () => {
+    const current = {
+      ...session,
+      model: 'effective-model',
+      effort: 'high',
+      fastMode: 'ultrafast' as const,
+      runtimeBaseline: { agentKind: 'codex' as const, model: 'persisted-model', providerId: 'persisted-provider', effort: 'medium' as const, fastMode: false },
+    };
+    api.get.mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, permissionMode: 'auto' });
+    const plan = planSettings(current, { permission: 'auto' }, catalog, idle());
+    expect(await applySettings(plan, idle)).toBe('success');
+    expect(api.setPermissionMode).toHaveBeenCalledWith('one', 'auto', expect.objectContaining({
+      agentKind: 'codex', model: 'persisted-model', providerId: 'persisted-provider', effort: 'medium', fastMode: false,
+    }));
+  });
   it('replans a failed verification from the persisted state instead of writing twice', async () => {
     const settings = { permission: 'auto' };
     const plan = planSettings(session, settings, catalog, idle());

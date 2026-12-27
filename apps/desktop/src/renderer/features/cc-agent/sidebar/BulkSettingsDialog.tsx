@@ -26,6 +26,10 @@ function modelLabel(target: ModelTarget | Session) {
   return [name, target.model, target.providerId, target.effort].filter(Boolean).join(' · ');
 }
 
+function isBuiltInAgent(value: string | undefined): value is Session['agentKind'] {
+  return value === 'cc' || value === 'codex' || value === 'pi';
+}
+
 export default function BulkSettingsDialog({ sessions: initialSessions, running, refresh, onClose }: Props) {
   const { t } = useTranslation();
   const [owner] = useState(getDataOwnerGeneration);
@@ -44,7 +48,8 @@ export default function BulkSettingsDialog({ sessions: initialSessions, running,
   runningRef.current = running;
   const locked = useRef(false);
   const advancing = useRef(false);
-  const vendor = (editModel && target?.agentKind) || sessions[0]?.agentKind || 'codex';
+  const firstBuiltInAgent = sessions.find(session => isBuiltInAgent(session.agentKind))?.agentKind;
+  const vendor = (editModel && isBuiltInAgent(target?.agentKind) ? target.agentKind : undefined) || firstBuiltInAgent || 'codex';
   const agents = useModelPickerAgents(runtimeAgent(vendor));
   const capabilities = {
     cc: useAgentCapabilities('claude-code').capabilities,

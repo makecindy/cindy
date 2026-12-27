@@ -81,6 +81,27 @@ function matchesModel(session: Session, target: ModelTarget | Session) {
     (target.effort === undefined || session.effort === target.effort);
 }
 
+function persistedBatchProfile(session: Session) {
+  const baseline = session.runtimeBaseline;
+  const agentKind = baseline?.agentKind === 'claude-code' ? 'cc' : baseline?.agentKind;
+  if (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi') {
+    return {
+      agentKind: session.agentKind,
+      model: session.model,
+      providerId: session.providerId ?? null,
+      effort: session.effort,
+      fastMode: session.fastMode,
+    };
+  }
+  return {
+    agentKind,
+    model: baseline.model,
+    providerId: baseline.providerId,
+    effort: baseline.effort ?? session.effort,
+    fastMode: baseline.fastMode,
+  };
+}
+
 export async function applySettings(
   plan: SettingsPlan,
   running: () => ReadonlySet<string>,
@@ -118,13 +139,14 @@ export async function applySettings(
     }
     if (changeMode) {
       if (!isDataOwnerGenerationCurrent(owner)) return modelApplied ? 'partial' : 'changed';
+      const persisted = persistedBatchProfile(beforePermission);
       await maker.setPermissionMode(id, changeMode, {
         ...stamp,
-        agentKind: beforePermission.agentKind,
-        model: beforePermission.model,
-        providerId: beforePermission.providerId ?? null,
-        effort: beforePermission.effort,
-        fastMode: beforePermission.fastMode,
+        agentKind: persisted.agentKind,
+        model: persisted.model,
+        providerId: persisted.providerId,
+        effort: persisted.effort,
+        fastMode: persisted.fastMode,
         permissionMode: beforePermission.permissionMode,
         activeTurnStartedAt: beforePermission.activeTurnStartedAt ?? null,
       });
