@@ -31115,6 +31115,89 @@ describe('AgentInputCoordinator manual queue merge', () => {
     }
     expect(internalStates.has('locked-closed')).toBe(false);
   });
+
+  it.each(['dispose', 'observe'])('bounds closed states after %s across many sessions', (action) => {
+    const { coordinator } = createHarness();
+    const states = (coordinator as unknown as { states: Map<string, unknown> }).states;
+    for (let i = 0; i < 1000; i += 1) {
+      const id = `closed-${i}`;
+      if (action === 'dispose') coordinator.clearSession(id);
+      else coordinator.observeClearBoundary(id, 12_345);
+      coordinator.onSessionClosed(id);
+    }
+    expect(states.size).toBe(256);
+    expect(coordinator.getClearBoundaryMs('closed-0')).toBeNull();
+  });
+
+  it('keeps a pending clear until the matching write succeeds under eviction pressure', () => {
+    const { coordinator } = createHarness();
+    const churn = () => {
+      for (let i = 0; i < 600; i += 1) {
+        const id = `disposed-${i}`;
+        coordinator.clearSession(id);
+        coordinator.onSessionClosed(id);
+      }
+    };
+    coordinator.clearSession('pending', 12_345, { persistencePending: true });
+    coordinator.onSessionClosed('pending');
+    churn();
+    expect(coordinator.getProjection('pending').clearBoundaryMs).toBe(12_345);
+    expect(coordinator.isGenerationCurrent('pending', 0)).toBe(false);
+    coordinator.confirmClearBoundaryPersisted('pending', 12_344);
+    expect(coordinator.getClearBoundaryMs('pending')).toBe(12_345);
+    coordinator.confirmClearBoundaryPersisted('pending', 12_345);
+    churn();
+    expect(coordinator.getClearBoundaryMs('pending')).toBeNull();
+  });
+
+  it('preserves clear boundary, generation, and stale terminal fence across close and LRU eviction', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const clearedSid = 'cleared-closed';
+      const clearedAt = 12_345;
+      const preClearGeneration = h.coordinator.getGeneration(clearedSid);
+      h.coordinator.clearSession(clearedSid, clearedAt);
+      const postClearGeneration = h.coordinator.getGeneration(clearedSid);
+      h.coordinator.onSessionClosed(clearedSid);
+
+      const fencedSid = 'fenced-closed';
+      h.setTurnGeneration(4);
+      h.coordinator.enqueue(fencedSid, makeItem('q-1', 'first'));
+      await flush();
+      h.setLiveRunning(false);
+      h.setLiveSessionPresent(true);
+      h.setRunning(true);
+      h.reconcileTurnIdle.mockImplementation(() => {
+        h.setRunning(false);
+        return true;
+      });
+      h.coordinator.enqueue(fencedSid, makeItem('q-2', 'second'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(250);
+      await flush();
+      h.setRunning(false);
+      h.setLiveRunning(false);
+      h.coordinator.onSessionClosed(fencedSid);
+
+      for (let i = 0; i < 270; i += 1) {
+        h.coordinator.onSessionClosed(`evict-guard-${i}`);
+      }
+
+      expect(h.coordinator.getClearBoundaryMs(clearedSid)).toBe(clearedAt);
+      expect(h.coordinator.isGenerationCurrent(clearedSid, preClearGeneration)).toBe(false);
+      expect(h.coordinator.isGenerationCurrent(clearedSid, postClearGeneration)).toBe(true);
+      expect(h.coordinator.getInputAbortSignal(clearedSid, preClearGeneration).aborted).toBe(true);
+      expect(
+        h.coordinator.isFencedStaleTerminal(fencedSid, {
+          sessionTurnGeneration: 4,
+          sessionInstanceId: 'harness-session',
+        }),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('queued steer and original turn failure', () => {

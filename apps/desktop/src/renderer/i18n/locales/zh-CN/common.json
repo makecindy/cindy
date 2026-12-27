@@ -26020,6 +26020,8 @@
       "createTogether": "发送第一条消息后，会创建任务和团队。",
       "recheckTeam": "任务所在电脑已更换，请检查团队成员的设置。",
       "recheckMember": "请在任务所在电脑上检查这位成员的设置。",
+      "recheckLeadProject": "任务项目已更换，请先检查团队成员的 worktree 设置。",
+      "recheckLeadProjectMember": "Lead 项目已更换，请检查这位成员的 worktree 设置。",
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已配置成员：{{names}}",
       "sendAndEnable": "发送并开启协同",
