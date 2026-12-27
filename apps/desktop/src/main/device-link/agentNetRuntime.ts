@@ -628,7 +628,6 @@ export function agentNetClientForMediaSlot(slot: string, networkId: string, rech
   if (isAppSessionBoundaryPending()) return null;
   let api: AgentNetClient | null = null;
   if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
-    // A transient storage failure leaves a cached null even after the media retry delay.
     if (recheck && !activeSelfHostedRelay() && authManager.getCurrentUserId() && !readRelaySecrets(slot)) {
       readRelaySecrets(slot, { fresh: true });
     }
