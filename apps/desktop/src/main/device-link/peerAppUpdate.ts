@@ -38,7 +38,6 @@ export interface PeerAppUpdateActivitySnapshot {
   hasNonResumableBackgroundWork?: boolean;
 }
 
-// A staged patch can block its own version without blocking a channel refresh.
 type IdleWait = PeerAppUpdateIdleWait | 'not-ready';
 
 function publicIdleWait(wait: IdleWait): PeerAppUpdateIdleWait {
