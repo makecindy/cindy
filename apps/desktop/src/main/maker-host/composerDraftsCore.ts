@@ -41,6 +41,32 @@ export interface MaterializeDraftAttachmentParams {
   caller: ComposerDraftCaller;
   sourceDeviceId?: string;
   assertScopeCurrent: () => void;
+  ensureOwnerDirectory?: () => Promise<void>;
+}
+
+export interface CleanupMaterializedAttachmentContext {
+  ownerDirectory: string;
+}
+
+const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const MAX_DRAFT_ATTACHMENT_SEGMENT_LENGTH = 80;
+
+export function sanitizeDraftAttachmentSegment(name: string): string {
+  const normalized = name.replace(/\\/g, '/');
+  const rawBase = path.posix.basename(normalized).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const trimmed = rawBase.replace(/^\.+/, '').replace(/\.+$/, '');
+  const candidate = trimmed || 'attachment';
+  const safeCandidate = WINDOWS_RESERVED_SEGMENT.test(candidate) ? `_${candidate}` : candidate;
+  if (safeCandidate.length <= MAX_DRAFT_ATTACHMENT_SEGMENT_LENGTH) {
+    return safeCandidate;
+  }
+  const ext = path.posix.extname(safeCandidate);
+  const keepExt = ext.length > 1 && ext.length <= 24 ? ext : '';
+  const stemLimit = MAX_DRAFT_ATTACHMENT_SEGMENT_LENGTH - keepExt.length;
+  const rawStem = keepExt ? safeCandidate.slice(0, -keepExt.length) : safeCandidate;
+  const clippedStem = rawStem.slice(0, Math.max(1, stemLimit)).replace(/\.+$/, '');
+  const result = `${clippedStem || 'attachment'}${keepExt}`.replace(/\.+$/, '');
+  return result || 'attachment';
 }
 
 export interface MaterializedDraftAttachmentResult {
@@ -67,6 +93,7 @@ export interface ComposerDraftStoreDeps {
   ) => Promise<MaterializedDraftAttachmentResult>;
   cleanupMaterializedAttachment?: (
     attachment: ComposerDraftAttachment,
+    context?: CleanupMaterializedAttachmentContext,
   ) => Promise<void> | void;
   isLocalStagedPathAllowed?: (stagedPath: string) => boolean;
   onChanged?: (event: ComposerDraftChangedEvent, ownerScope: string) => void;
@@ -518,10 +545,13 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
 
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
+    target: DraftScope,
   ): Promise<void> {
     if (!attachment || attachment.stagedPathShared === true || !deps.cleanupMaterializedAttachment) return;
     try {
-      await deps.cleanupMaterializedAttachment(attachment);
+      await deps.cleanupMaterializedAttachment(attachment, {
+        ownerDirectory: path.dirname(target.filePath),
+      });
     } catch (err) {
       deps.log?.warn('failed to cleanup superseded materialized draft attachment', {
         error: err instanceof Error ? err.message : String(err),
@@ -562,7 +592,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         continue;
       }
       seen.add(att.stagedPath);
-      await cleanupSupersededMaterialized(att);
+      await cleanupSupersededMaterialized(att, target);
     }
   }
 
@@ -666,16 +696,24 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     adoptRead(target, read);
   }
 
-  async function atomicWriteJson(target: DraftScope, read: DraftRead): Promise<void> {
+  async function atomicWriteJson(
+    target: DraftScope,
+    read: DraftRead,
+    onPublished?: () => void,
+  ): Promise<void> {
     try {
-      await publishDraftFile(target, read);
+      await publishDraftFile(target, read, onPublished);
     } catch (err) {
       if (read === cached) cached = null;
       throw err;
     }
   }
 
-  async function publishDraftFile(target: DraftScope, read: DraftRead): Promise<void> {
+  async function publishDraftFile(
+    target: DraftScope,
+    read: DraftRead,
+    onPublished?: () => void,
+  ): Promise<void> {
     const state = adoptRead(target, read);
     if (isDirectoryMissing(target.directoryIdentity)) await createDraftDirectory(target, read);
     const pinned = pinDirectory(target.profileRoot, path.dirname(target.filePath));
@@ -707,6 +745,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       target.beforePublish?.();
       const publication = replacePinnedSibling(tmp, destination, file.ino, !!target.checkAdmission);
       if (publication) await publication;
+      onPublished?.();
       protectedDraftsCache = null;
       assertDirectoryCurrent(target);
       read.file = file;
@@ -828,6 +867,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     context: ComposerDraftMutationContext,
     timestamp: number,
     assertCapturedScopeCurrent: () => void,
+    ensureOwnerDirectory: () => Promise<void>,
   ): Promise<ComposerDraftAttachment> {
     const sourceDeviceId = context.sourceDeviceId;
     if (input.remoteRef) {
@@ -846,6 +886,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         caller: context.caller,
         sourceDeviceId,
         assertScopeCurrent: assertCapturedScopeCurrent,
+        ensureOwnerDirectory,
       });
       const mediaUrl = isValidComposerDraftBlobUrl(materialized.mediaUrl)
         ? materialized.mediaUrl
@@ -932,17 +973,31 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     let preMaterialized: ComposerDraftAttachment | undefined;
     if (parsed.op === 'addAttachment') {
       if (!cachedFor(target)) adoptRead(target, await readDraftFile(target, now()));
+      const ensureOwnerDirectory = async () => {
+        assertScopeCurrent(target);
+        if (!isDirectoryMissing(target.directoryIdentity)) return;
+        await writeSerial(target, async () => {
+          assertScopeCurrent(target);
+          if (!isDirectoryMissing(target.directoryIdentity)) return;
+          const read = await loadLocked(target);
+          adoptRead(target, read);
+          if (isDirectoryMissing(target.directoryIdentity)) {
+            await createDraftDirectory(target, read);
+          }
+        });
+      };
       preMaterialized = await materializeIncomingAttachment(
         parsed.sessionKey,
         parsed.attachment,
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
         () => assertScopeCurrent(target),
+        ensureOwnerDirectory,
       );
       try {
         assertScopeCurrent(target);
       } catch (err) {
-        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized);
+        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized, target);
         throw err;
       }
     }
@@ -957,7 +1012,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         read = await loadLocked(target);
         state = adoptRead(target, read);
       } catch (err) {
-        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized);
+        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized, target);
         throw err;
       }
       const currentNow = now();
@@ -1191,7 +1246,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
                 parsed.updatedAt !== undefined &&
                 parsed.updatedAt <= existingClearedAt));
         if (clearedWhileMaterializing || supersededByTombstone) {
-          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment);
+          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment, target);
           return {
             applied: false,
             draft: existing ? cloneRecord(existing) : null,
@@ -1205,7 +1260,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const existingAttachments = existing ? existing.attachments : [];
         const existingIndex = existingAttachments.findIndex((item) => item.id === attachment.id);
         if (existingIndex < 0 && existingAttachments.length >= COMPOSER_DRAFT_MAX_ATTACHMENTS) {
-          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment);
+          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment, target);
           throwIpcError('INVALID_PARAMS', 'draft attachment limit reached');
         }
         const replacedAttachments =
@@ -1240,7 +1295,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           parsed.updatedAt,
         );
         const pruned = pruneInPlace(state, currentNow);
-        await atomicWriteJson(target, read);
+        let published = false;
+        try {
+          await atomicWriteJson(target, read, () => {
+            published = true;
+          });
+        } catch (err) {
+          if (!published && parsed.attachment.remoteRef) {
+            await cleanupSupersededMaterialized(attachment, target);
+          }
+          throw err;
+        }
         await reclaimUnreferencedAttachments(target, state, [
           ...replacedAttachments,
           ...pruned.evictedAttachments,

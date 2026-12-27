@@ -34,7 +34,10 @@ import {
   parseRemoteAttachmentRef,
 } from '../device-link/remoteAttachment.js';
 import { createLogger } from '../logger.js';
-import { createComposerDraftStore } from '../maker-host/composerDraftsCore.js';
+import {
+  createComposerDraftStore,
+  sanitizeDraftAttachmentSegment,
+} from '../maker-host/composerDraftsCore.js';
 import { cleanupDraftStagedFile, createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
 import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
 import { getUserDataDir } from '../userDataPath.js';
@@ -53,12 +56,6 @@ const log = createLogger('maker-ipc/composer-drafts');
 let broadcastChanged:
   | ((event: ComposerDraftChangedEvent, ownerScope: DataOwnerBroadcastScope) => void)
   | null = null;
-
-function sanitizeFileSegment(name: string): string {
-  const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_');
-  const trimmed = base.replace(/^\.+/, '');
-  return (trimmed || 'attachment').slice(0, 120);
-}
 
 function isOwnerChatAttachmentsPath(candidate: string): boolean {
   try {
@@ -85,7 +82,7 @@ function getComposerDraftStore() {
       hasDataOwner: hasCommittedOwner,
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-      materializeAttachment: async ({ attachment, assertScopeCurrent }) => {
+      materializeAttachment: async ({ attachment, assertScopeCurrent, ensureOwnerDirectory }) => {
         const parsed = attachment.remoteRef ? parseRemoteAttachmentRef(attachment.remoteRef) : null;
         if (!parsed) {
           throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
@@ -94,7 +91,7 @@ function getComposerDraftStore() {
         const capturedDraftsDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
         const capturedDb = attachment.category === 'image' ? getDbClient().drizzle : undefined;
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-attach-'));
-        const safeName = sanitizeFileSegment(parsed.originalName ?? attachment.name);
+        const safeName = sanitizeDraftAttachmentSegment(parsed.originalName ?? attachment.name);
         const tmpFile = path.join(tmpDir, safeName);
         try {
           const integrity =
@@ -108,7 +105,10 @@ function getComposerDraftStore() {
             const buffer = await fs.readFile(tmpFile);
             assertScopeCurrent();
             const mimeType = parsed.mimeType ?? attachment.mimeType ?? 'image/png';
-            const ingested = await ingestChatImageBuffer({ buffer, mimeType }, capturedDb);
+            const ingested = await ingestChatImageBuffer(
+              { buffer, mimeType, assertStillValid: assertScopeCurrent },
+              capturedDb,
+            );
             return {
               mediaUrl: ingested.url,
               mimeType,
@@ -118,11 +118,12 @@ function getComposerDraftStore() {
               originalName: parsed.originalName ?? attachment.originalName,
             };
           }
+          await ensureOwnerDirectory?.();
           await fs.mkdir(capturedDraftsDir, { recursive: true, mode: 0o700 });
           assertScopeCurrent();
           const destPath = path.join(capturedDraftsDir, `${randomUUID()}-${safeName}`);
-          await fs.copyFile(tmpFile, destPath);
           try {
+            await fs.copyFile(tmpFile, destPath);
             assertScopeCurrent();
           } catch (err) {
             await fs.unlink(destPath).catch(() => undefined);
@@ -141,8 +142,11 @@ function getComposerDraftStore() {
           await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
         }
       },
-      cleanupMaterializedAttachment: async (attachment) => {
-        cleanupDraftStagedFile(attachment.stagedPath, path.dirname(ownerScopedPath('composer-drafts.json')));
+      cleanupMaterializedAttachment: async (attachment, context) => {
+        cleanupDraftStagedFile(
+          attachment.stagedPath,
+          context?.ownerDirectory ?? path.dirname(ownerScopedPath('composer-drafts.json')),
+        );
       },
       onChanged: (event, ownerScopeKey) => {
         if (isAppSessionBoundaryPending()) return;

@@ -379,22 +379,46 @@ function parseOutbox(raw: unknown): PersistedOutboxFile {
   return { version: 1, nextSeq: raw.nextSeq, records };
 }
 
+function sameResolvedPath(left: string, right: string): boolean {
+  const resolvedLeft = path.resolve(left);
+  const resolvedRight = path.resolve(right);
+  return process.platform === 'win32'
+    ? resolvedLeft.toLowerCase() === resolvedRight.toLowerCase()
+    : resolvedLeft === resolvedRight;
+}
+
 export function cleanupDraftStagedFile(stagedPath: string | undefined, ownerDirectory: string): void {
   if (!stagedPath) return;
-  const drafts = path.join(ownerDirectory, 'chat-attachments', 'drafts');
-  if (path.dirname(path.resolve(stagedPath)) !== drafts) return;
-  const physicalOwner = fs.realpathSync(ownerDirectory);
-  if (fs.realpathSync(drafts) !== path.join(physicalOwner, 'chat-attachments', 'drafts')) return;
+  const resolvedOwner = path.resolve(ownerDirectory);
+  const resolvedStaged = path.resolve(stagedPath);
+  const drafts = path.join(resolvedOwner, 'chat-attachments', 'drafts');
+  if (!sameResolvedPath(path.dirname(resolvedStaged), drafts)) return;
+  let physicalOwner: string;
+  let physicalDrafts: string;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(ownerDirectory, 'desktop-remote-outbox.json'), 'utf8'));
+    physicalOwner = fs.realpathSync.native(resolvedOwner);
+    physicalDrafts = fs.realpathSync.native(drafts);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (!sameResolvedPath(physicalDrafts, path.join(physicalOwner, 'chat-attachments', 'drafts'))) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(resolvedOwner, 'desktop-remote-outbox.json'), 'utf8'));
     for (const record of parseOutbox(raw).records) {
       const input = record.kind === 'message' ? record.queued : record.firstMessage;
-      if (input.attachments?.some(file => file.path && path.resolve(file.path) === path.resolve(stagedPath))) return;
+      if (input.attachments?.some(file => file.path && sameResolvedPath(file.path, resolvedStaged))) return;
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
-  fs.rmSync(stagedPath, { force: true });
+  const targetStat = fs.lstatSync(resolvedStaged, { bigint: true, throwIfNoEntry: false });
+  if (!targetStat || !targetStat.isFile()) return;
+  try {
+    fs.unlinkSync(resolvedStaged);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
 }
 
 export function outboxMediaUrls(raw: unknown): Set<string> {

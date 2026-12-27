@@ -12,7 +12,11 @@ import {
 } from '@cindy/device-link';
 import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
-import { createComposerDraftStore } from '../composerDraftsCore.js';
+import {
+  createComposerDraftStore,
+  sanitizeDraftAttachmentSegment,
+} from '../composerDraftsCore.js';
+import { cleanupDraftStagedFile } from '../remoteOutboxStoreCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const BLOB_B = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
@@ -909,6 +913,7 @@ describe('composerDraftsCore', () => {
     expect(addRes.draft).toBeNull();
     expect(cleanup).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'slow-1', stagedPath: '/tmp/staged-superseded.pdf' }),
+      { ownerDirectory: path.join(tmpDir, 'owner-a') },
     );
     const fetched = await store.get('sess-race');
     expect(fetched.draft).toBeNull();
@@ -1267,7 +1272,7 @@ describe('composerDraftsCore', () => {
     const addB = await addBPromise;
     expect(addB.applied).toBe(true);
     expect(addB.draft?.attachments.map((att) => att.id)).toEqual(['att-b']);
-    expect(cleanup).not.toHaveBeenCalledWith(expect.objectContaining({ id: 'att-b' }));
+    expect(cleanup.mock.calls.some(([att]) => att?.id === 'att-b')).toBe(false);
     const fetched = await store.get('sess-concurrent-att');
     expect(fetched.draft?.attachments.map((att) => att.id)).toEqual(['att-b']);
 
@@ -1776,5 +1781,252 @@ describe('composerDraftsCore', () => {
     } finally {
       configureUserDataDir(previousUserDataDir);
     }
+  });
+
+  it('reclaims newly materialized remote attachment when atomicWriteJson fails before publish and preserves existing replaced attachment', async () => {
+    const ownerDir = path.join(tmpDir, owner);
+    const draftsDir = path.join(ownerDir, 'chat-attachments', 'drafts');
+    await fs.mkdir(draftsDir, { recursive: true });
+    const existingStaged = path.join(draftsDir, 'existing-att.pdf');
+    const candidateStaged = path.join(draftsDir, 'candidate-att.pdf');
+    await fs.writeFile(existingStaged, 'existing payload', 'utf8');
+
+    let failBeforePublish = false;
+    const cleanedCalls: Array<{ stagedPath?: string; ownerDirectory?: string }> = [];
+    const store = makeStore({
+      withMediaLock: async (work) =>
+        work(() => {
+          if (failBeforePublish) throw new Error('media lock lost before publish');
+        }),
+      materializeAttachment: async ({ attachment }) => {
+        if (attachment.id === 'att-replace') {
+          await fs.writeFile(candidateStaged, 'new payload', 'utf8');
+          return { stagedPath: candidateStaged, mimeType: 'application/pdf' };
+        }
+        return { stagedPath: existingStaged, mimeType: 'application/pdf' };
+      },
+      cleanupMaterializedAttachment: async (att, context?: { ownerDirectory: string }) => {
+        cleanedCalls.push({ stagedPath: att.stagedPath, ownerDirectory: context?.ownerDirectory });
+        cleanupDraftStagedFile(att.stagedPath, context?.ownerDirectory ?? ownerDir);
+      },
+    });
+
+    const refA = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/att/existing.pdf',
+      mimeType: 'application/pdf',
+      originalName: 'existing.pdf',
+      size: 16,
+      sha256: 'a'.repeat(64),
+    });
+    const added = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-atomic-fail',
+        attachment: {
+          id: 'att-replace',
+          name: 'existing.pdf',
+          mimeType: 'application/pdf',
+          size: 16,
+          ext: '.pdf',
+          category: 'pdf',
+          stagedPath: existingStaged,
+        },
+      },
+      { caller: 'local' },
+    );
+    expect(added.applied).toBe(true);
+
+    failBeforePublish = true;
+    await expect(
+      store.mutate(
+        {
+          op: 'addAttachment',
+          sessionKey: 'sess-atomic-fail',
+          attachment: {
+            id: 'att-replace',
+            name: 'candidate.pdf',
+            mimeType: 'application/pdf',
+            size: 11,
+            ext: '.pdf',
+            category: 'pdf',
+            remoteRef: refA,
+          },
+        },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      ),
+    ).rejects.toThrow(/media lock lost before publish/);
+
+    expect(cleanedCalls).toEqual([{ stagedPath: candidateStaged, ownerDirectory: ownerDir }]);
+    await expect(fs.access(candidateStaged)).rejects.toThrow();
+    expect(await fs.readFile(existingStaged, 'utf8')).toBe('existing payload');
+  });
+
+  it('passes original ownerDirectory to cleanupMaterializedAttachment when active owner switches after materialization', async () => {
+    const ownerADir = path.join(tmpDir, 'owner-a');
+    const ownerADraftsDir = path.join(ownerADir, 'chat-attachments', 'drafts');
+    await fs.mkdir(ownerADraftsDir, { recursive: true });
+    const stagedInOwnerA = path.join(ownerADraftsDir, 'owner-a-remote.pdf');
+
+    const store = makeStore({
+      materializeAttachment: async () => {
+        await fs.writeFile(stagedInOwnerA, 'owner-a payload', 'utf8');
+        owner = 'owner-b';
+        return { stagedPath: stagedInOwnerA, mimeType: 'application/pdf' };
+      },
+      cleanupMaterializedAttachment: async (att, context?: { ownerDirectory: string }) => {
+        const currentOwnerDir = path.join(tmpDir, owner);
+        cleanupDraftStagedFile(att.stagedPath, context?.ownerDirectory ?? currentOwnerDir);
+      },
+    });
+
+    const remoteRef = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/att/owner-a.pdf',
+      mimeType: 'application/pdf',
+      originalName: 'owner-a.pdf',
+      size: 15,
+      sha256: 'b'.repeat(64),
+    });
+    await expect(
+      store.mutate(
+        {
+          op: 'addAttachment',
+          sessionKey: 'sess-owner-switch',
+          attachment: {
+            id: 'att-owner-switch',
+            name: 'owner-a.pdf',
+            mimeType: 'application/pdf',
+            size: 15,
+            ext: '.pdf',
+            category: 'pdf',
+            remoteRef,
+          },
+        },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      ),
+    ).rejects.toThrow(/Account boundary changed/);
+
+    await expect(fs.access(stagedInOwnerA)).rejects.toThrow();
+  });
+
+  it('handles missing drafts dir, trailing separator ownerDirectory, and case-variant Windows outbox paths in cleanupDraftStagedFile', async () => {
+    const ownerDir = path.join(tmpDir, owner);
+    const missingPath = path.join(ownerDir, 'chat-attachments', 'drafts', 'absent.pdf');
+    expect(() => cleanupDraftStagedFile(missingPath, ownerDir)).not.toThrow();
+
+    const draftsDir = path.join(ownerDir, 'chat-attachments', 'drafts');
+    await fs.mkdir(draftsDir, { recursive: true });
+    const protectedFile = path.join(draftsDir, 'outbox-kept.pdf');
+    const removableFile = path.join(draftsDir, 'removable.pdf');
+    await fs.writeFile(protectedFile, 'keep-me', 'utf8');
+    await fs.writeFile(removableFile, 'remove-me', 'utf8');
+
+    const outboxPathVariant =
+      process.platform === 'win32'
+        ? protectedFile.replace(/^[A-Z]:/, (m) => m.toLowerCase())
+        : protectedFile;
+    await fs.writeFile(
+      path.join(ownerDir, 'desktop-remote-outbox.json'),
+      JSON.stringify({
+        version: 1,
+        nextSeq: 2,
+        records: [
+          {
+            kind: 'message',
+            deviceId: 'peer',
+            sessionId: 'sess-1',
+            clientId: 'client-1',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+            localSeq: 1,
+            queued: {
+              clientId: 'client-1',
+              content: 'send',
+              createdAt: new Date().toISOString(),
+              attachments: [
+                {
+                  id: 'att-outbox',
+                  name: 'outbox-kept.pdf',
+                  path: outboxPathVariant,
+                  ext: '.pdf',
+                  size: 7,
+                  category: 'pdf',
+                  mimeType: 'application/pdf',
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const ownerDirWithSlash = `${ownerDir}${path.sep}`;
+    cleanupDraftStagedFile(protectedFile, ownerDirWithSlash);
+    expect(await fs.readFile(protectedFile, 'utf8')).toBe('keep-me');
+
+    const removableOwnerVariant =
+      process.platform === 'win32'
+        ? ownerDirWithSlash.replace(/^[A-Z]:/, (m) => m.toLowerCase())
+        : ownerDirWithSlash;
+    cleanupDraftStagedFile(removableFile, removableOwnerVariant);
+    await expect(fs.access(removableFile)).rejects.toThrow();
+  });
+
+  it('sanitizes remote draft attachment segments for Windows reserved names, trailing dots, separators, and length limits', () => {
+    expect(sanitizeDraftAttachmentSegment('report.pdf.')).toBe('report.pdf');
+    expect(sanitizeDraftAttachmentSegment('...report...')).toBe('report');
+    expect(sanitizeDraftAttachmentSegment('CON.pdf')).toBe('_CON.pdf');
+    expect(sanitizeDraftAttachmentSegment('nul')).toBe('_nul');
+    expect(sanitizeDraftAttachmentSegment('COM1.log')).toBe('_COM1.log');
+    expect(sanitizeDraftAttachmentSegment('C:\\Users\\alice\\nested\\brief.pdf')).toBe('brief.pdf');
+    expect(sanitizeDraftAttachmentSegment('dir/sub/file?.txt.')).toBe('file_.txt');
+    const longTruncated = sanitizeDraftAttachmentSegment(`${'a'.repeat(119)}.pdf`);
+    expect(longTruncated.length).toBeLessThanOrEqual(80);
+    expect(longTruncated.endsWith('.pdf')).toBe(true);
+    expect(longTruncated.endsWith('.')).toBe(false);
+    expect(sanitizeDraftAttachmentSegment('...')).toBe('attachment');
+  });
+
+  it('allows first remote non-image addAttachment to initialize a missing owner directory via ensureOwnerDirectory', async () => {
+    owner = 'brand-new-owner';
+    const ownerDir = path.join(tmpDir, owner);
+    const draftsDir = path.join(ownerDir, 'chat-attachments', 'drafts');
+    const store = makeStore({
+      materializeAttachment: async ({ assertScopeCurrent, ensureOwnerDirectory }) => {
+        await ensureOwnerDirectory?.();
+        await fs.mkdir(draftsDir, { recursive: true, mode: 0o700 });
+        assertScopeCurrent();
+        const dest = path.join(draftsDir, 'first-remote.pdf');
+        await fs.writeFile(dest, 'fresh owner pdf', 'utf8');
+        assertScopeCurrent();
+        return { stagedPath: dest, mimeType: 'application/pdf' };
+      },
+    });
+    const ref = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/att/first-remote.pdf',
+      mimeType: 'application/pdf',
+      originalName: 'first-remote.pdf',
+      size: 15,
+      sha256: 'f'.repeat(64),
+    });
+    const res = await store.mutate(
+      {
+        op: 'addAttachment',
+        sessionKey: 'sess-fresh',
+        attachment: {
+          id: 'att-fresh',
+          name: 'first-remote.pdf',
+          mimeType: 'application/pdf',
+          size: 15,
+          ext: '.pdf',
+          category: 'pdf',
+          remoteRef: ref,
+        },
+      },
+      { caller: 'remote', sourceDeviceId: 'phone-1' },
+    );
+    expect(res.applied).toBe(true);
+    expect(res.attachment?.stagedPath).toBe(path.join(draftsDir, 'first-remote.pdf'));
+    expect(await fs.readFile(path.join(draftsDir, 'first-remote.pdf'), 'utf8')).toBe('fresh owner pdf');
   });
 });
