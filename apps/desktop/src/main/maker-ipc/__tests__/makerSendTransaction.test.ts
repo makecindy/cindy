@@ -1,4 +1,4 @@
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, buildPeerAttachmentRef } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
@@ -34,7 +34,8 @@ import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
 import { createBlobStore } from '../../cindy-media/blobStore.js';
 import { isRemoteAttachmentRef, parseRemoteAttachmentRef } from '../../device-link/remoteAttachment.js';
-import { buildAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
+import { buildAttachmentOssRef, buildLegacyAttachmentOssRef } from '../../../shared/attachmentOssRef.js';
+import { createRemoteAttachmentCore } from '../../device-link/remoteAttachmentCore.js';
 import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
@@ -4753,6 +4754,107 @@ describe('maker SEND transaction', () => {
     expect(release).toHaveBeenCalledExactlyOnceWith('fixture/still-here');
     expect(warn.mock.calls.filter(([event]) => event === 'skipped cleaned cache images during accepted input replay'))
       .toEqual([['skipped cleaned cache images during accepted input replay', { sessionId: session.id, count: 1 }]]);
+  });
+
+  describe('retrying a failed turn that carried a queued phone image', () => {
+    const bytes = Buffer.from('image');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const relayKey = 'relay/a.png';
+    const transfers = [
+      ['checked relay', buildAttachmentOssRef({ ossKey: relayKey, mimeType: 'image/png', originalName: 'a.png', size: bytes.length, sha256 })],
+      ['older relay', buildLegacyAttachmentOssRef({ ossKey: relayKey, mimeType: 'image/png', originalName: 'a.png' })],
+      ['direct device', buildPeerAttachmentRef({ ticket: 'cccccccc-cccc-cccc-cccc-cccccccccccc', size: bytes.length, sha256, mimeType: 'image/png' })],
+    ] as const;
+
+    async function queuedPhoneImage(ref: string, onTestFinished: (cleanup: () => Promise<void>) => void) {
+      const root = await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-retry-image-'));
+      onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+      const relay = new Map([[relayKey, bytes]]);
+      const transfers: string[] = [];
+      const blobs = createBlobStore({ getUserDataDir: () => root });
+      let stored = 0;
+      const normalizer = createAttachmentNormalizer({
+        getTempDir: () => root,
+        getTaskLocation: async () => 'local',
+        imageCacheStore: createImageCacheStore(() => root),
+        cindyMediaBlobStore: blobs,
+        cindyMediaLedger: { removeRefById: vi.fn() },
+        ingestMedia: (async ({ filePath }: { filePath: string }) => {
+          stored += 1;
+          const url = `cindy-media://blobs/${String(stored).padStart(64, '0')}.png`;
+          const target = blobs.resolveSafe(url).absPath;
+          await attachmentFs.mkdir(path.dirname(target), { recursive: true });
+          await attachmentFs.copyFile(filePath, target);
+          return { url, refIds: [`ref-${stored}`] };
+        }) as never,
+        isRemoteAttachmentRef,
+        parseRemoteAttachmentRef,
+        materializeRemoteAttachment: (parsed, destination, integrity, peer) => createRemoteAttachmentCore({
+          downloadToFile: async (key, target) => {
+            transfers.push(key);
+            const found = relay.get(key);
+            if (!found) throw Object.assign(new Error('gone'), { code: 'OSS_DOWNLOAD_FAILED', status: 404 });
+            await attachmentFs.writeFile(target, found);
+          },
+          copyPeerAttachment: async (_ticket, target, device) => {
+            transfers.push(`peer:${device}`);
+            if (device !== 'phone') throw new Error('FILE_PEER_DENIED');
+            await attachmentFs.writeFile(target, bytes);
+          },
+        })(parsed, destination, integrity, undefined, peer),
+        removeRemote: async key => { relay.delete(key); },
+      });
+      const { deps, session } = createDeps({
+        materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
+        prepareSendUserMessage: (id, message, replay, peer) =>
+          normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay, peer),
+      });
+      const accept = vi.mocked(session.send).getMockImplementation()!;
+      const delivered: Buffer[][] = [];
+      vi.mocked(session.send).mockImplementation(async (message, options) => {
+        const blocks = typeof message === 'string' || !Array.isArray(message.content) ? [] : message.content;
+        delivered.push(await Promise.all(blocks.flatMap(block => block.type === 'image' && 'path' in block
+          ? [attachmentFs.readFile(String(block.path))] : [])));
+        return accept(message, options);
+      });
+      const transaction = createMakerSendTransaction(deps);
+      const queue = new AgentInputCoordinator({
+        sendToAgent: async (id, message, opts, sendOpts) =>
+          (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => session.agentKind,
+        getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+        closeSessionForRebuild: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+      });
+      const images = [{ url: ref, mimeType: 'image/png' }];
+      queue.enqueue(session.id, {
+        clientId: 'phone-image', text: 'Look', persistedContent: JSON.stringify({ text: 'Look', images }),
+        workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default', durableDelivery: true,
+        sourceDevice: { deviceId: 'phone', name: 'Phone', platform: 'mobile' },
+        files: [{ id: 'image', name: 'a.png', path: ref, url: ref, ext: '.png', size: bytes.length, category: 'image', mimeType: 'image/png' }],
+        chatMessage: { clientId: 'phone-image', content: 'Look', role: 'user', images, createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: session.agentKind, model: 'model', workingDir: session.workDir },
+      } as AgentInputQueuedMessage);
+      const history = () => vi.mocked(deps.createDbMessage).mock.calls.map(([, row]) =>
+        (JSON.parse(String(row.content)) as { images: Array<{ url: string }> }).images[0]!.url);
+      return { queue, session, relay, transfers, delivered, history };
+    }
+
+    it.for(transfers)('sends the image again from the saved copy (%s)', async ([, ref], { onTestFinished }) => {
+      const h = await queuedPhoneImage(ref, onTestFinished);
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
+      await vi.waitFor(() => expect(h.queue.getProjection(h.session.id).pendingQueue).toEqual([]));
+      if (!ref.startsWith('cindy-peer-attach:')) await vi.waitFor(() => expect(h.relay.size).toBe(0));
+
+      h.queue.onTurnEvent(h.session.id, 'error', 'model failed');
+      await vi.waitFor(() => expect(h.queue.getProjection(h.session.id).recovery?.kind).toBe('active-turn'));
+      await h.queue.retryLastError(h.session.id);
+      await vi.waitFor(() => expect(h.delivered.length + (h.queue.getProjection(h.session.id).error ? 1 : 0)).toBe(2));
+
+      expect(h.queue.getProjection(h.session.id).error).toBeNull();
+      expect(h.delivered).toEqual([[bytes], [bytes]]);
+      expect(h.transfers).toHaveLength(1);
+      expect(h.history()).toEqual([expect.stringMatching(/^cindy-media:/), expect.stringMatching(/^cindy-media:/)]);
+    });
   });
 
   it('materializes direct OSS attachments after session/workdir preflight', async () => {
