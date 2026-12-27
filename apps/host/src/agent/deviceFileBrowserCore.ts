@@ -130,7 +130,9 @@ async function assertReachable(profileDir: string, ownerId: string, workdir: str
     resolveRealTarget(workdir), resolveKnownProfileDirs(profileDir), sensitivePaths(), hiddenFolders(),
   ]);
   const hidden = shared ? folders.filter(dir => !inside(dir, root)) : folders;
-  const files = relPaths.map(relPath => path.join(workdir, assertInsideWorkdir(workdir, relPath)));
+  const protectionPaths = relPaths.flatMap(rel => process.platform !== 'win32' && rel.includes('\\')
+    ? [rel, rel.replace(/\\/g, '/')] : [rel]);
+  const files = protectionPaths.map(relPath => path.join(workdir, assertInsideWorkdir(workdir, relPath)));
   const targets = await Promise.all(files.map(async file => ({ file, spots: [await resolveRealTarget(file),
     ...write ? [path.join(await resolveRealTarget(path.dirname(file)), path.basename(file))] : []] })));
   const folder = await sessionFolders(targets.flatMap(({ file, spots }) => [file, ...spots]));
