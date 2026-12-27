@@ -339,3 +339,111 @@ it('keeps archived connection lanes hidden from the fallback channel card', asyn
   expect(screen.queryByText('已归档自建群')).toBeNull();
   expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
 });
+
+it('preserves covered lane IDs without duplicating into the fallback card when a later lane refresh fails', async () => {
+  const selfHostedConnection: BotImConnectionView = {
+    id: 'conn-feishu',
+    botId: 'bot-1',
+    channel: 'feishu',
+    service: 'feishu',
+    createdAt: 1,
+    botContextId: 'cli_fixture',
+    status: { kind: 'connected', appId: 'cli_fixture' },
+    identity: { username: null, ownerUserId: 'ou_1' },
+  };
+  let refreshCalls = 0;
+  const listLanes = vi.fn(async () => {
+    refreshCalls += 1;
+    if (refreshCalls === 1) {
+      return {
+        connectionId: 'conn-feishu',
+        lanes: [
+          {
+            sessionId: 'self-hosted-lane',
+            kind: 'group' as const,
+            chatId: 'oc_self',
+            threadId: null,
+            name: '自建测试群',
+            state: 'idle' as const,
+            lastActivityAt: Date.UTC(2026, 11, 27, 7, 0),
+            contextMessageCount: 3,
+          },
+        ],
+      };
+    }
+    throw new Error('transient refresh error');
+  });
+  vi.stubGlobal('electronAPI', {
+    botImConnection: {
+      list: async () => ({ connections: [selfHostedConnection], pluginConnections: [] }),
+      listLanes,
+      resetLane: vi.fn(),
+      onChanged: () => () => undefined,
+    },
+    ghosts: {
+      listSync: () => ({ ghosts: [] }),
+      onChanged: () => () => undefined,
+    },
+  });
+  const channelTasks = [
+    {
+      session: {
+        id: 'self-hosted-lane',
+        title: '自建测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 7, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+    {
+      session: {
+        id: 'official-feishu-4',
+        title: '官方测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 8, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+  ] as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <ConfirmDialogProvider>
+      <BotPanelChannelsTab
+        botId="bot-1"
+        botName="Cindy"
+        channelTasks={channelTasks}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    </ConfirmDialogProvider>,
+  );
+  expect(await screen.findByText('官方测试群')).toBeTruthy();
+  expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'bots.channels.lanes.collapse' }));
+  fireEvent.click(screen.getByRole('button', { name: 'bots.channels.lanes.expand' }));
+  expect(await screen.findByText('bots.channels.lanes.loadFailed')).toBeTruthy();
+  expect(listLanes).toHaveBeenCalledTimes(2);
+  expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
+  expect(screen.getAllByText('自建测试群')).toHaveLength(1);
+});

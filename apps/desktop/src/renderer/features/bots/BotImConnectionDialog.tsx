@@ -563,9 +563,11 @@ function ConnectionLanesBody({
   const onLanesSettledRef = useRef(onLanesSettled);
   onLanesSettledRef.current = onLanesSettled;
   const archivedLocallyRef = useRef<Set<string>>(new Set());
+  const lastCoveredIdsRef = useRef<string[]>([]);
 
   useEffect(() => {
     archivedLocallyRef.current.clear();
+    lastCoveredIdsRef.current = [];
   }, [connectionId]);
 
   const reportSettledLanes = useCallback((lanesPayload: { lanes: readonly BotImConnectionLane[]; archivedSessionIds?: readonly string[] }) => {
@@ -574,7 +576,9 @@ function ConnectionLanesBody({
     const covered = new Set<string>(visibleIds);
     for (const id of lanesPayload.archivedSessionIds ?? []) covered.add(id);
     for (const id of archivedLocallyRef.current) covered.add(id);
-    onLanesSettledRef.current?.(connectionId, Array.from(covered));
+    const coveredIds = Array.from(covered);
+    lastCoveredIdsRef.current = coveredIds;
+    onLanesSettledRef.current?.(connectionId, coveredIds);
   }, [connectionId]);
 
   useEffect(() => {
@@ -593,7 +597,8 @@ function ConnectionLanesBody({
         .catch(() => {
           if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) {
             setLoadFailed(true);
-            onLanesSettledRef.current?.(connectionId, Array.from(archivedLocallyRef.current));
+            const preserved = Array.from(new Set([...lastCoveredIdsRef.current, ...archivedLocallyRef.current]));
+            onLanesSettledRef.current?.(connectionId, preserved);
           }
         });
     };
