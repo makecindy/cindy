@@ -296,7 +296,6 @@ type MakerSendOptions = {
     onPersisting?: unknown;
     onPersisted?: unknown;
     onPersistFailed?: unknown;
-    attachmentsRequired?: unknown;
     onAttachmentsSaved?: unknown;
     expectedClearBoundaryMs?: unknown;
     expectedInputGeneration?: unknown;
@@ -1982,8 +1981,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       };
       let normalized: IpcUserMessage;
       try {
-        const replay = requestedSendOpts.persistUserMessage?.attachmentsRequired === true
-          ? undefined : acceptedAttachmentReplay(requestedSendOpts);
+        const replay = acceptedAttachmentReplay(requestedSendOpts);
         normalized = replay
           ? await deps.prepareSendUserMessage(sessionId, outgoingMessage, replay, peerDeviceId)
           : peerDeviceId
@@ -2791,11 +2789,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   persistUserMessage.onPersistFailed?.();
                   throw err;
                 }
-                if (!userMessagePersisted && savedAttachments) {
-                  for (const { onAttachmentsSaved } of [persistUserMessageRow, ...additionalPersistRows]) onAttachmentsSaved?.(savedAttachments);
-                }
+                const newlySaved = userMessagePersisted ? undefined : savedAttachments;
                 userMessagePersisted = true;
                 persistedBatchRows.add(persistUserMessage.clientId);
+                if (newlySaved) {
+                  for (const { onAttachmentsSaved } of [persistUserMessageRow, ...additionalPersistRows]) onAttachmentsSaved?.(newlySaved);
+                }
                 await rewindPersistedUserMessageAfterClearIfStale();
                 await persistUserMessage.onPersisted?.(signal);
               }

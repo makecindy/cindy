@@ -4836,11 +4836,12 @@ describe('maker SEND transaction', () => {
       const recordDeliveries = (target: MakerSendTransactionSession) => {
         const accept = vi.mocked(target.send).getMockImplementation()!;
         vi.mocked(target.send).mockImplementation(async (message, options) => {
-          const blocks = typeof message === 'string' || !Array.isArray(message.content) ? [] : message.content;
-          const images = await Promise.all(blocks.flatMap(block => block.type === 'image' && 'path' in block
-            ? [attachmentFs.readFile(String(block.path))] : []));
           const result = await accept(message, options);
-          if (result.accepted) delivered.push(images);
+          if (!result.accepted) return result;
+          const blocks = typeof message === 'string' || !Array.isArray(message.content) ? [] : message.content;
+          expect(blocks.some(block => 'requiredImage' in block)).toBe(false);
+          delivered.push(await Promise.all(blocks.flatMap(block => block.type === 'image' && 'path' in block
+            ? [attachmentFs.readFile(String(block.path))] : [])));
           return result;
         });
       };
@@ -4877,6 +4878,7 @@ describe('maker SEND transaction', () => {
         expect(queue.getProjection(h.sid).error).toBeNull();
         expect(h.delivered).toEqual([[bytes], [bytes]]);
         expect(h.transfers).toHaveLength(1);
+        expect(h.rows).toHaveLength(2);
         const [first, second] = h.rows.map(row => row.content.images[0]!.url);
         expect(first).toMatch(/^cindy-media:/);
         expect(second).toBe(first);
@@ -4937,10 +4939,12 @@ describe('maker SEND transaction', () => {
       expect(h.rows).toHaveLength(1);
     });
 
-    it('reports a lost saved copy instead of retrying without the image', async ({ onTestFinished }) => {
+    it.for(['phone', 'shared task'])('reports a lost saved copy instead of retrying without the image (%s)', async (source, { onTestFinished }) => {
       const h = await phoneQueue(onTestFinished);
       const queue = h.createQueue();
-      queue.enqueue(h.sid, phoneMessage(checkedRef));
+      const item = phoneMessage(checkedRef);
+      if (source === 'shared task') delete item.sourceDevice;
+      queue.enqueue(h.sid, item);
       await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
       await h.failTurn(queue);
       await attachmentFs.rm(h.copyPath(h.rows[0]!.content.images[0]!.url));
@@ -4971,20 +4975,96 @@ describe('maker SEND transaction', () => {
       expect(queue.getProjection(h.sid).error).toBeNull();
     });
 
-    it('keeps a restored automatic retry when its image cannot be fetched', async ({ onTestFinished }) => {
+    it('keeps history readable when a preview field is malformed', async ({ onTestFinished }) => {
       const h = await phoneQueue(onTestFinished);
+      const queue = h.createQueue();
+      const item = phoneMessage(checkedRef);
+      Object.assign(item.chatMessage, { retryFiles: [null], files: [null] });
+      queue.enqueue(h.sid, item);
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
+      expect(h.releasedCopies).toEqual([]);
+      await h.failTurn(queue);
+      await queue.retryLastError(h.sid);
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes], [bytes]]));
+    });
+
+    it('does not replay a context overflow without the saved image', async ({ onTestFinished }) => {
+      const h = await phoneQueue(onTestFinished);
+      const queue = h.createQueue();
+      queue.enqueue(h.sid, phoneMessage(checkedRef));
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
+      const replay = () => createMakerSendTransaction(h.deps)
+        .sendToAgentAccepted(h.sid, JSON.parse(h.rows[0]!.wire), undefined, { [ACCEPTED_ATTACHMENT_REPLAY]: true });
+      await expect(replay()).resolves.toMatchObject({ accepted: true });
+      expect(h.delivered).toEqual([[bytes], [bytes]]);
+      await attachmentFs.rm(h.copyPath(h.rows[0]!.content.images[0]!.url));
+      await expect(replay()).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
+      expect(h.delivered).toHaveLength(2);
+    });
+
+    it('checks the saved copy after a restart', async ({ onTestFinished }) => {
+      const h = await phoneQueue(onTestFinished);
+      let snapshot = '[]';
+      const persisted = {
+        loadQueueSnapshot: async () => JSON.parse(snapshot) as AgentInputQueuedMessage[],
+        persistQueueSnapshot: async (_id: string, items: unknown[]) => { snapshot = JSON.stringify(items); },
+      };
+      const before = h.createQueue(persisted);
+      await before.ensureQueueRestored(h.sid);
+      before.enqueue(h.sid, phoneMessage(checkedRef));
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
+      await h.failTurn(before);
+      vi.mocked(h.deps.createDbMessage).mockRejectedValueOnce(new Error('database unavailable'));
+      await before.retryLastError(h.sid);
+      await vi.waitFor(() => expect(before.getProjection(h.sid).recovery?.kind).toBe('queue-head'));
+      expect(snapshot).toContain('"acceptedReplay":true');
+      expect(snapshot).not.toContain('attach://');
+
+      const copy = h.copyPath(h.rows[0]!.content.images[0]!.url);
+      await attachmentFs.rm(copy);
+      const after = h.createQueue(persisted);
+      await after.ensureQueueRestored(h.sid);
+      after.resume(h.sid);
+      await vi.waitFor(() => expect(after.getProjection(h.sid).error).toEqual(transferFailed));
+      expect(h.delivered).toHaveLength(1);
+      await attachmentFs.writeFile(copy, bytes);
+      await after.retryLastError(h.sid);
+      await vi.waitFor(() => expect(h.delivered).toEqual([[bytes], [bytes]]));
+      expect(h.transfers).toHaveLength(1);
+    });
+
+    it.for(['missing', 'unreadable'])('keeps a restored automatic retry whose image is %s', async (kind, { onTestFinished }) => {
+      const h = await phoneQueue(onTestFinished);
+      const local = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+      const copy = h.copyPath(local);
+      await attachmentFs.mkdir(path.dirname(copy), { recursive: true });
+      await attachmentFs.writeFile(copy, bytes);
+      const item = phoneMessage(kind === 'missing' ? olderRef : local);
+      const access = attachmentFs.access.bind(attachmentFs);
+      const denied = vi.spyOn(attachmentFs, 'access').mockImplementation(async (file, mode) => {
+        if (kind === 'unreadable' && file === copy) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        return access(file, mode);
+      });
+      onTestFinished(async () => { denied.mockRestore(); });
       h.relay.clear();
       const queue = h.createQueue({
-        loadQueueSnapshot: async () => [{ ...phoneMessage(olderRef), autoResume: true, acceptedReplay: true } as AgentInputQueuedMessage],
+        loadQueueSnapshot: async () => [{ ...item, autoResume: true, retrySourceClientId: 'original', acceptedReplay: true } as AgentInputQueuedMessage],
         persistQueueSnapshot: vi.fn(async () => {}),
       });
       await queue.ensureQueueRestored(h.sid);
       queue.resume(h.sid);
-      await vi.waitFor(() => expect(queue.getProjection(h.sid).error).toEqual(transferFailed));
-      expect(queue.getProjection(h.sid).pendingQueue).toHaveLength(1);
+      await vi.waitFor(() => expect(queue.getProjection(h.sid).error)
+        .toContain(kind === 'missing' ? 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' : 'DEVICE_LINK_MEDIA_ACCESS_DENIED'));
+      expect(queue.getProjection(h.sid).pendingQueue).toMatchObject([{ clientId: 'phone-image', supersedesUserClientId: 'original' }]);
+      expect(queue.getProjection(h.sid).pendingQueue[0]!.autoResume).toBeUndefined();
       expect(h.delivered).toEqual([]);
 
+      denied.mockRestore();
       h.relay.set(relayKey, bytes);
+      vi.mocked(h.deps.createDbMessage).mockRejectedValueOnce(new Error('database unavailable'));
+      await queue.retryLastError(h.sid);
+      await vi.waitFor(() => expect(queue.getProjection(h.sid).error).toContain('database unavailable'));
+      expect(queue.getProjection(h.sid).pendingQueue).toHaveLength(1);
       await queue.retryLastError(h.sid);
       await vi.waitFor(() => expect(h.delivered).toEqual([[bytes]]));
       expect(queue.getProjection(h.sid).pendingQueue).toEqual([]);

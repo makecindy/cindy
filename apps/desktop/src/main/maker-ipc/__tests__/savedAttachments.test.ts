@@ -25,10 +25,10 @@ describe('saved attachment addresses', () => {
     } as unknown as AgentInputQueuedMessage;
     applySavedAttachments(item, saved);
 
-    const localImage = { url: image.url, path: image.absPath, pathOrigin: 'desktop-host', base64: undefined };
+    const localImage = { url: image.url, path: image.absPath, pathOrigin: 'desktop-host', requiredImage: true, base64: undefined };
     expect(item.files![0]).toMatchObject(localImage);
     expect(item.files![1]).toMatchObject({ url: gif.url, path: gif.absPath, base64: undefined });
-    expect(item.files![1]).not.toHaveProperty('pathOrigin');
+    expect(item.files![1]).not.toHaveProperty('requiredImage');
     expect(item.files![2]).toBe(localFile);
     expect(item.contextFiles![0]).toMatchObject(localImage);
     expect(JSON.parse(item.persistedContent)).toEqual({ text: 'hi', images: [{ url: image.url }], files: [{ name: 'b', path: gif.absPath }] });
@@ -53,7 +53,7 @@ describe('saved attachment addresses', () => {
     ] };
     expect(localizeUserMessage(message, saved)).toEqual({ type: 'user', content: [
       { type: 'text', text: 'remote://image' },
-      { type: 'image', path: image.url, pathOrigin: 'desktop-host', base64: undefined },
+      { type: 'image', path: image.url, pathOrigin: 'desktop-host', requiredImage: true, base64: undefined },
       { type: 'file', path: gif.absPath, base64: undefined },
       { type: 'file', path: 'remote://other' },
     ] });

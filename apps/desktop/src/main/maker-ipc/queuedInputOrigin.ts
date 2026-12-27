@@ -22,6 +22,12 @@ export function visibleReplayClientId(item: AgentInputQueuedMessage): string {
   return isAutomaticInputReplay(item) ? item.replayOf?.visibleClientId ?? item.retrySourceClientId! : item.clientId;
 }
 
+export function convertToManualReplay(item: AgentInputQueuedMessage): void {
+  if (isAutomaticInputReplay(item)) item.supersedesUserClientId = item.replayOf?.clientId ?? item.retrySourceClientId;
+  item.autoResume = undefined;
+  item.autoResumeInfo = undefined;
+}
+
 function recoveryReplaySource(item: AgentInputQueuedMessage): NonNullable<AgentInputQueuedMessage['replayOf']> {
   const prior = item.replayOf;
   const visibleClientId = visibleReplayClientId(item);

@@ -55,6 +55,7 @@ export interface AgentInputSerializedFile {
   category: AgentInputFileCategory;
   mimeType: string;
   pathOrigin?: 'desktop-host';
+  requiredImage?: true;
   url?: string;
   originalName?: string;
   base64?: string;
@@ -1076,18 +1077,19 @@ export function buildMakerUserMessage(
   const cropDescriptions: string[] = [];
   for (const f of [...(queued.files ?? []), ...(queued.contextFiles ?? [])]) {
     const type = getAgentInputAttachmentBlockType(f.category, f.ext);
-    const pathOrigin = type === 'image' && f.pathOrigin === 'desktop-host'
-      ? { pathOrigin: f.pathOrigin }
-      : {};
+    const imageMeta = {
+      ...(type === 'image' && f.pathOrigin === 'desktop-host' ? { pathOrigin: f.pathOrigin } : {}),
+      ...(type === 'image' && f.requiredImage === true ? { requiredImage: true as const } : {}),
+    };
     const source = f.url || f.path;
     if (f.base64 && source && (source.startsWith('/') || isWindowsPathLike(source))) {
-      blocks.push({ type, base64: f.base64, mimeType: f.mimeType, ...pathOrigin });
+      blocks.push({ type, base64: f.base64, mimeType: f.mimeType, ...imageMeta });
     } else if (f.url) {
-      blocks.push({ type, path: f.url, mimeType: f.mimeType, ...pathOrigin });
+      blocks.push({ type, path: f.url, mimeType: f.mimeType, ...imageMeta });
     } else if (f.path && !f.path.startsWith('clipboard://')) {
-      blocks.push({ type, path: f.path, mimeType: f.mimeType, ...pathOrigin });
+      blocks.push({ type, path: f.path, mimeType: f.mimeType, ...imageMeta });
     } else if (f.base64) {
-      blocks.push({ type, base64: f.base64, mimeType: f.mimeType, ...pathOrigin });
+      blocks.push({ type, base64: f.base64, mimeType: f.mimeType, ...imageMeta });
     } else {
       continue;
     }

@@ -301,6 +301,7 @@ type AttachmentBlock = {
   managedUrl?: string;
   mimeType?: string;
   pathOrigin?: 'desktop-host';
+  requiredImage?: true;
 };
 type UserMessageShape = string | { type: 'user'; content: string | RawBlock[] };
 
@@ -457,6 +458,8 @@ async function normalizeUserMessage(
       let cachedImage = false;
       const managedUrl = block.type === 'image' ? trustedManagedImageUrl(block.path) : undefined;
       delete block.managedUrl;
+      const imageReplay = block.requiredImage === true ? undefined : replay;
+      delete block.requiredImage;
       const isDesktopHostImage = block.type === 'image' && (
         block.pathOrigin === 'desktop-host'
         || Boolean(block.base64)
@@ -525,7 +528,7 @@ async function normalizeUserMessage(
       }
 
       if (!raw.base64 && path.isAbsolute(block.path) && (checksLocalPaths || (ports.getTaskLocation && isManagedImageUrl(raw.path)))) {
-        if (!await isAttachmentReadable(block.path, replay, cachedImage && !!managedUrl)) {
+        if (!await isAttachmentReadable(block.path, imageReplay, cachedImage && !!managedUrl)) {
           cleanedImages++;
           continue;
         }
@@ -1005,6 +1008,7 @@ async function materializeDirectSendOssAttachments(
     return { message, sendOpts };
   }
 
+  const requireFiles = typeof (persist as { onAttachmentsSaved?: unknown } | null | undefined)?.onAttachmentsSaved === 'function';
   const materialized = await materializeQueuedOssAttachmentsInternal(
     sessionId,
     {
@@ -1012,10 +1016,7 @@ async function materializeDirectSendOssAttachments(
       ...(typeof persistedContent === 'string' ? { persistedContent } : {}),
     },
     acceptedAttachmentReplay(sendOpts),
-    {
-      peerDeviceId,
-      requireFiles: typeof (persist as { onAttachmentsSaved?: unknown } | null | undefined)?.onAttachmentsSaved === 'function',
-    },
+    { peerDeviceId, requireFiles },
   );
   const saved: SavedAttachments = materialized.savedAttachments ?? new Map();
   const projected = materialized.item as { persistedContent?: unknown };
@@ -1040,7 +1041,7 @@ async function materializeDirectSendOssAttachments(
   }
 
   return {
-    message: { ...msg, content: localizeMessageBlocks(msg.content, saved) },
+    message: { ...msg, content: localizeMessageBlocks(msg.content, saved, requireFiles) },
     sendOpts: nextSendOpts,
     ...(materialized.savedAttachments ? { savedAttachments: materialized.savedAttachments } : {}),
     ...(materialized.cleanupAfterAcceptance

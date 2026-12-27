@@ -19,15 +19,11 @@ export function isQueuedImageFile(file: { type?: unknown; category?: unknown; ex
   );
 }
 
-export function isQueuedDeviceImageInput(item: AgentInputQueuedMessage): boolean {
-  return item.durableDelivery === true && !!item.sourceDevice && !!item.files?.some(isQueuedImageFile);
-}
-
 function lookup(saved: SavedAttachments, ref: unknown): SavedAttachment | undefined {
   return typeof ref === 'string' ? saved.get(ref) : undefined;
 }
 
-export function localizeMessageBlocks<T>(content: readonly T[], saved: SavedAttachments): T[] {
+export function localizeMessageBlocks<T>(content: readonly T[], saved: SavedAttachments, required: boolean): T[] {
   return content.map(raw => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
     const block = raw as { type?: unknown; path?: unknown };
@@ -38,6 +34,7 @@ export function localizeMessageBlocks<T>(content: readonly T[], saved: SavedAtta
       ...raw,
       path: isImage ? trustedManagedImageUrl(local.url) ?? local.absPath : local.absPath,
       ...(isImage ? { pathOrigin: 'desktop-host' as const } : {}),
+      ...(isImage && required ? { requiredImage: true as const } : {}),
       base64: undefined,
     };
   });
@@ -46,7 +43,7 @@ export function localizeMessageBlocks<T>(content: readonly T[], saved: SavedAtta
 export function localizeUserMessage<T>(message: T, saved: SavedAttachments): T {
   if (!message || typeof message !== 'object') return message;
   const { content } = message as { content?: unknown };
-  return Array.isArray(content) ? { ...message, content: localizeMessageBlocks(content, saved) } : message;
+  return Array.isArray(content) ? { ...message, content: localizeMessageBlocks(content, saved, true) } : message;
 }
 
 function localizeImages<T extends object>(images: readonly T[], saved: SavedAttachments): T[] {
@@ -72,14 +69,14 @@ function localizeListedFiles<T extends object>(files: readonly T[], saved: Saved
 
 function localizeQueuedFiles<T extends object>(files: readonly T[], saved: SavedAttachments): T[] {
   return files.map(file => {
-    const { path, url } = file as { path?: unknown; url?: unknown };
+    const { path, url } = (file ?? {}) as { path?: unknown; url?: unknown };
     const local = lookup(saved, url) ?? (trustedManagedImageUrl(url) ? undefined : lookup(saved, path));
     if (!local) return file;
     return {
       ...file,
       url: local.url,
       path: local.absPath,
-      ...(isQueuedImageFile(file) ? { pathOrigin: 'desktop-host' as const } : {}),
+      ...(isQueuedImageFile(file) ? { pathOrigin: 'desktop-host' as const, requiredImage: true as const } : {}),
       base64: undefined,
     };
   });
@@ -106,14 +103,16 @@ export function localizePersistedContent(json: string, saved: SavedAttachments):
 }
 
 export function applySavedAttachments(item: AgentInputQueuedMessage, saved: SavedAttachments): void {
-  if (item.files) item.files = localizeQueuedFiles(item.files, saved);
-  if (item.contextFiles) item.contextFiles = localizeQueuedFiles(item.contextFiles, saved);
-  item.persistedContent = localizePersistedContent(item.persistedContent, saved);
   const chat = item.chatMessage as AgentInputQueuedMessage['chatMessage'] & { retryFiles?: object[] };
-  item.chatMessage = {
-    ...chat,
-    ...(chat.images ? { images: localizeImages(chat.images, saved) } : {}),
-    ...(chat.files ? { files: localizeListedFiles(chat.files, saved) } : {}),
-    ...(Array.isArray(chat.retryFiles) ? { retryFiles: localizeQueuedFiles(chat.retryFiles, saved) } : {}),
-  } as AgentInputQueuedMessage['chatMessage'];
+  Object.assign(item, {
+    ...(Array.isArray(item.files) ? { files: localizeQueuedFiles(item.files, saved) } : {}),
+    ...(Array.isArray(item.contextFiles) ? { contextFiles: localizeQueuedFiles(item.contextFiles, saved) } : {}),
+    persistedContent: localizePersistedContent(item.persistedContent, saved),
+    chatMessage: {
+      ...chat,
+      ...(Array.isArray(chat.images) ? { images: localizeImages(chat.images, saved) } : {}),
+      ...(Array.isArray(chat.files) ? { files: localizeListedFiles(chat.files, saved) } : {}),
+      ...(Array.isArray(chat.retryFiles) ? { retryFiles: localizeQueuedFiles(chat.retryFiles, saved) } : {}),
+    },
+  });
 }
