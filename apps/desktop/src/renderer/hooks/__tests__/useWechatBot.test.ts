@@ -45,7 +45,10 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     cancelAuthorization: vi.fn(async () => ({ ok: true as const })),
     unbind: vi.fn(async () => ({ ok: true as const })),
     getChannelSettings: vi.fn(async () => channelState),
-    chooseWorkingDirectory: vi.fn(async () => ({
+    chooseWorkingDirectory: vi.fn(async (): Promise<
+      | { canceled: true; state?: WechatChannelSettingsState }
+      | { canceled: false; state: WechatChannelSettingsState }
+    > => ({
       canceled: false,
       state: { ...channelState, workingDir: 'D:/project' },
     })),
@@ -280,6 +283,196 @@ describe('useWechatBot', () => {
     });
     expect(toast.error).toHaveBeenCalledWith('settings.wechatBot.toasts.longTaskProcessingNoticeFailed');
     expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
+  });
+
+  it('keeps the enabled processing notice when canceling a directory pick after a save and push', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const off: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: null,
+      workingDirAvailable: true,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: false,
+    };
+    const on: WechatChannelSettingsState = { ...off, longTaskProcessingNotice: true };
+    api.getChannelSettings.mockResolvedValueOnce(off);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(off));
+
+    let finishToggle!: (state: WechatChannelSettingsState) => void;
+    api.setLongTaskProcessingNotice.mockReturnValueOnce(new Promise((resolve) => { finishToggle = resolve; }));
+    let finishChoose!: (value: Awaited<ReturnType<typeof api.chooseWorkingDirectory>>) => void;
+    api.chooseWorkingDirectory.mockReturnValueOnce(new Promise((resolve) => { finishChoose = resolve; }));
+
+    let toggle!: Promise<boolean>;
+    let choose!: Promise<void>;
+    act(() => {
+      toggle = result.current.setLongTaskProcessingNotice(true);
+      choose = result.current.chooseWorkingDirectory();
+    });
+
+    act(() => pushSettings(on));
+    await act(async () => {
+      finishToggle(on);
+      expect(await toggle).toBe(true);
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
+
+    await act(async () => {
+      finishChoose({
+        canceled: true,
+        state: { version: 1, workingDir: null, workingDirAvailable: true },
+      });
+      await choose;
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
+    expect(__testing.getCache().channelSettings?.longTaskProcessingNotice).toBe(true);
+  });
+
+  it('keeps a pushed-off processing notice when canceling an earlier directory pick', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const on: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: null,
+      workingDirAvailable: true,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: true,
+    };
+    const off: WechatChannelSettingsState = { ...on, longTaskProcessingNotice: false };
+    api.getChannelSettings.mockResolvedValueOnce(on);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(on));
+
+    let finishChoose!: (value: Awaited<ReturnType<typeof api.chooseWorkingDirectory>>) => void;
+    api.chooseWorkingDirectory.mockReturnValueOnce(new Promise((resolve) => { finishChoose = resolve; }));
+    let choose!: Promise<void>;
+    act(() => {
+      choose = result.current.chooseWorkingDirectory();
+    });
+
+    act(() => pushSettings(off));
+    await act(async () => {
+      finishChoose({
+        canceled: true,
+        state: { version: 1, workingDir: null, workingDirAvailable: true },
+      });
+      await choose;
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(false);
+    expect(__testing.getCache().channelSettings?.longTaskProcessingNotice).toBe(false);
+  });
+
+  it('keeps a newer pushed processing notice when a directory pick succeeds', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const off: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: null,
+      workingDirAvailable: true,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: false,
+    };
+    const on: WechatChannelSettingsState = { ...off, longTaskProcessingNotice: true };
+    api.getChannelSettings.mockResolvedValueOnce(off);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(off));
+
+    let finishChoose!: (value: Awaited<ReturnType<typeof api.chooseWorkingDirectory>>) => void;
+    api.chooseWorkingDirectory.mockReturnValueOnce(new Promise((resolve) => { finishChoose = resolve; }));
+    let choose!: Promise<void>;
+    act(() => { choose = result.current.chooseWorkingDirectory(); });
+
+    act(() => pushSettings(on));
+    await act(async () => {
+      finishChoose({
+        canceled: false,
+        state: { version: 1, workingDir: 'D:/picked', workingDirAvailable: true },
+      });
+      await choose;
+    });
+    expect(result.current.channelSettings).toMatchObject({
+      workingDir: 'D:/picked',
+      longTaskProcessingNotice: true,
+    });
+    expect(__testing.getCache().channelSettings).toMatchObject({
+      workingDir: 'D:/picked',
+      longTaskProcessingNotice: true,
+    });
+  });
+
+  it('keeps newer switch pushes when older reset or companion responses arrive', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const off: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: null,
+      workingDirAvailable: true,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: false,
+    };
+    api.getChannelSettings.mockResolvedValueOnce(off);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(off));
+
+    let finishReset!: (state: WechatChannelSettingsState) => void;
+    api.resetWorkingDirectory.mockReturnValueOnce(new Promise((resolve) => { finishReset = resolve; }));
+    let reset!: Promise<void>;
+    act(() => { reset = result.current.resetWorkingDirectory(); });
+    act(() => pushSettings({ ...off, longTaskProcessingNotice: true }));
+    await act(async () => {
+      finishReset({ version: 1, workingDir: null, workingDirAvailable: true });
+      await reset;
+    });
+    expect(result.current.channelSettings?.longTaskProcessingNotice).toBe(true);
+
+    let finishCompanion!: (state: Awaited<ReturnType<typeof api.setCompanion>>) => void;
+    api.setCompanion.mockReturnValueOnce(new Promise((resolve) => { finishCompanion = resolve; }));
+    let companion!: Promise<boolean>;
+    act(() => { companion = result.current.setCompanion('bot-1'); });
+    act(() => pushSettings({ ...off, longTaskProcessingNotice: false }));
+    await act(async () => {
+      finishCompanion({
+        version: 1, workingDir: null, workingDirAvailable: true, companionBotId: 'bot-1',
+      } as unknown as Awaited<ReturnType<typeof api.setCompanion>>);
+      expect(await companion).toBe(true);
+    });
+    expect(result.current.channelSettings).toMatchObject({ companionBotId: 'bot-1', longTaskProcessingNotice: false });
+    expect(__testing.getCache().channelSettings).toMatchObject({ companionBotId: 'bot-1', longTaskProcessingNotice: false });
+  });
+
+  it('keeps newer switch pushes when a toggle response returns a legacy snapshot', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const initial: WechatChannelSettingsState = {
+      version: 1,
+      workingDir: null,
+      workingDirAvailable: true,
+      syncDesktopReplies: false,
+      longTaskProcessingNotice: false,
+    };
+    api.getChannelSettings.mockResolvedValueOnce(initial);
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings).toEqual(initial));
+
+    let finishSync!: (state: WechatChannelSettingsState) => void;
+    api.setSyncDesktopReplies.mockReturnValueOnce(new Promise((resolve) => { finishSync = resolve; }));
+    let sync!: Promise<boolean>;
+    act(() => { sync = result.current.setSyncDesktopReplies(true); });
+    act(() => pushSettings({ ...initial, longTaskProcessingNotice: true }));
+    await act(async () => {
+      finishSync({ version: 1, workingDir: null, workingDirAvailable: true });
+      expect(await sync).toBe(true);
+    });
+    expect(result.current.channelSettings).toMatchObject({ syncDesktopReplies: true, longTaskProcessingNotice: true });
+
+    let finishNotice!: (state: WechatChannelSettingsState) => void;
+    api.setLongTaskProcessingNotice.mockReturnValueOnce(new Promise((resolve) => { finishNotice = resolve; }));
+    let notice!: Promise<boolean>;
+    act(() => { notice = result.current.setLongTaskProcessingNotice(false); });
+    act(() => pushSettings({ ...initial, syncDesktopReplies: true, longTaskProcessingNotice: true }));
+    await act(async () => {
+      finishNotice({ version: 1, workingDir: null, workingDirAvailable: true });
+      expect(await notice).toBe(true);
+    });
+    expect(result.current.channelSettings).toMatchObject({ syncDesktopReplies: true, longTaskProcessingNotice: false });
+    expect(__testing.getCache().channelSettings).toMatchObject({ syncDesktopReplies: true, longTaskProcessingNotice: false });
   });
 
   it('isolates cached settings and late mutations across account switches', async () => {
