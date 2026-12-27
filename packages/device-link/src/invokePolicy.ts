@@ -16,6 +16,7 @@ import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
 import { REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
+import { isWebTunnelReadInvoke, isWebTunnelTeardownInvoke, webTunnelInvokeHoldMs } from './webTunnel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
@@ -174,7 +175,7 @@ export function resolveInvokePriority(channel: string, backgroundHint?: boolean,
 }
 
 export function isBestEffortTeardownInvoke(channel: string, args?: readonly unknown[]): boolean {
-  if (isSshTunnelCloseInvoke(channel, args)) return true;
+  if (isSshTunnelCloseInvoke(channel, args) || isWebTunnelTeardownInvoke(channel, args)) return true;
   const request = args?.[0];
   if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
   if (channel === FILE_PEER_CHANNEL) return (request as { action?: unknown }).action === 'close';
@@ -186,6 +187,7 @@ export function isBestEffortTeardownInvoke(channel: string, args?: readonly unkn
 export function bypassInvokeScheduling(payload: InvokePayload): boolean {
   if (payload.channel === 'device-link:subscribe' || payload.channel === 'device-link:unsubscribe') return true;
   if (isSshTunnelUnscheduledInvoke(payload.channel, payload.args)) return true;
+  if (isWebTunnelReadInvoke(payload.channel, payload.args) || isWebTunnelTeardownInvoke(payload.channel, payload.args)) return true;
   const request = payload.args?.[0];
   if (payload.channel === DL_VOICE_CALL_CHANNEL && !!request &&
     typeof request === 'object' && 'op' in request && (request.op === 'ping' || request.op === 'interrupt' || request.op === 'end')) {
@@ -389,11 +391,12 @@ export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): b
   if (channel === DL_HISTORY_QUERY_CHANNEL) return true;
   if (channel === 'maker:provider:list' || channel === 'maker:list-plugin-engines') return !args?.length;
   return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
-    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
+    || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args)
+    || isSshTunnelReadInvoke(channel, args) || isWebTunnelReadInvoke(channel, args);
 }
 
 export function invokeIntendedHoldMs(channel: string, args?: unknown[]): number {
-  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args);
+  return remoteAgentInvokeHoldMs(channel, args) || sshTunnelInvokeHoldMs(channel, args) || webTunnelInvokeHoldMs(channel, args);
 }
 
 export function isPeerResetRetryableReadChannel(channel: string): boolean {

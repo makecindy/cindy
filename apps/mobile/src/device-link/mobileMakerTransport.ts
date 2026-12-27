@@ -1136,6 +1136,7 @@ export function createMobileMakerTransport({
         },
       ], mediaStart ? opts?.signal : undefined, inlineOriginal);
     };
+    if (opts?.metadataOnly) return fetch(true, true, false, true);
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
       return { ...result, cacheDownload: async (downloadUrl, onProgress) => {

@@ -3,13 +3,16 @@ import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
 import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
+import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution-guard.js';
 import {
   isDotenvCredentialPath,
   isSensitiveCredentialPath,
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
+import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
 import { isDiscardedWrite, timeOptionConsumesNext, wrapperWrites } from './wrapper-write-options.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
@@ -75,6 +78,10 @@ export function reviewAction(
       }
       const normalizedWriteTargets = writeTargets.map((target) =>
         normalizeTarget(target, workspaceRoots));
+      const gitEvidence = action.resolvedPath === undefined ? 'lexical' : 'host';
+      if (normalizedWriteTargets.some((target) => gitWriteNeedsConsent(target, gitEvidence))) {
+        return 'prompt-each-time';
+      }
       const normalizedWriteTarget = normalizedWriteTargets[0]!;
       const normalizedResolvedTarget = normalizedWriteTargets[1];
       const writableRoots = resolveWritableRoots(workspaceRoots, opts?.writableRoots);
@@ -92,6 +99,11 @@ export function reviewAction(
         aliasFirmlinks,
       );
       const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
+      if (shellStartupWriteNeedsConsent(normalizedWriteTargets, {
+        platform: opts?.platform ?? process.platform,
+        evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
+        writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
+      })) return 'prompt-each-time';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -972,12 +984,6 @@ function substituteDefaults(s: string): string {
 }
 
 const OUTPUT_REDIRECTION = /(?<!-)>>?(?!&)/;
-
-const CURL_UPLOAD_FLAGS = /(?:^|\s)-[a-zA-Z]*[dFT]|(?:^|\s)--(?:data|form|upload-file|json|url-query)[\w-]*/;
-const CURL_NONGET_METHOD = /(?:^|\s)(?:-X|--request)[=\s]*(?:POST|PUT|DELETE|PATCH)\b/i;
-const FETCH_OUTPUT_FLAGS = /(?:^|\s)-[a-zA-Z]*[oODP]|(?:^|\s)--(?:output(?:-dir|-document)?|remote-name|directory-prefix|dump-h[\w-]*)\b/;
-const CURL_REDIRECT_FLAGS = /(?:^|\s)(?:-[a-zA-Z]*L|--location(?:-trusted)?)\b/;
-const CURL_SENSITIVE_FLAGS = /(?:^|\s)-[a-zA-Z]*[ubxK]|(?:^|\s)--(?:user|netrc\S*|config|cookie\S*|resolve|connect-to|unix-socket|proxy\S*|interface|variable|expand[\w-]*|oauth2-bearer)\b|(?:-H|--header)[=\s]*['"]?\s*(?:[Aa]uthorization|[Cc]ookie|[Xx]-[Aa]pi-[Kk]ey|[Xx]-[Aa]uth|[Pp]roxy-[Aa]uthorization)/;
 
 const SAFE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'status', 'log', 'diff', 'show', 'branch', 'remote', 'rev-parse', 'describe',
@@ -1921,7 +1927,8 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     if (fromPipe && !unwrapped.inspectionOnly) {
       if (interpreterReadsProgramFromStdin(tokens)
         || interpreterReadsProgramFromStdin(rawTokens)) return true;
-      if (pipeCarriesRemoteContent && !isSafeReadonlyBin(bin, normalized, tokens)) return true;
+      if (pipeCarriesRemoteContent
+        && !isSafeReadonlyBin(bin, normalized, rawBin === bin ? rawTokens : tokens)) return true;
     }
     if (bin === 'eval' || rawBin === 'eval') return true;
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
@@ -1963,6 +1970,7 @@ type ShellReviewOptions = {
   platform?: NodeJS.Platform;
   writableRoots?: readonly string[];
   destructivePathResolution?: 'host' | 'unavailable' | 'lexical';
+  startupFileWrites?: Map<string, boolean>;
   gitContentRead?: (read: GitRead) => boolean;
   gitConfigRead?: (read: GitRead) => boolean;
 };
@@ -2157,15 +2165,31 @@ function destructiveTargetNeedsConsent(
   });
 }
 
+function startupFileWriteNeedsConsent(
+  target: string,
+  writableRoots: readonly string[],
+  opts: ShellReviewOptions,
+): boolean {
+  const known = opts.startupFileWrites?.get(target);
+  if (known !== undefined) return known;
+  const evidence = opts.destructivePathResolution ?? 'lexical';
+  const resolvedTarget = evidence === 'host' ? resolveDestructiveTargetPath(target) : null;
+  const needsConsent = shellStartupWriteNeedsConsent(
+    resolvedTarget === null ? [target] : [target, resolvedTarget],
+    { platform: opts.platform ?? process.platform, evidence, writableRoots },
+  );
+  opts.startupFileWrites?.set(target, needsConsent);
+  return needsConsent;
+}
+
 function writeTargetNeedsConsent(
   target: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
 ): boolean {
-  if (/[$`{}]/.test(target) || target.startsWith('~')) {
-    return opts.destructivePathResolution === 'host'
-      || opts.destructivePathResolution === 'unavailable';
-  }
+  const reviewsOutsideWorkspace = opts.destructivePathResolution === 'host'
+    || opts.destructivePathResolution === 'unavailable';
+  if (/[$`{}]/.test(target) || target.startsWith('~')) return reviewsOutsideWorkspace;
   if (opts.cwdUnknown && !isAbsolutePath(toForwardSlashes(target))) return true;
   const writableRoots = resolveWritableRoots(workspaceRoots, opts.writableRoots);
   const cwd = opts.cwd ?? workspaceRoots[0] ?? writableRoots[0];
@@ -2173,8 +2197,12 @@ function writeTargetNeedsConsent(
   const normalizedTarget = normalizeTarget(target, [cwd]);
   const lexicalTarget = canonicalPath(normalizedTarget, aliasFirmlinks);
   if (isProtectedSystemPath(lexicalTarget) || isSensitiveCredentialPath(lexicalTarget)) return true;
+  const gitEvidence = opts.destructivePathResolution === 'host' ? 'host' : 'lexical';
+  if (gitWriteNeedsConsent(lexicalTarget, gitEvidence)) return true;
   const matchedRoot = writableRoots.find((root) =>
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
+  if ((matchedRoot || reviewsOutsideWorkspace)
+    && startupFileWriteNeedsConsent(normalizedTarget, writableRoots, opts)) return true;
   if (!matchedRoot) return false;
   if (opts.destructivePathResolution === 'unavailable') return true;
   if (opts.destructivePathResolution !== 'host') return false;
@@ -2187,6 +2215,7 @@ function writeTargetNeedsConsent(
   if (
     isProtectedSystemPath(canonicalResolvedTarget)
     || isSensitiveCredentialPath(canonicalResolvedTarget)
+    || gitWriteNeedsConsent(canonicalResolvedTarget, 'host')
   ) return true;
   return !isInsideWorkspace(
     canonicalResolvedTarget,
@@ -2449,6 +2478,16 @@ function matchedPathSentinel(
   return `${resolved}/${MATCHED_PATH_SENTINEL}`;
 }
 
+function copiedGitEntryTargets(tokens: string[]): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens)[0] ?? (bin === 'ln' ? '.' : undefined);
+  if (destination === undefined) return [];
+  return positionalOperands(tokens.slice(1))
+    .map((source) => `${destination}/${baseName(source)}`)
+    .filter((target) => gitWriteNeedsConsent(target, 'lexical'));
+}
+
 function systemWriteTargetsInSegment(
   segment: string,
   tokens: string[],
@@ -2460,8 +2499,10 @@ function systemWriteTargetsInSegment(
   const targets = [
     ...redirectionTargets(segment).map((t) =>
       dynamicRedirectUnprovable && POWERSHELL_DYNAMIC_TARGET.test(t) ? UNPROVABLE_WRITE_TARGET : t),
+    ...copiedStartupFileTargets(tokens, opts.platform ?? process.platform),
     ...(scanPowerShellDotNet ? powerShellDotNetWriteTargets(segment) : []),
     ...argumentWriteTargets(tokens),
+    ...copiedGitEntryTargets(tokens),
   ];
   if (targets.length === 0) return false;
   if (targets.includes(UNPROVABLE_WRITE_TARGET)) return true;
@@ -2491,6 +2532,18 @@ function systemWriteTargetsInSegment(
       return writeTargetNeedsConsent(v, workspaceRoots, opts);
     });
   });
+}
+
+function copiedStartupFileTargets(tokens: string[], platform: NodeJS.Platform): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|mv|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens).at(-1);
+  const operands = positionalOperands(tokens.slice(1));
+  const directory = bin === 'ln' && operands.length === 1 ? '.' : destination;
+  if (directory === undefined || directory === UNPROVABLE_WRITE_TARGET) return [];
+  return operands.map(baseName)
+    .filter((name) => isShellStartupFileName(name, platform))
+    .map((name) => `${directory}/${name}`);
 }
 
 const GLOB_COMPONENT_PLACEHOLDER = '\u0000globpart';
@@ -2791,23 +2844,9 @@ function scopedDestructionNeedsConsent(
 function isSafeReadonlyBin(bin: string, segment: string, tokens: string[]): boolean {
   if (!SAFE_READONLY_BINS.has(bin)) return false;
   if (bin === 'find' && /-(?:exec(?:dir)?|ok(?:dir)?|delete)\b|-f(?:print[f0]?|ls)\b/.test(segment)) return false;
-  if (bin === 'sort' && /(?:^|\s)(?:-o\b|-o\S|--o[a-z-]*\b|--compress[a-z-]*\b)/.test(segment)) return false;
-  if ((bin === 'base64' || bin === 'tree') && /(?:^|\s)(?:-o\b|-o\S|--output\b)/.test(segment)) return false;
-  if (bin === 'rg' && (/--pre(?:=|\s|$)/.test(segment) || /--hostname-bin\b/.test(segment))) return false;
-  if (bin === 'yq' || bin === 'jq') {
-    if (/(?:^|\s)-i\b|(?:^|\s)--in-?place\b/.test(segment)) return false;
-    if (/(?<!\.)\b(?:env|strenv)\b|\$ENV\b/.test(segment)) return false;
-  }
-  if (bin === 'uniq' && tokens.slice(1).filter((t) => !t.startsWith('-')).length >= 2) return false;
-  if (bin === 'ps') {
-    const dumpsEnv = tokens.slice(1).some((t) => {
-      if (t.startsWith('--')) return /^--environ/.test(t);
-      if (t.startsWith('-')) return t.includes('E');
-      return /^[A-Za-z]+$/.test(t) && t.includes('e');
-    });
-    if (dumpsEnv) return false;
-  }
-  return true;
+  if ((bin === 'yq' || bin === 'jq')
+    && /(?<!\.)\b(?:env|strenv|envsubst)\b|\$ENV\b/.test(segment)) return false;
+  return readonlyCommandArgumentsAreSafe(bin, tokens.slice(1));
 }
 
 const SAFE_SED_SUBSTITUTE_DELIMITERS: ReadonlySet<string> = new Set(['/', '|', '#', '@', ':', ',', '~', '%']);
@@ -3043,33 +3082,14 @@ function isInternalFetchHostForm(t: string): boolean {
 
 function isSafeFetch(bin: string, segment: string, tokens: string[]): boolean {
   if (bin !== 'curl') return false;
-  if (FETCH_OUTPUT_FLAGS.test(segment)) return false;
-  if (CURL_UPLOAD_FLAGS.test(segment) || CURL_NONGET_METHOD.test(segment)) return false;
-  if (CURL_REDIRECT_FLAGS.test(segment)) return false;
-  if (CURL_SENSITIVE_FLAGS.test(segment)) return false;
-  if (/(?:^|\s)(?:-H|--header)[=\s]*@/.test(segment)) return false;
+  const options = scanCurlGetOptions(tokens.slice(1));
+  if (!options) return false;
   if (/%output\{/i.test(segment)) return false;
-  const DANGEROUS_CURL_LONG_OPTS = [
-    '--output', '--output-dir', '--remote-name', '--remote-name-all', '--remote-header-name',
-    '--dump-header', '--trace', '--trace-ascii', '--trace-config', '--etag-save', '--cookie-jar',
-    '--stderr', '--create-dirs', '--libcurl',
-    '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--form', '--form-string',
-    '--upload-file', '--json', '--url-query', '--request',
-    '--location', '--location-trusted',
-    '--user', '--netrc', '--netrc-file', '--netrc-optional', '--config', '--cookie', '--resolve', '--connect-to',
-    '--unix-socket', '--abstract-unix-socket', '--proxy', '--proxy-user', '--preproxy', '--interface',
-    '--variable', '--expand-url', '--oauth2-bearer', '--header', '--proxy-header', '--cert', '--key',
-  ];
-  for (const tok of tokens) {
-    if (!tok.startsWith('--')) continue;
-    const name = stripExpansions(tok.split('=')[0].replace(/['"\\]/g, ''));
-    if (name.length >= 3 && DANGEROUS_CURL_LONG_OPTS.some((full) => full.startsWith(name))) return false;
-  }
   const positional = tokens.slice(1).filter((t) => !t.startsWith('-'));
   if (positional.some((t) => /^[a-z][\w+.-]*:\/\//i.test(t) && !/^https?:\/\//i.test(t))) return false;
   if (positional.some((t) => /^https?:\/\/[^/?#]*@/i.test(t))) return false;
   if (positional.some((t) => t.includes('?'))) return false;
-  const globOff = /(?:^|\s)-[a-zA-Z]*g\b|(?:^|\s)--globoff\b/.test(segment);
+  const globOff = options.some(({ name }) => name === 'g' || name === 'globoff');
   if (!globOff && positional.some((t) => isFetchTargetToken(t) && /[{}[\]]/.test(t))) return false;
   const targets = positional.filter(isFetchTargetToken);
   if (targets.length === 0) return false;
@@ -5223,8 +5243,9 @@ export function isReadOnlyShellInspectionCommand(
 export function classifyShellCommand(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions = {},
+  options: ShellReviewOptions = {},
 ): ReviewVerdict {
+  const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
@@ -5252,6 +5273,9 @@ export function classifyShellCommand(
   let trackedCwd: string | undefined = opts.cwd ?? workspaceRoots[0];
   let trackedCwdUnknown = opts.cwdUnknown === true;
   const aliasFirmlinks = (opts.platform ?? process.platform) === 'darwin';
+  const programRepository = (cwd: string | undefined): string | null =>
+    opts.destructivePathResolution === 'host' && cwd ? repositoryRunningPrograms(cwd) : null;
+  const initialCwd = trackedCwd;
   for (const seg of segments) {
     const parsedSegment = parseShellInputRedirections(seg);
     const segTokens = stripShellControlTokens(tokenize(parsedSegment.command));
@@ -5265,6 +5289,8 @@ export function classifyShellCommand(
         && !next.cwdUnknown && next.cwd
         && isInsideWorkspace(next.cwd, workspaceRoots, aliasFirmlinks)
         && !segmentHasSideEffectRedirectOrSubstitution(seg)) {
+        const repository = programRepository(next.cwd);
+        if (repository !== null && repository !== programRepository(initialCwd)) needsPrompt = true;
         continue;
       }
       needsPrompt = true;
@@ -5273,6 +5299,8 @@ export function classifyShellCommand(
     const v = classifyShellSegment(parsedSegment.command, workspaceRoots, opts);
     if (v === 'prompt-each-time') return 'prompt-each-time';
     if (v === 'prompt') needsPrompt = true;
+    else if (executableName(unwrapWrappers(segTokens)[0] ?? '') === 'git'
+      && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
   return needsPrompt ? 'prompt' : 'auto-approve';
 }
