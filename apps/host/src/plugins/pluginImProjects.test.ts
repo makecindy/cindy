@@ -421,6 +421,31 @@ test('a relayed message keeps its sender and platform, and a guest never speaks 
   assertSlowFsObserved(t);
 });
 
+const unprintable = '\u0001';
+for (const [name, sender, shown] of [
+  ['a guest whose nickname shows nothing', { id: 'id-guest', name: unprintable, isOwner: false }, { id: 'id-guest', name: 'id-guest', isOwner: false }],
+  ['a guest whose id shows nothing', { id: unprintable, name: 'Guest', isOwner: false }, null],
+  ['a guest whose nickname and id show nothing', { id: unprintable, name: unprintable, isOwner: false }, null],
+  ['the owner whose nickname shows nothing', { id: 'id-owner', name: unprintable, isOwner: true }, { id: 'id-owner', name: 'id-owner', isOwner: true }],
+] as const) test(`a relayed message counts as the owner only when the plugin says so: ${name}`, async t => {
+  const f = await sharedProjects(t);
+  const task = value<PluginTaskView>(await f.create('relay', { imProject: f.alpha }));
+  value(await f.send({ kind: 'send', taskId: task.taskId, expectedRevision: (await f.read(task.taskId)).revision,
+    requestKey: 'delete it', text: 'delete it', relay: { platform: 'wechat', chatType: 'group', sender } }));
+  const live = () => f.maker.getSession(task.taskId);
+  await waitUntil(() => live()?.running === true && live()!.sent.length === 1, 'the message must start its turn');
+  assert.ok(String(live()!.sent[0]).includes('delete it'));
+  const [options] = (live() as unknown as { sendOptions: Array<Record<symbol, unknown>> }).sendOptions;
+  assert.deepEqual([f.queue.orcaCoordinator().isActiveInputAccountScoped(task.taskId), options![AUTO_REVIEW_USER_INTENT]],
+    sender.isOwner ? [true, 'delete it'] : [false, '']);
+  live()!.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => (await f.runs(task.taskId)).every(run => run.status === 'completed'), 'the run must settle');
+  const saved = JSON.parse(f.db.prepare("SELECT agent_meta FROM messages WHERE session_id = ? AND role = 'user'").pluck().get(task.taskId) as string);
+  assert.deepEqual([saved.channelGuestInput ?? null, saved.autoReviewUserText ?? null], sender.isOwner ? [null, 'delete it'] : [true, null]);
+  assert.deepEqual(saved.sourcePlugin.relay?.sender ?? null, shown);
+  assertSlowFsObserved(t);
+});
+
 test('an allowed permission is checked again when its turn to be saved comes', async () => {
   let approval = 'first';
   let permission = 'ask';

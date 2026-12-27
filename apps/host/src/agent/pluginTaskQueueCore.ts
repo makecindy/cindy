@@ -108,7 +108,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
   };
   return {
     async enqueueInput(id: string, clientId: string, text: string, pluginId: string,
-      validate: () => Promise<void>, content: TaskContent) {
+      validate: () => Promise<void>, content: TaskContent & { fromGuest: boolean }) {
       const guard = async () => {
         check();
         await validate();
@@ -121,7 +121,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         requireDurable: true,
         inheritTargetPlanMode: true,
         sourcePlugin: { pluginId, ...(content.relay ? { relay: content.relay } : {}) },
-        ...(content.relay?.sender.isOwner === false ? { channelGuestInput: true as const } : { autoReviewUserText: text }),
+        ...(content.fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }),
         async validateTarget() {
           await guard();
           return { ok: true };

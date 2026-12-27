@@ -207,7 +207,9 @@ export function createPluginTaskDispatch() {
       },
       async dispatch(id, taskId, clientId, text, items = [], context, relay, contextItems = [], imAdmission) {
         if (imAdmission) unavailable();
-        const sourceRelay = readMessageSourcePluginRelay(relay);
+        const fromGuest = relay !== undefined && relay.sender.isOwner !== true;
+        const sourceRelay = readMessageSourcePluginRelay(relay)
+          ?? (relay && readMessageSourcePluginRelay({ ...relay, sender: { ...relay.sender, name: relay.sender.id.slice(0, 64) } }));
         check();
         if (id !== pluginId || active.has(clientId)) unavailable();
         const runId = clientId.slice('plugin-task:'.length);
@@ -243,7 +245,7 @@ export function createPluginTaskDispatch() {
           const outcome = await deliverAttachments(items, assertPending, async (files, contextFiles) => {
             assertPending();
             return queue.enqueueInput(taskId, clientId, text, pluginId, validate, {
-              context, files, contextFiles, assertPending, ...(sourceRelay ? { relay: sourceRelay } : {}),
+              context, files, contextFiles, assertPending, fromGuest, ...(sourceRelay ? { relay: sourceRelay } : {}),
               onQueueAcceptanceStarted() {
                 assertPending();
                 started = true;
