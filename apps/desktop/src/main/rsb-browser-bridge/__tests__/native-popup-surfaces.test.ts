@@ -2,6 +2,9 @@ import { EventEmitter } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const flags = vi.hoisted(() => ({ popupGeometry: false, popupOverlay: false }));
+vi.mock('../../cindy-brain/pluginWebContentsViewFlags', () => ({ pluginWebContentsViewFlags: flags }));
+
 const electronMocks = vi.hoisted(() => {
   const handlers = new Map<string, (event: unknown, input: unknown) => unknown>();
   const windows = new Map<object, object>();
@@ -128,6 +131,8 @@ describe('main-owned RSB native popup surfaces', () => {
   };
 
   beforeEach(() => {
+    flags.popupGeometry = false;
+    flags.popupOverlay = false;
     electronMocks.handlers.clear();
     electronMocks.windows.clear();
     electronMocks.views.length = 0;
@@ -253,7 +258,8 @@ describe('main-owned RSB native popup surfaces', () => {
     });
   });
 
-  it('pins opener and popup, rejects a foreign owner, and closes idempotently', async () => {
+  it.each([false, true])('pins opener and popup, rejects foreign owners, and closes idempotently (opt-in %s)', async enabled => {
+    flags.popupGeometry = flags.popupOverlay = enabled;
     const host = makeContents(1);
     const foreign = makeContents(3);
     const popup = makeContents(42);
@@ -327,7 +333,8 @@ describe('main-owned RSB native popup surfaces', () => {
     expect(hasActiveRsbNativePopupSurfaces()).toBe(false);
   });
 
-  it('closes a claimed surface when the owner renderer begins a full reload', async () => {
+  it.each([false, true])('closes a claimed surface on owner reload (opt-in %s)', async enabled => {
+    flags.popupGeometry = flags.popupOverlay = enabled;
     const host = makeContents(1);
     const popup = makeContents(42);
     electronMocks.windows.set(host, makeWindow());
@@ -345,7 +352,8 @@ describe('main-owned RSB native popup surfaces', () => {
     expect(hasActiveRsbNativePopupSurfaces()).toBe(false);
   });
 
-  it('disposes a popup that is never claimed by a renderer tab', () => {
+  it.each([false, true])('disposes a popup that is never claimed (opt-in %s)', enabled => {
+    flags.popupGeometry = flags.popupOverlay = enabled;
     vi.useFakeTimers();
     const host = makeContents(1);
     const popup = makeContents(42);
@@ -402,4 +410,126 @@ describe('main-owned RSB native popup surfaces', () => {
     const close = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!;
     expect(close({ sender: host }, { surfaceId })).toEqual({ ok: true });
   });
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])('preserves independent geometry and overlay startup flags (%s, %s)', (popupGeometry, popupOverlay) => {
+    Object.assign(flags, { popupGeometry, popupOverlay });
+    const owner = makeContents(1);
+    owner.getZoomFactor = () => 1.5;
+    const popup = makeContents(2);
+    const win = makeWindow();
+    electronMocks.windows.set(owner, win);
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never);
+    const event = { sender: owner };
+    const claim = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!;
+    const result = claim(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    if (popupGeometry || popupOverlay) expect(result).toMatchObject({ alive: true, popupGeometry, popupOverlay });
+    else expect(result).not.toHaveProperty('popupGeometry');
+
+    const bounds = popupGeometry ? { x: 4.25, y: 8.75, width: 12.5, height: 9.5 } : { x: 4, y: 8, width: 12, height: 9 };
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    expect(update(event, { surfaceId, bounds, visible: true, revision: 1 })).toEqual({ ok: true });
+    const view = electronMocks.views[0];
+    expect(view.visible).toBe(true);
+    expect(view.bounds).toEqual(popupGeometry
+      ? { x: 7, y: 14, width: 18, height: 13 }
+      : { x: 6, y: 12, width: 18, height: 14 });
+  });
+
+  it('does not focus an empty geometry intersection and rejects malformed CSS rectangles', () => {
+    flags.popupGeometry = true;
+    const owner = makeContents(1);
+    const popup = makeContents(2);
+    electronMocks.windows.set(owner, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never);
+    const event = { sender: owner };
+    electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    expect(() => update(event, { surfaceId, revision: 1, visible: true, bounds: { x: NaN, y: 0, width: 1, height: 1 } })).toThrow();
+    update(event, { surfaceId, revision: 2, visible: true, focus: true, bounds: { x: 1201, y: 1, width: 2, height: 10 } });
+    expect(electronMocks.views[0].visible).toBe(false);
+    expect(popup.focus).not.toHaveBeenCalled();
+  });
+
+  it('rejects foreign owners and late geometry after an acknowledged hide', () => {
+    flags.popupOverlay = true;
+    const owner = makeContents(1);
+    const popup = makeContents(2);
+    electronMocks.windows.set(owner, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never);
+    const event = { sender: owner };
+    electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    const bounds = { x: 10, y: 10, width: 20, height: 20 };
+    update(event, { surfaceId, bounds, visible: true, revision: 1 });
+    const view = electronMocks.views[0];
+    view.setBounds.mockClear();
+    expect(update(event, { surfaceId, bounds, visible: false, revision: 3 })).toEqual({ ok: true });
+    expect(view.setBounds).not.toHaveBeenCalled();
+    expect(() => update(event, { surfaceId, bounds, visible: true, revision: 2 })).toThrow();
+    expect(() => update({ sender: makeContents(3) }, { surfaceId, bounds, visible: true, revision: 4 })).toThrow();
+    expect(view.visible).toBe(false);
+  });
+
+  it('does not acknowledge a failed hide', () => {
+    flags.popupOverlay = true;
+    const owner = makeContents(1);
+    const popup = makeContents(2);
+    electronMocks.windows.set(owner, makeWindow());
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never);
+    const event = { sender: owner };
+    electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    const bounds = { x: 10, y: 10, width: 20, height: 20 };
+    update(event, { surfaceId, bounds, visible: true, revision: 1 });
+    const view = electronMocks.views[0];
+    view.setVisible.mockImplementationOnce(() => { throw new Error('hide failed'); });
+    expect(() => update(event, { surfaceId, bounds, visible: false, revision: 2 })).toThrow();
+    expect(() => update(event, { surfaceId, bounds, visible: true, revision: 1 })).toThrow();
+  });
+
+  it('retains a visible popup and its pins after failed detach and close until destruction is confirmed', () => {
+    flags.popupOverlay = true;
+    const owner = makeContents(1);
+    const popup = makeContents(2);
+    const win = makeWindow();
+    electronMocks.windows.set(owner, win);
+    const surfaceId = createRsbNativePopupSurface(owner as never, popup as never)!;
+    attributeRsbNativePopupSurface(surfaceId, { tabId: 'opener' });
+    const event = { sender: owner };
+    electronMocks.handlers.get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!(event, { surfaceId, sessionId: 'session', tabId: 'tab' });
+    const close = electronMocks.handlers.get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!;
+    const update = electronMocks.handlers.get(RSB_NATIVE_POPUP_SET_BOUNDS_CHANNEL)!;
+    const bounds = { x: 10, y: 10, width: 20, height: 20 };
+    update(event, { surfaceId, bounds, visible: true, revision: 1 });
+    const view = electronMocks.views[0];
+    view.setVisible.mockImplementation(() => { throw new Error('hide failed'); });
+    win.contentView.removeChildView.mockImplementation(() => { throw new Error('detach failed'); });
+    vi.mocked(popup.close).mockImplementation(() => { throw new Error('close failed'); });
+
+    try {
+      expect(() => close(event, { surfaceId })).toThrow();
+      expect(() => update(event, { surfaceId, bounds, visible: false, revision: 2 })).toThrow();
+      expect(() => update(event, { surfaceId, bounds, visible: true, revision: 3 })).toThrow();
+      expect(win.children.has(view)).toBe(true);
+      expect(view.visible).toBe(true);
+      expect(hasActiveRsbNativePopupSurfaces()).toBe(true);
+      expect(isRsbNativePopupWebContentsId(popup.id)).toBe(true);
+      for (const unpin of pinReleases) expect(unpin).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      popup.destroyed = true;
+      popup.emit('destroyed');
+    }
+
+    expect(hasActiveRsbNativePopupSurfaces()).toBe(false);
+    expect(isRsbNativePopupWebContentsId(popup.id)).toBe(false);
+    for (const unpin of pinReleases) expect(unpin).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith('tab', popup.id);
+    expect(update(event, { surfaceId, bounds, visible: false, revision: 4 })).toEqual({ ok: true });
+  });
+
 });

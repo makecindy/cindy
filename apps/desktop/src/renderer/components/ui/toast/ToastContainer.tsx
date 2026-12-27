@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 
+import { registerNativeSurfaceOccluder, useNativeSurfaceOccluder } from '@/lib/nativeSurfaceOcclusion';
 import { cn } from '@/lib/utils';
 import { type ToastItem, getToastSnapshot, subscribeToastStore } from '@/lib/toast';
 import { getFileTransferToasts, subscribeFileTransferToasts } from '@/lib/fileTransferToasts';
@@ -18,6 +19,7 @@ function ToastFadeWrapper({
   toastId: string;
   children: React.ReactNode;
 }) {
+  const occluderRef = useNativeSurfaceOccluder<HTMLDivElement>('local');
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -28,7 +30,7 @@ function ToastFadeWrapper({
   const isVisible = mounted && !item.exiting;
 
   return (
-    <div className="max-w-[calc(100%_-_32px)]" data-toast-id={toastId} data-exiting={item.exiting ? 'true' : undefined}>
+    <div ref={occluderRef} className="max-w-[calc(100%_-_32px)]" data-toast-id={toastId} data-exiting={item.exiting ? 'true' : undefined}>
       <div
         className={cn(
           'transition-opacity duration-300 ease-out',
@@ -48,6 +50,13 @@ export function ToastContainer() {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const prevRectsRef = useRef<Map<string, number>>(new Map());
+  const hasTransfers = transfers.length > 0;
+
+  useLayoutEffect(() => {
+    if (!hasTransfers) return;
+    const toast = containerRef.current?.querySelector<HTMLElement>('[data-download-toast]');
+    if (toast) return registerNativeSurfaceOccluder(toast, 'local');
+  }, [hasTransfers]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;

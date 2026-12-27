@@ -9,6 +9,8 @@ import {
   type WebContents,
 } from 'electron';
 
+import { readNativeSurfaceRect, toNativeSurfaceBounds } from '../../shared/nativeSurfaceGeometry.js';
+import { pluginWebContentsViewFlags } from '../cindy-brain/pluginWebContentsViewFlags.js';
 import { selectPersistableFavicon } from '../../shared/faviconPersistence.js';
 import {
   RSB_NATIVE_POPUP_CLAIM_CHANNEL,
@@ -41,6 +43,8 @@ interface SurfaceRecord {
   crash: { reason: string } | null;
   requestedBounds: RsbNativePopupBounds;
   requestedVisible: boolean;
+  boundsRevision: number;
+  closing: { notifyClosed: boolean; detached: boolean } | null;
   openerPinRelease: (() => void) | null;
   popupPinRelease: (() => void) | null;
   claimTimer: ReturnType<typeof setTimeout> | null;
@@ -114,7 +118,43 @@ function resolveViewBounds(record: SurfaceRecord): RsbNativePopupBounds {
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+function usesPopupUpdates(): boolean {
+  return pluginWebContentsViewFlags.popupGeometry || pluginWebContentsViewFlags.popupOverlay;
+}
+
+function applyPopupUpdate(record: SurfaceRecord): { visible: boolean } | null {
+  try {
+    if (record.closing || !record.requestedVisible || record.crash !== null) {
+      record.view.setVisible(false);
+      return { visible: false };
+    }
+    const bounds = pluginWebContentsViewFlags.popupGeometry
+      ? toNativeSurfaceBounds(
+          record.requestedBounds,
+          record.ownerWebContents?.getZoomFactor() ?? 0,
+          record.ownerWindow.getContentBounds(),
+        )
+      : resolveViewBounds(record);
+    if (!bounds) {
+      record.view.setVisible(false);
+      return { visible: false };
+    }
+    record.view.setBounds(bounds);
+    record.view.setVisible(true);
+    return { visible: true };
+  } catch (err) {
+    record.requestedVisible = false;
+    safeCall(undefined, () => record.view.setVisible(false));
+    log.warn('failed to apply native popup update', { surfaceId: record.surfaceId, err });
+    return null;
+  }
+}
+
 function applyVisibility(record: SurfaceRecord): void {
+  if (usesPopupUpdates()) {
+    applyPopupUpdate(record);
+    return;
+  }
   const visible = record.requestedVisible && record.crash === null;
   try {
     record.view.setBounds(resolveViewBounds(record));
@@ -124,18 +164,20 @@ function applyVisibility(record: SurfaceRecord): void {
   }
 }
 
-function detachView(record: SurfaceRecord): void {
+function detachView(record: SurfaceRecord): boolean {
   try {
     if (!record.ownerWindow.isDestroyed()) {
       record.ownerWindow.contentView.removeChildView(record.view);
     }
+    return true;
   } catch {
+    return false;
   }
 }
 
 function cleanupSurface(record: SurfaceRecord, notifyClosed: boolean): void {
   if (surfaces.get(record.surfaceId) !== record) return;
-  if (notifyClosed) {
+  if (record.closing?.notifyClosed ?? notifyClosed) {
     sendEvent(record, { surfaceId: record.surfaceId, type: 'closed' });
   }
   surfaces.delete(record.surfaceId);
@@ -144,12 +186,33 @@ function cleanupSurface(record: SurfaceRecord, notifyClosed: boolean): void {
   record.claimTimer = null;
   record.detachOwnerObservers?.();
   record.detachOwnerObservers = null;
-  detachView(record);
+  if (!record.closing?.detached) detachView(record);
   record.openerPinRelease?.();
   record.popupPinRelease?.();
   record.openerPinRelease = null;
   record.popupPinRelease = null;
   if (record.tabId) registry?.release(record.tabId, record.webContents.id);
+}
+
+function closeSurface(record: SurfaceRecord, notifyClosed: boolean): boolean {
+  if (!usesPopupUpdates()) {
+    cleanupSurface(record, notifyClosed);
+    if (!record.webContents.isDestroyed()) record.webContents.close();
+    return true;
+  }
+
+  const closing = record.closing ??= { notifyClosed, detached: false };
+  record.requestedVisible = false;
+  applyPopupUpdate(record);
+  closing.detached ||= detachView(record);
+  try {
+    if (!record.webContents.isDestroyed()) record.webContents.close();
+  } catch (err) {
+    log.warn('failed to close native popup', { surfaceId: record.surfaceId, err });
+  }
+  if (!closing.detached && !record.webContents.isDestroyed()) return false;
+  cleanupSurface(record, notifyClosed);
+  return true;
 }
 
 function installSurfaceObservers(record: SurfaceRecord): void {
@@ -210,6 +273,8 @@ export function createRsbNativePopupSurface(
     crash: null,
     requestedBounds: { x: 0, y: 0, width: 1, height: 1 },
     requestedVisible: false,
+    boundsRevision: 0,
+    closing: null,
     openerPinRelease: null,
     popupPinRelease: null,
     claimTimer: null,
@@ -223,8 +288,7 @@ export function createRsbNativePopupSurface(
   installSurfaceObservers(record);
   const handleOwnerDestroyed = () => {
     if (surfaces.get(surfaceId) !== record) return;
-    cleanupSurface(record, false);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, false);
   };
   const handleOwnerNavigation = (
     _event: Electron.Event,
@@ -233,8 +297,7 @@ export function createRsbNativePopupSurface(
     isMainFrame: boolean,
   ) => {
     if (!isMainFrame || isSameDocument || surfaces.get(surfaceId) !== record) return;
-    cleanupSurface(record, true);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, true);
   };
   record.detachOwnerObservers = subscribeWebContentsEvents(hostContents,
     ['destroyed', handleOwnerDestroyed, 'once'],
@@ -243,8 +306,7 @@ export function createRsbNativePopupSurface(
   record.claimTimer = setTimeout(() => {
     if (surfaces.get(surfaceId) !== record || record.tabId) return;
     log.warn('disposing unclaimed native popup surface', { surfaceId });
-    cleanupSurface(record, false);
-    if (!popupContents.isDestroyed()) popupContents.close();
+    closeSurface(record, false);
   }, RSB_NATIVE_POPUP_CLAIM_TIMEOUT_MS);
   record.claimTimer.unref?.();
   return surfaceId;
@@ -285,7 +347,7 @@ function claimSurface(
   tabId: string,
 ): RsbNativePopupClaimResult {
   const record = surfaces.get(surfaceId);
-  if (!record || record.webContents.isDestroyed()) return { alive: false };
+  if (!record || record.closing || record.webContents.isDestroyed()) return { alive: false };
   if (record.ownerWebContents && record.ownerWebContents.id !== event.sender.id) {
     throwIpcError('PERMISSION_DENIED', 'native popup surface belongs to another window');
   }
@@ -301,7 +363,14 @@ function claimSurface(
   if (!record.popupPinRelease && registry) {
     record.popupPinRelease = registry.acquirePinLease(tabId);
   }
-  return { alive: true, snapshot: snapshot(record) };
+  return {
+    alive: true,
+    snapshot: snapshot(record),
+    ...(usesPopupUpdates() ? {
+      popupGeometry: pluginWebContentsViewFlags.popupGeometry,
+      popupOverlay: pluginWebContentsViewFlags.popupOverlay,
+    } : {}),
+  };
 }
 
 function isSafeNavigationUrl(raw: string): boolean {
@@ -387,9 +456,32 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     if (raw.focus !== undefined && typeof raw.focus !== 'boolean') {
       throwIpcError('INVALID_PARAMS', 'focus must be boolean');
     }
-    const bounds = parseBounds(raw.bounds);
+    const bounds = pluginWebContentsViewFlags.popupGeometry ? readNativeSurfaceRect(raw.bounds) : parseBounds(raw.bounds);
+    if (!bounds) throwIpcError('INVALID_PARAMS', 'native popup bounds are invalid');
     const record = findSurfaceOwner(event, surfaceId);
     if (!record) return { ok: true };
+    if (usesPopupUpdates()) {
+      attachToOwner(record, event);
+      if (record.ownerWebContents !== event.sender || !record.tabId) {
+        throwIpcError('PERMISSION_DENIED', 'native popup has no current claim');
+      }
+      const revision = raw.revision;
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision <= record.boundsRevision) {
+        throwIpcError('INVALID_PARAMS', 'native popup bounds revision is stale');
+      }
+      if (record.closing && raw.visible) {
+        throwIpcError('NOT_FOUND', 'native popup is closing');
+      }
+      record.boundsRevision = revision;
+      record.requestedBounds = bounds;
+      record.requestedVisible = raw.visible;
+      const applied = applyPopupUpdate(record);
+      if (!applied) throwIpcError('INTERNAL', 'native popup visibility was not applied');
+      if (raw.focus === true && applied.visible && !record.webContents.isDestroyed() && record.ownerWindow.isFocused()) {
+        record.webContents.focus();
+      }
+      return { ok: true };
+    }
     record.requestedBounds = bounds;
     record.requestedVisible = raw.visible;
     applyVisibility(record);
@@ -406,6 +498,7 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     assertTrustedAppRendererEvent(event);
     const raw = requireObject(input, 'native popup command');
     const record = assertSurfaceOwner(event, parseSurfaceId(raw));
+    if (record.closing) throwIpcError('NOT_FOUND', 'native popup is closing');
     const command = requireEnum(
       raw.command,
       ['navigate', 'reload', 'go-back', 'go-forward', 'stop'] as const,
@@ -422,8 +515,7 @@ export function registerRsbNativePopupSurfaceIpc(tabRegistry: TabRegistry): void
     const raw = requireObject(input, 'native popup close');
     const record = findSurfaceOwner(event, parseSurfaceId(raw));
     if (!record) return { ok: true };
-    cleanupSurface(record, false);
-    if (!record.webContents.isDestroyed()) record.webContents.close();
+    if (!closeSurface(record, false)) throwIpcError('INTERNAL', 'native popup close was not confirmed');
     return { ok: true };
   });
 }
