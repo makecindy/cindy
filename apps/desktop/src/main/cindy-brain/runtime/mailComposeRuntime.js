@@ -1486,8 +1486,12 @@ var cindyMail = (function () {
           return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
         }
         let nextBodyHtml = edit.fields.bodyHtml;
-        const attachmentCidPattern = message.mailAttachment.contentId
-          ? new RegExp('<p><img src="cid:' + message.mailAttachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^>]*></p>', 'g')
+        const attachmentCid = message.mailAttachment.contentId?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const attachmentCidPattern = attachmentCid
+          ? new RegExp('<p><img src="cid:' + attachmentCid + '"[^>]*></p>', 'g')
+          : undefined;
+        const attachmentImagePattern = attachmentCid
+          ? new RegExp('<img\\b[^>]*\\bsrc="cid:' + attachmentCid + '"[^>]*>', 'g')
           : undefined;
         if (message.mailAttachment.contentId) {
           const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
@@ -1525,8 +1529,8 @@ var cindyMail = (function () {
             edit.revision = Math.max(previousRevision, edit.savedRevision);
           edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
           if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
-          if (attachmentCidPattern && typeof edit.fields.bodyHtml === 'string')
-            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentCidPattern, '');
+          if (attachmentImagePattern && typeof edit.fields.bodyHtml === 'string')
+            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentImagePattern, '');
           const currentError = edit.error;
           await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };

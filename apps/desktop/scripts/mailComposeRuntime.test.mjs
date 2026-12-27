@@ -2935,7 +2935,11 @@ test('a rejected attachment is removed from a newer edit and does not duplicate 
     mailAttachment: { filename: 'rejected.txt', bytes: 6, contentId: 'cid-rejected' },
   });
   await renderHeld.promise;
-  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  await f.card('change', {
+    ...f.cardValues(),
+    subject: 'New subject',
+    bodyHtml: '<p>Caption <img src="cid:cid-rejected"></p>',
+  });
   releaseWrite.resolve();
   await saving;
   held.shift()();
@@ -2954,6 +2958,7 @@ test('a rejected attachment is removed from a newer edit and does not duplicate 
   await f.advance(2000);
   assert.equal(f.current().attachments.filter((file) => file.filename === 'rejected.txt').length, 1);
   assert.equal(f.current().editor.bodyHtml.includes('cid-rejected'), false);
+  assert.equal(f.current().editor.bodyHtml.includes('Caption'), true);
   assert.equal(f.current().editor.bodyHtml.split('cid-retry').length - 1, 1);
   assert.equal(f.current().headers.subject, 'New subject');
 });
