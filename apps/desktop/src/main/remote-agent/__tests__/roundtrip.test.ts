@@ -69,6 +69,7 @@ import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
 import { buildPiGoogleAiUltraProvider } from '../../maker-host/pi-google-ai-ultra-catalog';
+import { classifyBotFailureReason, isBotFailureAttentionWorthy } from '../../../shared/botFailureReason';
 import { hostedStartOptions } from '../host/service';
 import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
@@ -414,10 +415,14 @@ describe('remote agent round trip', () => {
     });
     const host = createHost(undefined, undefined, input => agent.startSession(hostedStartOptions(input)));
     try {
-      await expect(startRemoteAgentSession('pi', {
+      const start = startRemoteAgentSession('pi', {
         sessionId: 'hosted-ultra', workingDir: project, providerId: native.id, model: 'gemini-4-neon', effort: 'xhigh',
-      }, makeDeps(host))).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      }, makeDeps(host));
+      await expect(start).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
       expect(native.nativeAuth!.assertCurrent).not.toHaveBeenCalled();
+      const reason = classifyBotFailureReason(await start.catch((error: unknown) => error));
+      expect(reason).toBe('missing_config');
+      expect(isBotFailureAttentionWorthy(reason)).toBe(true);
     } finally {
       host.dispose();
     }
