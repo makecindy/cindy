@@ -9338,6 +9338,68 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it('keeps the auto-review denial summary when only an Antigravity task receipt follows it', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason: 'This simulated write exceeds the requested scope.' }));
+    const { session, events } = await open(agent, {
+      providerId: 'acp-plugin:cindy-antigravity-acp:agy:account:demo',
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: 'Preview the task.' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      const task = '11111111-1111-4111-8111-111111111111/task-17';
+      const receipt = [
+        'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.',
+        '', '<SYSTEM_MESSAGE>', '[Message]', 'timestamp=2026-12-01T12:34:56Z', 'sender=' + task,
+        'priority=MESSAGE_PRIORITY_HIGH', 'content=Task id "' + task + '" finished with result:', 'Command exited with code 0.',
+        '</SYSTEM_MESSAGE>', '',
+      ].join('\n');
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'receipt', content: { type: 'text', text: receipt } });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+      expect(events.at(-1)?.data).toMatchObject({
+        result: expect.stringContaining('Cindy Auto-review'), is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED',
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('drops the auto-review denial when a held Antigravity prefix is released as the reply at turn end', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const review = vi.fn(async () => ({ verdict: 'block' as const, reason: 'This simulated write exceeds the requested scope.' }));
+    const { session, events } = await open(agent, {
+      providerId: 'acp-plugin:cindy-antigravity-acp:agy:account:demo',
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: review,
+      mcpServers: [{ type: 'http', name: 'cindy_helper', url: 'http://127.0.0.1:1/mcp', headers: [] }],
+    });
+    try {
+      await session.send({ type: 'user', content: 'Preview the task.' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await agent.requestPermission({
+        toolCall: { toolCallId: 'preview', name: 'mcp__cindy_helper__call_tool', rawInput: { name: 'send_to_session' } },
+        options: PERMISSION_OPTIONS,
+      });
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text: 'user' } });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+      const done = events.at(-1)?.data as AcpRecord;
+      expect(done).toMatchObject({ result: 'user' });
+      expect(done.is_error).toBeUndefined();
+      expect(done.reason).toBeUndefined();
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([
     {
       name: 'auto-block-model',

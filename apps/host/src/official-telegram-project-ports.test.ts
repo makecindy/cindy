@@ -88,7 +88,7 @@ test('the official runtime installs owner project ports while running and withdr
 
 test('installed project ports are released by reference', () => {
   const deps = {
-    workspaces: () => ({}), syncWorkspaces: async () => {}, routePorts: {} as never,
+    workspaces: () => ({}), removedProjects: () => ({}), syncWorkspaces: async () => {}, loadCatalog: async () => null, routePorts: {} as never,
     listProviders: async () => [], isCurrent: () => true, assertCurrent() {}, log: { warn() {} },
   };
   const older = createHostImProjectPorts(deps);

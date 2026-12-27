@@ -31,11 +31,13 @@ const h = vi.hoisted(() => ({
   invalidateUsage: vi.fn(),
   clearCooling: vi.fn(async () => undefined),
   harnesses: [] as Array<Record<string, unknown>>,
+  ownerKey: 'owner-a:1',
+  onUsageRead: undefined as (() => Promise<void> | void) | undefined,
 }));
 
 vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => 'owner',
-  activeOwnerScopeKey: () => 'owner-a:1',
+  activeOwnerScopeKey: () => h.ownerKey,
   getDataOwnerLifetime: () => h.lifetime,
   isAppSessionBoundaryPending: () => false,
   getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
@@ -47,15 +49,17 @@ vi.mock('../../ownerContext.js', () => ({
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
-  return { desktopMakerLogger: logger };
+  return { desktopMakerLogger: logger, createMakerLogger: () => logger };
 });
 vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
-  createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T; normalize: (raw: unknown) => T }) => {
-    const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(options.defaults));
+  createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T | (() => T); normalize: (raw: unknown) => T }) => {
+    const readDefault = (): T => (typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
+    const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(readDefault()));
     return {
       read,
       invalidateIfChanged() {},
+      onChanged: () => () => {},
       writePatch(patch: Partial<T>) {
         h.files.set(options.filePath(), options.normalize({ ...read(), ...patch }));
       },
@@ -79,6 +83,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses, onChange: () => () => {} }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
   readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
+    await h.onUsageRead?.();
     const id = dir ? path.basename(dir) : 'default';
     const usage = h.usage.get(id);
     const fallback = h.usageFallback.get(id);
@@ -109,6 +114,7 @@ const {
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
+  readBoundPluginEngineBelowReserve,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -853,6 +859,7 @@ describe('plugin engine account pool', () => {
         pluginEngine: readPluginEngineModelCatalog,
         shareLabel: () => undefined, listProviders: async () => [],
         read: () => ({ models: ['fixed'], providerModels: ['fixed'], memberBudget: null, memberTokenLimit: null }),
+        readInheritedReserve: () => 0,
         save, afterSaved: async () => {},
       },
       () => { if (!current) throw new Error('scope changed'); },
@@ -4328,5 +4335,72 @@ describe('plugin engine account model snapshots', () => {
       expect(getCachedPluginHarnessModels(ENGINE)).toEqual([]);
     });
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+  });
+
+  it('skips plugin engine accounts at or below reservePercent and detects bound below-reserve accounts', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const now = Date.now();
+    const future = now + 3_600_000;
+    h.usage.set(A, { updatedAt: now, windows: [{ label: '5h', remainingPercent: 5, windowMinutes: 300, resetsAt: future }] });
+    h.usage.set(B, { updatedAt: now, windows: [{ label: '5h', remainingPercent: 50, windowMinutes: 300, resetsAt: future }] });
+
+    const picked = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-pick'], { reservePercent: 10 });
+    expect(picked?.accountId).toBe(B);
+    await picked!.bind(['task:reserve-pick']);
+    picked!.release();
+
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(false);
+
+    h.usage.set(A, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 60, windowMinutes: 300, resetsAt: future }] });
+    h.usage.set(B, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 50, windowMinutes: 300, resetsAt: future }] });
+    resetPluginEngineAccountsRuntimeForTests();
+    const initialA = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { reservePercent: 10 });
+    expect(initialA?.accountId).toBe(A);
+    await initialA!.bind(['task:reserve-rebind']);
+    initialA!.release();
+
+    h.usage.set(A, { updatedAt: now + 2, windows: [{ label: '5h', remainingPercent: 5, windowMinutes: 300, resetsAt: future }] });
+    resetPluginEngineAccountsRuntimeForTests();
+    const rebound = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { resuming: false, reservePercent: 10 });
+    expect(rebound?.accountId).toBe(B);
+    rebound!.release();
+
+    h.usage.set(B, { updatedAt: now + 3, windows: [{ label: '5h', remainingPercent: 8, windowMinutes: 300, resetsAt: future }] });
+    h.invalidateUsage.mockClear();
+    resetPluginEngineAccountsRuntimeForTests();
+
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-rebind'], { resuming: false, reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-all'], { reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [], { routedAccountId: A, reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(true);
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 0)).resolves.toBe(false);
+  });
+
+  it('rejects unpooled hosted plugin startup when owner changes during the reserve probe', async () => {
+    const unpooledEngine = 'unpooled-plugin:harness';
+    const unpooledProvider = `acp-plugin:${unpooledEngine}`;
+    h.harnesses = [{ key: unpooledEngine, ghostId: 'unpooled-plugin', harnessId: 'harness', name: 'Unpooled', protocol: 'acp', reportsUsage: true }];
+    h.files.clear();
+    resetPluginEngineAccountsRuntimeForTests();
+    const startSession = vi.fn(async () => ({ id: 'should-not-start', close: async () => {} }));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    h.onUsageRead = () => { h.ownerKey = 'owner-b:2'; };
+    try {
+      await expect(agent.startSession({
+        sessionId: 'unpooled-owner-race',
+        providerId: unpooledProvider,
+        model: 'flash',
+        subscriptionReservePercent: 20,
+        deviceHosted: { workingDir: '/controller' },
+      } as StartSessionOptions)).rejects.toThrow('Subscription account owner changed');
+      expect(startSession).not.toHaveBeenCalled();
+    } finally {
+      h.onUsageRead = undefined;
+      h.ownerKey = 'owner-a:1';
+    }
   });
 });
