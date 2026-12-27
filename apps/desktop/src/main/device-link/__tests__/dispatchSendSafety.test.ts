@@ -32,6 +32,7 @@ import {
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
 import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { isAgentSelectableModel, unifiedModelEntries, type ProviderView } from '@cindy/model-providers';
 import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { setControllerPlatform } from '../controllerPlatform';
 import * as appSession from '../../appSessionState.js';
@@ -1428,6 +1429,125 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
       wireModelId: 'upstream/route-0',
       defaults: {},
     });
+  });
+
+  it('maker:provider:list 二级精简保留 group 与最小 magpie discoveredSource，不破坏自定义别名筛选与能力组排除', () => {
+    const interfaces = Array.from({ length: 6 }, (_, i) => ({
+      profileId: `profile-${i}`,
+      providerId: 'custom-relay',
+      revision: 'v1',
+      api: 'openai-completions',
+      wireModelId: `upstream/route-${i}`,
+      route: { baseUrl: 'https://relay.example.com/v1/extra-routing-path', wireProtocol: 'openai-chat' },
+      defaults: {},
+      compatibility: ['openai-chat', 'openai-responses'],
+      preferred: i === 0,
+    }));
+    const verboseMagpieSource = {
+      kind: 'magpie' as const,
+      providerId: 'upstream-openai',
+      label: 'Verbose Magpie Display Label '.repeat(20),
+      discoveredName: 'Verbose Discovered Name',
+      snapshotId: 'snap-12345',
+    };
+    const models = [
+      {
+        id: 'flux-image-x',
+        name: 'Flux Chat Alias',
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        discoveredSource: verboseMagpieSource,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      {
+        id: 'myembeddingbot',
+        name: 'Embedding Bot Chat Alias',
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      {
+        id: 'seedream-5',
+        name: 'Non-Chat Capability Model',
+        group: 'other',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      },
+      ...Array.from({ length: 1197 }, (_, index) => ({
+        id: `relay/chat-${index}`,
+        name: `Relay Chat ${index}`,
+        group: 'custom:relay',
+        defaultEnabled: true,
+        contextWindow: 128_000,
+        efforts: [],
+        defaultEffort: null,
+        selectedInterface: interfaces[0],
+        availableInterfaces: interfaces,
+      })),
+    ];
+    const catalog = {
+      providers: [{
+        id: 'custom-relay',
+        name: 'Custom Relay',
+        source: 'user',
+        connected: true,
+        agents: ['pi'],
+        auth: { method: 'apiKey' },
+        routing: { pi: { upstream: 'https://relay.example.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-chat' } },
+        models: { pi: models },
+      }],
+    };
+    expect(Buffer.byteLength(JSON.stringify(catalog))).toBeGreaterThan(MAX_FRAME_BYTES);
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
+      throw tooLarge();
+    });
+    const client = mkClient({ sendInvokeResult });
+
+    const outcome = __testing.sendInvokeResultSafe(
+      client as never,
+      'android-phone',
+      'req-stage2-groups',
+      { ok: true, result: catalog },
+      'maker:provider:list',
+      [],
+    );
+
+    expect(outcome).toBe(true);
+    expect(sendInvokeResult).toHaveBeenCalledTimes(2);
+    const resent = sendInvokeResult.mock.calls[1][2] as InvokeResultPayload;
+    expect(resent.ok).toBe(true);
+    if (!resent.ok) return;
+    const providers = (resent.result as { providers: ProviderView[] }).providers;
+    const compacted = providers[0].models.pi ?? [];
+    expect(compacted).toHaveLength(1200);
+    expect(compacted[0]).not.toHaveProperty('availableInterfaces');
+    expect(compacted[0].group).toBe('custom:relay');
+    expect(compacted[0].discoveredSource).toEqual({ kind: 'magpie', providerId: 'upstream-openai' });
+    expect(compacted[1].group).toBe('custom:relay');
+    expect(compacted[2].group).toBe('other');
+    expect(isAgentSelectableModel(compacted[0], { userProvider: true })).toBe(true);
+    expect(isAgentSelectableModel(compacted[1], { userProvider: true })).toBe(true);
+    expect(isAgentSelectableModel(compacted[2], { userProvider: true })).toBe(false);
+
+    const entries = unifiedModelEntries({ providers });
+    expect(entries).toHaveLength(1199);
+    const fluxEntry = entries.find((entry) => entry.modelId === 'flux-image-x');
+    expect(fluxEntry?.group).toBe('custom:relay');
+    expect(fluxEntry?.enginePreferenceId).toBe(JSON.stringify(['magpie-route', 'flux-image-x']));
+    expect(entries.some((entry) => entry.modelId === 'myembeddingbot')).toBe(true);
+    expect(entries.some((entry) => entry.modelId === 'seedream-5')).toBe(false);
   });
 
   it('maker:model-catalog:read 代理 maker:provider:list 抛 PAYLOAD_TOO_LARGE → 触发同样目录压缩并重发 ok:true', () => {

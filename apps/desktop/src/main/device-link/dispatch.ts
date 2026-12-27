@@ -6352,13 +6352,21 @@ function compactRemoteProviderModel(model: unknown, dropOptionalMetadata: boolea
   } = stripLocalOnlyCatalogModelFields(model as Record<string, unknown>);
   if (dropOptionalMetadata) {
     delete rest.availableInterfaces;
-    delete rest.discoveredSource;
     delete rest.discoveredCost;
     delete rest.cost;
     delete rest.modalities;
     delete rest.nativeApis;
-    delete rest.group;
     delete rest.family;
+    if (rest.discoveredSource && typeof rest.discoveredSource === 'object' && !Array.isArray(rest.discoveredSource)) {
+      const source = rest.discoveredSource as Record<string, unknown>;
+      if (source.kind === 'magpie' && typeof source.providerId === 'string' && source.providerId.trim().length > 0) {
+        rest.discoveredSource = { kind: 'magpie', providerId: source.providerId };
+      } else {
+        delete rest.discoveredSource;
+      }
+    } else {
+      delete rest.discoveredSource;
+    }
     if (rest.selectedInterface && typeof rest.selectedInterface === 'object' && !Array.isArray(rest.selectedInterface)) {
       const iface = rest.selectedInterface as Record<string, unknown>;
       rest.selectedInterface = {
