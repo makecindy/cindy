@@ -17,6 +17,7 @@ const CLEARED_MARKER = JSON.stringify({ v: 1, cleared: true });
 export interface PersistedLocalComposerDraftPendingClear {
   reason: ComposerDraftClearReason;
   clearedAt: number;
+  gestureAt?: number;
 }
 
 interface StoredComposerDraft {
@@ -65,6 +66,9 @@ function parseStoredPendingClear(
         ? candidate.reason
         : 'manual',
     clearedAt: candidate.clearedAt,
+    ...(typeof candidate.gestureAt === 'number' && Number.isFinite(candidate.gestureAt)
+      ? { gestureAt: candidate.gestureAt }
+      : {}),
   };
 }
 
@@ -343,6 +347,7 @@ export interface PersistedRemoteComposerDraftPendingClear {
   reason: ComposerDraftClearReason;
   baseRevision?: number;
   clearedAt: number;
+  gestureAt?: number;
 }
 
 export interface PersistedRemoteComposerDraftSnapshot {
@@ -409,6 +414,9 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
               ? { baseRevision: Math.floor(rawClear.baseRevision) }
               : {}),
             clearedAt: rawClear.clearedAt,
+            ...(typeof rawClear.gestureAt === 'number' && Number.isFinite(rawClear.gestureAt)
+              ? { gestureAt: rawClear.gestureAt }
+              : {}),
           }
         : undefined;
     const pendingRemovedAttachmentIds = Array.isArray(parsed.pendingRemovedAttachmentIds)
@@ -470,6 +478,8 @@ export function writePersistedRemoteComposerDraft(
             current.pendingClear?.reason === snapshot.pendingClear?.reason &&
             current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
             current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
+            (current.pendingClear?.gestureAt ?? current.pendingClear?.clearedAt) ===
+              (snapshot.pendingClear?.gestureAt ?? snapshot.pendingClear?.clearedAt) &&
             currentRemovedAttachmentIds.length === nextRemovedAttachmentIds.length &&
             currentRemovedAttachmentIds.every((id, index) => id === nextRemovedAttachmentIds[index]);
           if (

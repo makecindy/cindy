@@ -135,6 +135,7 @@ interface PendingRemoteClearEntry {
   reason: ComposerDraftClearReason;
   baseRevision?: number;
   clearedAt: number;
+  gestureAt?: number;
   latestRecord?: ComposerDraftRecord;
   request?: Promise<boolean>;
 }
@@ -799,6 +800,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                 ? { baseRevision: pendingClear.baseRevision }
                 : {}),
               clearedAt: pendingClear.clearedAt,
+              ...(pendingClear.gestureAt !== undefined
+                ? { gestureAt: pendingClear.gestureAt }
+                : {}),
             },
           }
         : {}),
@@ -1832,7 +1836,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           sessionKey: pending.sessionKey,
           reason: pending.reason,
           ...(pending.baseRevision !== undefined ? { baseRevision: pending.baseRevision } : {}),
-          updatedAt: pending.clearedAt,
+          updatedAt: pending.gestureAt ?? pending.clearedAt,
         },
       );
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
@@ -2550,6 +2554,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             snapshot.pendingClear.baseRevision ??
             (snapshot.revision > 0 ? snapshot.revision : (lastRevisionByKey.get(revKey) ?? 0)),
           clearedAt: snapshot.pendingClear.clearedAt,
+          ...(snapshot.pendingClear.gestureAt !== undefined
+            ? { gestureAt: snapshot.pendingClear.gestureAt }
+            : {}),
         });
       }
       if (snapshot.pendingRemovedAttachmentIds?.length) {
@@ -2645,6 +2652,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                   reason: item.pendingClear.reason,
                   baseRevision,
                   clearedAt: pendingClearAt,
+                  ...(item.pendingClear.gestureAt !== undefined
+                    ? { gestureAt: item.pendingClear.gestureAt }
+                    : {}),
                 });
                 pendingRemoteRemovedByKey.delete(key);
               }
@@ -4038,12 +4048,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               ? {
                   reason: localPendingClear.reason,
                   clearedAt: localPendingClear.clearedAt,
+                  ...(localPendingClear.gestureAt !== undefined
+                    ? { gestureAt: localPendingClear.gestureAt }
+                    : {}),
                   baseRevision: lastRevisionByKey.get(revKey) ?? baseRevisionFromSnapshot ?? 0,
                 }
               : snapshotPendingClear
                 ? {
                     reason: snapshotPendingClear.reason,
                     clearedAt: snapshotPendingClear.clearedAt,
+                    ...(snapshotPendingClear.gestureAt !== undefined
+                      ? { gestureAt: snapshotPendingClear.gestureAt }
+                      : {}),
                     baseRevision:
                       snapshotPendingClear.baseRevision ?? lastRevisionByKey.get(revKey) ?? baseRevisionFromSnapshot ?? 0,
                   }
@@ -4069,6 +4085,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
                 reason: handoffClear.reason,
                 ...(handoffClear.baseRevision !== undefined ? { baseRevision: handoffClear.baseRevision } : {}),
                 clearedAt: handoffClear.clearedAt,
+                ...(handoffClear.gestureAt !== undefined ? { gestureAt: handoffClear.gestureAt } : {}),
               });
               pendingRemoteRemovedByKey.delete(key);
             }
@@ -4706,6 +4723,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const pendingClear: PersistedLocalComposerDraftPendingClear = {
         reason,
         clearedAt: pendingClearAt,
+        ...(pendingClearAt !== clearedAt ? { gestureAt: clearedAt } : {}),
       };
       let pendingClearReplay: PendingOwnershipDraft | undefined;
       if (pendingSnapshot) {
