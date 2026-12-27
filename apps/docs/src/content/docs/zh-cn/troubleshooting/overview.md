@@ -25,8 +25,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-27
-verifiedRevision: 8cf0b0f2ea6a3325ac8ed91537a0e0c8b7a48201
+verified: 2026-12-21
+verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
