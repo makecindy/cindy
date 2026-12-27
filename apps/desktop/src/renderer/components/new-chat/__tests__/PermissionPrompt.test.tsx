@@ -30,6 +30,22 @@ import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
 
+it('requires a loaded group picture for the current request before allowing once', () => {
+  const onRespond = vi.fn();
+  const request = { ...permission(), toolName: 'cindy.group.avatar', input: { preview: 'data:image/jpeg;base64,' + 'YQ=='.repeat(200) } };
+  const { rerender } = render(<PermissionPrompt permission={request} onRespond={onRespond} />);
+  const allow = () => screen.getByRole('button', { name: /allowOnce/ });
+  expect(allow().hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByText('newChat.permissionPrompt.viewAll')).toBeNull();
+  const picture = screen.getByRole('img');
+  expect(picture.getAttribute('src')).toBe(request.input.preview);
+  fireEvent.load(picture);
+  fireEvent.click(allow());
+  expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow', updatedInput: { groupAvatarPreview: 'req-1' } });
+  rerender(<PermissionPrompt permission={{ ...request, requestId: 'req-2' }} onRespond={onRespond} />);
+  expect(allow().hasAttribute('disabled')).toBe(true);
+});
+
 const bashRule = {
   type: 'addRules',
   rules: [{ toolName: 'Bash', ruleContent: 'curl:*' }],

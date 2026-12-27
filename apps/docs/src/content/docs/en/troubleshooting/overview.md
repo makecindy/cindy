@@ -41,6 +41,8 @@ Copy the code from the message and search this site, or open the [error code ref
 - **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
 - **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry. If your phone says that Pi timed out while resuming the task and the message is still queued, tap **Retry Send** to retry the original message at the front of the queue.
 
+In a cloud group that supports group pictures, owners and admins can quote an image or pick one they just generated and ask the group assistant or their own buddy to set it as the group picture. Review the centered crop and allow the change once. Canceling or letting the request expire keeps the original picture. This is unavailable in legacy local groups or through another member’s buddy.
+
 If the built-in group assistant reports that no model is available, the member who sent the request can check their **Execution computer** in group settings. On that computer, choose an available model or smart route in **New task**, then mention the assistant in a new topic. Existing topics can reuse their original task. If an invited buddy failed, ask its owner to check the model in buddy settings.
 
 When you ask a buddy to post in a group and mention another buddy, a successful send confirms that the message was posted. If Cindy can’t confirm whether the other buddy started work, check the original group message for a reply or failure notice before sending it again.
