@@ -1217,6 +1217,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let verifiedPiContextTokens: number | undefined;
       let modelWindowContextNeedsProtection = false;
       let modelWindowRebuilt = false;
+      let verifiedScheduledPiRefresh = false;
       let ownerPiFinalWindow = false;
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
@@ -1408,17 +1409,24 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           assertRuntimeOwnerCurrent();
           if (isSessionInTurn(sessionId)) return deferLockedSelection();
         }
+        const inTurn = isSessionInTurn(sessionId);
+        verifiedScheduledPiRefresh = piConfigurationRefresh && !runtimeRouteChanged && !inTurn &&
+          internalOptions.routeChangeAttribution?.by === 'scheduler' && !unattendedWindowRebuild &&
+          localWindowRebuild && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && !isDeviceLinkInvoke() &&
+          piPreview?.action === 'hot' && piPreview.windowVerified &&
+          modelSwitchPreservesContextWindow(verifiedCurrentWindow, piPreview.targetContextWindow) &&
+          modelSwitchPreservesContextWindow(verifiedCurrentWindow, verifiedTargetWindow);
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
           model,
           providerId: targetRouteProviderId ?? null,
           currentFastMode: getSessionFastMode(sessionId),
           gate: {
-            inTurn: isSessionInTurn(sessionId),
+            inTurn,
             isRemote: !!runtimeStatus.remoteHostId || modelSelectionOrigin === 'scoped' ||
               (!ownerWindowRebuild && !internalOptions.applyingUserSelectionOnSend && isDeviceLinkInvoke()),
             agentKind: runtimeAgentKind,
-            runtimeRouteChanged: runtimeRouteChanged || piConfigurationRefresh,
+            runtimeRouteChanged: runtimeRouteChanged || (piConfigurationRefresh && !verifiedScheduledPiRefresh),
             verifiedTargetWindow: recoveringMissingCustomConnection ? strictRecoveryTargetWindow : verifiedTargetWindow,
             verifiedCurrentWindow,
             contextTokensKnown,
@@ -1855,7 +1863,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               assertSessionCloseSupported: (piTargetWindow) => {
-                if (verifiedPiContextTokens !== undefined) {
+                if (verifiedPiContextTokens !== undefined || verifiedScheduledPiRefresh) {
                   rejectUnknownUsage('Pi cannot verify the replacement window before retiring the current runtime');
                 }
                 if (runtimeAgentKind !== 'pi' || runtimeRouteChanged || piConfigurationRefresh || !runtimeStatus.sdkSessionId) return;
