@@ -860,10 +860,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     noteQueuedWrite(sessionId, writeChain);
   }
 
-  function isAgentTaskMessage(sessionId: string, body: CreateDbMessageBody): boolean {
-    return Boolean(body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId));
-  }
-
   function canStoreAfterReportedFailure(
     sessionId: string,
     body: CreateDbMessageBody,
@@ -872,7 +868,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (body.role === 'assistant') return settledText;
     if (body.role !== 'tool_use' && body.role !== 'tool_result') return true;
     if (getSessionDbAgentKind(sessionId) === 'pi') return false;
-    if (isAgentTaskMessage(sessionId, body)) return false;
+    if (body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId)) return false;
     if (body.role === 'tool_use') return true;
     if (body.toolUseId && backgroundBashToolUseIdsBySession.get(sessionId)?.has(body.toolUseId)) return false;
     return typeof body.agentMeta?.toolResultIsError === 'boolean';
@@ -887,22 +883,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): void {
     const stamped = withAgentKindStamp(sessionId, body);
     const skipExistingLookup = canStoreAfterReportedFailure(sessionId, body, settledText);
-    const agentCallId = isAgentTaskMessage(sessionId, body) && getSessionDbAgentKind(sessionId) !== 'pi'
-      ? body.toolUseId
-      : undefined;
-    const unstoredCalls = unstoredAgentCallsBySession.get(sessionId) ?? new Set<string>();
-    if (agentCallId && body.role === 'tool_use') {
-      unstoredAgentCallsBySession.set(sessionId, unstoredCalls.add(agentCallId));
-    }
     enqueueWrite(sessionId, label, async (ownerScope) => {
-      if (
-        agentCallId && body.role === 'tool_result' && unstoredCalls.has(agentCallId) &&
-        !(await findVisibleToolUseMessageByAliases(sessionId, [agentCallId]))
-      ) {
-        throw new Error('Subagent call was not stored');
-      }
       const result = await createVisibleDbMessage(sessionId, stamped, ownerScope, skipExistingLookup);
-      if (agentCallId && body.role === 'tool_use') unstoredCalls.delete(agentCallId);
       onPersisted?.();
       return result;
     });
@@ -1111,7 +1093,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const updatableToolUsePersistIdBySession = new Map<string, Map<string, string>>();
   const agentTaskToolUsePersistIdBySession = new Map<string, Map<string, string>>();
   const backgroundBashToolUseIdsBySession = new Map<string, Set<string>>();
-  const unstoredAgentCallsBySession = new Map<string, Set<string>>();
   type AgentTaskHistoryPatch = { agentTaskStatus?: AgentTaskTerminalStatus; observedThinking?: string | null };
   const pendingAgentTaskMetaBySession = new Map<string, Map<string, AgentTaskHistoryPatch>>();
   const lastTaskThinkingBySession = new Map<string, Map<string, string | null>>();
@@ -1122,7 +1103,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function clearAgentTaskPersistState(sessionId: string): void {
     agentTaskToolUsePersistIdBySession.delete(sessionId);
     backgroundBashToolUseIdsBySession.delete(sessionId);
-    unstoredAgentCallsBySession.delete(sessionId);
     pendingAgentTaskMetaBySession.delete(sessionId);
     lastTaskThinkingBySession.delete(sessionId);
     agentTaskPersistScopeBySession.delete(sessionId);
