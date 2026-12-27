@@ -25,8 +25,6 @@ export async function saveMediaUrlToPhone(
   url: string,
   mimeType: string | undefined,
   fileName: string,
-  // Android Save As accepts remote-media-share/<id>/<name>. Without a signal,
-  // HTTP shares use an extra direct-downloads directory.
   signal: AbortSignal = new AbortController().signal,
 ): Promise<NativeFileSaveOutcome> {
   const saveMethod = nativeFileSave();
