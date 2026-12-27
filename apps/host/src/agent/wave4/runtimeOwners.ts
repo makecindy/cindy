@@ -1955,10 +1955,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return entry?.retryAttachment ? entry.retryAttachment(groupId, mediaId, name, check) : Promise.resolve(null);
     },
     onChanged: groupId => { input.groupEntry()?.emitChanged?.(groupId); },
-    onReadStateChanged: (groupId, body, reply, shouldPublish) => {
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => {
       const entry = input.groupEntry();
-      if (entry?.noteReadState) return entry.noteReadState(groupId, body, reply, shouldPublish);
-      if (shouldPublish?.() !== false) entry?.emitChanged?.(groupId);
+      if (entry?.noteReadState) return entry.noteReadState(groupId, body, reply, shouldPublish, options);
+      if (!options?.emitOnlyIfChanged && shouldPublish?.() !== false) entry?.emitChanged?.(groupId);
     },
     onAttachmentsChanged: (groupId, attachments) => { input.cloudChat?.publishAttachments?.(groupId, attachments); },
     onCleanupDetachedRoom: async groupId => { await input.groupEntry()?.cleanupDetachedRoom?.(groupId); },

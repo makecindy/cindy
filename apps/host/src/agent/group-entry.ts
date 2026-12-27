@@ -234,14 +234,38 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     clearGroupReads(id);
     ports.changed?.(id);
   };
+  const readSyncPayload = (s: Snapshot | undefined, room: string) => {
+    if (!s || s.room.id !== room) return undefined;
+    const main = s.reads?.find(entry => entry.thread_key === 'main');
+    if (!main || !/^\d{1,30}$/.test(main.read_seq) || BigInt(main.read_seq) <= 0n) return undefined;
+    const markedUnread = (main as { marked_unread?: unknown }).marked_unread;
+    return {
+      body: { readSeq: main.read_seq } as Record<string, unknown>,
+      reply: {
+        readSeq: main.read_seq,
+        ...(typeof main.following === 'boolean' ? { following: main.following } : {}),
+        ...(typeof main.muted === 'boolean' ? { muted: main.muted } : {}),
+        ...(typeof markedUnread === 'boolean' ? { markedUnread } : {}),
+        ...(main.notification_scope === 'all' || main.notification_scope === 'mentions' || main.notification_scope === null
+          ? { notificationScope: main.notification_scope }
+          : {}),
+      },
+    };
+  };
   const noteReadState = async (
     id: string,
     body: Record<string, unknown>,
     reply: unknown,
     shouldPublish?: () => boolean,
+    options?: { emitOnlyIfChanged?: boolean },
   ): Promise<void> => {
-    const active = roomHistory && followedHistory(roomHistory.self);
+    let active = roomHistory && followedHistory(roomHistory.self);
+    if (!active && !ports.profileHeld() && historyStore && shouldPublish?.() !== false && roomHistory?.sameOwner()) {
+      const person = roomHistory.person;
+      if (openRoomHistory(person, historyStore)) active = followedHistory(person.self);
+    }
     const isCurrent = () => !!active && active.current() && !ports.profileHeld() && active.key === historyKey(active.self);
+    if (options?.emitOnlyIfChanged && !active) return;
     if (active) {
       const ordinary = body.following === undefined && body.muted === undefined
         && body.markedUnread === undefined && body.notificationMode === undefined
@@ -255,7 +279,13 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           : requested;
         const readSeq = !threadRootId && BigInt(replied) > BigInt(requested) ? requested : replied;
         const key = threadRootId ?? 'main';
-        const hadEntry = active.value.committedSnapshot<Snapshot>(id)?.reads?.some(item => item.thread_key === key) === true;
+        const committed = active.value.committedSnapshot<Snapshot>(id);
+        const existing = committed?.reads?.find(item => item.thread_key === key);
+        if (options?.emitOnlyIfChanged && existing && /^\d{1,30}$/.test(existing.read_seq)
+          && BigInt(existing.read_seq) >= BigInt(readSeq)) {
+          return;
+        }
+        const hadEntry = existing !== undefined;
         const validNotificationScope = row?.notificationScope === 'all'
           || row?.notificationScope === 'mentions'
           || row?.notificationScope === null;
@@ -268,7 +298,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           muted: typeof row?.muted === 'boolean' ? row.muted : false,
           ...(typeof row?.markedUnread === 'boolean' ? { markedUnread: row.markedUnread } : {}),
           ...(validNotificationScope ? { notificationScope: row.notificationScope } : {}),
-        }, true).catch(() => false);
+        }, true, !committed).catch(() => false);
+        if (options?.emitOnlyIfChanged && !applied) return;
         if ((!applied || (!hadEntry && !hasPreferences)) && isCurrent()) active.value.invalidate(id, true);
       } else {
         active.value.invalidate(id, true);
@@ -278,7 +309,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     if (active && !isCurrent()) return;
     emitChanged(id);
   };
-  let roomHistory: { key: string; self: string; person: Identity; current: () => boolean; value: ChatHistory } | undefined;
+  let roomHistory: { key: string; self: string; person: Identity; current: () => boolean; sameOwner: () => boolean; value: ChatHistory } | undefined;
   const departures = new Set<(room: string) => void>();
   const historyKey = (self: string) =>
     JSON.stringify([activeOwnerScopeKey(), ports.endpoint?.() ?? null, self, authGeneration, ports.profileHoldGeneration()]);
@@ -1047,6 +1078,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const key = historyKey(person.self);
     if (roomHistory?.key !== key || !roomHistory.current()) {
       const current = captureScope();
+      const sameOwner = captureScope(false);
       const backing = store(endpoint, person.self, person.self, current);
       const guarded: ChatHistoryStore = {
         read: room => backing.read(room),
@@ -1056,7 +1088,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
           return backing.write(room, state, delta);
         },
       };
-      roomHistory = { key, self: person.self, person, current, value: createChatHistory({
+      roomHistory = { key, self: person.self, person, current, sameOwner, value: createChatHistory({
         api: route => request(route), store: guarded, current,
         newGeneration: randomUUID, readerId: person.self, coalesceWrites: true,
       }) };
@@ -1173,17 +1205,38 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
 
   function management(person: Identity, profiles: Awaited<ReturnType<typeof readLocalProfiles>> = []) {
     const statuses = new Map(profiles.map(profile => [profile.id, profile.status]));
-    return createChatGroupManagement({
-      request, snapshot, recentSnapshot: snapshot, cachedSnapshot: () => undefined, selfId: () => person.self,
+    let lastSnapshot: Snapshot | undefined;
+    let wroteReadState = false;
+    const readSnapshot = async (id: string) => {
+      const value = await snapshot(id);
+      lastSnapshot = value;
+      return value;
+    };
+    const core = createChatGroupManagement({
+      request, snapshot: readSnapshot, recentSnapshot: readSnapshot, cachedSnapshot: () => undefined, selfId: () => person.self,
       selfDeviceId: () => person.selfDeviceId, assistantActorId: () => person.assistant,
       actors: () => [...person.directory.values()], localStatus: actor => statuses.get(actor.externalId),
       capabilities: () => ({ ...person.capabilities, groupAssistant: execution?.current() === true && person.assistant !== null }),
       async writeReadState(id, body) {
+        wroteReadState = true;
         const result = await request(`/conversations/${id}/read`, 'POST', body);
         await noteReadState(id, body, result);
         return result;
       },
     });
+    return {
+      ...core,
+      async manage(room: string, action: Parameters<typeof core.manage>[1]) {
+        lastSnapshot = undefined;
+        wroteReadState = false;
+        const result = await core.manage(room, action);
+        if (action.type === 'read' && !wroteReadState) {
+          const synced = readSyncPayload(lastSnapshot, room);
+          if (synced) await noteReadState(room, synced.body, synced.reply, undefined, { emitOnlyIfChanged: true });
+        }
+        return result;
+      },
+    };
   }
 
   async function updateNativeRoom(input: ReturnType<typeof groupUpdateInput.parse>) {

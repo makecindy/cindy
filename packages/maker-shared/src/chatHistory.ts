@@ -766,7 +766,7 @@ export function createChatHistory(input: {
         ?? coveredPage(state, query) ?? await fetchPage<M>(room, state, key);
       return ids.map(id => state.messages[id] as M);
     }),
-    readState: (room: string, value: unknown, sequenceOnly = false): Promise<boolean> => serial(room, async () => {
+    readState: (room: string, value: unknown, sequenceOnly = false, restoreIfMissing = false): Promise<boolean> => serial(room, async () => {
       const values = Array.isArray(value) ? value : [value];
       if (!values.length || values.some(item => !item || typeof item !== 'object')) return false;
       const reads = values as Record<string, unknown>[];
@@ -775,8 +775,9 @@ export function createChatHistory(input: {
         || (read.threadRootId !== null && (typeof read.threadRootId !== 'string' || !read.threadRootId))
         || typeof read.following !== 'boolean' || typeof read.muted !== 'boolean'
         || (read.markedUnread !== undefined && typeof read.markedUnread !== 'boolean'))) return false;
-      const state = states.get(room);
+      const state = states.get(room) ?? (restoreIfMissing ? await restore(room) : undefined);
       if (!state?.snapshot.reads) return false;
+      if (restoreIfMissing && !states.has(room)) states.set(room, state);
       let changed = false;
       for (const read of reads as Array<{ threadRootId?: string | null; readSeq: string; following: boolean; muted: boolean; markedUnread?: boolean; notificationScope?: ChatHistoryRead['notification_scope'] }>) {
         const key = typeof read.threadRootId === 'string' ? read.threadRootId : 'main';

@@ -1249,7 +1249,7 @@ test('marking a group read clears unread and advances readSequence on immediate 
     readLocalProfiles: async () => [],
     personalList: () => createConversationListState(),
     onChanged: groupId => { r.entry.emitChanged(groupId); },
-    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => r.entry.noteReadState(groupId, body, reply, shouldPublish, options),
   });
   const managed = await cloudRooms.manage({
     authority: {
@@ -1314,7 +1314,7 @@ test('marking a group read with empty reads advances cacheOnly reopen before ref
     readLocalProfiles: async () => [],
     personalList: () => createConversationListState(),
     onChanged: groupId => { r.entry.emitChanged(groupId); },
-    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => r.entry.noteReadState(groupId, body, reply, shouldPublish, options),
   });
   const managed = await cloudRooms.manage({
     authority: {
@@ -1378,7 +1378,7 @@ test('marking a group read after a completed hold cycle still notifies changed l
     readLocalProfiles: async () => [],
     personalList: () => createConversationListState(),
     onChanged: groupId => { r.entry.emitChanged(groupId); },
-    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+    onReadStateChanged: (groupId, body, reply, shouldPublish, options) => r.entry.noteReadState(groupId, body, reply, shouldPublish, options),
   });
   const managed = await cloudRooms.manage({
     authority: {
@@ -1400,4 +1400,134 @@ test('marking a group read after a completed hold cycle still notifies changed l
   assert.equal(r.cloud.state.readSeq, '120');
   assert.equal(r.changed.length, changedBefore + 1);
   assert.equal(r.changed.at(-1), r.cloud.room);
+
+  const cachedAfterRead = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(cachedAfterRead.readSequence, '120');
+  assert.equal(cachedAfterRead.serverUnread?.count, 0);
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  const readsBeforeRepeat = r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length;
+  const changedBeforeRepeat = r.changed.length;
+  const repeated = await cloudRooms.manage({
+    authority: {
+      principal: 'owner-a',
+      requestId: randomUUID(),
+      receiptLifetime: controller.signal,
+      assertReadable() {},
+      assertWritable() {},
+      assertDeliveryCurrent() {},
+    },
+    revision: 'rev-1',
+    signal: controller.signal,
+    document: 'doc-1',
+    identity,
+    canFinalize: () => true,
+    onDispatch: () => () => {},
+  }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+  assert.deepEqual(repeated, { ok: true });
+  assert.equal(r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length, readsBeforeRepeat);
+  assert.equal(r.changed.length, changedBeforeRepeat);
+});
+
+for (const readers of [true, false]) {
+  test(`reporting an already-read message syncs a stale cache after hold without extra POST (readers=${readers})`, async t => {
+    const r = await rig(t);
+    r.cloud.state.readers = readers;
+    r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+      ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+      : row);
+    const owner = window();
+    const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+    assert.equal(initial.readSequence, '100');
+    assert.equal(initial.serverUnread?.count, 20);
+    const latest = initial.messages.at(-1)!;
+    r.hold(true);
+    r.hold(false);
+    r.cloud.state.readSeq = '120';
+    const readsBefore = r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length;
+    const changedBefore = r.changed.length;
+    const controller = new AbortController();
+    const identity = buildCloudChatIdentity(
+      { actor: { id: r.self, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { conversationListStateVersion: 1, ...(readers ? { messageReaders: 1 } : {}) } } as never,
+      [{ id: r.self, externalId: 'owner-a', kind: 'human', name: 'Chris', disabled: false, avatar: null, homeDeviceId: null }],
+    );
+    const cloudRooms = createCloudChatRoomsCore({
+      request: (route, _signal, method, body) => r.cloud.request(route, method, body) as never,
+      shares: {
+        createChatInviteShare: async () => { throw new Error('UNUSED'); },
+        resolveChatInviteShare: async () => { throw new Error('UNUSED'); },
+        notifyChatInviteRevoked: async () => {},
+        chatInviteShareBase: () => 'https://share.invalid',
+      },
+      ossBaseUrl: () => undefined,
+      token: () => 'token',
+      outboundFetch: () => Promise.reject(new Error('UNUSED')),
+      readLocalProfiles: async () => [],
+      personalList: () => createConversationListState(),
+      onChanged: groupId => { r.entry.emitChanged(groupId); },
+      onReadStateChanged: (groupId, body, reply, shouldPublish, options) => r.entry.noteReadState(groupId, body, reply, shouldPublish, options),
+    });
+    const managed = await cloudRooms.manage({
+      authority: {
+        principal: 'owner-a',
+        requestId: randomUUID(),
+        receiptLifetime: controller.signal,
+        assertReadable() {},
+        assertWritable() {},
+        assertDeliveryCurrent() {},
+      },
+      revision: 'rev-1',
+      signal: controller.signal,
+      document: 'doc-1',
+      identity,
+      canFinalize: () => true,
+      onDispatch: () => () => {},
+    }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+    assert.deepEqual(managed, { ok: true });
+    assert.equal(r.cloud.calls.filter(call => call === `/conversations/${r.cloud.room}/read`).length, readsBefore);
+    assert.equal(r.changed.length, changedBefore + 1);
+    const cachedAfterRead = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+    assert.equal(cachedAfterRead.readSequence, '120');
+    assert.equal(cachedAfterRead.serverUnread?.count, 0);
+    const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+    assert.equal(refreshed.readSequence, '120');
+    assert.equal(refreshed.serverUnread?.count, 0);
+    const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+    assert.equal(reopenedCached.readSequence, '120');
+    assert.equal(reopenedCached.serverUnread?.count, 0);
+  });
+}
+
+test('marking a group read while still held never writes history', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  r.hold(true);
+  const changesWhileHeld = r.db.changes();
+  const changedBefore = r.changed.length;
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '120' }, { readSeq: '120' });
+  assert.equal(r.db.changes(), changesWhileHeld);
+  assert.equal(r.changed.length, changedBefore + 1);
+  r.hold(false);
+});
+
+test('non-ordinary read state write after a hold cycle invalidates stale metadata for next refresh', async t => {
+  const r = await rig(t);
+  const owner = window();
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  r.hold(true);
+  r.hold(false);
+  const snapshotsBefore = r.cloud.snapshots();
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '0', notificationMode: 'mentions' }, { readSeq: '0' });
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
 });

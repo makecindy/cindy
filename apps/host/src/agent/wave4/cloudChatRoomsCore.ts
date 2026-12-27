@@ -123,7 +123,13 @@ export interface CloudChatRoomsPorts {
   personalList(): ReturnType<typeof createConversationListState>;
   retryAttachment?(groupId: string, mediaId: string, name: string, check: Check): Promise<BotGroupAttachment | null>;
   onChanged?(groupId: string): void;
-  onReadStateChanged?(groupId: string, body: Record<string, unknown>, reply: unknown, shouldPublish?: () => boolean): void | Promise<void>;
+  onReadStateChanged?(
+    groupId: string,
+    body: Record<string, unknown>,
+    reply: unknown,
+    shouldPublish?: () => boolean,
+    options?: { emitOnlyIfChanged?: boolean },
+  ): void | Promise<void>;
   onAttachmentsChanged?(groupId: string, attachments: Record<string, BotGroupAttachment>): void;
   onCleanupDetachedRoom?(groupId: string, reason: 'left' | 'dissolved'): Promise<void>;
   onCancelMessageEdits?(groupId: string, messageId: string | null | undefined): void;
@@ -361,26 +367,31 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
       latestSnapshot = value;
       return value;
     };
-    const makeManagement = (groupId?: string, allowDirect = false) => createChatGroupManagement({
-      request: groupId ? chatApi : unsupported,
-      snapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
-      recentSnapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
-      cachedSnapshot: () => undefined,
-      selfId: () => ctx.identity.self,
-      selfDeviceId: () => ctx.identity.selfDeviceId,
-      assistantActorId: () => ctx.identity.assistant,
-      actors: () => ctx.identity.actors,
-      localStatus: actor => localStatuses.get(actor.externalId),
-      capabilities: () => ({ ...ctx.identity.capabilities, groupAssistant: ctx.identity.assistant !== null }),
-      writeReadState: groupId ? async (roomId, body) => {
-        const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
-        if (ctx.canFinalize()) {
-          if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize());
-          else ports.onChanged?.(roomId);
-        }
-        return reply;
-      } : unsupported,
-    });
+    let wroteReadState = false;
+    const makeManagement = (groupId?: string, allowDirect = false) => {
+      wroteReadState = false;
+      return createChatGroupManagement({
+        request: groupId ? chatApi : unsupported,
+        snapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
+        recentSnapshot: () => groupId ? loadSnapshot(groupId, allowDirect) : unsupported(),
+        cachedSnapshot: () => undefined,
+        selfId: () => ctx.identity.self,
+        selfDeviceId: () => ctx.identity.selfDeviceId,
+        assistantActorId: () => ctx.identity.assistant,
+        actors: () => ctx.identity.actors,
+        localStatus: actor => localStatuses.get(actor.externalId),
+        capabilities: () => ({ ...ctx.identity.capabilities, groupAssistant: ctx.identity.assistant !== null }),
+        writeReadState: groupId ? async (roomId, body) => {
+          wroteReadState = true;
+          const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
+          if (ctx.canFinalize()) {
+            if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize());
+            else ports.onChanged?.(roomId);
+          }
+          return reply;
+        } : unsupported,
+      });
+    };
     const shareAccess = (room: string | undefined, check: Check) => ({
       assertWritable: check,
       assertDeliveryCurrent: () => ctx.authority.assertDeliveryCurrent(room),
@@ -616,7 +627,25 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
         }
         beforeSend();
         const managed = await management.manage(groupId, action);
-        if (action.type === 'read' || action.type === 'notifications') return {};
+        if (action.type === 'read') {
+          if (!wroteReadState && ctx.canFinalize() && latestSnapshot?.room.id === groupId && ports.onReadStateChanged) {
+            const main = latestSnapshot.reads?.find(entry => entry.thread_key === 'main');
+            if (main && /^\d{1,30}$/.test(main.read_seq) && BigInt(main.read_seq) > 0n) {
+              const markedUnread = (main as { marked_unread?: unknown }).marked_unread;
+              await ports.onReadStateChanged(groupId, { readSeq: main.read_seq }, {
+                readSeq: main.read_seq,
+                ...(typeof main.following === 'boolean' ? { following: main.following } : {}),
+                ...(typeof main.muted === 'boolean' ? { muted: main.muted } : {}),
+                ...(typeof markedUnread === 'boolean' ? { markedUnread } : {}),
+                ...(main.notification_scope === 'all' || main.notification_scope === 'mentions' || main.notification_scope === null
+                  ? { notificationScope: main.notification_scope }
+                  : {}),
+              }, () => ctx.canFinalize(), { emitOnlyIfChanged: true });
+            }
+          }
+          return {};
+        }
+        if (action.type === 'notifications') return {};
         if (action.type === 'dissolve') {
           let mergedHidden = false;
           if (managed && typeof managed === 'object' && 'listState' in managed && (managed as { listState?: unknown }).listState) {
