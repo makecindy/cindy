@@ -872,6 +872,9 @@ export function isProtectedSystemPath(rawTarget: string): boolean {
 
 const RG_EXECUTABLE_OPTIONS = /(?:^|\s)--(?:pre|pager|hostname-bin)$/;
 
+const KEPT_VALUE_MARK = '\u0000';
+const KEPT_VALUE = new RegExp(`${KEPT_VALUE_MARK}(\\d+)${KEPT_VALUE_MARK}`, 'g');
+
 function stripDataLiterals(command: string): string {
   const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
   const EXECUTABLE_INSIDE_QUOTES = /\$|`|<\(|>\(/;
@@ -880,13 +883,16 @@ function stripDataLiterals(command: string): string {
       ? `${prefix}${literal}`
       : `${prefix}DATA`
   );
-  return command
+  const keptValues: string[] = [];
+  const masked = command
     .replace(
       new RegExp(String.raw`(^|[\s;&|(])([A-Za-z_]\w*)=(${QUOTED})`, 'g'),
       (_m, sep: string, name: string, literal: string) => {
+        if (ENV_EXECUTION_NAME.test(name)) {
+          return `${sep}${name}=${KEPT_VALUE_MARK}${keptValues.push(literal) - 1}${KEPT_VALUE_MARK}`;
+        }
         const referenced = new RegExp(String.raw`\$\{?${name}\b`).test(command);
         if (referenced) return `${sep}${name}=${literal}`;
-        if (ENV_EXECUTION_NAME.test(name)) return `${sep}${name}=${literal}`;
         return maskUnlessCredential(`${sep}${name}=`, literal);
       },
     )
@@ -904,6 +910,7 @@ function stripDataLiterals(command: string): string {
           : `${prefix}DATA`
       ),
     );
+  return masked.replace(KEPT_VALUE, (marker, index: string) => keptValues[Number(index)] ?? marker);
 }
 
 type CommandScanPattern = Pick<RegExp, 'test'>;
@@ -5272,9 +5279,8 @@ export function classifyShellCommand(
   }
   if (scopedVariants.some((variant) =>
     scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return 'prompt-each-time';
-  for (const re of REVIEW_REQUIRED_PATTERNS) {
-    if (re.test(deEscaped) || re.test(quotesOnly) || re.test(deGlobbed) || re.test(deExpanded) || re.test(deExpandedGlob) || re.test(deSubstituted)) return 'prompt';
-  }
+  const reviewRequired = REVIEW_REQUIRED_PATTERNS.some((re) =>
+    [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = splitTopLevelSegments(command);
   if (segments.length === 0) return 'prompt';
   let needsPrompt = false;
@@ -5310,7 +5316,7 @@ export function classifyShellCommand(
     else if (executableName(unwrapWrappers(segTokens)[0] ?? '') === 'git'
       && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
-  return needsPrompt ? 'prompt' : 'auto-approve';
+  return needsPrompt || reviewRequired ? 'prompt' : 'auto-approve';
 }
 
 function toForwardSlashes(p: string): string {

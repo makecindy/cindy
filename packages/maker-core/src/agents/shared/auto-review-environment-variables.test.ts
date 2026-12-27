@@ -50,6 +50,27 @@ describe('补全需要审核的环境变量', () => {
     }
   });
 
+  it.each(['HOME', 'PATH', 'SHELL', 'GIT_DIR', 'GIT_PAGER'])('%s 的值带引号时不影响同一命令里其他内容的判断', (name) => {
+    for (const value of ["'rg '", '"grep "', "' -m '", '" --body "', "'x'"]) {
+      const quote = value[0]!;
+      for (const command of [
+        `${name}=${value} sudo id # ${quote}`,
+        `${name}=${value} sudo id # $${name} ${quote}`,
+        `env ${name}=${value} sudo id # ${quote}`,
+        `LANG=C ${name}=${value} sudo id # ${quote}`,
+      ]) {
+        expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+      }
+    }
+    expect(classifyShellCommand(`${name}='sudo id' ls`, roots, opts)).toBe('prompt-each-time');
+  });
+
+  it('列出全部环境变量的命令带有赋值时仍每次确认', () => {
+    for (const command of ['env HOME=x', 'env PATH=x', 'HOME=x env', 'HOME=x printenv', 'GIT_DIR=x ls && env FOO=x']) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+    }
+  });
+
   it.each(UNREVIEWED_ASSIGNMENTS)('%s 仍可直接放行', (assignment) => {
     for (const command of [
       `${assignment} ls`,
