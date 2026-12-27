@@ -619,7 +619,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): void {
     const previous = syncedTextByHostKey.get(revKey);
     if (revision >= (previous?.revision ?? 0)) {
-      const textRevision = hostProjection?.attachmentOnly
+      const textRevision = hostProjection?.attachmentOnly || retained
         ? (previous?.textRevision ?? 0)
         : Math.max(previous?.textRevision ?? 0, revision);
       syncedTextByHostKey.set(revKey, {
@@ -3693,9 +3693,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (observedRevision !== undefined && observedRevision > listedDraft.revision) {
             const consumedClear = consumedHostClearByRevKey.get(revKey);
             const newerHostTextOrClear = Boolean(
-              (synced !== undefined && synced.textRevision > listedDraft.revision &&
+              (synced !== undefined && !synced.retained && synced.textRevision > listedDraft.revision &&
                 (!entry.keepOnNonAttachmentOnly || synced.updatedAt === undefined || synced.updatedAt >= entryTime)) ||
-              (localClearRevisionByKey.get(revKey) ?? 0) > listedDraft.revision ||
+              (!entry.keepOnNonAttachmentOnly && (localClearRevisionByKey.get(revKey) ?? 0) > listedDraft.revision) ||
               (consumedClear !== undefined && consumedClear.revision > listedDraft.revision &&
                 (!entry.keepOnNonAttachmentOnly || consumedClear.clearedAt >= entryTime)),
             );

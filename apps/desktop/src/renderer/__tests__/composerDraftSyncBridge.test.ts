@@ -10,6 +10,7 @@ import {
   sharedTaskHostPeer,
   type ComposerDraftAttachment,
   type ComposerDraftChangedEvent,
+  type ComposerDraftListResult,
   type ComposerDraftMutateResult,
   type ComposerDraftMutation,
   type ComposerDraftRecord,
@@ -15544,6 +15545,134 @@ describe('composerDraftSyncBridge', () => {
         restarted.resetForTest();
       } finally {
         nowSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    'older-clear-leaves-empty',
+    'older-clear-then-attachment-only',
+    'covering-clear-retires',
+  ] as const)(
+    'checks observed clear coverage before retiring a marked replay during in-flight attachment list: %s',
+    async (mode) => {
+      const sessionKey = `inflight-clear-replay-${mode}`;
+      const fallbackText = await seedMissingHandlerDraft(sessionKey);
+      const [seededReplay] = readMissingHostDrafts(ownerPrefix);
+      expect(seededReplay?.sessionId).toBe(sessionKey);
+      const replayAt = seededReplay!.updatedAt;
+      const clearedAt = mode === 'covering-clear-retires' ? replayAt + 1000 : replayAt - 1000;
+      const file1 = { ...hostImage(), id: 'att-1' };
+      const file2 = { ...hostImage(), id: 'att-2' };
+
+      let resolveInitialList!: (value: ComposerDraftListResult) => void;
+      const initialListPromise = new Promise<ComposerDraftListResult>((resolve) => {
+        resolveInitialList = resolve;
+      });
+      const seenSetText: ComposerDraftMutation[] = [];
+      let hostRevision = mode === 'older-clear-then-attachment-only' ? 3 : 2;
+      let hostDraft: ComposerDraftRecord | null = mode === 'older-clear-then-attachment-only'
+        ? {
+            sessionKey,
+            text: '',
+            attachments: [file2],
+            revision: 3,
+            updatedAt: replayAt - 500,
+          }
+        : null;
+
+      localList.mockReset();
+      localList
+        .mockImplementationOnce(() => initialListPromise)
+        .mockImplementation(async () => ({
+          revision: hostRevision,
+          drafts: hostDraft ? [hostDraft] : [],
+          clearedBySessionKey: hostDraft ? {} : { [sessionKey]: clearedAt },
+        }));
+      localMutate.mockReset();
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          seenSetText.push(mutation);
+          hostRevision += 1;
+          hostDraft = {
+            sessionKey,
+            text: mutation.text,
+            ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+            attachments: hostDraft?.attachments ?? [],
+            revision: hostRevision,
+            updatedAt: Math.max(hostDraft?.updatedAt ?? 0, mutation.updatedAt ?? replayAt),
+          };
+          return { applied: true, revision: hostRevision, draft: hostDraft };
+        }
+        return { applied: true, revision: hostRevision, draft: hostDraft };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: (sid: string) => sid === sessionKey,
+        resolveRemoteSessionDeviceId: () => null,
+      });
+      const hydratePromise = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await vi.waitFor(() => {
+        expect(localList).toHaveBeenCalledTimes(1);
+      });
+      expect(localPushCb).not.toBeNull();
+
+      localPushCb!(
+        {
+          op: 'clear',
+          sessionKey,
+          draft: null,
+          revision: 2,
+          updatedAt: clearedAt,
+          clearedAt,
+        },
+        { dataOwnerId: ownerId, ownerGeneration: 1 },
+      );
+
+      resolveInitialList({
+        revision: 1,
+        drafts: [
+          {
+            sessionKey,
+            text: '',
+            attachments: [file1],
+            revision: 1,
+            updatedAt: replayAt - 2000,
+          },
+        ],
+        clearedBySessionKey: {},
+      });
+      await hydratePromise;
+
+      if (mode === 'covering-clear-retires') {
+        expect(localList).toHaveBeenCalledTimes(1);
+        expect(seenSetText).toHaveLength(0);
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('');
+      } else if (mode === 'older-clear-leaves-empty') {
+        expect(localList).toHaveBeenCalledTimes(2);
+        expect(seenSetText).toHaveLength(0);
+        expect(activeText.get(sessionKey)).toEqual(fallbackText);
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toHaveLength(1);
+
+        bridge.resetForTest();
+        activeText.clear();
+        const restarted = createBridge({
+          isKnownLocalSession: (sid: string) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        });
+        await restarted.hydrateOwner(ownerId, ownerPrefix);
+        expect(activeText.get(sessionKey)).toEqual(fallbackText);
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toHaveLength(1);
+        restarted.resetForTest();
+      } else {
+        expect(localList).toHaveBeenCalledTimes(2);
+        expect(seenSetText).toHaveLength(1);
+        expect(seenSetText[0]).toMatchObject({ op: 'setText', baseRevision: 0, text: 'fallback' });
+        expect(hostDraft?.text).toBe('fallback');
+        expect(activeText.get(sessionKey)).toEqual(fallbackText);
+        expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual([file2.id]);
+        expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
       }
     },
   );
