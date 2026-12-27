@@ -27,7 +27,7 @@ function isTransientPredictionFailure(result: UtilityTextFailure): boolean {
   const failures = result.attempts.filter((attempt) => attempt.status === 'failed');
   return failures.length > 0 && failures.every((attempt) => (
     attempt.reason === 'timeout' ||
-    attempt.reason === 'request_failed' ||
+    (attempt.reason === 'request_failed' && !attempt.outputRejected) ||
     attempt.reason === 'empty_response' ||
     (attempt.reason === 'http_error' && (attempt.httpStatus === 429 || attempt.httpStatus >= 500))
   ));
@@ -249,6 +249,7 @@ export async function generatePromptPredictionCore(
 
   const modelsSnapshot = JSON.stringify(ports.models());
 
+  const validatePrediction = (text: string) => validateTitleOutput(text, 512);
   let materialChanged = false;
   const requestOptions: UtilityTextRequestOptions = {
     source: 'prompt-prediction', sessionId: params.sessionId,
@@ -259,6 +260,7 @@ export async function generatePromptPredictionCore(
     systemPrompt,
     responseInstructions:
       'Output only the predicted next user message — no quotes, markdown, or commentary.',
+    validateResponse: (text) => validatePrediction(text) !== null,
     beforeDispatch: async () => {
       try {
         if (isAppSessionBoundaryPending() || ports.ownerScope() !== requestOwnerScopeKey) {
@@ -319,6 +321,6 @@ export async function generatePromptPredictionCore(
     }
     return null;
   }
-  const normalized = validateTitleOutput(result.text, 512);
+  const normalized = validatePrediction(result.text);
   return normalized ? Array.from(normalized).slice(0, 140).join('') : null;
 }

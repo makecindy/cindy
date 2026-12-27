@@ -5402,6 +5402,35 @@ describe('utility one-shot candidates', () => {
     });
 
     const AUTO_CHAT_MODELS = ['deepseek/deepseek-v4-flash', 'tencent/hy3', 'qwen/qwen3.8-flash'];
+    it.each(['bot', 'desktop'])('continues automatic prompt prediction after invalid output for %s', async source => {
+      predictionRow = {
+        source, agentKind: 'codex', status: 'active', workingDir: source === 'bot' ? null : 'C:\\work',
+        updatedAt: 200, lastTurnEndedAt: 200,
+      };
+      chainState.refs = [...AUTO_AUXILIARY_MODEL_CHAIN];
+      activeCatalog.mockReturnValue(xdCatalog('codex', AUTO_CHAT_MODELS.map(id => ({
+        id, nativeApi: 'openai-completions',
+      }))) as never);
+      readKey.mockReturnValue('xd-key');
+      fetchMock.mockResolvedValueOnce(chatOk('第一步\n第二步') as never)
+        .mockResolvedValueOnce(chatOk('“展开讲讲第一步”') as never);
+      const maker = makerMock(false);
+      const ports = { ownerScope: () => ownerState.key, stopped: () => false };
+      const core = createPromptRecommendationCore({
+        ...ports, drain: async () => {},
+        generate: params => generatePromptPredictionCore(params, {
+          ...ports, locale: () => 'zh-CN', models: () => [], current: () => true,
+          request: (prompt, options) => requestUtilityText(maker, prompt, options),
+        }),
+      });
+      const request = { sessionId: source, agentKind: 'codex', turnGen: 1, completionRevision: 200 };
+      await expect(core.predict(request)).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      await expect(core.predict({ ...request, cacheOnly: true })).resolves.toEqual({ prompt: '展开讲讲第一步' });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect([bodyOf(0).model, bodyOf(1).model]).toEqual(AUTO_CHAT_MODELS.slice(0, 2));
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+    });
+
     it.each(AUTO_CHAT_MODELS.flatMap((id) => [
       { id, case: 'omitted', efforts: [] as string[], discovered: undefined },
       { id, case: 'explicit []', efforts: [] as string[], discovered: [] as string[] },
