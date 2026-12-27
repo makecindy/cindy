@@ -97,6 +97,7 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { downloadRemoteMediaShareTemp, retainRemoteFilePreview, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 import { nativeFileSave, safeSaveFileName } from '@/session/nativeFileSave';
+import { removeShareTempFile, saveMediaUrlToPhone } from '@/session/saveFileToPhone';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -121,22 +122,6 @@ type RichTextKind = 'markdown' | 'html' | "diagram";
 
 type HtmlBrowserActions = Pick<HtmlBrowserChromeProps,
   | 'meta' | 'busy' | 'notice' | 'onCancelNotice' | 'onClose' | 'onShare' | 'onSave' | 'onCopyPath' | 'onAddToTask'>;
-
-function removeSaveTempFile(uri: string | null) {
-  if (!uri) return;
-  try {
-    const file = new File(uri);
-    const parent = file.parentDirectory;
-    if (file.exists) file.delete();
-    if (parent && parent.name !== 'remote-media-share' && parent.exists && parent.list().length === 0) {
-      parent.delete();
-    }
-  } catch (error) {
-    mobileDebugLog('debug', 'files', 'save temp cleanup failed', {
-      error: sanitizeDiagnosticText(errorText(error)),
-    });
-  }
-}
 
 interface SiblingListing {
   key: string;
@@ -672,16 +657,17 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     }
   }, [busyLabel, exportToUrl, showNotice, t]);
 
-  const downloadAndSave = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
+  const saveOriginalToPhone = useCallback(async (
+    item: FileBrowserGridItem,
+    preview: ExportedRemoteFile | undefined,
+    run: { cancelled: boolean; abort: AbortController },
+  ) => {
     const saveMethod = nativeFileSave();
-    if (busyLabel || !saveMethod) return;
-    const run = { cancelled: false, abort: new AbortController() };
-    exportRunRef.current = run;
+    if (!saveMethod) throw new Error('FILE_SAVE_UNAVAILABLE');
     const owner = getMobileAuthOwner();
     const checkOwner = () => {
       if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
     };
-    setBusyLabel(t('files.preview.exporting'));
     let release: (() => void) | undefined;
     let localUri: string | null = null;
     try {
@@ -698,31 +684,58 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       const name = safeSaveFileName(item.name);
       localUri = await downloadRemoteMediaShareTemp(url, mime, name, run.abort.signal);
       if (run.cancelled) return;
-      if (!localUri) throw new Error(t('files.preview.downloadFailed'));
+      if (!localUri) throw new Error('FILE_DOWNLOAD_FAILED');
       checkOwner();
       try {
         const outcome = await saveMethod(localUri, name, mime);
-        if (outcome === 'saved' || outcome === 'cancelled') return;
-        throw new Error('FILE_SAVE_FAILED');
+        if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
       } catch (saveError) {
         mobileDebugLog('warn', 'files', 'file save failed', {
           error: sanitizeDiagnosticText(errorText(saveError)),
         });
-        if (!run.cancelled) showNotice(t('files.preview.saveFailed'));
-      }
-    } catch (err) {
-      if (!run.cancelled && !(err instanceof Error && err.message === 'FILE_SAVE_CANCELLED')) {
-        showNotice(filePreviewFailureText(err));
+        throw saveError instanceof Error && saveError.message === 'FILE_SAVE_FAILED'
+          ? saveError
+          : new Error('FILE_SAVE_FAILED');
       }
     } finally {
-      removeSaveTempFile(localUri);
+      removeShareTempFile(localUri);
       release?.();
+    }
+  }, [exportToUrl]);
+
+  const downloadAndSave = useCallback(async (item: FileBrowserGridItem, preview?: ExportedRemoteFile) => {
+    if (busyLabel || !nativeFileSave()) return;
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    setBusyLabel(t('files.preview.exporting'));
+    try {
+      await saveOriginalToPhone(item, preview, run);
+    } catch (error) {
+      if (run.cancelled || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+      if (error instanceof Error && error.message === 'FILE_DOWNLOAD_FAILED') showNotice(t('files.preview.downloadFailed'));
+      else if (error instanceof Error && error.message === 'FILE_SAVE_FAILED') showNotice(t('files.preview.saveFailed'));
+      else showNotice(filePreviewFailureText(error));
+    } finally {
       if (exportRunRef.current === run) {
         exportRunRef.current = null;
         setBusyLabel(null);
       }
     }
-  }, [busyLabel, exportToUrl, showNotice, t]);
+  }, [busyLabel, saveOriginalToPhone, showNotice, t]);
+
+  const downloadAndSaveFromLightbox = useCallback(async (item: FileBrowserGridItem) => {
+    if (exportRunRef.current) throw new Error('FILE_SAVE_FAILED');
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    try {
+      await saveOriginalToPhone(item, undefined, run);
+    } catch (error) {
+      if (run.cancelled || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
+      throw error;
+    } finally {
+      if (exportRunRef.current === run) exportRunRef.current = null;
+    }
+  }, [saveOriginalToPhone]);
 
   const copyPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -744,6 +757,15 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
     const sharing = await import('expo-sharing');
     await sharing.shareAsync(localUri, { mimeType: mime });
   }, [showNotice, t]);
+  const saveMarkdownLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType?: string,
+  ) => {
+    const fileName = media.title || pathDisplayName(media.url.split('?')[0]) || 'image.png';
+    const mime = mimeType || media.mimeType || shareMimeForFileName(fileName);
+    await saveMediaUrlToPhone(displayUri, mime, fileName);
+  }, []);
 
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
     const merged = mergePathIntoComposerDraft(sessionId, item.relPath);
@@ -955,7 +977,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                   images={lightboxImages}
                   initialUrl={lightboxImages[0].url}
                   onShareImage={() => downloadAndShare(current)}
-                  onSaveFile={saveAvailable ? () => downloadAndSave(current) : undefined}
+                  onSaveFile={saveAvailable ? () => downloadAndSaveFromLightbox(current) : undefined}
                   onClose={closePreview}
                 />
               ) : null}
@@ -981,6 +1003,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           initialImageKey={markdownLightbox.initialImageKey}
           onResolveRemoteMedia={markdownLightbox.onResolveRemoteMedia}
           onShareImage={shareMarkdownLightboxImage}
+          onSaveFile={saveAvailable ? saveMarkdownLightboxImage : undefined}
           onClose={() => setMarkdownLightbox(null)}
         />
       ) : null}
@@ -2044,27 +2067,29 @@ function UnsupportedPage({
       {onRetry ? (
         <MainWindowActionButton action={{ label: t('files.preview.retry'), onPress: onRetry }} />
       ) : (
-        <Pressable
-        accessibilityLabel={t('files.preview.a11yExportShareFile')}
-        onPress={onDownload}
-        style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
-        testID="filePreview.unsupportedDownload"
-      >
-        <ArrowDownToLine color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
-        <Text style={styles.ctaLabel}>{t('files.preview.exportShare')}</Text>
-      </Pressable>
-      )}
-      {onSave ? (
-        <Pressable
-          accessibilityLabel={t('files.preview.saveToPhone')}
-          onPress={onSave}
+        <>
+          <Pressable
+          accessibilityLabel={t('files.preview.a11yExportShareFile')}
+          onPress={onDownload}
           style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
-          testID="filePreview.unsupportedSave"
+          testID="filePreview.unsupportedDownload"
         >
-          <Download color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
-          <Text style={styles.ctaLabel}>{t('files.preview.saveToPhone')}</Text>
+          <ArrowDownToLine color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          <Text style={styles.ctaLabel}>{t('files.preview.exportShare')}</Text>
         </Pressable>
-      ) : null}
+          {onSave ? (
+            <Pressable
+              accessibilityLabel={t('files.preview.saveToPhone')}
+              onPress={onSave}
+              style={({ pressed }) => [styles.ctaBtn, pressed && styles.pressed]}
+              testID="filePreview.unsupportedSave"
+            >
+              <Download color={colors.ctaText} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              <Text style={styles.ctaLabel}>{t('files.preview.saveToPhone')}</Text>
+            </Pressable>
+          ) : null}
+        </>
+      )}
     </View>
   );
 }

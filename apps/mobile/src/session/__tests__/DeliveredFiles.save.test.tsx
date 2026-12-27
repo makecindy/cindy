@@ -147,3 +147,56 @@ it('reports a real save failure and still cleans up the staged copy', async () =
   expect(screen.getByText(saveFailure).getAttribute('data-live')).toBe('polite');
   await waitFor(() => expect(mocks.discard).toHaveBeenCalledOnce());
 });
+
+it('keeps share buttons out of the busy state while a save is running', async () => {
+  let finishStage!: (value: unknown) => void;
+  let finishSave!: (value: string) => void;
+  mocks.stageSave.mockImplementationOnce((_file, _resolve, _signal, onProgress: (loaded: number, total: number) => void) =>
+    new Promise(resolve => { finishStage = resolve; onProgress(1, 2); }));
+  render(tree());
+  const share = () => screen.getByRole('button', { name: shareLabel('release.crx') });
+  const save = () => screen.getByRole('button', { name: saveLabel('release.crx') });
+  await act(async () => { fireEvent.click(save()); });
+  expect(share().getAttribute('aria-busy')).toBe('false');
+  expect(save().getAttribute('aria-busy')).toBe('true');
+
+  mocks.saveFileAs.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  await act(async () => {
+    finishStage({ uri: 'file:///cache/remote-media-share/save-1/release.crx', name: 'release.crx', mimeType: 'application/octet-stream', discard: mocks.discard });
+  });
+  await waitFor(() => expect(mocks.saveFileAs).toHaveBeenCalledOnce());
+  expect(share().getAttribute('aria-busy')).toBe('false');
+  expect(save().getAttribute('aria-busy')).toBe('true');
+  await act(async () => { finishSave('saved'); });
+  await waitFor(() => expect(save().getAttribute('aria-busy')).toBe('false'));
+  expect(screen.queryByText(saveFailure)).toBeNull();
+});
+
+it('marks only the saved row busy when two delivered files share a name', async () => {
+  const duplicates: PayloadToolFile[] = [
+    { ...file, url: 'cindy-media://first' },
+    { ...file, url: 'cindy-media://second' },
+  ];
+  let finishStage!: (value: unknown) => void;
+  mocks.stageSave.mockImplementationOnce(() => new Promise(resolve => { finishStage = resolve; }));
+  mocks.saveFileAs.mockImplementationOnce(() => new Promise(() => {}));
+  render(<MessageHistoryActive.Provider value={mocks.focused}>
+    <DeliveredFiles files={duplicates} open={open} resolve={resolve} renderThumbnail={renderThumbnail} />
+  </MessageHistoryActive.Provider>);
+  const saves = () => screen.getAllByRole('button', { name: saveLabel('release.crx') });
+  await act(async () => { fireEvent.click(saves()[0]!); });
+  expect(saves().map(button => button.getAttribute('aria-busy'))).toEqual(['true', 'false']);
+  await act(async () => {
+    finishStage({ uri: 'file:///cache/remote-media-share/save-1/release.crx', name: 'release.crx', mimeType: 'application/octet-stream', discard: mocks.discard });
+  });
+  await waitFor(() => expect(mocks.saveFileAs).toHaveBeenCalledOnce());
+  expect(saves().map(button => button.getAttribute('aria-busy'))).toEqual(['true', 'false']);
+});
+
+it('treats an unknown native save outcome as a failure instead of success', async () => {
+  mocks.saveFileAs.mockResolvedValueOnce('unknown');
+  render(tree());
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: saveLabel('release.crx') })); });
+  expect(await screen.findByText(saveFailure)).toBeDefined();
+  await waitFor(() => expect(mocks.discard).toHaveBeenCalledOnce());
+});

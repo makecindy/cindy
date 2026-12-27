@@ -19,8 +19,15 @@ vi.mock('@/platform/gestureHandler', () => {
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
 });
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
+const platformState = vi.hoisted(() => ({
+  os: 'ios',
+  saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
+  lightboxOnSaveFile: undefined as undefined | ((...args: unknown[]) => unknown),
+}));
 vi.mock('expo-modules-core', () => ({
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: (name?: string) => name === 'CindyIncomingShare' && platformState.saveFileAs
+    ? { saveFileAs: platformState.saveFileAs }
+    : null,
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
@@ -74,7 +81,7 @@ vi.mock('react-native', async () => {
     Image: Object.assign(view, { getSize() {} }), ActivityIndicator: view,
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (c: any) => c,
       timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }), sequence: () => ({ start() {}, stop() {} }) },
-    Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
+    Platform: { get OS() { return platformState.os; }, set OS(value: string) { platformState.os = value; }, select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
     AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
@@ -116,7 +123,17 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children }: { children: unknown }) => children, useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: unknown }) => children }));
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ documentContentTop: 0 }) }));
-vi.mock('@/session/PreviewChrome', () => ({ PreviewFooter: () => null, PreviewHeader: () => null }));
+vi.mock('@/session/PreviewChrome', async () => {
+  const { createElement } = await import('react');
+  return {
+    PreviewFooter: () => null,
+    PreviewHeader: ({ actions }: { actions?: Array<{ key: string; label: string; onPress(): void; disabled?: boolean }> }) =>
+      createElement('div', null, ...(actions ?? []).map(action => createElement('button', {
+        key: action.key, 'data-testid': 'preview.action.' + action.key, disabled: action.disabled,
+        onClick: action.onPress,
+      }, action.label))),
+  };
+});
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = new Proxy({}, { get: () => '#777777' });
@@ -134,7 +151,8 @@ vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showAction
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', async () => {
   const { createElement, useEffect, useState } = await import('react');
-  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia, onSaveFile }: any) => {
+    platformState.lightboxOnSaveFile = onSaveFile;
     const entry = images.find((item: any) => item.key === initialImageKey);
     const [url, setUrl] = useState(resolveOpaqueSource ? '' : initialUrl);
     useEffect(() => {
@@ -187,6 +205,7 @@ vi.mock('@cindy/device-link', async () => ({
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
+import { i18n } from '@/i18n';
 import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
 import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
@@ -213,7 +232,7 @@ const resolveMedia = vi.fn<ResolveRemoteMediaFn>(async (_media, options) => ({
   ossKey: 'thumbnail', size: 10, expiresAt: '',
 }));
 
-beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); vi.mocked(Alert.alert).mockReset(); });
+beforeEach(() => { platformState.os = 'ios'; platformState.saveFileAs = undefined; platformState.lightboxOnSaveFile = undefined; resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); vi.mocked(Alert.alert).mockReset(); });
 
 async function renderAttachment(messageId: string) {
   host = document.createElement('div');
@@ -1019,5 +1038,142 @@ describe('rich answer tables inside a swipeable group message', () => {
     await renderTable(411, shortTable, false);
     expect(tableWidth()).toBe(347);
     expect(horizontalScroll.current.onLayout).toBeUndefined();
+  });
+});
+
+
+describe('Android group file save to phone', () => {
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  function groupMessage() {
+    return {
+      id: 'reply', seq: '1', authorId: 'bot', author: { kind: 'bot' as const, name: 'Writer' },
+      createdAt: '2026-12-16T00:00:00Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text' as const, text: 'report' }, { type: 'media' as const, mediaId: 'report', caption: 'sample.xlsx' }],
+    } as ChatMessage;
+  }
+  async function renderUnsupported() {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const message = groupMessage();
+    const attachments = chatMessageAttachments(message);
+    const media = { ...attachments[0]!, mimeType, url: 'https://example.invalid/renewed' };
+    const resolveServerMedia = vi.fn(async (_id: string) => media);
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset();
+    vi.mocked(shareAsync).mockReset();
+    const render = () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: message.id, roomId: 'room', align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments,
+    }));
+    await act(async () => render());
+    await act(async () => render());
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+    return { media, download };
+  }
+
+  it('saves the unsupported group attachment original through Save As and keeps export sharing', async () => {
+    platformState.os = 'android';
+    const save = vi.fn().mockResolvedValue('saved');
+    platformState.saveFileAs = save;
+    const { media, download } = await renderUnsupported();
+    download.mockResolvedValueOnce('file:///cache/share/sample.xlsx');
+    const shareButton = host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewShare"]');
+    const saveButton = host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewSave"]');
+    expect(shareButton).not.toBeNull();
+    expect(saveButton).not.toBeNull();
+    await act(async () => saveButton!.click());
+    expect(download).toHaveBeenCalledExactlyOnceWith(media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal));
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/sample.xlsx', 'sample.xlsx', mimeType);
+    expect(vi.mocked(shareAsync)).not.toHaveBeenCalled();
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('treats cancelling the Save As picker as a no-op without an error', async () => {
+    platformState.os = 'android';
+    platformState.saveFileAs = vi.fn().mockResolvedValue('cancelled');
+    const { download } = await renderUnsupported();
+    download.mockResolvedValueOnce('file:///cache/share/sample.xlsx');
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewSave"]')!.click());
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('alerts a save failure when the Android bridge rejects the write', async () => {
+    platformState.os = 'android';
+    platformState.saveFileAs = vi.fn().mockRejectedValue(new Error('disk full'));
+    const { download } = await renderUnsupported();
+    download.mockResolvedValueOnce('file:///cache/share/sample.xlsx');
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewSave"]')!.click());
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(vi.mocked(Alert.alert).mock.calls[0]?.[0]).toBe(i18n.t('files.preview.saveFailed'));
+  });
+
+  it('hides the save entry without the bridge while keeping export sharing', async () => {
+    platformState.os = 'android';
+    const { download } = await renderUnsupported();
+    expect(host!.querySelector('[data-testid="message.attachmentPreviewSave"]')).toBeNull();
+    const shareButton = host!.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewShare"]')!;
+    download.mockResolvedValueOnce('file:///cache/share/sample.xlsx');
+    await act(async () => shareButton.click());
+    expect(vi.mocked(shareAsync)).toHaveBeenCalledOnce();
+  });
+
+  it('saves a previewable group PDF from the preview header', async () => {
+    platformState.os = 'android';
+    vi.mocked(shareAsync).mockReset();
+    const save = vi.fn().mockResolvedValue('saved');
+    platformState.saveFileAs = save;
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const message = {
+      id: 'reply-pdf', seq: '2', authorId: 'bot', author: { kind: 'bot' as const, name: 'Writer' },
+      createdAt: '2026-12-16T00:00:00Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text' as const, text: 'paper' }, { type: 'media' as const, mediaId: 'paper', caption: 'paper.pdf' }],
+    } as ChatMessage;
+    const attachments = chatMessageAttachments(message);
+    const media = { ...attachments[0]!, mimeType: 'application/pdf', url: 'https://example.invalid/paper.pdf' };
+    const resolveServerMedia = vi.fn(async (_id: string) => media);
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset();
+    const render = () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: message.id, roomId: 'room', align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments,
+    }));
+    await act(async () => render());
+    await act(async () => render());
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+    await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); });
+    const saveAction = host!.querySelector<HTMLElement>('[data-testid="preview.action.save"]');
+    expect(saveAction).not.toBeNull();
+    download.mockResolvedValueOnce('file:///cache/share/paper.pdf');
+    await act(async () => saveAction!.click());
+    expect(download).toHaveBeenCalledWith(media.url, 'application/pdf', 'paper.pdf', expect.any(AbortSignal));
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/paper.pdf', 'paper.pdf', 'application/pdf');
+    expect(vi.mocked(shareAsync)).not.toHaveBeenCalled();
+  });
+
+  it('passes a save-to-phone handler for group image lightbox originals', async () => {
+    platformState.os = 'android';
+    const save = vi.fn().mockResolvedValue('saved');
+    platformState.saveFileAs = save;
+    const resolveServerMedia = vi.fn(async (id: string) => ({
+      id, name: 'photo.png', category: 'image' as const, mimeType: 'image/png', size: 120, path: null,
+      url: 'https://example.invalid/photo.png',
+    }));
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/photo.png');
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'photo-row', roomId: 'room', align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia,
+      attachments: [{ id: 'photo', name: 'photo.png', category: 'image', mimeType: 'image/png', size: 120, path: null, url: 'https://example.invalid/photo.png' }],
+    })));
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
+    await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); });
+    expect(platformState.lightboxOnSaveFile).toBeDefined();
+    await act(async () => {
+      await platformState.lightboxOnSaveFile!({
+        kind: 'image', url: 'attachment:photo', title: 'photo.png', previewable: false,
+      }, 'file:///cache/photo-original.png', 'image/png');
+    });
+    expect(download).toHaveBeenCalledWith('file:///cache/photo-original.png', 'image/png', 'photo.png', undefined);
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/photo.png', 'photo.png', 'image/png');
   });
 });

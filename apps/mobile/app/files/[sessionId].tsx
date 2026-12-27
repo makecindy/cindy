@@ -16,6 +16,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Ellipsis,
   Eye,
   Folder,
@@ -112,6 +113,9 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
 import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { nativeFileSave } from '@/session/nativeFileSave';
+import { saveMediaUrlToPhone } from '@/session/saveFileToPhone';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { FileBrowserSearchMatch, MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
@@ -439,6 +443,15 @@ function RemoteFileBrowserContent() {
       showNotice(t('files.browser.shareFailed'));
     }
   }, [showNotice, t]);
+  const saveAvailable = !!nativeFileSave();
+  const saveLightboxImage = useCallback(async (
+    media: MobileMessageGalleryImage['payload']['media'],
+    displayUri: string,
+    mimeType?: string,
+  ) => {
+    const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+    await saveMediaUrlToPhone(displayUri, mime, media.title || 'image');
+  }, []);
 
   const openItem = useCallback((item: FileBrowserGridItem) => {
     if (item.kind === 'dir') {
@@ -588,6 +601,69 @@ function RemoteFileBrowserContent() {
         await sharing.shareAsync(localUri, { mimeType: mime });
       } catch (err) {
         if (!run.cancelled) showNotice(formatRemoteError(err));
+      } finally {
+        if (exportRunRef.current === run) {
+          exportRunRef.current = null;
+          setExporting(false);
+        }
+      }
+    })();
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+
+  const saveItem = useCallback((item: FileBrowserGridItem) => {
+    setContextItem(null);
+    if (item.kind !== 'file' || !nativeFileSave()) return;
+    stopExportRun();
+    const run = { cancelled: false, abort: new AbortController() };
+    exportRunRef.current = run;
+    setExporting(true);
+    const owner = getMobileAuthOwner();
+    const checkOwner = () => {
+      if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
+    };
+    void (async () => {
+      try {
+        checkOwner();
+        let url: string;
+        let mime: string;
+        if (item.thumb === 'image') {
+          const resolved = await resolveFileMedia(
+            {
+              kind: 'image',
+              url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
+              previewable: false,
+            },
+            { signal: run.abort.signal, latest: true },
+          );
+          url = resolved.url;
+          mime = resolved.mimeType;
+        } else {
+          url = await exportRemoteFileToUrl(
+            {
+              maker,
+              deviceId,
+              openLink,
+              presignGet,
+              deleteOssObject,
+              latest: true,
+              isCancelled: () => unmountedRef.current || run.cancelled,
+            },
+            workdir,
+            item.relPath,
+            item.mtimeMs,
+          );
+          mime = shareMimeForFileName(item.name);
+        }
+        if (run.cancelled) return;
+        checkOwner();
+        await saveMediaUrlToPhone(url, mime, item.name, run.abort.signal);
+      } catch (err) {
+        if (!run.cancelled && !(err instanceof Error && err.message === 'FILE_SAVE_CANCELLED')) {
+          const message = err instanceof Error && err.message === 'FILE_DOWNLOAD_FAILED'
+            ? t('files.browser.downloadFailed')
+            : t('files.browser.saveFailed');
+          showNotice(message);
+        }
       } finally {
         if (exportRunRef.current === run) {
           exportRunRef.current = null;
@@ -1087,6 +1163,7 @@ function RemoteFileBrowserContent() {
         }}
         onSend={sendItemToSession}
         onShare={shareItem}
+        onSave={saveAvailable ? saveItem : undefined}
       />
 
       {lightbox ? (
@@ -1098,6 +1175,7 @@ function RemoteFileBrowserContent() {
           onClose={() => setLightbox(null)}
           onResolveRemoteMedia={resolveFileMedia}
           onShareImage={shareLightboxImage}
+          onSaveFile={saveAvailable ? saveLightboxImage : undefined}
           showFileHeader
         />
       ) : null}
@@ -1514,6 +1592,7 @@ function ContextMenu({
   onPreview,
   onSend,
   onShare,
+  onSave,
 }: {
   item: FileBrowserGridItem | null;
   onClose(): void;
@@ -1521,6 +1600,7 @@ function ContextMenu({
   onPreview(item: FileBrowserGridItem): void;
   onSend(item: FileBrowserGridItem): void;
   onShare(item: FileBrowserGridItem): void;
+  onSave?: (item: FileBrowserGridItem) => void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -1535,6 +1615,7 @@ function ContextMenu({
     { key: 'send', label: t('files.browser.sendToSession'), Icon: MessageSquarePlus, onPress: () => onSend(item) },
     { key: 'copy', label: t('files.browser.copyPath'), Icon: Copy, onPress: () => onCopyPath(item) },
     ...(isFile ? [{ key: 'share', label: t('files.browser.exportShare'), Icon: ShareIcon, onPress: () => onShare(item) }] : []),
+    ...(isFile && onSave ? [{ key: 'save', label: t('files.browser.saveToPhone'), Icon: Download, onPress: () => onSave(item) }] : []),
   ];
 
   return (

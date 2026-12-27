@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   shareAsync: vi.fn(),
   saveFileAs: undefined as undefined | ((sourceUri: string, fileName: string, mimeType?: string) => Promise<'saved' | 'cancelled'>),
   deletedFiles: [] as string[],
+  lightboxSaveResult: '',
   pager: null as any,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf', absPath: '' },
 }));
@@ -154,14 +155,25 @@ vi.mock("@/session/PreviewChrome", () => ({ PreviewFooter: () => null }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
 vi.mock('@/session/useHtmlSnapshot', () => ({}));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
+vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: { action: { label: string; onPress(): void; busy?: boolean } }) => createElement('button', { 'data-testid': 'mobile.action', disabled: !!action.busy, onClick: action.onPress }, action.label) }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
 vi.mock('@/session/MarkdownFileReader', () => ({}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => null }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose }: { onClose(): void }) => (
-  <button data-testid="lightbox.close" onClick={onClose} />
+vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose, onSaveFile, images, initialUrl }: {
+  onClose(): void; onSaveFile?: (...args: unknown[]) => unknown; images?: Array<{ payload?: { media?: Record<string, unknown> } }>; initialUrl?: string;
+}) => (
+  <div>
+    <button data-testid="lightbox.close" onClick={onClose} />
+    {onSaveFile ? <button data-testid="lightbox.save" onClick={() => {
+      const media = images?.[0]?.payload?.media ?? { kind: 'image', url: initialUrl, title: 'image', previewable: false };
+      Promise.resolve(onSaveFile(media, initialUrl, media.mimeType)).then(
+        () => { state.lightboxSaveResult = 'resolved'; },
+        (error: unknown) => { state.lightboxSaveResult = error instanceof Error ? error.message : String(error); },
+      );
+    }} /> : null}
+  </div>
 ) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   downloadRemoteMediaShareTemp: state.shareTemp,
@@ -190,6 +202,7 @@ beforeEach(() => {
   state.shareAsync.mockReset().mockResolvedValue(undefined);
   state.saveFileAs = undefined;
   state.deletedFiles = [];
+  state.lightboxSaveResult = '';
   host = document.createElement('div');
   root = createRoot(host);
   storeCachedListing(state.scope, '/repo', 'docs', entries);
@@ -399,6 +412,70 @@ describe('Android PDF preview', () => {
     await act(async () => { root.render(<Screen />); });
     expect(host.querySelector('[data-testid="preview.save"]')).toBeNull();
     expect(host.querySelector('[data-testid="preview.share"]')).not.toBeNull();
+  });
+
+  it('saves a markdown lightbox image through the Android bridge with cleanup', async () => {
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/diagram.png');
+    await renderFocused(true);
+    const page = state.pager.renderItem({ item: state.pager.data[0], index: 0 }).props.children.props;
+    act(() => page.onOpenMarkdownLightbox({
+      images: [{
+        key: 'embedded', title: 'diagram.png', url: 'file:///embedded.png',
+        payload: { kind: 'media', title: 'diagram.png', body: '', media: { kind: 'image', url: 'file:///embedded.png', title: 'diagram.png', previewable: false } },
+      }],
+      initialUrl: 'file:///embedded.png',
+    }));
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); for (let i = 0; i < 6; i++) await Promise.resolve(); });
+    expect(state.shareTemp).toHaveBeenCalledWith('file:///embedded.png', 'image/png', 'diagram.png', undefined);
+    expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/diagram.png', 'diagram.png', 'image/png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img/diagram.png');
+  });
+
+  it('hides both save and share when a preview failure page only offers retry', async () => {
+    state.saveFileAs = vi.fn().mockResolvedValue('saved');
+    state.exportFile.mockRejectedValueOnce(new Error('read failed'));
+    await act(async () => { root.render(<Screen />); });
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupportedSave"]')).toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupportedDownload"]')).toBeNull();
+    expect(host.querySelector('[data-testid="mobile.action"]')).not.toBeNull();
+  });
+
+  it('saves the selected image original from the lightbox as an awaitable result and cleans its temp file', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: 'docs/sample.png', type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/sample.png');
+    const save = vi.fn().mockResolvedValue('saved');
+    state.saveFileAs = save;
+    await renderFocused(true);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    expect(button).not.toBeNull();
+    await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); });
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0]?.[1]).toBe('sample.png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img/sample.png');
+    expect(state.deletedFiles).toContain('file:///cache/share/img');
+  });
+
+  it('rejects the lightbox save promise on a real write failure without showing the hidden bottom notice', async () => {
+    state.params.relPath = 'docs/sample.png';
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'sample.png', relPath: 'docs/sample.png', type: 'file', size: 500, mtimeMs: 1 },
+    ]);
+    state.exportFile.mockResolvedValue('file:///sample.png');
+    state.shareTemp.mockResolvedValue('file:///cache/share/img/sample.png');
+    state.saveFileAs = vi.fn().mockRejectedValue(new Error('disk full'));
+    await renderFocused(true);
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
+    await act(async () => { button!.click(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(state.lightboxSaveResult).toBe('FILE_SAVE_FAILED');
+    expect(host.querySelector('[data-testid="filePreview.notice"]')).toBeNull();
   });
 });
 

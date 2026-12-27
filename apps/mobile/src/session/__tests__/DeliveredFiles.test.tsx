@@ -66,6 +66,7 @@ vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: { border: '#cccccc', errorText: '#cc0000', surfaceElevated: '#ffffff', textPrimary: '#000000', textSecondary: '#555555' } }),
 }));
 vi.mock('@/session/nativeFileShare', () => ({ nativeFileShare: () => vi.fn() }));
+vi.mock('@/session/nativeFileSave', () => ({ nativeFileSave: () => undefined, safeSaveFileName: (name: string) => name }));
 vi.mock('@/session/shareDeliveredFiles', () => ({ shareDeliveredFiles: mocks.share }));
 
 const files: PayloadToolFile[] = [

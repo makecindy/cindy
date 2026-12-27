@@ -16,6 +16,15 @@ import {
 } from '@/session/BotGroupTextAttachmentPreview';
 
 const downloadState = vi.hoisted(() => ({ text: '', diskFullCount: 0, failedCount: 0 }));
+const saveState = vi.hoisted(() => ({
+  saveFileAs: undefined as undefined | ((...args: unknown[]) => Promise<string>),
+  deleted: [] as string[],
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name?: string) => name === 'CindyIncomingShare' && saveState.saveFileAs
+    ? { saveFileAs: saveState.saveFileAs }
+    : null,
+}));
 const large = vi.hoisted(() => ({
   enabled: false, whole: vi.fn(), close: vi.fn(), read: vi.fn(), html: vi.fn(),
 }));
@@ -40,7 +49,26 @@ vi.mock('@/theme', async () => {
 });
 vi.mock('@legendapp/list/react-native', async () => ({ LegendList: (await import('react-native')).FlatList }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn().mockResolvedValue(undefined) }));
-vi.mock('expo-file-system', () => ({ File: class {}, FileMode: { ReadOnly: 'read' } }));
+vi.mock('expo-file-system', () => ({
+  File: class {
+    uri: string;
+    parentDirectory: { name: string; exists: boolean; list(): unknown[]; delete(): void };
+    constructor(uri: string) {
+      this.uri = uri;
+      const slash = uri.lastIndexOf('/');
+      const parentUri = slash >= 0 ? uri.slice(0, slash) : '';
+      this.parentDirectory = {
+        name: parentUri.split('/').pop() ?? '',
+        exists: true,
+        list: () => [],
+        delete: () => { saveState.deleted.push(parentUri); },
+      };
+    }
+    get exists() { return !saveState.deleted.includes(this.uri); }
+    delete() { saveState.deleted.push(this.uri); }
+  },
+  FileMode: { ReadOnly: 'read' },
+}));
 vi.mock('expo-sharing', () => ({ shareAsync: vi.fn() }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: ({ visible, children }: any) => visible ? children : null }));
@@ -138,6 +166,8 @@ beforeEach(() => {
   downloadState.failedCount = 0;
   vi.mocked(Alert.alert).mockClear();
   vi.mocked(downloadRemoteMediaShareTemp).mockReset();
+  saveState.saveFileAs = undefined;
+  saveState.deleted = [];
   vi.mocked(openBrowserAsync).mockClear();
   vi.mocked(withDownloadedRemoteMediaFile).mockReset().mockImplementation(async (
     _url,
@@ -505,5 +535,49 @@ describe('BotGroupTextAttachmentPreview', () => {
     await act(async () => openOutside.click());
     expect(openBrowserAsync).toHaveBeenCalledWith(binary.url);
     expect(binary.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('Android text attachment save to phone', () => {
+  it('saves the text attachment original through Save As after loading its authorized source', async () => {
+    const save = vi.fn().mockResolvedValue('saved');
+    saveState.saveFileAs = save;
+    const { container, url } = await renderPreview('markdown', 'notes.md', '# Notes');
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValueOnce('file:///cache/share/notes.md');
+    const saveButton = container.querySelector<HTMLButtonElement>('[aria-label="files.preview.saveToPhone"]');
+    expect(saveButton).not.toBeNull();
+    await act(async () => saveButton!.click());
+    expect(downloadRemoteMediaShareTemp).toHaveBeenCalledExactlyOnceWith(
+      url, 'application/octet-stream', 'notes.md', expect.any(AbortSignal),
+    );
+    expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/notes.md', 'notes.md', 'application/octet-stream');
+    expect(saveState.deleted).toContain('file:///cache/share/notes.md');
+    expect(saveState.deleted).toContain('file:///cache/share');
+    expect(Alert.alert).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="message.attachmentPreview.share"]')).not.toBeNull();
+  });
+
+  it('treats cancelling the Save As picker as a no-op', async () => {
+    saveState.saveFileAs = vi.fn().mockResolvedValue('cancelled');
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValueOnce('file:///cache/share/notes.md');
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="files.preview.saveToPhone"]')!.click());
+    expect(Alert.alert).not.toHaveBeenCalled();
+  });
+
+  it('alerts a real save failure', async () => {
+    saveState.saveFileAs = vi.fn().mockRejectedValue(new Error('disk full'));
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    vi.mocked(downloadRemoteMediaShareTemp).mockResolvedValueOnce('file:///cache/share/notes.md');
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="files.preview.saveToPhone"]')!.click());
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(vi.mocked(Alert.alert).mock.calls[0]?.[0]).toBe('files.preview.saveFailed');
+  });
+
+  it('hides the save action on native packages without the bridge while keeping sharing', async () => {
+    const { container } = await renderPreview('markdown', 'notes.md', '# Notes');
+    expect(container.querySelector('[aria-label="files.preview.saveToPhone"]')).toBeNull();
+    expect(container.querySelector('[aria-label="message.attachmentPreview.share"]')).not.toBeNull();
   });
 });

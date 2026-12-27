@@ -30,7 +30,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
-  const [savingName, setSavingName] = useState<string | null>(null);
+  const [savingUrl, setSavingUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState('');
   const [saveFailed, setSaveFailed] = useState('');
   const retryFiles = useRef<PayloadToolFile[]>([]);
@@ -42,6 +42,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
     const controller = new AbortController();
     request.current = controller;
     setFailed('');
+    setSaveFailed('');
     retryFiles.current = selection;
     let current = 0;
     let presenting = false;
@@ -71,7 +72,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
     const name = file.name || file.title;
     setFailed('');
     setSaveFailed('');
-    setSavingName(name);
+    setSavingUrl(file.url);
     let staged: StagedDeliveredFile | undefined;
     try {
       const { stageDeliveredFileForSave } = await import('./shareDeliveredFiles');
@@ -81,7 +82,8 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       });
       if (controller.signal.aborted) return;
       setProgress(null);
-      await saveMethod(staged.uri, staged.name, staged.mimeType);
+      const outcome = await saveMethod(staged.uri, staged.name, staged.mimeType);
+      if (outcome !== 'saved' && outcome !== 'cancelled') throw new Error('FILE_SAVE_FAILED');
     } catch (error) {
       const cancelled = error instanceof Error && (error.message === 'SHARE_CANCELLED' || error.message === 'DOWNLOAD_CANCELLED');
       if (!controller.signal.aborted && !cancelled) setSaveFailed(name);
@@ -90,7 +92,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       if (request.current === controller) request.current = null;
       if (!controller.signal.aborted) {
         setProgress(null);
-        setSavingName(null);
+        setSavingUrl(null);
       }
     }
   };
@@ -128,11 +130,11 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
           </View>
         </MessageContentOpenButton>
         {resolve && <MessageContentOpenButton accessibilityLabel={t('files.browser.exportShare') + ' ' + name}
-          disabled={progress !== null || savingName !== null} busy={progress !== null || savingName !== null} style={styles.share} onPress={() => void share([file])}>
+          disabled={progress !== null || savingUrl !== null} busy={progress !== null && savingUrl === null} style={styles.share} onPress={() => void share([file])}>
           <Share color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
         {resolve && saveAvailable && <MessageContentOpenButton accessibilityLabel={t('files.browser.saveToPhone') + ' ' + name}
-          disabled={progress !== null || savingName !== null} busy={savingName === name} style={styles.share} testID="message.delivery.save" onPress={() => void save(file)}>
+          disabled={progress !== null || savingUrl !== null} busy={savingUrl === file.url} style={styles.share} testID="message.delivery.save" onPress={() => void save(file)}>
           <Download color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
       </View>;

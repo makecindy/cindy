@@ -86,6 +86,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   Download: () => null,
+  FolderDown: () => null,
   MessageSquarePlus: () => null,
   Pen: () => null,
   Share: () => null,
@@ -2185,6 +2186,33 @@ describe("image viewer actions", () => {
     act(() => runtime.nodes.get("Image").onLoad({ source: { width: 400, height: 800 } }));
     await act(async () => { await runtime.nodes.get("message.imageLightboxSave").onPress(); });
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
+  });
+
+  it("shows save-to-phone busy state on the lightbox button and alerts inside the lightbox on failure", async () => {
+    let reject!: (error: Error) => void;
+    const onSaveFile = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
+    mount({ onSaveFile });
+    const button = () => runtime.nodes.get("message.imageLightboxSaveFile");
+    expect(button()).toBeTruthy();
+    expect(button().disabled).toBe(false);
+    press("message.imageLightboxSaveFile");
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveFile).toHaveBeenCalledOnce();
+    expect(button().disabled).toBe(true);
+    await act(async () => { reject(new Error("disk full")); });
+    expect(runtime.alerts.at(-1)?.[0]).toBe("files.preview.saveFailed");
+    expect(button().disabled).toBe(false);
+  });
+
+  it("keeps save-to-phone disabled until the active image is ready", () => {
+    const image = {
+      key: "remote",
+      url: "xdt-image://cache/remote.png",
+      title: "remote.png",
+      payload: { kind: "media" as const, media: { kind: "image" as const, url: "xdt-image://cache/remote.png", previewable: false } },
+    } as unknown as ImageLightboxProps["images"][number];
+    mount({ images: [image], initialUrl: image.url, onSaveFile: vi.fn() });
+    expect(runtime.nodes.get("message.imageLightboxSaveFile").disabled).toBe(true);
   });
 
   it.each(['replace', 'close'])('does not alert for a pending share after the image has left (%s)', async mode => {
