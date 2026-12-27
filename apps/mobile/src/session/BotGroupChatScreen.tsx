@@ -1159,7 +1159,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
       return;
     }
-    if (group.messages.some(message => message.id === jumpTarget && !message.deleted)) {
+    const localTarget = jumpTarget.startsWith('local:');
+    if (localTarget && !chat.pending.some(row => `local:${row.item.clientId}` === jumpTarget)) {
+      setJumpTarget('');
+      return;
+    }
+    if (localTarget || group.messages.some(message => message.id === jumpTarget && !message.deleted)) {
       const y = messagePositions.current.get(jumpTarget);
       const top = floatingHeader ? headerHeight : 0;
       if (personalLocate.current === jumpTarget) {
@@ -1212,7 +1217,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       personalLocate.current = null; locatingMention.current = false; mentionPositionLocked.current = false; setJumpTarget('');
     }).finally(() => { loadForJump.current = false; setJumpPass(pass => pass + 1); });
-  }, [jumpTarget, group, restoreTargetMissing, chat.verified, chat.loadOlder, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
+  }, [jumpTarget, group, restoreTargetMissing, chat.verified, chat.loadOlder, chat.pending, positionAtMessage, report, t, jumpPass, floatingHeader, headerHeight, viewportOwner, setJumpTarget, previewVisibility, latestOriginals, readingOriginals]);
 
   const rememberGroupPosition = useCallback((fallbackId: string) => {
     const top = viewport.current.offsetY + (floatingHeader ? headerHeight : 0);
@@ -2039,6 +2044,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       highlightNonce,
       retainMentionId: personalLocate.current === jumpTarget ? jumpTarget : highlightIsMention ? highlightId : undefined,
       onLocateMessage: locateMessage,
+      pendingBlocker: chat.server ? chat.pendingBlocker : undefined,
       onPendingAction: pendingAction,
       onReply: groupExecutionAvailable && !rootLocked && (threadRootId ? !direct && !rootDeleted : !topicMode) && (chat.server || group.serverBacked) && !group.archived && !group.dissolvedAt ? reply : undefined,
       resolveMedia,
@@ -2659,12 +2665,13 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, pendingBlocker, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onRenameTopic, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
   pending?: readonly DurableOutboxRecord[];
+  pendingBlocker?: { clientId: string; threadRootId?: string };
   onPendingAction?: (id: string, action: 'retry' | 'cancel' | 'dismiss-share') => void;
   deviceId: string;
   online: boolean;
@@ -2864,7 +2871,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       now: timelineDay,
     },
   ), [displayMessages, firstNewId, threadRootId, timelineDay]);
-  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay, pendingBlocker }), [firstNewId, highlightId, highlightNonce, expandedJoinedIds, timelineDay, pendingBlocker]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -2896,6 +2903,8 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const stepStartedAt = stepSpeakers.length === 1 ? stepSpeakers[0].startedAt : undefined;
       const runningSince = stepStartedAt !== undefined && Number.isFinite(stepStartedAt) && stepStartedAt > 0 ? stepStartedAt : null;
       const queued = pendingById.get(message.id);
+      const blocker = queued?.state === 'queued' && !queued.chat?.messageId ? pendingBlocker : undefined;
+      const sameThread = blocker?.threadRootId === threadRootId;
       const timelineMark = timelineMarks.get(message.id);
       const dateDivider = timelineMark?.dateDivider ?? null;
       const inlineDate = timelineMark?.inlineDate ?? false;
@@ -3109,7 +3118,20 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         </ShareMessageCheckbox> : selectableContent}
         {isRoot ? threadBoundary : null}
         {queued ? <View style={styles.pendingRow} testID={`botGroup.pending.${queued.item.clientId}`}>
-          <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>
+          {blocker ? <>
+            {!sameThread && <Text style={styles.pendingText}>{t('message.queue.waitingForPrevious')}</Text>}
+            <MainWindowActionButton density="compact" action={{
+              testID: `botGroup.pending.locate.${queued.item.clientId}`,
+              label: t(sameThread ? 'message.queue.waitingForPrevious' : blocker.threadRootId ? 'groupChat.thread.open' : 'groupChat.thread.showInGroup'),
+              onPress: () => {
+                const target = `local:${blocker.clientId}`;
+                if (sameThread) onLocateMessage?.(target);
+                else if (blocker.threadRootId) onOpenTopic?.(blocker.threadRootId, target);
+                else onRevealShare?.(target);
+              },
+            }} />
+          </> : <Text style={styles.pendingText}>{t(queued.state !== 'failed' ? 'message.queue.queued'
+            : queued.enqueueStarted && !queued.chat?.messageId ? 'message.queue.deliveryUnconfirmed' : 'message.queue.notSent')}</Text>}
           {queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
           {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
         </View> : null}

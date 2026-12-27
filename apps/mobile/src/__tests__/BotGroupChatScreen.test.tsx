@@ -6371,6 +6371,19 @@ describe('mobile group threads', () => {
     expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 400, animated: false });
   });
 
+  it('locates an earlier send in the main group from a blocked thread without sending anything', async () => {
+    h.chat.server = true;
+    h.chat.pendingAction = vi.fn(async () => {});
+    h.chat.pending = [{ item: { clientId: 'reply' }, createdAt: 20, state: 'queued',
+      chat: { after: 1, input: { text: 'Later', threadRootId: rootId, mentions: { all: false, botIds: [] } } } }];
+    h.chat.pendingBlocker = { clientId: 'first' };
+    await render(threadGroup(), 'ready', rootId, '');
+    expect(byId('botGroup.pending.reply')!.textContent).toContain('message.queue.waitingForPrevious');
+    await click('botGroup.pending.locate.reply');
+    expect(h.replace).toHaveBeenCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', messageId: 'local:first' } });
+    expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  });
+
   it('keeps failed second stages attached to their replies and retries only the selected stage', async () => {
     h.chat.server = true; h.chat.pendingAction = vi.fn(async () => {});
     h.chat.pending = [{ item: { clientId: 'both-failed', text: 'Already replied' }, chat: { messageId: 'reply', input: { threadRootId: rootId }, shareToMain: { state: 'failed' } } }];
@@ -7091,6 +7104,50 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
   expect((timelineAt > 30 ? later.compareDocumentPosition(work[1]!) : work[1]!.compareDocumentPosition(later)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(work[0]!.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
   expect(work[1]!.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
+});
+
+it('distinguishes a lost receipt from a refusal and locates the send that blocks later messages', async () => {
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const first = { item: { clientId: 'first' }, createdAt: 10, state: 'failed', enqueueStarted: true,
+    chat: { after: 1, input: { text: 'Earlier', mentions: { all: false, botIds: [] } } } };
+  const next = { ...first, item: { clientId: 'next' }, state: 'queued', enqueueStarted: false };
+  h.chat.pending = [first, next];
+  h.chat.pendingBlocker = { clientId: 'first' };
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  const status = () => byId('botGroup.pending.first')!.textContent;
+  expect(status()).toContain('message.queue.deliveryUnconfirmed');
+  expect(status()).not.toContain('message.queue.notSent');
+  expect(status()).not.toContain('message.queue.cancelSend');
+  expect(status()).toContain('message.queue.retry');
+  expect(byId('botGroup.pending.next')!.textContent).toContain('message.queue.waitingForPrevious');
+  await click('botGroup.pending.locate.next');
+  expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ value: expect.objectContaining({ id: 'local:first' }) }) }));
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  await act(async () => byId('botGroup.pending.first')!.querySelector('button')!.click());
+  expect(h.chat.pendingAction).toHaveBeenCalledWith('first', 'retry');
+  h.chat.pending = [{ ...first, enqueueStarted: false }, next];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('message.queue.notSent');
+  expect(status()).toContain('message.queue.cancelSend');
+});
+
+it('links a waiting send to the original topic without rendering its private pending text', async () => {
+  h.chat.server = true;
+  h.retainListCells = true;
+  h.chat.pending = [{ item: { clientId: 'next' }, createdAt: 20, state: 'queued',
+    chat: { after: 1, input: { text: 'Later', mentions: { all: false, botIds: [] } } } }];
+  h.chat.pendingBlocker = { clientId: 'first', threadRootId: 'topic' };
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  expect(byId('botGroup.pending.first')).toBeNull();
+  await click('botGroup.pending.locate.next');
+  expect(h.push).toHaveBeenCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'topic', messageId: 'local:first' } });
+  h.chat.pendingBlocker = undefined;
+  await render(data, 'ready', undefined, '');
+  expect(byId('botGroup.pending.locate.next')).toBeNull();
+  expect(byId('botGroup.pending.next')!.textContent).toContain('message.queue.queued');
 });
 
 it('anchors receipt-backed work before the next pending send', async () => {
