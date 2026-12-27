@@ -89,7 +89,8 @@ function expandedActivities(children, open, running, locale, depth) {
     agentMeta: row.toolSucceeded ? { toolResultIsError: false } : undefined }));
   const receipts = buildMessageToolResultPairing(sources);
   const resultMap = new Map(), settledIds = new Set(), succeededIds = new Set();
-  const unconfirmedKeys = new Set(rows.filter(row => row.role === 'tool_result' && row.toolKey && !row.toolSucceeded).map(row => row.toolKey));
+  const unconfirmedKeys = new Set(rows.filter(row => row.role === 'tool_result' && row.toolKey &&
+    (!row.toolSucceeded || row.toolFailed)).map(row => row.toolKey));
   const receiptsByKey = new Map(rows.filter(row => row.role === 'tool_result' && row.toolKey).map(row => [row.toolKey, row]));
   const projection = projectWorkActivities(rows.map((row, index) => {
     if (row.role === 'tool_use') {

@@ -3693,6 +3693,12 @@ test('an explicit success keeps error-like output from showing its step as faile
     assert.deepEqual(borrowed(false), { a:'done', b:'done' });
     assert.deepEqual(borrowed(true), { a:'error', b:'error' });
     assert.deepEqual(borrowed(undefined), { a:'error', b:'error' });
+    assert.deepEqual(statuses([read('a'), read('b'), result('r1', 'a', 'error', false), result('r2', 'a', 'error', true)], running),
+      { a:'error', b:'done' });
+    const hidden = content => statuses([call('a', 'send_to_lead', { message:'example' }), result('r1', 'a', content, false),
+      result('r2', 'a', JSON.stringify({ text:'{"ok":true}' }), false)], running);
+    assert.deepEqual(hidden(JSON.stringify({ isError:true, content:'error' })), { a:'error' });
+    assert.deepEqual(hidden('error'), { a:'done' });
     const withoutId = mark => statuses([command('a', undefined), result('r', undefined, 'error', mark)].map(({ toolUseId, ...row }) =>
       row.role === 'tool_use' ? { ...row, content:JSON.stringify({ toolName:'exec', input:{ command:'check' } }) } : row), running);
     assert.deepEqual(withoutId(false), { a:'done' });
@@ -3718,30 +3724,53 @@ test('an explicit success keeps error-like output from showing its step as faile
   }
 });
 
-test('an expanded history range keeps the explicit success of its own output', async t => {
+test('expanded history shows reported success and failure after refresh and reopen', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#explicit-success-range');
-  for (const [mark, status] of [[false, 'done'], [true, 'error'], [undefined, 'error']]) {
-    let view;
+  const failure = text => '<tool_use_error>'+text+'</tool_use_error>';
+  const cases = ['error', '错误：', '无法打开'].flatMap(text => [
+    [text, false, 'done'], [failure(text), true, 'error'], [text, undefined, 'error'], [failure(text), undefined, 'error'],
+  ]);
+  const at = second => new Date(1767225600000 + second * 1000).toISOString();
+  const details = cases.flatMap(([text, mark], index) => {
+    const saved = { sessionId:'task', toolUseId:'call-'+index };
+    return [{ ...saved, id:'use-'+index, clientId:'c-use-'+index, role:'tool_use', createdAt:at(index * 2),
+      content:{ toolUseId:saved.toolUseId, toolName:'exec', input:{ command:'check '+index } } },
+    { ...saved, id:'result-'+index, clientId:'c-result-'+index, role:'tool_result', createdAt:at(index * 2 + 1), content:text,
+      ...(mark === undefined ? {} : { agentMeta:{ toolResultIsError:mark } }) }];
+  });
+  const expected = Object.fromEntries(cases.map(([, , status], index) => ['use-'+index, status]));
+  const open = async () => {
+    let view, revision = 'one';
     const ws = new Workspace(value => { view = value; });
     ws.openWork.clear(); ws.session = { id:'account' }; ws.cache = { write:async () => {} };
-    const saved = { clientId:'use', sessionId:'task', toolUseId:'call', createdAt:'2026-01-01T00:00:00.000Z' };
-    const details = [{ ...saved, id:'use', role:'tool_use', content:JSON.stringify({ toolUseId:'call', toolName:'exec', input:{ command:'check' } }) },
-      { ...saved, id:'result', clientId:'result', role:'tool_result', content:'error', createdAt:'2026-01-01T00:00:01.000Z',
-        ...(mark === undefined ? {} : { agentMeta:{ toolResultIsError:mark } }) }];
-    const summary = { key:'range', anchorClientId:'use', firstMessageId:'use', lastMessageId:'result', startedAtMs:1767225600000,
-      endedAtMs:1767225601000, isStreaming:false, messageCount:2, toolCount:1, revision:'one' };
     ws.invoke = async channel => ({
-      'local-db:messages:view':{ version:1, items:[{ type:'work', key:'range', summary }], nextCursor:null, hasMore:false },
-      'local-db:messages:work-details':{ version:1, messages:details, nextCursor:null, hasMore:false },
+      'local-db:messages:view':{ version:1, nextCursor:null, hasMore:false, items:[{ type:'work', key:'range', summary:{ key:'range',
+        anchorClientId:details[0].clientId, firstMessageId:details[0].id, lastMessageId:details.at(-1).id, startedAtMs:1767225600000,
+        endedAtMs:1767225660000, isStreaming:false, messageCount:details.length, toolCount:cases.length, revision } }] },
+      'local-db:messages:work-details':{ version:1, messages:structuredClone(details), nextCursor:null, hasMore:false },
     })[channel];
     ws.show({ device:'host', task:'task' });
     ws.timeline = new TaskTimeline(ws, ws.version, 'task');
     await ws.history(ws.version);
-    ws.toggleWork(view.messages.find(row => row.role === 'work').id);
+    const toggle = async () => {
+      ws.toggleWork(view.messages.find(row => row.role === 'work').id);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    const steps = () => Object.fromEntries(view.messages.filter(row => row.workStep).map(row => [row.id, row.status]));
+    await toggle();
+    assert.deepEqual(steps(), expected);
+    revision = 'two';
+    await ws.timeline.read(false, true);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(view.messages.find(row => row.id === 'use').status, status);
-  }
+    assert.deepEqual(steps(), expected);
+    await toggle();
+    assert.deepEqual(steps(), {});
+    await toggle();
+    assert.deepEqual(steps(), expected);
+  };
+  await open();
+  await open();
 });
 
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
