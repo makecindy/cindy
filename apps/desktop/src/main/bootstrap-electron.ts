@@ -73,6 +73,8 @@ import { registerComposerClipboardIpc } from './composerClipboardIpc.js';
 import { registerWorkerPrefsOwnerScopeIpc } from './workerPrefsOwnerScopeIpc.js';
 import { randomUUID } from 'node:crypto';
 import { registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
+import { createHostPluginViews } from './mcp-apps/hostPluginViews.js';
+import { PLUGIN_UI_VIEWS } from '../../../../packages/maker-shared/src/hostIpcEntries/pluginUi.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { configureHostRtcTrafficBridge } from './device-link/linkTraffic.desktop';
@@ -565,7 +567,7 @@ import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { posixDrivePathToWin32 } from '../shared/pathText';
 import { handleOpenFileInBrowser } from './openFileInBrowser';
 import { createWindowsFileUrlOpener } from './windowsFileUrlOpener';
-import { createDesktopReadyInitializer } from './desktopStartupLifecycle.js';
+import { createDesktopReadyInitializer, showStartupErrorBox } from './desktopStartupLifecycle.js';
 import { fetchReleaseNotes, fetchReleaseNotesIndex } from './releaseNotesService';
 import { resolveWorkspacePathCached, resolveWorkspacePathBatchCached } from './pathResolver';
 import { registerLocalDbIpc } from './localDb/ipc/registerAll';
@@ -767,7 +769,7 @@ import {
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
 import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
-import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
+import { getPreviousRunReports, initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
@@ -1686,6 +1688,7 @@ import { readDesktopProviderInfo } from './cindy-brain/providerInfoDesktop.js';
 import { readModelPriceOverridesSnapshot } from './usage/modelPriceOverrideStore.js';
 import { displayPricingProvider } from './usage/referenceModelPricing.js';
 import { createCodexImageAuthAcquirer, setCodexImageAuthBinding } from './cindy-brain/codexImageAuthBinding.js';
+import { readHostProviderShareReserve } from './device-link/providerShareReserveRuntime.js';
 import { configureMailAttachmentHost } from './cindy-brain/mailAttachmentUpload.js';
 import { writeTempFile, materializeDirectSendOssAttachments } from './maker-ipc/normalizeAttachments.desktop.js';
 import { listActiveClaudeBackgroundActivitySessions } from './maker-host/claude-session-background-activity.js';
@@ -2143,6 +2146,7 @@ function installHostClientMode(): boolean {
     isWindowDestroyed: win => win.isDestroyed() || win.webContents.isDestroyed(),
     sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
   });
+  let pluginViews: ReturnType<typeof createHostPluginViews> | undefined;
   let ghostsSync: HostDelegatedSyncHandle | null = null;
   let ghostMirrors: HostGhostMirrorsHandle | null = null;
   let modelVisibilitySync: HostDelegatedSyncHandle | null = null;
@@ -2464,12 +2468,19 @@ function installHostClientMode(): boolean {
   const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
   const localAgentControls = hostLocalAgentControls(HOST_IPC_ENTRIES);
   const relayHostControls = selfHostedRelayHostControls(HOST_IPC_ENTRIES);
+  const pluginAppEntry = findHostIpcEntry(PLUGIN_UI_VIEWS)!;
+  pluginViews = createHostPluginViews({
+    readStream: () => modelConnection,
+    readOwner: () => (isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp()),
+    invoke: (request, document) => ipcProxy.invoke(pluginAppEntry, [request], document),
+  });
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
     openGithubSignIn,
-    nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
-    aliases: [HOST_PLUGIN_UI_ALIAS],
+    nativeControls: [pluginAppEntry, ...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
+    aliases: [{ ...HOST_PLUGIN_UI_ALIAS, invoke: pluginViews.invoke }],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
@@ -3446,6 +3457,7 @@ function installHostClientMode(): boolean {
       if (isHostGhostMirrorPush(channel) || ['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:ui-prompts-changed',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
+        'ghosts:assistant-message-rewritten', 'ghosts:assistant-message-pending',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.MCP_CHANGED, MAKER_PUSH.PI_PACKAGES_CHANGED,
         MAKER_PUSH.BOT_GROUP_CHANGED, MAKER_PUSH.AUXILIARY_MODEL_HEALTH_CHANGED, APP_SETTINGS_CHANGED,
@@ -3469,6 +3481,7 @@ function installHostClientMode(): boolean {
         return;
       }
       if (relayPluginWindowOpen(channel, payload)) return;
+      if (pluginViews?.receive(channel, payload)) return;
       hostPluginConfirmations.handleHostPrompt(channel, payload);
     },
     onTerminalData: (payload, ownerStamp) => {
@@ -4812,6 +4825,7 @@ setCodexImageAuthBinding({
   acquireAuth: createCodexImageAuthAcquirer({
     resolveSubscriptionPoolProvider, acquireSubscriptionAccount,
     getChatgptBridgeAuthForDispatch, invalidateChatgptBridgeAuth,
+    readRemoteReservePercent: readHostProviderShareReserve,
   }),
   hasAuth: (providerId) => codexAccountState(providerId).authenticated,
   hasPoolImageAuth: hasCreatedOpenAiImageAuth,
@@ -7042,6 +7056,8 @@ const registerIpcHandlers = () => {
         throwIpcError('PERMISSION_DENIED', 'Billing is only available to personal accounts.');
       }
     },
+    readOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
+      ? null : projectWindowOwnerStamp(),
   });
 
   initAppBadgeService({
@@ -8676,6 +8692,7 @@ const registerIpcHandlers = () => {
       return image.isEmpty() ? null : image.getSize();
     },
     uploadAvatar: async ({ buffer, mimeType }) => {
+      const uploadOwner = activeOwnerScopeKey();
       const result = await uploadPublicAsset(
         {
           fetchImpl: (input, init) => net.fetch(input, init),
@@ -8685,7 +8702,10 @@ const registerIpcHandlers = () => {
         },
         { scene: 'avatar', contentType: mimeType, body: buffer },
       );
-      if (!result.ok && result.status === 401 && result.code === 'ACCOUNT_UNAVAILABLE') {
+      if (
+        !result.ok && result.status === 401 && result.code === 'ACCOUNT_UNAVAILABLE' &&
+        !isAppSessionBoundaryPending() && activeOwnerScopeKey() === uploadOwner
+      ) {
         void authManager.invalidateSession('account-unavailable');
       }
       return result;
@@ -12998,7 +13018,19 @@ function gitSafetyWire() {
   };
 }
 
-export const bootstrapElectron = createDesktopReadyInitializer(app, startupGate.shouldRunAppReady, initializeReadyDesktop);
+export const bootstrapElectron = createDesktopReadyInitializer(
+  app, startupGate.shouldRunAppReady, initializeReadyDesktop,
+  !hostClientMode && app.hasSingleInstanceLock() ? {
+    reports: getPreviousRunReports(),
+    warn: async () => {
+      try {
+        await showStartupErrorBox(app, dialog, t('login.stalledInstance'));
+      } catch {
+        createLogger('startup-diagnostics').warn('could not show stalled instance warning');
+      }
+    },
+  } : undefined,
+);
 
 if (
   typeof require === 'function' &&

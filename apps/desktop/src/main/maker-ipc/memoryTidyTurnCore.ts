@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
 import type { GlobalMemoryTidyExecutionResult, TidyFailureReason } from './globalMemoryTidy.js';
 import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
+import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
 
 export interface TidyRouteCandidate {
   agentKind: EngineKind;
@@ -167,7 +168,7 @@ export async function executeGlobalTidyPrompt(resources: TidyTurnResources, inpu
       }
       return;
     }
-    if (event.type === 'done') {
+    if (isProductTurnDoneEvent(event)) {
       finish();
       return;
     }

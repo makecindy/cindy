@@ -210,6 +210,18 @@ describe('workspace', () => {
 });
 
 describe('permission ceiling', () => {
+  it.each([
+    (next: string) => `echo $'\\''; ${next} #'`,
+    (next: string) => `echo $'\\'; ${next} #'`,
+  ])('splits commands by shell quote rules before full access checks (%#)', (build) => {
+    const workspace = new ExecutorWorkspace({ workingDir: project });
+    const gate = new ExecutorGate(workspace, 'full', Date.now, { confirmCredentials: true, homeDir: outside });
+    const exec = (command: string) => gate.authorize({ kind: 'exec', command: build(command), cwd: project }).ok;
+    expect(exec('pwd')).toBe(true);
+    expect(exec('cat .env')).toBe(false);
+    expect(exec(`rm -rf ${outside}`)).toBe(false);
+  });
+
   it('lets ordinary work through and holds red lines until the user confirms on this computer', () => {
     let now = 1_000;
     const workspace = new ExecutorWorkspace({ workingDir: project });
@@ -866,6 +878,33 @@ describe('Claude Code style file tools', () => {
     await executor.callTool('Read', { file_path: file });
     expect((await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' })).isError).toBeUndefined();
     expect(fs.readFileSync(file).equals(Buffer.from('\uFEFFtitle\n你好\n'))).toBe(true);
+  });
+
+  it.each([
+    ['single', '\ufeff甲\nold\r\n尾\n', 'old', 'new', '\ufeff甲\nnew\r\n尾\n'],
+    ['multiline', 'a\r\nb\nc\r\nd\n', 'b\r\nc', 'B\nC', 'a\r\nB\nC\r\nd\n'],
+    ['all', 'a\nold\r\nold\nend', 'old', '$&', 'a\n$&\r\n$&\nend'],
+    ['insert', 'a\r\nold\nend\r\nz\n', 'old', 'one\ntwo', 'a\r\none\ntwo\nend\r\nz\n'],
+    ['delete', 'a\nb\r\nc\nd\r\n', 'b\n', '', 'a\nc\nd\r\n'],
+    ['repeat', 'a\r\nb\nc\na\nb\r\nc', 'a\nb', 'X', 'X\nc\nX\r\nc'],
+    ['context', 'a\nb\r\nc\nd\r\n', 'a\nb\nc\n', 'a\nc\n', 'a\nc\nd\r\n'],
+    ['insert-two', 'head\r\nleft\nright\r\ntail\n', 'left\nright\n', 'left\nx\ny\nright\n',
+      'head\r\nleft\nx\ny\nright\r\ntail\n'],
+    ['middle-by-position', 'a\r\nkeep\nb\r\nend', 'a\nkeep\nb\n', 'keep\nB\n', 'keep\r\nB\nend'],
+    ['append', 'head\r\nnext\r\nlast\nend', 'end', 'end\nnew', 'head\r\nnext\r\nlast\nend\nnew'],
+    ['grow-middle', 'a\nb\r\nc\nd', 'a\nb\nc\n', 'a\nB\nx\nc\n', 'a\nB\r\nx\r\nc\nd'],
+    ['lf', 'a\nold\n', 'old', 'new', 'a\nnew\n'],
+    ['crlf', 'a\r\nold\r\n', 'old', 'one\ntwo', 'a\r\none\r\ntwo\r\n'],
+  ])('preserves untouched line endings during Edit: %s', async (kind, input, old_string, new_string, expected) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'mixed.txt');
+    fs.writeFileSync(file, input);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', {
+      file_path: file, old_string, new_string, replace_all: kind === 'all' || kind === 'repeat',
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fs.readFileSync(file)).toEqual(Buffer.from(expected));
   });
 
   it('edits notebook cells by id', async () => {

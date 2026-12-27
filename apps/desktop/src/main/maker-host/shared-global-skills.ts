@@ -695,6 +695,16 @@ export async function shouldProjectToClaudeSkills(
   return readSharedGlobalSkillsSettings().crossAgentSyncEnabled;
 }
 
+async function createSkillsRoot(dirPath: string, label: string, warnings: string[]): Promise<boolean> {
+  try {
+    await fsp.mkdir(dirPath, { recursive: true });
+    return true;
+  } catch (error) {
+    warnings.push(`could not create ${label} (${(error as NodeJS.ErrnoException).code ?? 'UNKNOWN'})`);
+    return false;
+  }
+}
+
 export async function prepareSharedGlobalSkillLinks(
   opts: PrepareOptions = {},
 ): Promise<SharedGlobalSkillLinksResult> {
@@ -709,11 +719,15 @@ export async function prepareSharedGlobalSkillLinks(
     || claudeSessionObserved
     || await pathExists(path.join(paths.homeDir, '.claude'));
   opts.assertOwnerStable?.();
-  await fsp.mkdir(paths.sharedSkillsDir, { recursive: true });
-  opts.assertOwnerStable?.();
-  if (claudeProjectionEnabled) {
-    await fsp.mkdir(paths.claudeSkillsDir, { recursive: true });
+  const warnings: string[] = [];
+  const persistentWarnings: string[] = [];
+  if (!await createSkillsRoot(paths.sharedSkillsDir, '~/.agents/skills', warnings)) {
+    opts.assertOwnerStable?.();
+    return { ...paths, changed: false, actions: [], warnings, persistentWarnings };
   }
+  opts.assertOwnerStable?.();
+  const claudeRootReady = claudeProjectionEnabled
+    && await createSkillsRoot(paths.claudeSkillsDir, '~/.claude/skills', warnings);
   const realPathCache: RealPathCache = new Map();
   const [sharedReal, claudeReal, codexReal] = await Promise.all([
     realPathOrNull(paths.sharedSkillsDir, realPathCache),
@@ -724,8 +738,6 @@ export async function prepareSharedGlobalSkillLinks(
   const claudeRootCompare = claudeReal ?? normalizeForCompare(paths.claudeSkillsDir);
   const codexRootCompare = codexReal ?? normalizeForCompare(paths.codexSkillsDir);
 
-  const warnings: string[] = [];
-  const persistentWarnings: string[] = [];
   const actions: LinkAction[] = [];
   let changed = false;
   const managedRoots = Array.from(new Set([
@@ -746,7 +758,7 @@ export async function prepareSharedGlobalSkillLinks(
   );
   changed = sharedCleanup.changed || changed;
   warnings.push(...sharedCleanup.warnings);
-  if (claudeProjectionEnabled) {
+  if (claudeRootReady) {
     const claudeCleanup = await cleanupBrokenManagedLinks(
       paths.claudeSkillsDir,
       managedRoots,
@@ -779,7 +791,7 @@ export async function prepareSharedGlobalSkillLinks(
     changed = changed || claudeToShared.changed;
 
     const codexToClaude = await linkEntriesIntoRoot(
-      codexEntries,
+      claudeRootReady ? codexEntries : [],
       paths.claudeSkillsDir,
       false,
       opts.assertOwnerStable,
@@ -806,7 +818,7 @@ export async function prepareSharedGlobalSkillLinks(
     persistentWarnings.push(SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE);
   }
 
-  if (claudeProjectionEnabled) {
+  if (claudeRootReady) {
     const sharedEntries = await listSkillEntries('shared', paths.sharedSkillsDir, warnings, realPathCache);
     const sharedToClaude = await linkEntriesIntoRoot(
       sharedEntries,

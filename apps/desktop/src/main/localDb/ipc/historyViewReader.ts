@@ -213,7 +213,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
-      let scannedRows = 0;
+      const rowBytes: number[] = [];
       let scannedBytes = 0;
       const project = (live: T[], split = false) => {
         const rows = [...raw, ...live];
@@ -241,14 +241,14 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
-        let bytes = scannedBytes;
+        let bytes = 0;
         for (const row of !before ? (deps.live?.(sessionId) ?? []) : []) {
           if (ids.has(row.clientId)) continue;
           bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
           if (live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
           live.push(row);
         }
-        return live;
+        return { rows: live, bytes };
       };
       let cut = false;
       let boundaryRows = 0;
@@ -256,18 +256,33 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let stale = true;
       const projectAll = () => {
         raw = chunks.slice().reverse().flat();
-        live = liveRows(raw);
+        const current = liveRows(raw);
+        live = current.rows;
+        if (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) {
+          while (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) scannedBytes -= rowBytes.pop()!;
+          raw = raw.slice(raw.length - rowBytes.length);
+          exhausted = false;
+          cut = true;
+        }
         options.onLiveRows?.(live.map((row) => row.id));
         items = measureTraceOperation('local-db:messages:project', () => project(live));
         stale = false;
       };
-      for (let scan = 0; ; scan++) {
-        if (scannedRows >= rowBudget) { cut = true; break; }
+      for (let scan = 0; !cut; scan++) {
+        if (rowBytes.length >= rowBudget) { cut = true; break; }
         const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
-        for (const row of rows) {
-          scannedRows++;
-          scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
+        for (let index = 0; index < rows.length; index++) {
+          const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
+          if (rowBytes.length >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
+            if (index > 0) {
+              chunks.push(rows.slice(0, index).reverse());
+              stale = true;
+            }
+            cut = true;
+            break;
+          }
+          rowBytes.push(bytes);
+          scannedBytes += bytes;
         }
         if (cut) break;
         if (rows.length === 0) {

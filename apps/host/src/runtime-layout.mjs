@@ -21,6 +21,14 @@ const release = typeof __CINDY_HOST_RELEASE__ === 'undefined' ? null : __CINDY_H
 const root = release
   ? fileURLToPath(new URL('..', import.meta.url))
   : fileURLToPath(new URL('../../..', import.meta.url));
+let cachedSourceDesktopVersion;
+
+function readSourceDesktopVersion(desktop) {
+  if (cachedSourceDesktopVersion === undefined) {
+    cachedSourceDesktopVersion = JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version;
+  }
+  return cachedSourceDesktopVersion;
+}
 
 export function hostReleaseRegion() {
   return release?.region ?? null;
@@ -67,7 +75,7 @@ export function hostRuntimeLayout() {
       cc: release ? resource('ssh-managers', 'cc-mgr.mjs') : path.join(root, 'packages/maker-cc-manager/dist/cc-mgr.mjs'),
       pi: release ? resource('ssh-managers', 'pi-manager.mjs') : path.join(root, 'packages/maker-pi-manager/dist/pi-manager.mjs'),
     },
-    version: release?.version ?? JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version,
+    version: release?.version ?? readSourceDesktopVersion(desktop),
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),
     systemSkillsDir: release ? resource('system-skills') : path.join(desktop, 'resources', 'system-skills'),

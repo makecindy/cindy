@@ -117,7 +117,7 @@ export function createRelayColdHarness(input: {
     readCooling: () => cooling, writeCooling: value => { cooling = value; },
   });
   const relay: RemoteAgentGroupRelayDeps = {
-    ...createProviderGroupGuestRelay({
+    ...createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       scope: runtime.ownerScope, readGroup,
       connect: device => {
         const poller = remoteAgentPollerFor(device, backgroundInvoke);
