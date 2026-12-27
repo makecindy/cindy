@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { activeOwnerScopeKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { getBlobInfo } from '../../../desktop/src/main/cindy-media/ledger.js';
+import { agentNetMediaDestination } from '../../../desktop/src/main/device-link/agentNetMediaRouting.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createMediaFetch, type MediaFetchPorts } from '../../../desktop/src/main/device-link/mediaFetch.js';
 import { assertSharedTaskMedia, messagesShowMedia } from '../../../desktop/src/main/device-link/sharedTaskMediaAccess.js';
@@ -22,7 +24,7 @@ export const DEVICE_MEDIA_NOTES = {
   owner: 'All accounts of one profile share the media folders. A stored picture or attachment is served only when the ledger or the sessions of the signed-in account know it, also when it is asked for by its path. Old videos and imported pictures have no ledger, so a message of this account must show them.',
   paths: 'A Cindy profile holds sign-ins and databases, and Desktop and the Hosts of both regions each have one next to the other. Inside any of them only owned media, files that arrived for a session or a group of this account, and the folders where Cindy keeps workspaces can be read. A task that was started in another folder of a profile does not open that folder. The profiles and their workspace folders are the ones the file browser uses. Folders of hidden companions stay hidden, also from a guest whose task is outside of them. A shared-task guest is held to the task by the shared check before these.',
   replies: 'Failures reach the other device as text, so a failure that names a path on this computer is replaced.',
-  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An object that was uploaded earlier is not handed out then either. An upload for a guest stops when the guest loses access. Small files are still sent inside the reply.',
+  uploads: 'Uploads from Host are not end-to-end encrypted. They are refused, and a running one stops, while the user requires encryption or uses a private relay. An object that was uploaded earlier is not handed out then either. An upload stops when the guest or the device that asked for it loses access, or when remote control is turned off. Another one that waited for the same upload then starts its own. Small files are still sent inside the reply.',
   ssh: 'Files of an SSH task are not served yet and answer REMOTE_UNSUPPORTED.',
 };
 
@@ -37,8 +39,10 @@ const TASK_FILE = /^(?:cc-agent\/shared-media|hook-attachments)\/([^/]+)\/./;
 const OWN_TASK_FILE = /^im-attachments\/[^/]+\/sessions\/([^/]+)\/./;
 const OWN_GROUP_FILE = /^bot-groups\/[^/]+\/attachments\/[^/]+\/./;
 
+const REFUSED = '[PERMISSION_DENIED] Media is not available in this account';
+
 function refuse(): never {
-  throw new Error('[PERMISSION_DENIED] Media is not available in this account');
+  throw new Error(REFUSED);
 }
 
 async function forOwner<T>(read: (client: NonNullable<ReturnType<typeof getCurrentDbClientSnapshot>>['client']) => Promise<T>): Promise<T> {
@@ -138,7 +142,25 @@ async function assertLocalMediaPath(file: string, requested: string) {
   if ((await hiddenFrom(folders.hidden)).some(dir => inside(dir, file) && !own.some(folder => folder.visible && inside(dir, folder.dir)))) refuse();
 }
 
+class RequesterLostAccess extends Error {}
+
 export function createDeviceMedia(ports: DeviceMediaPorts) {
+  const requesters = new AsyncLocalStorage<() => void>();
+  function captureRequester() {
+    const guest = getDeviceLinkInvokeContext()?.sharedTask;
+    if (guest) return () => {
+      if (!guest.authorize('attachment.read')) throw new RequesterLostAccess(REFUSED);
+    };
+    const peer = agentNetMediaDestination();
+    if (!peer) return () => {};
+    const { remoteControlAccessGeneration, deviceAccessGeneration, isControllerAccessAllowed } = ports.access;
+    const control = remoteControlAccessGeneration();
+    const device = deviceAccessGeneration(peer);
+    return () => {
+      if (control !== remoteControlAccessGeneration() || device !== deviceAccessGeneration(peer) || !isControllerAccessAllowed(peer))
+        throw new RequesterLostAccess('ACCESS_REVOKED');
+    };
+  }
   const media = createMediaFetch({
     access: ports.access,
     resolveImage, resolveBlob, assertLocalMediaPath,
@@ -152,21 +174,35 @@ export function createDeviceMedia(ports: DeviceMediaPorts) {
       throw new Error('[REMOTE_UNSUPPORTED] Files of an SSH task are not available from this computer yet');
     },
     async uploadLocalFile(file, options) {
-      const guest = getDeviceLinkInvokeContext()?.sharedTask;
+      const assertRequester = requesters.getStore();
       const assertCurrent = () => {
         options?.assertCurrent?.();
+        assertRequester?.();
         ports.assertUploadAllowed();
-        if (guest && !guest.authorize('attachment.read')) refuse();
       };
       assertCurrent();
       return ports.uploadLocalFile(file, { ...options, assertCurrent });
     },
     removeRemote: ports.removeRemote,
   });
+  async function fetchFor(assertRequester: () => void, request: unknown) {
+    for (;;) {
+      try {
+        return await requesters.run(assertRequester, () => media.fetchLocalMediaToOss(request));
+      } catch (error) {
+        if (!(error instanceof RequesterLostAccess)) throw error;
+        assertRequester();
+      }
+    }
+  }
   return async (request: unknown) => {
     try {
-      const reply = await media.fetchLocalMediaToOss(request);
-      if (reply.ossKey) ports.assertUploadAllowed();
+      const assertRequester = captureRequester();
+      const reply = await fetchFor(assertRequester, request);
+      if (reply.ossKey) {
+        assertRequester();
+        ports.assertUploadAllowed();
+      }
       return reply;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') throw new Error('[MEDIA_SOURCE_MISSING] Media source is missing on this Host');

@@ -130,7 +130,7 @@ async function cloud(t: TestContext) {
 
 async function routed(t: TestContext, w: World) {
   const { state, ...source } = await cloud(t);
-  const settings = { remoteControlEnabled: true, revokedControllers: [] as string[], value: {} as object };
+  const settings = { remoteControlEnabled: true, revokedControllers: [] as string[], controllerRevocationVersions: {} as Record<string, number>, value: {} as object };
   const hostWriteRefusal = () => null;
   wireDeviceMediaSource({ hostWriteRefusal, ...source } as never);
   const fetch = assembleDeviceMedia({ profileDir: w.profile, hostWriteRefusal,
@@ -367,6 +367,67 @@ test('an upload for a guest stops when the guest loses access', async t => {
   state.onBytes = () => { guest.live = false; };
   await assert.rejects(visitor({ url: byPath(movie) }), denied);
   assert.deepEqual([state.removed, state.bodies.size], [['object-1'], 0], 'the rest of the file was still sent');
+});
+
+test('an upload stops when the device that asked for it is revoked or remote control is turned off', async t => {
+  const w = await setup(t);
+  const { phone, visitor, settings, state } = await routed(t, w);
+  const movie = path.join(w.repo, 'movie.zip');
+  fs.writeFileSync(movie, Buffer.alloc(32 << 20));
+  for (const stop of [() => { settings.revokedControllers = ['phone']; }, () => { settings.remoteControlEnabled = false; },
+    () => { settings.controllerRevocationVersions = { phone: 1 }; }]) {
+    state.onBytes = stop;
+    await assert.rejects(phone({ url: byPath(movie) }), /ACCESS_REVOKED/);
+    assert.equal(state.removed.length, state.requests.length);
+    assert.equal(state.bodies.size, 0, 'the rest of the file was still sent');
+    settings.revokedControllers = [];
+    settings.remoteControlEnabled = true;
+  }
+  state.onBytes = () => { settings.revokedControllers = ['phone']; };
+  assert.ok((await phone({ url: byPath(w.large) }, 'tablet')).ossKey);
+  state.onBytes = () => { settings.remoteControlEnabled = false; };
+  assert.ok((await visitor({ url: w.blob })).ossKey, 'a shared task does not depend on remote control');
+  assert.equal(settings.remoteControlEnabled, false);
+  state.onBytes = () => {};
+  settings.remoteControlEnabled = true;
+  settings.revokedControllers = [];
+  assert.ok((await phone({ url: w.attached })).ossKey);
+  settings.revokedControllers = ['phone'];
+  await assert.rejects(phone({ url: w.attached }), /ACCESS_REVOKED/);
+});
+
+test('a device that waits for the same upload still gets the file when the first one is revoked', async t => {
+  const w = await setup(t);
+  const { phone, visitor, guest, settings, state } = await routed(t, w);
+  const second = { live: true };
+  const other = (request: object) => runDeviceLinkInvokeContext({ controllerDeviceId: guestPeer, channel, sharedTask: {
+    author: { sharedTaskId: 'shared', memberId: 'second', sessionId: 'task', accountId: 'third', displayName: 'Second' },
+    isCurrent: () => second.live, authorize: (permission: string) => second.live && permission === 'attachment.read' } } as never,
+  () => phone(request, guestPeer));
+  const cases = [
+    { url: w.blob, first: phone, next: (request: object) => phone(request, 'tablet'), revoke: () => { settings.revokedControllers = ['phone']; }, refused: /ACCESS_REVOKED/ },
+    { url: w.attached, first: visitor, next: other, revoke: () => { guest.live = false; }, refused: denied },
+  ];
+  for (const { url, first, next, revoke, refused } of cases) {
+    const uploads = state.requests.length;
+    let waiting: Promise<Reply> | undefined;
+    state.onBytes = () => {
+      if (waiting) return;
+      waiting = next({ url });
+      waiting.catch(() => {});
+    };
+    state.onPut = async () => {
+      if (state.requests.length !== uploads + 1) return;
+      for (let turn = 0; turn < 2_000; turn++) await new Promise(resolve => setImmediate(resolve));
+      revoke();
+    };
+    await assert.rejects(first({ url }), refused);
+    const { ossKey } = await waiting!;
+    assert.equal(state.requests.length, uploads + 2, 'the second device did not share the first upload');
+    assert.equal(ossKey, 'object-' + state.requests.length);
+    assert.ok(state.bodies.get(ossKey)?.length);
+    assert.equal(state.removed.at(-1), 'object-' + (uploads + 1));
+  }
 });
 
 test('nothing is uploaded unencrypted while encryption is required, and a running upload stops', async t => {
