@@ -1820,7 +1820,8 @@ export function MessageRenderer(incomingProps: {
           tolerance: MOBILE_ANCHOR_VERIFY_TOLERANCE,
         });
         pending.settle = settle.sample;
-        if (settle.settled) {
+        const aligned = Math.abs(settle.sample.offset - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
+        if (settle.settled && aligned) {
           reopeningAnchorRef.current = null;
           return;
         }

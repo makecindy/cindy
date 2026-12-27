@@ -744,12 +744,21 @@ describe('a scroll the screen never carried out while the list believes it did',
     r.unmount();
   });
 
-  it('gives up after seven more tries when the screen never answers', () => {
+  it('gives up after twenty more tries when the screen never answers', () => {
     const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 80);
-    expect(lost()).toHaveLength(9);
+    expect(lost()).toHaveLength(22);
     sim.losing = 0;
     r.settle(80);
-    expect(sim.log).toHaveLength(9);
+    expect(sim.log).toHaveLength(22);
+    r.unmount();
+  });
+
+  it('still reaches the first unread reply when the screen starts answering after more than a second', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 30);
+    expect(sim.offset).toBe(0);
+    sim.losing = 0;
+    r.settle();
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
     r.unmount();
   });
 
