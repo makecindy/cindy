@@ -495,7 +495,7 @@ import { ControlledOverlay } from '../controlledOverlay';
 import { isLocalPrivacyScreenActive } from '../privacyScreenPresence';
 import {
   LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
-  LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
+  LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD,
   LiveScreenHost,
 } from '../../cindy-brain/liveScreenHost';
 import type { InstalledGhost } from '../../../shared/ghost';
@@ -4641,7 +4641,7 @@ it('keeps existing multi-display video slots untouched when a third liveScreen l
   }
 });
 
-it('recovers a suspended live screen on explicit open while keeping polls and resume blocked', async () => {
+it('recovers a slowly retried live screen on explicit open while polls and resume wait for the next retry', async () => {
   let nowMs = 10_000;
   let stuck = true;
   const ghost = (id: string) =>
@@ -4689,12 +4689,12 @@ it('recovers a suspended live screen on explicit open while keeping polls and re
     now: () => nowMs,
   });
 
-  for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
-    expect(await liveScreenHost.list()).toEqual([]);
+  for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; i += 1) {
     nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+    expect(await liveScreenHost.list()).toEqual([]);
   }
-  const otherCallsAfterSuspend = request.mock.calls.filter(([id]) => id === 'other').length;
-  expect(otherCallsAfterSuspend).toBe(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+  const otherCallsAfterTimeouts = request.mock.calls.filter(([id]) => id === 'other').length;
+  expect(otherCallsAfterTimeouts).toBe(LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD);
 
   registerRemoteDesktopIpc(undefined, undefined, () => liveScreenHost);
   try {
@@ -4706,13 +4706,112 @@ it('recovers a suspended live screen on explicit open while keeping polls and re
     const opened = await h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined);
     expect(opened.screen).toMatchObject({ plugin: 'sim', id: 'UDID-1', name: 'iPhone' });
     expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(
-      otherCallsAfterSuspend,
+      otherCallsAfterTimeouts,
     );
     expect((await h.deps.liveScreens.list()).map((item: { id: string }) => item.id)).toEqual([
       'UDID-1',
     ]);
   } finally {
     await h.deps.liveScreens.close?.();
+    registerRemoteDesktopIpc();
+  }
+});
+
+it('keeps offering the last listed screen while its plugin times out, but never opens it unconfirmed', async () => {
+  let nowMs = 10_000;
+  let stuck = false;
+  const plugin = {
+    dir: '/plugins/sim',
+    enabled: true,
+    manifest: {
+      id: 'sim',
+      name: 'sim name',
+      liveScreen: true,
+      node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' },
+    },
+  } as unknown as InstalledGhost;
+  const request = vi.fn(async (_instance: string, method: string) => {
+    if (method !== 'liveScreen.list') return { ok: true as const, result: { ok: true } };
+    return stuck
+      ? { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' }
+      : {
+          ok: true as const,
+          result: {
+            ok: true,
+            screens: [
+              { id: 'UDID-1', name: 'iPhone', platform: 'ios', state: 'running', taskIds: ['task-1'] },
+            ],
+          },
+        };
+  });
+  const liveScreenHost = new LiveScreenHost({
+    plugins: () => [plugin],
+    request,
+    locale: () => 'zh-CN',
+    now: () => nowMs,
+  });
+  const listed = async () =>
+    (await h.deps.liveScreens.list()).map((item: { id: string }) => item.id);
+  const listCalls = () =>
+    request.mock.calls.filter(([, method]) => method === 'liveScreen.list').length;
+
+  const settings = await import('../../device-link/settings-store.desktop');
+  vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+    remoteDesktopEnabled: true,
+    remoteControlEnabled: true,
+    revokedControllers: [],
+    keepAwake: false,
+    disabledControlDeviceIds: [],
+    lastKnownDeviceNames: {},
+  });
+  const requestDesktop = vi.fn();
+  h.controllerState = null;
+  h.daemonBridge.mockReturnValue({
+    isDesktopStandby: true,
+    currentRemoteDesktop: { lease: 'standby-lease', peer: 'tablet' },
+    requestDesktop,
+  });
+  registerRemoteDesktopIpc(undefined, undefined, () => liveScreenHost);
+  try {
+    expect(await listed()).toEqual(['UDID-1']);
+
+    stuck = true;
+    for (let i = 0; i <= LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; i += 1) {
+      const before = listCalls();
+      expect(await listed()).toEqual(['UDID-1']);
+      expect(await listed()).toEqual(['UDID-1']);
+      expect(listCalls()).toBe(before + 1);
+      nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+    }
+
+    await expect(h.deps.liveScreens.open('sim', 'UDID-1', () => {})).rejects.toThrow(
+      'DESKTOP_SCREEN_NOT_FOUND',
+    );
+    await expect(
+      h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined, { resume: true }),
+    ).rejects.toThrow('DESKTOP_SCREEN_NOT_FOUND');
+    await expect(
+      requestRemoteDesktop('phone', {
+        op: 'start',
+        displayId: 'live-screen',
+        screen: { plugin: 'sim', id: 'UDID-1' },
+        takeover: true,
+      }),
+    ).rejects.toThrow('DESKTOP_SCREEN_NOT_FOUND');
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(request.mock.calls.some(([, method]) => method === 'liveScreen.open')).toBe(false);
+
+    plugin.enabled = false;
+    expect(await listed()).toEqual([]);
+    plugin.enabled = true;
+    expect(await listed()).toEqual([]);
+
+    stuck = false;
+    nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+    expect(await listed()).toEqual(['UDID-1']);
+  } finally {
+    await h.deps.liveScreens.close?.();
+    h.daemonBridge.mockReset();
     registerRemoteDesktopIpc();
   }
 });

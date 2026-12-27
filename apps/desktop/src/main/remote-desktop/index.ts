@@ -1726,7 +1726,7 @@ function liveScreenSource(): LiveScreenProvider {
 function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
-      list: () => liveScreenSource().list(),
+      list: () => liveScreenSource().list({ keepLastKnown: true }),
       open: async (plugin, id, ended, identity, options) => {
         const provider = liveScreenSource();
         const source = {

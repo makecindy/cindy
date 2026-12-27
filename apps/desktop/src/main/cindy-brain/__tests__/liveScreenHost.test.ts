@@ -4,7 +4,7 @@ import {
   isLiveScreenFrameUrl,
   LIVE_SCREEN_LIST_FAILURE_BACKOFF_BASE_MS,
   LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
-  LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
+  LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD,
   LiveScreenHost,
   parseLiveScreenDescriptor,
   type LiveScreenHostDeps,
@@ -308,7 +308,7 @@ describe('live screen list single-flight and failure backoff', () => {
     expect(request).toHaveBeenCalledTimes(expectedBackoffs.length + 2);
   });
 
-  it('suspends a plugin after consecutive timeouts while keeping healthy plugins active', async () => {
+  it('slows a plugin to one retry per maximum backoff after consecutive timeouts while keeping healthy plugins active', async () => {
     let nowMs = 50_000;
     const warn = vi.fn();
     const request = vi.fn(async (instance: string) =>
@@ -327,27 +327,34 @@ describe('live screen list single-flight and failure backoff', () => {
       warn,
     });
 
-    for (let attempt = 1; attempt <= LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; attempt += 1) {
+    for (let attempt = 1; attempt <= LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; attempt += 1) {
       const screens = await h.list();
       expect(screens.map((s) => s.id)).toEqual(['HEALTHY']);
-      if (attempt < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD) {
+      if (attempt < LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD) {
         nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
       }
     }
-    const stuckCallsAtSuspend = request.mock.calls.filter(([id]) => id === 'stuck').length;
-    expect(stuckCallsAtSuspend).toBe(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+    const stuckCalls = () => request.mock.calls.filter(([id]) => id === 'stuck').length;
+    expect(stuckCalls()).toBe(LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD);
     expect(warn).toHaveBeenLastCalledWith(
-      'liveScreen.list suspended after repeated timeouts',
+      'liveScreen.list keeps timing out; retrying slowly',
       expect.objectContaining({
         plugin: 'stuck',
         errorCode: 'DESKTOP_SCREEN_TIMEOUT',
-        consecutiveTimeouts: LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
+        consecutiveTimeouts: LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD,
+        backoffMs: LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
       }),
     );
+    const warnings = warn.mock.calls.length;
 
-    nowMs += 24 * 60 * 60 * 1_000;
-    expect((await h.list()).map((s) => s.id)).toEqual(['HEALTHY']);
-    expect(request.mock.calls.filter(([id]) => id === 'stuck')).toHaveLength(stuckCallsAtSuspend);
+    const pollMs = 15_000;
+    const polls = (60 * 60 * 1_000) / pollMs;
+    for (let i = 0; i < polls; i += 1) {
+      nowMs += pollMs;
+      expect((await h.list()).map((s) => s.id)).toEqual(['HEALTHY']);
+    }
+    expect(stuckCalls()).toBe(LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD + 12);
+    expect(warn).toHaveBeenCalledTimes(warnings);
   });
 
   it('resets consecutive timeout streak when a non-timeout failure occurs between timeouts', async () => {
@@ -405,7 +412,7 @@ describe('live screen list single-flight and failure backoff', () => {
     const listCalls = () => request.mock.calls.filter(([, method]) => method === 'liveScreen.list');
     await h.open('sim', 'UDID-1');
 
-    for (let attempt = 1; attempt <= LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; attempt += 1) {
+    for (let attempt = 1; attempt <= LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; attempt += 1) {
       const pending = h.list();
       await h.control('sim', 'UDID-1', {});
       await pending;
@@ -420,13 +427,13 @@ describe('live screen list single-flight and failure backoff', () => {
     }
 
     expect(await h.list()).toEqual([]);
-    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD);
     await h.input('sim', 'UDID-1', [{ kind: 'press', button: 'home' }]);
     expect(await h.list()).toEqual([]);
-    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD + 1);
+    expect(listCalls()).toHaveLength(LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD + 1);
   });
 
-  it('recovers from timeout suspension on interactive activity, reload, version change, disable/re-enable, or open', async () => {
+  it('recovers before the next slow retry on interactive activity, reload, version change, disable/re-enable, or open', async () => {
     let nowMs = 10_000;
     let enabled = true;
     let version = '1.0.0';
@@ -454,45 +461,45 @@ describe('live screen list single-flight and failure backoff', () => {
       now: () => nowMs,
     });
 
-    const suspendPlugin = async () => {
+    const exhaustTimeouts = async () => {
       stuck = true;
-      for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
-        await h.list();
+      for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; i += 1) {
         nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+        await h.list();
       }
     };
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     expect(await h.list()).toEqual([]);
     h.resetListBackoff('sim');
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     h.clearPlugin('sim', { preserveListBackoff: true });
     expect(await h.list()).toEqual([]);
     h.clearPlugin('sim');
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     version = '1.0.1';
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     enabled = false;
     expect(await h.list()).toEqual([]);
     enabled = true;
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     await h.open('sim', 'RECOVERED');
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
 
-    await suspendPlugin();
+    await exhaustTimeouts();
     stuck = false;
     h.clearAll();
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
@@ -555,7 +562,7 @@ describe('live screen list single-flight and failure backoff', () => {
     expect(await second).toEqual([]);
   });
 
-  it('keeps a still-timing-out plugin suspended after a targeted bypass probe without querying other plugins', async () => {
+  it('keeps a still-timing-out plugin slowed after a targeted bypass probe without querying other plugins', async () => {
     let nowMs = 10_000;
     let simStuck = true;
     const request = vi.fn(async (instance: string) =>
@@ -573,9 +580,9 @@ describe('live screen list single-flight and failure backoff', () => {
       now: () => nowMs,
     });
 
-    for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
-      expect(await h.list()).toEqual([]);
+    for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD; i += 1) {
       nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+      expect(await h.list()).toEqual([]);
     }
     const otherCalls = request.mock.calls.filter(([id]) => id === 'other').length;
 
@@ -583,13 +590,174 @@ describe('live screen list single-flight and failure backoff', () => {
     expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
     expect(await h.list()).toEqual([]);
     expect(request.mock.calls.filter(([id]) => id === 'sim')).toHaveLength(
-      LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD + 1,
+      LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD + 1,
     );
 
     simStuck = false;
     expect((await h.list({ bypassBackoffFor: 'sim' })).map((s) => s.id)).toEqual(['RECOVERED']);
     expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(otherCalls);
     expect((await h.list()).map((s) => s.id)).toEqual(['RECOVERED']);
+  });
+});
+
+describe('live screen list last known screens', () => {
+  const node = { entry: 'worker.cjs', protocol: 'json-rpc-stdio' };
+  type Reply = Awaited<ReturnType<LiveScreenHostDeps['request']>>;
+  const timeout: Reply = { ok: false, errorCode: 'TIMEOUT', message: 'slow' };
+  const screens = (...ids: string[]): Reply => ({
+    ok: true,
+    result: {
+      ok: true,
+      screens: ids.map((id) => ({ id, name: 'Phone', platform: 'ios', state: 'running' })),
+    },
+  });
+
+  function fixture() {
+    const plugin = ghost('sim', { liveScreen: true, node, version: '1.0.0' });
+    const state = { nowMs: 10_000, plugins: [plugin] };
+    const request = vi.fn<LiveScreenHostDeps['request']>(async () => timeout);
+    const h = new LiveScreenHost({
+      plugins: () => state.plugins,
+      request,
+      locale: () => 'en',
+      now: () => state.nowMs,
+    });
+    const shown = async () => (await h.list({ keepLastKnown: true })).map((s) => s.id);
+    const hold = () => {
+      let release!: (reply: Reply) => void;
+      request.mockImplementationOnce(() => new Promise<Reply>((resolve) => { release = resolve; }));
+      return (reply: Reply) => release(reply);
+    };
+    const remember = async () => {
+      request.mockResolvedValueOnce(screens('A'));
+      expect(await shown()).toEqual(['A']);
+    };
+    return { h, plugin, state, request, shown, hold, remember };
+  }
+
+  it('shows the last known screens through timeouts and backoff only to callers that ask for them', async () => {
+    const { h, request, shown, remember } = fixture();
+    await remember();
+    expect(await shown()).toEqual(['A']);
+    expect(await shown()).toEqual(['A']);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await h.list()).toEqual([]);
+    expect(await h.list({ bypassBackoffFor: 'sim' })).toEqual([]);
+  });
+
+  it('does not confirm a last known screen for an open that joins a listing request', async () => {
+    const { h, shown, hold, remember } = fixture();
+    await remember();
+    const release = hold();
+    const display = shown();
+    const confirm = h.list({ bypassBackoffFor: 'sim' });
+    release(timeout);
+    expect(await display).toEqual(['A']);
+    expect(await confirm).toEqual([]);
+  });
+
+  it('replaces the last known screens with an explicit empty list', async () => {
+    const { request, shown, remember } = fixture();
+    await remember();
+    request.mockResolvedValueOnce(screens());
+    expect(await shown()).toEqual([]);
+    expect(await shown()).toEqual([]);
+  });
+
+  it.each<[string, Reply]>([
+    ['the plugin answers DISABLED', { ok: true, result: { ok: false, errorCode: 'DISABLED' } }],
+    ['the plugin answers UNSUPPORTED', { ok: true, result: { ok: false, errorCode: 'UNSUPPORTED' } }],
+    ['the host denies the request', { ok: false, errorCode: 'PERMISSION_DENIED', message: 'denied' }],
+  ])('forgets the screens when %s', async (_reason, reply) => {
+    const { request, shown, remember } = fixture();
+    await remember();
+    request.mockResolvedValueOnce(reply);
+    expect(await shown()).toEqual([]);
+    expect(await shown()).toEqual([]);
+  });
+
+  it('keeps the screens when the plugin process exits', async () => {
+    const { request, shown, remember } = fixture();
+    await remember();
+    request.mockResolvedValueOnce({ ok: false, errorCode: 'PROCESS_EXITED', message: 'gone' });
+    expect(await shown()).toEqual(['A']);
+  });
+
+  it('never lets last known screens push out screens another plugin just confirmed', async () => {
+    const { state, request, shown } = fixture();
+    const crowd = Array.from({ length: 64 }, (_, index) => `S${index}`);
+    request.mockResolvedValueOnce(screens(...crowd));
+    expect(await shown()).toHaveLength(64);
+    state.plugins = [...state.plugins, ghost('other', { liveScreen: true, node })];
+    request.mockResolvedValueOnce(timeout).mockResolvedValueOnce(screens('NEW'));
+    const ids = await shown();
+    expect(ids).toEqual([...crowd.slice(0, 63), 'NEW']);
+  });
+
+  it('keeps plugins in the same order while one of them times out', async () => {
+    const { state, request, shown } = fixture();
+    state.plugins = [...state.plugins, ghost('other', { liveScreen: true, node })];
+    request.mockResolvedValueOnce(screens('A')).mockResolvedValueOnce(screens('B'));
+    expect(await shown()).toEqual(['A', 'B']);
+    request.mockResolvedValueOnce(timeout).mockResolvedValueOnce(screens('B'));
+    expect(await shown()).toEqual(['A', 'B']);
+  });
+
+  it.each([
+    ['disabled', (f: ReturnType<typeof fixture>) => { f.plugin.enabled = false; }],
+    ['uninstalled', (f: ReturnType<typeof fixture>) => { f.state.plugins = []; }],
+    ['updated', (f: ReturnType<typeof fixture>) => { f.plugin.manifest.version = '1.0.1'; }],
+    ['moved', (f: ReturnType<typeof fixture>) => { f.plugin.dir = '/other/sim'; }],
+    ['stopped for good', (f: ReturnType<typeof fixture>) => { f.h.clearPlugin('sim'); }],
+    ['switched to another account', (f: ReturnType<typeof fixture>) => { f.h.clearAll(); }],
+  ])('drops the last known screens once the plugin is %s', async (_change, change) => {
+    const f = fixture();
+    await f.remember();
+    expect(await f.shown()).toEqual(['A']);
+    change(f);
+    expect(await f.shown()).toEqual([]);
+  });
+
+  it('keeps the last known screens when only the idle sandbox stops', async () => {
+    const { h, shown, remember } = fixture();
+    await remember();
+    h.clearPlugin('sim', { preserveListBackoff: true });
+    expect(await shown()).toEqual(['A']);
+  });
+
+  it.each([
+    ['disabled', (f: ReturnType<typeof fixture>) => { f.plugin.enabled = false; }],
+    ['updated', (f: ReturnType<typeof fixture>) => { f.plugin.manifest.version = '1.0.1'; }],
+    ['stopped for good', (f: ReturnType<typeof fixture>) => { f.h.clearPlugin('sim'); }],
+    ['switched to another account', (f: ReturnType<typeof fixture>) => { f.h.clearAll(); }],
+  ])('ignores a late answer after the plugin is %s', async (_change, change) => {
+    const f = fixture();
+    await f.remember();
+    const release = f.hold();
+    const late = f.shown();
+    change(f);
+    release(screens('STALE'));
+    expect(await late).toEqual([]);
+    f.plugin.enabled = true;
+    expect(await f.shown()).toEqual([]);
+  });
+
+  it.each([
+    ['disabled', false, (f: ReturnType<typeof fixture>) => { f.plugin.enabled = false; }],
+    ['updated', false, (f: ReturnType<typeof fixture>) => { f.plugin.manifest.version = '1.0.1'; }],
+    ['stopped for good', false, (f: ReturnType<typeof fixture>) => { f.h.clearPlugin('sim'); }],
+    ['switched to another account', true, (f: ReturnType<typeof fixture>) => { f.h.clearAll(); }],
+  ])('drops screens already answered when the plugin is %s before the rest answer', async (_change, all, change) => {
+    const f = fixture();
+    f.state.plugins = [...f.state.plugins, ghost('other', { liveScreen: true, node })];
+    f.request.mockResolvedValueOnce(screens('OLD'));
+    const release = f.hold();
+    const answered = f.h.list({ bypassBackoffFor: 'sim' });
+    const spanning = f.h.list();
+    expect((await answered).map((s) => s.id)).toEqual(['OLD']);
+    change(f);
+    release(screens('REST'));
+    expect((await spanning).map((s) => s.id)).toEqual(all ? [] : ['REST']);
   });
 });
 

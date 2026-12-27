@@ -59,20 +59,28 @@ export interface LiveScreenHostDeps {
   warn?: (message: string, meta: Record<string, unknown>) => void;
 }
 
-export class LiveScreenError extends Error {}
+export class LiveScreenError extends Error {
+  constructor(
+    message: string,
+    readonly refused = false,
+  ) {
+    super(message);
+  }
+}
 
 const LIST_TIMEOUT_MS = 5_000;
 const OPEN_TIMEOUT_MS = 15_000;
 const INPUT_TIMEOUT_MS = 10_000;
 export const LIVE_SCREEN_LIST_FAILURE_BACKOFF_BASE_MS = 30_000;
 export const LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS = 300_000;
-export const LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD = 3;
+export const LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD = 3;
 const MAX_SCREENS = 64;
 const MAX_TASKS = 32;
 const ICONS = new Set<string>(LIVE_SCREEN_BUTTON_ICONS);
 const STATES = new Set(['running', 'starting', 'off']);
 const TASK_ID = /^[A-Za-z0-9-]{1,64}$/;
 const OPEN_ERRORS = new Set(['NOT_FOUND', 'NOT_RUNNING', 'DISABLED', 'UNSUPPORTED']);
+const HOST_REFUSALS = new Set(['PERMISSION_DENIED', 'HOST_INJECTION_REQUIRED', 'INVALID_REQUEST']);
 
 const text = (value: unknown, max: number): string | null =>
   typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
@@ -174,7 +182,12 @@ interface InFlightList {
   fingerprint: string;
   discardResult: boolean;
   skipBackoff: boolean;
-  promise: Promise<RemoteLiveScreen[]>;
+  promise: Promise<boolean>;
+}
+
+interface LastKnownList {
+  fingerprint: string;
+  screens: RemoteLiveScreen[];
 }
 
 interface ListBackoffState {
@@ -183,7 +196,6 @@ interface ListBackoffState {
   consecutiveTimeouts: number;
   failedAt: number;
   retryAt: number;
-  suspended: boolean;
 }
 
 function providerFingerprint(ghost: InstalledGhost): string {
@@ -200,6 +212,7 @@ export class LiveScreenHost {
   private readonly openScreens = new Map<string, Set<string>>();
   private readonly inFlightLists = new Map<string, InFlightList>();
   private readonly listBackoffs = new Map<string, ListBackoffState>();
+  private readonly lastKnownLists = new Map<string, LastKnownList>();
   private readonly now: () => number;
 
   constructor(private readonly deps: LiveScreenHostDeps) {
@@ -220,6 +233,7 @@ export class LiveScreenHost {
     }
     if (!options?.preserveListBackoff) {
       this.listBackoffs.delete(plugin);
+      this.lastKnownLists.delete(plugin);
     }
   }
 
@@ -237,6 +251,7 @@ export class LiveScreenHost {
     }
     this.inFlightLists.clear();
     this.listBackoffs.clear();
+    this.lastKnownLists.clear();
   }
 
   private providers(): InstalledGhost[] {
@@ -268,10 +283,10 @@ export class LiveScreenHost {
     const prev = previous && previous.fingerprint === fingerprint ? previous : null;
     const failures = (prev?.failures ?? 0) + 1;
     const consecutiveTimeouts = isTimeout ? (prev?.consecutiveTimeouts ?? 0) + 1 : 0;
-    const suspended = consecutiveTimeouts >= LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD;
+    const slowed = consecutiveTimeouts >= LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD;
     const failedAt = this.now();
-    const backoffMs = suspended
-      ? null
+    const backoffMs = slowed
+      ? LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS
       : Math.min(
           LIVE_SCREEN_LIST_FAILURE_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1),
           LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
@@ -281,31 +296,32 @@ export class LiveScreenHost {
       failures,
       consecutiveTimeouts,
       failedAt,
-      retryAt: suspended ? Number.POSITIVE_INFINITY : failedAt + backoffMs!,
-      suspended,
+      retryAt: failedAt + backoffMs,
     });
-    if (suspended) {
-      this.deps.warn?.('liveScreen.list suspended after repeated timeouts', {
-        plugin,
-        errorCode,
-        failures,
-        consecutiveTimeouts,
-      });
-    } else {
-      this.deps.warn?.('liveScreen.list failed; backing off plugin', {
-        plugin,
-        errorCode,
-        failures,
-        consecutiveTimeouts,
-        backoffMs,
-      });
+    if (consecutiveTimeouts > LIVE_SCREEN_LIST_TIMEOUT_SLOW_RETRY_THRESHOLD) return;
+    this.deps.warn?.(
+      slowed
+        ? 'liveScreen.list keeps timing out; retrying slowly'
+        : 'liveScreen.list failed; backing off plugin',
+      { plugin, errorCode, failures, consecutiveTimeouts, backoffMs },
+    );
+  }
+
+  private lastKnownScreens(ghost: InstalledGhost): RemoteLiveScreen[] {
+    const plugin = installedGhostStoragePart(ghost);
+    const known = this.lastKnownLists.get(plugin);
+    if (!known) return [];
+    if (known.fingerprint !== this.currentProviderFingerprint(plugin)) {
+      this.lastKnownLists.delete(plugin);
+      return [];
     }
+    return known.fingerprint === providerFingerprint(ghost) ? known.screens : [];
   }
 
   private listProvider(
     ghost: InstalledGhost,
     options?: { bypassBackoff?: boolean },
-  ): Promise<RemoteLiveScreen[]> {
+  ): Promise<boolean> {
     const plugin = installedGhostStoragePart(ghost);
     const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
     const fingerprint = providerFingerprint(ghost);
@@ -317,9 +333,10 @@ export class LiveScreenHost {
         this.listBackoffs.delete(plugin);
       } else if (
         !options?.bypassBackoff &&
-        (backoff.suspended || (currentNow >= backoff.failedAt && currentNow < backoff.retryAt))
+        currentNow >= backoff.failedAt &&
+        currentNow < backoff.retryAt
       ) {
-        return Promise.resolve([]);
+        return Promise.resolve(false);
       }
     }
 
@@ -333,21 +350,21 @@ export class LiveScreenHost {
       fingerprint,
       discardResult: false,
       skipBackoff: false,
-      promise: Promise.resolve([]),
+      promise: Promise.resolve(false),
     };
     entry.promise = (async () => {
       try {
         const raw = await this.call(plugin, 'liveScreen.list', {}, LIST_TIMEOUT_MS, logical);
-        if (entry.discardResult) return [];
-        if (this.currentProviderFingerprint(plugin) === fingerprint) {
-          this.listBackoffs.delete(plugin);
-        }
-        return parseScreens(ghost, raw);
+        if (entry.discardResult || this.currentProviderFingerprint(plugin) !== fingerprint)
+          return false;
+        this.listBackoffs.delete(plugin);
+        this.lastKnownLists.set(plugin, { fingerprint, screens: parseScreens(ghost, raw) });
+        return true;
       } catch (error) {
-        if (!entry.discardResult && !entry.skipBackoff) {
-          this.recordListFailure(plugin, fingerprint, error);
-        }
-        return [];
+        if (entry.discardResult) return false;
+        if (error instanceof LiveScreenError && error.refused) this.lastKnownLists.delete(plugin);
+        if (!entry.skipBackoff) this.recordListFailure(plugin, fingerprint, error);
+        return false;
       } finally {
         if (this.inFlightLists.get(plugin) === entry) {
           this.inFlightLists.delete(plugin);
@@ -383,37 +400,54 @@ export class LiveScreenHost {
     if (!reply.ok)
       throw new LiveScreenError(
         reply.errorCode === 'TIMEOUT' ? 'DESKTOP_SCREEN_TIMEOUT' : 'DESKTOP_SCREEN_UNAVAILABLE',
+        HOST_REFUSALS.has(reply.errorCode),
       );
     const result = record(reply.result);
     if (!result || result.ok !== true) {
-      const code =
-        typeof result?.errorCode === 'string' && OPEN_ERRORS.has(result.errorCode)
-          ? `DESKTOP_SCREEN_${result.errorCode}`
-          : 'DESKTOP_SCREEN_FAILED';
-      throw new LiveScreenError(code);
+      const refused = typeof result?.errorCode === 'string' && OPEN_ERRORS.has(result.errorCode);
+      throw new LiveScreenError(
+        refused ? `DESKTOP_SCREEN_${result.errorCode}` : 'DESKTOP_SCREEN_FAILED',
+        refused,
+      );
     }
     return result;
   }
 
-  async list(options?: { bypassBackoffFor?: string }): Promise<RemoteLiveScreen[]> {
+  async list(options?: {
+    bypassBackoffFor?: string;
+    keepLastKnown?: boolean;
+  }): Promise<RemoteLiveScreen[]> {
     const providers = this.providers();
     const activePlugins = new Set(providers.map((ghost) => installedGhostStoragePart(ghost)));
-    for (const plugin of [...this.listBackoffs.keys()]) {
-      if (!activePlugins.has(plugin)) this.listBackoffs.delete(plugin);
+    for (const state of [this.listBackoffs, this.lastKnownLists]) {
+      for (const plugin of [...state.keys()]) {
+        if (!activePlugins.has(plugin)) state.delete(plugin);
+      }
     }
     const bypassPlugin = options?.bypassBackoffFor;
     const targets =
       bypassPlugin !== undefined
         ? providers.filter((ghost) => installedGhostStoragePart(ghost) === bypassPlugin)
         : providers;
-    const results = await Promise.all(
+    const confirmed = await Promise.all(
       targets.map((ghost) =>
         this.listProvider(ghost, {
           bypassBackoff: bypassPlugin === installedGhostStoragePart(ghost),
         }),
       ),
     );
-    return results.flat().slice(0, MAX_SCREENS);
+    const lists = targets.map((ghost, index) =>
+      confirmed[index] || options?.keepLastKnown ? this.lastKnownScreens(ghost) : [],
+    );
+    let room = MAX_SCREENS;
+    for (const fresh of [true, false]) {
+      lists.forEach((screens, index) => {
+        if (confirmed[index] !== fresh) return;
+        lists[index] = screens.slice(0, room);
+        room -= lists[index].length;
+      });
+    }
+    return lists.flat();
   }
 
   private async boundedChange<T>(request: Promise<T>, timeoutMs: number): Promise<T> {
