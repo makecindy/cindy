@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
 import en from '@/i18n/locales/en/files.json';
+import message from '@/i18n/locales/en/message.json';
 import { DeliveredFiles } from '@/session/DeliveredFiles';
 import { MessageHistoryActive } from '@/session/messageHistoryActivity';
 
@@ -31,7 +32,7 @@ function resolvedStyle(style: PressableProps['style']): unknown[] {
 }
 
 const text = (key: string) => key.slice(key.indexOf('.') + 1).split('.')
-  .reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], en);
+  .reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], key.startsWith('message.') ? message : en);
 
 vi.mock('react-native', () => ({
   View: ({ children, testID }: PressableProps) => <div data-testid={testID}>{children}</div>,
@@ -47,7 +48,7 @@ vi.mock('react-native', () => ({
   },
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: text }) }));
-vi.mock('lucide-react-native', () => ({ Share: () => null }));
+vi.mock('lucide-react-native', () => ({ Share: () => null, ChevronDown: () => null, ChevronUp: () => null }));
 vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: ({ name }: { name: string }) => <i data-testid="icon">{name}</i> }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, accessibilityLiveRegion }: { children?: ReactNode; accessibilityLiveRegion?: string }) => (
@@ -64,7 +65,6 @@ vi.mock('@/theme', () => ({
   typeScale: { body: 15, caption: 12 },
   useTheme: () => ({ colors: { border: '#cccccc', errorText: '#cc0000', surfaceElevated: '#ffffff', textPrimary: '#000000', textSecondary: '#555555' } }),
 }));
-vi.mock('@/session/remoteMedia', () => ({ formatRemoteMediaSize: () => '' }));
 vi.mock('@/session/nativeFileShare', () => ({ nativeFileShare: () => vi.fn() }));
 vi.mock('@/session/shareDeliveredFiles', () => ({ shareDeliveredFiles: mocks.share }));
 
@@ -316,4 +316,24 @@ it('keeps long deliveries collapsed to five rows until expanded', () => {
   expect(screen.getAllByTestId('thumbnail')).toHaveLength(5);
   fireEvent.click(screen.getByRole('button', { name: en.browser.showAll }));
   expect(screen.getAllByTestId('thumbnail')).toHaveLength(7);
+  fireEvent.click(screen.getByRole('button', { name: message.richAnswer.showLess }));
+  expect(screen.getAllByTestId('thumbnail')).toHaveLength(5);
+});
+
+it.each([
+  { size: 66633489, detail: 'MP4 · 63.5 MB' },
+  { size: 210 * 1024 ** 2, detail: 'MP4 · 210 MB' },
+  { size: 8 * 1024 ** 3, detail: 'MP4 · 8 GB' },
+])('shows the delivered format and size for $detail and retries only the selected file', async ({ size, detail }) => {
+  shown = [{ ...files[0]!, name: 'trailer.mp4', title: 'Trailer', size }, files[1]!];
+  failShare();
+  show();
+  expect(screen.getByText(detail)).toBeTruthy();
+  fireEvent.click(rowShareButtons()[0]!);
+  const retry = await screen.findByRole('button', { name: en.preview.retry });
+  mocks.share.mockResolvedValueOnce(undefined);
+  await act(async () => { fireEvent.click(retry); });
+  expect(mocks.share).toHaveBeenCalledTimes(2);
+  expect(mocks.share.mock.calls[1]![0]).toEqual([shown[0]]);
+  expect(screen.queryByRole('button', { name: en.preview.retry })).toBeNull();
 });

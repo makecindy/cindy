@@ -20,6 +20,12 @@ afterEach(async () => {
 
 describe('native core memory heading', () => {
   const cases = [
+    {
+      name: 'mixed spacing after empty and invalid headings',
+      body: ['#\t  ', '#No separator', '# ' + ' '.repeat(4096) + 'Draft\u2028continued', ' #\t  Real heading\t ', 'Notes'].join('\r\n'),
+      title: 'Real heading',
+      heading: ' #\t  Real heading\t ',
+    },
     { name: 'backticks only', body: ['```markdown', '# Example heading', '```'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'tildes only', body: ['Intro', '  ~~~markdown', '# Example heading', '  ~~~'].join('\n'), title: 'MEMORY', heading: null },
     { name: 'unclosed fence', body: ['```markdown', '# Example heading', '~~~', '# Another example'].join('\n'), title: 'MEMORY', heading: null },

@@ -1,3 +1,4 @@
+import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
@@ -2307,6 +2308,61 @@ describe('remote agent round trip', () => {
       reserveSpy.mockRestore();
       await handle.close({ reason: 'navigation' });
       await host.dispose();
+    }
+  });
+
+  it('clears stale subscriptionReservePercent on reconnect after own-computer reserve is removed', async () => {
+    const hostInputs: HostedStartInput[] = [];
+    const makeHost = () => createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const firstHost = makeHost();
+    const secondHost = makeHost();
+    let currentHost = firstHost;
+    let released = false;
+    let reservePercent: number | undefined = 15;
+    const reserveSpy = vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch')
+      .mockImplementation(async (sessionId) => (sessionId === 'reserve-reconnect-session' ? reservePercent : undefined));
+    const log = {
+      trace() {},
+      debug() {},
+      info(message: string) { if (message.includes('released by the other computer')) released = true; },
+      warn() {},
+      error() {},
+      fatal() {},
+      child() { return this; },
+    };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(currentHost).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind: 'codex', deviceId: 'agent-computer', options: {
+      sessionId: 'reserve-reconnect-session', workingDir: project, model: 'gpt-6.2-sol', providerId: 'openai',
+    } });
+    try {
+      expect(hostInputs).toHaveLength(1);
+      expect(hostInputs[0]!.options.subscriptionReservePercent).toBe(15);
+
+      await firstHost.dispose();
+      await vi.waitFor(() => expect(released).toBe(true), { timeout: 5_000, interval: 10 });
+      currentHost = secondHost;
+
+      reservePercent = undefined;
+      await handle.send({ type: 'user', content: 'after reserve cleared' });
+      expect(hostInputs).toHaveLength(2);
+      expect(hostInputs[1]!.options.subscriptionReservePercent).toBeUndefined();
+    } finally {
+      reserveSpy.mockRestore();
+      await handle.close({ reason: 'navigation' });
+      await firstHost.dispose();
+      await secondHost.dispose();
     }
   });
 
@@ -5693,7 +5749,7 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { remoteInvoke, owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string, remainingMs?: number) => {
         const options = { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) };
@@ -6681,6 +6737,31 @@ describe('shared startup lease budget', () => {
     })]);
     expect(f.calls.some(call => call.op === 'call')).toBe(false);
     await outcome.handle.close({ reason: 'navigation' });
+  });
+
+  it.each([
+    ['renew', 'Transport disabled by current host policy'],
+    ['invoke', 'Untrusted transport mode'],
+    ['result', 'Encrypted transport required'],
+  ])('does not schedule remote recovery after transport policy denial at %s', async (stage, message) => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.duration = 300_000;
+    const denial = new DeviceLinkError('CHANNEL_NOT_ALLOWED', message);
+    if (stage === 'renew') {
+      guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', memberId: 'm1', hostOnline: true };
+      historyOpenLink.mockRejectedValueOnce(denial);
+    } else if (stage === 'invoke') {
+      f.remoteInvoke.mockRejectedValueOnce(denial);
+    } else {
+      f.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: denial.code, message } } as never);
+    }
+    const error = await f.open('policy-denial', stage === 'renew' ? f.owner : 'ordinary-device')
+      .then(() => null, (err: unknown) => err);
+    expect(error).toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: expect.stringContaining(message) });
+    const detail = (error as Error).message;
+    expect(classifyNetworkRecoveryReason({ code: 'LAZY_CREATE_FAILED', message: detail })).toBeNull();
+    expect(detail).toMatch(/^\[REMOTE_AGENT_ACCESS_DENIED\]/);
   });
 
   it('wraps raw link-accept DeviceLinkError from renewSharedProviderLink into standard REMOTE_AGENT_TIMEOUT and preserves bracketed temporary codes', async () => {

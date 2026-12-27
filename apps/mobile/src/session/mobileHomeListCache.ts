@@ -96,9 +96,7 @@ function storageKeyForUser(userId: string, scopeKey = userId): string {
     : `${legacyKey}.scope.${homeListScopeOwner(scopeKey)}`;
 }
 
-export function getHomeDeviceDirectoryScopeKey(accountKey: string): string {
-  return JSON.stringify([accountKey, coldStartRelayKey(getActiveSelfHostedRelay())]);
-}
+export { getHomeDeviceDirectoryScopeKey } from './homeDeviceDirectoryScope';
 
 export async function getCachedHomeListSnapshot(userId: string, scopeKey = userId): Promise<CachedHomeDeviceSnapshot[]> {
   return (await getCachedHomeListState(userId, scopeKey)).devices;

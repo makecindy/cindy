@@ -1,13 +1,25 @@
 // @vitest-environment jsdom
+import { transferableAbortController } from 'node:util';
 import { EditorView } from '@codemirror/view';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createSessionEntryNavigator } from '@/features/bots/botSessionOwners';
 import { i18n } from '@/i18n';
 import type { Session } from '@/lib/ccAgent.types';
 import { WorkdirBrowseRoute } from '../WorkdirBrowseRoute';
+import { WorkdirBrowseSidebar } from '../WorkdirBrowseSidebar';
 
 const state = vi.hoisted(() => ({
   sessions: [] as Session[],
@@ -52,11 +64,16 @@ vi.mock('@/components/sidebar/VendorIcon', () => ({
   VendorIcon: () => null,
   engineIconKindOf: () => 'claude',
 }));
-vi.mock('../FileTabsBar', () => ({ FileTabsBar: () => null }));
+vi.mock('../FileTabsBar', () => ({
+  FileTabsBar: ({ onActivate }: { onActivate: (path: string) => void }) => (
+    <button type="button" onClick={() => onActivate('other.txt')}>Open other.txt</button>
+  ),
+}));
 
 const scrollToDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
 const disk = new Map<string, string>();
 const writeFile = vi.fn();
+const activeRouters: Array<{ dispose: () => void }> = [];
 
 function diskKey(workdir: string, relPath: string) {
   return `${workdir.toLowerCase()}::${relPath}`;
@@ -139,11 +156,27 @@ beforeEach(async () => {
     unobserve() {}
     disconnect() {}
   });
+  vi.stubGlobal('Request', class extends Request {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      const signal = init?.signal;
+      if (!signal) {
+        super(input, init);
+        return;
+      }
+      const controller = transferableAbortController();
+      const abort = () => controller.abort(signal.reason);
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+      super(input, { ...init, signal: controller.signal });
+    }
+  });
   Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
 });
 
 afterEach(() => {
   cleanup();
+  while (activeRouters.length > 0) activeRouters.pop()?.dispose();
+  setDataOwnerGeneration(null);
   vi.unstubAllGlobals();
   if (scrollToDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollTo', scrollToDescriptor);
   else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
@@ -267,5 +300,465 @@ describe('WorkdirBrowseRoute unsaved edits when switching session tabs', () => {
       relPath: 'notes.txt',
       content: 'original unsaved',
     }));
+  });
+});
+
+describe('WorkdirBrowseRoute unsaved edits when leaving doc mode via settings or notifications', () => {
+  function renderDataRouterApp(initialEntry: string) {
+    let settingsMounts = 0;
+    let chatMounts = 0;
+    let botMounts = 0;
+    const consumeAlert = vi.fn();
+    let triggerNotification: ((sessionId: string, alertId?: string) => void) | null = null;
+
+    function SettingsProbe() {
+      useEffect(() => {
+        settingsMounts += 1;
+      }, []);
+      return <div data-testid="settings-page">Settings</div>;
+    }
+
+    function ChatProbe() {
+      useEffect(() => {
+        chatMounts += 1;
+      }, []);
+      return <div data-testid="chat-session-page">Chat</div>;
+    }
+
+    function BotProbe() {
+      useEffect(() => {
+        botMounts += 1;
+      }, []);
+      return <div data-testid="bot-session-page">Bot</div>;
+    }
+
+    function Shell({ children }: { children: ReactNode }) {
+      const location = useLocation();
+      const navigate = useNavigate();
+      const [navigateToSession] = useState(() =>
+        createSessionEntryNavigator({
+          readKnownBotRoute: (id) =>
+            id === 'bot-session'
+              ? { route: '/bots/bot-1/session/bot-session', consumesAlert: true, gateConsumesAlert: false }
+              : null,
+          resolveBotRoute: async () => null,
+          openBotRoute: (route) => {
+            navigate(route);
+          },
+          consumeAlert,
+          openOrdinary: (id) => {
+            navigate(`/cc-agent/${encodeURIComponent(id)}`);
+          },
+        }),
+      );
+
+      useEffect(() => {
+        navigateToSession.locationCommitted(`${location.pathname}${location.search}`);
+      }, [location.pathname, location.search, navigateToSession]);
+
+      triggerNotification = (id: string, alertId?: string) => {
+        navigateToSession(id, undefined, alertId);
+      };
+
+      return (
+        <>
+          <LocationProbe />
+          <button
+            type="button"
+            onClick={() => {
+              if (location.pathname !== '/settings') navigate('/settings');
+            }}
+          >
+            Open Settings
+          </button>
+          {children}
+        </>
+      );
+    }
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/cc-agent/files/:sessionId',
+          element: (
+            <Shell>
+              <WorkdirBrowseSidebar
+                sessionId="main-task"
+                workdir="d:/ai/project"
+                displayName="project"
+                projectKey={null}
+                switchProjects={[]}
+              />
+              <WorkdirBrowseRoute />
+            </Shell>
+          ),
+        },
+        {
+          path: '/settings',
+          element: (
+            <Shell>
+              <SettingsProbe />
+            </Shell>
+          ),
+        },
+        {
+          path: '/cc-agent/:sessionId',
+          element: (
+            <Shell>
+              <ChatProbe />
+            </Shell>
+          ),
+        },
+        {
+          path: '/bots/:botId/session/:sessionId',
+          element: (
+            <Shell>
+              <BotProbe />
+            </Shell>
+          ),
+        },
+        {
+          path: '/cc-agent',
+          element: (
+            <Shell>
+              <div data-testid="projects-home">Projects</div>
+            </Shell>
+          ),
+        },
+        {
+          path: '/login',
+          element: (
+            <Shell>
+              <div data-testid="login-page">Login</div>
+            </Shell>
+          ),
+        },
+      ],
+      { initialEntries: [initialEntry] },
+    );
+    activeRouters.push(router);
+
+    const view = render(
+      <ConfirmDialogProvider>
+        <RouterProvider router={router} />
+      </ConfirmDialogProvider>,
+    );
+
+    return {
+      view,
+      router,
+      consumeAlert,
+      getSettingsMounts: () => settingsMounts,
+      getChatMounts: () => chatMounts,
+      getBotMounts: () => botMounts,
+      triggerNotification: (id: string, alertId?: string) => triggerNotification!(id, alertId),
+    };
+  }
+
+  beforeEach(() => {
+    state.sessions = [
+      {
+        id: 'main-task',
+        title: 'Main Task',
+        status: 'active',
+        workingDir: 'd:/ai/project',
+        workspaceKind: 'project',
+        updatedAt: '2026-06-15T00:00:02.000Z',
+      } as Session,
+      {
+        id: 'same-dir-task',
+        title: 'Same Dir Task',
+        status: 'active',
+        workingDir: 'd:/ai/project',
+        workspaceKind: 'project',
+        updatedAt: '2026-06-15T00:00:01.000Z',
+      } as Session,
+    ];
+  });
+
+  it('guards clicking Settings with unsaved edits on cancel and discard without half-opening Settings', async () => {
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    expect(app.getSettingsMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(app.getSettingsMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect((await getVisibleEditor()).state.doc.toString()).toBe('original unsaved');
+    expect(writeFile).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: "Don't save" }));
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/settings'));
+    expect(app.getSettingsMounts()).toBe(1);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('saves before leaving to Settings and stays on save failure', async () => {
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    writeFile.mockResolvedValueOnce({ ok: false, message: 'disk full' });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Save and switch' }));
+
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(app.getSettingsMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect((await getVisibleEditor()).state.doc.toString()).toBe('original unsaved');
+
+    const pendingSave = Promise.withResolvers<void>();
+    writeFile.mockImplementationOnce(async ({ workdir, relPath, content }: { workdir: string; relPath: string; content: string }) => {
+      await pendingSave.promise;
+      disk.set(diskKey(workdir, relPath), content);
+      return { ok: true, size: content.length, mtimeMs: 2 };
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Save and switch' }));
+
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(2));
+    expect(app.getSettingsMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+
+    await act(async () => { pendingSave.resolve(); });
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/settings'));
+    expect(app.getSettingsMounts()).toBe(1);
+    expect(writeFile).toHaveBeenLastCalledWith(expect.objectContaining({
+      workdir: 'd:/ai/project',
+      relPath: 'notes.txt',
+      content: 'original unsaved',
+    }));
+  });
+
+  it('guards clicking a system notification without half-opening or consuming alert on cancel, and leaves on discard', async () => {
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    act(() => { app.triggerNotification('other-task'); });
+    await screen.findByRole('alertdialog');
+    expect(app.getChatMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(app.getChatMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect((await getVisibleEditor()).state.doc.toString()).toBe('original unsaved');
+
+    act(() => { app.triggerNotification('bot-session', 'alert-42'); });
+    await screen.findByRole('alertdialog');
+    expect(app.getBotMounts()).toBe(0);
+    expect(app.consumeAlert).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(app.getBotMounts()).toBe(0);
+    expect(app.consumeAlert).not.toHaveBeenCalled();
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+
+    act(() => { app.triggerNotification('bot-session', 'alert-42'); });
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: "Don't save" }));
+    await waitFor(() =>
+      expect(screen.getByTestId('route-location').textContent).toBe('/bots/bot-1/session/bot-session'),
+    );
+    expect(app.getBotMounts()).toBe(1);
+    expect(app.consumeAlert).toHaveBeenCalledWith('bot-session', 'alert-42');
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('clears a queued notification prompt when a confirmed file switch wins', async () => {
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open other.txt' }));
+    await screen.findByRole('alertdialog');
+    act(() => { app.triggerNotification('other-task'); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: "Don't save" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await waitFor(() =>
+      expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=other.txt'),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(app.getChatMounts()).toBe(0);
+    expect(writeFile).not.toHaveBeenCalled();
+
+    act(() => { app.triggerNotification('other-task'); });
+    await waitFor(() => expect(app.getChatMounts()).toBe(1));
+  });
+
+  it('leaves immediately without prompting when there are no unsaved edits', async () => {
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    const editor = await getVisibleEditor();
+    await waitFor(() => expect(editor.state.doc.toString()).toBe('original'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/settings'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(app.getSettingsMounts()).toBe(1);
+
+    await act(async () => { await app.router.navigate('/cc-agent/files/main-task?file=notes.txt'); });
+    const reloaded = await getVisibleEditor();
+    await waitFor(() => expect(reloaded.state.doc.toString()).toBe('original'));
+
+    act(() => { app.triggerNotification('other-task'); });
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/other-task'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(app.getChatMounts()).toBe(1);
+  });
+
+  it('does not double-prompt when discarding via Back to projects and does not prompt for same-folder session tabs', async () => {
+    renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    fireEvent.click(screen.getByText('Same Dir Task'));
+    await waitFor(() =>
+      expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/same-dir-task?file=notes.txt'),
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect((await getVisibleEditor()).state.doc.toString()).toBe('original unsaved');
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('ccAgent.workdirBrowse.backToProjects') }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: "Don't save" }));
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('bypasses confirmation on account switch and resets an open confirm dialog without committing stale Settings', async () => {
+    setDataOwnerGeneration('account-a');
+    const first = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    act(() => {
+      setDataOwnerGeneration('account-b');
+      void first.router.navigate('/cc-agent', { replace: true });
+    });
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(writeFile).not.toHaveBeenCalled();
+
+    first.view.unmount();
+    first.router.dispose();
+
+    setDataOwnerGeneration('account-b');
+    const second = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    expect(second.getSettingsMounts()).toBe(0);
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+
+    act(() => {
+      setDataOwnerGeneration(null);
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect(second.getSettingsMounts()).toBe(0);
+
+    act(() => {
+      void second.router.navigate('/login', { replace: true });
+    });
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/login'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(second.getSettingsMounts()).toBe(0);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('resets an open confirm dialog when data owner becomes invalid and guards unsaved edits after remounting', async () => {
+    setDataOwnerGeneration('account-a', 10);
+    const first = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    expect(first.getSettingsMounts()).toBe(0);
+
+    act(() => {
+      setDataOwnerGeneration(null);
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect(first.getSettingsMounts()).toBe(0);
+
+    first.view.unmount();
+    first.router.dispose();
+
+    setDataOwnerGeneration('account-a', 10);
+    const remounted = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' after-remount');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    expect(remounted.getSettingsMounts()).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect((await getVisibleEditor()).state.doc.toString()).toBe('original after-remount');
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps guarding unsaved edits after the same account refreshes its session', async () => {
+    setDataOwnerGeneration('account-a', 10);
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    act(() => { setDataOwnerGeneration('account-a', 11); });
+    fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await screen.findByRole('alertdialog');
+    expect(app.getSettingsMounts()).toBe(0);
+
+    act(() => { setDataOwnerGeneration('account-a', 12); });
+    fireEvent.click(screen.getByRole('button', { name: "Don't save" }));
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/settings'));
+    expect(app.getSettingsMounts()).toBe(1);
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
+  it('does not commit a blocked notification navigation or consume its alert when the account switches', async () => {
+    setDataOwnerGeneration('account-a');
+    const app = renderDataRouterApp('/cc-agent/files/main-task?file=notes.txt');
+    await editAndVerifyDirty('original', ' unsaved');
+
+    act(() => { app.triggerNotification('bot-session', 'alert-99'); });
+    await screen.findByRole('alertdialog');
+    expect(app.getBotMounts()).toBe(0);
+    expect(app.consumeAlert).not.toHaveBeenCalled();
+
+    act(() => {
+      setDataOwnerGeneration(null);
+      setDataOwnerGeneration('account-b');
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent/files/main-task?file=notes.txt');
+    expect(app.getBotMounts()).toBe(0);
+    expect(app.consumeAlert).not.toHaveBeenCalled();
+
+    act(() => {
+      void app.router.navigate('/cc-agent', { replace: true });
+    });
+    await waitFor(() => expect(screen.getByTestId('route-location').textContent).toBe('/cc-agent'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(app.getBotMounts()).toBe(0);
+    expect(app.consumeAlert).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
   });
 });

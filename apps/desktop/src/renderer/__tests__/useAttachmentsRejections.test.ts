@@ -26,7 +26,8 @@ vi.mock('@/lib/toast', () => ({
 
 import { useAttachments } from '@/hooks/useAttachments';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
-import { buildMakerUserContentBlocks, type SdkAttachmentBlock } from '@/lib/messageAttachmentPayload';
+import { parseUserContent, stringifyUserContent } from '@/lib/imageRef';
+import { buildMakerUserContentBlocks, buildUserMessageAttachmentPayload, type SdkAttachmentBlock } from '@/lib/messageAttachmentPayload';
 import {
   clearDraft,
   discardDraft,
@@ -125,8 +126,12 @@ describe('useAttachments inline rejections', () => {
       add = result.current.addFiles(fileListOf(['first.png', 'note.txt', 'second.png'].map(name => ({ name, size: 10 }))));
     });
     expect(cacheImageFromPath).toHaveBeenCalledTimes(2);
-    expect(result.current.pendingImages?.map(file => file.name)).toEqual(['first.png', 'note.txt', 'second.png']);
+    expect(result.current.pendingFiles?.map(file => file.name)).toEqual(['first.png', 'note.txt', 'second.png']);
+    expect(result.current.pendingImages?.map(file => file.name)).toEqual(['first.png', 'second.png']);
     act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    await act(async () => {});
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.pendingImages).toMatchObject([{ name: 'second.png' }]);
     await act(async () => { cache.resolve({ url: 'cindy-media://blobs/second.png' }); await add; });
     expect(result.current.pendingImages).toBeUndefined();
     expect(result.current.attachments.map(file => file.name)).toEqual(['note.txt', 'second.png']);
@@ -150,14 +155,47 @@ describe('useAttachments inline rejections', () => {
     const image = result.current.pendingImages!.find(file => file.name === 'slow.png')!;
     act(() => result.current.removeFile(image.id));
     expect(result.current.attachments).toHaveLength(0);
-    expect(result.current.pendingImages).toMatchObject([{ name: 'document.pdf' }]);
-    const documentId = result.current.pendingImages![0]!.id;
-    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); await add; });
+    expect(result.current.pendingFiles).toMatchObject([{ name: 'document.pdf' }]);
+    const documentId = result.current.pendingFiles![0]!.id;
+    expect(result.current.pendingImages).toBeUndefined();
+    await act(async () => {});
+    expect(result.current.attachments.map(file => file.name)).toEqual(['document.pdf']);
+    await act(async () => { await add; });
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); });
     expect(result.current.pendingImages).toBeUndefined();
     expect(result.current.attachments).toMatchObject([{ id: documentId, name: 'document.pdf', category: 'pdf' }]);
     unmount();
     clearDraft('mixed-document');
   });
+
+  it.each(['NOEXT', 'clip.webm', 'deploy.sh', 'fallback.png'])(
+    'releases the batch while preparation of %s is still pending', async name => {
+      const slow = Promise.withResolvers<unknown>();
+      const prepare = vi.fn(() => slow.promise);
+      Object.assign(window.electronAPI, {
+        peekFileHeader: prepare, stageChatAttachment: prepare, cacheImageFromPath: async () => null,
+        readFileForAttachment: prepare,
+      });
+      const { result, unmount } = renderHook(() => useAttachments(name));
+      const onBeforeCommit = vi.fn();
+      await act(async () => {
+        void result.current.addFiles(fileListOf([name, 'doc.pdf'].map(name => ({ name, size: 10 }))), { onBeforeCommit });
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      await act(async () => { result.current.removeFile(result.current.pendingImages!.find(file => file.name === name)!.id); });
+      expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
+      expect(onBeforeCommit).toHaveBeenCalledOnce();
+      await act(async () => {
+        if (name === 'fallback.png') slow.reject(new Error('late failure'));
+        else slow.resolve({ success: true, path: '/cache/deploy.bin' });
+      });
+      if (name === 'deploy.sh') expect(cleanupStaged).toHaveBeenCalledWith(['/cache/deploy.bin']);
+      expect(onBeforeCommit).toHaveBeenCalledOnce();
+      expect(result.current.rejections).toEqual([]);
+      unmount();
+      clearDraft(name);
+    },
+  );
 
   it('does not restore a cancelled document when a later image finishes', async () => {
     const cache = deferred<{ url: string }>();
@@ -167,7 +205,7 @@ describe('useAttachments inline rejections', () => {
     await act(async () => {
       add = result.current.addFiles(fileListOf([{ name: 'note.pdf', size: 10 }, { name: 'slow.png', size: 10 }]));
     });
-    const pendingDocument = result.current.pendingImages!.find(file => file.name === 'note.pdf');
+    const pendingDocument = result.current.pendingFiles!.find(file => file.name === 'note.pdf');
     expect(pendingDocument).toBeDefined();
     act(() => result.current.removeFile(pendingDocument!.id));
     expect(result.current.pendingImages).toMatchObject([{ name: 'slow.png' }]);
@@ -243,14 +281,185 @@ describe('useAttachments inline rejections', () => {
     clearDraft(key);
   });
 
+  function mockPathCacheFailure(cacheImageFromBuffer: ReturnType<typeof vi.fn>) {
+    const readFileForAttachment = vi.fn(async () => ({
+      success: true, data: 'AP+A', size: 3, truncated: false,
+    }));
+    Object.assign(window.electronAPI, {
+      cacheImageFromPath: vi.fn().mockRejectedValue(new Error('EPERM')),
+      readFileForAttachment,
+      cacheImageFromBuffer,
+    });
+    return readFileForAttachment;
+  }
+
+  it('preserves image-only history on the shared local main and side chat send path after EPERM', async () => {
+    const sessionId = 'local-image-history';
+    const url = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const cache = vi.fn().mockResolvedValue({ url });
+    const read = mockPathCacheFailure(cache);
+    const { result, unmount } = renderHook(() => useAttachments(sessionId));
+    await act(() => result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])));
+    const payload = buildUserMessageAttachmentPayload(result.current.attachments);
+    const content = stringifyUserContent('', payload.persistImageRefs, payload.persistFileRefs);
+    const images = [{ url, mimeType: 'image/png', originalName: 'paste.png' }];
+    expect(JSON.parse(content).images).toEqual(images);
+    expect(parseUserContent(content)).toMatchObject({ text: '', images });
+    expect(payload.serializedFiles?.[0]).not.toHaveProperty('base64');
+    expect(read).toHaveBeenCalledOnce();
+    expect(cache).toHaveBeenCalledExactlyOnceWith({
+      sessionId, buffer: new Uint8Array([0, 255, 128]), mimeType: 'image/png', suggestedName: 'paste.png',
+    });
+    expect(toastWarning).not.toHaveBeenCalled();
+    unmount();
+    clearDraft(sessionId);
+  });
+
+  it('keeps the send fallback and warning if buffering also fails', async () => {
+    const cache = vi.fn().mockRejectedValue(new Error('unavailable'));
+    mockPathCacheFailure(cache);
+    const { result, unmount } = renderHook(() => useAttachments('double-failure'));
+    await act(() => result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])));
+    expect(cache).toHaveBeenCalledOnce();
+    const payload = buildUserMessageAttachmentPayload(result.current.attachments);
+    expect(payload.serializedFiles).toMatchObject([{ base64: 'AP+A' }]);
+    expect(buildMakerUserContentBlocks('', [], payload.serializedFiles)).toMatchObject([
+      { type: 'image', path: '/tmp/paste.png' },
+    ]);
+    expect(payload.persistImageRefs).toEqual([]);
+    expect(toastWarning).toHaveBeenCalledWith('logic.toasts.attachmentLocalCacheFailed');
+    unmount();
+    clearDraft('double-failure');
+  });
+
+  it('logs safe controlled diagnostics and distinguishes decode vs cache failure stages', async () => {
+    const cases: Array<{
+      name: string;
+      data: string;
+      error?: unknown;
+      expectedStage: 'decode' | 'cache';
+      expectedCode: string;
+      forbidden: string[];
+    }> = [
+      {
+        name: 'enospc',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': Error: ENOSPC: no space left on device, open '/Users/secret/private.png'"),
+        expectedStage: 'cache',
+        expectedCode: 'ENOSPC',
+        forbidden: ['/Users/secret', 'private.png', 'AP+A'],
+      },
+      {
+        name: 'ipc-permission-denied',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': Error: [PERMISSION_DENIED] /Users/secret/denied.png"),
+        expectedStage: 'cache',
+        expectedCode: 'PERMISSION_DENIED',
+        forbidden: ['/Users/secret', 'denied.png', 'AP+A'],
+      },
+      {
+        name: 'sqlite-full',
+        data: 'AP+A',
+        error: new Error("Error invoking remote method 'image-cache:from-buffer': SqliteError: SQLITE_FULL: database or disk is full"),
+        expectedStage: 'cache',
+        expectedCode: 'SQLITE_FULL',
+        forbidden: ['AP+A'],
+      },
+      {
+        name: 'cause-eacces',
+        data: 'AP+A',
+        error: new Error('buffer write failed for /Users/secret/img.png', { cause: Object.assign(new Error('denied'), { code: 'EACCES' }) }),
+        expectedStage: 'cache',
+        expectedCode: 'EACCES',
+        forbidden: ['/Users/secret', 'img.png'],
+      },
+      {
+        name: 'unknown-sensitive',
+        data: 'AP+A',
+        error: new Error('secret base64 AP+A /Users/secret/img.png'),
+        expectedStage: 'cache',
+        expectedCode: 'UNKNOWN',
+        forbidden: ['secret', 'AP+A', '/Users/secret'],
+      },
+      {
+        name: 'decode-invalid-base64',
+        data: '%%%bad-secret%%%',
+        expectedStage: 'decode',
+        expectedCode: 'INVALID_CHARACTER',
+        forbidden: ['bad-secret', '%%%'],
+      },
+    ];
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const testCase of cases) {
+        const logToMain = vi.fn();
+        const cache = vi.fn().mockRejectedValue(testCase.error);
+        const readFileForAttachment = vi.fn(async () => ({
+          success: true, data: testCase.data, size: 3, truncated: false,
+        }));
+        Object.assign(window.electronAPI, {
+          logToMain,
+          cacheImageFromPath: vi.fn().mockRejectedValue(new Error('EPERM')),
+          readFileForAttachment,
+          cacheImageFromBuffer: cache,
+        });
+        const sessionId = `diag-${testCase.name}`;
+        const { result, unmount } = renderHook(() => useAttachments(sessionId));
+        await act(() => result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])));
+        if (testCase.expectedStage === 'decode') {
+          expect(cache).not.toHaveBeenCalled();
+        } else {
+          expect(cache).toHaveBeenCalledOnce();
+        }
+        const fallbackLogs = logToMain.mock.calls.filter(
+          (call) => call[0] === 'warn' && call[1] === 'UseAttachments' && String(call[2]).includes('cacheImageFromBuffer'),
+        );
+        expect(fallbackLogs, testCase.name).toHaveLength(1);
+        const message = String(fallbackLogs[0]![2]);
+        expect(message, testCase.name).toContain(`"stage":"${testCase.expectedStage}"`);
+        expect(message, testCase.name).toContain(`"code":"${testCase.expectedCode}"`);
+        for (const token of testCase.forbidden) {
+          expect(message, `${testCase.name} leaked ${token}`).not.toContain(token);
+        }
+        expect(result.current.attachments).toMatchObject([{ base64: testCase.data, name: 'paste.png' }]);
+        unmount();
+        clearDraft(sessionId);
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('cleans up a cancelled image during buffer recovery', async () => {
+    const pending = deferred<{ url: string }>();
+    const cache = vi.fn(() => pending.promise);
+    mockPathCacheFailure(cache);
+    const cleanupCachedImages = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { cleanupCachedImages });
+    const { result, unmount } = renderHook(() => useAttachments('cancel-buffer'));
+    let add!: Promise<void>;
+    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'paste.png', size: 3 }])); });
+    expect(cache).toHaveBeenCalledOnce();
+    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    const url = 'xdt-image://cancel-buffer/late.png';
+    await act(async () => { pending.resolve({ url }); await add; });
+    expect(result.current.attachments).toEqual([]);
+    expect(cleanupCachedImages).toHaveBeenCalledWith([url]);
+    unmount();
+    clearDraft('cancel-buffer');
+  });
+
   it('falls back to inline image data when the new-task file cache fails', async () => {
     const cacheImageFromPath = vi.fn().mockRejectedValue(new Error('cache unavailable'));
-    const readFileForAttachment = vi.fn(async () => ({ success: true, data: 'YWJj' }));
-    Object.assign(window.electronAPI, { cacheImageFromPath, readFileForAttachment });
+    const readFileForAttachment = vi.fn(async () => ({ success: true, data: 'YWJj', size: 3 }));
+    const cacheImageFromBuffer = vi.fn().mockRejectedValue(new Error('cache unavailable'));
+    Object.assign(window.electronAPI, { cacheImageFromPath, readFileForAttachment, cacheImageFromBuffer });
     const { result, unmount } = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
     await act(() => result.current.addFiles(fileListOf([{ name: 'fallback.png', size: 3 }])));
     expect(cacheImageFromPath).toHaveBeenCalledOnce();
     expect(readFileForAttachment).toHaveBeenCalledOnce();
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ sessionId: NEW_MAKER_DRAFT_KEY }));
     expect(result.current.attachments).toMatchObject([{ base64: 'YWJj', name: 'fallback.png' }]);
     expect(result.current.rejections).toEqual([]);
     unmount();

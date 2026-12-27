@@ -29,10 +29,16 @@ export function resolveTeamMemberLiveStatus({ worker, leadSessionId, remotePhase
   autoContinue: boolean;
 }): TeamMemberLiveStatus {
   const local = isLocalOrcaWorkerTask(worker, leadSessionId);
-  const attention = resolveWorkerListAttention(worker, taskAttention, worker.focused, unread, leadSessionId)
-    ?? (!local && remotePhase === 'needs-interaction' ? 'awaiting' : undefined);
-  const status = remotePhase === 'running' ? 'running' : worker.status;
-  const running = status === 'running' && worker.executionDevice?.reachable !== false && attention !== 'error';
+  const reachable = worker.executionDevice?.reachable !== false;
+  const status = !local && remotePhase === 'running' && reachable ? 'running' : worker.status;
+  const baseAttention = resolveWorkerListAttention(
+    status === worker.status ? worker : { ...worker, status },
+    taskAttention, worker.focused, unread, leadSessionId,
+  );
+  const attention = baseAttention === 'error' ? 'error'
+    : !local && remotePhase === 'needs-interaction' ? 'awaiting'
+      : baseAttention;
+  const running = status === 'running' && reachable && attention !== 'error';
   const kind: TeamMemberLiveKind | null = attention === 'error' ? 'error'
     : attention === 'awaiting' ? 'awaiting'
       : running ? 'running'

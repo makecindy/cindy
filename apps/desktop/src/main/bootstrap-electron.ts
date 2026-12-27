@@ -613,6 +613,7 @@ import { createHostPluginWindowOpenRelay } from './host-window-adapters/hostPlug
 import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPickDialogCore.js';
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
+import { openGithubSignIn } from './git-context/githubSetupIpc.js';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
 import { createHostSetupSkillPorts } from './setup-migration/setupHostSkillPortsCore';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
@@ -784,6 +785,10 @@ import {
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { registerEngineRootMarkers, startAgentProcessPriorityWatcher } from './agent-process-priority';
+import {
+  listRegisteredLocalAgentProcesses,
+  type RegisteredLocalAgentProcess,
+} from './process-monitor/codex-process-registry.js';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
@@ -1422,6 +1427,7 @@ import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
 import {
   configuredEngineRoot, engineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
 } from './agent-binaries/managed-root.js';
+import { localEngine, localEngineErrorCode, windowsSource } from './agent-binaries/windows-local.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
@@ -2083,7 +2089,10 @@ function installHostClientMode(): boolean {
       const doc = capturePickerDocument?.(sender);
       return doc && !doc.signal.aborted ? doc.id : null;
     },
-    sendToWindow: (win, channel, payload) => { win.webContents.send(channel, payload); },
+    sendToWindow: (win, channel, payload, ownerStamp) => {
+      if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
+      else win.webContents.send(channel, payload);
+    },
     watchWindow: (win, onCancel) => {
       win.once('closed', onCancel);
       onWebContentsEvent(win.webContents, 'did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
@@ -2326,7 +2335,7 @@ function installHostClientMode(): boolean {
   });
   const regionalClient = createDesktopRegionalClientCoordinator({
     gate: regionalClientGate,
-    profileDir: () => app.getPath('userData'),
+    profileDir: () => resolveAttachedServiceProfile(app.getPath('userData')),
     publicKey: nativeWindowPublicKey,
     readOwner: () => ({ ...projectWindowOwnerStamp(), canEnterApp: authManager.getAuthState().canEnterApp }),
     readRealm: () => authManager.getActiveAuthRealm(),
@@ -2455,6 +2464,7 @@ function installHostClientMode(): boolean {
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
+    openGithubSignIn,
     nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
@@ -2479,8 +2489,10 @@ function installHostClientMode(): boolean {
         return providerShare.proxy.invoke(event, entry.channel, args, document, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
       }
       if (entry.channel === 'analytics:settings-set-enabled' || entry.channel === 'analytics:settings-reset-enabled') {
-        return invokeAnalyticsPreference({ scope: readMemberOwner, connection: () => modelConnection },
-          document.signal, entry.channel, args, body => ipcProxy.invoke(entry, [body], document));
+        return invokeAnalyticsPreference(
+          { scope: readMemberOwner, connection: () => modelConnection, refreshOwner: () => ipcProxy.refreshOwner?.() ?? Promise.resolve(false) },
+          document.signal, entry.channel, args, body => ipcProxy.invoke(entry, [body], document),
+        );
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
       if (isNativeOAuthAction(entry.channel)) {
@@ -4458,8 +4470,28 @@ void reapHistoricalClaudeOrphans().catch((err: unknown) => {
   createLogger('claude-orphan-reaper').warn('initial reap threw', { error: String(err) });
 });
 
+function listLocalWindowsAgentProcesses(): RegisteredLocalAgentProcess[] {
+  if (process.platform !== 'win32') return [];
+  const registered = listRegisteredLocalAgentProcesses();
+  if (registered.length === 0) return [];
+  const hasClaude = registered.some((entry) => entry.kind === 'claude');
+  const hasCodex = registered.some((entry) => entry.kind === 'codex');
+  const claude = hasClaude ? localEngine('claude-code') : undefined;
+  const codex = hasCodex ? localEngine('codex') : undefined;
+  return registered.flatMap((entry) => {
+    const selected = entry.kind === 'claude' ? claude : codex;
+    if (selected === undefined) return [];
+    const executablePath = entry.executablePath ?? selected?.binary;
+    if (!executablePath) return [];
+    return [{ pid: entry.pid, kind: entry.kind, executablePath }];
+  });
+}
+
 try {
-  startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
+  startAgentProcessPriorityWatcher({
+    listAcpHarnessPids: peekLivePluginHarnessPids,
+    listLocalAgentProcesses: listLocalWindowsAgentProcesses,
+  });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
 }
@@ -4764,6 +4796,7 @@ registerAwayGuardIpc({
 });
 
 registerProcessMonitorIpc({
+  listLocalAgentProcesses: listLocalWindowsAgentProcesses,
   allowsSampling: (sender) => resourceUsageWindowController.allowsProcessMonitorSampling(sender),
   resolveSessionLabel: async (sessionId) =>
     (await getSessionRowSnapshot(sessionId))?.title ?? null,
@@ -7018,8 +7051,8 @@ const registerIpcHandlers = () => {
     onSessionAttentionMarked: (sessionId) => {
       getAgentIslandService()?.handleSessionAttentionMarked(sessionId);
     },
-    onSessionManualUnreadMarked: (sessionId) =>
-      getAgentIslandService()?.handleManualUnreadMarked(sessionId) ?? { marked: false },
+    onSessionManualUnreadMarked: (sessionId, onMarked) =>
+      getAgentIslandService()?.handleManualUnreadMarked(sessionId, onMarked) ?? { marked: false },
     onListManualUnread: () =>
       getAgentIslandService()?.listManualUnreadSessionIds() ?? [],
     onSessionAttentionCleared: (sessionId, intent, expectedCompletionToken, options) =>
@@ -8925,6 +8958,21 @@ const registerIpcHandlers = () => {
   })?.[0];
 
   if (!hostClientMode) {
+    if (process.platform === 'win32') {
+      ipcMain.handle('engine-root:source', async (event, kind, action) => {
+        assertTrustedAppRendererEvent(event);
+        try {
+          return await windowsSource(kind, action);
+        } catch (error) {
+          console.warn('Local engine request failed', {
+            kind: kind === 'claude-code' || kind === 'codex' ? kind : 'unknown',
+            action: action === 'get' || action === 'choose' || action === 'reset' ? action : 'unknown',
+            code: localEngineErrorCode(error),
+          });
+          throwIpcError('INTERNAL', 'local engine unavailable');
+        }
+      });
+    }
     for (const action of ['get', 'choose', 'reset'] as const) {
       ipcMain.handle('engine-root:' + action, (event) => {
         assertTrustedAppRendererEvent(event);
@@ -8976,15 +9024,34 @@ const registerIpcHandlers = () => {
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
-  ipcMain.handle('check-environment', () => {
+  ipcMain.handle('check-environment', async (event) => {
     if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
+      const localChoices = process.platform === 'win32'
+        ? ['Claude Code', 'Codex'].map(name => name + ' — ' + t('settings.about.storage.localEngine'))
+        : [];
+      const selected = new Map<string, string>();
       while (true) {
         const choice = dialog.showMessageBoxSync({
           message: t('settings.about.storage.engineRoot'),
-          detail: app.getPath('userData'),
-          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose')],
+          detail: [app.getPath('userData'), ...selected.values()].join('\n'),
+          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose'), ...localChoices],
           defaultId: 0, cancelId: 0,
         });
+        if (choice >= 2 && localChoices.length) {
+          assertTrustedAppRendererEvent(event);
+          const kind = choice === 2 ? 'claude-code' : 'codex';
+          try {
+            const source = await windowsSource(kind, 'choose', true);
+            if (source.path) selected.set(kind, source.path);
+          } catch (error) {
+            console.warn('Initial local engine selection failed', {
+              kind,
+              code: localEngineErrorCode(error),
+            });
+            dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.localEngineError') });
+          }
+          continue;
+        }
         const directory = choice === 1 ? chooseEngineRoot() : '';
         if (directory === undefined) continue;
         try {

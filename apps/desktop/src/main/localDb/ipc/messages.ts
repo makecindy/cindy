@@ -1229,13 +1229,28 @@ export async function createMessage(
   invalidateSessionGetFlight(sessionId);
   let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
   try {
-    writeResult = await writeMessageRow(dbClient, sessionId, body, opts);
+    writeResult = await writeMessageRow(dbClient, sessionId, body, {
+      ...opts,
+      onLateCommit: async (row) => {
+        if (!isCurrentDbClient(dbClient) || !isOwnerBroadcastScopeCurrent(ownerScope)) return;
+        invalidateSessionGetFlight(sessionId);
+        await finishCreatedMessage(dbClient, sessionId, body, row, ownerScope, opts);
+      },
+    });
   } finally {
     invalidateSessionGetFlight(sessionId);
   }
   const { row, created } = writeResult;
   if (!created) return messageToCamel(row);
   return finishCreatedMessage(dbClient, sessionId, body, row, ownerScope, opts);
+}
+
+function isCurrentDbClient(dbClient: DbClient): boolean {
+  try {
+    return getDbClient() === dbClient;
+  } catch {
+    return false;
+  }
 }
 
 async function finishCreatedMessage(
@@ -1245,13 +1260,14 @@ async function finishCreatedMessage(
 ): Promise<Message> {
   const [restoredRow] = await restoreTaskImageRows(dbClient, [row]);
   const msg = messageToCamel(restoredRow);
+  if (!isCurrentDbClient(dbClient)) return msg;
   const commitMediaRefs = async (): Promise<void> => {
     try {
       await commitMessageMediaRefs({
         sessionId,
         role: body.role,
         content: row.content,
-      });
+      }, dbClient.drizzle);
     } catch (err) {
       log.warn('message media ref commit failed', {
         sessionId,
@@ -1273,6 +1289,7 @@ async function finishCreatedMessage(
     broadcastMessageRow(sessionId, msg, ownerScope);
     await publishMessagePreview(undefined, sessionId, restoredRow, messageEditEffects(ownerScope).preview, opts?.shouldBroadcast);
   }
+  if (!isCurrentDbClient(dbClient)) return msg;
   void onChatMessageCreatedForEmbedding(msg).catch(() => {
   });
   trackMessagePrRefs(dbClient, msg);

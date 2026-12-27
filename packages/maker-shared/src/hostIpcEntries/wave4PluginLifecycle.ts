@@ -128,11 +128,36 @@ const interactiveWrite = { ...write, timeoutMs: 9 * 60_000 + 30_000 } as const;
 const localPackagePath: HostIpcSchema = { ...text, nonBlank: true, maxLength: 8192 };
 const packageSha256: HostIpcSchema = { ...text, nonBlank: true, maxLength: 64 };
 const installedGhostResult = object({ ghost: { type: 'record', values: { type: 'json' } } });
+const githubPluginRelease = object({
+  version: text,
+  assetId: num,
+  sha256: text,
+  size: num,
+  prerelease: bool,
+});
+const githubReleaseResult: HostIpcSchema = {
+  type: 'oneOf',
+  variants: [
+    object({ status: choice('available', 'current'), release: githubPluginRelease }),
+    object({ status: choice('empty', 'sign-in', 'forbidden', 'unavailable') }),
+    object({ status: choice('updated'), version: text }),
+  ],
+};
+const githubReleaseInstallResult: HostIpcSchema = {
+  type: 'oneOf',
+  variants: [
+    object({ status: choice('installed'), instanceId: text, version: text }),
+    object({ status: choice('invalid', 'empty', 'ambiguous', 'sign-in', 'forbidden', 'not-found', 'unavailable') }),
+  ],
+};
 
 export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
   { ...read, channel: 'ghosts:acquire-panel-slot',
     params: [id, optional(nullable(panelToken)), optional(panelScope)],
     result: object({ acquired: bool, token: nt }) },
+  { ...interactiveWrite, channel: 'ghosts:github-release',
+    params: [choice('check', 'update'), id, optional(num)],
+    result: githubReleaseResult },
   { ...write, channel: 'ghosts:handoff-list',
     params: [id, optional({ type: 'oneOf', variants: [bool, { ...text, nonBlank: true, maxLength: 512 }] })],
     result: handoffListResult },
@@ -143,6 +168,9 @@ export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
   { ...interactiveWrite, channel: 'ghosts:install',
     params: [localPackagePath, object({ expectedPackageSha256: packageSha256, enable: optional(bool) })],
     result: installedGhostResult },
+  { ...interactiveWrite, channel: 'ghosts:install-github-release',
+    params: [choice('install'), { ...text, maxLength: 512 }, { ...text, maxLength: 128 }],
+    result: githubReleaseInstallResult },
   { ...read, channel: 'ghosts:open-retirement',
     params: [id], result: object({ ok: { type: 'boolean', literal: true } }) },
   { ...read, channel: 'ghosts:release-panel-slot',

@@ -146,7 +146,7 @@ export interface HostCoordinatorContext {
   assertCurrent(): void;
   withSshDispatch?(createOpts: unknown, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
-  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
+  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage, error?: string, queueHead?: boolean): void;
   mayStartQueuedDispatch(id: string): boolean;
   assertQueuedDispatchAllowed?(id: string): void;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
@@ -339,13 +339,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     },
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
-    onUndispatchedUserTurn: (id, item, disposition) => {
+    onUndispatchedUserTurn: (id, item, disposition, error) => {
       if (disposition === 'cancelled') void rollbackSessionTurnInboxPolicyForPendingTurn(id, item.clientId);
       executor.onUndispatchedUserTurn(id, item, disposition);
       if (item.clientId.startsWith('plugin-task:')) {
         ctx.pluginTaskLifecycle?.()?.onDiscarded(id, item, disposition === 'failed' ? 'failed' : 'cancelled');
       }
-      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
+      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item, error);
       ctx.autoResume.autoResumeBookkeeping.rollbackReplacementPreview(id, item.clientId);
       const autoResume = item.autoResume === true;
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
@@ -358,6 +358,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (item.createOpts.remoteHostId) return;
       const refreshed = await hydrateQueuedAgentReferences(item, {
         isSessionTurnRunning: target => deps.getMaker()?.getSession(target)?.isTurnRunning?.() ?? false,
+        messageLinkDevice: () => ({ own: [deps.getLocalDeviceId?.()] }),
       });
       Object.assign(item, refreshed);
       if (refreshed.agentReferences === undefined) delete item.agentReferences;
@@ -469,6 +470,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.autoResume.onRejectedUserTurn(id, item);
     },
     onUndispatchedInputFailure: (id, item, error, location) => {
+      if (location === 'queue-head' && item.toolsDisabled) ctx.onGroupDispatchRejected?.(id, item, error, true);
       if (item.origin?.kind === 'orca' && !item.orcaReportDelivery) {
         deps.getOrca?.()?.handleRejectedInput(id, item.clientId, error, location);
       }

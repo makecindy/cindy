@@ -10,8 +10,9 @@ import type { ProviderSection } from '@cindy/model-providers';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import type { InteractiveCardSpec } from '@cindy/im';
 
-import { describePermissionAction } from '@cindy/maker-shared/interaction';
+import { describePermissionAction, permissionPreviewText, type PermissionPreviewSource } from '@cindy/maker-shared/interaction';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from './autoReviewUnavailablePrompt';
+import { permissionPreviewLocalizer } from './permissionPreviewLocalizer';
 import type { ImUiTextPack } from './types';
 import {
   composeInteractionModel,
@@ -31,9 +32,16 @@ import { projectToken } from './projectToken';
 
 const truncate = truncateBlock;
 
+function previewPermission(source: PermissionPreviewSource): string {
+  return permissionPreviewText(source, {
+    maxLength: IM_PERMISSION_INPUT_PREVIEW_MAX,
+    localizer: permissionPreviewLocalizer,
+  });
+}
+
 function previewInput(input: Record<string, unknown>): string {
   try {
-    return truncate(JSON.stringify(input, null, 2), IM_PERMISSION_INPUT_PREVIEW_MAX);
+    return previewPermission({ preview: JSON.stringify(input, null, 2) });
   } catch {
     return '<unserializable>';
   }
@@ -172,7 +180,7 @@ export function createCardBuilders(
       const action = describePermissionAction(model.toolName, model.input);
       const params = action.kind === 'tool'
         ? `${ui.cards.permission.paramsLabel}\n\`\`\`json\n${previewInput(model.input)}\n\`\`\``
-        : `${ui.cards.permission.paramsLabel}\n\`\`\`\n${truncate(action.preview, IM_PERMISSION_INPUT_PREVIEW_MAX)}\n\`\`\``;
+        : `${ui.cards.permission.paramsLabel}\n\`\`\`\n${previewPermission(action)}\n\`\`\``;
       const unavailable = autoReviewUnavailablePromptLine(req);
       return {
         title: ui.cards.permission.title(model.toolName),

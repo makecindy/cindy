@@ -12,7 +12,13 @@ import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRe
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
 import { createCloudGuestBinding } from './cloud-guest-binding.js';
-import { createCloudGuestCommands } from './cloud-guest-commands.js';
+import {
+  CLOUD_GUEST_RETRY_MS,
+  createCloudGuestCommandController,
+  createCloudGuestCommands,
+  matchesCloudGuestToken,
+  type CloudGuestIdentity,
+} from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
@@ -105,6 +111,7 @@ import {
 } from '@cindy/device-link';
 import { uploadPublicAsset } from '../../desktop/src/main/ossPublicUpload.js';
 import { nodeSshAccessMachine } from './ssh-access.js';
+import { nodeWebTunnelMachine } from './web-tunnel.js';
 import { AGENT_NET_UDP_PORT_ENV, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.js';
 import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
@@ -116,7 +123,7 @@ import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
-import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
 import { assertCreateRemoteTargetSupported, REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
@@ -374,7 +381,7 @@ import { readOrCreateApiToken } from './api-token.mjs';
 import { accountVaultKey, CindyAuthClient } from '@cindy/auth-client';
 import { readAuthAccountVaultFromStore, listSavedAccountsFromVault } from '../../desktop/src/main/authAccountVaultCore.js';
 import { hostAuthFetch } from './auth-fetch.mjs';
-import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
+import type { Effort, McpProvider, PermissionMode, Session } from '@cindy/maker-core';
 import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
@@ -390,6 +397,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { mountHostPluginEvents } from './assembly/plugin-events.js';
 import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
@@ -1260,6 +1268,7 @@ function invalidateHostSession(_reason: string): Promise<void> {
       ran = true;
       server.freezeOwnerRequests();
       authClosed = true;
+      cloudGuestCommands.stop();
       endAuthRefreshes();
       release = await beginHostOwnerHandoff();
       if (deleted) loginFlow.dispose();
@@ -1303,34 +1312,70 @@ const serverApi = createHostServerApi({
   invalidate: invalidateHostSession, locale: () => Intl.DateTimeFormat().resolvedOptions().locale,
 });
 const pluginAutomationAccount = createHostPluginAutomationAccounts({ request: serverApi, state: () => ({ realm: account.realm, authenticated: account.authenticated, closed: authClosed, identityReady: remoteIdentityReady, deviceId: currentDeviceId }) });
-let cloudGuestCommands: ReturnType<typeof createCloudGuestCommands> | null | undefined;
-function startCloudGuestCommands(): void {
-  if (cloudGuestCommands !== undefined) {
-    if (!authClosed) cloudGuestCommands?.start();
-    return;
+const cloudGuestCommandLog = createLogger('cloud-guest-commands');
+let lastCloudGuestEndpointWarnAt = -Infinity;
+const readCloudGuestModelAccessBaseUrl = (realm?: 'cn' | 'global' | null): string | null => {
+  try {
+    return readAuthEndpoints((realm ?? account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl ?? null;
+  } catch {
+    const now = Date.now();
+    if (now - lastCloudGuestEndpointWarnAt >= CLOUD_GUEST_RETRY_MS) {
+      lastCloudGuestEndpointWarnAt = now;
+      cloudGuestCommandLog.warn('cloud_guest_commands.unavailable', 'code=endpoints_unavailable');
+    }
+    return null;
   }
-  cloudGuestCommands = null;
-  const log = createLogger('cloud-guest-commands');
-  void readCloudGuest().then(guest => {
-    if (!guest || authClosed) return;
+};
+const readCloudGuestTarget = (guest: CloudGuestIdentity): { baseUrl: string; token: string } | null => {
+  if (authClosed || shuttingDown || isAppSessionBoundaryPending()) return null;
+  const baseUrl = readCloudGuestModelAccessBaseUrl();
+  const token = currentSessionToken;
+  if (!baseUrl || !matchesCloudGuestToken(token, guest)) return null;
+  return { baseUrl, token: token! };
+};
+const cloudGuestCommands = createCloudGuestCommandController({
+  readGuest: readCloudGuest,
+  isReady: guest => readCloudGuestTarget(guest) !== null,
+  createRunner: guest => {
     const route = '/api/model-access/personal/cloud-computer/host-commands';
-    const base = () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
-    const post = (suffix: string, body: unknown) => serverApi(route + suffix, {
-      baseUrl: () => base() ?? '',
-      method: 'POST', body, timeoutMs: 15_000, cache: 'no-store', redactErrorDetails: true, skipSessionInvalidation: true,
-      expectedErrors: [{ status: 403 }, { status: 404 }],
-    });
-    cloudGuestCommands = createCloudGuestCommands({
+    const post = (suffix: string, body: unknown) => {
+      const target = readCloudGuestTarget(guest);
+      if (!target) return Promise.reject(new Error('CLOUD_GUEST_ACCOUNT_MISMATCH'));
+      const assertCurrent = () => {
+        const current = readCloudGuestTarget(guest);
+        if (!current || current.token !== target.token || current.baseUrl !== target.baseUrl) {
+          throw new Error('CLOUD_GUEST_ACCOUNT_MISMATCH');
+        }
+      };
+      return serverApi(route + suffix, {
+        baseUrl: target.baseUrl,
+        token: target.token,
+        method: 'POST',
+        body,
+        timeoutMs: 15_000,
+        cache: 'no-store',
+        redactErrorDetails: true,
+        skipAutoRefresh: true,
+        skipSessionInvalidation: true,
+        authAdmission: () => false,
+        beforeHop: assertCurrent,
+        beforeDispatch: assertCurrent,
+        expectedErrors: [{ status: 403 }, { status: 404 }],
+      });
+    };
+    return createCloudGuestCommands({
       dir: path.join(os.homedir(), '.local', 'state', 'cindy-cloud', guest.requestId, 'commands'),
-      ready: () => Boolean(currentSessionToken && base()) && !authClosed,
+      ready: () => readCloudGuestTarget(guest) !== null,
       take: () => post('/take', {}),
       report: (id, report) => post(`/${id}/result`, report),
-      log,
+      log: cloudGuestCommandLog,
     });
-    cloudGuestCommands.start();
-  }, (error: unknown) => {
-    log.warn('cloud_guest_commands.unavailable', error instanceof Error ? error.message : String(error));
-  });
+  },
+  log: cloudGuestCommandLog,
+});
+function startCloudGuestCommands(): void {
+  if (authClosed || shuttingDown) return;
+  cloudGuestCommands.start();
 }
 
 function endAuthRefreshes(): void {
@@ -2217,6 +2262,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerPluginGateway(pluginGateway, getActiveDataOwnerPushStamp());
 
   const taskPlugins = plugins.taskPlugins;
+  const pluginEvents = mountHostPluginEvents(plugins, eventHub);
   warmRuntimePluginSettings();
   setGhostToolApprovalResolver(taskPlugins.resolveToolApproval);
   setRemoteGhostToolApprovalResolver(target => deviceLink?.remotePluginCallService.resolveRemoteToolApproval(target) ?? 'prompt-each-time');
@@ -2229,7 +2275,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       if (!agentGraph) throw new Error('Agent runtime is unavailable');
       return agentGraph.maker;
     },
-    pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
+    pluginHost: taskPlugins, ...pluginEvents.task, selection: runtimeSelection, log: hostLog,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
       if (plugins?.taskPlugins !== taskPlugins || !toolOwnerCurrent()) return;
@@ -2295,6 +2341,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const hostModelRequestPolicy = createRuntimeModelRequestProxyPolicy({
       control: () => taskPlugins.getGhostRuntimePluginControl(),
       readSettings: (sessionId) => readRuntimePluginSettings(sessionId),
+      diagnose: (stage, reason) => hostLog.info('model request plugin diagnostic', { stage, reason }),
     });
     if (codexBinary) {
       activeCodexBinaryPath = codexBinary;
@@ -2337,13 +2384,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),
+      isProviderGroupTask,
       appVersion: layout.version,
       onSessionClose: (id, close) => {
         if (!close.transient && (close.reason === 'requested' || close.reason === 'unexpected'))
           taskRuntimePlugins?.forgetSession(id);
         return platformTools?.closeSession(id);
       },
-      toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
+      toolLifecycleControl: taskPlugins.ghostToolLifecycleControl, ...pluginEvents.engine,
       codexRuntime,
       sshCodex: hostSsh.codex,
       claudeProxy,
@@ -2372,6 +2420,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       orca: ownerOrca,
       readSessionForRun,
       isSessionInTurn: (id: string) => inputQueue.isTurnRunning(id),
+      hasQueuedWorkerUserInput: id => inputQueue.hasQueuedWorkerUserInput(id),
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       profileHoldGeneration: inputQueue.profileHoldGeneration,
@@ -2890,6 +2939,7 @@ setSessionOpeningModelAdmission(async body => {
 });
 const { groups: hostProviderGroups, bindings: hostProviderBindings } = createHostGroupStorage(() => null);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
+const isProviderGroupTask = createProviderGroupTaskCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
 const interactionBroker = createInteractionBroker({
@@ -3062,6 +3112,7 @@ const inputQueue = createInputQueue({
   resumeInterruptedScheduleRun: (id: string, enqueue: Parameters<typeof hostScheduler.resumeInterruptedScheduleRun>[1]) =>
     hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
   getOrca: () => orca,
+  checkTurnProvider: (session: Session) => agentGraph?.checkTurnProvider(session),
   readModelGroupAutoSwitchMode: hostModelGroups.readAutoSwitchMode,
   onModelGroupSessionAttached: hostModelGroups.sessionStart.attach,
   onModelGroupDispatched: hostModelGroups.sessionStart.dispatched,
@@ -3264,6 +3315,17 @@ bindHostScheduleChanged(publishScheduleEvent);
 const hostScheduler = createHostScheduler({
   maintenance, automationAccount: pluginAutomationAccount,
   agentLocation: scheduleAgentLocation,
+  pluginCheck: {
+    readiness: id => plugins?.controlPointReadiness(id) ?? null,
+    screen: (...args) => {
+      if (!plugins) throw new Error('Host plugin runtime not ready');
+      return plugins.taskPlugins.screenGhostControlPoint(...args);
+    },
+    resolve: id => {
+      if (!plugins) throw new Error('Host plugin runtime not ready');
+      return plugins.taskPlugins.resolveGhostControlPointPlugin('will-schedule-run', id);
+    },
+  },
   profileHold: inputQueue.profileHoldReason,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
   workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
@@ -3362,6 +3424,7 @@ const hostScheduler = createHostScheduler({
   modelGroupStart: hostModelGroups.sessionStart,
   resolveBoundModelGroup: (request) => hostModelGroups.resolveBoundScheduleModelGroup(request),
   commitBoundModelGroupDecision: (decisionId) => hostModelGroups.commitTurnRoutePick(decisionId),
+  remoteSourceName: (agentDeviceId) => deviceLink?.getKnownDeviceName(agentDeviceId) ?? null,
   applyPiModelSelectionUnderLock: (assertSelectionCurrent, id, model, providerId, previousRoute, options) =>
     runtimeSelection.imSessionControl.applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, {
       ...options, assertSelectionCurrent,
@@ -4068,6 +4131,7 @@ deletionFlight = createAccountDeletionRetirement({
   refresh: () => authRefreshFlight, scheduleRefresh: scheduleAuthRefresh,
   signOut(realm) {
     authClosed = true;
+    cloudGuestCommands.stop();
     remoteIdentityReady = false;
     currentSessionToken = null;
     accountUser = null;
@@ -4290,6 +4354,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     botGroupOutbox: hostBotGroupOutbox.botGroupOutbox,
     skillhub: {
       readCloudUserId: () => account.authenticated ? accountUser?.id ?? null : null,
+      prepareSharedSkills: () => sharedGlobalSkills.ensureSharedGlobalSkills(),
       registerUninstallRecovery: recovery => { recoverNativeSkillUninstalls = recovery; },
       registerUninstallHandoff: (handoff, draining) => { nativeSkillHandoff = handoff; nativeSkillDraining = draining; },
       getProjectSkillMaker: () => agentGraph?.maker,
@@ -4745,6 +4810,7 @@ const serverDeps = {
     logoutInFlight = true;
     liveRuntime.retire(); stopWave4Ingress();
     authClosed = true;
+    cloudGuestCommands.stop();
     loginFlow.cancel();
     await accountSwitcher.waitForIdle();
     authClosed = true;
@@ -5224,6 +5290,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
   remoteIdentityReady = false;
+  cloudGuestCommands.stop();
   endAuthRefreshes();
   coexistenceMonitor?.stop(); coexistenceMonitor = null;
   const errors: unknown[] = [];
@@ -5410,6 +5477,7 @@ const accountSwitcher = createHostAccountSwitcher({
       beforeDispose: async () => {
         server.freezeOwnerRequests();
         authClosed = true;
+        cloudGuestCommands.stop();
         endAuthRefreshes();
         releaseBoundary = await beginHostOwnerHandoff();
         return steps.beforeDispose?.();
@@ -5461,6 +5529,7 @@ const accountSwitcher = createHostAccountSwitcher({
   disposeRuntime: disposeOwnerRuntime,
   activateRuntime: async ({ ownerId, realm, pair }) => {
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     await authRefreshFlight;
     if (invalidation) await invalidation.catch(() => undefined);
@@ -5476,6 +5545,9 @@ const accountSwitcher = createHostAccountSwitcher({
     void orca?.startRemoteWorkers().catch(error =>
       console.warn('[host] Orca remote Worker restore deferred:', error instanceof Error ? error.message : String(error)));
     scheduleAuthRefresh();
+    if (process.platform === 'linux') {
+      startCloudGuestCommands();
+    }
   },
   reopenPreviousRuntime: async ({ ownerId, realm }) => {
     authClosed = false;
@@ -5490,6 +5562,7 @@ const accountSwitcher = createHostAccountSwitcher({
   commitVolatileCloud: (ownerId) => commitVolatileAppSession('cloud', ownerId, true),
   enterErrorState: (reason) => {
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     commitVolatileAppSession('signed-out', null, true);
     runtime.state = 'error';
@@ -5557,6 +5630,7 @@ const localModeCutover = localAdmission ? createLocalModeCutover({
   async closeRuntime(check) {
     check();
     authClosed = true;
+    cloudGuestCommands.stop();
     endAuthRefreshes();
     loginFlow.cancel();
     await retireRemoteDaemon('account-switch');
@@ -6716,6 +6790,7 @@ function startDeviceLink(): void {
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),
+    webTunnelMachine: nodeWebTunnelMachine(),
     officialDeviceLinkFetch: (route, opts) => serverApi(route, { ...opts, baseUrl: endpoint, cache: 'no-store', redactErrorDetails: true }),
     invoke: service, subscribe: eventHub.subscribe,
     schedules: withScheduleTemplate(hostScheduler.operations, wiredMaintenance.capture),
@@ -6755,8 +6830,8 @@ function startDeviceLink(): void {
     atContext: check => assembleAtContext(hostAssemblyContext, undefined, check),
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
     closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
-    onProjectTaskStatus: (sessionId, status) => {
-      eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
+    onProjectTaskStatus: (sessionId, patch) => {
+      eventHub.publish({ type: 'session_changed', sessionId, status: patch.status, patch });
     },
     preparePiSkillRuntime: (id, workingDir, route) => {
       const assertPreparationCurrent = inputQueue.capturePiSkillPreparation(id);
@@ -6945,7 +7020,7 @@ const runStop = (owner: HostStopOwner) => {
     identityReady: remoteIdentityReady, boundaryPending: isAppSessionBoundaryPending(),
     ownershipLost: cutoverSignal?.aborted === true }) ? remoteDaemonBridge : null;
   shuttingDown = true;
-  cloudGuestCommands?.stop();
+  cloudGuestCommands.stop();
   maintenanceLifecycle.onBoundary();
   stopMemoryLog();
   authClosed = true;
