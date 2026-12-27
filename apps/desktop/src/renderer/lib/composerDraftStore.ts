@@ -468,6 +468,32 @@ const syncBridge = createComposerDraftSyncBridge({
     const current = draftImageGenerations.get(key)?.get(id);
     return current?.url === url ? current : startImageGeneration(key, id, url);
   },
+  migrateLocalImageUrl: (localKey, id, info) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (!existing) return null;
+    const index = existing.attachments.findIndex((file) => file.id === id && file.url === info.fromUrl);
+    if (index < 0) return null;
+    const current = existing.attachments[index]!;
+    const migrated: AttachedFile = {
+      ...current,
+      url: info.toUrl,
+      path: current.path === info.fromUrl ? info.toUrl : current.path,
+      ext: current.ext || info.ext,
+      mimeType: current.mimeType || info.mimeType,
+      size: current.size || info.size,
+      ...(current.annotationSourceUrl === info.fromUrl ? { annotationSourceUrl: info.toUrl } : {}),
+    };
+    localAttachmentOrder(key, info.knownIds).adds.set(id, { url: info.toUrl, pendingInline: false });
+    const generation = draftImageGenerations.get(key)?.get(id);
+    if (generation) generation.url = info.toUrl;
+    else startImageGeneration(key, id, info.toUrl);
+    const attachments = existing.attachments.map((item, idx) => (idx === index ? migrated : item));
+    storeDraft(key, { ...existing, attachments });
+    notifyDraftListeners(key, 'host-sync');
+    syncDraftUrlsToMain();
+    return migrated;
+  },
   observeLocalImage: (localKey, incoming) => {
     const key = draftKey(localKey);
     const current = drafts.get(key)?.attachments.find(file => file.id === incoming.id);
