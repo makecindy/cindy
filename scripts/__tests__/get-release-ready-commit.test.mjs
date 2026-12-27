@@ -7,7 +7,7 @@ const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
 const side = 'c'.repeat(40);
 const languages = ['actions', 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'rust'];
-const startupTargets = ['ubuntu-latest', 'macos-latest', 'windows-latest'];
+const startupTargets = ['ubuntu-latest', 'macos-26-intel', 'windows-latest'];
 
 function run(sha, number, overrides) {
   return {

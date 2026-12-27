@@ -70,4 +70,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/packaged-desktop-startup.yml
     with:
-      targets: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      targets: '["ubuntu-latest", "macos-26-intel", "windows-latest"]'

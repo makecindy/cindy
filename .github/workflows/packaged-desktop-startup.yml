@@ -5,6 +5,7 @@ name: Packaged Desktop startup
 # - client-ci：影响 Desktop 产物的 PR 跑 Linux，结果计入必需检查 verify。
 # - CodeQL Advanced：主干上与扫描同一提交跑三个平台，发版候选必须全部通过。
 # - 本文件：改到打包配置或本检查自身的 PR 跑三个平台。
+# macOS 用 14 GB 内存的 Intel 机型：正式构建主进程需要 8 GB 以上，7 GB 的 arm64 标准机型会一直换页直到超时。
 on:
   workflow_call:
     inputs:
@@ -35,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.targets || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(inputs.targets || '["ubuntu-latest", "macos-26-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     concurrency:
@@ -82,7 +83,7 @@ jobs:
       - name: Package Desktop
         env:
           NODE_ENV: production
-          NODE_OPTIONS: ${{ runner.os == 'macOS' && '--max-old-space-size=8192' || '--max-old-space-size=12288' }}
+          NODE_OPTIONS: ${{ runner.os == 'macOS' && '--max-old-space-size=10240' || '--max-old-space-size=12288' }}
           CINDY_FORGE_CI_ARTIFACT: '1'
         run: pnpm --filter desktop package
 

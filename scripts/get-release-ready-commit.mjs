@@ -4,7 +4,7 @@ import { parseArgs, promisify } from 'node:util';
 
 const repository = 'makecindy/cindy';
 const languages = ['actions', 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'rust'];
-const startupTargets = ['ubuntu-latest', 'macos-latest', 'windows-latest'];
+const startupTargets = ['ubuntu-latest', 'macos-26-intel', 'windows-latest'];
 const scanJobs = languages.map(language => `Analyze (${language})`);
 const startupJobs = startupTargets.map(target => `Packaged Desktop startup / Startup (${target})`);
 const advanced = { workflow: 'codeql.yml', path: '.github/workflows/codeql.yml', event: 'push' };
