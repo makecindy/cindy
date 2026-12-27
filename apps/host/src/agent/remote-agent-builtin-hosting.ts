@@ -43,15 +43,15 @@ export interface HostBuiltinRemoteHostingPorts {
   modelAccess(): HostRemoteModelAccess | null;
   piAgentHome(): string;
   settleContextWindowBudget?: HostedContextWindowBudgetResolver;
-  readInheritedReserve?(providerId: string): number;
-  readBoundSubscriptionBelowReserve?(
+  readInheritedReserve(providerId: string): number;
+  readBoundSubscriptionBelowReserve(
     providerId: string,
     sessionId: string,
     model: string,
     reservePercent: number,
     nativeSessionId?: string | null,
   ): Promise<boolean | undefined>;
-  readBoundPluginEngineBelowReserve?(
+  readBoundPluginEngineBelowReserve(
     providerId: string,
     sessionId: string,
     model: string | undefined,
@@ -165,7 +165,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       await purge.piSubagentRuns(hostSessionIds, ports.piAgentHome());
     },
     async checkHostedReserve({ trust, providerId, hostSessionId, model, nativeSessionId, controllerReservePercent }) {
-      const inherited = ports.readInheritedReserve?.(providerId) ?? 0;
+      const inherited = ports.readInheritedReserve(providerId);
       let hostReserve = inherited;
       try {
         const rule = ports.modelAccess()?.read(providerId);
@@ -182,12 +182,12 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
       });
       if (!effectiveReserve) return 'ok';
       if (pluginEngineKeyFromProviderId(providerId)) {
-        const below = await ports.readBoundPluginEngineBelowReserve?.(
+        const below = await ports.readBoundPluginEngineBelowReserve(
           providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
         ).catch(() => undefined);
         return below === true ? 'below-reserve' : 'ok';
       }
-      const below = await ports.readBoundSubscriptionBelowReserve?.(
+      const below = await ports.readBoundSubscriptionBelowReserve(
         providerId, hostSessionId, model, effectiveReserve, nativeSessionId,
       ).catch(() => undefined);
       return below === true ? 'below-reserve' : 'ok';

@@ -53,7 +53,7 @@ function setup(t: TestContext) {
   owner(t);
   const state = { bundle: null as HostProviderGroupRemoteBundle | null, held: false, generation: 0 };
   const remote = createHostProviderGroupRemote();
-  const source = createHostProviderGroupRemoteSource({
+  const source = createHostProviderGroupRemoteSource({ readLocalReservePercent: () => 0, 
     bundle: () => state.bundle,
     localDeviceId: () => 'host-self',
     isProfileHeld: () => state.held,
@@ -275,7 +275,7 @@ test('committed conditional writes and rebalance choices return their result eve
   await closing;
   assert.equal(closedReply.result.config.autoSwitch, false);
 
-  const fresh = createHostProviderGroupRemoteSource({
+  const fresh = createHostProviderGroupRemoteSource({ readLocalReservePercent: () => 0, 
     bundle: () => state.bundle,
     localDeviceId: () => 'host-self',
     isProfileHeld: () => state.held,
@@ -300,7 +300,7 @@ test('committed conditional writes and rebalance choices return their result eve
   await assert.rejects(ask(pick), { code: 'PRECONDITION_FAILED' });
   await pickClosing;
 
-  const afterPickClose = createHostProviderGroupRemoteSource({
+  const afterPickClose = createHostProviderGroupRemoteSource({ readLocalReservePercent: () => 0, 
     bundle: () => state.bundle,
     localDeviceId: () => 'host-self',
     isProfileHeld: () => state.held,

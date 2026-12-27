@@ -345,7 +345,7 @@ export interface RemoteAgentHostDeps {
     trust?: RemoteAgentControllerTrust;
     controllerReservePercent?: number;
   }): Promise<boolean>;
-  checkHostedReserve?(input: {
+  checkHostedReserve(input: {
     controller: string;
     trust: RemoteAgentControllerTrust;
     kind: Run['kind'];
@@ -4075,8 +4075,20 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
       }
+      const assertCallStillActive = () => {
+        if (admission?.cancelled) throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+        if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+          fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+        }
+        if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) {
+          fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+        }
+        if (run.abortRequested || (method === 'send' && run.lastSendCallId !== callId)) {
+          throw new TurnDispatchRejectedError(SHARED_TURN_STOPPED_BEFORE_DISPATCH);
+        }
+      };
       const enforceHostedReserve = async (allowReplacement: boolean): Promise<void> => {
-        if (!deps.checkHostedReserve || !run.providerId || !run.hostSessionId) return;
+        if (!run.providerId || !run.hostSessionId) return;
         const reserveModel = pluginEngineRun
           ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
           : (run.authorizedModel ?? '');
@@ -4090,6 +4102,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           nativeSessionId: run.resumeSessionId ?? handle.id,
           controllerReservePercent: run.controllerReservePercent,
         }).catch(() => 'ok' as const);
+        assertCallStillActive();
         if (reserveStatus !== 'below-reserve') return;
         if (allowReplacement && run.lastSendCallId === callId
           && (run.relay || run.acceptsGroupSwitch || run.groupLoad || run.pluginAccountSwitch)) {
@@ -4099,6 +4112,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           const replacementToken = await groupSwitchOfferFor(
             run, localGroupMember(run.providerId), replacementFailure, reserveModel, 'run',
           ).catch(() => null);
+          assertCallStillActive();
           if (replacementToken && !run.closing) {
             reserveReplacementOffered = true;
             append(run, { t: 'state', state: { [GROUP_SWITCH_STATE_KEY]: replacementToken } });

@@ -24,7 +24,7 @@ export const PROVIDER_GROUP_MAX_REMOTE_COOLDOWN_MS = 8 * 24 * 60 * 60_000;
 
 export interface ProviderGroupRemoteHandlerDeps {
   readBoundReserve?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'bound-reserve' }>): Promise<boolean | undefined>;
-  readLocalReservePercent?(providerId: string): number;
+  readLocalReservePercent(providerId: string): number;
   prepareContinuity?(controller: string, request: Extract<ReturnType<typeof parseProviderGroupRemoteRequest>, { action: 'pick' }>,
     member: import('../../shared/providerGroup.js').ProviderGroupMember): Promise<Extract<ProviderGroupRemotePick, { kind: 'member' }>['continuity']>;
   bindFastPolicy?(input: { group: string; deviceId?: string | null; sessionId: string; controllerDeviceId?: string }): Promise<void>;
@@ -129,7 +129,7 @@ export async function handleProviderGroupRemote(
       const excluded = new Set(request.exclude);
       while (true) {
         const configuration = JSON.stringify(deps.readGroup(providerId));
-        const localReserve = deps.readLocalReservePercent?.(providerId) ?? 0;
+        const localReserve = deps.readLocalReservePercent(providerId);
         const pick = await scope.router.pick({
           providerId,
           agentKind: request.agentKind,

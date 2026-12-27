@@ -167,7 +167,7 @@ export function createProviderShareGroupRelayCore(ports: ShareGroupRelayPorts) {
     scope: () => planning.getStore() ?? owner,
     readGroup, connect, now: () => ports.now(),
     readResetAt: failure => ports.readResetAt?.(failure) ?? null,
-    ...(ports.readLocalReservePercent ? { readLocalReservePercent: providerId => ports.readLocalReservePercent!(providerId) } : {}),
+    readLocalReservePercent: providerId => ports.readLocalReservePercent(providerId),
     reshareAllows: (device, key) => !!key && ports.reshareAllows(device, key),
     reshareNeedsUpdate: device => ports.reshareNeedsUpdate(device),
     log: { warn() {} },

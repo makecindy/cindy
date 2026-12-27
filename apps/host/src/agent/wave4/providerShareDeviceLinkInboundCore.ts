@@ -248,7 +248,7 @@ export function createProviderShareDeviceLinkInboundCore(
     },
     checkHostedReserve: async input => {
       const token = liveToken();
-      if (!token?.host.builtin?.checkHostedReserve) return 'ok';
+      if (!token?.host.builtin) return 'ok';
       const status = await token.host.builtin.checkHostedReserve(input);
       return isTokenCurrent(token) ? status : 'ok';
     },

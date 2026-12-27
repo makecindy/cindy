@@ -1538,7 +1538,7 @@ it.skipIf(process.env.CINDY_VERIFY_POOL_LOOPBACK !== '1').each([
       },
     } as unknown as AgentSessionHandle;
   } } as unknown as BaseAgent);
-  const host = createRemoteAgentHost({
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     runsRoot: '/synthetic-mixed-loopback', isAgentAvailable: () => true,
     isControllerAuthorized: peer => authorized && peer === controllerPeer, controllerTrust: () => invited ? 'guest' : 'owner',
     providerAccess: { resolve: async () => authorized ? providerId : null, isAllowed: () => authorized },
@@ -1763,7 +1763,7 @@ it.each(['guest-auth', 'guest-credit', 'paired-credit'] as const)(
         },
       } as unknown as AgentSessionHandle;
     } } as unknown as BaseAgent);
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: '/synthetic-mixed-group', isAgentAvailable: () => true,
       isControllerAuthorized: () => authorized, controllerTrust: () => guest ? 'guest' : 'owner',
       providerAccess: { resolve: async () => authorized ? 'openai' : null, isAllowed: () => authorized },
@@ -2050,7 +2050,7 @@ it('dispatches to the idle sibling through the real remote host rather than the 
   });
   let selected: string | undefined;
   const hosted: { lease: Awaited<ReturnType<typeof acquireSubscriptionAccount>> } = { lease: null };
-  const host = createRemoteAgentHost({ isAgentAvailable: () => true, isControllerAuthorized: () => true,
+  const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,  isAgentAvailable: () => true, isControllerAuthorized: () => true,
     captureOwner: () => h.owner, isOwnerCurrent: owner => owner === h.owner, runsRoot: '/synthetic-host',
     startHosted: async input => {
       hosted.lease = await acquireSubscriptionAccount(input.options.providerId!, input.options.model, [], false, { remote: true, ownComputer: true });
@@ -10541,7 +10541,7 @@ describe('shared subscription recovery through controller and account allocation
     } } as unknown as BaseAgent);
     let hostNow = Date.now();
     const probeResults: boolean[] = [];
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       runsRoot: '/synthetic-shared-pool-integration', isAgentAvailable: () => true,
       ...(weekly ? { now: () => hostNow, readLimits: () => ({ perDevice: 16, total: 64, idleMinutes: 1 }) } : {}),
       isControllerAuthorized: () => authorized, controllerTrust: () => 'guest',

@@ -106,6 +106,7 @@ export type UtilityTextRequestOptions = {
   model?: string;
   pinnedProfileId?: string;
   bypassAuxiliaryModelHealth?: boolean;
+  reservePercent?: number;
 };
 
 export const DEDICATED_AUTO_REVIEW_CANDIDATES = Object.freeze([
@@ -163,6 +164,7 @@ export type AutoReviewAuxiliaryFallback = (
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
+  readLegacySubscriptionBelowReserve?: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
   readClaudeApiKey: typeof import('../maker-host/auth-adapters.js').readClaudeApiKey;
@@ -1135,6 +1137,7 @@ async function requestExplicitProviderText(
       validateResponse: opts.validateResponse,
       beforeDispatch: opts.beforeDispatch,
       routeStillCurrent,
+      reservePercent: opts.reservePercent,
     });
   }
 
@@ -1329,6 +1332,7 @@ async function requestBuiltinProviderText(
     validateResponse?: (text: string) => boolean;
     beforeDispatch?: (route: UtilityTextDispatchRoute) => Promise<boolean>;
     routeStillCurrent?: () => boolean;
+    reservePercent?: number;
   },
 ): Promise<UtilityTextResult> {
   const profile: UtilityModelProfile = {
@@ -1436,11 +1440,16 @@ async function requestBuiltinProviderText(
         let creds: Awaited<ReturnType<typeof getChatgptBridgeAuth>>;
         let credentialStillCurrent: (() => boolean) | undefined;
         try {
+          const normalizedModel = catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined;
           lease = await ports.acquireSubscriptionAccount?.(
-            input.provider.id, catalogModel ? input.model.replace(/^chatgpt\//, '').replace(/\[1m\]$/, '') : undefined,
-            [], false, { resuming: false },
+            input.provider.id, normalizedModel,
+            [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
+          if (!lease && input.reservePercent
+            && await ports.readLegacySubscriptionBelowReserve?.('openai', normalizedModel, input.reservePercent) === true) {
+            return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+          }
           if (lease) {
             lease.assertDispatchable();
             lease.running(true);

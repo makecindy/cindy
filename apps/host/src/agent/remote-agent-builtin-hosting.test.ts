@@ -70,6 +70,9 @@ function harness(overrides: Partial<HostBuiltinRemoteHostingPorts> = {}) {
     ],
     isRemoteProviderInvocationAllowed: providerId => providerId === 'provider-a',
     modelAccess: () => modelAccess(),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     piAgentHome: () => '/profile/pi-agent-home',
     createFastModePolicy: (sessionId, provider, requireGroup) => {
       policyCalls.push({ sessionId, provider: provider(), requireGroup });

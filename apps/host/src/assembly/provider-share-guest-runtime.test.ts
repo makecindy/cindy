@@ -172,7 +172,7 @@ async function harness(t: TestContext, space: Space = workspace(t), options: Opt
     clock: { wall: () => time.wall, mono: () => time.mono },
     warn: message => { warnings.push(message); },
   });
-  remote = createRemoteAgentHost({
+  remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     ...runtime.guest, isAgentAvailable: () => true,
     startHosted: async () => { throw new Error('unexpected start'); },
     captureOwner: () => key() ?? 'held', isOwnerCurrent: owner => owner === key(),
@@ -446,7 +446,7 @@ test('runHost cleanup is exposed as generation-checked effects: it stops before 
   assert.deepEqual(h.purged, []);
   for (const item of dirs) assert.equal(fs.existsSync(item), true);
 
-  const replacement = createRemoteAgentHost({ isAgentAvailable: () => false, startHosted: async () => { throw new Error('none'); },
+  const replacement = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const,  isAgentAvailable: () => false, startHosted: async () => { throw new Error('none'); },
     captureOwner: () => 'x', isOwnerCurrent: () => true, isControllerAuthorized: () => false, controllerTrust: () => 'guest',
     runsRoot: path.join(space.dir, 'other-runs') });
   t.after(() => replacement.dispose());

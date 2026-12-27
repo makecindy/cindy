@@ -78,7 +78,7 @@ function makeHost(
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
     ...(options.readLimits ? { readLimits: options.readLimits } : {}),
-    ...(options.checkHostedReserve ? { checkHostedReserve: options.checkHostedReserve } : {}),
+    checkHostedReserve: options.checkHostedReserve ?? (async () => 'ok'),
     ...(options.canSwitchLocalAccount ? { canSwitchLocalAccount: options.canSwitchLocalAccount } : {}),
     ...(options.groupRelay ? { groupRelay: options.groupRelay } : {}),
     startHosted: async (input) => {
@@ -2233,6 +2233,49 @@ describe('purgeController under a share write guard', () => {
         expect(stream).toContain('"code":"SUBSCRIPTION_ACCOUNT_UNAVAILABLE"');
       });
       expect(canSwitchLocalAccount).toHaveBeenCalledWith(expect.objectContaining({ model: 'claude-opus' }));
+      expect(started[0].sends).toHaveLength(0);
+    } finally {
+      await host.dispose();
+    }
+  });
+
+  it('does not dispatch send if abort arrives while the reserve probe is pending', async () => {
+    const started: Started[] = [];
+    let resolveProbe!: (value: 'ok' | 'below-reserve') => void;
+    const probePending = new Promise<'ok' | 'below-reserve'>(resolve => { resolveProbe = resolve; });
+    let probeEntered!: () => void;
+    const entered = new Promise<void>(resolve => { probeEntered = resolve; });
+    const host = makeHost(started, {
+      checkHostedReserve: async () => {
+        probeEntered();
+        return probePending;
+      },
+    });
+    try {
+      await host.handle(OWNER, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'claude-code',
+        payload: { json: openPayload('reserve-abort-race') },
+      });
+      await waitForStarted(host, OWNER, RUN_1);
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await entered;
+      const abortCallId = '33333333-3333-4333-8333-333333333334';
+      await host.handle(OWNER, { op: 'call', runId: RUN_1, callId: abortCallId, method: 'abort', payload: { json: [] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain(`"callId":"${abortCallId}"`);
+        expect(stream).toContain('"ok":true');
+      });
+      resolveProbe('ok');
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain(`"callId":"${CALL_1}"`);
+        expect(stream).toContain('"code":"TURN_DISPATCH_REJECTED"');
+      });
       expect(started[0].sends).toHaveLength(0);
     } finally {
       await host.dispose();

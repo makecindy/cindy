@@ -687,7 +687,7 @@ describe('provider group runtime quota account selection', () => {
         full: false, urgency: null, fiveHourTight: false } },
     }));
     const scope = getProviderGroupOwnerScope();
-    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote({
+    const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleProviderGroupRemote({ readLocalReservePercent: () => 0, 
       scope: () => scope, readGroup: () => h.config, isRemoteAllowed: () => true,
       now: Date.now, sessionGroup: async () => null, replaceReportedUsage() {},
     }, i % 2 ? 'phone' : 'laptop', { action: 'pick', providerId: h.localId, sessionId: `runtime-${i}`,

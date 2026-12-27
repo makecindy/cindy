@@ -103,7 +103,7 @@ describe('remote agent host pressure fallback when macOS system memory sampling 
   it('reclaims an idle remote agent run under V8 code space pressure when injected macOS sampling fails', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const started = whenStarted();
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       readLimits: () => ({ perDevice: 64, total: 256, idleMinutes: 30 }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
