@@ -673,7 +673,17 @@
       "loadFailed": "Impossible de charger l'accès aux modèles. Rouvrez ces paramètres.",
       "saveFailed": "Impossible d'enregistrer l'accès aux modèles. Réessayez.",
       "needsUpdate": "Mettez à jour Cindy sur l'ordinateur du fournisseur pour gérer l'accès aux modèles.",
-      "followsPool": "Cette connexion a été fusionnée dans « {{pool}} » : ses modèles à distance suivent « {{pool}} ». Modifiez-les là-bas. Les limites des membres ci-dessous restent réglables ici."
+      "followsPool": "Cette connexion a été fusionnée dans « {{pool}} » : ses modèles à distance suivent « {{pool}} ». Modifiez-les là-bas. Les limites des membres ci-dessous restent réglables ici.",
+      "shareReserve": {
+        "title": "Réserve minimale de quota pour le partage et le distant",
+        "followRouting": "Suivre Routage intelligent",
+        "followRoutingValue": "Suivre Routage intelligent · {{percent}}%",
+        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). L’utilisation locale directe n’est pas affectée.",
+        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). L’utilisation locale directe n’est pas affectée.",
+        "hintOff": "Réglé sur 0% (désactivé). Les appels distants et partagés ne sont pas bloqués et peuvent utiliser tout le quota.",
+        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). L’utilisation locale directe n’est pas affectée.",
+        "presetsAria": "Préréglages de réserve de quota partagée"
+      }
     },
     "entry": {
       "label": "Accès distant et partage",

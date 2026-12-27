@@ -264,7 +264,7 @@ async function fixture(t: TestContext, actions = false, management = false, with
         handover: binding.handover,
         warn() {},
       });
-      host = createRemoteAgentHost({
+      host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
         ...runtime.guest, isAgentAvailable: () => true,
         startHosted: async () => { throw new Error('unexpected start'); },
         captureOwner: () => binding.scope()?.key ?? 'held',

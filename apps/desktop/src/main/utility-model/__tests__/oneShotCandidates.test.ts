@@ -43,7 +43,10 @@ const acquireAccount = vi.hoisted(() => vi.fn(async (): Promise<import('../../su
 const poolMembership = vi.hoisted(() => ({ provider: 'pool-a' }));
 const projectedCatalog = vi.hoisted(() => vi.fn<() => import('@cindy/model-providers').Catalog | undefined>());
 vi.mock('../../subscription-accounts/placement.js', () => ({ accountProviderId: () => poolMembership.provider }));
-vi.mock('../../subscription-accounts/runtime.js', () => ({ acquireSubscriptionAccount: acquireAccount }));
+vi.mock('../../subscription-accounts/runtime.js', () => ({
+  acquireSubscriptionAccount: acquireAccount,
+  readLegacySubscriptionBelowReserve: vi.fn(async () => undefined),
+}));
 vi.mock('../../maker-host/createDesktopProviderService.js', async () => {
   const { getActiveCatalog } = await import('../../maker-host/active-catalog.js');
   return { getDesktopSelectableCatalog: () => projectedCatalog() ?? getActiveCatalog() };

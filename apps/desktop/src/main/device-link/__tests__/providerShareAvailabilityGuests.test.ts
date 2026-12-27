@@ -34,7 +34,7 @@ it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next appro
   fs.writeFileSync(path.join(home, 'history'), 'old fake history');
   fs.writeFileSync(index, JSON.stringify({ [digest]: { controller: peer, hostSessionIds: [], nativeIds: ['fake-native'] } }));
   const purge = vi.fn(async () => {});
-  const makeHost = () => createRemoteAgentHost({
+  const makeHost = () => createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     startHosted: async () => { throw new Error('no engine used in persisted cleanup'); },
     isAgentAvailable: () => true, isControllerAuthorized: () => false,
     captureOwner: () => scope.owner, isOwnerCurrent: owner => owner === scope.owner,

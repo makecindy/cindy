@@ -673,7 +673,17 @@
       "loadFailed": "Não foi possível carregar o acesso aos modelos. Reabra estas configurações.",
       "saveFailed": "Não foi possível salvar o acesso aos modelos. Tente novamente.",
       "needsUpdate": "Atualize o Cindy no computador do provedor para gerenciar o acesso aos modelos.",
-      "followsPool": "Esta conexão foi mesclada a “{{pool}}”, então os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo ainda podem ser definidos aqui."
+      "followsPool": "Esta conexão foi mesclada a “{{pool}}”, então os modelos remotos seguem “{{pool}}”. Altere lá. Os limites de membros abaixo ainda podem ser definidos aqui.",
+      "shareReserve": {
+        "title": "Reserva mínima de cota para uso remoto e compartilhado",
+        "followRouting": "Seguir Roteamento inteligente",
+        "followRoutingValue": "Seguir Roteamento inteligente · {{percent}}%",
+        "hintFollowActive": "Segue por padrão Roteamento inteligente local (bloqueia imediatamente chamadas remotas e compartilhadas em ≤ {{percent}}% restante, sem fila nem nova tentativa). O uso local direto não é afetado.",
+        "hintFollowOff": "Segue por padrão Roteamento inteligente local (atualmente 0% / desativado; com 1–99%, bloqueia imediatamente ao atingir o limite sem fila). O uso local direto não é afetado.",
+        "hintOff": "Definido como 0% (desativado). Chamadas remotas e compartilhadas não são bloqueadas e podem usar toda a cota.",
+        "hintCustom": "Bloqueia imediatamente chamadas remotas e compartilhadas de uma conta em ≤ {{percent}}% restante (retorna erro sem fila nem nova tentativa se não houver alternativa). O uso local direto não é afetado.",
+        "presetsAria": "Predefinições de reserva mínima de cota compartilhada"
+      }
     },
     "entry": {
       "label": "Acesso remoto e compartilhamento",
