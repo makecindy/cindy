@@ -1202,21 +1202,6 @@ describe('Agent Island display state', () => {
     });
   });
 
-  it.each([
-    { questions: [{ question: 'Continue?' }] },
-    { description: 'Clean the build output before packaging. '.repeat(5) },
-  ])('always shows the command first on the permission card', (extra) => {
-    const state = createAgentIslandState();
-    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
-      ...permissionRequest('r1'),
-      input: { command: 'rm -rf dist', ...extra },
-    }, 1_000);
-    const session = buildAgentIslandDisplayState(state, 1_100).sessions[0];
-    expect(session?.permissionAction).toMatchObject({ requestId: 'r1' });
-    expect(session?.detail).toMatch(/^\$ rm -rf dist/);
-    expect(session?.compactDetail).toMatch(/^\$ rm -rf dist/);
-  });
-
   it('omits session approval action when permission suggestions are not session scoped', () => {
     const state = createAgentIslandState();
     applyAgentIslandInteractionRequest(
@@ -2957,6 +2942,21 @@ describe('Agent Island display state', () => {
     const display = buildAgentIslandDisplayState(state, 1_100);
 
     expect(display.sessions[0]?.detail).toBe('Continue? (+1)');
+  });
+
+  it.each([
+    { questions: [{ question: 'Continue?' }] },
+    { description: 'Clean the build output before packaging. '.repeat(5) },
+  ])('always shows the command first on the permission card', (extra) => {
+    const state = createAgentIslandState();
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
+      ...permissionRequest('r1'),
+      input: { command: 'rm -rf dist', ...extra },
+    }, 1_000);
+    const session = buildAgentIslandDisplayState(state, 1_100).sessions[0];
+    expect(session?.permissionAction).toMatchObject({ requestId: 'r1' });
+    expect(session?.detail).toMatch(/^\$ rm -rf dist/);
+    expect(session?.compactDetail).toMatch(/^\$ rm -rf dist/);
   });
 
   it('keeps the current permission action when an older pending permission is dismissed', () => {
