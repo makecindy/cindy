@@ -491,7 +491,7 @@ var cindyMail = (function () {
             return false;
           }
           mailEdits.set(key, { fields: merged.fields, revision: sameFields(merged.fields, remote) ? 0 : 1,
-            savedRevision: 0, callId, readBack, error: await conflictError(merged.conflicts),
+            savedRevision: 0, savedAttachments: new Set(), callId, readBack, error: await conflictError(merged.conflicts),
             inputFields: local, conflictBase: merged.conflicts.length ? base : undefined,
             ...(restoreSend?.published && !restoreSend.cancelled ? { restoredPreparing: true } : {}) });
           return restoreSend?.cancelled ? 'cancelled' : true;
@@ -639,6 +639,7 @@ var cindyMail = (function () {
           fields: values,
           revision: sameFields(values, originalValues) ? 0 : 1,
           savedRevision: 0,
+          savedAttachments: new Set(),
           callId: message.callId,
           readBack: readBack,
           ...(hasQuote(originalValues) ? { lastQuote: { parent, quote: originalValues.quote, quoteHtml: originalValues.quoteHtml } } : {}),
@@ -991,6 +992,7 @@ var cindyMail = (function () {
             if (!quoteRepaired && sameParent && !edit.readBack.editor.quoteInBody && comparable('body', fields.body) === comparable('body', observed.body) &&
                 (!adapter.richText || comparable('bodyHtml', fields.bodyHtml) === comparable('bodyHtml', observed.bodyHtml))) {
               quoteRepaired = true;
+              for (const file of additions) edit.savedAttachments?.add(file);
               edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
               if (adapter.richText && edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = observed.attachmentItems;
               continue;
@@ -1005,6 +1007,7 @@ var cindyMail = (function () {
             await showMailDraft({ callId: record.callId, sourceCallId }, selected, edit.readBack, err.message, key, observed, true, false, undefined, () => canPublishActive() && edit.error === err);
             return err;
           }
+          for (const file of additions) edit.savedAttachments?.add(file);
           if (adapter.richText) {
             edit.additions = (edit.additions || []).filter(a => !additions.includes(a));
             if (edit.fields.attachmentItems === fields.attachmentItems) edit.fields.attachmentItems = observed.attachmentItems;
@@ -1479,11 +1482,16 @@ var cindyMail = (function () {
         if (!selected.ok) {
           if (!edit.syncing && edit.savedRevision !== edit.revision && !edit.error)
             scheduleMailSave(key, record.callId, copy.failed);
+          await showMailDraft({ callId: record.callId }, { accountId: record.account, accountEmail: edit.readBack.headers.from || '' }, edit.readBack, selected.message || copy.failed, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
           return { ok: false, execution: 'not_executed', message: selected.message || copy.failed };
         }
         let nextBodyHtml = edit.fields.bodyHtml;
+        const attachmentCidPattern = message.mailAttachment.contentId
+          ? new RegExp('<p><img src="cid:' + message.mailAttachment.contentId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"[^>]*></p>', 'g')
+          : undefined;
         if (message.mailAttachment.contentId) {
           const alt = message.mailAttachment.filename.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+          nextBodyHtml = (nextBodyHtml || '').replace(attachmentCidPattern, '');
           nextBodyHtml += '<p><img src="cid:' + message.mailAttachment.contentId + '" alt="' + alt + '" style="max-width:100%"></p>';
           if (nextBodyHtml.length > 64000) {
             const tooLargeRevision = edit.revision;
@@ -1513,15 +1521,16 @@ var cindyMail = (function () {
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
         if (edit.error) {
-          if (edit.revision === attachmentRevision) {
+          if (edit.revision === attachmentRevision)
             edit.revision = Math.max(previousRevision, edit.savedRevision);
-            edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
-            if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
-          }
+          edit.additions = (edit.additions || []).filter(a => a !== message.mailAttachment);
+          if (edit.fields.bodyHtml === nextBodyHtml) edit.fields.bodyHtml = previousBodyHtml;
+          if (attachmentCidPattern && typeof edit.fields.bodyHtml === 'string')
+            edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentCidPattern, '');
           const currentError = edit.error;
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
         }
-        if (!(edit.additions || []).includes(message.mailAttachment) && edit.savedRevision < attachmentRevision)
+        if (!(edit.additions || []).includes(message.mailAttachment) && !edit.savedAttachments?.has(message.mailAttachment))
           return { ok: false, execution: 'not_executed', message: copy.failed };
         scheduleMailSave(key, record.callId, copy.failed);
         return { ok: true, accepted: true };

@@ -2873,10 +2873,118 @@ test('an attachment flushed away during its waiting render is reported rejected'
   await renderHeld.promise;
   await f.tool('get');
   await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  await f.advance(2000);
   held.shift()();
   await pending;
   assert.deepEqual(
     f.receipts.find((item) => item.clickId === 'attach-flushed-away'),
     { type: 'card-action-ack', clickId: 'attach-flushed-away', status: 'rejected', note: '未能完成，请先核对邮箱中的草稿和已发送邮件。' },
   );
+  assert.equal(f.current().attachments.some((file) => file.filename === 'lost.txt'), false);
+});
+
+test('a rejected attachment is removed from a newer edit and does not duplicate on retry', async () => {
+  const renderHeld = Promise.withResolvers();
+  const held = [];
+  const writeStarted = Promise.withResolvers();
+  const releaseWrite = Promise.withResolvers();
+  let armWriteHold = false;
+  let armRenderOnSelect = false;
+  let holdRender = false;
+  let writeCount = 0;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRenderOnSelect) {
+        armRenderOnSelect = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => held.push(resolve));
+    },
+    write: async (request) => {
+      if (request.send) return null;
+      if (armWriteHold) {
+        armWriteHold = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        return { ok: false, execution: 'not_executed', message: '保存失败' };
+      }
+      return null;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), body: 'Typed', bodyHtml: '<p>Typed</p>' });
+  armWriteHold = true;
+  const saving = f.advance(2000);
+  await writeStarted.promise;
+  armRenderOnSelect = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-rejected-newer',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6, contentId: 'cid-rejected' },
+  });
+  await renderHeld.promise;
+  await f.card('change', { ...f.cardValues(), subject: 'New subject' });
+  releaseWrite.resolve();
+  await saving;
+  held.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-rejected-newer')?.status, 'rejected');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-rejected-retry',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'rejected.txt', bytes: 6, contentId: 'cid-rejected' },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-rejected-retry')?.status, 'accepted');
+  await f.advance(2000);
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'rejected.txt').length, 1);
+  assert.equal(f.current().editor.bodyHtml.split('cid:cid-rejected').length - 1, 1);
+  assert.equal(f.current().headers.subject, 'New subject');
+});
+
+test('a rejected attachment that cancelled a send restores the draft view', async () => {
+  let rejectAccount = false;
+  const f = fixture({
+    richText: true,
+    autoSend: false,
+    selectAccount: async () => (rejectAccount ? { ok: false, message: 'Gmail 账号未授权' } : undefined),
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  const sending = f.tool('send');
+  await f.waitCountdown();
+  rejectAccount = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-cancel-rejected',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 6 },
+  });
+  const sendResult = await sending;
+  await attach;
+  assert.equal(sendResult.cancelled, true);
+  assert.deepEqual(f.receipts.find((item) => item.clickId === 'attach-cancel-rejected'), {
+    type: 'card-action-ack', clickId: 'attach-cancel-rejected', status: 'rejected', note: 'Gmail 账号未授权',
+  });
+  const last = f.cards.at(-1);
+  assert.equal(last.draft?.state, 'error');
+  assert.equal(last.draft?.pendingSend, undefined);
 });
