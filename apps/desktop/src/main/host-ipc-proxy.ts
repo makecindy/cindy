@@ -172,6 +172,7 @@ const PLUGIN_APPROVAL_PATHS = new Set([
   hostIpcPath('ghosts:update'),
   hostIpcPath('ghosts:request-task-approval'),
   hostIpcPath('ghosts:request-ui-approval'),
+  hostIpcPath('plugin-ui:actions'),
 ]);
 
 const SCHEDULE_V2_CHANNELS = new Set([
