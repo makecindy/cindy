@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
-import { DeviceLinkError } from '@cindy/device-link';
+import { authorizeSharedTaskOperation, DeviceLinkError, type SharedTaskSnapshot } from '@cindy/device-link';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -3249,6 +3249,105 @@ describe("app-owned delivery and reconciliation", () => {
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
     expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it.each([
+    { state: 'accepted' as const, cached: true, cancelError: () => new Error('[PERMISSION_DENIED] Shared task request denied') },
+    { state: 'unknown' as const, cached: true, cancelError: () => Object.assign(new Error('[PERMISSION_DENIED] Shared task request denied'), { code: 'IPC_ERROR' }) },
+    { state: 'accepted' as const, cached: false, cancelError: () => new Error('[PERMISSION_DENIED] Shared task request denied') },
+  ])('reconciles off-page history when a shared-task guest withdraw is denied ($state, cached=$cached)', async ({ state, cached, cancelError }) => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    const snapshot: SharedTaskSnapshot = {
+      sharedTaskId: 'share-1',
+      sessionId: 'session-a',
+      ownerAccountId: 'owner-1',
+      hostDeviceId: 'host-1',
+      revision: 1,
+      status: 'active',
+      guests: [{ memberId: 'guest-1', accountId: 'acct-guest', version: 1, deviceIds: ['phone-1'] }],
+    };
+    const anchor = { createdAt: '2026-12-01T00:00:00.000Z', rowid: 50 };
+    deps.projection.mockResolvedValue(projection('id-1', state));
+    let decision: ReturnType<typeof authorizeSharedTaskOperation> | undefined;
+    deps.cancel.mockImplementation(async () => {
+      decision = authorizeSharedTaskOperation(
+        snapshot,
+        { accountId: 'acct-guest', deviceId: 'phone-1' },
+        snapshot.sessionId,
+        'input.withdraw',
+        undefined,
+      );
+      throw cancelError();
+    });
+    deps.history.mockResolvedValue(anchor);
+    const cacheHistory = vi.fn(async () => cached);
+    const runner = createDurableOutboxDelivery({
+      ...deps, observedHistory: () => false, cacheHistory, retryable: isAutoRecoveringRemoteError,
+    });
+    await runner.run();
+    expect(decision).toEqual({ allowed: false, reason: 'queue-item-unavailable' });
+    expect(deps.cancel).toHaveBeenCalledTimes(1);
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(cacheHistory).toHaveBeenCalledWith(expect.anything(), anchor);
+    if (cached) {
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    } else {
+      expect(store.getSnapshot()[0]).toMatchObject({
+        state: 'host-owned', historyConfirmed: true, historyAnchor: anchor, cancelRequested: false,
+      });
+      await runner.run();
+      expect(deps.cancel).toHaveBeenCalledTimes(1);
+    }
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it.each([
+    { label: 'history denied', setupHistory: (history: ReturnType<typeof vi.fn>) => history.mockRejectedValue(new Error('[PERMISSION_DENIED] Shared task request denied')) },
+    { label: 'history unconfirmed', setupHistory: (history: ReturnType<typeof vi.fn>) => history.mockResolvedValue(false) },
+  ])('keeps a denied guest cancellation when $label', async ({ setupHistory }) => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    deps.projection.mockResolvedValue(projection('id-1', 'accepted'));
+    deps.cancel.mockRejectedValue(new Error('[PERMISSION_DENIED] Shared task request denied'));
+    setupHistory(deps.history);
+    const cacheHistory = vi.fn(async () => true);
+    await createDurableOutboxDelivery({
+      ...deps, observedHistory: () => false, cacheHistory, retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(deps.cancel).toHaveBeenCalledTimes(1);
+    expect(deps.history).toHaveBeenCalledTimes(1);
+    expect(cacheHistory).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'failed', cancelRequested: true,
+    });
+  });
+  it.each([
+    { state: 'pending' as const, error: () => new Error('[PERMISSION_DENIED] Shared task request denied') },
+    { state: 'accepted' as const, error: () => new DeviceLinkError('ACCESS_REVOKED', 'Shared task access revoked') },
+  ])('does not query history on ineligible cancel failure ($state)', async ({ state, error }) => {
+    const first = await setup();
+    await first.store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
+      sendAtMs: 1, retrySafe: true, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+    first.deactivate();
+    const { store, deps } = await setup(first.storage);
+    deps.projection.mockResolvedValue(projection('id-1', state));
+    deps.cancel.mockRejectedValue(error());
+    await createDurableOutboxDelivery({
+      ...deps, observedHistory: () => false, cacheHistory: async () => true, retryable: isAutoRecoveringRemoteError,
+    }).run();
+    expect(deps.cancel).toHaveBeenCalledTimes(1);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: 'failed', cancelRequested: true,
+    });
   });
   it('keeps the remote anchor when a cancelled legacy send is visible without a rowid', async () => {
     const { store, deps } = await setup();

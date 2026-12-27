@@ -881,7 +881,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
           } catch (error) {
             if (!current(record)) return;
             if ((state === 'accepted' || state === 'unknown') && cancellingSent(record)
-              && deps.retryable(error) && deps.canRun(record) && await settleAfterTimeout()) return;
+              && (deps.retryable(error) || anchorFailureCode(error) === 'SYNC_PERMISSION_DENIED')
+              && deps.canRun(record) && await settleAfterTimeout()) return;
             throw error;
           }
           if (!current(record)) return;
