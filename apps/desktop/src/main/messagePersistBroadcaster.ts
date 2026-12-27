@@ -1275,7 +1275,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolUseCreatedAt: Map<string, number>;
     toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown; commandImages?: CommandImageScope }>;
     toolResultIdByToolUseId: Map<string, string>;
-    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number; isError?: boolean }>;
+    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number; isError?: boolean; hasOutput: boolean }>;
     toolResultContentByClientId: Map<string, string>;
   }
 
@@ -1937,21 +1937,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const toolResultIdByToolUseId = new Map<string, Map<string, string>>();
   const pendingFullTextByToolUseId = new Map<
     string,
-    Map<string, { text: string; createdAt: number; isError?: boolean }>
+    Map<string, { text: string; createdAt: number; isError?: boolean; hasOutput: boolean }>
   >();
   const MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION = 64;
   const MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS = 64 * 1024;
   const toolResultContentByClientId = new Map<string, Map<string, string>>();
   const toolResultMetaByContentMap = new WeakMap<
     Map<string, string>,
-    Map<string, { fullLength: number; fullHash: string; capped: string; isError?: boolean }>
+    Map<string, ToolResultContentMeta>
   >();
 
   function hashToolResultText(text: string): string {
     return createHash('sha256').update(text).digest('hex');
   }
 
-  type ToolResultContentMeta = { fullLength: number; fullHash: string; capped: string; isError?: boolean };
+  type ToolResultContentMeta = { fullLength: number; fullHash: string; capped: string; isError?: boolean; hasOutput?: boolean };
 
   function getToolResultMetaMap(
     contentMap: Map<string, string>,
@@ -1970,6 +1970,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     fullText: string,
     capped: string,
     explicitIsError?: boolean,
+    hasOutput = false,
   ): void {
     const retained =
       fullText.length <= MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? fullText : capped;
@@ -1984,6 +1985,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       fullHash: fullText.length > MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? hashToolResultText(fullText) : '',
       capped,
       ...(isError !== undefined ? { isError } : {}),
+      hasOutput,
     });
     while (contentMap.size > MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION) {
       const oldestKey = contentMap.keys().next().value;
@@ -2099,15 +2101,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     let createdAt = Date.now();
     let usedBufferedContent = false;
     let bufferedIsError: boolean | undefined;
+    let bufferedHasOutput = false;
+    const isSingleTool = ids.length === 1;
 
     let content = summary;
     for (const id of ids) {
       const buffered = pending.get(id);
-      if (buffered && buffered.text.length > content.length) {
+      const isLonger = buffered !== undefined && buffered.text.length > content.length;
+      if (buffered && (isLonger || (isSingleTool && buffered.hasOutput))) {
         content = buffered.text;
-        createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
-        usedBufferedContent = true;
+        if (isLonger) {
+          createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
+          usedBufferedContent = true;
+        }
         bufferedIsError = buffered.isError;
+        bufferedHasOutput = buffered.hasOutput;
       }
       pending.delete(id);
     }
@@ -2141,7 +2149,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const statusField = nextStatus !== undefined ? { toolResultIsError: nextStatus } : {};
       const prevLength = prevMeta?.fullLength ?? prev?.length;
-      if (prevLength === undefined || content.length <= prevLength) {
+      const keepsOutput = isSingleTool && prevMeta?.hasOutput === true;
+      if (prevLength === undefined || content.length <= prevLength || keepsOutput) {
+        if (keepsOutput && prev !== undefined && content.length > prevMeta.fullLength) {
+          contentMap.delete(existing);
+          contentMap.set(existing, prev);
+        }
         if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
         if (
           prev === undefined ||
@@ -2157,7 +2170,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
-      storeToolResultContent(contentMap, existing, content, capped, bufferedIsError);
+      storeToolResultContent(contentMap, existing, content, capped, bufferedIsError, bufferedHasOutput);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_update:${sessionId}:${existing}`, () =>
           updateDbMessageContent(
@@ -2180,7 +2193,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     for (const id of ids) idMap.set(id, persistId);
     if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
     const capped = persistableToolResultContent(sessionId, content);
-    storeToolResultContent(contentMap, persistId, content, capped, bufferedIsError);
+    storeToolResultContent(contentMap, persistId, content, capped, bufferedIsError, bufferedHasOutput);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_result',
@@ -2302,6 +2315,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         isError,
       }) ?? rawText;
     const fullText = markFailedToolResultText(recoveredText, isError);
+    const hasOutput = /\S/.test(recoveredText);
     const idMap =
       backgroundState?.toolResultIdByToolUseId ??
       getOrCreateSessionMap(toolResultIdByToolUseId, sessionId);
@@ -2322,7 +2336,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         releaseToolUseInputOnResult(sessionId, [toolUseId]);
         pending.delete(toolUseId);
         const capped = persistableToolResultContent(sessionId, fullText);
-        storeToolResultContent(contentMap, persistId, fullText, capped, explicitIsError);
+        storeToolResultContent(contentMap, persistId, fullText, capped, explicitIsError, hasOutput);
         enqueueVisibleDbMessage(`tool_result_eager:${sessionId}:${persistId}`, sessionId, {
           clientId: persistId,
           role: 'tool_result',
@@ -2353,6 +2367,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         text: fullText,
         createdAt,
         ...(explicitIsError !== undefined ? { isError: explicitIsError } : {}),
+        hasOutput,
       });
       return null;
     }
@@ -2369,6 +2384,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         prevMeta.fullHash !== '' &&
         prevMeta.fullLength === fullText.length &&
         prevMeta.fullHash === hashToolResultText(fullText));
+    if (isSameContent && hasOutput && prevMeta) prevMeta.hasOutput = true;
     if (isSameContent && !statusChanged && !commandImages) return null;
     if (isSameContent) {
       if (statusChanged && explicitIsError !== undefined) updateToolResultExplicitIsError(contentMap, target, explicitIsError);
@@ -2376,7 +2392,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const cappedPrev =
         prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
       const capped = persistableToolResultContent(sessionId, fullText);
-      storeToolResultContent(contentMap, target, fullText, capped, nextStatus);
+      storeToolResultContent(contentMap, target, fullText, capped, nextStatus, hasOutput);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_full:${sessionId}:${target}`, () =>
           updateDbMessageContent(
@@ -2643,12 +2659,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       text: string,
       createdAt: number,
       explicitIsError?: boolean,
+      hasOutput = false,
     ): void => {
       const persistId = createId();
       idMap.set(toolUseId, persistId);
       releaseToolUseInputOnResult(sessionId, [toolUseId]);
       const capped = persistableToolResultContent(sessionId, text);
-      storeToolResultContent(contentMap, persistId, text, capped, explicitIsError);
+      storeToolResultContent(contentMap, persistId, text, capped, explicitIsError, hasOutput);
       enqueueVisibleDbMessage(`tool_result_orphan:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_result',
@@ -2663,7 +2680,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const pending = pendingFullTextByToolUseId.get(sessionId);
     if (pending && pending.size > 0) {
       for (const [toolUseId, fullText] of pending) {
-        persistOrphan(toolUseId, fullText.text, fullText.createdAt, fullText.isError);
+        persistOrphan(toolUseId, fullText.text, fullText.createdAt, fullText.isError, fullText.hasOutput);
       }
       pending.clear();
     }
