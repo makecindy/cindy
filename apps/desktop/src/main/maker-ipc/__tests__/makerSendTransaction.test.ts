@@ -4762,7 +4762,6 @@ describe('maker SEND transaction', () => {
 
   describe('editing a queued message whose image came straight from a phone', () => {
     const bytes = Buffer.from('image');
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
     const phone = { deviceId: 'phone', name: 'Phone', platform: 'mobile' } as const;
     const laptop = { deviceId: 'laptop', name: 'Laptop', platform: 'desktop' } as const;
 
@@ -4770,12 +4769,13 @@ describe('maker SEND transaction', () => {
       const root = await attachmentFs.realpath(await attachmentFs.mkdtemp(path.join(os.tmpdir(), 'cindy-edit-image-')));
       onTestFinished(() => attachmentFs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
       const inbox = createPeerAttachmentStore(() => ({ root: path.join(root, 'inbox'), current: () => true }));
-      const upload = async () => {
-        const begun = await inbox.handlePeerAttachment('phone', { op: 'begin', size: bytes.length, sha256, mimeType: 'image/png' });
+      const upload = async (peer = 'phone', data = bytes) => {
+        const image = { size: data.length, sha256: createHash('sha256').update(data).digest('hex'), mimeType: 'image/png' };
+        const begun = await inbox.handlePeerAttachment(peer, { op: 'begin', ...image });
         const ticket = String((begun as { ticket: string }).ticket);
-        await inbox.handlePeerAttachment('phone', { op: 'write', ticket, offset: 0, data: bytes });
-        await inbox.handlePeerAttachment('phone', { op: 'finish', ticket });
-        return { ticket, ref: buildPeerAttachmentRef({ ticket, size: bytes.length, sha256, mimeType: 'image/png' }) };
+        await inbox.handlePeerAttachment(peer, { op: 'write', ticket, offset: 0, data });
+        await inbox.handlePeerAttachment(peer, { op: 'finish', ticket });
+        return { ticket, ref: buildPeerAttachmentRef({ ticket, ...image }) };
       };
       const blobs = createBlobStore({ getUserDataDir: () => root });
       let stored = 0;
@@ -4860,7 +4860,7 @@ describe('maker SEND transaction', () => {
       });
       const finishTurn = async (target = queue) => {
         busy = false;
-        target.onTurnEvent(session.id, 'complete');
+        target.onTurnEvent(session.id, 'done');
         await vi.waitFor(() => expect(delivered.length + (target.getProjection(session.id).error ? 1 : 0)).toBe(1));
       };
       return {
@@ -4925,15 +4925,18 @@ describe('maker SEND transaction', () => {
       expect(h.delivered).toEqual([{ text: expect.stringContaining('Look closer'), images: [bytes] }]);
     });
 
-    it('delivers every image after edited phone messages are merged', async ({ onTestFinished }) => {
+    it('delivers every image after edited messages from two phones are merged', async ({ onTestFinished }) => {
       const h = await queuedPhoneImage(onTestFinished);
-      await h.enqueue(h.message('second-image', (await h.upload()).ref, 'And this'));
+      const otherBytes = Buffer.from('another image');
+      const otherPhone = { deviceId: 'phone-2', name: 'Other phone', platform: 'mobile' } as const;
+      await h.enqueue(h.message('second-image', (await h.upload('phone-2', otherBytes)).ref, 'And this'), otherPhone);
       await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
       await h.edit().updateText(h.sid, 'second-image', 'And that');
       h.queue.mergeManualQueue(h.sid, ['phone-image', 'second-image']);
       await h.finishTurn();
       expect(h.queue.getProjection(h.sid).error).toBeNull();
-      expect(h.delivered).toEqual([{ text: expect.stringMatching(/Look closer[\s\S]*And that/), images: [bytes, bytes] }]);
+      expect(h.delivered).toEqual([{ text: expect.stringMatching(/Look closer[\s\S]*And that/), images: [bytes, otherBytes] }]);
+      expect(h.rows).toEqual([{ text: 'Look closer\n\nAnd that', sourceDevice: undefined }]);
     });
 
     it('refuses an image another device claims to have uploaded', async ({ onTestFinished }) => {
