@@ -1,4 +1,5 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { lstat, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -289,7 +290,19 @@ export async function openGuestReviewVisibility(
       if (hides(lexical)) return false;
       try {
         const real = await resolveRealTarget(lexical);
-        return !hides(real);
+        if (hides(real)) return false;
+        if (inRepo(real)) return true;
+        if (process.platform === 'win32') return false;
+        const parentReal = await resolveRealTarget(path.dirname(lexical));
+        if (!inRepo(parentReal)) return false;
+        const entry = await lstat(lexical, { bigint: true });
+        if (!entry.isSymbolicLink()) return false;
+        try {
+          const target = await stat(real, { bigint: true });
+          return target.isFile();
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === 'ENOENT';
+        }
       } catch {
         return false;
       }

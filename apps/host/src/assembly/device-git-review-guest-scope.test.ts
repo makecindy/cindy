@@ -835,3 +835,135 @@ test('registerDeviceGitReview forwards profileDir so guest protection blocks pro
     offReceive();
   }
 });
+
+test('guest review blocks untracked symlinks to outside directories/files from leaking external content while keeping tracked symlink target diffs visible', async (t) => {
+  const OUTSIDE_NULL_SECRET = 'OUTSIDE_DIR_NULL_CONTENT_SECRET_99';
+  const OUTSIDE_FILE_SECRET = 'OUTSIDE_FILE_CONTENT_SECRET_88';
+  const VISIBLE_REPO_CHANGE = 'IN_REPO_NORMAL_CHANGE_OK';
+
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'symlink-repo');
+    const outside = path.join(caseDir, 'outside-plain');
+    fs.mkdirSync(outside, { recursive: true });
+    writeFile(path.join(outside, 'null'), `${OUTSIDE_NULL_SECRET}\n`);
+    writeFile(path.join(outside, 'secret.txt'), `${OUTSIDE_FILE_SECRET}\n`);
+    writeFile(path.join(outside, 'target-a.txt'), 'target-a-body\n');
+    writeFile(path.join(outside, 'target-b.txt'), 'target-b-body\n');
+
+    initRepo(repo);
+    writeFile(path.join(repo, 'app.ts'), 'export const v = 1;\n');
+    fs.symlinkSync(path.join(outside, 'target-a.txt'), path.join(repo, 'tracked-link'));
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+
+    writeFile(path.join(repo, 'app.ts'), `export const v = '${VISIBLE_REPO_CHANGE}';\n`);
+    fs.unlinkSync(path.join(repo, 'tracked-link'));
+    fs.symlinkSync(path.join(outside, 'target-b.txt'), path.join(repo, 'tracked-link'));
+    fs.symlinkSync(outside, path.join(repo, 'untracked-dir-link'), 'junction');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(repo, 'untracked-file-link'));
+
+    return { workingDir: repo, projectDir: repo };
+  });
+
+  const guestData = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.ok(guestData.status);
+  const serializedGet = JSON.stringify(guestData);
+  assert.equal(serializedGet.includes(OUTSIDE_NULL_SECRET), false, 'get leaked external outside/null content');
+  assert.equal(serializedGet.includes(OUTSIDE_FILE_SECRET), false, 'get leaked external file content');
+  assert.equal(serializedGet.includes('target-b-body'), false, 'get leaked tracked symlink target file content');
+  assert.equal(serializedGet.includes(VISIBLE_REPO_CHANGE), true);
+  if (process.platform === 'win32') {
+    assert.deepEqual(guestData.status.files.map(file => file.path), ['app.ts']);
+    assert.equal(guestData.status.unstagedCount, 1);
+    assert.equal(guestData.status.untrackedCount, 0);
+    assert.equal(guestData.summary.totalFiles, 1);
+  } else {
+    assert.deepEqual(
+      guestData.status.files.map(file => file.path).sort(),
+      ['app.ts', 'tracked-link', 'untracked-file-link'],
+    );
+    assert.equal(guestData.status.unstagedCount, 3);
+    assert.equal(guestData.status.untrackedCount, 1);
+    assert.equal(guestData.summary.totalFiles, 3);
+    const trackedDiff = guestData.diffs.unstaged.find(diff => diff.path === 'tracked-link');
+    assert.ok(trackedDiff);
+    assert.equal(trackedDiff.rawPatch.includes('target-b.txt'), true);
+    assert.equal(trackedDiff.rawPatch.includes('target-b-body'), false);
+    const fileLinkDiffInGet = guestData.diffs.unstaged.find(diff => diff.path === 'untracked-file-link');
+    assert.ok(fileLinkDiffInGet);
+    assert.equal(fileLinkDiffInGet.rawPatch.includes('secret.txt'), true);
+    assert.equal(fileLinkDiffInGet.rawPatch.includes(OUTSIDE_FILE_SECRET), false);
+  }
+
+  for (const blockedPath of ['untracked-dir-link', 'untracked-dir-link/null', 'untracked-dir-link/secret.txt']) {
+    const blocked = await f.invoke<ReviewFileDiffData>(
+      'file-diff',
+      { sessionId: 'task', source: 'unstaged', path: blockedPath },
+      f.guestOrigin,
+    );
+    assert.equal(JSON.stringify(blocked).includes(OUTSIDE_NULL_SECRET), false, `file-diff leaked outside/null via ${blockedPath}`);
+    assert.equal(JSON.stringify(blocked).includes(OUTSIDE_FILE_SECRET), false, `file-diff leaked external file via ${blockedPath}`);
+    assert.equal(blocked.diff, null, `expected diff to be null for ${blockedPath}`);
+  }
+
+  const trackedFileDiff = await f.invoke<ReviewFileDiffData>(
+    'file-diff',
+    { sessionId: 'task', source: 'unstaged', path: 'tracked-link' },
+    f.guestOrigin,
+  );
+  const fileLinkDiff = await f.invoke<ReviewFileDiffData>(
+    'file-diff',
+    { sessionId: 'task', source: 'unstaged', path: 'untracked-file-link' },
+    f.guestOrigin,
+  );
+  if (process.platform === 'win32') {
+    assert.equal(trackedFileDiff.diff, null);
+    assert.equal(fileLinkDiff.diff, null);
+  } else {
+    assert.ok(trackedFileDiff.diff);
+    assert.equal(trackedFileDiff.diff.rawPatch.includes('target-b.txt'), true);
+    assert.equal(trackedFileDiff.diff.rawPatch.includes('target-b-body'), false);
+    assert.ok(fileLinkDiff.diff);
+    assert.equal(fileLinkDiff.diff.rawPatch.includes('secret.txt'), true);
+    assert.equal(fileLinkDiff.diff.rawPatch.includes(OUTSIDE_FILE_SECRET), false);
+  }
+});
+
+test('guest review keeps sibling directory changes visible in the same repository when task folder is a subdirectory', async (t) => {
+  const SUBDIR_CHANGE = 'SUBDIR_TASK_CHANGE_OK';
+  const SIBLING_CHANGE = 'SIBLING_REPO_CHANGE_OK';
+
+  const f = setupHarness(t, ({ caseDir }) => {
+    const repo = path.join(caseDir, 'shared-mono');
+    const webDir = path.join(repo, 'apps', 'web');
+    initRepo(repo);
+    writeFile(path.join(webDir, 'page.ts'), 'export const p = 1;\n');
+    writeFile(path.join(repo, 'apps', 'api', 'server.ts'), 'export const s = 1;\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'seed');
+
+    writeFile(path.join(webDir, 'page.ts'), `export const p = '${SUBDIR_CHANGE}';\n`);
+    writeFile(path.join(repo, 'apps', 'api', 'server.ts'), `export const s = '${SIBLING_CHANGE}';\n`);
+
+    return { workingDir: webDir, projectDir: repo };
+  });
+
+  const guestData = await f.invoke<ReviewData>('get', { sessionId: 'task' }, f.guestOrigin);
+  assert.ok(guestData.status);
+  assert.deepEqual(
+    guestData.status.files.map(file => file.path).sort(),
+    ['apps/api/server.ts', 'apps/web/page.ts'],
+  );
+  assert.equal(guestData.summary.totalFiles, 2);
+  const serialized = JSON.stringify(guestData);
+  assert.equal(serialized.includes(SUBDIR_CHANGE), true);
+  assert.equal(serialized.includes(SIBLING_CHANGE), true);
+
+  const siblingDiff = await f.invoke<ReviewFileDiffData>(
+    'file-diff',
+    { sessionId: 'task', source: 'unstaged', path: 'apps/api/server.ts' },
+    f.guestOrigin,
+  );
+  assert.ok(siblingDiff.diff);
+  assert.equal(siblingDiff.diff.rawPatch.includes(SIBLING_CHANGE), true);
+});
