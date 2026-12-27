@@ -16,11 +16,12 @@ export type RelayDropObservation =
 
 const RECENT_RELAY_DROP_MS = 30_000;
 
-export function uplinkDrop(event: RelayDropped): Omit<DeviceLinkDrop, 'agoMs'> {
+export function uplinkDrop(event: RelayDropped): DeviceLinkDrop {
   return {
     cause: event.localReason ?? classifyRemoteDrop(event.closeCode ?? undefined, event.serverReason ?? undefined),
     closeCode: event.closeCode,
     onlineForMs: event.onlineForMs,
+    agoMs: event.agoMs,
     encrypted: true,
   };
 }

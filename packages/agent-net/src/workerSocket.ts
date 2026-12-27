@@ -30,6 +30,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
+    lastRelayDrop?(): RelayDropped | null;
     closing?(): boolean;
     relayRttMs?(): number | null;
     relayRoute?(): RelayRoute | null;
@@ -67,6 +68,7 @@ export interface RelayDropped {
   localReason: RelayLocalReason | null;
   serverReason: (typeof RELAY_SERVER_REASONS)[number] | null;
   onlineForMs: number;
+  agoMs: number;
 }
 
 function freezeDelegationSnapshot(delegation: Delegation): Delegation {
@@ -321,6 +323,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly probing = new WeakSet<WebSocket>();
   private relayOpen = 0;
   relayConnected(): boolean { return this.relayOpen > 0; }
+  private relayDrop: Omit<RelayDropped, 'agoMs'> & { at: number } | null = null;
+  lastRelayDrop(): RelayDropped | null {
+    if (!this.relayDrop) return null;
+    const { at, ...drop } = this.relayDrop;
+    return { ...drop, agoMs: Math.round(performance.now() - at) };
+  }
   closing(): boolean { return this.closed || this.closeTimer !== undefined; }
   setDuplicateIdentityCooldown(active: boolean): void {
     if (!this.closed) this.worker.postMessage({ type: 'duplicate-identity-cooldown', active });
@@ -730,11 +738,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
           }
           if (opened && !this.closed && this.relayOpen === 0) {
             const localReason = this.relayLocalEnds.get(ws) ?? null;
-            this.emit('relay-dropped', {
+            const at = performance.now();
+            this.relayDrop = {
               closeCode: localReason ? null : code, localReason,
               serverReason: localReason ? null : RELAY_SERVER_REASONS.find(known => known === reason.toString()) ?? null,
-              onlineForMs: Math.round(performance.now() - openedAt),
-            } satisfies RelayDropped);
+              onlineForMs: Math.round(at - openedAt), at,
+            };
           }
           relay('close', code);
         });

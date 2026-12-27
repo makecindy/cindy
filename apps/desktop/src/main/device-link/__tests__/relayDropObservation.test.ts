@@ -40,7 +40,7 @@ describe('relay drop observation', () => {
     expect(selectRelayDrop({ online: true, drop: null }, null)).toEqual({ state: 'online' });
   });
 
-  it.each<[Omit<RelayDropped, 'onlineForMs'>, DeviceLinkDrop['cause']]>([
+  it.each<[Omit<RelayDropped, 'onlineForMs' | 'agoMs'>, DeviceLinkDrop['cause']]>([
     [{ closeCode: 4409, localReason: null, serverReason: null }, 'replaced'],
     [{ closeCode: 1012, localReason: null, serverReason: 'network moved' }, 'network-moved'],
     [{ closeCode: 1012, localReason: null, serverReason: 'replica leaving' }, 'service-restart'],
@@ -52,7 +52,7 @@ describe('relay drop observation', () => {
     [{ closeCode: null, localReason: 'send-queue-stalled', serverReason: null }, 'send-queue-stalled'],
     [{ closeCode: null, localReason: 'local-restart', serverReason: null }, 'local-restart'],
   ])('classifies an uplink close %j', (event, cause) => {
-    expect(uplinkDrop({ ...event, onlineForMs: 60_000 }))
-      .toEqual({ cause, closeCode: event.closeCode, onlineForMs: 60_000, encrypted: true });
+    expect(uplinkDrop({ ...event, onlineForMs: 60_000, agoMs: 20 }))
+      .toEqual({ cause, closeCode: event.closeCode, onlineForMs: 60_000, encrypted: true, agoMs: 20 });
   });
 });

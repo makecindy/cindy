@@ -69,9 +69,10 @@ it('discards a still-CONNECTING network socket without an uncaught error when cl
 });
 
 async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { intervalMs: number; timeoutMs: number }; networkChangeProbeMs?: number; relayStuckMs?: number; workerFile?: URL;
-  grant?: Pick<Delegation, 'id' | 'expiresAt'>; onRelayClosed?: Parameters<typeof AgentNetWorkerSocket.open>[0]['onRelayClosed'] }) {
+  onAccepted?: (server: WebSocket) => void; grant?: Pick<Delegation, 'id' | 'expiresAt'>; onRelayClosed?: Parameters<typeof AgentNetWorkerSocket.open>[0]['onRelayClosed'] }) {
   const relay = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: options.autoPong });
   await once(relay, 'listening');
+  if (options.onAccepted) relay.once('connection', options.onAccepted);
   const accepted = once(relay, 'connection') as Promise<[WebSocket]>;
   const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
   const client = {
@@ -96,11 +97,10 @@ async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { inte
 it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only a fixed relay close category (%s)', async reason => {
   const { server, infos, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
   const closed = once(socket, 'relay-closed');
-  const dropped = once(socket, 'relay-dropped');
   server.close(4410, reason);
   const category = reason === 'access unavailable' ? reason : 'other';
   expect(await closed).toEqual([4410, category]);
-  expect(await dropped).toEqual([{ closeCode: 4410, localReason: null, serverReason: null, onlineForMs: expect.any(Number) }]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toEqual({ closeCode: 4410, localReason: null, serverReason: null, onlineForMs: expect.any(Number), agoMs: expect.any(Number) }));
   expect(infos).toContain(`agent-net relay connection closed code=4410 reason=${category}`);
   expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
 });
@@ -113,16 +113,30 @@ it.each([
   [1012, 'PRIVATE_TOKEN user@example.test', null],
 ])('reports a relay-side drop with a fixed server reason: %d %s', async (code, reason, serverReason) => {
   const { server, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
-  const dropped = once(socket, 'relay-dropped');
   server.close(code, reason);
-  expect(await dropped).toEqual([{ closeCode: code, localReason: null, serverReason, onlineForMs: expect.any(Number) }]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toEqual({ closeCode: code, localReason: null, serverReason, onlineForMs: expect.any(Number), agoMs: expect.any(Number) }));
 });
 
 it('keeps an abrupt remote disconnect apart from drops this device started', async () => {
   const { server, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
-  const dropped = once(socket, 'relay-dropped');
   server.terminate();
-  expect(await dropped).toMatchObject([{ closeCode: 1006, localReason: null, serverReason: null }]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 1006, localReason: null, serverReason: null }));
+});
+
+it('keeps a drop that happened before the worker became ready', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message.type === 'init') parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
+  if (message.type === 'ws-event' && message.event === 'open') parentPort.postMessage({ type: 'ws-send', id: 1, data: 'opened' });
+  if (message.type === 'ws-event' && message.event === 'close') parentPort.postMessage({ type: 'ready' });
+});
+`));
+  const { socket } = await openAgainstRelay({ autoPong: true, workerFile, onAccepted: server => {
+    server.once('message', () => server.close(1012, 'network moved'));
+  }, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
+  expect(socket.relayConnected()).toBe(false);
+  expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 1012, localReason: null, serverReason: 'network moved' });
 });
 
 it('reports an initial relay refusal through the callback before the worker becomes ready', async () => {
@@ -195,10 +209,9 @@ parentPort.on('message', message => {
 
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
   const { server, warnings, socket } = await openAgainstRelay({ autoPong: false });
-  const dropped = once(socket, 'relay-dropped');
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });
   expect(warnings).toEqual([expect.stringMatching(/^agent-net relay connection is not answering \(no pong for \d+ms, \d+ bytes waiting to be sent\); reconnecting$/)]);
-  expect(await dropped).toMatchObject([{ closeCode: null, localReason: 'heartbeat-lost' }]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: null, localReason: 'heartbeat-lost' }));
 });
 
 it('logs only a local relay close reason received from the worker', async () => {
@@ -345,12 +358,11 @@ parentPort.on('message', (message) => {
 it.each(['networkChanged', 'relayStalled'] as const)('probes a silent relay after %s before the keepalive would', async trigger => {
   const { server, warnings, socket } = await openAgainstRelay({ autoPong: false, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 }, networkChangeProbeMs: 30 });
   const closed = new Promise<void>((resolve) => { server.on('close', () => resolve()); });
-  const dropped = once(socket, 'relay-dropped');
   await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
   socket[trigger]();
   socket[trigger]();
   await closed;
-  expect(await dropped).toMatchObject([{ closeCode: null, localReason: 'network-probe', serverReason: null }]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: null, localReason: 'network-probe', serverReason: null }));
   expect(warnings).toEqual([expect.stringContaining('relay connection did not answer')]);
 });
 
@@ -649,7 +661,6 @@ parentPort.on('message', (m) => {
   });
   cleanup.push(() => socket.terminate());
   await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
-  const dropped = once(socket, 'relay-dropped');
   if (first === 'probe') {
     socket.networkChanged();
     await vi.waitFor(() => expect(uplink.terminate).toHaveBeenCalledTimes(1));
@@ -658,7 +669,7 @@ parentPort.on('message', (m) => {
   socket.send(JSON.stringify({ type: 'ws-close', id: 1 }));
   await vi.waitFor(() => expect(uplink.terminate).toHaveBeenCalledTimes(first === 'probe' ? 2 : 1));
   uplink.emit('close', first === 'relay' ? 4409 : 1006, Buffer.alloc(0));
-  expect(await dropped).toMatchObject([expected]);
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject(expected));
 });
 
 it('reports itself as closing from the close request on, before its relay connection is counted down', async () => {
@@ -1197,8 +1208,6 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
   } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
   cleanup.push(() => socket.terminate());
   await connected;
-  const drops: unknown[] = [];
-  socket.on('relay-dropped', (event: unknown) => { drops.push(event); });
 
   let now = 5_000;
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -1223,7 +1232,7 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
     expect(terminated).toBe(true);
   }, { timeout: 2_000 });
   expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
-  expect(drops).toEqual([{ closeCode: null, localReason: 'send-queue-stalled', serverReason: null, onlineForMs: expect.any(Number) }]);
+  expect(socket.lastRelayDrop()).toMatchObject({ closeCode: null, localReason: 'send-queue-stalled', serverReason: null });
   expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
 });
 

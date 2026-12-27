@@ -7701,7 +7701,7 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); }
   });
 
-  it('separates local restarts, sleep and lost heartbeats, and ignores attempts that never got online', async () => {
+  it('separates local restarts, slow and lost heartbeats, and ignores attempts that never got online', async () => {
     vi.useFakeTimers();
     const h = makeHarness({
       timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000, pongMissLimit: 3, reconnectBaseMs: 1_000, reconnectMaxMs: 1_000 },
@@ -7720,13 +7720,17 @@ describe('DeviceLinkClient', () => {
       expect(h.client.getLastDrop()).toMatchObject({ cause: 'local-restart', closeCode: null, onlineForMs: 5_000, encrypted: true });
       h.current().ack();
       await vi.advanceTimersByTimeAsync(60_000);
-      const drop = h.client.getLastDrop();
-      expect(['heartbeat-slow', 'heartbeat-lost']).toContain(drop?.cause);
-      expect(drop?.closeCode).toBeNull();
-      expect(drop?.onlineForMs).toBeGreaterThanOrEqual(45_000);
-      expect(drop?.onlineForMs).toBeLessThanOrEqual(60_000);
+      expect(h.client.getLastDrop()).toMatchObject({ cause: 'heartbeat-slow', closeCode: null, onlineForMs: 45_000 });
       h.current().emit('close', 1006, '');
-      expect(h.client.getLastDrop()?.cause).toBe(drop?.cause);
+      expect(h.client.getLastDrop()?.cause).toBe('heartbeat-slow');
+      const drops: unknown[] = [];
+      for (let i = 0; i < 2; i++) {
+        await vi.advanceTimersByTimeAsync(2_000);
+        h.current().ack();
+        await vi.advanceTimersByTimeAsync(60_000);
+        drops.push([h.client.getLastDrop()?.cause, h.client.getLastDrop()?.onlineForMs]);
+      }
+      expect(drops).toEqual([['heartbeat-slow', 45_000], ['heartbeat-lost', 60_000]]);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -9222,6 +9226,7 @@ describe('DeviceLinkClient', () => {
       const asleep = h.current();
       h.client.suspendConnectionsForSystemSleep('system-suspend', onSystemSuspendHoldExpired);
       expect(asleep.closed).toEqual({ code: 1001, reason: 'system-suspend' });
+      expect(h.client.getLastDrop()).toMatchObject({ cause: 'system-suspend', closeCode: null });
       expect(h.client.getStatus()).toBe('connecting');
       const count = h.sockets.length;
       await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
