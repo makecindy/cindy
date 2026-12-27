@@ -25,7 +25,7 @@ export const HOST_SUBSCRIPTION_ACCOUNTS_NOTES = {
   mixed: '含 API 密钥成员的 ChatGPT 池在普通任务里明确拒绝，不跳过密钥成员去用订阅账号。分组自己的分配路径不受影响。旧版本把任务记在某个 API 密钥上、那个连接后来被删掉时，任务没有别的账号记录也没有智能路由的选择，就拒绝，不改用主账号。',
   unselected: '没带账号就走到引擎的启动和派生，由 guardUnselectedAccount 再查一次：账号文件读不出、独立连接已不存在、任务绑着别的账号或智能路由选了别的账号时拒绝，不落到主账号。',
   mainFirst: '主账号在建立账号列表之前就开着的任务没有租约，由 followMainAccount 补上同样的保护：正在回复时算作占用，不能重新登录或移除；登录中、或重新登录成了别人时，下一条消息拒绝发送。中途换供应商或模型后按新的来源重新判断。',
-  waiting: '一轮回复结束后，任务可能还在等后台子代理或后台命令，完成时引擎会自己接着跑，不经过发送检查。重新登录和移除前用 occupied 直接问每个开着的任务，还在等的也算占用，不另外记数。一直开着的服务类命令（例如开发服务器）不算，否则账号过期后没法重新登录。',
+  waiting: '一轮回复结束后，任务可能还在等后台子代理或后台命令，完成时引擎会自己接着跑，不经过发送检查。重新登录和移除前用 occupied 直接问每个开着的任务，还在等的也算占用，不另外记数。引擎进程意外退出时任务不会再调 close，所以事件流一结束也算任务结束，否则账号会一直显示正在使用。一直开着的服务类命令（例如开发服务器）不算，否则账号过期后没法重新登录。',
   handoff: '进行中的任务换到另一个订阅连接时，原会话的历史在原账号目录里，不能直接续。needsNewSession 先确认新连接有可用账号（只试算，不占名额，也不影响下一个任务轮到谁），再让发送前的恢复步骤用已有对话另起会话。没有账号记录的旧 Claude 会话按主账号算；没有账号记录的旧 Codex、Pi 会话能带着历史直接换账号，和桌面一致。新连接不可用就报错，任务留在原处。',
   routedChange: '智能路由在任务中途换账号或换连接时，用 routedChange 先改写任务账号，再另起会话；写库失败会还原，路由提交前不启动。',
   placement: '账号归属文件读不出时，分不清哪个账号属于独立连接，没有账号记录的新任务一律拒绝；已有记录的任务照旧用原账号。',
@@ -95,20 +95,25 @@ interface MainAccountUse {
   assertUsable(kind: SubscriptionProvider): void;
   turn(task: symbol, kind: SubscriptionProvider | undefined): void;
   opened(handle: AgentSessionHandle, account: () => string | undefined): () => void;
+  idle(account: NativeSubscriptionAccount): void;
 }
 
 const accountKey = (kind: SubscriptionProvider, accountId: string) => `${accountOwnerPrefix()}:${kind}:${accountId}`;
 const occupied = (handle: AgentSessionHandle) => handle.isTurnRunning?.() === true || (handle.countPendingWakeContinuations?.() ?? 0) > 0
   || handle.listBackgroundTasks?.().some(task => task.backgroundCommandKind !== 'service') === true;
 
-function followOpenTask(handle: AgentSessionHandle, main: MainAccountUse, account: () => string | undefined): AgentSessionHandle {
-  const closed = main.opened(handle, account);
+function followOpenTask(handle: AgentSessionHandle, main: MainAccountUse, account: () => string | undefined, idle: () => void): AgentSessionHandle {
+  const forget = main.opened(handle, account);
+  const ended = () => { forget(); idle(); };
   return new Proxy(handle, {
     get(target, property) {
       if ((property === 'close' || property === 'detach') && target[property]) return async (...args: Parameters<AgentSessionHandle['close']>) => {
         const result = await target[property]!(...args);
-        closed();
+        ended();
         return result;
+      };
+      if (property === 'events') return async function* () {
+        try { yield* target.events(); } finally { ended(); }
       };
       const value = Reflect.get(target, property, target);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -122,7 +127,7 @@ function followMainAccount(handle: AgentSessionHandle, started: UnselectedStart,
   let kind = first;
   let using = { providerId: started.providerId, model: started.model };
   const running = (value: boolean) => main.turn(task, value ? kind : undefined);
-  return new Proxy(followOpenTask(handle, main, () => kind && accountKey(kind, 'default')), {
+  return new Proxy(followOpenTask(handle, main, () => kind && accountKey(kind, 'default'), () => running(false)), {
     get(target, property) {
       if (property === 'send') return async (...args: Parameters<AgentSessionHandle['send']>) => {
         if (kind) main.assertUsable(kind);
@@ -147,11 +152,6 @@ function followMainAccount(handle: AgentSessionHandle, started: UnselectedStart,
         await target.setModel!(...args);
         using = next;
         kind = nextKind;
-      };
-      if ((property === 'close' || property === 'detach') && target[property]) return async (...args: Parameters<AgentSessionHandle['close']>) => {
-        const result = await target[property]!(...args);
-        running(false);
-        return result;
       };
       const value = Reflect.get(target, property, target);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -183,8 +183,8 @@ function guardUnselectedAccount<T extends BaseAgent>(agent: T, routing: Subscrip
           throw new AgentStartupStoppedError(error);
         }
         const handle = await target.startSession(options);
-        const own = options[NATIVE_SUBSCRIPTION_ACCOUNT]?.id;
-        if (own) return followOpenTask(handle, main, () => own);
+        const own = options[NATIVE_SUBSCRIPTION_ACCOUNT];
+        if (own) return followOpenTask(handle, main, () => own.id, () => main.idle(own));
         return options.remoteHostId ? handle : followMainAccount(handle, options, kind, main, kindOf);
       };
       if (property === 'forkSdkSession') return async (options: ForkSdkSessionOptions) => {
@@ -213,7 +213,9 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
     };
   };
 
+  const leases = new WeakMap<NativeSubscriptionAccount, () => void>();
   const main: MainAccountUse = {
+    idle: account => leases.get(account)?.(),
     opened(handle, account) {
       const task = { handle, account };
       open.add(task);
@@ -313,28 +315,30 @@ export function createHostSubscriptionAccountsCore(ports: HostSubscriptionAccoun
       lease.release();
       throw error;
     }
+    const account: NativeSubscriptionAccount = {
+      ...profile,
+      id: accountKey(kind, accountId),
+      defaultProfile: accountId === 'default',
+      assertCurrent: assertLease,
+      async readState(): Promise<AuthState> {
+        assertLease();
+        const info = await facts.facts(kind, accountId, assertCurrent);
+        assertLease();
+        if (!info || info.unavailable) throw new Error(UNAVAILABLE);
+        return { authenticated: info.authenticated, authSource: 'oauth', ...(info.identity ? { identity: info.identity } : {}),
+          ...(info.authenticated ? {} : { errorReason: 'not_connected' }) };
+      },
+      invalidateAuth(_reason, token) {
+        assertLease();
+        if (kind === 'openai' && token) chatgpt.rejectToken(accountId, token);
+        facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
+      },
+    };
+    leases.set(account, () => lease.running(false));
     return {
       accountId,
       pinned: lease.pinned,
-      account: {
-        ...profile,
-        id: accountKey(kind, accountId),
-        defaultProfile: accountId === 'default',
-        assertCurrent: assertLease,
-        async readState(): Promise<AuthState> {
-          assertLease();
-          const info = await facts.facts(kind, accountId, assertCurrent);
-          assertLease();
-          if (!info || info.unavailable) throw new Error(UNAVAILABLE);
-          return { authenticated: info.authenticated, authSource: 'oauth', ...(info.identity ? { identity: info.identity } : {}),
-            ...(info.authenticated ? {} : { errorReason: 'not_connected' }) };
-        },
-        invalidateAuth(_reason, token) {
-          assertLease();
-          if (kind === 'openai' && token) chatgpt.rejectToken(accountId, token);
-          facts.rejectCredential(kind, accountId, { owner, ...(kind === 'openai' && token ? { token } : {}) });
-        },
-      },
+      account,
       assertDispatchable(next) {
         assertCurrent();
         lease.assertDispatchable(next ?? running);

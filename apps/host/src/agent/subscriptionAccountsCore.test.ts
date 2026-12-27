@@ -91,15 +91,17 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     const sent: string[] = [];
     const queue: AgentEvent[] = [];
     let wake = deferred<void>();
+    let crashed = false;
     const agent = core.wrap({ kind: 'claude-code', startSession: async () => ({
       id: 'native', async send(message: string) { if (message === 'broken') throw new Error('could not send'); sent.push(message); },
       async setModel() {}, async close() {}, ...engine,
-      async *events() { for (;;) { while (queue.length) yield queue.shift()!; await wake.promise; wake = deferred<void>(); } },
+      async *events() { for (;;) { while (queue.length) yield queue.shift()!; if (crashed) return; await wake.promise; wake = deferred<void>(); } },
     }) } as unknown as BaseAgent, { getState: async () => ({ authenticated: true, authSource: 'oauth' }) });
     const task = await agent.startSession({ sessionId: 'task', providerId: 'anthropic', model: MODEL, workingDir: '/', ...options } as StartSessionOptions);
     const events = task.events()[Symbol.asyncIterator]();
     return { sent, close: () => task.close(), send: (text: string) => task.send(text as never),
       switchTo: (providerId: string) => (task.setModel as NonNullable<AgentSessionHandle['setModel']>)(MODEL, { providerId }),
+      async crash() { crashed = true; wake.resolve(); assert.equal((await events.next()).done, true); },
       async emit(type: string, data: object) { queue.push({ type, data } as AgentEvent); wake.resolve(); await events.next(); } };
   };
   return { ids: rows.map(row => row.id), known, next, state, core, start, bound, list, openClaude };
@@ -357,6 +359,12 @@ for (const listed of [true, false]) test(`${listed ? 'an extra account' : 'a mai
   assert.equal(f.core.occupied('openai', id), false);
   await task.close();
   assert.equal(occupied(), false);
+
+  const broken = await f.openClaude({}, { listBackgroundTasks: () => [{ taskId: 'helper', taskType: 'local_agent' }] });
+  await broken.send('hello');
+  assert.equal(f.core.running('anthropic', id), 1);
+  await broken.crash();
+  assert.equal(occupied(), false, 'an engine that died no longer holds the account');
 });
 
 test('a task that switches source is held to the main account only while it uses it', async t => {
