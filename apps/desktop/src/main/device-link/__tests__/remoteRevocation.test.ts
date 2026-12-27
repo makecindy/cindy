@@ -3,6 +3,7 @@ import { NativePluginUiState } from '../../mcp-apps/nativeState';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { createOrcaRemoteWorkerHost, type OrcaRemoteWorkerHostDeps } from '../../maker-ipc/orcaRemoteWorkerHost';
+import { createOrcaTeamService, type OrcaTeamServiceDeps } from '../../maker-ipc/orcaTeamService';
 import { remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -113,7 +114,8 @@ async function setupArchive(phase: string) {
   const wiring = {
     remoteAgentInvoker, remoteBackgroundInvoke: h.api.remoteBackgroundInvoke, throwIpcError, isProviderShareAgentDeviceId,
     getCurrentDbClientSnapshot: vi.fn(() => owner), hasPendingRemoteStart: vi.fn(() => false),
-    maker: { getSession: () => undefined }, describeAgentDevice: () => 'Provider PC', log: { warn: vi.fn() },
+    maker: { getSession: vi.fn<() => { agentDeviceId: string; isTurnRunning(): boolean; guardRemoteRunForArchive(): boolean } | undefined>() },
+    describeAgentDevice: () => 'Provider PC', log: { warn: vi.fn() },
   };
   const providers: Pick<OrcaRemoteWorkerHostDeps, 'previousProviderReceipt' | 'providerArchive' | 'deviceDisplayName'> =
     new Function(...Object.keys(wiring), archiveWiring + 'return providers;')(...Object.values(wiring));
@@ -157,6 +159,34 @@ it.each([
   await expect(host.archive(request)).rejects.toThrow(change === 'starting'
     ? '[WORKER_STATE_CHANGED] Worker 正在启动，请稍后重试归档。'
     : `[UNSUPPORTED_CAPABILITY] Worker 所在电脑的账号已变更，无法向${label}（Provider PC）确认停机，Worker 已保留。请确认两台电脑登录同一账号后重试归档。`);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(closeRuntime).not.toHaveBeenCalled();
+  expect(writeRemoteLead).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['prepare', 'already running'], ['confirm', 'already running'],
+  ['prepare', 'during resolution'], ['confirm', 'during resolution'],
+])('reports an active Worker on the executor during archive (%s, %s)', async (phase, timing) => {
+  const { h, host, wiring, request, closeRuntime, writeRemoteLead } = await setupArchive(phase);
+  let running = timing === 'already running';
+  wiring.maker.getSession.mockReturnValue({
+    agentDeviceId: 'host', isTurnRunning: () => running, guardRemoteRunForArchive: () => true,
+  });
+  h.deps.resolveRemoteAgentTargetWhenReady.mockClear();
+  h.deps.resolveRemoteAgentTargetWhenReady.mockImplementationOnce(async device => {
+    running = true;
+    return device;
+  });
+  const service = createOrcaTeamService({
+    listWorkersByLead: async () => [{ id: 'w-1', sessionId: 'proxy-1', status: 'done' }],
+    isRemoteWorkerSession: async () => true,
+    archiveWorkerSession: async () => { await host.archive(request); },
+  } as unknown as OrcaTeamServiceDeps);
+  await expect(service.archiveWorker({ callerLeadSessionId: 'lead-1', workerId: 'w-1' })).resolves.toEqual({
+    ok: false, errorCode: 'WORKER_STATE_CHANGED', message: 'Worker 仍在运行，请稍后重试归档。',
+  });
+  expect(h.deps.resolveRemoteAgentTargetWhenReady).toHaveBeenCalledTimes(timing === 'already running' ? 0 : 1);
   expect(h.invoke).not.toHaveBeenCalled();
   expect(closeRuntime).not.toHaveBeenCalled();
   expect(writeRemoteLead).not.toHaveBeenCalled();

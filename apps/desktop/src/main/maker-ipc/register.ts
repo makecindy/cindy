@@ -13532,8 +13532,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         assertOwner();
         if (hasPendingRemoteStart(sessionId)) throwIpcError('WORKER_STATE_CHANGED', 'Worker 正在启动，请稍后重试归档。');
         const live = maker.getSession(sessionId);
-        if (live && (live.agentDeviceId !== deviceId || live.isTurnRunning()
-          || (runId && !live.guardRemoteRunForArchive(runId, 'check')))) {
+        if (!live) return;
+        if (live.agentDeviceId !== deviceId) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
+        if (live.isTurnRunning()) throwIpcError('WORKER_STATE_CHANGED', 'Worker 仍在运行，请稍后重试归档。');
+        if (runId && !live.guardRemoteRunForArchive(runId, 'check')) {
           throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
         }
       };
