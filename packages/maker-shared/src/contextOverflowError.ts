@@ -155,7 +155,6 @@ function isRequestBodyTooLargeEnvelope(body: string): boolean {
   );
 }
 
-// Pi Codex keeps only error.message or the plain response body, dropping the HTTP status.
 function isPiRequestBodyLimitDetail(text: string): boolean {
   return REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(text) || proxyRequestBodyLimit(text) !== undefined;
 }
