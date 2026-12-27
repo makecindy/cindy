@@ -7,7 +7,7 @@ import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentMo
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
 import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
-import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
+import { readImProjectCatalog, withoutRemovedProjects } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
 import { lookupWorkspaces } from '../../desktop/src/main/hook-control/projectWorkspaces.js';
 import type { HookConnectionConfig, SlackHookConfigState } from '../../desktop/src/main/hook-control/store.js';
@@ -228,6 +228,10 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
       projectPorts = createHostImProjectPorts({
         workspaces: () => store.get().workspaces,
         syncWorkspaces: () => trackProjectSync(workspaceSync.run()),
+        async loadCatalog() {
+          const catalog = await readImProjectCatalog(ports.readHiddenProjects);
+          return catalog && withoutRemovedProjects(catalog, store.get().removedProjects ?? {});
+        },
         routePorts,
         listProviders: allowSideEffects => ports.listProviders(allowSideEffects),
         isCurrent: () => { try { projectPortsCurrent(); return true; } catch { return false; } },
@@ -370,6 +374,10 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
   });
   return {
     ...connection,
+    async setProjectRemoved(directory: string, removed: boolean, assertRequest?: () => void) {
+      if (!projectSync) throwIpcError('PRECONDITION_FAILED', 'Official IM projects are not ready');
+      await trackProjectSync(projectSync.setProjectRemoved(directory, removed, assertRequest));
+    },
     start() {
       if (runtimeClosed) return;
       projectSyncPaused = false;

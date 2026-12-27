@@ -7,16 +7,16 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { upsertRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import { validateExistingLocalProjectDirectory, validateLocalProjectDirectory } from '../../../desktop/src/main/projectDirectoryRoot.js';
-import { loadSidebarSettingsSnapshot, setProjectHidden } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
+import { setProjectHidden } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
 import { captureOfficialManager } from '../../../desktop/src/main/hook-control/officialBindingControlCore.js';
-import { readImProjectCatalog, readImProjectCatalogInTransaction } from '../../../desktop/src/main/hook-control/projectCatalogCore.js';
+import { readImProjectCatalogInTransaction } from '../../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { planProjectWorkspaces, releasedProjectNames } from '../../../desktop/src/main/hook-control/projectWorkspaces.js';
-import type { createHostOfficialTelegramConnection } from '../official-telegram-connection.js';
+import type { createHostOfficialTelegramRuntime } from '../official-telegram-runtime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { createImOfficialBindings, IM_OFFICIAL_CHANNELS } from '../assembly/im-official.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../assembly/domain-admission.js';
 
-type Connection = Pick<ReturnType<typeof createHostOfficialTelegramConnection>, 'officialSettings' | 'projectsChanged'>;
+type Connection = Pick<ReturnType<typeof createHostOfficialTelegramRuntime>, 'officialSettings' | 'projectsChanged' | 'setProjectRemoved'>;
 interface OfficialHookSettingsPorts {
   profileDir: string;
   admission(): (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
@@ -137,18 +137,6 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
       }
       return;
     };
-    const removeProjectFromIm = async (directory: string) => {
-      const catalog = await readImProjectCatalog(() => loadSidebarSettingsSnapshot().hiddenProjectKeys);
-      check();
-      if (!catalog?.isCurrent()) throw unavailable();
-      const state = withWriter(() => store.get());
-      const current = { workspaces: state.workspaces, retired: state.retiredWorkspaces ?? {}, removed: state.removedProjects ?? {} };
-      const plan = planProjectWorkspaces({ current: current.workspaces, retired: current.retired, removed: current.removed,
-        projects: catalog.projects, isHidden: catalog.isRemoved, change: { directory, removed: true } });
-      if (!plan.changed) return;
-      withWriter(() => store.applyProjectWorkspaces(plan));
-      connection.projectsChanged({ mappingChanged: plan.mappingChanged, releasedNames: releasedProjectNames(current, plan) });
-    };
     const run = async () => {
       check();
       const scopedStore = {
@@ -170,7 +158,7 @@ export function createOfficialHookSettingsAdapter(ports: OfficialHookSettingsPor
         },
         registerProject: register,
         syncProjectWorkspaces: syncRegisteredProject,
-        removeProjectFromIm,
+        removeProjectFromIm: directory => connection.setProjectRemoved(directory, true, check),
         broadcast(view) { check(); ports.publish(view); },
       });
       const result = await withWriter(() => bindings[name](args, ctx));
