@@ -70,7 +70,7 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     routeAllows: () => false, legacyCanRun: () => false, assertWritable: () => {}, rejectCredential: id => facts.rejectCredential('anthropic', id),
   });
   t.after(() => allocator.close());
-  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, held: () => state.held, holdGeneration: () => state.generation,
+  const core = createHostSubscriptionAccountsCore({ facts, allocators: { anthropic: allocator, openai: allocator }, chatgpt: {} as HostChatgptAccounts, readLegacySubscriptionBelowReserve: async () => undefined, held: () => state.held, holdGeneration: () => state.generation,
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
@@ -235,6 +235,18 @@ test('a connection that is just an API key starts the way it always did', async 
   await assert.rejects(agent.startSession({ sessionId: 'mixed', providerId: 'openai', model: 'gpt-5.4', workingDir: '/' } as StartSessionOptions));
 
   assert.deepEqual(started.map(options => [options.sessionId, options.providerId, options[NATIVE_SUBSCRIPTION_ACCOUNT]]), [['task', 'work-key', undefined]]);
+});
+
+test('whether an account is below the reserve kept from others comes from its own current quota, and is unknown when that cannot be read', async t => {
+  const f = await fixture(t, [{ facts: signedIn('a', 95) }, { facts: signedIn('b', 50) }, { facts: { ...signedIn('c'), usage: undefined } },
+    { facts: { ...signedIn('d', 95), authenticated: false } }]);
+  const below = (id: string) => f.core.belowReserve('anthropic', id, MODEL, 10);
+  assert.deepEqual(await Promise.all(f.ids.map(below)), [true, false, undefined, undefined]);
+
+  f.known.set(f.ids[1]!, signedIn('b', 91));
+  assert.equal(await below(f.ids[1]!), true);
+  f.state.held = true;
+  await assert.rejects(below(f.ids[0]!), /owner changed/);
 });
 
 test('account status names the reason an account cannot run', () => {

@@ -928,6 +928,8 @@ export async function readHostBoundSubscriptionBelowReserve(
   if (ref.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
   const member = pool.accounts.find(account => account.id === accountId);
   if (!member) return undefined;
+  const live = await activeHostSubscriptionAccounts()?.belowReserve(ref.kind, accountId, model, reservePercent).catch(() => undefined);
+  if (live !== undefined) return live;
   const entries = await readPoolMemberUsageEntries(ref.kind, [member]);
   const entry = entries[0];
   if (!entry) return undefined;

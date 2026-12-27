@@ -161,7 +161,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, detachApiKeyMembersOfRemovedProviders, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS, poolAccountModelAvailable, poolAccountModelQuotaAvailability, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -170,8 +170,6 @@ const log = desktopMakerLogger.child('subscription-accounts');
 
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
-const NEAR_RESERVE_USAGE_TTL_MS = 30_000;
-const NEAR_RESERVE_BUFFER_PERCENT = 10;
 const ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS = 10 * 60_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
 const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
@@ -1503,18 +1501,7 @@ async function snapshot(
         const nearReserveActive = provider === 'anthropic' && nearReservePercent > 0 && !!claudeThrottle
           && claudeThrottle.activitySeq > claudeThrottle.refreshedActivitySeq
           && sameAccount(current) && current?.usage?.claudeUsage != null
-          && (() => {
-            const now = Date.now();
-            const threshold = nearReservePercent + NEAR_RESERVE_BUFFER_PERCENT;
-            const globalLeft = providerGroupMemberUsageState(current.usage, undefined, now, 'claude-code').minWindowLeft;
-            if (globalLeft != null && globalLeft <= threshold) return true;
-            const scoped = current.usage.claudeUsage.scoped ?? [];
-            return scoped.some(window =>
-              Number.isFinite(window.utilization)
-              && (!window.resetsAt || window.resetsAt * 1000 > now)
-              && Math.max(0, Math.min(100, 100 - window.utilization)) <= threshold,
-            );
-          })();
+          && claudeUsageNearReserve(current.usage, nearReservePercent, Date.now());
         const claudeUsageReuseTtlMs = nearReserveActive ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
         const reuseUsage = claudeHeld || (
           !manualForceUsage &&

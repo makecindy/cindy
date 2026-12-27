@@ -11,7 +11,7 @@ export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAc
   const kind = ports.kind ?? 'openai';
   const allocator = createMixedAccountAllocator({
     ...ports,
-    subscription: (accountId, check, fresh) => facts.facts(kind, accountId, check, fresh),
+    subscription: (accountId, check, fresh, reservePercent) => facts.facts(kind, accountId, check, fresh, reservePercent),
     knownSubscription: accountId => facts.known(kind, accountId),
     ...(facts.credentialOf && facts.rejectCredential ? {
       credential: (accountId: string) => facts.credentialOf?.(kind, accountId),

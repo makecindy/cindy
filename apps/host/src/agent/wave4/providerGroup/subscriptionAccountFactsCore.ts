@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
+import { claudeUsageNearReserve, NEAR_RESERVE_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../../../../../desktop/src/main/subscription-accounts/usageView.js';
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import { hasLiveClaudeQuotaWindow } from '../../../../../desktop/src/shared/claudeSubscriptionUsage.js';
@@ -59,7 +60,7 @@ export interface SubscriptionAccountFactsOwner {
 }
 
 export interface HostSubscriptionAccountFactsSource {
-  facts(provider: SubscriptionProvider, accountId: string, check: Check, fresh?: boolean): Promise<HostSubscriptionAccountFacts | null>;
+  facts(provider: SubscriptionProvider, accountId: string, check: Check, fresh?: boolean, reservePercent?: number): Promise<HostSubscriptionAccountFacts | null>;
   known(provider: SubscriptionProvider, accountId: string): HostSubscriptionAccountFacts | null;
   credentialOf?(provider: SubscriptionProvider, accountId: string): string | undefined;
   invalidate(provider: SubscriptionProvider, accountId: string | null, reason: Exclude<SubscriptionAccountChangeReason, 'token-invalidated'>): void;
@@ -72,12 +73,15 @@ type Settled = Omit<HostSubscriptionAccountFacts, 'signingIn' | 'usage' | 'model
 
 interface Stamp { owner: string; hold: number; epoch: number; account: number }
 
+interface Flight { stamp: Stamp; reservePercent: number; promise: Promise<Entry | null> }
+
 interface Entry {
   facts: Omit<HostSubscriptionAccountFacts, 'signingIn'>;
   at: number;
   ttl: number;
   retryDelayMs?: number;
   usageAt?: number;
+  usageTriedAt?: number;
   usageRetryAt?: number;
   credential?: string;
   plan?: string;
@@ -85,6 +89,10 @@ interface Entry {
 }
 
 export const subscriptionCredentialFingerprint = (token: string) => createHash('sha256').update(token).digest('hex');
+
+const usageTtl = (provider: SubscriptionProvider, usage: SubscriptionAccountUsageInput | undefined, reservePercent: number, now: number) =>
+  reservePercent > 0 && (provider === 'openai' || (usage && claudeUsageNearReserve(usage, reservePercent, now)))
+    ? NEAR_RESERVE_USAGE_TTL_MS : SUBSCRIPTION_USAGE_TTL_MS;
 
 const sameIdentity = (left: string | undefined, right: string) => left?.trim().toLowerCase() === right.toLowerCase();
 
@@ -128,7 +136,7 @@ export function createHostSubscriptionAccountFacts(
   scope: SubscriptionAccountFactsOwner,
 ): HostSubscriptionAccountFactsSource {
   const cache = new Map<string, Entry>();
-  const flights = new Map<string, { stamp: Stamp; promise: Promise<Entry | null> }>();
+  const flights = new Map<string, Flight>();
   const accounts = new Map<string, number>();
   const rejected = new Map<string, Set<string>>();
   const rejectedUntil = new Map<string, number>();
@@ -162,7 +170,11 @@ export function createHostSubscriptionAccountFacts(
     }
   };
 
-  async function read(provider: SubscriptionProvider, accountId: string, key: string, stamp: Stamp): Promise<Entry | null> {
+  const usageDue = (provider: SubscriptionProvider, { facts, usageTriedAt, usageRetryAt }: Entry, reservePercent: number) =>
+    reservePercent > 0 && facts.authenticated && usageTriedAt !== undefined && !((usageRetryAt ?? 0) > now())
+    && now() - usageTriedAt >= usageTtl(provider, facts.usage, reservePercent, now());
+
+  async function read(provider: SubscriptionProvider, accountId: string, key: string, stamp: Stamp, reservePercent: number): Promise<Entry | null> {
     const prev = cache.get(key);
     const account = readers.pool(provider)?.accounts.find(entry => entry.id === accountId);
     if (accountId !== 'default' && !account) return null;
@@ -189,11 +201,13 @@ export function createHostSubscriptionAccountFacts(
       const known = same ? prev : undefined;
       let usage = known?.facts.usage;
       let usageAt = known?.usageAt;
+      let usageTriedAt = known?.usageTriedAt;
       let usageRetryAt = known?.usageRetryAt;
       const reuse = !!known && ((usageRetryAt ?? 0) > now()
-        || (usageAt !== undefined && now() - usageAt < SUBSCRIPTION_USAGE_TTL_MS));
+        || (usageAt !== undefined && now() - usageAt < usageTtl(provider, usage, reservePercent, now())));
       if (auth.authenticated && !reuse) {
         const value = await readers.readUsage(provider, accountId).catch(() => undefined);
+        usageTriedAt = now();
         if (!current(key, stamp)) return null;
         if (value && !(provider === 'anthropic' && value.claudeUsage === null)) {
           usage = value;
@@ -222,6 +236,7 @@ export function createHostSubscriptionAccountFacts(
         ...(auth.authenticated && raw.credential ? { credential: raw.credential } : {}),
         ...(auth.authenticated && plan ? { plan } : {}),
         ...(auth.authenticated && usageAt !== undefined ? { usageAt } : {}),
+        ...(auth.authenticated && usageTriedAt !== undefined ? { usageTriedAt } : {}),
         ...(auth.authenticated && usageRetryAt !== undefined ? { usageRetryAt } : {}) };
     } catch (error) {
       if (!current(key, stamp)) return null;
@@ -250,15 +265,21 @@ export function createHostSubscriptionAccountFacts(
     if (last !== undefined && last !== mark) emit({ provider, accountId, reason: 'account-switch' });
   }
 
-  function flight(provider: SubscriptionProvider, accountId: string, key: string): { stamp: Stamp; promise: Promise<Entry | null> } {
+  function flight(provider: SubscriptionProvider, accountId: string, key: string, reservePercent: number): Flight {
     const pending = flights.get(key);
-    if (pending && current(key, pending.stamp)) return pending;
+    const joinable = pending && current(key, pending.stamp) ? pending : undefined;
+    if (joinable && joinable.reservePercent >= reservePercent) return joinable;
     const stamp = stampOf(key);
-    const promise = read(provider, accountId, key, stamp).then(entry => {
+    const latest = async () => {
+      const entry = joinable && await joinable.promise;
+      return entry && current(key, stamp) && !usageDue(provider, entry, reservePercent) ? entry
+        : read(provider, accountId, key, stamp, reservePercent);
+    };
+    const promise = latest().then(entry => {
       if (entry && current(key, stamp)) settle(provider, accountId, key, entry);
       return entry;
     });
-    const next = { stamp, promise };
+    const next = { stamp, reservePercent, promise };
     flights.set(key, next);
     void promise.finally(() => { if (flights.get(key) === next) flights.delete(key); }).catch(() => {});
     return next;
@@ -268,7 +289,7 @@ export function createHostSubscriptionAccountFacts(
     readers.signingIn(provider, accountId) ? { ...facts, signingIn: true } : { ...facts };
 
   return {
-    async facts(provider, accountId, check, fresh = false) {
+    async facts(provider, accountId, check, fresh = false, reservePercent = 0) {
       check();
       live();
       const key = keyOf(provider, accountId);
@@ -278,9 +299,9 @@ export function createHostSubscriptionAccountFacts(
         return { ...(cached && current(key, cached.stamp) ? cached.facts : { authenticated: false }), signingIn: true };
       }
       const cached = cache.get(key);
-      if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl) return withSigningIn(provider, accountId, cached.facts);
+      if (!fresh && cached && current(key, cached.stamp) && now() - cached.at < cached.ttl && !usageDue(provider, cached, reservePercent)) return withSigningIn(provider, accountId, cached.facts);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const { stamp, promise } = flight(provider, accountId, key);
+        const { stamp, promise } = flight(provider, accountId, key, reservePercent);
         const entry = await promise;
         check();
         live();

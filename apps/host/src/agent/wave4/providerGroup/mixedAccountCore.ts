@@ -53,7 +53,7 @@ export interface MixedCoolingStore extends SubscriptionAccountCoolingStore {
 
 export interface MixedAccountPorts {
   kind?: SubscriptionProvider;
-  subscription?(accountId: string, check: Check, fresh?: boolean): Promise<MixedSubscriptionFacts | null>;
+  subscription?(accountId: string, check: Check, fresh?: boolean, reservePercent?: number): Promise<MixedSubscriptionFacts | null>;
   knownSubscription?(accountId: string): MixedSubscriptionFacts | null;
   coolingStore?: MixedCoolingStore;
   apiKeys: MixedApiKeyFacts;
@@ -510,7 +510,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         }
       }
       const results = await Promise.allSettled(ids.map(async id => id === 'default' && !defaultAccountBound(kind, pool)
-        ? { authenticated: false } : await read(id, check, dispatching && pool.accounts.some(account => account.id === id && account.linkedLogin !== undefined))));
+        ? { authenticated: false } : await read(id, check, dispatching && pool.accounts.some(account => account.id === id && account.linkedLogin !== undefined), request.reservePercent)));
       check();
       live();
       const latest = readPool(kind);

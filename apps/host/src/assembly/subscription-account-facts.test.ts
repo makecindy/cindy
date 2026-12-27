@@ -273,6 +273,44 @@ test('a failed read is unavailable with the saved identity, retried after three 
   source.close();
 });
 
+test('with a reserve set, ChatGPT usage is read again after thirty seconds and Claude usage only near the reserve; without one both keep it for three minutes', async () => {
+  const seconds = (value: number) => value * 1_000;
+  for (const [provider, used, reservePercent, expected] of [
+    ['openai', 20, 10, [0, 30, 60, 90, 120, 150, 180]], ['openai', 95, 0, [0, 180]],
+    ['anthropic', 85, 10, [0, 30, 60, 90, 120, 150, 180]], ['anthropic', 50, 10, [0, 180]], ['anthropic', 95, 0, [0, 180]],
+  ] as const) {
+    let now = START;
+    const reads: number[] = [];
+    const source = usageReads(provider, () => now, async () => { reads.push((now - START) / 1_000); return used; });
+    for (; now <= START + seconds(180); now += seconds(10)) await source.facts(provider, 'acct', ok, false, reservePercent);
+    assert.deepEqual(reads, expected, `${provider} at ${used}% with reserve ${reservePercent}`);
+    source.close();
+  }
+});
+
+test('a check against the reserve does not settle for an older reading another caller is still waiting on, and failed readings wait thirty seconds', async () => {
+  let now = START;
+  let used: number | undefined = 50;
+  let reads = 0;
+  const source = usageReads('openai', () => now, async () => { reads++; return used; });
+  const usedPercent = (facts: { usage?: { codexUsage?: unknown } } | null) =>
+    (facts?.usage?.codexUsage as { primary?: { usedPercent?: number } } | undefined)?.primary?.usedPercent;
+  await source.facts('openai', 'acct', ok);
+  now += 60_000;
+  used = 95;
+  const [ordinary, guarded] = await Promise.all([source.facts('openai', 'acct', ok), source.facts('openai', 'acct', ok, false, 10)]);
+  assert.deepEqual([usedPercent(ordinary), usedPercent(guarded), reads], [50, 95, 2]);
+
+  used = undefined;
+  now += 30_000;
+  for (let step = 0; step < 3; step++) assert.equal(usedPercent(await source.facts('openai', 'acct', ok, false, 10)), 95);
+  assert.equal(reads, 3);
+  now += 30_000;
+  await source.facts('openai', 'acct', ok, false, 10);
+  assert.equal(reads, 4);
+  source.close();
+});
+
 test('hold, owner change and close drop cached facts and discard a read in flight', async t => {
   const dir = path.join(os.tmpdir(), `facts-d-${randomUUID()}`);
   fs.mkdirSync(dir, { recursive: true });
@@ -418,6 +456,23 @@ test('a rejected OpenAI token keeps the account signed out until the token chang
   assert.deepEqual(changes.map(change => change.reason), ['token-invalidated', 'token-invalidated', 'token-invalidated', 'token-invalidated',
     'quota-reset', 'quota-reset', 'token-invalidated', 'login']);
 });
+
+function usageReads(provider: SubscriptionProvider, now: () => number, read: () => Promise<number | undefined>) {
+  return createHostSubscriptionAccountFacts({
+    pool: () => ({ ...defaultPool(), accounts: [{ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id: 'acct' }] }),
+    defaultBound: () => true, signingIn: () => false,
+    async readAuth() { return { authenticated: true, identity: 'a@example.invalid', ...(provider === 'openai' ? { accountKey: 'a@example.invalid|workspace-1' } : {}) }; },
+    async readUsage() {
+      const used = await read();
+      const resetsAt = START / 1_000 + 86_400;
+      return used === undefined ? undefined : provider === 'openai'
+        ? { codexUsage: { primary: { usedPercent: used, windowDurationMins: 300, resetsAt }, secondary: null } }
+        : { claudeUsage: { updatedAt: now(), fiveHour: { utilization: used, resetsAt } } };
+    },
+    async readModels() { return undefined; },
+    unreachable: () => false,
+  } as unknown as SubscriptionAccountFactsReaders, { owner: () => 'owner-a', held: () => false, holdGeneration: () => 0, now });
+}
 
 function switchingSlots() {
   const s = { now: START, owner: 'owner-a', hold: 0, held: false, fail: false, unmarked: false,

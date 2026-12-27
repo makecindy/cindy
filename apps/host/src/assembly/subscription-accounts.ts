@@ -8,6 +8,7 @@ import type { SubscriptionProvider } from '../../../desktop/src/shared/subscript
 import { createHostChatgptAccounts } from '../agent/chatgptAccountsCore.js';
 import { createHostSubscriptionAccountsCore, setActiveHostSubscriptionAccounts,
   type HostSubscriptionAccountsPorts } from '../agent/subscriptionAccountsCore.js';
+import { readHostBoundSubscriptionBelowReserve } from '../device-link-usage-plugins.js';
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.js';
 import { createHostSubscriptionAccountFactsSource, type HostSubscriptionAccountFactsDeps } from './subscription-account-facts.js';
 
@@ -44,7 +45,9 @@ export function createHostSubscriptionAccounts({ claude, codexHome, legacyCodexP
     }, providerId, model, options),
   });
   const allocators = { anthropic: allocator('anthropic'), openai: allocator('openai') };
-  const accounts = createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt });
+  const accounts = createHostSubscriptionAccountsCore({ ...ports, facts, allocators, chatgpt,
+    readLegacySubscriptionBelowReserve: (provider, model, reservePercent) =>
+      readHostBoundSubscriptionBelowReserve(provider, '', model ?? '', reservePercent) });
   const retire = setActiveHostSubscriptionAccounts(accounts);
   return {
     ...accounts,
