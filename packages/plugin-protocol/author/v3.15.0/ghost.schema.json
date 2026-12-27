@@ -2490,17 +2490,17 @@
         "width": {
           "type": "integer",
           "minimum": 24,
-          "maximum": 256
+          "maximum": 96
         },
         "height": {
           "type": "integer",
           "minimum": 24,
-          "maximum": 256
+          "maximum": 96
         },
         "overhang": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 64
+          "maximum": 24
         },
         "hitArea": {
           "type": "array",
@@ -2514,12 +2514,12 @@
               "x": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 256
+                "maximum": 96
               },
               "y": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 256
+                "maximum": 96
               }
             }
           },

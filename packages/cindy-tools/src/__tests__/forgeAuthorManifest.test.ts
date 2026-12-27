@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.15.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.16.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -60,9 +60,19 @@ it('validates the author example and structural invalid variants in both readers
         hitArea: [{ x: 0, y: 0 }, { x: 48, y: 0 }, { x: 24, y: 32 }] },
     } },
   });
+  const withPetSize = (width: number, height: number, overhang: number, hitArea: Array<{ x: number; y: number }>) => ({
+    ...example, minCindyVersion: '0.1.180',
+    mcpApps: { ui: localPage(true).mcpApps.ui, host: {
+      views: [{ id: 'buddy', title: 'Buddy', resourceUri: 'ui://example' }],
+      composerPet: { view: 'buddy', width, height, overhang, menu: [{ id: 'hide', title: 'Hide' }], hitArea },
+    } },
+  });
   const samples = [
     [true, withPet(16)],
     [false, withPet(25)],
+    [true, withPetSize(256, 144, 24, [{ x: 0, y: 0 }, { x: 200, y: 120 }, { x: 256, y: 0 }])],
+    [false, withPetSize(257, 144, 24, [{ x: 0, y: 0 }, { x: 200, y: 120 }, { x: 256, y: 0 }])],
+    [false, withPetSize(256, 257, 24, [{ x: 0, y: 0 }, { x: 200, y: 120 }, { x: 256, y: 0 }])],
     [true, oauthScopeParam('scope')],
     [true, oauthScopeParam('user_scope')],
     [false, oauthScopeParam('bot_scope')],

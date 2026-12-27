@@ -134,7 +134,7 @@ function validComposerPet(pet: unknown, views?: GhostHostUiView[]): pet is Ghost
     typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
   if (!object(pet) || Object.keys(pet).some(key => !['view', 'width', 'height', 'overhang', 'hitArea', 'menu'].includes(key))) return false;
   const { view, width, height, overhang = 0, hitArea, menu } = pet;
-  if (!integer(width, 24, 256) || !integer(height, 24, 256) || !integer(overhang, 0, Math.min(64, height / 2)) ||
+  if (!integer(width, 24, 256) || !integer(height, 24, 256) || !integer(overhang, 0, Math.min(24, height / 2)) ||
       !id(view) || !views?.some(item => item.id === view && item.scope !== 'task')) return false;
   if (hitArea !== undefined && (!Array.isArray(hitArea) || hitArea.length < 3 || hitArea.length > 24 ||
       !hitArea.every(point => object(point) && Object.keys(point).length === 2 &&
