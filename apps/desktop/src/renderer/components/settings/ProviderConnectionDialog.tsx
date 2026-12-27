@@ -2683,7 +2683,7 @@ export function ProviderConnectionDialog({
                     readOnly={fixedTemplateEndpoint}
                     onChange={(v) => {
                       if (!fixedTemplateEndpoint) patch(activeTab, (x) => {
-                        if (simpleAdding && !draft && activeTab === 'pi' && !x.catalogPresetId &&
+                        if (simpleAdding && activeTab === 'pi' && !x.catalogPresetId &&
                             (x.wireProtocol === PI_DEFAULT_WIRE ||
                               (x.wireProtocol === 'google-generative-ai' && vertexPublisherModelsUrl(x.baseUrl)))) {
                           return { ...x, baseUrl: v, wireProtocol: vertexPublisherModelsUrl(v) ? 'google-generative-ai' : PI_DEFAULT_WIRE };

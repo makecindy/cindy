@@ -3,12 +3,13 @@ import { useRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider, resolvePiModelRoute, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
 import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
 import { toast } from '@/lib/toast';
 
 import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
+import { AddProviderWizard } from '../AddProviderWizard';
 import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
 
 const customProviderMocks = vi.hoisted(() => ({
@@ -2497,6 +2498,53 @@ describe('new-connection identification', () => {
     const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
     expect(saved.runtimes.pi?.wireProtocol).toBe('google-generative-ai');
     expect(buildUserProvider(saved).models.pi?.[0]).toMatchObject({ id: 'gemini-new', api: 'google-generative-ai' });
+  });
+  it.each([
+    { fromVertex: true, wireProtocol: 'openai-chat', id: 'relay-model' },
+    { fromVertex: false, wireProtocol: 'google-generative-ai', id: 'gemini-new' },
+  ])('saves Pi as $wireProtocol after returning from configuration and changing the Vertex endpoint', async ({ fromVertex, wireProtocol, id }) => {
+    const vertex = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
+    const vertexUrl = 'https://aiplatform.eu.rep.googleapis.com';
+    const { onDetected } = await openIdentification(fromVertex ? vertex : preset,
+      fromVertex ? vertexUrl : preset.runtimes.pi.baseUrl, 'fake-key', false);
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.configure' }));
+    await act(async () => {});
+    cleanup();
+    const onReturnCustom = vi.fn();
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [preset, vertex] })),
+      localModelList: vi.fn(async () => ({ status: { appInstalled: false }, models: [] })),
+      scanLocalCli: vi.fn(async () => ({ detections: [] })),
+    });
+    render(<AddProviderWizard providers={[]} detected={onDetected.mock.calls[0][0]} onReturnCustom={onReturnCustom}
+      onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    cleanup();
+    render(<ProviderConnectionDialog draft={onReturnCustom.mock.calls[0][0]} onDetected={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    const baseUrl = fromVertex ? 'https://relay.example/v1' : vertexUrl;
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: baseUrl } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'new-key' } });
+    const transport = vi.fn<typeof fetch>(async () => Response.json(fromVertex
+      ? { data: [{ id }] } : { publisherModels: [{ name: `publishers/google/models/${id}` }] }));
+    window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+    if (!fromVertex) await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await selectDiscoveredModels();
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Updated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi).toMatchObject({ baseUrl, wireProtocol });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([baseUrl + (fromVertex ? '/models' : '/v1beta1/publishers/google/models')]);
+    const model = buildUserProvider(saved).models.pi?.[0];
+    expect(model?.id).toBe(id);
+    if (fromVertex) {
+      expect(resolvePiModelRoute(model, { baseUrl, wireProtocol: saved.runtimes.pi?.wireProtocol })).toEqual({ baseUrl, wireProtocol });
+    } else {
+      expect(model?.api).toBe('google-generative-ai');
+    }
   });
   it('retries Vertex identification after leaving and returning to a rejected endpoint', async () => {
     const { transport, modelsUrl } = await identifyVertex(403);
