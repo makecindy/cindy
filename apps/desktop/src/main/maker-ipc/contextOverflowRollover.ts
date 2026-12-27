@@ -364,6 +364,8 @@ export function planContextOverflowRollover(
   if (!continueFromHistory && hasTurnSideEffects(messages.slice(lastUserIndex + 1))) {
     return { action: 'stop', reason: 'has-side-effects' };
   }
+  const origin = sourceUser.agentMeta?.origin;
+  const keepOrcaDispatch = origin && typeof origin === 'object' && 'kind' in origin && origin.kind === 'orca';
   return {
     action: 'rebuild',
     sourceUserClientId: sourceUser.clientId,
@@ -375,7 +377,7 @@ export function planContextOverflowRollover(
     skipGenericReplay: isExternalDispatchOwner(sourceUser.agentMeta),
     handoffMessages: continueFromHistory
       ? messages.filter((message) => message.role !== 'error')
-      : messages.slice(0, lastUserIndex),
+      : messages.slice(0, keepOrcaDispatch ? lastUserIndex + 1 : lastUserIndex),
   };
 }
 
@@ -1392,7 +1394,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       if (sharedMemoryScrub) throw new SharedMemoryScrubBlockedError();
       return false;
     }
-    const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, pendingIndex) : replaySource)
+    const keepFailedInput = freshInputClientId && freshInputClientId !== lastUser?.clientId &&
+      lastError !== null && source[lastUserIndex + 1]?.role === 'error';
+    const handoffEnd = keepFailedInput ? pendingIndex + 1 : pendingIndex;
+    const handoffMessages = (pendingIndex >= 0 ? replaySource.slice(0, handoffEnd) : replaySource)
       .filter((message) => message.role !== 'error');
     signal.throwIfAborted();
     if (runtime) await deps.closeSession(sessionId);
