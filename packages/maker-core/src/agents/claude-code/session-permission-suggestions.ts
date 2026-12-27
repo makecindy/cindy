@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
-const FILE_EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+import { isFileEditToolName } from '@cindy/maker-shared/permission-suggestion-scope';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -57,7 +57,7 @@ export function scopeClaudeSessionPermissionSuggestions(params: {
   const spellings = (dir: string) => (params.resolveRealPaths ? withRealPath(dir) : [dir]);
   const isType = (update: unknown, type: string) => isRecord(update) && update.type === type;
 
-  if (!FILE_EDIT_TOOLS.has(toolName)) {
+  if (!isFileEditToolName(toolName)) {
     return suggestions.flatMap((update) => {
       if (isType(update, 'setMode')) return [];
       if (!isType(update, 'addDirectories')) return [update];

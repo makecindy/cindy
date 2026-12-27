@@ -1,3 +1,15 @@
+const FILE_EDIT_TOOL_NAMES: ReadonlySet<string> = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+export function isFileEditToolName(toolName: string): boolean {
+  return FILE_EDIT_TOOL_NAMES.has(toolName);
+}
+
+export function editRuleFolder(ruleContent: unknown): string | null {
+  if (typeof ruleContent !== 'string') return null;
+  const folder = /^\/(\/(?!\/)(?:\\[\\*[\]]|[^\\*?[\]])+)\/\*\*$/.exec(ruleContent)?.[1];
+  return folder?.replace(/\\([\\*[\]])/g, '$1') ?? null;
+}
+
 export interface SessionPermissionScopeLabels {
   editFolder(path: string): string;
   readFolder(path: string): string;
@@ -12,8 +24,8 @@ function describeRule(rule: unknown, labels: SessionPermissionScopeLabels): stri
   const toolName = typeof rule.toolName === 'string' ? rule.toolName.trim() : '';
   if (!toolName) return null;
   const ruleContent = typeof rule.ruleContent === 'string' ? rule.ruleContent.trim() : '';
-  const folder = toolName === 'Edit' ? /^\/(\/.+)\/\*\*$/s.exec(ruleContent)?.[1] : undefined;
-  if (folder) return labels.editFolder(folder.replace(/\\([\\*[\]])/g, '$1'));
+  const folder = toolName === 'Edit' ? editRuleFolder(ruleContent) : null;
+  if (folder) return labels.editFolder(folder);
   return ruleContent ? `${toolName}(${ruleContent})` : toolName;
 }
 

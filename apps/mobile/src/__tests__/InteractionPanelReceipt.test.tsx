@@ -733,10 +733,14 @@ it.each([false, true])('names the folder a session approval opens with companion
   expect(host.querySelector('[data-testid="interaction.permission.sessionAllowScope"]')?.textContent).toContain('/repo/app');
 });
 
-it('submits the host-provided Codex session approval from the shared guest always-allow button', async () => {
-  const suggestions = [{ type: 'codexSessionApproval', destination: 'session' }];
+it.each([
+  ['Codex session approval', 'Shell', { command: 'git status' }, { type: 'codexSessionApproval', destination: 'session' }],
+  ['file edit folder', 'Write', { file_path: '/repo/a.ts' },
+    { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Edit', ruleContent: '//repo/**' }] }],
+])('submits the host-provided %s from the shared guest always-allow button', async (_label, toolName, input, suggestion) => {
+  const suggestions = [suggestion];
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
-    kind: 'permission', requestId, toolName: 'Shell', input: { command: 'git status' }, suggestions,
+    kind: 'permission', requestId, toolName, input, suggestions,
   } }]);
   await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
   resolveInteraction.mockResolvedValueOnce({ accepted: true });

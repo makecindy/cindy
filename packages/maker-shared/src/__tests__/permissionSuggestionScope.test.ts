@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { describeSessionPermissionScope as describeScope } from '../permissionSuggestionScope.js';
+import { describeSessionPermissionScope as describeScope, editRuleFolder, isFileEditToolName } from '../permissionSuggestionScope.js';
 
 const describeSessionPermissionScope = (suggestions: readonly unknown[]) => describeScope(suggestions, {
   editFolder: (path) => `edit ${path}`,
@@ -12,6 +12,23 @@ const sessionRule = (rules: unknown[]) => ({
   rules,
   behavior: 'allow',
   destination: 'session',
+});
+
+describe('editRuleFolder', () => {
+  it.each([
+    ['//repo/**', '/repo'],
+    ['//repo/app/\\[id\\]/a\\*b/c\\\\d/**', '/repo/app/[id]/a*b/c\\d'],
+    ['//资料/合同 (1)/**', '/资料/合同 (1)'],
+  ])('读出 %s 写明的文件夹', (rule, folder) => { expect(editRuleFolder(rule)).toBe(folder); });
+
+  it.each([undefined, '', '//**', '///**', '///repo/**', '/repo/**', '//repo', '//repo/*/**', '//repo/a?b/**', '//repo/[ab]/**', '~/repo/**'])(
+    '%s 没有写明一个具体文件夹', (rule) => { expect(editRuleFolder(rule)).toBeNull(); },
+  );
+
+  it('只把改文件的工具算作文件编辑', () => {
+    expect(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].every(isFileEditToolName)).toBe(true);
+    expect(['Bash', 'Read', 'mcp__files__Write', 'write'].some(isFileEditToolName)).toBe(false);
+  });
 });
 
 describe('describeSessionPermissionScope', () => {
