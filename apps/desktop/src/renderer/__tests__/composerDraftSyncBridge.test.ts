@@ -15676,4 +15676,158 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    'marked-replay-applied',
+    'marked-replay-rejected-draft',
+    'marked-replay-cleared',
+    'marked-replay-error',
+    'legacy-import-applied',
+  ] as const)(
+    'rechecks device target after reconciliation write awaits and hands off to remote: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `reconcile-target-after-await-${mode}`;
+      const now = Date.now();
+      const recoveredDoc = plainTextToComposerDocument('recovered remote body');
+      const isLegacy = mode === 'legacy-import-applied';
+      if (isLegacy) {
+        expect(writePersistedComposerDraft(ownerPrefix + sessionKey, recoveredDoc, now + 200)).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+          v: 1,
+          text: recoveredDoc,
+          updatedAt: now + 200,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      const file = { ...hostImage(), id: 'inflight-remote-file' };
+      const initialLocalDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: '',
+        attachments: [file],
+        revision: 2,
+        updatedAt: now,
+      };
+      let localHostRevision = 2;
+      const setTextStarted = Promise.withResolvers<void>();
+      const releaseSetText = Promise.withResolvers<void>();
+      const remoteHostState: { draft: ComposerDraftRecord | null; revision: number } = {
+        draft: null,
+        revision: 0,
+      };
+
+      localList.mockImplementation(async () => ({
+        revision: localHostRevision,
+        drafts: [initialLocalDraft],
+        clearedBySessionKey: {},
+      }));
+      localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+        if (mutation.op === 'importLegacy') {
+          return { applied: false, draft: null, revision: localHostRevision };
+        }
+        if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+          setTextStarted.resolve();
+          await releaseSetText.promise;
+          if (mode === 'marked-replay-error') {
+            throw new Error('local host write failed');
+          }
+          localHostRevision += 1;
+          if (mode === 'marked-replay-rejected-draft') {
+            return {
+              applied: false,
+              revision: localHostRevision,
+              draft: {
+                ...initialLocalDraft,
+                text: 'stale local peer text',
+                revision: localHostRevision,
+                updatedAt: now + 500,
+              },
+            };
+          }
+          if (mode === 'marked-replay-cleared') {
+            return {
+              applied: false,
+              revision: localHostRevision,
+              draft: null,
+              clearedAt: now + 500,
+            };
+          }
+          return {
+            applied: true,
+            revision: localHostRevision,
+            draft: {
+              ...initialLocalDraft,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              revision: localHostRevision,
+              updatedAt: Math.max(initialLocalDraft.updatedAt, mutation.updatedAt ?? now),
+            },
+          };
+        }
+        return { applied: true, draft: null, revision: localHostRevision };
+      });
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'setText' && mutation.sessionKey === sessionKey) {
+            remoteHostState.revision += 1;
+            remoteHostState.draft = {
+              sessionKey,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              attachments: remoteHostState.draft?.attachments ?? [],
+              revision: remoteHostState.revision,
+              updatedAt: mutation.updatedAt ?? now + 200,
+            };
+            return { applied: true, revision: remoteHostState.revision, draft: remoteHostState.draft };
+          }
+        }
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, revision: remoteHostState.revision, draft: remoteHostState.draft };
+        }
+        return { applied: true, revision: remoteHostState.revision, draft: remoteHostState.draft };
+      });
+
+      let resolvedRemoteDevice: string | null = null;
+      const bridge = createBridge({
+        isKnownLocalSession: (sid: string) => sid === sessionKey && resolvedRemoteDevice === null,
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemoteDevice : null),
+      });
+
+      const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+      await setTextStarted.promise;
+      resolvedRemoteDevice = 'mac-mini';
+      releaseSetText.resolve();
+      await hydrating;
+
+      await vi.waitFor(() => {
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([
+          {
+            localKey: sessionKey,
+            snapshot: {
+              deviceId: 'mac-mini',
+              sessionKey,
+              text: recoveredDoc,
+              dirtyText: true,
+            },
+          },
+        ]);
+      });
+      expect(activeText.get(sessionKey)).toEqual(recoveredDoc);
+
+      await bridge.markRemoteDeviceReconnected('mac-mini');
+      await vi.waitFor(() => {
+        expect(remoteHostState.draft?.text).toBe('recovered remote body');
+      });
+      expect(activeText.get(sessionKey)).toEqual(recoveredDoc);
+      expect(readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      if (isLegacy) {
+        expect(readPersistedComposerDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey)).toEqual([]);
+      }
+      bridge.resetForTest();
+    },
+  );
 });

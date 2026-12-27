@@ -3881,6 +3881,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               notifyUnreconciled(unreconciledEntries(), 'other');
               return 'stale';
             }
+            if (!isLocalProjection(entry.sessionId, key)) {
+              handoffReconciliationToRemote(entry);
+              remainingReconciliations.delete(entry);
+              continue;
+            }
             if (!setTextRes) {
               entry.onUnreconciled('other');
               preserveUnreconciledTextKeys.add(entry.sessionKey);
@@ -3979,6 +3984,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             if (staleSetText) {
               notifyUnreconciled(unreconciledEntries(), 'other');
               return 'stale';
+            }
+            if (!isLocalProjection(entry.sessionId, key)) {
+              handoffReconciliationToRemote(entry);
+              remainingReconciliations.delete(entry);
+              continue;
             }
             entry.onUnreconciled(missingHostDraftHandler(err) ? 'missing-handler' : 'other');
             preserveUnreconciledTextKeys.add(entry.sessionKey);
