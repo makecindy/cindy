@@ -3938,7 +3938,7 @@ async function applyGhostAssistantRenderCard(
     });
   });
   if (ownerStamp !== undefined && !isGhostOwnerStampCurrent(ownerStamp)) return;
-  trackCardPrRefs({ sessionId, callId: clientId, html: sanitized.html });
+  trackCardPrRefs({ sessionId, html: sanitized.html });
   broadcastGhostWindowPush(
     GHOST_CARD_UPDATED_CHANNEL,
     {

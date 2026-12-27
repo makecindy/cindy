@@ -15,6 +15,8 @@ import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { readShownCardMessageIds } from '../../git-context/shownCards';
 import * as dbClient from '../../localDb/client/current';
 import { runSessionImportTransaction } from '../../localDb/worker/opHandlers/sessionImportTx';
 import * as codexSessions from '../../maker-host/codex-local-sessions';
@@ -126,6 +128,37 @@ describe('foreign source adapters', () => {
         .toEqual([{ text: ordinary }, { text: '> 继续吗？\n\n继续' }]);
     } finally {
       discovery.mockRestore();
+      client.mockRestore();
+      db.close();
+    }
+  });
+
+  it('finds cards from the part of an import that was saved before it failed', async () => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    `);
+    let batches = 0;
+    const fake = {
+      drizzle: drizzle(db),
+      tx: async (_name: string, args: unknown) => {
+        if ((batches += 1) > 1) throw new Error('disk full');
+        return runSessionImportTransaction(db, args);
+      },
+    } as unknown as ReturnType<typeof dbClient.getDbClient>;
+    const client = vi.spyOn(dbClient, 'getDbClient').mockReturnValue(fake);
+    try {
+      const shown = () => readShownCardMessageIds(fake, 'session', null, () => true);
+      expect(await shown()).toEqual(new Map());
+      const sink = createMessageSink({ sessionId: 'session', agentKind: 'codex' });
+      await sink.push({ key: 'card', role: 'tool_result', content: { ok: true, xdt_card_id: 'card-imported' }, createdAt: 1 } as NormalizedMessage);
+      await sink.flush();
+      await sink.push({ key: 'rest', role: 'user', content: 'rest', createdAt: 2 });
+      await expect(sink.flush()).rejects.toThrow('disk full');
+      expect([...(await shown())!.keys()]).toEqual(['card-imported']);
+    } finally {
       client.mockRestore();
       db.close();
     }

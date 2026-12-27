@@ -40,6 +40,7 @@ import {
   startBotCanonicalRotationMaintenance,
   type BotCanonicalRotationPolicy,
 } from '../botCanonicalRotationCore.js';
+import { readShownCardMessageIds } from '../../../git-context/shownCards.js';
 import {
   BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES,
   buildBotNativeRotationHandoff,
@@ -1175,6 +1176,32 @@ describe('restoreRotatedBotCanonicalSessions', () => {
       expect(sqlite.prepare(`SELECT l.session_id, l.profile_version, s.permission_mode, s.sdk_session_id
         FROM bot_session_links l JOIN sessions s ON s.id = l.session_id WHERE l.bot_id = 'bot-legacy'`).all())
         .toEqual([{ session_id: 'sess-1', profile_version: 2, permission_mode: 'ask', sdk_session_id: null }]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('finds cards shown in the messages that a restore moves back into the companion task', async () => {
+    const { sqlite, client } = createFixtureDb();
+    try {
+      seedCompanion(sqlite, { botId: 'bot-cards', sessionId: 'old', createdAt: 1_000, lastActivityAt: 1_000, messageCount: 0 });
+      sqlite.exec(`
+        UPDATE sessions SET status = 'archived' WHERE id = 'old';
+        UPDATE bot_session_links SET role = 'history', archived_at = 2000 WHERE session_id = 'old';
+        UPDATE bot_profiles SET canonical_session_id = 'new' WHERE id = 'bot-cards';
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('new', 'active', 3000, 3000);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+          VALUES ('new', 'bot-cards', 'new', 'canonical', 3000, NULL);
+        INSERT INTO bot_lifecycle_events VALUES
+          ('ev-new', 'bot-cards', 'new', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 3000);
+        INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+          VALUES ('moved', 'moved', 'new', 'tool_result', '{"ok":true,"xdt_card_id":"card-moved"}', 3100);
+      `);
+      const shown = () => readShownCardMessageIds(client, 'old', null, () => true);
+      expect(await shown()).toEqual(new Map());
+      const ports = { ...idleRestorePorts(), client, assertCurrent: () => {}, closeSession: async () => {}, now: () => 9_000 };
+      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
+      expect(await shown()).toEqual(new Map([['card-moved', new Set(['moved'])]]));
     } finally {
       sqlite.close();
     }
