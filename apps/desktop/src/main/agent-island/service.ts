@@ -455,7 +455,10 @@ export class AgentIslandService {
     refresh: () => { this.collectTaskOverview(Date.now(), { loadMissing: false }); },
     onChanged: () => this.notifyTaskOverview(),
     onReadFailed: (error, detail) => log.warn('session inbox facts load failed', { ...detail, error: describeErrorChain(error) }),
-    onReadRecovered: (detail) => log.info('session inbox facts load recovered', detail),
+    onReadRecovered: (detail) => {
+      log.info('session inbox facts load recovered', detail);
+      this.notifyTaskOverview();
+    },
   });
   private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private sidebarVisibility: {

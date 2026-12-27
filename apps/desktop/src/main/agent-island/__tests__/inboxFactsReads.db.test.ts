@@ -239,6 +239,19 @@ describe('inbox facts reads under database load', () => {
     expect(sent).toBeLessThanOrEqual(20);
   });
 
+  it('asks for a fresh overview once the database recovers, even if the facts did not change', async () => {
+    await loadAll();
+    refuse = true;
+    service.handleScheduleEvent({ type: 'changed', scheduleId: 'schedule' });
+    unread();
+    await vi.advanceTimersByTimeAsync(0);
+    const changed = vi.fn(() => { service.getLocalTaskOverview(); });
+    service.subscribeTaskOverview(changed);
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(changed).toHaveBeenCalledOnce();
+  });
+
   it('reads again after the database is reinstalled for the same account', async () => {
     await loadAll();
     expect(unread()).toBe(TASKS);
