@@ -2118,6 +2118,30 @@ it('restores the chosen publish scope when the phone panel remounts and clears i
   expect(readPluginPublishDraft('s1', requestId)).toBeUndefined();
 });
 
+it.each([true, false])('closes a publish card on an accepted receipt without a dismissal push (confirmed=%s)', async confirmed => {
+  const item = { request: {
+    requestId, kind: 'plugin_publish_confirm',
+    facts: { orgSlug: 'acme', orgName: 'Acme', ghostId: 'p4pr', name: 'P4PR', version: '1.0.6', sizeBytes: 512 },
+    audience: { kind: 'locked' },
+  } };
+  remoteSessionStore.setPendingInteractions('s1', [item]);
+  await import('@/session/PluginPublishConfirmCard');
+  await act(async () => root.render(<Harness />));
+  const submit = async () => {
+    if (confirmed) return click('interaction.publish.confirm');
+    const cancel = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'interaction.pluginPublish.cancel');
+    await act(async () => cancel!.click());
+  };
+  resolveInteraction.mockResolvedValueOnce({ accepted: false }).mockResolvedValueOnce({ accepted: true });
+  await submit();
+  expect(host.querySelector('[data-testid="interaction.publish.confirm"]')).not.toBeNull();
+  await submit();
+  expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, { sessionId: 's1', kind: item.request.kind, confirmed });
+  expect(host.querySelector('[data-testid="interaction.publish.confirm"]')).toBeNull();
+  await act(async () => remoteSessionStore.applyInteractionRequest('s1', item));
+  expect(remoteSessionStore.getPendingInteractions('s1')).toEqual([]);
+});
+
 it('clears only the matching publish draft on desktop dismissal or an authoritative pending snapshot', () => {
   const draft = { mode: 'matchAny' as const, departmentIds: [], members: [], emails: ['dev@example.test'], roles: [] };
   savePluginPublishDraft('s1', 'settled', draft);

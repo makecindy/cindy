@@ -15777,9 +15777,9 @@
         "allowMemberInvites": "許諸成員邀友",
         "allowMemberInvitesHint": "啟之，已入群者皆可邀友。唯群主與管理員可改。",
         "allowMemberMentionAll": "許諸眾 @所有人",
-        "allowMemberMentionAllHint": "啟之，諸眾皆可 @所有人；閉則惟群主與管理員可用。唯群主與管理員可改。",
+        "allowMemberMentionAllHint": "@諸人 惟告人，不及同伴。啟之，諸眾皆可 @諸人；閉則惟群主與管理員可用。唯群主與管理員可改。",
         "allowMentionAllBots": "許 @諸同伴",
-        "allowMentionAllBotsHint": "唯群主可改。諸同伴或皆回覆，大群宜慎啟之。此開關不涉 AI 代答。"
+        "allowMentionAllBotsHint": "啟之，可於輸入框 @ 選單另選「諸同伴」。唯群主可改。諸同伴或皆回覆，大群宜慎啟之。此開關不涉 AI 代答。"
       },
       "errors": {
         "memberLimit": "群議須 2–6 位同伴",
@@ -25883,6 +25883,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "模型重複呼叫同一工具 {{count}} 次，Cindy 已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
       "toolUseLoopDetectedPingPongWithCount": "模型於數工具呼叫間往復循環，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
       "toolUseLoopDetectedRotationWithCount": "模型輪轉呼叫數工具不休，Cindy 察此輪已呼叫 {{count}} 次，遂止之。遣新訊即可續之。",
+      "toolUseLoopDetectedDetailTool": "失效工具：{{tool}}",
+      "toolUseLoopDetectedDetailCode": "錯誤碼：{{code}}",
+      "toolUseLoopDetectedDetailMissing": "所缺參數：{{keys}}",
       "credentialSaveFailed": "憑證未存，請重試"
     },
     "validation": {

@@ -20600,11 +20600,14 @@ describe('Bot subscription startup admission', () => {
     });
     h.sendToAgent.mockImplementation(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
     const botFallbackInputs = new WeakSet<object>();
-    const fallback = vi.fn(async (_sid: string, _episode: number, _token: number, _required: boolean, current: () => boolean) => {
-      if (!current()) return { session: null, outcome: 'superseded' as const };
+    const fallback = vi.fn(async (_sid: string, _episode: number, _token: number, _required: boolean, current: () => boolean): Promise<{
+      session: null;
+      outcome: 'superseded' | 'switched' | 'exhausted' | 'failed';
+    }> => {
+      if (!current()) return { session: null, outcome: 'superseded' };
       backup = true;
       h.setAgentKind(routed?.fallbackEngine ?? 'codex');
-      return { session: null, outcome: 'switched' as const };
+      return { session: null, outcome: 'switched' };
     });
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: mocks.logger, random: () => 0.5 });
     const book = new AutoResumeBookkeeping({
@@ -20627,6 +20630,7 @@ describe('Bot subscription startup admission', () => {
       getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       rearmScheduledModelPreparation: (id, item) => schedulerBridge.rearmModelPreparation(id, item),
+      onScheduledStartupRejected: (id, item, message) => schedulerBridge.rejectStartup(id, item, message),
       maybeApplySessionRuntimeFallback: fallback, pendingSessionRuntimeFallbackRebuilds: new Set<Session>(),
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
       pendingSchedulerAutoResumeRunBySession: recoveryWiring.pending, notifySchedulerAutoResumeFailed: vi.fn(),
@@ -20785,6 +20789,49 @@ describe('Bot subscription startup admission', () => {
           expect(h.schedulerBridge.isPromptTracked(h.sid, h.item.clientId)).toBe(false);
         }
         expect(h.networkRecovery).not.toHaveBeenCalled();
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it.each(['exhausted', 'failed'] as const)(
+    'settles a queued scheduled Codex model rejection when fallback is %s', async outcome => {
+      vi.useFakeTimers();
+      try {
+        const rpc = new AppServerResponseError('thread/start', {
+          code: -32000,
+          message: 'unexpected status 404: {"error":{"code":"model_not_found"}}',
+        });
+        const cause = new Error(`Failed to start Codex thread: ${rpc.message}`, { cause: rpc });
+        const failure = new AgentStartupStoppedError(cause);
+        const h = startupHarness(false, false, false, false, { failure, fallbackEngine: 'pi' });
+        h.fallback.mockImplementation(async (_sid, _episode, _token, _required, current) => {
+          if (!current()) return { session: null, outcome: 'superseded' as const };
+          return { session: null, outcome };
+        });
+        h.item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'run' };
+        h.item.createOpts.agentKind = 'codex';
+        const accepted = vi.fn();
+        const failed = vi.fn();
+        const accept = h.schedulerBridge.trackPrompt(h.item.clientId, {
+          sessionId: h.sid, origin: h.item.origin, text: h.item.text, persistedContent: h.item.text,
+          explicitModelRoute: false, onAccepted: accepted, onPersistedFailure: failed,
+        });
+        h.onAcceptedQueuedMessage.mockImplementation(async () => { await accept(); });
+        h.coordinator.enqueue(h.sid, h.item);
+        await flush();
+        await h.sendToAgent.mock.results[0].value;
+        await vi.advanceTimersByTimeAsync(120_000);
+        await flush();
+        expect(h.fallback).toHaveBeenCalledOnce();
+        expect(h.session.send).not.toHaveBeenCalled();
+        expect(accepted).not.toHaveBeenCalled();
+        expect(h.networkRecovery).not.toHaveBeenCalled();
+        expect(failed).toHaveBeenCalledTimes(1);
+        expect(failed.mock.calls[0][0]).toContain(rpc.detail);
+        expect(failed.mock.calls[0][1]).toBe(false);
+        expect(h.schedulerBridge.isPromptTracked(h.sid, h.item.clientId)).toBe(false);
+        expect(h.schedulerBridge.hasQueuedPrompt(h.sid, 'daily')).toBe(false);
+        expect(h.coordinator.getProjection(h.sid).pendingQueue).toEqual([]);
       } finally { vi.useRealTimers(); }
     },
   );

@@ -15830,9 +15830,9 @@
         "allowMemberInvites": "Izinkan semua anggota mengundang teman",
         "allowMemberInvitesHint": "Saat aktif, semua anggota yang sudah bergabung bisa mengundang teman. Hanya pemilik grup dan admin yang bisa mengubahnya.",
         "allowMemberMentionAll": "Izinkan semua anggota @everyone",
-        "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
+        "allowMemberMentionAllHint": "@Semua orang hanya menyebut anggota manusia. Saat aktif, semua anggota bisa @Semua orang; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
         "allowMentionAllBots": "Izinkan @semua Rekan",
-        "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
+        "allowMentionAllBotsHint": "Setelah diaktifkan, kamu bisa memilih “Semua Rekan” secara terpisah di menu @ pada kolom pesan. Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
       },
       "errors": {
         "memberLimit": "Satu grup butuh 2–6 Rekan",
@@ -25984,6 +25984,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Model memanggil tool yang sama {{count}} kali, jadi Cindy menghentikan giliran ini untuk menghindari perulangan tanpa henti. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedPingPongWithCount": "Model berputar di antara beberapa panggilan tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
       "toolUseLoopDetectedRotationWithCount": "Model terus bergantian memanggil beberapa tool, jadi Cindy menghentikan giliran ini setelah mendeteksi {{count}} panggilan. Kirim pesan baru untuk melanjutkan.",
+      "toolUseLoopDetectedDetailTool": "Alat yang gagal: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Kode kesalahan: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Parameter yang hilang: {{keys}}",
       "credentialSaveFailed": "Kredensial Bot tidak dapat disimpan. Coba lagi."
     },
     "validation": {

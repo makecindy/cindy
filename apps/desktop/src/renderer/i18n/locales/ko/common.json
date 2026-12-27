@@ -15777,9 +15777,9 @@
         "allowMemberInvites": "모든 멤버의 친구 초대 허용",
         "allowMemberInvitesHint": "켜면 참여 중인 모든 멤버가 친구를 초대할 수 있습니다. 그룹 소유자와 관리자만 변경할 수 있습니다.",
         "allowMemberMentionAll": "모든 멤버의 @모두 멘션 허용",
-        "allowMemberMentionAllHint": "켜면 모든 멤버가 @모두를 사용할 수 있고, 꺼져 있으면 그룹 소유자와 관리자만 사용할 수 있습니다. 그룹 소유자와 관리자만 변경할 수 있습니다.",
+        "allowMemberMentionAllHint": "@모두는 사람인 멤버만 멘션합니다. 켜면 모든 멤버가 @모두를 사용할 수 있고, 꺼져 있으면 그룹 소유자와 관리자만 사용할 수 있습니다. 그룹 소유자와 관리자만 변경할 수 있습니다.",
         "allowMentionAllBots": "모든 동반자 멘션 허용",
-        "allowMentionAllBotsHint": "그룹 소유자만 변경할 수 있습니다. 모든 동반자가 답할 수 있으므로 큰 그룹에서는 신중하게 켜세요. 본인을 대신하는 AI 답변에는 영향을 주지 않습니다."
+        "allowMentionAllBotsHint": "이 설정을 켜면 입력창의 @ 메뉴에서 ‘모든 동반자’를 따로 선택할 수 있습니다. 그룹 소유자만 변경할 수 있습니다. 모든 동반자가 답할 수 있으므로 큰 그룹에서는 신중하게 켜세요. 본인을 대신하는 AI 답변에는 영향을 주지 않습니다."
       },
       "errors": {
         "memberLimit": "그룹 채팅에는 동반자가 2~6명 필요합니다",
@@ -25883,6 +25883,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "모델이 동일한 도구 호출을 {{count}}회 반복하여 무한 루프를 막기 위해 이번 턴을 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedPingPongWithCount": "모델이 여러 도구 호출 사이를 오가며 반복하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetectedRotationWithCount": "모델이 여러 도구 호출을 계속 순환하여 이번 턴에서 {{count}}회의 호출을 감지한 뒤 중단했습니다. 새 메시지를 보내 계속할 수 있습니다.",
+      "toolUseLoopDetectedDetailTool": "실패한 도구: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "오류 코드: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "누락된 매개변수: {{keys}}",
       "credentialSaveFailed": "봇 자격 증명을 저장하지 못했습니다. 다시 시도하세요."
     },
     "validation": {

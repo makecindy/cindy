@@ -15880,9 +15880,9 @@
         "allowMemberInvites": "Alle Mitglieder dürfen Freunde einladen",
         "allowMemberInvitesHint": "Wenn aktiviert, dürfen alle beigetretenen Mitglieder Freunde einladen. Nur Gruppeninhaber und Admins können dies ändern.",
         "allowMemberMentionAll": "Allen Mitgliedern @Alle erlauben",
-        "allowMemberMentionAllHint": "Wenn aktiviert, können alle Mitglieder @Alle verwenden; sonst nur Gruppeninhaber und Admins. Nur Gruppeninhaber und Admins können dies ändern.",
+        "allowMemberMentionAllHint": "@Alle spricht nur menschliche Mitglieder an. Wenn aktiviert, können alle Mitglieder @Alle verwenden; sonst nur Gruppeninhaber und Admins. Nur Gruppeninhaber und Admins können dies ändern.",
         "allowMentionAllBots": "@Alle Freunde erlauben",
-        "allowMentionAllBotsHint": "Nur der Gruppeninhaber kann dies ändern. Alle Freunde können antworten; in großen Gruppen mit Bedacht verwenden. KI-Antworten in deinem Namen sind davon unabhängig."
+        "allowMentionAllBotsHint": "Nach dem Aktivieren kannst du „Alle Freunde“ im @-Menü des Eingabefelds separat auswählen. Nur der Gruppeninhaber kann dies ändern. Alle Freunde können antworten; in großen Gruppen mit Bedacht verwenden. KI-Antworten in deinem Namen sind davon unabhängig."
       },
       "errors": {
         "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -26059,6 +26059,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "Das Modell hat denselben Tool-Aufruf {{count}} Mal wiederholt. Cindy hat diese Runde gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
       "toolUseLoopDetectedPingPongWithCount": "Das Modell hat wiederholt zwischen Tool-Aufrufen gewechselt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
       "toolUseLoopDetectedRotationWithCount": "Das Modell hat Tool-Aufrufe wiederholt im Kreis ausgeführt. Cindy hat diese Runde nach {{count}} erkannten Aufrufen in der Schleife gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
+      "toolUseLoopDetectedDetailTool": "Fehlgeschlagenes Tool: {{tool}}",
+      "toolUseLoopDetectedDetailCode": "Fehlercode: {{code}}",
+      "toolUseLoopDetectedDetailMissing": "Fehlende Parameter: {{keys}}",
       "credentialSaveFailed": "Bot-Zugangsdaten konnten nicht gespeichert werden. Bitte erneut versuchen."
     },
     "validation": {

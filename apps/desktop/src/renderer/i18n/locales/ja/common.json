@@ -15777,9 +15777,9 @@
         "allowMemberInvites": "全メンバーによる友達の招待を許可",
         "allowMemberInvitesHint": "オンにすると、参加済みの全メンバーが友達を招待できます。変更できるのはグループオーナーと管理者のみです。",
         "allowMemberMentionAll": "すべてのメンバーに @全員 を許可",
-        "allowMemberMentionAllHint": "オンにすると全メンバーが @全員 を使用でき、オフのときはグループオーナーと管理者のみ使用できます。変更できるのはグループオーナーと管理者のみです。",
+        "allowMemberMentionAllHint": "@全員 の対象は人間のメンバーだけです。オンにすると全メンバーが @全員 を使用でき、オフのときはグループオーナーと管理者のみ使用できます。変更できるのはグループオーナーと管理者のみです。",
         "allowMentionAllBots": "すべての仲間への @ を許可",
-        "allowMentionAllBotsHint": "変更できるのはグループ所有者のみです。すべての仲間が返信する可能性があるため、大人数のグループでは慎重に有効にしてください。AI代理返信には影響しません。"
+        "allowMentionAllBotsHint": "オンにすると、入力欄の @ メニューから「すべての仲間」を個別に選べます。変更できるのはグループ所有者のみです。すべての仲間が返信する可能性があるため、大人数のグループでは慎重に有効にしてください。AI代理返信には影響しません。"
       },
       "errors": {
         "memberLimit": "グループチャットには仲間が 2〜6 人必要です",
@@ -25883,6 +25883,9 @@
       "toolUseLoopDetectedConsecutiveWithCount": "モデルが同じツール呼び出しを {{count}} 回繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedPingPongWithCount": "モデルがツール呼び出しの間を行き来するループを続けたため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
       "toolUseLoopDetectedRotationWithCount": "モデルが複数のツール呼び出しを順番に繰り返したため、このターンで {{count}} 回の呼び出しを検出した時点で停止しました。新しいメッセージを送信して続行できます。",
+      "toolUseLoopDetectedDetailTool": "失敗したツール：{{tool}}",
+      "toolUseLoopDetectedDetailCode": "エラーコード：{{code}}",
+      "toolUseLoopDetectedDetailMissing": "不足しているパラメーター：{{keys}}",
       "credentialSaveFailed": "ボットの認証情報を保存できませんでした。もう一度お試しください。"
     },
     "validation": {
