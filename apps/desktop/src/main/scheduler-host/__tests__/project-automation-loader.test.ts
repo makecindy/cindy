@@ -486,6 +486,41 @@ describe('project schedule import with an existing binding', () => {
     });
   });
 
+  it.each([
+    { name: 'with its own model settings', overrides: {} },
+    { name: 'following its teammate model', overrides: { followTeammateModel: true } },
+  ])('keeps an unchanged script task $name while another task is edited', async ({ overrides }) => {
+    let routeAvailable = true;
+    await withConcurrentProject(async ({ dir, loader, scheduler, stored }) => {
+      const daily = projectConfig(overrides);
+      await writeConfig(dir, [daily, other]);
+      await loader.reconcile(dir);
+      const id = [...stored.values()].find((s) => s.projectConfigId === 'daily')!.id;
+      const scriptConfig = { command: 'node check.js', capabilities: [] };
+      await scheduler.update(id, { executionMode: 'script', scriptConfig });
+      const blank = { ...daily, prompt: '   ' };
+      await writeConfig(dir, [blank, other]);
+      expect(await loader.reconcile(dir)).toMatchObject({ updated: 1 });
+
+      routeAvailable = false;
+      await writeConfig(dir, [blank, { ...other, prompt: 'Updated' }]);
+      expect(await loader.reconcile(dir)).toMatchObject({ updated: 1 });
+      expect(stored.get(id)).toMatchObject({ executionMode: 'script', scriptConfig, prompt: '   ' });
+
+      const before = structuredClone(stored);
+      await writeConfig(dir, [blank, { ...other, prompt: '   ' }]);
+      await expect(loader.reconcile(dir)).rejects.toMatchObject({
+        code: 'INVALID_PARAMS', message: expect.stringMatching(/^other: .*prompt is required/),
+      });
+      expect(stored).toEqual(before);
+    }, {
+      realFiles: true,
+      validateSchedule: async (_, config) => {
+        if (!routeAvailable && config.followTeammateModel) throw new Error('model route unavailable');
+      },
+    });
+  });
+
   it('asks the Host about the folder before a batch that only removes tasks', async () => {
     let allowed = true;
     const workspace = vi.fn(async () => {

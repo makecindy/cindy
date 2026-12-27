@@ -244,8 +244,10 @@ export class ProjectAutomationLoader {
             await this.deps.scheduler.preflightProjectSchedule(change, byConfigId.get(config.id));
           } else {
             const input = scheduleConfigToCreateInput(config, workingDir, this.deps.supportsDesktopNotification);
-            validateProjectScheduleInput({ ...input, targetSessionId: byConfigId.get(config.id)?.targetSessionId });
-            if (config.followTeammateModel === true && !config.model?.trim()) {
+            const current = byConfigId.get(config.id);
+            validateProjectScheduleInput({ ...input, targetSessionId: current?.targetSessionId,
+              executionMode: current?.executionMode, scriptConfig: current?.scriptConfig });
+            if (current?.executionMode !== 'script' && config.followTeammateModel === true && !config.model?.trim()) {
               hostChecked = true;
               await this.deps.validateSchedule?.(input, config);
             }
