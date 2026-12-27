@@ -1262,6 +1262,15 @@ it('reports a Pi subscription catalog miss when discovery contracts during start
     expect(visible()).toContain(model);
     expect(native()).not.toContain(model);
     expect(native()).toContain('chatgpt/gpt-6.2-sol');
+    for (const sessionId of ['pi-pool', 'pi-pool-new']) {
+      await expect.soft(agent.startSession({ sessionId, workingDir: process.cwd(), providerId, model }))
+        .rejects.toMatchObject({
+          name: 'AgentStartupStoppedError',
+          message: `Model '${model}' is unavailable in the current Pi catalog.`,
+        });
+    }
+    expect(resolvePiNativeProviders).toHaveBeenCalledOnce();
+    expect(visible()).toContain(model);
     expect(getState).not.toHaveBeenCalled();
   } finally {
     setSubscriptionPoolProviders([]);
