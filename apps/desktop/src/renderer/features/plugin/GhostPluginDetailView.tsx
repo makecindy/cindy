@@ -585,11 +585,12 @@ export function GhostPluginDetailView({
                   />
                 </div>
               ) : null}
-              {ghost?.manifest.fileOpener ? (
+              {ghost?.manifest.fileOpener && ghost.approval.state === 'approved' && ghost.approvedFileOpenerExtensions?.length ? (
                 <PluginFileOpenerSwitch
+                  key={JSON.stringify([detail.id, ghost.approvedFileOpenerExtensions])}
                   ghostId={detail.id}
                   name={detail.name}
-                  extensions={ghost.manifest.fileOpener.extensions}
+                  extensions={ghost.approvedFileOpenerExtensions}
                   surfaceClassName={DETAIL_SURFACE_CLASS}
                 />
               ) : null}

@@ -1,12 +1,14 @@
 import type { OpenPathResult, TaskEditor } from '../shared/openPathResult';
 
 export async function invokeOpenPath(
-  invoke: (channel: string, target: string, editor?: TaskEditor) => Promise<OpenPathResult>,
+  invoke: (channel: string, target: string, editor?: TaskEditor, intent?: 'system') => Promise<OpenPathResult>,
   target: string,
   editor?: TaskEditor,
+  intent?: 'system',
 ): Promise<OpenPathResult> {
   try {
     if (editor !== undefined) return await invoke('shell:open-path', target, editor);
+    if (intent === 'system') return await invoke('shell:open-path', target, undefined, intent);
     return await invoke('shell:open-path', target);
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);

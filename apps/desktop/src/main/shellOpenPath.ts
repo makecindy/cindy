@@ -11,6 +11,24 @@ import { isCindyPackageFilePath } from '../shared/cindyFile';
 import { stripWindowsDriveUriSlash } from '../shared/pathText';
 import { isTaskEditor, type OpenPathResult, type TaskEditor } from '../shared/openPathResult';
 
+export async function openResolvedFile(
+  filePath: string,
+  pluginPath: string | null,
+  intent: unknown,
+  isCurrent: () => boolean,
+  tryPlugin: (path: string, isCurrent: () => boolean) => Promise<{ handled: boolean }>,
+  openSystem: (path: string) => Promise<string>,
+): Promise<OpenPathResult> {
+  if (!isCurrent()) return { success: false, error: 'App session changed' };
+  if (pluginPath && intent !== 'system') {
+    const routed = await tryPlugin(pluginPath, isCurrent);
+    if (!isCurrent()) return { success: false, error: 'App session changed' };
+    if (routed.handled) return { success: true };
+  }
+  const error = await openSystem(filePath);
+  return error ? { success: false, error } : { success: true };
+}
+
 const EDITOR_BUNDLES: Record<TaskEditor, string> = {
   vscode: 'com.microsoft.VSCode',
   cursor: 'com.todesktop.230313mzl4w4u92',

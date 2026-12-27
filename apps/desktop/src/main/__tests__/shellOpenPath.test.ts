@@ -9,12 +9,40 @@ vi.mock('electron', () => ({
 
 const {
   isLocalOriginalFile,
+  openResolvedFile,
   openTaskDirectoryInEditor,
   resolveChatFileForReveal,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
 } = await import('../shellOpenPath.js');
+
+describe('openResolvedFile', () => {
+  it.each([
+    ['system', '/file', true, 0, 1],
+    [undefined, null, true, 0, 1],
+    [undefined, '/file', true, 1, 0],
+    [undefined, '/file', false, 1, 1],
+  ] as const)('routes intent %s and candidate %s with handled=%s once', async (intent, path, handled, attempts, opens) => {
+    const plugin = vi.fn(async () => ({ handled }));
+    const system = vi.fn(async () => '');
+    expect(await openResolvedFile('/file', path, intent, () => true, plugin, system)).toEqual({ success: true });
+    expect(plugin).toHaveBeenCalledTimes(attempts);
+    expect(system).toHaveBeenCalledTimes(opens);
+  });
+
+  it('reports system errors and never falls back after an account change', async () => {
+    const plugin = async () => ({ handled: false });
+    const system = vi.fn(async () => 'No app');
+    const current = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    expect(await openResolvedFile('/file', '/file', undefined, current, plugin, system)).toEqual({
+      success: false, error: 'App session changed',
+    });
+    expect(system).not.toHaveBeenCalled();
+    expect(await openResolvedFile('/file', '/file', 'system', () => true, plugin, system))
+      .toEqual({ success: false, error: 'No app' });
+  });
+});
 
 describe('openTaskDirectoryInEditor', () => {
   function setup() {

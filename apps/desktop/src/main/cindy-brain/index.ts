@@ -627,7 +627,7 @@ import { resolveCachedGhostRepoRoot, type GhostRepoRootCacheEntry } from './repo
 import { peekPendingCindyInstall } from './openFileInstall.js';
 import { GhostRuntime } from './runtime/GhostRuntime.js';
 import { GhostFileOpenerSlot, type GhostFileOpenOutcome } from './fileOpenerSlot.js';
-import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled } from './fileOpenerPrefs.js';
+import { isPluginFileOpenerEnabled, setPluginFileOpenerEnabled, snapshotFileOpeners } from './fileOpenerPrefs.js';
 import {
   electronSandboxAdapter,
   ensureGhostProtocolRegistered,
@@ -1776,7 +1776,7 @@ function getGhostFileOpenerSlot(): GhostFileOpenerSlot {
       isCurrent: (ghost) => {
         const id = installedGhostStoragePart(ghost);
         const current = findGhostForInstanceId(id);
-        return current?.enabled === true && isPluginFileOpenerEnabled(id) &&
+        return current?.enabled === true &&
           ghostInstallApprovalToken(current.approval) === ghostInstallApprovalToken(ghost.approval);
       },
       send: (id, payload) => sendToGhostLogic(id, payload),
@@ -2498,6 +2498,7 @@ export function getGhostManager(): GhostManager {
       getListIds: () => listBuiltinSeedIds,
     });
     managerSingleton = new GhostManager({
+      snapshotFileOpeners,
       getRootDir: brainRootDir,
       getRootDirForRead: () => brainRootCache?.ownerScopeKey === activeOwnerScopeKey() ? brainRootCache.rootDir : null,
       getStateDir: () => ownerScopedUserDataPath('ghost-install-state'),
@@ -11449,17 +11450,25 @@ export function registerGhostIpc(
     } finally { leaveWriter(); }
   });
 
+  const fileOpenerState = (id: string) => ({
+    declared: true,
+    enabled: isPluginFileOpenerEnabled(id, 'manual'),
+    automatic: isPluginFileOpenerEnabled(id, 'automatic'),
+  });
   ipcMain.handle('ghosts:file-opener:get', (event, ghostId: unknown) => {
     assertTrustedAppRendererEvent(event);
     if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
       throwIpcError('INVALID_PARAMS', 'ghostId must be a non-empty string');
     }
     const ghost = findGhostForInstanceId(ghostId);
-    if (!ghost?.approvedFileOpenerExtensions?.length) return { declared: false, enabled: false };
-    return { declared: true, enabled: isPluginFileOpenerEnabled(installedGhostStoragePart(ghost)) };
+    if (ghost?.approval.state !== 'approved' || !ghost.approvedFileOpenerExtensions?.length) {
+      return { declared: false, enabled: false, automatic: false };
+    }
+    return fileOpenerState(installedGhostStoragePart(ghost));
   });
-  ipcMain.handle('ghosts:file-opener:set', async (event, ghostId: unknown, enabled: unknown) => {
+  ipcMain.handle('ghosts:file-opener:set', async (event, ghostId: unknown, enabled: unknown, mode: unknown = 'manual') => {
     assertTrustedAppRendererEvent(event);
+    if (mode !== 'manual' && mode !== 'automatic') throwIpcError('INVALID_PARAMS', 'Invalid opener mode');
     const owner = captureGhostMutationOwner();
     if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
       throwIpcError('INVALID_PARAMS', 'ghostId must be a non-empty string');
@@ -11468,18 +11477,19 @@ export function registerGhostIpc(
     const release = beginGhostMutation(owner);
     try {
       const ghost = findGhostForInstanceId(ghostId);
-      if (!ghost?.approvedFileOpenerExtensions?.length) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+      if (ghost?.approval.state !== 'approved' || !ghost.approvedFileOpenerExtensions?.length) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
       const storagePart = installedGhostStoragePart(ghost);
       const assertWritable = () => {
         if (!isSameGhostMutationOwner(owner)) throwIpcError('OWNER_CHANGED', 'Active account changed');
         const current = findGhostForInstanceId(ghostId);
-        if (!current?.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
+        if (current?.approval.state !== 'approved' || !current.approvedFileOpenerExtensions?.length || installedGhostStoragePart(current) !== storagePart) {
           throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
         }
       };
-      await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable);
+      await getGhostManager().prepareFileOpenerPreferences();
+      await setPluginFileOpenerEnabled(storagePart, enabled, assertWritable, mode);
       assertWritable();
-      return { declared: true, enabled };
+      return fileOpenerState(storagePart);
     } finally {
       release();
     }

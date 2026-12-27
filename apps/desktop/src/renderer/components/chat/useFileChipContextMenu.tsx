@@ -251,7 +251,7 @@ export function useFileChipContextMenu({
       }
       return;
     }
-    const res = await window.electronAPI.openPath(abs);
+    const res = await window.electronAPI.openPath(abs, undefined, 'system');
     if (shouldShowOpenPathError(res))
       toast.error(res.error ?? t('chat.markdownRenderer.openWithAppFailed'));
   }
@@ -264,6 +264,11 @@ export function useFileChipContextMenu({
   const onContextMenu = (e: React.MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
+    if (e.ctrlKey && e.button === 0 && e.buttons === 1 && !remoteOrigin &&
+        sidebarFileBrowserKind === 'file' && !canOpenInBrowser) {
+      void handleOpenWithDefault().catch(() => toast.error(t('chat.markdownRenderer.openWithAppFailed')));
+      return;
+    }
     const { x, y } = linkMenuPosition(e as React.MouseEvent<HTMLElement>);
     openAt(x, y, e.currentTarget as HTMLElement);
   };
