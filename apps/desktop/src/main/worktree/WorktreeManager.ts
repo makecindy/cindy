@@ -1438,7 +1438,15 @@ interface ActiveBackgroundCheckout {
   done: Promise<void>;
 }
 
+interface ActiveBackgroundCheckoutRetry {
+  path: string;
+  done: Promise<void>;
+  outcome: 'pending' | 'succeeded' | 'failed' | 'aborted';
+  error?: unknown;
+}
+
 const activeBackgroundCheckouts = new Map<string, ActiveBackgroundCheckout>();
+const activeBackgroundCheckoutRetries = new Map<string, ActiveBackgroundCheckoutRetry>();
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -1447,12 +1455,33 @@ function createAbortError(reason?: unknown): Error {
   return err;
 }
 
+async function awaitWithAbortSignal(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await promise;
+    return;
+  }
+  if (signal.aborted) throw createAbortError(signal.reason);
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(createAbortError(signal.reason));
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 export function hasActiveBackgroundCheckout(sessionId: string): boolean {
-  return activeBackgroundCheckouts.has(sessionId);
+  return activeBackgroundCheckouts.has(sessionId) || activeBackgroundCheckoutRetries.has(sessionId);
 }
 
 export async function awaitBackgroundCheckout(sessionId: string): Promise<void> {
   await activeBackgroundCheckouts.get(sessionId)?.done;
+  await activeBackgroundCheckoutRetries.get(sessionId)?.done;
 }
 
 async function retryBackgroundCheckout(
@@ -1542,41 +1571,74 @@ export async function ensureBackgroundCheckoutReady(
   signal?: AbortSignal,
   readOptions: { assertWriteAllowed?: () => void; localTurnDir?: string } = {},
 ): Promise<void> {
-  if (signal?.aborted) throw createAbortError(signal.reason);
-  const active = activeBackgroundCheckouts.get(sessionId);
-  const meta = active ? null : readAfterWait(sessionId, readOptions);
-  if (readOptions.localTurnDir) {
-    const root = pathKey(active?.path ?? meta?.path);
-    if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
-  }
-  if (!active) {
+  for (;;) {
+    if (signal?.aborted) throw createAbortError(signal.reason);
+    const active = activeBackgroundCheckouts.get(sessionId);
+    if (active) {
+      if (readOptions.localTurnDir) {
+        const root = pathKey(active.path);
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+      }
+      await awaitWithAbortSignal(active.promise, signal);
+      return;
+    }
+    const inFlightRetry = activeBackgroundCheckoutRetries.get(sessionId);
+    if (inFlightRetry) {
+      if (readOptions.localTurnDir) {
+        const root = pathKey(inFlightRetry.path);
+        if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+      }
+      await awaitWithAbortSignal(inFlightRetry.done, signal);
+      if (inFlightRetry.outcome === 'failed') {
+        const latestMeta = readAfterWait(sessionId, readOptions);
+        const latestFailure = getBackgroundCheckoutFailure(sessionId);
+        if (latestFailure) throw latestFailure;
+        if (inFlightRetry.error instanceof GitExecError) throw inFlightRetry.error;
+        if (latestMeta?.backgroundCheckoutPending) {
+          throw new Error(
+            `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
+          );
+        }
+        return;
+      }
+      continue;
+    }
+    const meta = readAfterWait(sessionId, readOptions);
+    if (readOptions.localTurnDir) {
+      const root = pathKey(meta?.path);
+      if (root && readOptions.localTurnDir !== root && !readOptions.localTurnDir.startsWith(root + path.sep)) return;
+    }
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
     if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId
-      && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))
-      && await retryBackgroundCheckout(meta, signal, readOptions)) return;
-    if (priorFailure) throw priorFailure;
+      && (canRetryLongPathCheckout(meta, priorFailure) || canRevalidateCheckoutTimeout(meta, priorFailure))) {
+      const entry: ActiveBackgroundCheckoutRetry = {
+        path: meta.path,
+        done: Promise.resolve(),
+        outcome: 'pending',
+      };
+      const run = retryBackgroundCheckout(meta, signal, readOptions);
+      const finishRetry = (outcome: ActiveBackgroundCheckoutRetry['outcome'], error?: unknown) => {
+        entry.outcome = outcome;
+        entry.error = error;
+        if (activeBackgroundCheckoutRetries.get(sessionId) === entry) {
+          activeBackgroundCheckoutRetries.delete(sessionId);
+        }
+      };
+      entry.done = run.then(
+        (restored) => finishRetry(restored ? 'succeeded' : 'failed'),
+        (error) => finishRetry(signal?.aborted ? 'aborted' : 'failed', error),
+      );
+      activeBackgroundCheckoutRetries.set(sessionId, entry);
+      if (await run) return;
+    }
+    const currentFailure = getBackgroundCheckoutFailure(sessionId);
+    if (currentFailure) throw currentFailure;
     if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
     }
     return;
-  }
-  if (!signal) {
-    await active.promise;
-    return;
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    await Promise.race([
-      active.promise,
-      new Promise<never>((_, reject) => {
-        onAbort = () => reject(createAbortError(signal.reason));
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
@@ -1599,6 +1661,7 @@ export async function ensureLocalTurnCheckoutReady(
 
 export function _resetInMemoryBackgroundCheckoutStateForTests(): void {
   activeBackgroundCheckouts.clear();
+  activeBackgroundCheckoutRetries.clear();
   _clearAllBackgroundCheckoutFailuresForTests();
 }
 

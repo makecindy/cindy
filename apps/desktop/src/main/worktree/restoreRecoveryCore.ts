@@ -372,27 +372,31 @@ export async function restoreRecordedWorktreeWith(
       }
       if (!legacyGuardHeld()) return false;
       await gitExec(['worktree', 'prune'], record.meta.baseRepo);
-      const target = headRef ? headRef.slice('refs/heads/'.length) : record.snapshot.head;
-      if (checkoutEntries === null || checkoutEntries.length === 0) {
-        if (!legacyGuardHeld()) return false;
-        await fs.mkdir(checkoutRoot, { recursive: true });
-        if (!legacyGuardHeld()) return false;
-        await gitExec([...restoreGitConfig(record), 'worktree', 'add', '--no-checkout', ...(headRef ? [] : ['--detach']), checkout, target], record.meta.baseRepo);
-      } else if (!checkoutEntries.includes('.git')) {
-        return false;
-      }
       if (!(await gitMetadataUsable(worktreePath))) {
+        const target = headRef ? headRef.slice('refs/heads/'.length) : record.snapshot.head;
+        if (checkoutEntries === null || checkoutEntries.length === 0) {
+          if (!legacyGuardHeld()) return false;
+          await fs.mkdir(checkoutRoot, { recursive: true });
+          if (!legacyGuardHeld()) return false;
+          await gitExec([...restoreGitConfig(record), 'worktree', 'add', '--no-checkout', ...(headRef ? [] : ['--detach']), checkout, target], record.meta.baseRepo);
+        } else if (!checkoutEntries.includes('.git')) {
+          return false;
+        }
         if (!legacyGuardHeld()) return false;
         await fs.rm(gitLink, { force: true });
-      }
-      try {
-        if (!legacyGuardHeld()) return false;
-        await fs.copyFile(path.join(checkout, '.git'), gitLink, constants.COPYFILE_EXCL);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        try {
+          if (!legacyGuardHeld()) return false;
+          await fs.copyFile(path.join(checkout, '.git'), gitLink, constants.COPYFILE_EXCL);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      } else if (checkoutEntries !== null && checkoutEntries.length > 0 && !checkoutEntries.includes('.git')) {
+        return false;
       }
       if (!legacyGuardHeld()) return false;
       await gitExec(['worktree', 'repair', worktreePath], record.meta.baseRepo);
+      await assertManagedResourcePath(record.meta, [worktreePath]);
+      await assertWorktreeGitIdentity(record.meta);
       if (!legacyGuardHeld()) return false;
       await fs.rm(checkoutRoot, { recursive: true, force: true });
       record.restoreCheckoutPath = undefined;

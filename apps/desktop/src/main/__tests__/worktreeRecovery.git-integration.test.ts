@@ -1590,4 +1590,46 @@ process.stdin.on('end', () => process.exit(0));
       await fs.rm(gitattributesPath, { force: true }).catch(() => undefined);
     }
   }, 30_000);
+
+  it('resumes recorded restore when interrupted after temp checkout cleanup and before clearing restoreCheckoutPath', async () => {
+    const meta = await createFixture('interrupted-checkout-clear');
+    expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+    await expect(fs.stat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    let guardHeld = true;
+    const origRm = fs.rm.bind(fs);
+    const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      const result = await origRm(target, options);
+      if (typeof target === 'string' && path.basename(target).startsWith('cindy-worktree-restore-')) {
+        guardHeld = false;
+      }
+      return result;
+    });
+    try {
+      const interrupted = await restoreRecordedWorktreeWith(meta.sessionId, meta.path, {
+        extractRecoveryArchive: recoveryArchive.extractRecoveryArchive,
+        inventoryWorktree: recoveryArchive.inventoryWorktree,
+        verifyRecoveryArchive: recoveryArchive.verifyRecoveryArchive,
+        withRuntimeGuard: async (task) => task(() => guardHeld),
+      });
+      expect(interrupted).toBe(false);
+    } finally {
+      rmSpy.mockRestore();
+    }
+
+    const paused = (await readRecycleRecord(meta.path, meta.sessionId))!;
+    expect(paused.phase).toBe('restoring');
+    expect(paused.restoreCheckoutPath).toBeTruthy();
+    await expect(fs.stat(path.dirname(paused.restoreCheckoutPath!))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    expect(await restoreRecordedWorktree(meta.sessionId, meta.path)).toBe(true);
+    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('interrupted-checkout-clear contents\n');
+    expect(await git(meta.path, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${meta.branch}`);
+    const completed = (await readRecycleRecord(meta.path, meta.sessionId))!;
+    expect(completed.phase).toBe('restored');
+    expect(completed.restoreCheckoutPath).toBeUndefined();
+    const listed = await git(repo, 'worktree', 'list', '--porcelain');
+    expect(listed).not.toContain('cindy-worktree-restore-');
+    expect(listed.split(/\r?\n/).filter((line) => line === `worktree ${meta.path}`)).toHaveLength(1);
+  }, 30_000);
 });

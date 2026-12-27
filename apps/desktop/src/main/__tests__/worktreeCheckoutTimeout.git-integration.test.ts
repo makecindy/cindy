@@ -415,3 +415,130 @@ it('rolls back retryBlocked after cancellation so a later retry still recovers',
   expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
   expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
 });
+
+it('waits for an in-flight timeout revalidation instead of failing concurrent callers while retryBlocked is set', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let hookCalls = 0;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      hookCalls += 1;
+      enteredHook();
+      await hookGate;
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  releaseHook();
+  await Promise.all([first, second]);
+  expect(hookCalls).toBe(1);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('allows a waiting concurrent caller to recover after the first caller aborts mid-revalidation', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const controller1 = new AbortController();
+  const run = commands.gitExec;
+  let enteredFirst = false;
+  let entered!: () => void;
+  const firstEntered = new Promise<void>(resolve => { entered = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    const result = await run(args, cwd, options);
+    if (!enteredFirst && args[0] === 'rev-parse' && args.includes('--git-common-dir')) {
+      enteredFirst = true;
+      entered();
+      await gate;
+      controller1.abort(new Error('cancelled-first'));
+    }
+    return result;
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId, controller1.signal);
+  await firstEntered;
+  expect(state.registry.get(sessionId)?.checkoutTimeoutRecovery?.retryBlocked).toBe(true);
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  release();
+  await expect(first).rejects.toThrow('cancelled-first');
+  await expect(second).resolves.toBeUndefined();
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
+
+it('does not fail a concurrent caller between clearing backgroundCheckoutPending and clearing priorFailure', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const setMeta = store.set;
+  let publishedClear!: () => void;
+  const clearPublished = new Promise<void>(resolve => { publishedClear = resolve; });
+  let releaseClear!: () => void;
+  const clearGate = new Promise<void>(resolve => { releaseClear = resolve; });
+  vi.spyOn(store, 'set').mockImplementation(async (id, meta, guard, options) => {
+    await setMeta(id, meta, guard, options);
+    if (!meta.backgroundCheckoutPending) {
+      publishedClear();
+      await clearGate;
+    }
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await clearPublished;
+  expect(state.registry.get(sessionId)?.backgroundCheckoutPending).toBeUndefined();
+
+  const second = ensureBackgroundCheckoutReady(sessionId);
+  releaseClear();
+  await Promise.all([first, second]);
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+});
+
+it('lets a waiting concurrent caller abort independently without cancelling the active revalidation', async () => {
+  const tree = await cleanPendingTree();
+  const head = (await git(tree, 'rev-parse', 'HEAD')).stdout.trim();
+  state.registry.set(sessionId, { ...state.registry.get(sessionId)!, checkoutTimeoutRecovery: { generation: 'first', head, checkoutFlag: '1' } });
+  recordBackgroundCheckoutFailure(sessionId, new commands.GitExecError({ args: ['checkout'], exitCode: null, stdout: '', stderr: '', timedOut: true }));
+  const run = commands.gitExec;
+  let enteredHook!: () => void;
+  const hookEntered = new Promise<void>(resolve => { enteredHook = resolve; });
+  let releaseHook!: () => void;
+  const hookGate = new Promise<void>(resolve => { releaseHook = resolve; });
+  vi.spyOn(commands, 'gitExec').mockImplementation(async (args, cwd, options) => {
+    if (args[0] === 'hook') {
+      enteredHook();
+      await hookGate;
+    }
+    return run(args, cwd, options);
+  });
+
+  const first = ensureBackgroundCheckoutReady(sessionId);
+  await hookEntered;
+
+  const controller2 = new AbortController();
+  const second = ensureBackgroundCheckoutReady(sessionId, controller2.signal);
+  controller2.abort(new Error('cancelled-waiter'));
+  await expect(second).rejects.toThrow('cancelled-waiter');
+
+  releaseHook();
+  await expect(first).resolves.toBeUndefined();
+  expect(state.registry.get(sessionId)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(state.registry.get(sessionId)).not.toHaveProperty('checkoutTimeoutRecovery');
+});
