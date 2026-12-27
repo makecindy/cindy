@@ -11601,8 +11601,6 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
-              // Only a known unavailable fork leaves the original limit actionable.
-              // A transport failure may mean the request is still in flight.
               const forkUnavailable = error instanceof AppServerResponseError
                 ? error.method === Method.ThreadFork && error.code === -32601
                 : error instanceof Error && (error.message === 'fork unavailable' || error.message === SUMMARY_PROVIDER_MISMATCH);
