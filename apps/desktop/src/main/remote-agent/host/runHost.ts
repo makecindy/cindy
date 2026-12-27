@@ -65,7 +65,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { acpHostProviderIdFromProviderId, ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { acpHostProviderIdFromProviderId, ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupPendingError, AgentStartupResourcesReleasedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type ManualCompactReading, type ModelCompactionPolicy, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
@@ -4439,7 +4439,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           };
           const beforeDispatch = Object.assign(async () => assertCurrent(), { assertCurrent });
           assertCurrent();
-          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch);
+          const savedReading = callArgs[1];
+          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch,
+            savedReading && typeof savedReading === 'object' && !Array.isArray(savedReading)
+              ? savedReading as ManualCompactReading : undefined);
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
