@@ -4821,13 +4821,14 @@ describe('maker SEND transaction', () => {
       });
       const session = createSession();
       const rows: Array<{ text: string; sourceDevice: unknown }> = [];
+      const saveMessage = vi.fn<MakerSendTransactionDeps['createDbMessage']>(async (_id, row) => {
+        rows.push({ text: JSON.parse(String(row.content)).text, sourceDevice: row.agentMeta.sourceDevice });
+      });
       const { deps } = createDeps({
         materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
         prepareSendUserMessage: (id, message, replay, peer) =>
           normalizer.normalizeUserMessage(id, message as Parameters<typeof normalizeUserMessage>[1], replay, peer),
-        createDbMessage: vi.fn(async (_id, row) => {
-          rows.push({ text: JSON.parse(String(row.content)).text, sourceDevice: row.agentMeta.sourceDevice });
-        }),
+        createDbMessage: saveMessage,
       }, session);
       const delivered: Array<{ text: string; images: Buffer[] }> = [];
       const accept = vi.mocked(session.send).getMockImplementation()!;
@@ -4894,7 +4895,7 @@ describe('maker SEND transaction', () => {
       };
       return {
         sid: session.id, queue, pending, edit, finishTurn, retry, delivered, rows, upload, message, enqueue, ref, ticket,
-        copies, relay, relayRef, beforeDownload, discarded,
+        copies, relay, relayRef, beforeDownload, discarded, saveMessage,
         savedItem: () => snapshot[0]!,
         reopen: async (ready: Promise<void>, waiting?: { kind: 'queue-head' | 'active-turn'; item: AgentInputQueuedMessage }) => {
           const saved = snapshot;
@@ -5043,6 +5044,22 @@ describe('maker SEND transaction', () => {
       await reopened.ensureQueueRestored(h.sid);
       expect(reopened.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'active-turn' }, pendingQueue: [] });
       await h.retry(reopened, 2);
+      expect(h.delivered[1]).toEqual({ text: expect.stringContaining('Look closer'), images: [bytes] });
+    });
+
+    it('delivers an edited image kept as unsent after its send failed and the app restarted', async ({ onTestFinished }) => {
+      const h = await queuedPhoneImage(onTestFinished);
+      await h.edit().updateText(h.sid, 'phone-image', 'Look closer');
+      h.saveMessage.mockRejectedValueOnce(new Error('disk is full'));
+      await h.finishTurn();
+      expect(h.delivered).toEqual([]);
+      await h.enqueue({ ...h.message('second', h.ref, 'Second'), files: undefined, persistedContent: JSON.stringify({ text: 'Second' }) });
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+      const reopened = await h.reopen(Promise.resolve());
+      await reopened.ensureQueueRestored(h.sid);
+      const [unsent] = reopened.getProjection(h.sid).unsentInputs!;
+      await reopened.mutateUnsentInput(h.sid, { clientId: 'phone-image', generation: unsent!.generation, action: 'retry' });
+      await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
       expect(h.delivered[1]).toEqual({ text: expect.stringContaining('Look closer'), images: [bytes] });
     });
 

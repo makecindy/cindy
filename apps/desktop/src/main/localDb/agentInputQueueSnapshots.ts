@@ -49,6 +49,7 @@ const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
 const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 const LOCAL_TASK_ACTION_AUTH_TYPE = 'local-task-action-auth';
 const DIRECT_ATTACHMENT_DEVICES_TYPE = 'direct-attachment-devices';
+const attachmentDevicesKey = (clientId: string, generation?: string) => JSON.stringify([clientId, generation]);
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
     if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string') return false;
@@ -374,13 +375,13 @@ export function saveAgentInputQueueSnapshot(
             directAttachmentDevices,
             ...item
           } = row;
-          const devices = generation ? undefined : usedDirectAttachmentDevices(item, directAttachmentDevices);
+          const devices = usedDirectAttachmentDevices(item, directAttachmentDevices);
           return [
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
-            ...(devices ? [{ type: DIRECT_ATTACHMENT_DEVICES_TYPE, version: 1, clientId: item.clientId, devices }] : []),
+            ...(devices ? [{ type: DIRECT_ATTACHMENT_DEVICES_TYPE, version: 1, clientId: item.clientId, ...(generation ? { generation } : {}), devices }] : []),
             ...(localTaskActionAuth
               && !generation
               && isLocalTaskActionRestorableItem(item)
@@ -724,9 +725,11 @@ export async function loadAgentInputQueueSnapshotState(
   for (const value of parsed) {
     if (value?.type !== DIRECT_ATTACHMENT_DEVICES_TYPE || value.version !== 1
       || typeof value.clientId !== 'string' || !value.clientId
-      || Object.keys(value).length !== 4 || !isDirectAttachmentDevices(value.devices)) continue;
+      || value.generation !== undefined && (typeof value.generation !== 'string' || !value.generation)
+      || Object.keys(value).length !== (value.generation === undefined ? 4 : 5) || !isDirectAttachmentDevices(value.devices)) continue;
     directDeviceMarkers++;
-    directDevices.set(value.clientId, directDevices.has(value.clientId) ? null : value.devices);
+    const key = attachmentDevicesKey(value.clientId, value.generation);
+    directDevices.set(key, directDevices.has(key) ? null : value.devices);
   }
   const validItems = parsed.flatMap(value => {
     const item = readSnapshotItem(value);
@@ -747,9 +750,9 @@ export async function loadAgentInputQueueSnapshotState(
   if (directDevices.size) {
     const seen = new Set<string>();
     for (const { clientId, unsentGeneration } of sanitized) {
-      if (unsentGeneration) continue;
-      if (seen.has(clientId)) directDevices.delete(clientId);
-      seen.add(clientId);
+      const key = attachmentDevicesKey(clientId, unsentGeneration);
+      if (seen.has(key)) directDevices.delete(key);
+      seen.add(key);
     }
   }
   if (pendingEdits.size) {
@@ -767,8 +770,8 @@ export async function loadAgentInputQueueSnapshotState(
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
     const localTaskActionAuth = candidateAuth && restoreLocalTaskActionAuth(sessionId, item, candidateAuth);
-    const devices = item.unsentGeneration ? undefined
-      : usedDirectAttachmentDevices(item, directDevices.get(item.clientId) ?? undefined);
+    const devices = usedDirectAttachmentDevices(item,
+      directDevices.get(attachmentDevicesKey(item.clientId, item.unsentGeneration)) ?? undefined);
     return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth || devices
       ? {
           ...item,

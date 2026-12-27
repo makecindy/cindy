@@ -905,12 +905,22 @@ describe('agent input queue snapshot durability boundary', () => {
         { ...item, directAttachmentDevices: { [ticket]: 'phone', [replaced]: 'phone' } },
         { ...trusted, clientId: 'withdrawn', unsentGeneration: 'g1' },
       ]);
-      expect(payload()).toEqual([item, record, { type: 'unsent-input', generation: 'g1', item: { ...item, clientId: 'withdrawn' } }]);
+      const unsent = { type: 'unsent-input', generation: 'g1', item: { ...item, clientId: 'withdrawn' } };
+      const unsentRecord = { ...record, clientId: 'withdrawn', generation: 'g1' };
+      const plainUnsent = { ...item, clientId: 'withdrawn', unsentGeneration: 'g1' };
+      expect(payload()).toEqual([item, record, unsent, unsentRecord]);
       expect((await loadAgentInputQueueSnapshotState(sid)).items)
-        .toEqual([trusted, { ...item, clientId: 'withdrawn', unsentGeneration: 'g1' }]);
+        .toEqual([trusted, { ...trusted, clientId: 'withdrawn', unsentGeneration: 'g1' }]);
+      for (const records of [
+        [unsentRecord, unsentRecord], [{ ...record, clientId: 'withdrawn' }],
+        ...['g2', '', 1, null].map(generation => [{ ...unsentRecord, generation }]),
+      ]) {
+        expect(await load([unsent, ...records])).toEqual([plainUnsent]);
+      }
+      expect(await load([item, { ...record, generation: 'g1' }])).toEqual([item]);
 
       const claimed = await load([trusted, { type: 'unsent-input', generation: 'g1', item: { ...trusted, clientId: 'withdrawn' } }]);
-      expect(claimed).toEqual([item, { ...item, clientId: 'withdrawn', unsentGeneration: 'g1' }]);
+      expect(claimed).toEqual([item, plainUnsent]);
       expect(readDirectAttachmentDevices(claimed[0]!)).toEqual({ [ticket]: 'laptop' });
 
       expect(await load([item, { ...record, devices: { [ticket]: 'phone', [replaced]: 'phone' } }])).toEqual([trusted]);
