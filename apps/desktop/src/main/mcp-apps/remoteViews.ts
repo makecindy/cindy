@@ -2,7 +2,7 @@ import { confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation, McpAppWin
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isSharedTaskPeer } from '@cindy/device-link';
-import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
+import { MCP_APP_FILE_BLOCK_BYTES, MCP_APP_FILE_MAX_BYTES, MCP_APP_VIEW_PACKAGE_MAX_BYTES, mcpAppFileMimeType, mcpAppFileUrlPrefix, rewriteMcpAppFileUrls } from '@cindy/maker-shared/mcp-apps';
 import { MCP_APP_CINDY_LINKS, McpAppSdkCache } from '../../shared/mcpApps.js';
 import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
@@ -23,6 +23,7 @@ const fileBlockSchema = z.object({
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const documentSchema = z.object({
   sdkRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
+  htmlRef: z.string().regex(/^[a-f0-9]{64}$/).optional().catch('invalid'),
   sdk: z.object({
     source: z.string().max(MCP_APPS_MAX_BYTES),
     addons: z.object({
@@ -330,7 +331,7 @@ export class RemoteMcpAppViews {
     const read = async (offset: number) => {
       const block = fileBlockSchema.parse(await this.forward(view, { op: 'file-read', token, offset }));
       const bytes = Buffer.from(block.data, 'base64');
-      const mimeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(block.mimeType) ? block.mimeType : 'application/octet-stream';
+      const mimeType = mcpAppFileMimeType(block.mimeType);
       if (block.offset !== offset || offset >= Math.max(block.size, 1) ||
           bytes.length !== Math.min(MCP_APP_FILE_BLOCK_BYTES, block.size - offset) ||
           (known && (known.size !== block.size || known.mimeType !== mimeType)))

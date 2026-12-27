@@ -51,6 +51,7 @@ export interface HostAutoResumePorts {
   maybeApplySessionRuntimeFallback?: InterruptedTurnAutoResumeHookPorts<Session>['maybeApplySessionRuntimeFallback'];
   pendingSessionRuntimeFallbackRebuilds?: InterruptedTurnAutoResumeHookPorts<Session>['pendingSessionRuntimeFallbackRebuilds'];
   rearmScheduledModelPreparation: InterruptedTurnAutoResumeHookPorts<Session>['rearmScheduledModelPreparation'];
+  onScheduledStartupRejected?: InterruptedTurnAutoResumeHookPorts<Session>['onScheduledStartupRejected'];
   readModelGroupInputMode?: (createOpts: object) => 'enabled' | 'disabled' | undefined;
   onTakeoverReleased?(sessionId: string, reason?: 'error-surfaced' | 'abandoned'): void;
   onSuppressedErrorSurfaced?(sessionId: string, detail?: unknown): void;
@@ -270,6 +271,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     workerInputs: ports.workerInputs,
     scheduledQuotaInputs: recovery.scheduledQuotaInputs,
     rearmScheduledModelPreparation: ports.rearmScheduledModelPreparation,
+    onScheduledStartupRejected: ports.onScheduledStartupRejected,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
     isLocalSleepExecution: undefined,

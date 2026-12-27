@@ -31,6 +31,7 @@ import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
+import { getMakerMemoryEnabled, setMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -62,6 +63,7 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
   deviceCapabilities: null as AgentCapabilities | null,
+  deviceProvidersError: null as string | null,
   renderRealModelSelector: false,
   renderRealGoalDialog: false,
   desktopCommands: new Set<DesktopCommandListener>(),
@@ -202,7 +204,7 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
-  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
+  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false, error: h.deviceProvidersError }),
   prefetchDeviceProviders: vi.fn(),
 }));
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
@@ -251,7 +253,13 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+function resetToasts() {
+  toast.dismissAll();
+  getToastSnapshot().splice(0).forEach((item) => item.onClose?.());
+  expect(getToastSnapshot()).toEqual([]);
+}
+
+beforeEach(() => { resetToasts(); h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -1535,6 +1543,82 @@ it('keeps a fast mode reply from another account out of the current browser pref
   }
 });
 
+describe('shared Antigravity project memory hint', () => {
+  const hint = 'newChat.chatInput.sharedAntigravityMemoryHint';
+  const providerId = 'acp-plugin:antigravity:agy';
+  const share = 'share:received';
+  const common = { ...props, workspaceKind: 'project' as const, deviceLinkDeviceId: null, hideRuntimeControls: false, onSend: vi.fn() };
+
+  it('updates when project memory is turned off and back on in a draft', () => {
+    const previous = getMakerMemoryEnabled();
+    try {
+      setMakerMemoryEnabled(false);
+      render(<ChatInput {...common} sessionId={undefined} agentDeviceId={null}
+        pluginEngines={{ engines: [], active: { providerId, deviceId: share, modelId: 'gemini' }, onSelect: vi.fn() }} />);
+      expect(screen.queryByText(hint)).toBeNull();
+      act(() => setMakerMemoryEnabled(true));
+      expect(screen.getByText(hint)).toBeTruthy();
+      act(() => setMakerMemoryEnabled(false));
+      expect(screen.queryByText(hint)).toBeNull();
+    } finally {
+      act(() => setMakerMemoryEnabled(previous));
+    }
+  });
+
+  it.each([
+    ['bot without buddy metadata', { sessionSource: 'bot' }],
+    ['review', { sessionSource: 'review' }],
+    ['buddy', { buddy: { id: 'buddy', name: 'Buddy' } }],
+    ['dialogue', { workspaceKind: 'dialogue' as const }],
+  ] as const)('excludes a %s session', (_, overrides) => {
+    render(<ChatInput {...common} {...overrides} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
+      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />);
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('follows the draft selection and excludes local and same-account engines', () => {
+    const draft = (deviceId?: string, provider = providerId) => (
+      <ChatInput {...common} sessionId={undefined} agentDeviceId={null}
+        pluginEngines={{ engines: [], active: { providerId: provider, deviceId, modelId: 'gemini' }, onSelect: vi.fn() }} />
+    );
+    const view = render(draft(share));
+    expect(screen.getByText(hint)).toBeTruthy();
+    view.rerender(draft());
+    expect(screen.queryByText(hint)).toBeNull();
+    view.rerender(draft('other-computer'));
+    expect(screen.queryByText(hint)).toBeNull();
+    view.rerender(draft(share, 'acp-plugin:grok-plugin:grok'));
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it('follows pending switches into and out of a shared engine in an existing task', () => {
+    const sessionId = 'shared-memory-hint';
+    const session = <ChatInput {...common} sessionId={sessionId} agentDeviceId={share} initialModel="gemini" runtimeAgentKind={null}
+      pluginEngineSession={{ providerId, engine: null, engineName: 'Antigravity', modelId: 'gemini', onSelectModel: vi.fn() }} />;
+    const view = render(<ChatInput {...common} sessionId={sessionId} />);
+    try {
+      act(() => {
+        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+          targetAgentKind: 'acp', providerId, model: 'gemini', agentDeviceId: share,
+        });
+      });
+      expect(screen.getByText(hint)).toBeTruthy();
+      act(() => { makerChatStore.clearAgentSwitchIntent(sessionId); });
+      view.rerender(session);
+      expect(screen.getByText(hint)).toBeTruthy();
+      act(() => {
+        makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+          targetAgentKind: 'codex', providerId: 'openai', model: 'local', agentDeviceId: null,
+        });
+      });
+      expect(screen.queryByText(hint)).toBeNull();
+    } finally {
+      view.unmount();
+      makerChatStore.clearAgentSwitchIntent(sessionId);
+    }
+  });
+});
+
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
   const sessionId = 'pending-host-model';
   const key = 'grok-plugin:grok';
@@ -2458,6 +2542,108 @@ it('shares picker retry with the draft selection and sends the recovered host mo
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
   expect(onSend.mock.calls[0][1]).toBe('recovered-model');
   expect(onSend.mock.calls[0][6]).toEqual(expect.objectContaining({ providerId: 'openai' }));
+});
+
+describe('new remote task while the other computer is busy', () => {
+  const model = sshModel('gpt-6-astra');
+  const ready = () => {
+    h.deviceProvidersError = null;
+    h.deviceProviders = [sshNativeCodexProvider([model])];
+  };
+  const draftProps = {
+    ...props, sessionId: undefined, hideRuntimeControls: false, initialModel: model.id,
+    initialProviderId: 'openai', initialEffort: 'high' as const,
+  };
+  beforeEach(() => {
+    h.deviceProviders = [];
+    h.deviceProvidersError = '[DEVICE_LINK_BUSY] busy';
+    h.deviceCapabilities = {
+      availableModels: [{ id: model.id, displayName: model.name, contextWindow: model.contextWindow,
+        efforts: ['low', 'high'], defaultEffort: 'high' }],
+      hasFastMode: false, effortLevels: [], permissionModes: [],
+    };
+  });
+  afterEach(() => {
+    h.deviceProviders = [];
+    h.deviceProvidersError = null;
+    h.deviceCapabilities = null;
+  });
+  const sendButton = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+  const compose = async (view: ReturnType<typeof render>) => {
+    await waitFor(() => expect(view.container.querySelector('[contenteditable]')).not.toBeNull());
+    await act(async () => { h.editor!.commands.setContent('<p>Start remotely</p>'); });
+  };
+
+  it('waits after one click and sends the original text once the models and defaults arrive', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const reload = vi.fn();
+    const element = (status: 'loading' | 'ready' | 'error', error?: string) => <ChatInput {...draftProps}
+      onSend={onSend} remoteDraftDefaults={{ status, error, reload }} />;
+    const view = render(element('error', '[DEVICE_LINK_BUSY] busy'));
+    await compose(view);
+    expect(sendButton().disabled).toBe(false);
+    await act(async () => { fireEvent.click(sendButton()); });
+    expect(await screen.findByText('newChat.modelSelector.remoteSendWaiting')).toBeTruthy();
+    expect(sendButton().disabled).toBe(true);
+    expect(h.editor!.isEditable).toBe(false);
+    expect(reload).toHaveBeenCalled();
+    expect(getToastSnapshot()).toEqual([]);
+
+    vi.useFakeTimers();
+    ready();
+    await act(async () => { view.rerender(element('loading')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onSend).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    await act(async () => { view.rerender(element('ready')); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0][0]).toBe('Start remotely');
+    expect(onSend.mock.calls[0][1]).toBe(model.id);
+    await waitFor(() => expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull());
+    expect(getToastSnapshot()).toEqual([]);
+  });
+
+  it('keeps the text and does not send after cancelling', async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(<ChatInput {...draftProps} onSend={onSend} />);
+    await compose(view);
+    await act(async () => { fireEvent.click(sendButton()); });
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'newChat.modelSelector.remoteSendWaitingCancel' }));
+    });
+    vi.useFakeTimers();
+    ready();
+    await act(async () => { view.rerender(<ChatInput {...draftProps} onSend={onSend} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(h.editor!.getText()).toBe('Start remotely');
+    expect(h.editor!.isEditable).toBe(true);
+  });
+
+  it('still blocks sending when access was revoked', async () => {
+    h.deviceProvidersError = '[ACCESS_REVOKED] denied';
+    const onSend = vi.fn().mockResolvedValue(true);
+    const view = render(<ChatInput {...draftProps} onSend={onSend} />);
+    await compose(view);
+    expect(sendButton().disabled).toBe(true);
+    await act(async () => {
+      fireEvent.keyDown(view.container.querySelector('[contenteditable]')!, { key: 'Enter', code: 'Enter' });
+    });
+    await waitFor(() => expect(getToastSnapshot()).toHaveLength(1));
+    expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('hands a permanent defaults failure to the draft route instead of waiting', async () => {
+    ready();
+    const onSend = vi.fn().mockResolvedValue(false);
+    const view = render(<ChatInput {...draftProps} onSend={onSend}
+      remoteDraftDefaults={{ status: 'error', error: '[ACCESS_REVOKED] denied', reload: vi.fn() }} />);
+    await compose(view);
+    await act(async () => { fireEvent.click(sendButton()); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('newChat.modelSelector.remoteSendWaiting')).toBeNull();
+  });
 });
 
 it.each(['button', 'Enter', 'voice'] as const)(
@@ -4143,12 +4329,21 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
-function flushAllToasts() {
+it('closes toasts that lost their removal timers and frees their slots', () => {
+  const onClose = vi.fn();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  toast.dismissAll();
-  vi.advanceTimersByTime(400);
+  const stuck = ['first', 'second', 'third'].map((message) => toast.info(message, { onClose }));
+  stuck.forEach((id) => toast.dismiss(id));
   vi.useRealTimers();
-}
+  toast.info('queued');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['third', true], ['second', true], ['first', true]]);
+  expect(onClose).not.toHaveBeenCalled();
+
+  resetToasts();
+  expect(onClose).toHaveBeenCalledTimes(3);
+  toast.info('visible');
+  expect(getToastSnapshot().map(({ message, exiting }) => [message, exiting])).toEqual([['visible', false]]);
+});
 
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
@@ -4163,7 +4358,6 @@ describe('permission mode shortcut feedback', () => {
   };
 
   function setupPermissionFeedbackHarness() {
-    flushAllToasts();
     h.deviceCapabilities = permissionCaps;
     h.t = (key: string, options?: Record<string, unknown>) => {
       if (key === 'newChat.chatInput.permissionSwitched') {
@@ -4253,7 +4447,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(pill().getAttribute('data-highlight-signal')).toBe('3');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4321,7 +4514,6 @@ describe('permission mode shortcut feedback', () => {
       );
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('1');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4393,7 +4585,6 @@ describe('permission mode shortcut feedback', () => {
       expect(onModeChange).not.toHaveBeenCalled();
       expect(screen.getByTestId('permission-selector').getAttribute('data-highlight-signal')).toBe('0');
     } finally {
-      flushAllToasts();
       h.deviceCapabilities = null;
     }
   });
@@ -4589,7 +4780,6 @@ describe('plan mode composer entries', () => {
   }
 
   beforeEach(() => {
-    flushAllToasts();
     unhandled.length = 0;
     process.on('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
@@ -4598,7 +4788,6 @@ describe('plan mode composer entries', () => {
     process.off('unhandledRejection', recordUnhandled);
     h.deviceCapabilities = null;
     h.setPlanMode.mockReset();
-    flushAllToasts();
   });
 
   it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {

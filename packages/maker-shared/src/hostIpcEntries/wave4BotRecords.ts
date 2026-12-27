@@ -2,7 +2,7 @@ import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 import { BOT_PROFILES_IPC } from './botProfiles.js';
 import { BOT_RESOURCES_IPC } from './botResources.js';
 import { COMPANION_CLOUD_IPC } from './companionCloud.js';
-import { MAKER_COLLABORATION_SETTINGS_IPC } from './makerCollaborationSettings.js';
+import { botRotationSchema, MAKER_COLLABORATION_SETTINGS_IPC } from './makerCollaborationSettings.js';
 
 const base = {
   contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
@@ -203,6 +203,10 @@ export const WAVE4_BOT_RECORDS_IPC: readonly HostIpcEntry[] = [
       { type: 'object', properties: {
         key: { type: 'string', enum: ['workerSoftLimit', 'workerHardLimit', 'workerIdleReleaseMinutes'] },
         value: { type: 'number', integer: true },
+      } },
+      { type: 'object', properties: {
+        key: { type: 'string', enum: ['botRotation'] },
+        value: { ...botRotationSchema, nullable: true },
       } },
       { type: 'object', properties: {
         key: { type: 'string', enum: ['remoteWorkerModel'] },

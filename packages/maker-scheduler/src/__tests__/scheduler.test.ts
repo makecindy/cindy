@@ -15,7 +15,7 @@ import type {
   ListFilter,
 } from '../types.js';
 import type { ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, ScheduleRemoteSourceError, TASK_MOVING_DEFER_REASON, type FireContext, type FireResult, type ScheduleRunner } from '../interfaces/schedule-runner.js';
 import type { Logger } from '../interfaces/logger.js';
 import {
   classifyPersistentPrecheckHookFailure,
@@ -4522,6 +4522,54 @@ describe('Scheduler', () => {
     }
   });
 
+  it('keeps event filters when a partial webhook edit omits events', async () => {
+    const source = { preset: 'github-app' as const, repositories: ['example/project'] };
+    const app = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source, events: ['issue_comment.created'], maxRuns: 3 } });
+    const endpointId = app.webhookTrigger!.endpointId;
+    const capped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: 5 } });
+    expect(capped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'], maxRuns: 5 });
+    const uncapped = await h.scheduler.update(app.id, { webhookTrigger: { maxRuns: null } });
+    expect(uncapped.webhookTrigger).toEqual({ endpointId, source, events: ['issue_comment.created'] });
+    const moved = await h.scheduler.update(app.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/other'] } } });
+    expect(moved.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/other'] },
+      events: ['issue_comment.created'],
+    });
+    expect(moved.webhookTrigger?.endpointId).not.toBe(endpointId);
+
+    const manual = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { events: ['issues.opened'], source: { preset: 'github' } } });
+    const manualEndpointId = manual.webhookTrigger!.endpointId;
+    const unsigned = await h.scheduler.update(manual.id, { webhookTrigger: { source: { preset: 'github', signed: false } } });
+    expect(unsigned.webhookTrigger).toEqual({ endpointId: manualEndpointId, events: ['issues.opened'], source: { preset: 'github', signed: false } });
+    const cleared = await h.scheduler.update(manual.id, { webhookTrigger: { events: [] } });
+    expect(cleared.webhookTrigger).toEqual({ endpointId: manualEndpointId, source: { preset: 'github', signed: false } });
+  });
+
+  it('drops event filters when a webhook edit switches sender type without events', async () => {
+    const github = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const pluginSource = { preset: 'plugin' as const, sources: [{ plugin: 'public/feishu', events: ['message.received'] }] };
+    const plugin = await h.scheduler.update(github.id, { webhookTrigger: { source: pluginSource } });
+    expect(plugin.webhookTrigger).toEqual({ endpointId: expect.any(String), source: pluginSource });
+
+    const stripe = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'stripe' }, events: ['invoice.paid'] } });
+    const swapped = await h.scheduler.update(stripe.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['example/project'] } } });
+    expect(swapped.webhookTrigger).toEqual({
+      endpointId: expect.any(String),
+      source: { preset: 'github-app', repositories: ['example/project'] },
+    });
+
+    const plain = await h.scheduler.create({ ...baseInput, manual: true,
+      webhookTrigger: { source: { preset: 'github' }, events: ['issues.opened'] } });
+    const plainEndpointId = plain.webhookTrigger!.endpointId;
+    const switched = await h.scheduler.update(plain.id, { webhookTrigger: { source: { preset: 'stripe' } } });
+    expect(switched.webhookTrigger).toEqual({ endpointId: plainEndpointId, source: { preset: 'stripe' } });
+  });
+
   it('rejects malformed webhook event filters', async () => {
     await expect(h.scheduler.create({ ...baseInput, webhookTrigger: { events: ['a b'] } })).rejects.toThrow('filter');
   });
@@ -4646,6 +4694,32 @@ describe('Scheduler', () => {
     const after = await local.storage.get(sch.id);
     expect(after?.status).toBe('active');
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
+  });
+
+  it('records which remote source failed the run but keeps its name out of the log', async () => {
+    const warn = vi.fn();
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer';
+    const local = makeHarness({
+      logger: { warn },
+      runnerImpl: async () => {
+        throw new ScheduleRemoteSourceError(reason, 'Shared by\nAlex');
+      },
+    });
+    const sch = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    const [run] = await local.scheduler.listRuns(sch.id);
+    expect(run.errorMsg).toBe(`${reason}\nSource: Shared by Alex`);
+    expect(warn).toHaveBeenCalledWith('schedule fire failed', expect.objectContaining({ error: reason }));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Alex');
+  });
+
+  it('only drops a trailing source line that follows a remote agent code', () => {
+    const reason = '[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] refused';
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office`)).toBe(reason);
+    expect(omitScheduleRemoteSource('disk full\nSource: Office')).toBe('disk full\nSource: Office');
+    expect(omitScheduleRemoteSource(`${reason}\nSource: Office\nmore`)).toBe(`${reason}\nSource: Office\nmore`);
+    expect(omitScheduleRemoteSource('[REMOTE_AGENT_A]'.repeat(50_000))).toHaveLength(16 * 50_000);
   });
 
   it("script 任务失败消息含 'abort' 字样不误判成 aborted:记 failed 且照常重排(codex review 966)", async () => {

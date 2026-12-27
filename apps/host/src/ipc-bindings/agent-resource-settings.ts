@@ -14,21 +14,24 @@ interface AgentResourceWire {
   maxConcurrentCommands: number;
   processPriority: 'normal' | 'low' | 'lowest';
   capToolchainThreads: boolean;
+  maxDelegationDepth?: number;
   isCustomized: boolean;
   customizedKeys: string[];
-  defaults: { maxConcurrentCommands: number; processPriority: 'normal' | 'low' | 'lowest'; capToolchainThreads: boolean };
+  defaults: { maxConcurrentCommands: number; processPriority: 'normal' | 'low' | 'lowest'; capToolchainThreads: boolean; maxDelegationDepth?: number };
 }
 
 const AGENT_RESOURCE_VALUES_FIELDS = {
   maxConcurrentCommands: 'required',
   processPriority: 'required',
   capToolchainThreads: 'required',
+  maxDelegationDepth: 'optional',
 } as const satisfies ResultFields<AgentResourceWire['defaults']>;
 
 const AGENT_RESOURCE_WIRE_FIELDS = {
   maxConcurrentCommands: 'required',
   processPriority: 'required',
   capToolchainThreads: 'required',
+  maxDelegationDepth: 'optional',
   isCustomized: 'required',
   customizedKeys: 'required',
   defaults: 'required',

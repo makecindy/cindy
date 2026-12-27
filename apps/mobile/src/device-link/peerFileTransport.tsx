@@ -16,6 +16,7 @@ import {
   FILE_PEER_PROGRESS_SAMPLE_MS,
   MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS,
   parseFilePeerPreview,
+  validFileVersion,
   type FileTransferPath,
   type FilePeerRange,
   type FilePeerVideoCompat,
@@ -43,11 +44,13 @@ import {
   REMOTE_DESKTOP_ICE_CONFIG_PATH,
   REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS,
 } from "@cindy/device-link";
+import { DEVICE_LINK_MEDIA_FETCH_CHANNEL } from "@cindy/maker-shared/device-link-contract";
 import { useAuth } from "@/auth/AuthContext";
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { errorText, nextFileTrace } from "@/debug/fileDiagnostics";
 import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
-import { useDeviceLink } from "./DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "./deviceLinkStateStore";
+import { useDeviceLinkActions } from "./useDeviceLinkActions";
 import { revokedDevicesStore } from "./revokedDevicesStore";
 import { getSelfHostedRelayRouteGeneration } from "./selfHostedRelayRouting";
 import {
@@ -126,7 +129,8 @@ export function encodePeerAttachmentChunkBase64(bytes: Uint8Array): string {
 
 export function PeerFileTransport() {
   const auth = useAuth(),
-    link = useDeviceLink();
+    link = useDeviceLinkActions(),
+    { status, connectionEpoch } = useDeviceLinkPeerConnection();
   const view = useRef<WebView>(null);
   const peerClosed = useRef<((id: string) => void) | null>(null);
   const [foreground, setForeground] = useState(
@@ -175,8 +179,8 @@ export function PeerFileTransport() {
   useEffect(() => () => {
     peerDownloadResumes.clearAll();
   }, [account]);
-  const owner = `${account}:${link.connectionEpoch}:${link.status}`;
-  const enabled = foreground && auth.isAuthenticated && link.status === "online";
+  const owner = `${account}:${connectionEpoch}:${status}`;
+  const enabled = foreground && auth.isAuthenticated && status === "online";
   const transportOwner = `${owner}:${crashes}`;
   const liveOwner = useRef(transportOwner);
   liveOwner.current = transportOwner;
@@ -1142,6 +1146,20 @@ export function PeerFileTransport() {
               mobileDebugLog('debug', 'files', 'file cache hit', { trace: readTrace, size: cached.size });
               return cached;
             }
+            if (metadata?.mimeType.startsWith('video/') && !metadata.skipCache && !normalizedPreview && !videoCompat) {
+              const resumed = await cache?.resumeVideo(device, cacheUrl, metadata, () => active() && !signal?.aborted,
+                async range => {
+                  const part = await transfer(device, url, signal, readTrace, undefined, range);
+                  const uri = part && peerMediaUri(part);
+                  if (!uri) return null;
+                  try {
+                    check();
+                    return await new File(uri).bytes();
+                  } finally { releasePeerMedia(uri); }
+                }, onProgress).catch(() => null);
+              check(resumed);
+              if (resumed) return resumed;
+            }
             if (metadata && !normalizedPreview) await cache?.prune(device, cacheUrl, metadata.size).catch(() => false);
             check();
             let interrupted = false;
@@ -1159,9 +1177,34 @@ export function PeerFileTransport() {
                 if (active() && !signal?.aborted) peerDownloadResumes.discard(cacheOwner, device, cacheUrl);
               }
             }
+            let previewMetadata = metadata;
+            if (url.startsWith("xdt-file://") && normalizedPreview && validFileVersion(metadata?.version)) {
+              for (let attempt = 0; result?.preview && !validFileVersion(result.version); attempt++) {
+                check(result);
+                const after = await link.invoke<{ version?: string; size: number; mimeType: string }>(
+                  device, DEVICE_LINK_MEDIA_FETCH_CHANNEL, [{ url, prepareOnly: true, metadataOnly: true }],
+                ).catch(error => {
+                  const uri = result && peerMediaUri(result);
+                  if (uri) releasePeerMedia(uri);
+                  throw error;
+                });
+                check(result);
+                if (validFileVersion(after?.version) && after.version === previewMetadata?.version && after.size === previewMetadata.size) {
+                  result.version = after.version;
+                  break;
+                }
+                const uri = peerMediaUri(result);
+                if (uri) releasePeerMedia(uri);
+                if (attempt || !validFileVersion(after?.version)) throw new Error("FILE_PEER_CHANGED");
+                previewMetadata = after;
+                result = await transfer(device, url, signal, readTrace, onProgress, undefined, normalizedPreview, videoCompat, { image: true });
+              }
+            }
             if (result && active() && !signal?.aborted) {
               if (result.preview && normalizedPreview) {
-                await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, metadata, result).catch(() => undefined);
+                if (!validFileVersion(result.version) || result.version === previewMetadata?.version) {
+                  await cache?.storeImagePreview?.(device, cacheUrl, normalizedPreview, previewMetadata, result).catch(() => undefined);
+                }
               } else if (!result.preview) {
                 await cache?.store(device, cacheUrl, metadata, result).catch(() => undefined);
               }

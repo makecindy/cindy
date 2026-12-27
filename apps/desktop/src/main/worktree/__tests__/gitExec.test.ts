@@ -35,6 +35,8 @@ vi.mock('../../workdir-probe-host/index.js', () => ({
 
 import { detectCwd, resetDetectCwdGitAvailabilityCacheForTests } from '../detectCwd';
 import { resetMacGitProbeDiagnosticsForTests } from '../macGitProbe';
+import { probeMultiboxVersion, setMultiboxProbeCacheEnabledForTests } from '../multibox';
+import { createReadOnlyGitBudget, readOnlyGitExec } from '../readOnlyGit';
 import {
   getGitAvailableEpoch,
   gitExec,
@@ -349,6 +351,98 @@ describe('macOS Git discovery', () => {
         exitCode: 128, stderr: expect.stringContaining('dubious ownership'),
       });
     });
+  });
+
+  it('read-only Git probes avoid Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/readonly-no-tools');
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from('git version fixture\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(readOnlyGitExec(['--version'], '/repo', createReadOnlyGitBudget({ timeoutMs: 1_000 })))
+        .resolves.toMatchObject({ stdout: 'git version fixture\n' });
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/healthy/git']);
+    } finally {
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('multibox version probes avoid Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin:/healthy');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/multibox-no-tools');
+    setMultiboxProbeCacheEnabledForTests(false);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation((file) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      queueMicrotask(() => {
+        if (file === '/healthy/git') {
+          child.stdout.emit('data', Buffer.from('git-multibox 0.2.1\n'));
+          child.emit('close', 0, null);
+        } else {
+          child.stderr.emit('data', Buffer.from('xcode-select: note: no developer tools were found, requesting install'));
+          child.emit('close', 1, null);
+        }
+      });
+      return child;
+    });
+    try {
+      await expect(probeMultiboxVersion('/repo')).resolves.toEqual({ available: true, version: '0.2.1' });
+      expect(mocks.spawn.mock.calls.map(([file]) => file)).toEqual(['/healthy/git']);
+    } finally {
+      setMultiboxProbeCacheEnabledForTests(null);
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
+  });
+
+  it('reports multibox unavailable without launching Apple Git when developer tools are missing', async () => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', '/fixture/multibox-apple-only');
+    setMultiboxProbeCacheEnabledForTests(false);
+    mocks.execFile.mockImplementation((file, argv, _opts, callback: ExecCb) => {
+      if (file === '/bin/sh') callback(null, argv[3] === '/usr/bin/git' ? '0 apple\n' : '0 independent\n', '');
+      else if (file === '/usr/bin/xcode-select') {
+        callback(Object.assign(new Error('no tools'), { code: 2 }), '', 'unable to get active developer directory');
+      } else throw new Error(`Unexpected helper: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      throw new Error('must not launch Apple Git');
+    });
+    try {
+      await expect(probeMultiboxVersion('/repo')).resolves.toEqual({ available: false, version: null });
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      setMultiboxProbeCacheEnabledForTests(null);
+      vi.unstubAllEnvs();
+      resetDetectCwdGitAvailabilityCacheForTests();
+    }
   });
 
   it('keeps a started Git exit even if its diagnostic mentions ENOENT', async () => {

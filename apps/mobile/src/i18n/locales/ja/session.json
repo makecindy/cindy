@@ -411,10 +411,12 @@
   "screen": {
     "taskMoved": "このタスクは {{name}} で続いています。ここは読み取り専用です。",
     "taskMoving": "{{name}} に移動中…移動が終わるまで新しいメッセージは受け付けません。",
+    "backgroundTasksRunning": "バックグラウンドで実行中（{{taskCount}} 件）…",
     "thinking": "考えています…",
     "replyStreaming": "生成中…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "このターンのキャッシュされていない入力とすべての出力の合計です。キャッシュの読み書きは含みません。",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "直近の速度",
     "lastRequestRate": "直近のリクエストの平均",
@@ -852,6 +854,7 @@
     "modelAccessDeniedWithProvider": "現在の {{provider}} アカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、アクセス権を確認してください。",
     "claudeSessionLoginMismatch": "現在のログインではこの Claude Code タスクを再開できません。開始時のアカウントまたは API キーに戻すか、新しいタスクを開始してください。",
     "requestBudgetExceeded": "このリクエストは利用可能な予算を超えています。リクエストを短くするか、予算に余裕のあるモデルを選んでから、もう一度お試しください。",
+    "providerRateLimited": "プロバイダーがリクエストを制限しています。少し待ってから再試行してください。",
     "providerQuotaExhausted": "モデルプロバイダーアカウントのクォータまたは残高が不足しています。プロバイダーのアカウントを確認してください。",
     "providerQuotaExhaustedWithProvider": "{{provider}} アカウントのクォータまたは残高が不足しています。アカウント状態を確認してください。",
     "usageLimitReachedWithProvider": "{{provider}} アカウントの利用上限に達しました"

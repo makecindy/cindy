@@ -1,4 +1,4 @@
-import { historyAfter, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable } from './protocol.generated';
+import { historyAfter, historyDetailRevision, HistoryViewController, historyViewLeaves, isHistoryViewUnavailable } from './protocol.generated';
 import { taskPage } from './taskModel';
 
 export class TaskTimeline {
@@ -74,7 +74,7 @@ export class TaskTimeline {
       messages.push({ id: 'host-range:' + ref.key, role: 'thinking', title: ref.key, rangeKey: ref.key,
         createdAt: new Date(ref.startedAtMs).toISOString(), thinkingMs: Math.max(0, ref.endedAtMs - ref.startedAtMs),
         ...(ref.parentToolUseId ? {parentTool:ref.parentToolUseId,agentRange:true,agentModel:ref.model} : {}),
-        rangeLines: ref.lines, rangeLiveIds: ref.liveMessageIds, rangeRows: rows, rangeReady: detail?.complete === true && detail.revision === ref.revision, rangeError: !!detail?.error });
+        rangeLines: ref.lines, rangeLiveIds: ref.liveMessageIds, rangeRows: rows, rangeReady: detail?.complete === true && detail.revision === historyDetailRevision(ref), rangeError: !!detail?.error });
     }
     ws.show({ messages, hasOlder: snap.hasMore });
     Promise.resolve().then(() => this.syncExpanded());

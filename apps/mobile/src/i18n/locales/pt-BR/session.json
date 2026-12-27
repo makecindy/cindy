@@ -414,10 +414,12 @@
   "screen": {
     "taskMoved": "Esta tarefa agora continua em {{name}}. Esta cópia é somente leitura.",
     "taskMoving": "Movendo para {{name}}… Ela não aceita novas mensagens até a mudança terminar.",
+    "backgroundTasksRunning": "Executando em segundo plano ({{taskCount}})…",
     "thinking": "Raciocinando…",
     "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} tokens",
+    "claudeTokenCountHint": "Entradas não armazenadas em cache mais todas as saídas desta rodada. Não inclui leituras nem gravações em cache.",
     "tokenRate": "{{rate}} tok/s",
     "currentRate": "Última velocidade",
     "lastRequestRate": "Média da última solicitação",
@@ -858,6 +860,7 @@
     "modelAccessDeniedWithProvider": "Sua conta {{provider}} não tem acesso a este modelo. Troque de modelo ou confirme as permissões de acesso.",
     "claudeSessionLoginMismatch": "O Claude Code não pode retomar esta tarefa com o login atual. Use a conta ou a chave de API original ou inicie uma nova tarefa.",
     "requestBudgetExceeded": "Esta solicitação excede o orçamento disponível. Encurte a solicitação ou escolha um modelo com mais orçamento e tente novamente.",
+    "providerRateLimited": "O provedor está limitando a frequência das solicitações. Aguarde um momento e tente novamente.",
     "providerQuotaExhausted": "Cota ou saldo insuficiente na conta do provedor de modelos. Verifique a conta do provedor.",
     "providerQuotaExhaustedWithProvider": "Sua conta {{provider}} está sem cota ou saldo suficiente. Verifique o status da conta.",
     "usageLimitReachedWithProvider": "Sua conta {{provider}} atingiu o limite de uso"

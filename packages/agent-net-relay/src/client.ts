@@ -223,10 +223,10 @@ export class AgentNetClient {
   header(method: string, path: string, body: string | Uint8Array = '', now = this.proofNow()): string {
     return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body, now) : authorization(this.identity, this.certificate, method, path, body, now);
   }
-  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean }): Promise<T> {
+  async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal; retryClockSkew?: boolean; rebuildInput?: () => unknown }): Promise<T> {
     return this.requestWithClockRetry<T>(method, resource, input, options, options?.retryClockSkew === false);
   }
-  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; retryClockSkew?: boolean } | undefined, retriedClockSkew: boolean): Promise<T> {
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal; retryClockSkew?: boolean; rebuildInput?: () => unknown } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource);
     const body = input === undefined ? '' : JSON.stringify(input);
     const signedOffset = this.clockOffsetMs();
@@ -259,7 +259,9 @@ export class AgentNetClient {
       const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
       if (!response.ok) {
         const code = result.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
-        if (!retriedClockSkew && response.status === 401 && code === 'PROOF_INVALID' && clockAdjusted) {
+        const clockSkewDenied = response.status === 401 && code === 'PROOF_INVALID'
+          || response.status === 403 && code === 'GRANT_INVALID' && Boolean(options?.rebuildInput);
+        if (!retriedClockSkew && clockAdjusted && clockSkewDenied) {
           shouldRetryClockSkew = true;
         } else {
           throw new AgentNetClientError(response.status, code, retryAt);
@@ -269,7 +271,7 @@ export class AgentNetClient {
       }
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
     if (shouldRetryClockSkew) {
-      return this.requestWithClockRetry<T>(method, resource, input, options, true);
+      return this.requestWithClockRetry<T>(method, resource, options?.rebuildInput ? options.rebuildInput() : input, options, true);
     }
     throw new AgentNetClientError(401, 'PROOF_INVALID');
   }

@@ -89,6 +89,7 @@ import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './p
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { focusMainWindow } from '../deepLink.js';
 
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -463,7 +464,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       queuePolicyChangePublish();
     }
   });
-  const timer = setInterval(() => queueAvailabilitySync({ publish: true, guests: true, usage: true }), 60_000);
+  const timer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-availability');
+    queueAvailabilitySync({ publish: true, guests: true, usage: true });
+  }, 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
   availabilityShareSnapshots = new Map();
@@ -495,7 +499,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   shareInvoke = options.invoke ?? null;
   directForgetEpoch += 1;
   if (directForgetTimer) clearInterval(directForgetTimer);
-  directForgetTimer = setInterval(() => { void retryDirectForgets(); }, 60_000);
+  directForgetTimer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-forget');
+    void retryDirectForgets();
+  }, 60_000);
   (directForgetTimer as { unref?: () => void }).unref?.();
   const readInvoke = options.invoke;
   running = true;

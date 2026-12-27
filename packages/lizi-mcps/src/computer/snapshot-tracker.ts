@@ -205,17 +205,23 @@ export class WindowSnapshotTracker {
     meta.secureFocused = false;
     meta.secureFocusUnknown = false;
     let hasSecureElement = false;
-    let hasFocusMetadata = false;
+    let hasSecureWithoutFocusMetadata = false;
+    let hasFocusedElement = false;
     for (const element of elements.slice(0, 2000)) {
       const secure = isSecureElementMetadata(element);
-      const focus = typeof element?.focused === 'boolean'
-        ? element.focused
-        : typeof element?.is_focused === 'boolean'
-          ? element.is_focused
-          : typeof element?.isFocused === 'boolean' ? element.isFocused : undefined;
-      if (focus !== undefined) hasFocusMetadata = true;
+      let focus: boolean | undefined;
+      for (const field of [element?.focused, element?.is_focused, element?.isFocused]) {
+        if (typeof field !== 'boolean') continue;
+        if (field) {
+          focus = true;
+          break;
+        }
+        focus = false;
+      }
+      if (focus === true) hasFocusedElement = true;
       if (secure) {
         hasSecureElement = true;
+        if (focus === undefined) hasSecureWithoutFocusMetadata = true;
         if (focus === true) meta.secureFocused = true;
       }
       if (typeof element?.element_index !== 'number') continue;
@@ -225,7 +231,8 @@ export class WindowSnapshotTracker {
       if (frame) meta.frames.set(element.element_index, frame);
       if (secure) meta.secureElements.add(element.element_index);
     }
-    meta.secureFocusUnknown = hasSecureElement && !hasFocusMetadata;
+    meta.secureFocusUnknown = hasSecureElement && hasSecureWithoutFocusMetadata
+      && !meta.secureFocused && !hasFocusedElement;
   }
 
   isSecureElement(
