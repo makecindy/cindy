@@ -194,15 +194,11 @@ async function isOpaquePng(
 }
 
 async function canConvertPngToJpeg(
-  bytes: Buffer,
+  pngChunks: ReturnType<typeof readPngHdrChunks>,
   meta: Metadata,
   image: ReturnType<SharpModule>,
 ): Promise<boolean> {
-  if (!hasPngSignature(bytes) || meta.format !== 'png') return false;
   if (meta.depth !== 'uchar') return false;
-  if ((meta.pages ?? 1) > 1) return false;
-  const pngChunks = readPngHdrChunks(bytes);
-  if (pngChunks.animated) return false;
   if (pngChunks.maxCllNits !== null) return false;
   if (pngChunks.cicp !== null && !isSrgbCicp(pngChunks.cicp)) return false;
   if (isHdrTransfer(readIccCicp(meta.icc)?.transfer)) return false;
@@ -229,7 +225,11 @@ async function transformSharp(
   if (!resizeTarget && input.skipWithoutResize) return null;
   let outputFormat: 'jpeg' | 'png' = input.format;
   if (input.format === 'png' && input.convertOpaquePngToJpeg) {
-    if (await canConvertPngToJpeg(input.bytes, meta, image)) {
+    const chunks = meta.format === 'png' && hasPngSignature(input.bytes)
+      ? readPngHdrChunks(input.bytes)
+      : null;
+    if (chunks?.animated || (meta.pages ?? 1) > 1) return null;
+    if (chunks && await canConvertPngToJpeg(chunks, meta, image)) {
       outputFormat = 'jpeg';
     } else if (!resizeTarget) {
       return null;

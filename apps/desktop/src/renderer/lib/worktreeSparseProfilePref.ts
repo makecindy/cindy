@@ -5,7 +5,8 @@ const FULL_SENTINEL = '';
 const MAX_STORED_ENTRIES = 128;
 
 function prefKey(deviceId: string | null | undefined, baseRepo: string): string {
-  const normalizedRepo = baseRepo.trim().replace(/[\\/]+$/, '');
+  const raw = baseRepo.startsWith('/') ? baseRepo : baseRepo.trim();
+  const normalizedRepo = raw.replace(/[\\/]+$/, '');
   return `${deviceId?.trim() || 'local'}\u0000${normalizedRepo}`;
 }
 

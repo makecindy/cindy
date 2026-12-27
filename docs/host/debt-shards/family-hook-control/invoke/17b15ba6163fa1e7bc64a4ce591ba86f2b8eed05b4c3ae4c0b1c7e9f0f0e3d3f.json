@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "maker:hook-control:shared-prefs-get:v2",
+  "row": "| `maker:hook-control:shared-prefs-get:v2` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

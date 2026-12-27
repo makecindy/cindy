@@ -171,6 +171,7 @@ export function parseClaudeLine(obj: Record<string, unknown>, lineNo: number, sd
   if (obj.isSidechain === true) return [];
   const type = str(obj.type);
   if ((type !== 'user' && type !== 'assistant') || !isRecord(obj.message)) return [];
+  if (type === 'user' && (obj.isMeta === true || obj.isCompactSummary === true)) return [];
   const createdAt = toMs(obj.timestamp) || Date.now();
   const content = obj.message.content;
   const out: NormalizedMessage[] = [];
@@ -244,7 +245,7 @@ async function headSummary(file: string): Promise<{ title: string; cwd: string; 
     if (!saw && parseClaudeLine(obj, lines, '').length > 0) saw = true;
     if (type === 'user' && !cindy && isRecord(obj.message) && hasCindyInjection(rawUserText(obj.message.content))) cindy = true;
     if (type === 'assistant' && !cindy && isRecord(obj.message) && hasCindyToolCall(obj.message.content)) cindy = true;
-    if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true) {
+    if (type === 'user' && !firstText && isRecord(obj.message) && obj.isCompactSummary !== true && obj.isMeta !== true) {
       const text = claudeUserText(obj.message.content).trim();
       if (text && isInternalReviewText(text)) return { title: '', cwd, internal: true, ok: true, cindy };
       firstText = makeTitle(text, '');
@@ -320,7 +321,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const cwd = session.cwd || os.homedir();
   const targetDir = path.join(resolveClaudeProjectsRoot(), sanitizeClaudeProjectKey(cwd));
   const target = path.join(targetDir, `${newId}.jsonl`);
-  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent);
+  await writeMigratedTranscript(createReadStream(file), ctx.pathFor?.(target) ?? target, { context, agent: 'cc' }, ctx.assertCurrent, { pinned: !!ctx.pathFor });
   const sidecar = path.join(path.dirname(file), oldId);
   for (const f of await walkFiles(sidecar, () => true, { maxDepth: 3 })) {
     const rel = path.relative(sidecar, f.file);
@@ -331,6 +332,7 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
       ctx.pathFor?.(dest) ?? dest,
       f.file.endsWith('.jsonl') ? { context, agent: 'cc' } : null,
       ctx.assertCurrent,
+      { pinned: !!ctx.pathFor },
     );
   }
   return { sdkSessionId: newId };

@@ -18,6 +18,23 @@ parentPort.on('message', (m) => {
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); });
 
+it('sends static routes without the local hasRoute callback when opening a worker', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+import assert from 'node:assert/strict';
+parentPort.once('message', ({ options }) => {
+  assert.deepEqual(options.routes, ['100.64.0.0/10']);
+  assert.equal('hasRoute' in options, false);
+  parentPort.postMessage({ type: 'ready' });
+});
+`));
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const options = { workerFile, client, userId: 'unit-user', routes: ['100.64.0.0/10'], hasRoute: () => true };
+  // @ts-expect-error Only in-process sockets accept hasRoute, but untyped callers can still pass it.
+  const socket = await AgentNetWorkerSocket.open(options);
+  socket.terminate();
+});
+
 it('discards a still-CONNECTING network socket without an uncaught error when closed mid-open (#10270)', async () => {
   const held: net.Socket[] = [];
   const server = net.createServer((socket) => { held.push(socket); });
@@ -535,6 +552,19 @@ parentPort.on('message', (m) => {
   socket.terminate();
   expect(sockets[2].close).toHaveBeenCalledWith(1000, 'client_close');
   expect(sockets[2].terminate).not.toHaveBeenCalled();
+});
+
+it('reports itself as closing from the close request on, before its relay connection is counted down', async () => {
+  const { socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 } });
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  expect(socket.closing()).toBe(false);
+  const closed = once(socket, 'close');
+  socket.close();
+  expect(socket.relayConnected()).toBe(true);
+  expect(socket.closing()).toBe(true);
+  socket.terminate();
+  await closed;
+  expect(socket.closing()).toBe(true);
 });
 
 it('caches and freezes verified delegations in scopedPeerTarget across guest and host branches while enforcing expiry, clock rollback, replaceClient, and revocation', async () => {

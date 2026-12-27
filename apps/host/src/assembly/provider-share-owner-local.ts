@@ -15,6 +15,7 @@ export interface HostProviderShareOwnerLocalDeps {
   share?(): HostProviderShareOwnerState | null;
   gatewayPricing?: ProviderShareUsagePricing['gateway'];
   listProviders?: ProviderShareOwnerLocalSources['listProviders'];
+  fastPolicy?: ProviderShareOwnerLocalSources['fastPolicy'];
   fastPolicyChanged?: ProviderShareOwnerLocalSources['fastPolicyChanged'];
   captureOwner(): () => void;
   assertCurrent(): void;
@@ -50,7 +51,8 @@ export function createHostProviderShareOwnerLocal(deps: HostProviderShareOwnerLo
   };
   return createProviderShareOwnerLocal({
     views,
-    fastPolicy: { allows: providerId => providerFastPolicy.allows(providerId), save: (...args) => providerFastPolicy.set(...args) },
+    fastPolicy: deps.fastPolicy
+      ?? { allows: providerId => providerFastPolicy.allows(providerId), save: (...args) => providerFastPolicy.set(...args) },
     ...(deps.listProviders ? { listProviders: deps.listProviders } : {}),
     ...(deps.fastPolicyChanged ? { fastPolicyChanged: deps.fastPolicyChanged } : {}),
     captureOwner: () => deps.captureOwner(),

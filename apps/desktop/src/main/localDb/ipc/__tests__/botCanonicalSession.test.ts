@@ -34,6 +34,7 @@ import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../../maker-ipc/botModelSelectionCoordinator';
+import { capabilitiesFollowingDefault, capabilitiesWithModelChain, modelSelectionPatch } from '../../../../renderer/features/bots/botModelChainPatch';
 import { createBotSettingsAutosave, normalizeBotSettingsPayload, type BotAutosaveStatus } from '../../../../renderer/features/bots/botSettingsAutosave';
 import { createScheduledModelScope, writeScheduledModelBaselineIfProfileCurrent, ScheduledModelSelectionBusyError, type ScheduledModelSelection } from '../../../maker-ipc/scheduledModelSelection';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
@@ -55,6 +56,8 @@ import { createBotDmThreadToolCallbacks } from '../../botDmThreadToolCore.js';
 import { resolveHelperSurface } from '../../../mcp-integrations/helperSurface.js';
 import { getCurrentDbClientSnapshot } from '../../client/current.js';
 import { withSessionPermissionChange } from '../../../maker-ipc/sessionPermissionChange';
+import { commitSessionPermissionModeWith } from '../../../maker-ipc/sessionPermissionSettings';
+import { syncBotLinkedLanePermissions } from '../../../maker-ipc/botPermissionSync';
 import { getMaker, getPluginRegistry, isBotToolsetAvailable } from '../../../maker-host/index';
 import { getBuiltinMcpServerNames, refreshCustomMcpProviders, registerCustomMcpArrays, resetCustomMcpRegistry } from '../../../mcp-integrations/custom-mcp-registry.desktop';
 import { isBotToolsetAvailableOnTarget } from '../../../../shared/botRemoteCapabilities';
@@ -1851,6 +1854,53 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(lane.sessionId)).toBe('ask');
   });
 
+  it.each([
+    ['选择模型', capabilitiesWithModelChain],
+    ['改回跟随默认', capabilitiesFollowingDefault],
+  ])('给伙伴换模型时保留当前权限：%s', async (_label, select) => {
+    const initial = await invoke('local-db:bots:get', 'bot-1');
+    const main = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: initial.currentVersion,
+    });
+    const lane = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey: 'im:feishu:fixture:g:1', title: 'Fixture' });
+    if (!lane.ok) throw new Error(lane.message);
+    const ids: string[] = [main.session.id, lane.sessionId];
+    const live = new Map(ids.map(id => {
+      const session = { compactSession: vi.fn(), stablePermissionModeState: { mode: 'bypassPermissions' },
+        setPermissionMode: vi.fn(async (mode: string) => { session.stablePermissionModeState = { mode }; }) };
+      return [id, session] as const;
+    }));
+    h.getSession.mockImplementation(id => live.get(id ?? '') ?? null);
+    const modes = () => ids.flatMap(id => [
+      h.sqlite!.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(id),
+      live.get(id)!.stablePermissionModeState.mode,
+    ]);
+    const onBotPermissionChanged = vi.fn();
+    const choose = (sessionId: string, mode: string) => commitSessionPermissionModeWith({
+      maker: { getSession: h.getSession } as never, assertPermissionSettingsEditable: async () => {},
+      broadcastSessionPatched() {}, syncBotLinkedLanePermissions, onBotPermissionChanged,
+      markRemoteSettingPersistedInsideHandler() {}, log: { warn() {} } as never,
+    }, sessionId, mode);
+
+    expect(modes()).toEqual(Array(4).fill('bypassPermissions'));
+    await choose(main.session.id, 'ask');
+    await choose(main.session.id, 'ask');
+    expect(onBotPermissionChanged.mock.calls).toEqual([['bot-1']]);
+
+    const route: BotModelRoute = { harness: 'pi', providerId: 'xd', model: 'auto', effort: 'high', fastMode: false };
+    const next = select(initial.capabilities, [route])!;
+    const saved = await invoke('local-db:bots:update', { id: 'bot-1', capabilities: modelSelectionPatch(initial.capabilities, next) });
+    expect(saved.capabilities).toMatchObject({ permissions: 'ask', modelChainOverride: next.modelChainOverride });
+    expect(modes()).toEqual(Array(4).fill('ask'));
+
+    await choose(lane.sessionId, 'auto');
+    expect(onBotPermissionChanged.mock.calls).toEqual([['bot-1'], ['bot-1']]);
+    expect(modes()).toEqual(Array(4).fill('auto'));
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'trusted' } });
+    expect(modes()).toEqual(Array(4).fill('bypassPermissions'));
+  });
+
   it('commits an explicit same-value permission after a concurrent composer choice', async () => {
     await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { permissions: 'ask' } });
     const initial = await invoke('local-db:bots:get', 'bot-1');
@@ -2491,6 +2541,46 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('publishes a saved GIF buddy avatar to the cloud actor profile', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { readFile: readMedia } = await import('../../../cindy-media/blobStore.desktop');
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar-publish.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      const profile = await readCompanionActorProfile('bot-1');
+      const name = profile.profile.displayName;
+      const actor = { id: 'cloud-actor', name, avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const { api, calls } = fakeApi(() => ({}));
+      const uploaded: Array<{ mimeType: string; byteLength: number }> = [];
+      await publishCompanionActorProfile({
+        actor,
+        ...profile,
+        api,
+        assertCurrent() {},
+        readAvatar: readMedia,
+        async uploadAvatar(media) {
+          uploaded.push({ mimeType: media.mimeType, byteLength: media.buffer.byteLength });
+          return 'https://cdn.example/companion.gif';
+        },
+      });
+      expect(uploaded).toEqual([{ mimeType: 'image/gif', byteLength: gif.byteLength }]);
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name, avatar: 'https://cdn.example/companion.gif', avatarSource: expect.any(String) },
+        actorId: undefined,
+      });
+      expect(actor).toMatchObject({ name, avatar: 'https://cdn.example/companion.gif' });
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -3040,6 +3130,21 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('reuses a group lane when the bot profile follows an ultrafast route', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', fastMode: 'ultrafast' }));
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    const first = await ensure();
+    if (!first.ok) throw new Error(first.message);
+    expect(first.created).toBe(true);
+    expect(h.sqlite!.prepare('SELECT fast_mode FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ fast_mode: 2 });
+    await expect(ensure()).resolves.toMatchObject({ ok: true, sessionId: first.sessionId, created: false });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
+  });
+
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
@@ -3557,6 +3662,38 @@ describe('Bot canonical Session lifecycle', () => {
       context.sessionId = chatId;
       await expect(mcp.call('ensure_dm_thread', args)).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
     } finally { await mcp.close(); }
+  });
+
+  it('keeps active private topics in the profile while the companion is paused', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id as string;
+    const insert = h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('own', 'own', chatId, 'user', JSON.stringify({ text: 'Own message' }), 1_000);
+    const ensured = await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'own' });
+    expect(ensured).toMatchObject({ ok: true, created: true });
+    insert.run('topic-reply', 'topic-reply', ensured.sessionId, 'user', JSON.stringify({ text: 'Topic reply' }), 2_000);
+    const topic = { id: ensured.sessionId, role: 'thread', status: 'active' };
+    const sessionsContainTopic = (value: unknown) => (value as { sessions: unknown[] }).sessions
+      .some((session) => (session as { id?: unknown }).id === topic.id);
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject({
+      sessions: expect.arrayContaining([expect.objectContaining(topic)]),
+    });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    const local = await invoke('local-db:bots:get', 'bot-1');
+    expect(local).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(local)).toBe(true);
+    const listed = await invoke('local-db:bots:list', undefined);
+    const localProfile = listed.find((profile: { id: string }) => profile.id === 'bot-1');
+    expect(localProfile).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(localProfile)).toBe(true);
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ status: 'paused', dmThreadsSupported: true });
+    expect(sessionsContainTopic(remoteProfile)).toBe(true);
+    await expect(invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId }))
+      .resolves.toMatchObject([{ sessionId: ensured.sessionId, replyCount: 1 }]);
   });
 
   it('gives the companion the quoted message of a quote reply, re-read from its own chat', async () => {

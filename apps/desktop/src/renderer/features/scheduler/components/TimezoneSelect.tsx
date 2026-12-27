@@ -52,7 +52,12 @@ const ALL_SUPPORTED_TIMEZONES: readonly string[] = (() => {
 })();
 
 function normalizeTimezoneQuery(raw: string): string {
-  return raw.replace(/\u2212/g, '-').trim().toLocaleLowerCase();
+  return raw
+    .replace(/\u2212/g, '-')
+    .trim()
+    .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/i\u0307/g, 'i');
 }
 
 function shortOffsetFromFull(fullOffset: string): string {

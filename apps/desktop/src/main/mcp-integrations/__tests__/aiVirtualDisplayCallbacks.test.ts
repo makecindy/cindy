@@ -108,6 +108,34 @@ describe('createAiVirtualDisplayToolCallbacks', () => {
       ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'channel not allowed' },
     }));
     expect(await legacy.getStatus(target)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_BY_HOST' });
+
+    const remoteDisabled = remoteCallbacks(async () => ({
+      ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' },
+    }));
+    expect(await remoteDisabled.getStatus(target)).toEqual({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      message: 'remote control disabled',
+    });
+
+    const accessRevoked = remoteCallbacks(async () => ({
+      ok: false, error: { code: 'ACCESS_REVOKED', message: 'access revoked by target device' },
+    }));
+    expect(await accessRevoked.getStatus(target)).toEqual({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_PERMISSION_REQUIRED',
+      message: 'access revoked by target device',
+    });
+
+    const ipcErr = remoteCallbacks(async () => ({
+      ok: false,
+      error: { code: 'IPC_ERROR', message: '[VIRTUAL_DISPLAY_DEPENDENCY_MISSING] Xvfb is not installed' },
+    }));
+    expect(await ipcErr.getStatus(target)).toEqual({
+      ok: false,
+      errorCode: 'VIRTUAL_DISPLAY_DEPENDENCY_MISSING',
+      message: 'Xvfb is not installed',
+    });
   });
 
   it('rejects empty and mismatched remote replies', async () => {

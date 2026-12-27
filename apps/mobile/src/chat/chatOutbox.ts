@@ -24,6 +24,14 @@ const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 
 const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
 
+function isConfirmingRow(row: DurableOutboxRecord) {
+  return !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
+}
+
+export function isChatSendCandidate(row: DurableOutboxRecord) {
+  return !!row.chat && !isConfirmingRow(row) && !(row.chat.messageId && row.suspended);
+}
+
 export function pendingChatProjection(row: DurableOutboxRecord) {
   return pendingProjections.get(row.item);
 }
@@ -281,9 +289,6 @@ export function createChatOutboxDelivery(deps: {
   const settlingReceipts = new Set<string>();
   const roomRetry = new Map<string, { attempts: number; nextRetryAt: number }>();
 
-  const isConfirmingRow = (row: DurableOutboxRecord) =>
-    !!row.chat?.messageId && row.chat.shareToMain?.state !== 'pending';
-
   const handleRoomError = async (
     row: DurableOutboxRecord,
     room: string,
@@ -301,7 +306,7 @@ export function createChatOutboxDelivery(deps: {
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
+      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
     if (message === 'SLOWMODE_LIMITED') {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'
@@ -366,9 +371,7 @@ export function createChatOutboxDelivery(deps: {
     }
   };
   const sendCandidate = (row: DurableOutboxRecord, progressed: Set<object>) =>
-    !!row.chat && row.accountId === store.getAccountId() && !isConfirmingRow(row)
-    && !progressed.has(row.item)
-    && !(row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state)));
+    row.accountId === store.getAccountId() && isChatSendCandidate(row) && !progressed.has(row.item);
 
   const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {

@@ -2368,6 +2368,50 @@ test('disabling a plugin does not wait for an in-flight media preference catalog
   assert.equal(configReads, 0);
 });
 
+test('disabling a plugin does not wait for an in-flight image generation whose media catalog is still loading', async t => {
+  const browser = installSandboxSubstitute(t);
+  const catalogStarted = Promise.withResolvers<void>();
+  const catalog = Promise.withResolvers<void>();
+  let configReads = 0;
+  const f = await createRuntimeFixture(t, {
+    requiresCindyAccount: true,
+    imageCatalog: {
+      async prepare() {
+        catalogStarted.resolve();
+        return catalog.promise;
+      },
+      config() {
+        configReads += 1;
+        return { models: [], defaults: null };
+      },
+    },
+  });
+  const loaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await loaded;
+  const request = page.send('send', { type: 'cindy-request', kind: 'gen_image', prompt: 'fixture', callId: 'call-1' });
+  const reply = request.then(() => 'resolved', () => 'rejected');
+  let disabling: ReturnType<typeof f.runtime.setEnabled> | undefined;
+  try {
+    await catalogStarted.promise;
+    const deadline = Promise.withResolvers<string>();
+    // real-wait: bound the test without resolving the catalog required by the old path
+    const timeout = setTimeout(() => deadline.resolve('still waiting for catalog'), 10_000);
+    try {
+      disabling = f.runtime.setEnabled(f.id, false);
+      assert.deepEqual(await Promise.race([disabling, deadline.promise]), { ok: true });
+    } finally {
+      clearTimeout(timeout);
+    }
+    await reply;
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+    assert.equal(configReads, 0);
+  } finally {
+    catalog.resolve();
+    await Promise.allSettled([reply, disabling]);
+  }
+});
+
 test('retiring a plugin leaves a legacy plugin waiting for the shared media catalog and lets the first plugin restart', async t => {
   const browser = installSandboxSubstitute(t);
   const firstCatalog = Promise.withResolvers<void>();
@@ -2508,7 +2552,7 @@ for (const reason of ['close', 'crash'] as const) {
   });
 }
 
-function pickPlatformFake(target: string) {
+function pickPlatformFake(target: string | (() => string)) {
   const requests: Array<Parameters<HostPluginPickPlatform['requestPluginPickDialog']>[0]> = [];
   const signals: AbortSignal[] = [];
   const desktop = { supports: true, hang: false, gate: null as null | { entered(): void; release: Promise<void> } };
@@ -2523,7 +2567,8 @@ function pickPlatformFake(target: string) {
         await desktop.gate.release;
       }
       signal.throwIfAborted();
-      return { cancelled: false, directory: target, assertCurrent() { signal.throwIfAborted(); } };
+      const directory = typeof target === 'function' ? target() : target;
+      return { cancelled: false, directory, assertCurrent() { signal.throwIfAborted(); } };
     },
   };
   return { platform, requests, signals, desktop };
@@ -2534,7 +2579,8 @@ async function pickRuntime(t: TestContext) {
   const target = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-target-')));
   t.after(() => fs.rm(target, { recursive: true, force: true }));
   await fs.writeFile(path.join(target, 'README.md'), 'project\n');
-  const fake = pickPlatformFake(target);
+  let selectedTarget = target;
+  const fake = pickPlatformFake(() => selectedTarget);
   const f = await createRuntimeFixture(t, { windowOpens: true, pickPlatform: fake.platform });
   const loaded = browser.waitForPage(1);
   await f.runtime.reconcile();
@@ -2547,7 +2593,8 @@ async function pickRuntime(t: TestContext) {
       .then(value => value as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } },
         error => ({ ok: false, error: String(error) }) as { ok?: boolean; errorCode?: string; name?: string; path?: string; dir_deposit?: { token: string } });
   };
-  return { f, target, ...fake, pickSurface, pick };
+  const setSelectedTarget = (dir: string) => { selectedTarget = dir; };
+  return { f, target, ...fake, pickSurface, pick, setSelectedTarget };
 }
 
 test('a plugin pick-request on the Host opens one folder dialog in the original main window and hands over a deposit ticket', async t => {
@@ -2710,4 +2757,33 @@ test('plugin routine events go through the page pipe to the shared event intake 
   f.setHeld(false);
   assert.deepEqual(await publish('evt-2'), { ok: true, accepted: 1, duplicate: false });
   assert.equal(seen.length, 2);
+});
+
+test('a Host pick-request blocks protected profile directories, ancestors, subdirectories and symlinks even with deposit: true', async t => {
+  const { f, target, pick, setSelectedTarget } = await pickRuntime(t);
+  f.openWindow('doc-main', 'main');
+  const nested = path.join(f.profile, 'owners', 'secret-dir');
+  await fs.mkdir(nested, { recursive: true });
+  await fs.writeFile(path.join(nested, 'token.txt'), 'secret\n');
+  const symlinkRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-pick-symlink-')));
+  t.after(() => fs.rm(symlinkRoot, { recursive: true, force: true }));
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  const linkToProfile = path.join(symlinkRoot, 'profile-link');
+  await fs.symlink(f.profile, linkToProfile, linkType);
+
+  for (const blocked of [f.profile, path.dirname(f.profile), nested, linkToProfile]) {
+    setSelectedTarget(blocked);
+    const result = await pick({ deposit: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'PERMISSION_DENIED');
+    assert.equal(result.dir_deposit, undefined);
+    assert.equal(isGhostPickedDir(f.id, blocked), false);
+  }
+  assert.equal(isGhostPickedDir(f.id, f.profile), false);
+
+  setSelectedTarget(target);
+  const allowed = await pick({ deposit: true });
+  assert.equal(allowed.ok, true);
+  assert.ok(allowed.dir_deposit && getDirDepositVault().take(f.id, allowed.dir_deposit.token));
+  assert.equal(isGhostPickedDir(f.id, target), true);
 });

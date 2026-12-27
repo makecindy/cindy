@@ -28,8 +28,8 @@ interface Ports {
   profileDir: string;
   admission: HostTaskWriteAdmissionDeps;
   lease(): Lease | null;
-  plugins(): Pick<Plugins, 'ownerId' | 'profileDir' | 'current' | 'manager' | 'identity' | 'getGhostReadOnly'
-    | 'isAvailableForSessionReadOnly' | 'captureManagementMutation'> | null;
+  plugins(): (Pick<Plugins, 'ownerId' | 'profileDir' | 'current' | 'manager' | 'identity' | 'getGhostReadOnly'
+    | 'isAvailableForSessionReadOnly' | 'captureManagementMutation'> & Partial<Pick<Plugins, 'reportRecordedUsage'>>) | null;
   pluginBaseUrl(): string;
   captureDocument(caller: HostIpcHandlerContext, replyLease: Pick<Lease, 'assertCurrent'>): RequestDocumentScope | null;
   onUsageRecorded(event: PluginViewUsageActivation & { subjectId: string }): void;
@@ -141,6 +141,7 @@ export function createPluginUsageRuntime(ports: Ports) {
         write();
         return saved.subjectId;
       }).immediate());
+      if (recorded) runtime.reportRecordedUsage?.({ pluginId: instanceId, identity: usage, subjectId: recorded, kind, source: event.source });
       verify();
       if (recorded) ports.onUsageRecorded({ ...event, owner: { ...owner }, subjectId: recorded });
     });

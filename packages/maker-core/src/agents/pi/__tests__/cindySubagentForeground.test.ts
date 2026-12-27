@@ -77,7 +77,7 @@ process.stdin.on('data', (chunk) => {
       process.stdout.write(JSON.stringify({
         type: 'extension_ui_request', id: 'approval-foreground', method: 'input',
         title: 'cindy:permission',
-        placeholder: JSON.stringify({ toolName: 'write', input: { path: 'a.txt' } }),
+        placeholder: JSON.stringify({ toolName: 'write', input: { path: 'a.txt', content: 'x'.repeat(40_000) } }),
       }) + '\\n');
     }
     if (command.type === 'extension_ui_response' && command.id === 'approval-foreground') {
@@ -207,7 +207,7 @@ describe('Cindy PI Subagent foreground durable path', () => {
         (frame) => { progressFrames.push(frame as { details?: { model?: unknown } }); },
         { ui: { input }, sessionManager: { getBranch: () => [] } },
       );
-      expect(input).toHaveBeenCalledWith('cindy:permission', expect.stringContaining('write'));
+      expect(input).toHaveBeenCalledWith('cindy:permission', JSON.stringify({ toolName: 'write', input: { path: 'a.txt', content: 'x'.repeat(40_000) } }));
       expect(result.content[0].text).toContain(
         `foreground approved result:${expectedRouteToken}`,
       );

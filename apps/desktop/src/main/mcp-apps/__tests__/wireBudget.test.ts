@@ -194,8 +194,10 @@ describe('MCP Apps serialized remote result budgets', () => {
     const cache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
     const owner = {};
     let wireDocument!: McpAppDocument;
-    const send = async (input: Record<string, unknown>) => {
-      wireDocument = await handleMcpAppOperation(f.host, 'device:phone', 'task', input) as McpAppDocument;
+    let acceptsPageReference = false;
+    const send = async ({ htmlCacheHashes, ...input }: Record<string, unknown>) => {
+      wireDocument = await handleMcpAppOperation(f.host, 'device:phone', 'task',
+        acceptsPageReference ? { ...input, htmlCacheHashes } : input) as McpAppDocument;
       return wireDocument;
     };
     const input = { op: 'open', clientId: 'card', context: {} };
@@ -209,9 +211,39 @@ describe('MCP Apps serialized remote result budgets', () => {
     expect(wireDocument.sdk).toBeUndefined();
     expect(second.sdk).toEqual(remote.sdk);
     expect(second.html).toBe(html);
+    acceptsPageReference = true;
+    const referenced = await cache.open(owner, 'host', input, send, () => {});
+    expect(wireDocument.html).toBe('');
+    expect(referenced.html).toBe(html);
+    expect(referenced.sdk?.addons?.['cindy/view-state']).toEqual(local.sdk?.addons?.['cindy/view-state']);
     f.resource.mockResolvedValue({ result: f.contents('small') });
     const next = await f.host.open('device:phone', 'task', 'card', {});
     expect(next.sdk?.addons?.['cindy/view-state']).toEqual(local.sdk?.addons?.['cindy/view-state']);
+  });
+
+  it('sends an unchanged page by reference and a changed page in full', async () => {
+    const f = fixture();
+    const cache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
+    const owner = {};
+    const wire: McpAppDocument[] = [];
+    const open = () => cache.open(owner, 'host', { op: 'open', clientId: 'card', context: {} }, async input => {
+      const reply = await handleMcpAppOperation(f.host, 'device:phone', 'task', input) as McpAppDocument;
+      wire.push(reply);
+      return reply;
+    }, () => {});
+    const page = '<p>第一版</p>'.padEnd(200_000, 'x');
+    f.resource.mockResolvedValue({ result: f.contents(page) });
+    expect((await open()).html).toBe(page);
+    expect((await open()).html).toBe(page);
+    expect(wire[0].html).toBe(page);
+    expect(wire[1]).toMatchObject({ html: '', htmlRef: createHash('sha256').update(page).digest('hex') });
+    expect(Buffer.byteLength(JSON.stringify(wire[1]))).toBeLessThan(4_096);
+    const updated = page.replace('第一版', '第二版');
+    f.resource.mockResolvedValue({ result: f.contents(updated) });
+    expect((await open()).html).toBe(updated);
+    expect(wire[2]).not.toHaveProperty('htmlRef');
+    const direct = await f.host.open('device:phone', 'task', 'card', {});
+    expect(direct.html).toBe(updated);
   });
 
   it('supplies the environment for custom MCP pages without an initial SDK import', async () => {
