@@ -470,8 +470,6 @@ export async function projectForMakerSession(
   workingDir = opts.workingDir,
 ) {
   if (!opts.orcaRole && opts.workspaceKind === 'project' && opts.projectDir === undefined && workingDir) {
-    // Deferred creation resolves membership in createUserSession. Passing an inferred
-    // directory as an explicit project would require it to be registered again.
     return stage === 'deferred' ? {} : projectForUserTask(workingDir);
   }
   return projectForNewTask(workingDir, opts.projectDir);
