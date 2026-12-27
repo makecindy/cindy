@@ -10,6 +10,7 @@ import {
 } from '../../../src/renderer/lib/composerSuggestion';
 import type { AtResourceItem } from '../../../src/renderer/lib/atResourceService';
 import { AtMentionPanel } from '../../../src/renderer/components/new-chat/AtMentionPanel';
+import { SketchDialog } from '../../../src/renderer/components/new-chat/SketchDialog';
 import { ExtraDirsButton } from '../../../src/renderer/components/new-chat/ExtraDirsButton';
 import { ctx, mountPage } from '../../ui-page/harness';
 
@@ -74,6 +75,11 @@ const FIXTURE_RESOURCES: AtResourceItem[] = [
 function Fixture() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(true);
+  const [sketch, setSketch] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
+  const draw: ComposerSuggestionAction = {
+    id: 'draw-sketch', label: t('sketch.title'), run: () => setSketch(true),
+  };
   const [query, setQuery] = useState('');
   const [focused, setFocused] = useState(0);
 
@@ -109,6 +115,7 @@ function Fixture() {
     const actions: ComposerSuggestionAction[] = [
       { id: 'attach-files', label: t('extraDirs.addFiles'), run: () => {} },
       { id: 'capture-screenshot', label: t('regionScreenshot.composerEntry'), run: () => {} },
+      draw,
       { id: 'new-goal', label: t('goal.newGoalMenuItem'), run: () => {} },
       { id: 'plan-mode', label: t('planMode.menuItem'), run: () => {} },
       { id: 'collaboration', label: t('newChat.collaboration.modeLabel'), run: () => {} },
@@ -126,10 +133,11 @@ function Fixture() {
       kind: 'resource' as const,
       item: { type: 'file' as const, name: `notes-${i}.md`, relPath: `notes-${i}.md` },
     })).filter(entry => entry.item.name.includes(query));
-    if (ctx.case === 'actions' && !query) {
+    if (['actions', 'sketch', 'shapes'].includes(ctx.case) && !query) {
       entries.unshift(
         { kind: 'action', action: { id: 'attach-files', label: t('extraDirs.addFiles'), run: () => {} } },
         { kind: 'action', action: { id: 'capture-screenshot', label: t('regionScreenshot.composerEntry'), run: () => {} } },
+        { kind: 'action', action: draw },
       );
     }
     if (ctx.case === 'new-task' && !query) {
@@ -141,12 +149,23 @@ function Fixture() {
   }
 
   return <div style={{ position: 'absolute', bottom: 32, left: 32 }}>
+    {sketch && <SketchDialog disabled={false} onClose={() => setSketch(false)}
+      onAttach={async blob => {
+        const reader = new FileReader();
+        reader.onload = () => setPreview(String(reader.result));
+        reader.readAsDataURL(blob);
+      }} />}
+    {preview && <img src={preview} width={200} alt={t('sketch.title')} />}
     <ExtraDirsButton extraDirsCount={referenceDirPaths.length} hasReferenceDirs={referenceDirPaths.length > 0} open={open} onOpenChange={setOpen}
       maxContentHeight={ctx.case === 'new-task' ? 240 : undefined}
       panel={<AtMentionPanel embedded query={query} searchValue={query} onSearchChange={setQuery}
         state={{ kind: 'ready', items: [], truncated: false }} entries={entries}
         referenceDirs={referenceDirPaths.length > 0 ? { dirs: referenceDirPaths, onRemove: () => {} } : null}
-        focusedIndex={focused} onFocusedIndexChange={setFocused} onSelect={() => {}}
+        focusedIndex={focused} onFocusedIndexChange={setFocused} onSelect={entry => {
+          if (entry.kind !== 'action') return;
+          setOpen(false);
+          entry.action.run();
+        }}
         onClose={() => setOpen(false)} onRetry={() => {}} />} />
   </div>;
 }
