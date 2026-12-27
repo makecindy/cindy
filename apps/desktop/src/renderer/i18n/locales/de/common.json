@@ -13413,6 +13413,10 @@
     "completeSignIn": "Anmeldung abschließen",
     "preparing": "Anmeldung wird vorbereitet",
     "preparingSubtitle": "Verfügbare Methoden für diese Region werden geladen",
+    "localBlocked": "Lokale Daten nicht verfügbar",
+    "stalledInstance": "Eine andere Cindy-Instanz verwendet die lokalen Daten und reagiert möglicherweise nicht mehr. Beende sie, bevor du fortfährst.",
+    "quitOtherInstance": "Beende die andere Cindy-Instanz und versuche es erneut.",
+    "localRetry": "Versuche es in Kürze erneut.",
     "recoveringTitle": "Anmeldung wird wiederhergestellt",
     "recoveringSubtitle": "Deine gespeicherte Anmeldung bleibt erhalten und wird bei Verbindung automatisch fortgesetzt",
     "signInAnotherWay": "Anderes Konto verwenden",
@@ -15130,6 +15134,7 @@
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
       "silentTasks": "Stille Aufgaben",
+      "channelSessions": "Nachrichten-Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
@@ -16014,6 +16019,8 @@
         "threadRecent": "Neueste Nachrichten im Thread",
         "threadNew": "Neue Nachrichten im Thread",
         "replyingTo": "Antwort an „{{name}}“: {{text}}",
+        "skippedEmptyFile": "Leere Datei ausgelassen",
+        "skippedOversizedFile": "Datei über dem Größenlimit ausgelassen",
         "filesUnavailable": "Einige Links verweisen auf Ordner, leere oder nicht mehr vorhandene Dateien. Diese wurden nicht angehängt.",
         "filesOutsideWorkingDir": "Dateien außerhalb des Arbeitsverzeichnisses wurden nicht angehängt.",
         "modelFallback": "Das Standardmodell ist nicht festgelegt oder kann nicht verwendet werden. Stattdessen wird {{model}} auf dem Ausführungscomputer verwendet.",
@@ -16907,6 +16914,7 @@
       "switchDescription": "Ab jetzt läuft {{name}} auf „{{device}}“ und der Chatverlauf zieht mit um. Arbeitsverzeichnisse, Verbindungen und lokale Dateien bleiben auf ihrem bisherigen Computer.",
       "switchAction": "Auf „{{device}}“ verschieben",
       "switched": "{{name}} läuft jetzt auf „{{device}}“",
+      "taskListAfterSwitch": "Beim Wechsel des Hauptcomputers bleiben die Aufgaben in der Seitenleiste auf ihren Geräten. Um die Aufgabenliste des bisherigen Computers zu aktualisieren, musst du dich mit ihm verbinden.",
       "operationResultUnknown": "Das Ergebnis konnte nicht bestätigt werden. Aktualisiere den Status des Freundes, bevor du es erneut versuchst.",
       "switchConflict": "Der Hauptcomputer von {{name}} wurde bereits geändert, daher wurde nichts verschoben",
       "switchOffline": "Verbindung fehlgeschlagen. Der Hauptcomputer von {{name}} wurde nicht geändert",
@@ -29959,6 +29967,7 @@
       "deleteMergedRouteConfirmDescription": "Bereits gestartete Aufgaben sind nicht betroffen.",
       "delete": "Löschen",
       "cancel": "Abbrechen",
+      "saveConflict": "Die Einstellungen für das Routing wurden andernorts geändert. Deine Änderungen wurden nicht gespeichert. Prüfe die aktuellen Einstellungen und versuche es erneut.",
       "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
       "exceptions": {
         "title": "Ausnahmen",
@@ -30772,8 +30781,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Dieser Computer hat die Fernsteuerung für den Zielcomputer deaktiviert. Aktiviere sie in den Cindy-Einstellungen auf diesem Gerät erneut.",
     "localRevoked": "Dieser Computer hat den Fernzugriff für den Zielcomputer widerrufen. Autorisiere ihn in den Cindy-Einstellungen auf diesem Gerät erneut."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Schließen",
     "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",

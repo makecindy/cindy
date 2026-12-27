@@ -13317,6 +13317,10 @@
     "completeSignIn": "完成登入",
     "preparing": "正在連線登入服務",
     "preparingSubtitle": "將為你載入當前區域可用的登入方式",
+    "localBlocked": "本機資料暫時無法使用",
+    "stalledInstance": "另一個 Cindy 正在使用本機資料，可能已停止回應。請先結束它，再繼續啟動。",
+    "quitOtherInstance": "請結束正在使用本機資料的另一個 Cindy，再重試。",
+    "localRetry": "暫時無法存取本機資料，請稍後重試。",
     "recoveringTitle": "正在恢復登入狀態",
     "recoveringSubtitle": "已保留你的登入狀態，連線恢復後會自動進入",
     "signInAnotherWay": "使用其他帳號登入",
@@ -15027,6 +15031,7 @@
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
       "silentTasks": "靜默任務",
+      "channelSessions": "訊息平台任務",
       "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
@@ -15911,6 +15916,8 @@
         "threadRecent": "話題裡最近的訊息",
         "threadNew": "話題裡的新訊息",
         "replyingTo": "回覆「{{name}}」：{{text}}",
+        "skippedEmptyFile": "已略過空白檔案",
+        "skippedOversizedFile": "已略過超出大小限制的檔案",
         "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
         "modelFallback": "預設模型未確定或無法使用，已改用執行電腦上的 {{model}}。",
@@ -16800,6 +16807,7 @@
       "switchDescription": "從現在起 {{name}} 在「{{device}}」上執行，對話紀錄一起帶過去。工作目錄、連線和本機檔案留在原來的電腦上。",
       "switchAction": "換到「{{device}}」",
       "switched": "{{name}} 已換到「{{device}}」執行",
+      "taskListAfterSwitch": "更換主力電腦不會移動側邊欄裡的任務。要重新整理原電腦的任務清單，仍需連線到那台電腦。",
       "operationResultUnknown": "夥伴操作的結果尚未確認。請先更新狀態，再決定是否重試。",
       "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
       "switchOffline": "連線不上，{{name}} 的主力電腦沒有變",
@@ -29750,6 +29758,7 @@
       "deleteMergedRouteConfirmDescription": "已經開始的任務不受影響。",
       "delete": "刪除",
       "cancel": "取消",
+      "saveConflict": "智慧路由已在其他地方變更，這次未儲存。請確認最新設定後重試。",
       "saveFailed": "沒有儲存成功，請重試。",
       "exceptions": {
         "title": "例外",
@@ -30557,8 +30566,7 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",

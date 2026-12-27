@@ -13553,6 +13553,10 @@
     "completeSignIn": "Concluir login",
     "preparing": "Conectando ao login",
     "preparingSubtitle": "Carregando os métodos disponíveis para esta região",
+    "localBlocked": "Dados locais indisponíveis",
+    "stalledInstance": "Outra instância do Cindy está usando os dados locais e pode ter parado de responder. Feche essa instância antes de continuar.",
+    "quitOtherInstance": "Feche a outra instância do Cindy e tente novamente.",
+    "localRetry": "Tente novamente em instantes.",
     "recoveringTitle": "Restaurando seu acesso",
     "recoveringSubtitle": "Seu acesso salvo foi mantido e será retomado automaticamente assim que reconectar",
     "signInAnotherWay": "Usar outra conta",
@@ -15287,6 +15291,7 @@
       "doneCount_other": "{{count}} concluídas",
       "recentTasks": "Tarefas recentes",
       "silentTasks": "Tarefas silenciosas",
+      "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -16181,6 +16186,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Arquivo vazio ignorado",
+        "skippedOversizedFile": "Arquivo ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Alguns links apontam para pastas ou arquivos vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os arquivos fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo padrão não está definido ou não pode ser usado, então foi substituído por {{model}} no computador de execução.",
@@ -17086,6 +17093,7 @@
       "switchDescription": "A partir de agora, {{name}} será executado em “{{device}}”, junto com o histórico de conversa. Diretórios de trabalho, conexões e arquivos locais permanecem nos computadores onde estão.",
       "switchAction": "Mover para “{{device}}”",
       "switched": "{{name}} agora funciona em “{{device}}”",
+      "taskListAfterSwitch": "Mudar o computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, você ainda precisa se conectar a ele.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualize o status do amigo antes de tentar novamente.",
       "switchConflict": "O computador principal de {{name}} já mudou, por isso a transferência não foi feita",
       "switchOffline": "Não foi possível conectar. O computador principal de {{name}} não mudou",
@@ -30345,6 +30353,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Excluir",
       "cancel": "Cancelar",
+      "saveConflict": "O roteamento mudou em outro lugar. Suas alterações não foram salvas. Confira as configurações atuais e tente novamente.",
       "saveFailed": "Não foi possível salvar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",
@@ -31167,8 +31176,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",

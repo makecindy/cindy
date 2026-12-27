@@ -13317,6 +13317,10 @@
     "completeSignIn": "ログインを完了",
     "preparing": "ログインサービスに接続中",
     "preparingSubtitle": "この地域で利用可能な方法を読み込んでいます",
+    "localBlocked": "ローカルデータを利用できません",
+    "stalledInstance": "ローカルデータを使用中の別の Cindy が応答していない可能性があります。そちらを終了してから続行してください。",
+    "quitOtherInstance": "データを使用中の別の Cindy を終了し、再試行してください。",
+    "localRetry": "しばらくしてから再試行してください。",
     "recoveringTitle": "ログイン状態を復元しています",
     "recoveringSubtitle": "保存済みのログイン状態は維持され、接続が回復すると自動で再開します",
     "signInAnotherWay": "別のアカウントでログイン",
@@ -15027,6 +15031,7 @@
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
       "silentTasks": "サイレントタスク",
+      "channelSessions": "メッセージのタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -15911,6 +15916,8 @@
         "threadRecent": "スレッドの最近のメッセージ",
         "threadNew": "スレッドの新しいメッセージ",
         "replyingTo": "「{{name}}」への返信：{{text}}",
+        "skippedEmptyFile": "空のためスキップしたファイル",
+        "skippedOversizedFile": "サイズ上限を超えたためスキップしたファイル",
         "filesUnavailable": "フォルダー、空のファイル、または既に存在しないファイルへのリンクがあるため、それらの項目は添付されませんでした。",
         "filesOutsideWorkingDir": "作業ディレクトリ外のファイルは添付されていません。",
         "modelFallback": "デフォルトモデルが未設定か使用できないため、実行コンピューターの {{model}} に切り替えました。",
@@ -16800,6 +16807,7 @@
       "switchDescription": "今後 {{name}} は「{{device}}」で実行され、チャット履歴も一緒に移ります。作業ディレクトリ、接続、ローカルのファイルは元のパソコンに残ります。",
       "switchAction": "「{{device}}」に移す",
       "switched": "{{name}} は「{{device}}」で実行されるようになりました",
+      "taskListAfterSwitch": "メインのコンピューターを変更しても、サイドバーのタスクは移動しません。元のコンピューターのタスク一覧を更新するには、そのコンピューターへの接続が必要です。",
       "operationResultUnknown": "操作結果を確認できませんでした。もう一度試す前に、仲間の状態を更新してください。",
       "switchConflict": "{{name}} のメインのパソコンはすでに変更されているため、移しませんでした",
       "switchOffline": "接続できません。{{name}} のメインのパソコンは変わっていません",
@@ -29751,6 +29759,7 @@
       "deleteMergedRouteConfirmDescription": "開始済みのタスクには影響しません。",
       "delete": "削除",
       "cancel": "キャンセル",
+      "saveConflict": "別の場所でルーティングが変更されたため、保存できませんでした。最新の設定を確認してから、もう一度お試しください。",
       "saveFailed": "保存できませんでした。もう一度お試しください。",
       "exceptions": {
         "title": "例外",
@@ -30562,8 +30571,7 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "閉じる",
     "message": "メモリ不足の後、ウィンドウは自動的に復元されました。実行中のタスクは保持されています。",

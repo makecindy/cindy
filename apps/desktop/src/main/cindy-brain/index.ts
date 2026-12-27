@@ -5057,7 +5057,7 @@ export function getGhostModelPicker(): GhostModelPicker {
       if (route.agentKind === 'acp') {
         const engines = route.agentDeviceId
           ? await readGhostAgentRemotePluginEngines?.(route.agentDeviceId).catch(() => []) ?? []
-          : await getPluginModelPickerPluginEngines(route.providerId);
+          : await getPluginModelPickerPluginEngines(route.providerId, route.model);
         const views = !route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)
           ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
           : undefined;

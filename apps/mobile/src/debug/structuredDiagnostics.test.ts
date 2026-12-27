@@ -945,7 +945,7 @@ it('encodes resource and ANR evidence from the old process across a two-day dela
   const scene = 'active>background|home>session|heap=low|age=2s';
   const base = { source: 'exit_info' as const, timestampMs, status: 0, foreground: false, pssBucket: '1g+' as const,
     origin, work, scene, summaryMs, autoReported: false };
-  const threaded = `${work}|thr=net|js=100|by=native`;
+  const threaded = `${work}|thr=inherit|js=100|by=native|top=75/25`;
   const resource = 'main|cpu=31%|win=300s|bg=601s|limit=25%';
   const env = setup({
     platform: 'android', preference: true, nativeBuildVersion: '9977',
