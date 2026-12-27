@@ -1,3 +1,4 @@
+import { createCodexRestarts } from '../ssh/codex-restarts.ts';
 import { admitHostProfile } from '../agent/handover-admission.ts';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { captureSshKeySelection, createSshKeyOperations } from '../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.ts';
@@ -556,4 +557,14 @@ test('worktree names keep the original document and lease across dispatch and de
     if (prior === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
     else process.env.CINDY_HOST_APP_DATA_DIR = prior;
   }
+});
+
+test('removing a managed SSH alias invalidates its deferred Codex restart before reuse', async t => {
+  const f = await fixture(t);
+  const { profileDir, homeDir } = f.ports.directory;
+  const login = createCodexRestarts(profileDir, homeDir, () => 'fixture-account');
+  login.save(f.original, 'fixture-target', 'a'.repeat(64), () => {});
+  assert.ok(login.read('fixture'));
+  await f.api.remove({ id: 'fixture' });
+  assert.equal(login.read('fixture'), null);
 });

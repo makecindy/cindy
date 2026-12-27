@@ -1,3 +1,13 @@
+import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+
+const pendingRestarts = new Map<string, number>();
+subscribeDataOwnerGeneration(() => pendingRestarts.clear());
+
+function withRestartStatus(host: RemoteHostSnapshot): RemoteHostSnapshot {
+  return pendingRestarts.has(host.config.id) && pendingRestarts.get(host.config.id) === host.statusChangedAt
+    ? { ...host, codexRestartPending: true } : host;
+}
+
 let cache: RemoteHostSnapshot[] | null = null;
 let inflight: Promise<RemoteHostSnapshot[]> | null = null;
 let revision = 0;
@@ -26,14 +36,17 @@ export const remoteSshHostsStore = {
     return cache;
   },
 
-  replace(hosts: readonly RemoteHostSnapshot[]): void {
+  replace(hosts: readonly RemoteHostSnapshot[]): RemoteHostSnapshot[] {
     revision += 1;
-    cache = [...hosts];
+    const next = hosts.map(withRestartStatus);
+    cache = next;
     inflight = null;
     notify();
+    return next;
   },
 
   remove(id: string): void {
+    pendingRestarts.delete(id);
     revision += 1;
     inflight = null;
     if (cache === null) return;
@@ -52,7 +65,7 @@ export const remoteSshHostsStore = {
       try {
         const hosts = await request;
         if (inflight === request && revision === requestRevision) {
-          cache = hosts;
+          cache = hosts.map(withRestartStatus);
           notify();
         }
       } finally {
@@ -64,6 +77,7 @@ export const remoteSshHostsStore = {
   },
 
   reset(): void {
+    pendingRestarts.clear();
     revision += 1;
     cache = null;
     inflight = null;
@@ -76,6 +90,8 @@ if (typeof window !== 'undefined') {
   if (api) {
     api.onHostsChanged?.((result) => remoteSshHostsStore.replace(result.hosts));
     api.onStatusChanged((snapshot) => {
+      if (snapshot.codexRestartPending) pendingRestarts.set(snapshot.config.id, snapshot.statusChangedAt);
+      else pendingRestarts.delete(snapshot.config.id);
       if (cache === null) return;
       const index = cache.findIndex((host) => host.config.id === snapshot.config.id);
       cache =
