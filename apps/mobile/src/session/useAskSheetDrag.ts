@@ -14,11 +14,14 @@ import { Gesture } from '@/platform/gestureHandler';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { motionDuration, motionEasing } from '@/theme';
 import {
+  ASK_SHEET_DRAG_ACTIVATE_OFFSET_Y,
+  ASK_SHEET_DRAG_FAIL_OFFSET_X,
   applyAskSheetDrag,
   applyCollapsedAskBarDrag,
   normalizeAskSheetBounds,
   settleAskSheetDrag,
   settleCollapsedAskBarDrag,
+  shouldTakeAskSheetPanResponder,
   type AskSheetSettle,
   type AskSheetSnap,
   type AskSheetSnapBounds,
@@ -55,6 +58,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const gestureId = useSharedValue(0);
   const mounted = useRef(true);
   const lastNotification = useRef<{ snap: AskSheetSnap; id: number } | null>(null);
+  const panTransferY = useRef(0);
   const geometry = useSharedValue({ bounds: normalizedBounds, snap: input.snap });
 
   const notify = useCallback((target: AskSheetSettle, id: number) => {
@@ -109,8 +113,8 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   }, [maxHeight]);
 
   const buildPanGesture = useCallback(() => Gesture.Pan()
-    .activeOffsetY([-4, 4])
-    .failOffsetX([-14, 14])
+    .activeOffsetY([-ASK_SHEET_DRAG_ACTIVATE_OFFSET_Y, ASK_SHEET_DRAG_ACTIVATE_OFFSET_Y])
+    .failOffsetX([-ASK_SHEET_DRAG_FAIL_OFFSET_X, ASK_SHEET_DRAG_FAIL_OFFSET_X])
     .onBegin(() => {
       'worklet';
       if (active.value) return;
@@ -164,6 +168,7 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
   const panHandlers = useMemo(() => {
     if (!isStoreClient) return {};
     const settle = (successful: boolean, velocityY: number) => {
+      panTransferY.current = 0;
       active.value = false;
       const currentBounds = normalizeAskSheetBounds(latest.current.bounds);
       if (!successful || !hasDragMoved(startHeight.value, maxHeight.value)) {
@@ -189,8 +194,23 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
       });
       notify(target, gestureId.value);
     };
+    const dragTo = (dy: number) => {
+      maxHeight.value = applyAskSheetDrag({
+        startHeight: startHeight.value,
+        translationY: dy + panTransferY.current,
+        maxHeight: normalizeAskSheetBounds(latest.current.bounds).full,
+      });
+    };
     return PanResponder.create({
       onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_event, gestureState) => {
+        if (!shouldTakeAskSheetPanResponder(gestureState.dx, gestureState.dy)) return false;
+        panTransferY.current = gestureState.dy;
+        return true;
+      },
+      onPanResponderReject: () => {
+        panTransferY.current = 0;
+      },
       onPanResponderGrant: () => {
         cancelAnimation(maxHeight);
         gestureId.value += 1;
@@ -199,14 +219,9 @@ export function useAskSheetDrag(input: UseAskSheetDragInput) {
         maxHeight.value = startHeight.value;
         active.value = true;
         dismissKeyboard();
+        if (panTransferY.current !== 0) dragTo(0);
       },
-      onPanResponderMove: (_event, gestureState) => {
-        maxHeight.value = applyAskSheetDrag({
-          startHeight: startHeight.value,
-          translationY: gestureState.dy,
-          maxHeight: normalizeAskSheetBounds(latest.current.bounds).full,
-        });
-      },
+      onPanResponderMove: (_event, gestureState) => dragTo(gestureState.dy),
       onPanResponderRelease: (_event, gestureState) => settle(true, gestureState.vy * 1000),
       onPanResponderTerminate: () => settle(false, 0),
       onPanResponderTerminationRequest: () => false,
