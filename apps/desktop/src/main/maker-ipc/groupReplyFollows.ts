@@ -85,6 +85,7 @@ export interface GroupReplyFollowsDeps {
   readMessages(input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome>;
   deliver(input: GroupReplyFollowDelivery): Promise<GroupReplyFollowDeliveryResult>;
   current(): boolean;
+  targetActive?(sessionId: string): Promise<boolean | undefined>;
   now?: () => number;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
@@ -211,6 +212,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   let disposed = false;
   const current = () => !disposed && deps.current();
   const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number }>();
+  const queued = new Map<string, symbol>();
   let chain: Promise<void> = Promise.resolve();
   const lastWarning = new Map<string, number>();
 
@@ -319,11 +321,22 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     if (record.pending && record.deliveries + 1 < GROUP_REPLY_FOLLOW_MAX_DELIVERIES) schedule(key);
   }
 
-  async function scan(key: string, attempt: ScanAttempt): Promise<Retry | undefined> {
+  async function scan(key: string, attempt: ScanAttempt, retrying: boolean): Promise<Retry | undefined> {
     if (!current()) return;
     const record = readAll().find(candidate => keyOf(candidate) === key);
     if (!record) return;
     if (record.pending) return deliverPending(key, record, record.pending, attempt);
+    if (retrying && deps.targetActive) {
+      const active = await deps.targetActive(record.sessionId);
+      if (!current() || !live(record)) return;
+      const latest = readAll().find(candidate => keyOf(candidate) === key);
+      if (!latest || latest.sessionId !== record.sessionId || latest.createdAt !== record.createdAt || latest.pending) return;
+      if (active === undefined) return { retryAfter: 0 };
+      if (!active) {
+        patch(key, () => null);
+        return;
+      }
+    }
     attempt.stage = 'collect';
     const [thread, main] = await Promise.all([collect(record, true), collect(record, false)]);
     if (!current() || !live(record) || !thread || !main) return;
@@ -360,10 +373,15 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   }
 
   function enqueueScan(key: string, retryMs: number) {
+    if (queued.has(key)) return chain;
+    const request = Symbol();
+    queued.set(key, request);
     chain = chain.then(async () => {
+      if (queued.get(key) !== request) return;
+      queued.delete(key);
       if (!current() || timers.get(key)?.retryMs) return;
       const attempt: ScanAttempt = { stage: 'load' };
-      const retry = await scan(key, attempt).catch(error => {
+      const retry = await scan(key, attempt, retryMs > 0).catch(error => {
         warnFailure(attempt.stage, error);
         return { retryAfter: 0 };
       });
@@ -376,6 +394,8 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
 
   function schedule(key: string, retryMs = 0, minimum = 0) {
     if (!current()) return;
+    if (retryMs) queued.delete(key);
+    else if (queued.has(key)) return;
     const existing = timers.get(key);
     if (existing?.retryMs) return;
     if (existing) clearTimeout(existing.timer);
@@ -402,6 +422,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
         records.set(keyOf(record), record);
       });
       const key = keyOf(record);
+      queued.delete(key);
       const existing = timers.get(key);
       if (existing) {
         clearTimeout(existing.timer);
@@ -441,6 +462,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       disposed = true;
       for (const { timer } of timers.values()) clearTimeout(timer);
       timers.clear();
+      queued.clear();
     },
   };
 }

@@ -67,6 +67,14 @@ function follows(): GroupReplyFollows | null {
   const unavailable: GroupToolOutcome = { ok: false, errorCode: 'CHAT_UNAVAILABLE', message: 'Group chat is not ready.' };
   const created = createGroupReplyFollows({
     load: () => store.read().records,
+    async targetActive(sessionId) {
+      const db = tryGetDbClient();
+      if (!db) return undefined;
+      const [row] = await db.drizzle
+        .select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+        .from(sessions).where(eq(sessions.id, sessionId)).limit(1);
+      return row?.status === 'active' && !row.remoteHostId;
+    },
     save: records => store.writePatch({ records }),
     readMessages: input => runTaskActionRequest(async () => (await host?.agentTools()?.readMessages(input)) ?? unavailable),
     deliver: input => host ? host.deliver(input) : Promise.resolve('retry'),

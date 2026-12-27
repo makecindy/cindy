@@ -562,6 +562,19 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     });
   });
 
+  it('passes the 503 service deadline to group history readers', async () => {
+    const h = createHarness({
+      listMessagesOverride: () => {
+        throw new ChatResponseError('BUSY', 503, undefined, undefined, Date.now() + 90_000);
+      },
+    });
+    const result = await h.callbacks.readMessages({ callerSessionId: 'cindy-group-session', limit: 1 });
+    expect(result).toMatchObject({ ok: false, errorCode: 'SERVICE_ERROR' });
+    if (result.ok) throw new Error('Expected a service failure');
+    expect(result.data?.retry_after_ms).toBeGreaterThan(89_000);
+    expect(result.data?.retry_after_ms).toBeLessThanOrEqual(90_000);
+  });
+
   it('reads messages by batch IDs, around-message window, thread child normalization, and lists active threads', async () => {
     const h = createHarness();
 
