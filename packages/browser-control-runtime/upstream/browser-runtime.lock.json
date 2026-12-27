@@ -151,6 +151,10 @@
       "desc": "guard hover/drag/scrollIntoView/wait interactions with the same proxy navigation policy"
     },
     {
+      "file": "extension/src/browser/pw-tools-core.interactions.ts",
+      "desc": "let the caller retire the user-closed dialog marker after an action"
+    },
+    {
       "file": "extension/src/browser/routes/agent.act.hooks.ts",
       "desc": "apply the effective browser proxy mode to file-chooser click navigation"
     },
@@ -169,6 +173,10 @@
     {
       "file": "extension/src/browser/routes/agent.act.ts",
       "desc": "carry the effective browser proxy mode through interaction navigation guards"
+    },
+    {
+      "file": "extension/src/browser/routes/agent.act.ts",
+      "desc": "retire the user-closed dialog marker only after an action fully succeeds"
     },
     {
       "file": "extension/src/browser/routes/agent.shared.ts",
@@ -228,7 +236,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "d74aaf03fe62c29568a5eb50d629eeec915058ce629d86b2dcdeb588569cd1b8",
+  "contentHash": "66ec5fea09915e2fda05f873f466a84eecac11ad0c5a5ddbad511fffa0764a76",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

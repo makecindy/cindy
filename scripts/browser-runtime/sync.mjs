@@ -422,6 +422,43 @@ import { resolveActionTargetIds } from "openclaw/plugin-sdk/browser-action-targe
         ],
       ]),
     },
+    {
+      desc: 'retire the user-closed dialog marker only after an action fully succeeds',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `            navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
+          );
+          const jsonOk = async (`,
+          `            navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
+          );
+          let retireUserClosedDialog: (() => void) | undefined;
+          const jsonOk = async (`,
+        ],
+        [
+          `            return res.json({
+              ok: true,
+              targetId: responseTargetId,`,
+          `            const steps = extra?.results as Array<{ ok: boolean }> | undefined;
+            if (!extra?.blockedByDialog && !steps?.some((step) => !step.ok)) {
+              retireUserClosedDialog?.();
+            }
+            return res.json({
+              ok: true,
+              targetId: responseTargetId,`,
+        ],
+        [
+          `            browserProxyMode: navigationPolicy.browserProxyMode,
+            signal: req.signal,
+          });`,
+          `            browserProxyMode: navigationPolicy.browserProxyMode,
+            signal: req.signal,
+            onUserClosedDialogRetirement: (retire) => {
+              retireUserClosedDialog = retire;
+            },
+          });`,
+        ],
+      ]),
+    },
   ],
   'extension/src/browser/routes/agent.act.hooks.ts': [
     {
@@ -1504,6 +1541,37 @@ const UNTORN_DOWN_BROWSER_MESSAGE =
         ],
       ]),
     },
+    {
+      desc: 'let the caller retire the user-closed dialog marker after an action',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `  markObservedDialogsHandledRemotelyForPage,
+  quarantineTargetWithoutClosing,`,
+          `  markObservedDialogsHandledRemotelyForPage,
+  prepareUserClosedDialogRetirementOnPage,
+  quarantineTargetWithoutClosing,`,
+        ],
+        [
+          `  signal?: AbortSignal;
+}): Promise<{
+  result?: unknown;`,
+          `  signal?: AbortSignal;
+  /** Receives the dialog marker reset, to call only after the whole action succeeds. */
+  onUserClosedDialogRetirement?: (retire: () => void) => void;
+}): Promise<{
+  result?: unknown;`,
+        ],
+        [
+          `  const dialogAbort = createObservedDialogAbortSignalForPage({
+    page,
+    parentSignal: opts.signal,`,
+          `  opts.onUserClosedDialogRetirement?.(prepareUserClosedDialogRetirementOnPage(page));
+  const dialogAbort = createObservedDialogAbortSignalForPage({
+    page,
+    parentSignal: opts.signal,`,
+        ],
+      ]),
+    },
   ],
   'extension/src/browser/pw-ai.ts': [
     {
@@ -1557,9 +1625,9 @@ import type { PwAiModule } from "../pw-ai-module.js";`,
         ],
         [
           'type RouteTabContext = {',
-          `// /act resets the dialog state itself. Read-only routes are left out on purpose, so a late
-// reply after looking at the page still cannot reach the next dialog. A rejected or failed
-// operation keeps the marker too.
+          `// /act is left out here and retires the marker from inside the action, without another page
+// lookup. Read-only routes are left out on purpose, so a late reply after looking at the page
+// still cannot reach the next dialog. A rejected or failed operation keeps the marker too.
 const PAGE_CHANGING_ROUTES: ReadonlySet<string> = new Set([
   "/navigate",
   "/download",
@@ -1686,7 +1754,7 @@ type RouteTabContext = {`,
         ],
         [
           '  const pending = resolvePendingDialogForResponse({',
-          `  const userClosed = state.userClosedDialog;
+          `  const userClosed = state.dialogAbortControllers.size === 0 ? state.userClosedDialog : undefined;
   const dialogId = normalizeOptionalString(opts.dialogId);
   if (userClosed && (dialogId ? dialogId === userClosed.id : state.pendingDialogs.length === 0)) {
     state.userClosedDialog = undefined;
@@ -1696,11 +1764,6 @@ type RouteTabContext = {`,
     throw new Error("The previous dialog was closed by the user and another is pending; pass dialogId.");
   }
   const pending = resolvePendingDialogForResponse({`,
-        ],
-        [
-          '  if (state.pendingDialogs.length > 0) {',
-          `  state.userClosedDialog = undefined;
-  if (state.pendingDialogs.length > 0) {`,
         ],
         [
           '/** Arm a one-shot automatic dialog response for a page. */',

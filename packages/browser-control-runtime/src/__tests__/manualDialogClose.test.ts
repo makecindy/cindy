@@ -6,14 +6,27 @@ vi.mock('../_generated/extension/src/browser/playwright-core.runtime.js', () => 
   playwrightCore: { chromium: { connectOverCDP: vi.fn(() => { throw new Error('unexpected connect'); }) } },
 }));
 
-const routePage = vi.hoisted(() => ({ current: undefined as unknown }));
-const operation = vi.hoisted(() => ({ run: undefined as undefined | (() => void) }));
+const routePage = vi.hoisted(() => ({ current: undefined as unknown, byTarget: new Map<string, unknown>() }));
+const operation = vi.hoisted(() => ({
+  run: undefined as undefined | (() => void),
+  act: undefined as undefined | ((page: unknown) => Promise<unknown>),
+}));
+
+const pwModule = vi.hoisted(() => ({ loading: undefined as Promise<unknown> | undefined }));
+
+vi.mock('../shim/browser-dom-read.js', () => ({
+  readBrowserDom: async () => ({ url: 'about:blank', value: 'text' }),
+}));
 
 vi.mock('../_generated/extension/src/browser/pw-ai-module.js', () => ({
-  getPwAiModule: async () => {
+  getPwAiModule: () => pwModule.loading ??= (async () => {
     const session = await import('../_generated/extension/src/browser/pw-session.js');
+    const interactions = await vi.importActual<
+      typeof import('../_generated/extension/src/browser/pw-tools-core.interactions.js')
+    >('../_generated/extension/src/browser/pw-tools-core.interactions.js');
     const known: Record<string, unknown> = {
-      getPageForTargetId: async () => routePage.current,
+      getPageForTargetId: session.getPageForTargetId,
+      executeActViaPlaywright: interactions.executeActViaPlaywright,
       ...('prepareUserClosedDialogRetirementOnPage' in session
         ? { prepareUserClosedDialogRetirementOnPage: session.prepareUserClosedDialogRetirementOnPage }
         : {}),
@@ -24,7 +37,7 @@ vi.mock('../_generated/extension/src/browser/pw-ai-module.js', () => ({
         return {};
       })),
     });
-  },
+  })(),
 }));
 
 vi.mock('../_generated/extension/src/browser/pw-session.js', async (importOriginal) => ({
@@ -46,9 +59,19 @@ import type { BrowserRouteHandler } from '../_generated/extension/src/browser/ro
 function fixture() {
   const events = new EventEmitter();
   const page = events as unknown as Page;
+  const perform = async () => operation.act?.(page);
+  Object.assign(events, {
+    url: () => 'about:blank',
+    locator: () => ({ click: perform }),
+    getByText: () => ({ first: () => ({ waitFor: perform }) }),
+    setViewportSize: perform,
+    evaluate: perform,
+  });
   ensurePageState(page);
   routePage.current = page;
-  vi.mocked(getPageForTargetId).mockResolvedValue(page);
+  vi.mocked(getPageForTargetId).mockImplementation(
+    async ({ targetId }) => (routePage.byTarget.get(targetId ?? '') ?? routePage.current) as Page,
+  );
   const dialog = {
     type: () => 'confirm',
     message: () => 'Synthetic question',
@@ -103,29 +126,43 @@ const OBSERVING_NOT_EXERCISED = ['/trace/stop', '/response/body', '/wait/downloa
 function routes() {
   const posts = new Map<string, BrowserRouteHandler>();
   const tab = { targetId: 'tab-1', title: '', url: 'about:blank', type: 'page' };
+  const tabFor = (targetId = 'tab-1') => ({ ...tab, targetId });
   const profile = { name: 'synthetic', cdpUrl: 'http://127.0.0.1:9', cdpIsLoopback: true, driver: 'openclaw' };
   registerBrowserAgentRoutes(
     { get: () => {}, delete: () => {}, post: (path, handler) => { posts.set(path, handler); } },
     {
       state: () => ({ resolved: { evaluateEnabled: true, extraArgs: [] } }),
-      forProfile: () => ({ profile, ensureTabAvailable: async () => tab, listTabs: async () => [tab] }),
+      forProfile: () => ({
+        profile,
+        ensureTabAvailable: async (targetId?: string) => tabFor(targetId),
+        listTabs: async () => [tab, tabFor('tab-2')],
+      }),
       mapTabError: () => null,
     } as never,
   );
-  const post = async (path: string, body: Record<string, unknown>, params: Record<string, string> = {}) => {
+  const post = async (
+    path: string,
+    body: Record<string, unknown>,
+    params: Record<string, string> = {},
+    signal?: AbortSignal,
+  ) => {
     const sent = { status: 200, body: undefined as unknown };
     const response = {
       status: (code: number) => { sent.status = code; return response; },
       json: (payload: unknown) => { sent.body = payload; },
     };
-    await posts.get(path)!({ params, query: {}, body }, response);
+    await posts.get(path)!({ params, query: {}, body, signal }, response);
     return sent;
   };
   return { posts, post };
 }
 
 describe('dialog replies after other browser operations', () => {
-  beforeEach(() => { operation.run = undefined; });
+  beforeEach(() => {
+    operation.run = undefined;
+    operation.act = undefined;
+    routePage.byTarget.clear();
+  });
 
   it('classifies every state-changing route', () => {
     expect([...routes().posts.keys()].sort()).toEqual([
@@ -211,6 +248,187 @@ describe('dialog replies after other browser operations', () => {
   });
 });
 
+describe('dialog replies after browser actions', () => {
+  const CLICK = { kind: 'click', selector: '#synthetic' };
+  const BATCH = { kind: 'batch', actions: [CLICK, CLICK] };
+
+  const failingStep = (failed: number) => {
+    let step = 0;
+    return async () => {
+      if (++step === failed) throw new Error('element not found');
+    };
+  };
+
+  beforeEach(() => {
+    operation.run = undefined;
+    operation.act = undefined;
+    routePage.byTarget.clear();
+  });
+
+  function closedByUser() {
+    const context = fixture();
+    context.events.emit('dialogclosed', context.dialog);
+    return { ...context, ...routes() };
+  }
+
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { opened, open };
+  };
+
+  const SUCCEEDED: Array<[string, Record<string, unknown>]> = [
+    ['a click', CLICK],
+    ['a resize', { kind: 'resize', width: 800, height: 600 }],
+    ['an evaluation', { kind: 'evaluate', fn: '() => 1' }],
+    ['a batch whose steps all succeed', BATCH],
+  ];
+
+  it.each(SUCCEEDED)('arms the next dialog after %s', async (_name, body) => {
+    const { post, accept, nextDialog } = closedByUser();
+    operation.act = async () => 1;
+    expect((await post('/act', body)).body).toMatchObject({ ok: true });
+    await accept();
+    expect(nextDialog().accept).toHaveBeenCalledOnce();
+  });
+
+  const FAILED: Array<[string, Record<string, unknown>, () => Promise<unknown>]> = [
+    ['an action that throws', CLICK, async () => { throw new Error('element not found'); }],
+    ['an action that times out', { kind: 'wait', text: 'never', timeoutMs: 500 }, async () => { throw new Error('Timeout 500ms exceeded'); }],
+    ['a batch stopped by a failed step', BATCH, failingStep(2)],
+    ['a batch that continues past a failed step', { ...BATCH, stopOnError: false }, failingStep(1)],
+    ['an invalid request', { kind: 'click' }, async () => ({})],
+  ];
+
+  it.each(FAILED)('still treats a reply as late after %s', async (_name, body, run) => {
+    const { post, accept, nextDialog } = closedByUser();
+    operation.act = run;
+    await post('/act', body);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it('still treats a reply as late after a cancelled action', async () => {
+    const { post, accept, nextDialog } = closedByUser();
+    const caller = new AbortController();
+    operation.act = async () => {
+      caller.abort(new Error('cancelled'));
+      throw caller.signal.reason;
+    };
+    expect((await post('/act', CLICK, {}, caller.signal)).status).toBe(500);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it.each(['evaluate', ' evaluate '])('still treats a reply as late after a structured page read (%j)', async (kind) => {
+    const { post, accept, nextDialog } = closedByUser();
+    expect((await post('/act', { kind, fn: '() => 1', domRead: {} })).body).toMatchObject({ ok: true });
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it('looks up the page no more often than the action itself does', async () => {
+    const { post } = closedByUser();
+    vi.mocked(getPageForTargetId).mockClear();
+    await post('/act', CLICK);
+    expect(getPageForTargetId).toHaveBeenCalledTimes(2);
+  });
+
+  it('arms the next dialog after a media change that carries action-only fields', async () => {
+    const { post, accept, nextDialog } = closedByUser();
+    await post('/set/media', { colorScheme: 'dark', kind: 'evaluate', domRead: {} });
+    await accept();
+    expect(nextDialog().accept).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['succeeds', async () => ({})],
+    ['fails', async () => { throw new Error('operation failed'); }],
+  ])('keeps a reply armed while an action that %s is running', async (_name, finish) => {
+    const { post, accept, nextDialog } = closedByUser();
+    const running = gate();
+    const release = gate();
+    operation.act = async () => {
+      running.open();
+      await release.opened;
+      return finish();
+    };
+    const request = post('/act', CLICK);
+    await running.opened;
+    await accept();
+    release.open();
+    await request;
+    expect(nextDialog().accept).toHaveBeenCalledOnce();
+  });
+
+  it('lets a reply without an ID answer the dialog the click itself opened', async () => {
+    const { post, accept, nextDialog } = closedByUser();
+    let opened: ReturnType<typeof nextDialog> | undefined;
+    operation.act = () => { opened = nextDialog(); return new Promise(() => {}); };
+    expect((await post('/act', CLICK)).body).toMatchObject({ ok: true, blockedByDialog: true });
+    await accept();
+    expect(opened!.accept).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the dialog ID requirement when an action is refused because a dialog is already open', async () => {
+    const { post, accept, nextDialog } = closedByUser();
+    const next = nextDialog();
+    expect((await post('/act', CLICK)).body).toMatchObject({ ok: true, blockedByDialog: true });
+    await expect(accept()).rejects.toThrow('pass dialogId');
+    expect(next.accept).not.toHaveBeenCalled();
+  });
+
+  it('keeps a marker left by a dialog the user closed while the action ran', async () => {
+    const { post, accept, events, nextDialog } = closedByUser();
+    operation.act = async () => { events.emit('dialogclosed', nextDialog()); };
+    await post('/act', CLICK);
+    await accept();
+    expect(nextDialog().accept).not.toHaveBeenCalled();
+  });
+
+  it('is not brought back by an earlier action failing after a later one succeeded', async () => {
+    const { post, accept, nextDialog } = closedByUser();
+    const running = gate();
+    const release = gate();
+    operation.act = async () => {
+      running.open();
+      await release.opened;
+      throw new Error('operation failed');
+    };
+    const slow = post('/act', CLICK);
+    await running.opened;
+    operation.act = async () => ({});
+    await post('/act', CLICK);
+    release.open();
+    await slow;
+    await accept();
+    expect(nextDialog().accept).toHaveBeenCalledOnce();
+  });
+
+  it('tracks two tabs separately', async () => {
+    const first = closedByUser();
+    const second = fixture();
+    second.events.emit('dialogclosed', second.dialog);
+    routePage.byTarget.set('tab-1', first.page);
+    routePage.byTarget.set('tab-2', second.page);
+    operation.act = async (page) => {
+      if (page === first.page) throw new Error('operation failed');
+    };
+    await Promise.all([
+      first.post('/act', CLICK),
+      first.post('/act', { ...CLICK, targetId: 'tab-2' }),
+    ]);
+    const lateOnEach = async (page: Page) => {
+      vi.mocked(getPageForTargetId).mockResolvedValue(page);
+      await first.accept();
+    };
+    await lateOnEach(first.page);
+    expect(first.nextDialog().accept).not.toHaveBeenCalled();
+    await lateOnEach(second.page);
+    expect(second.nextDialog().accept).toHaveBeenCalledOnce();
+  });
+});
+
 describe('manually closed browser dialogs', () => {
   it('allows subsequent actions after the user closes an idle-page dialog', () => {
     const { dialog, events, blocked, state } = fixture();
@@ -261,11 +479,13 @@ describe('manually closed browser dialogs', () => {
     expect(next.accept).toHaveBeenCalledOnce();
   });
 
-  it('allows a pre-armed reply after the agent starts a new action', async () => {
-    const { dialog, events, blocked, accept, nextDialog, state } = fixture();
+  it('arms a reply sent while an action is running', async () => {
+    const { page, dialog, events, accept, nextDialog, state } = fixture();
     events.emit('dialogclosed', dialog);
-    expect(blocked()).toBe(false);
+    const action = createObservedDialogAbortSignalForPage({ page });
+    expect(action.signal.aborted).toBe(false);
     await accept();
+    action.cleanup();
     const next = nextDialog();
     expect(next.accept).toHaveBeenCalledOnce();
     expect(state().pending).toHaveLength(0);

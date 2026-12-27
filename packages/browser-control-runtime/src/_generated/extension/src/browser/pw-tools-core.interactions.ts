@@ -36,6 +36,7 @@ import {
   getPageForTargetId,
   isBrowserObservedDialogBlockedError,
   markObservedDialogsHandledRemotelyForPage,
+  prepareUserClosedDialogRetirementOnPage,
   quarantineTargetWithoutClosing,
   refLocator,
   restoreRoleRefsForTarget,
@@ -2279,6 +2280,8 @@ export async function executeActViaPlaywright(opts: {
   ssrfPolicy?: SsrFPolicy;
   browserProxyMode?: BrowserNavigationPolicyOptions["browserProxyMode"];
   signal?: AbortSignal;
+  /** Receives the dialog marker reset, to call only after the whole action succeeds. */
+  onUserClosedDialogRetirement?: (retire: () => void) => void;
 }): Promise<{
   result?: unknown;
   results?: Array<{ ok: boolean; error?: string }>;
@@ -2290,6 +2293,7 @@ export async function executeActViaPlaywright(opts: {
     targetId: opts.targetId,
     ssrfPolicy: opts.ssrfPolicy,
   });
+  opts.onUserClosedDialogRetirement?.(prepareUserClosedDialogRetirementOnPage(page));
   const dialogAbort = createObservedDialogAbortSignalForPage({
     page,
     parentSignal: opts.signal,

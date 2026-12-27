@@ -789,7 +789,7 @@ export async function respondToObservedDialogOnPage(opts: {
   closedBy?: "agent" | "armed";
 }): Promise<BrowserObservedDialogRecord> {
   const state = ensurePageState(opts.page);
-  const userClosed = state.userClosedDialog;
+  const userClosed = state.dialogAbortControllers.size === 0 ? state.userClosedDialog : undefined;
   const dialogId = normalizeOptionalString(opts.dialogId);
   if (userClosed && (dialogId ? dialogId === userClosed.id : state.pendingDialogs.length === 0)) {
     state.userClosedDialog = undefined;
@@ -908,7 +908,6 @@ export function createObservedDialogAbortSignalForPage(opts: {
     }
   };
 
-  state.userClosedDialog = undefined;
   if (state.pendingDialogs.length > 0) {
     abortForCurrentDialog();
   } else {

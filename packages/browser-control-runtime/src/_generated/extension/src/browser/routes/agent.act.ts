@@ -431,6 +431,7 @@ export function registerBrowserAgentActRoutes(
           const hasNavigationResultPolicy = Boolean(
             navigationPolicy.ssrfPolicy || navigationPolicy.browserProxyMode,
           );
+          let retireUserClosedDialog: (() => void) | undefined;
           const jsonOk = async (
             extra?: Record<string, unknown>,
             options?: { resolveCurrentTarget?: boolean },
@@ -453,6 +454,10 @@ export function registerBrowserAgentActRoutes(
                     targetId: responseTargetId,
                     fallbackUrl: tab.url,
                   });
+            const steps = extra?.results as Array<{ ok: boolean }> | undefined;
+            if (!extra?.blockedByDialog && !steps?.some((step) => !step.ok)) {
+              retireUserClosedDialog?.();
+            }
             return res.json({
               ok: true,
               targetId: responseTargetId,
@@ -704,6 +709,9 @@ export function registerBrowserAgentActRoutes(
             ssrfPolicy,
             browserProxyMode: navigationPolicy.browserProxyMode,
             signal: req.signal,
+            onUserClosedDialogRetirement: (retire) => {
+              retireUserClosedDialog = retire;
+            },
           });
           if (result.blockedByDialog) {
             return await jsonOk({

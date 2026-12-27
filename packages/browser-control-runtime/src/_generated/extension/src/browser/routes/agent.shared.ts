@@ -118,9 +118,9 @@ export async function requirePwAi(
   return null;
 }
 
-// /act resets the dialog state itself. Read-only routes are left out on purpose, so a late
-// reply after looking at the page still cannot reach the next dialog. A rejected or failed
-// operation keeps the marker too.
+// /act is left out here and retires the marker from inside the action, without another page
+// lookup. Read-only routes are left out on purpose, so a late reply after looking at the page
+// still cannot reach the next dialog. A rejected or failed operation keeps the marker too.
 const PAGE_CHANGING_ROUTES: ReadonlySet<string> = new Set([
   "/navigate",
   "/download",
