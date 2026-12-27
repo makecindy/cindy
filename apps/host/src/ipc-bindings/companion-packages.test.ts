@@ -407,7 +407,7 @@ async function importFixture(context: TestContext, chat = false) {
   };
   answer('allow');
   return {
-    ...host, answer, asked, live,
+    ...host, answer, asked, live, write,
     calls: () => fs.readFileSync(calls, 'utf8'),
     breakSource(uninstalled: boolean) {
       fs.writeFileSync(script, 'process.exit(1);');
@@ -456,6 +456,19 @@ test('another agent is imported with its memory, connections and automations onc
   assert.equal(host.rows('SELECT hash FROM media_refs').length, 1);
   assert.deepEqual(await run(), result);
   assert.equal(host.asked.length, 1);
+});
+
+test('one unreadable app does not hide the others from the import list', { timeout: 60_000 }, async t => {
+  const host = await importFixture(t);
+  const names = async () => (await host.request<CompanionImportSource[]>({ document: 'import-window' }, 'companion-import:sources'))
+    .map(source => `${source.kind}:${source.name}`);
+  host.write('.openclaw/openclaw.json', '{ broken');
+  assert.deepEqual(await names(), ['hermes:Report keeper']);
+  host.write('.openclaw/openclaw.json', JSON.stringify({ agents: { list: [{ id: 'main', name: 'Mail sorter' }] } }));
+  host.write('.hermes/config.yaml', 'name: [broken');
+  assert.deepEqual(await names(), ['openclaw:Mail sorter']);
+  host.write('.openclaw/openclaw.json', '{ broken');
+  await assert.rejects(names(), { code: 'SOURCE_CONFIG_INVALID' });
 });
 
 test('a declined check leaves the automation with its original app until the user tries again', { timeout: 60_000 }, async t => {
