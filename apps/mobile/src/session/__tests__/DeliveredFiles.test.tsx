@@ -275,6 +275,23 @@ it('cancels a batch whose downloads were all started already and never shares th
   expect(mocks.present.mock.calls.map(call => (call[0] as DownloadedFile[]).length)).toEqual([1, 1]);
 });
 
+it('stops preparing the shared sheet when the batch is cancelled after the downloads finished', async () => {
+  let cancelled: () => boolean = () => false;
+  let closeSheet: () => void = () => undefined;
+  mocks.present.mockImplementationOnce((_files, isCancelled: () => boolean) => {
+    cancelled = isCancelled;
+    return new Promise<void>(resolve => { closeSheet = resolve; });
+  });
+  show();
+  await press(screen.getByRole('button', { name: shareAll }));
+  await later(() => attempt('cindy-media://a').finish());
+  await later(() => attempt('cindy-media://b').finish());
+  expect(cancelled()).toBe(false);
+  await press(screen.getByRole('button', { name: en.browser.cancelDownload + ' (2/2)' }));
+  expect(cancelled()).toBe(true);
+  await later(closeSheet);
+});
+
 it.each([
   { os: 'ios', spoken: [failure] },
   { os: 'android', spoken: [] },

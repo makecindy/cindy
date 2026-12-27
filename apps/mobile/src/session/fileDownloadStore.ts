@@ -73,6 +73,7 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
   const listeners = new Set<() => void>();
   let running: Job | null = null;
   let connected = false;
+  let available: (deviceId: string) => boolean = () => true;
   let notifiedAt = 0;
 
   const summary = (): FileDownloadActivity | null => {
@@ -91,6 +92,7 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
     for (const listener of [...listeners]) listener();
     deps.onActivity?.(summary());
   };
+  const reachable = (job: Job) => connected && available(job.request.deviceId);
   const update = (key: string, patch: Partial<FileDownloadState>) => {
     states.set(key, { phase: 'waiting', loaded: 0, total: 0, ...states.get(key), ...patch });
   };
@@ -156,13 +158,13 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
       if (!live()) return;
       const advanced = states.get(job.key)!.loaded > startedWith;
       job.attemptsWithoutProgress = advanced ? 0 : job.attemptsWithoutProgress + 1;
-      if (deps.isPermanent(error) || (connected && job.attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS)) {
+      if (deps.isPermanent(error) || (reachable(job) && job.attemptsWithoutProgress >= MAX_ATTEMPTS_WITHOUT_PROGRESS)) {
         finish(job, 'failed');
         const reason = error instanceof Error ? error : new Error(String(error));
         for (const waiter of job.waiters) waiter.reject(reason);
       } else {
         update(job.key, { phase: 'paused' });
-        if (connected) scheduleRetry(job);
+        if (reachable(job)) scheduleRetry(job);
       }
     } finally {
       if (job.controller === controller) job.controller = null;
@@ -175,7 +177,7 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
   function scheduleRetry(job: Job) {
     job.retry = setTimeout(() => {
       job.retry = null;
-      if (jobs.get(job.key) !== job || !connected) return;
+      if (jobs.get(job.key) !== job || !reachable(job)) return;
       update(job.key, { phase: 'waiting' });
       notify();
       pump();
@@ -185,10 +187,29 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
   function pump() {
     if (running) return;
     for (const job of jobs.values()) {
-      if (states.get(job.key)?.phase !== 'waiting' || (!connected && job.tried)) continue;
+      if (states.get(job.key)?.phase !== 'waiting' || (!reachable(job) && job.tried)) continue;
       void run(job);
       return;
     }
+  }
+
+  function resync(quiet = false) {
+    let changed = false;
+    for (const job of jobs.values()) {
+      const phase = states.get(job.key)?.phase;
+      if (reachable(job) && phase === 'paused') {
+        if (job.retry) clearTimeout(job.retry);
+        job.retry = null;
+        job.attemptsWithoutProgress = 0;
+        update(job.key, { phase: 'waiting' });
+        changed = true;
+      } else if (!reachable(job) && phase === 'waiting' && job.tried) {
+        update(job.key, { phase: 'paused' });
+        changed = true;
+      }
+    }
+    if (changed || (!quiet && jobs.size)) notify();
+    if (changed || !quiet) pump();
   }
 
   function cancel(key: string) {
@@ -235,20 +256,13 @@ export function createFileDownloadStore(deps: FileDownloadStoreDeps) {
     setConnected(value: boolean) {
       if (connected === value) return;
       connected = value;
-      for (const job of jobs.values()) {
-        const phase = states.get(job.key)?.phase;
-        if (value && phase === 'paused') {
-          if (job.retry) clearTimeout(job.retry);
-          job.retry = null;
-          job.attemptsWithoutProgress = 0;
-          update(job.key, { phase: 'waiting' });
-        } else if (!value && phase === 'waiting' && job.tried) {
-          update(job.key, { phase: 'paused' });
-        }
-      }
-      if (jobs.size) notify();
-      pump();
+      resync();
     },
+    setAvailability(next: (deviceId: string) => boolean) {
+      available = next;
+      resync();
+    },
+    refreshAvailability: () => resync(true),
     getState: (key: string) => states.get(key),
     getActivity: summary,
     subscribe(listener: () => void) {

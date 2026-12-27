@@ -193,3 +193,36 @@ it('drops everything on an account change, including a copy that finishes late',
   expect(state('a')).toBeUndefined();
   expect(activity).toHaveBeenLastCalledWith(null);
 });
+
+it('pauses instead of failing while the source computer is offline and goes on when it returns', async () => {
+  const { store, attempts, start, state } = setup();
+  let online = false;
+  store.setAvailability(() => online);
+  const result = start('a');
+  attempts[0]!.progress(50, 100);
+  attempts[0]!.fail('DEVICE_OFFLINE');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(state('a')).toEqual({ phase: 'paused', loaded: 50, total: 100 });
+  expect(attempts).toHaveLength(1);
+  online = true;
+  store.refreshAvailability();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state('a')?.phase).toBe('downloading');
+  expect(attempts).toHaveLength(2);
+  attempts[1]!.finish();
+  expect((await result).file.name).toBe('a');
+});
+
+it('keeps other computers downloading while one of them is offline', async () => {
+  const { store, attempts, state } = setup();
+  store.setAvailability(deviceId => deviceId !== 'away');
+  const away = store.start({ deviceId: 'away', url: 'x', name: 'x', size: 100 });
+  void away.catch(() => undefined);
+  attempts[0]!.fail('DEVICE_OFFLINE');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(store.getState(fileDownloadKey('away', 'x'))?.phase).toBe('paused');
+  const near = store.start({ deviceId: 'mac', url: 'y', name: 'y', size: 100 });
+  expect(state('y')?.phase).toBe('downloading');
+  attempts[1]!.finish();
+  expect((await near).file.name).toBe('y');
+});

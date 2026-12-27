@@ -146,7 +146,7 @@ export function DeliveredFiles({ files, open, deviceId, renderThumbnail }: {
     let handedOff = false;
     try {
       const { presentDeliveredFiles } = await import('./shareDeliveredFiles');
-      await presentDeliveredFiles(claims.map(claim => claim.file), () => !watching(), () => { handedOff = true; });
+      await presentDeliveredFiles(claims.map(claim => claim.file), () => !watching() || !!run?.cancelled, () => { handedOff = true; });
     } catch (error) {
       const cancelled = error instanceof Error && error.message === 'SHARE_CANCELLED';
       if (visibleRef.current && !cancelled) setShareFailed(true);
