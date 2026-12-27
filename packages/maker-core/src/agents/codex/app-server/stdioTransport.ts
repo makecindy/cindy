@@ -25,6 +25,7 @@ const GRACEFUL_CLOSE_MS = 1_500;
 const FORCE_KILL_GRACE_MS = 1_000;
 const KILL_CONFIRMATION_MS = 500;
 const OUTPUT_DRAIN_MS = 1_000;
+const STDOUT_EOF_GRACE_MS = 250;
 
 function detachedText(value: string): string {
   return Buffer.from(value, 'utf16le').toString('utf16le');
@@ -47,6 +48,8 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
   let outputFinalized = false;
+  let stdoutEndTimer: ReturnType<typeof setTimeout> | undefined;
+  let disconnectedByEof = false;
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   let sqliteInitializationError = false;
   let nativeSqliteInitializationFailed = false;
@@ -119,6 +122,13 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   const onStdoutEnd = (): void => {
     if (stdoutBuffer) emitStdoutLine(false);
     resetStdoutLine();
+    if (closed || exited) return;
+    stdoutEndTimer = setTimeout(() => {
+      if (closed || exited) return;
+      disconnectedByEof = true;
+      fireClose('child stdout ended before process exit');
+    }, STDOUT_EOF_GRACE_MS);
+    stdoutEndTimer.unref?.();
   };
   child.stdout.on('data', onStdoutData);
   child.stdout.once('end', onStdoutEnd);
@@ -145,6 +155,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   const fireClose = (reason: string): void => {
     if (closed) return;
     closed = true;
+    if (stdoutEndTimer) clearTimeout(stdoutEndTimer);
     lineBuffer.length = 0;
     resetStdoutLine();
     if (!outputFinalized && child.stdout.isPaused()) child.stdout.resume();
@@ -169,6 +180,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
   const confirmExit = (): void => {
     if (exited) return;
     exited = true;
+    if (stdoutEndTimer) clearTimeout(stdoutEndTimer);
     try { disposeProcessRegistration?.(); } catch { }
     disposeProcessRegistration = undefined;
     finishExitWait?.();
@@ -190,7 +202,7 @@ export function createStdioTransport(opts: StdioTransportOptions): Transport & P
     exitCode = code;
     exitSignal = signal;
     confirmExit();
-    if (closed) finishOutput(exitReason(), false);
+    if (closed && !disconnectedByEof) finishOutput(exitReason(), false);
     else {
       drainTimer = setTimeout(() => finishOutput(`${exitReason()}; output drain timed out`, false), opts.outputDrainMs ?? OUTPUT_DRAIN_MS);
       drainTimer.unref?.();
