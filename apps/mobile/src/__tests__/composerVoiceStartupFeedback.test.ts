@@ -226,6 +226,8 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s voice startup feedback', (page
     const playHaptic = vi.fn();
     const run = callbacks({
       startupSeq: 1, voiceStartupSeqRef: startupSeq, setVoiceError, playHaptic,
+      voiceControllerSessionRef: { current: null }, voiceLongPressActiveRef: { current: false },
+      voiceStopAfterStartRef: { current: false }, setVoiceReleaseToSendActive: vi.fn(),
       setVoiceState: (value: MobileVoiceState) => run.setVoiceState(value),
       creating: false, voiceIsProcessing: false, voiceState: 'idle',
       selectedDeviceId: 'host', deviceId: 'host',

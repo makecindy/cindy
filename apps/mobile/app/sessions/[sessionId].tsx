@@ -6692,6 +6692,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           },
           onError: (message) => {
             if (voiceStartupSeqRef.current !== startupSeq) return;
+            voiceStartupSeqRef.current += 1;
             voiceControllerSessionRef.current = null;
             voiceRecordingActiveRef.current = false;
             voiceStartupInFlightRef.current = false;
