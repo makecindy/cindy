@@ -2476,6 +2476,51 @@ test('a rejected attachment admission fails a waiting send', async () => {
   assert.equal(f.writes.filter(write => write.send).length, 0);
 });
 
+test('a thrown attachment rejection stays registered while its failure card is prepared', async () => {
+  const copyStarted = Promise.withResolvers();
+  const releaseCopy = Promise.withResolvers();
+  let throwSelect = false;
+  let holdCopy = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (throwSelect) {
+        throwSelect = false;
+        throw new Error('账号选择失败');
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdCopy) return;
+      holdCopy = false;
+      copyStarted.resolve();
+      await releaseCopy.promise;
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  throwSelect = true;
+  holdCopy = true;
+  const attach = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-thrown-wait',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'thrown.txt', bytes: 6 },
+  });
+  await copyStarted.promise;
+  const sending = f.tool('send');
+  await new Promise(resolve => setImmediate(resolve));
+  releaseCopy.resolve();
+  await attach;
+  const result = await sending;
+  assert.equal(result.ok, false);
+  assert.equal(f.receipts.find(receipt => receipt.clickId === 'attach-thrown-wait')?.status, 'rejected');
+  assert.equal(f.writes.filter(write => write.send).length, 0);
+});
+
 test('an attachment pick registered before initial reads still blocks an overlapping send', async () => {
   const contextStarted = Promise.withResolvers();
   const releaseContext = Promise.withResolvers();

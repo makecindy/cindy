@@ -1286,15 +1286,25 @@ var cindyMail = (function () {
         outcome = await handleMailCardInner(message);
         return outcome;
       } finally {
-        admissions.delete(admission);
-        if (!admissions.size) attachmentAdmissionsByKey.delete(admissionKey);
-        const result = outcome ?? { ok: false, execution: 'not_executed', message: (await mailCopy()).failed };
-        if (result.accepted !== true) {
-          const currentEdit = mailEdits.get(admissionKey);
-          if (currentEdit?.pendingSend?.waitingAttachments)
-            currentEdit.pendingSend.attachmentFailure ??= result;
+        let result = outcome;
+        try {
+          if (!result) {
+            let message = '';
+            try {
+              message = (await mailCopy()).failed;
+            } catch {}
+            result = { ok: false, execution: 'not_executed', message };
+          }
+          if (result.accepted !== true) {
+            const currentEdit = mailEdits.get(admissionKey);
+            if (currentEdit?.pendingSend?.waitingAttachments)
+              currentEdit.pendingSend.attachmentFailure ??= result;
+          }
+        } finally {
+          settleAdmission(result ?? { ok: false, execution: 'not_executed', message: '' });
+          admissions.delete(admission);
+          if (!admissions.size) attachmentAdmissionsByKey.delete(admissionKey);
         }
-        settleAdmission(result);
       }
     }
     async function handleMailCardInner(message) {
