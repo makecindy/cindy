@@ -7,7 +7,7 @@ export class SchedulePluginNotReadyError extends Error {}
 
 export interface SchedulePluginCheckPorts {
   screen: Screen;
-  readiness(pluginId: string): { isCurrent(): boolean } | null;
+  readiness(pluginId: string): { isCurrent(): boolean; release?(): void } | null;
   waitMs?: number;
   pollMs?: number;
 }
@@ -20,9 +20,13 @@ export function createSchedulePluginCheck(ports: SchedulePluginCheckPorts, curre
       signal?.throwIfAborted();
       const ready = ports.readiness(target.pluginId);
       if (ready) {
-        const result = await ports.screen(point, data, target);
-        const answered = result.action !== 'allow' && !('failure' in result && result.failure);
-        if (answered || ready.isCurrent()) return result;
+        try {
+          const result = await ports.screen(point, data, target);
+          const answered = result.action !== 'allow' && !('failure' in result && result.failure);
+          if (answered || ready.isCurrent()) return result;
+        } finally {
+          ready.release?.();
+        }
       }
       if (Date.now() >= deadline) throw new SchedulePluginNotReadyError(target.pluginId);
       await new Promise<void>(resolve => { setTimeout(resolve, ports.pollMs ?? 500).unref?.(); });

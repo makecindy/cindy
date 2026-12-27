@@ -246,7 +246,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const pending = new Set<Promise<unknown>>();
   const known = new Map<string, string>();
   const suspended = new Set<string>();
-  let installationStops = 0;
+  const activeControlChecks = new Set<{ key: string }>();
   const deferredRestarts = new Set<string>();
   const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
@@ -1609,7 +1609,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return next;
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
-    installationStops += 1;
+    for (const check of activeControlChecks) {
+      if (check.key === key) activeControlChecks.delete(check);
+    }
     suspended.add(key);
     deviceSync.invalidate(key);
     cardDelivery.retire(key);
@@ -2441,13 +2443,21 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
     pauseForDesktop, resumeAfterDesktop,
     controlPointReadiness(id: string) {
-      const signal = delivery.signal, stops = installationStops;
-      const ready = () => {
+      const signal = delivery.signal;
+      const readyKey = () => {
         const ghost = findGhost(id);
+        const key = ghost ? installedGhostStoragePart(ghost) : id;
         const turnedOff = ghost?.approval.state === 'approved' && !ghost.enabled;
-        return canWritePluginProjection() && (turnedOff || !suspended.has(ghost ? installedGhostStoragePart(ghost) : id));
+        return canWritePluginProjection() && (turnedOff || !suspended.has(key)) ? key : null;
       };
-      return ready() ? { isCurrent: () => !signal.aborted && stops === installationStops && ready() } : null;
+      const key = readyKey();
+      if (key === null) return null;
+      const check = { key };
+      activeControlChecks.add(check);
+      return {
+        isCurrent: () => !signal.aborted && activeControlChecks.has(check) && readyKey() === key,
+        release: () => { activeControlChecks.delete(check); },
+      };
     },
     reconcileAfterMarketChange: () => reconcile(),
     noteModelAccessChanged() {
