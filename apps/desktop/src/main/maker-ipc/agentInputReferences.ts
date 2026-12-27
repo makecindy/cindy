@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 
+import { parseSharedTaskPeer } from '@cindy/device-link';
 import {
   boundAgentReferenceText,
   projectPersistedAgentFacingUserText,
@@ -25,8 +26,46 @@ type ReferencedMessageLookup =
   | { state: 'hidden' }
   | { state: 'missing' };
 
+export interface MessageLinkDevice {
+  own: readonly (string | null | undefined)[];
+  retired?: readonly string[];
+}
+
 export interface AgentInputReferenceHydrationOptions {
   isSessionTurnRunning?: (sessionId: string) => boolean | null;
+  messageLinkDevice?: () => MessageLinkDevice;
+  remoteInput?: boolean;
+}
+
+const MAX_PLAIN_DEVICE_ID_LENGTH = 128;
+
+function readLinkedDeviceId(href: string): string | null {
+  const query = href.split('#', 1)[0].split('?').slice(1).join('?');
+  for (const pair of query.split('&')) {
+    if (!pair.startsWith('device=')) continue;
+    try {
+      const deviceId = decodeURIComponent(pair.slice('device='.length));
+      if (deviceId) return deviceId;
+    } catch {
+    }
+  }
+  return null;
+}
+
+function resolveMessageLinkSource(
+  href: string,
+  device: MessageLinkDevice | undefined,
+  remoteInput: boolean,
+): 'local' | 'other' | 'unknown' {
+  const linkedId = readLinkedDeviceId(href);
+  if (!linkedId) return 'local';
+  if (linkedId === 'local') return remoteInput ? 'unknown' : 'local';
+  if (!device?.own.some(Boolean)) return 'unknown';
+  const shared = parseSharedTaskPeer(linkedId);
+  if (shared ? shared.role !== 'host' : linkedId.length > MAX_PLAIN_DEVICE_ID_LENGTH) return 'unknown';
+  const deviceId = shared?.deviceId ?? linkedId;
+  if (device.own.includes(deviceId)) return 'local';
+  return device.retired?.includes(deviceId) ? 'unknown' : 'other';
 }
 
 async function readBotHostSnapshot(
@@ -207,6 +246,7 @@ export async function hydrateQueuedAgentReferences(
     return sanitized;
   }
 
+  const remoteInput = opts.remoteInput ?? queued.fromDeviceLinkClient === true;
   const hydrated = await Promise.all(references.map(async (reference): Promise<AgentInputReference> => {
     if (reference.kind === 'bot') {
       const base = { ...reference };
@@ -223,13 +263,16 @@ export async function hydrateQueuedAgentReferences(
       }
     }
     if (reference.kind !== 'message') return reference;
-    let lookup: ReferencedMessageLookup = { state: 'missing' };
-    try {
-      lookup = await readReferencedMessageText(
-        reference.sessionId,
-        reference.messageClientId,
-      );
-    } catch {
+    const source = resolveMessageLinkSource(reference.href, opts.messageLinkDevice?.(), remoteInput);
+    let lookup: ReferencedMessageLookup = { state: source === 'unknown' ? 'hidden' : 'missing' };
+    if (source === 'local') {
+      try {
+        lookup = await readReferencedMessageText(
+          reference.sessionId,
+          reference.messageClientId,
+        );
+      } catch {
+      }
     }
     const sourceText = lookup.state === 'visible'
       ? lookup.text ?? ''

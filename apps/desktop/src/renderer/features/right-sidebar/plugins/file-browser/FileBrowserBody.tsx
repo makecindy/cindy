@@ -23,6 +23,7 @@ import {
   FileTreeView,
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
+import { TreeLoadErrorPlaceholder } from '@/features/cc-agent/workdir-browse/TreeLoadErrorPlaceholder';
 import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import {
   useFileTree,
@@ -139,6 +140,19 @@ function FileBrowserBodyWithWorkdir({
   }, [ctx, confirmSwitchAway, state.selectedFilePath, externalFile, renderingHtml]);
   const [mode, setMode] = useState<TreeMode>('tree');
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchJump, setSearchJump] = useState<{
+    relPath: string;
+    deviceId: typeof deviceId;
+    query: string;
+    line: number;
+  } | null>(null);
+  const pendingJump = searchJump && !externalFile && !renderingHtml
+    && searchJump.relPath === state.selectedFilePath && searchJump.deviceId === deviceId ? searchJump : null;
+  useEffect(() => {
+    if (searchJump && (!pendingJump || (fileContent.content.kind !== 'loading' && fileContent.content.kind !== 'text'))) {
+      setSearchJump(null);
+    }
+  }, [searchJump, pendingJump, fileContent.content.kind]);
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [filterQuery, setFilterQuery] = useState('');
   const projectFiles = useProjectFileList(workdir, remoteHostId, deviceId, {
@@ -196,14 +210,15 @@ function FileBrowserBodyWithWorkdir({
   );
 
   const handleOpenMatch = useCallback(
-    async (relPath: string) => {
+    async (relPath: string, line: number) => {
       const ok = await confirmSwitchAway(state.selectedFilePath, relPath);
       if (!ok) return;
       setExternalFile(null);
+      setSearchJump({ relPath, deviceId, query: search.resultQuery, line });
       ctx.patchState({ selectedFilePath: relPath, currentDirectory: directory, previewHtmlPath: null });
       setMode('tree');
     },
-    [confirmSwitchAway, ctx, directory, state.selectedFilePath],
+    [confirmSwitchAway, ctx, deviceId, directory, search.resultQuery, state.selectedFilePath],
   );
 
   const fileTreeRef = useRef<FileTreeViewHandle>(null);
@@ -599,6 +614,9 @@ function FileBrowserBodyWithWorkdir({
                 sessionId={externalFile ? undefined : ctx.sessionId}
                 relPath={activeRelPath}
                 content={activeContent}
+                jumpQuery={pendingJump?.query}
+                jumpLine={pendingJump?.line}
+                onSearchJumpConsumed={() => setSearchJump(null)}
                 allowEdit={!externalFile}
                 onSaved={externalFile ? undefined : fileContent.setLocal}
               />
@@ -654,8 +672,6 @@ function FileBrowserBodyWithWorkdir({
                   void revealFileInTree(path);
                 }}
               />
-            ) : tree.loadError && tree.entries.size === 0 ? (
-              <TreeLoadErrorPlaceholder kind={tree.loadError} onRetry={handleRefresh} />
             ) : (
               <div className="rsb-fbody-tree-scroll min-h-0 flex-1">
                 <FileTreeView
@@ -666,6 +682,7 @@ function FileBrowserBodyWithWorkdir({
                   selectedPath={state.selectedFilePath ?? directory}
                   onSelectFolder={browseDirectory}
                   onSelectFile={openFile}
+                  onRetry={handleRefresh}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
                   onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
@@ -746,32 +763,6 @@ function TreeHeader({
           ignoredDirsUnsupported={ignoredDirsUnsupported}
         />
       </div>
-    </div>
-  );
-}
-
-function TreeLoadErrorPlaceholder({
-  kind,
-  onRetry,
-}: {
-  kind: 'channel-not-allowed' | 'load-failed';
-  onRetry: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-      <span className="text-12 text-[var(--text-tertiary)]">
-        {t(
-          kind === 'channel-not-allowed'
-            ? 'rightSidebar.fileBrowser.channelNotAllowed'
-            : 'rightSidebar.fileBrowser.loadFailed',
-        )}
-      </span>
-      {kind === 'load-failed' && (
-        <Button variant="secondary" size="xs" compact tone="quiet" type="button" onClick={onRetry}>
-          {t('ccAgent.workdirBrowse.treeAction.refresh')}
-        </Button>
-      )}
     </div>
   );
 }

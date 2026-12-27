@@ -314,6 +314,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     hostCreated?: true;
     hostCreateStarted?: true;
+    atomicEnqueueStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     editReady?: true;
@@ -415,6 +416,10 @@ export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'stat
 export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
   return record.enqueueStarted === false || (record.enqueueStarted === undefined
     && !record.prepared && record.sendAtMs === undefined);
+}
+
+export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
+  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
 }
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {

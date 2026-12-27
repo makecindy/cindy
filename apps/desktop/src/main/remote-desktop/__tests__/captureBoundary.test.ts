@@ -483,6 +483,7 @@ vi.mock('../../computer-permission-guide/request', () => ({
 }));
 import {
   registerRemoteDesktopIpc,
+  remoteDesktop,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
   syncControlledOverlay,
@@ -492,6 +493,12 @@ import { LinuxPrivacyScreen } from '../linuxPrivacy';
 import { PrivacyScreen } from '../privacyScreen';
 import { ControlledOverlay } from '../controlledOverlay';
 import { isLocalPrivacyScreenActive } from '../privacyScreenPresence';
+import {
+  LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS,
+  LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD,
+  LiveScreenHost,
+} from '../../cindy-brain/liveScreenHost';
+import type { InstalledGhost } from '../../../shared/ghost';
 import { WindowsSessionPrivacy } from '../../../../../remote-daemon/src/platform/windowsPrivacy.js';
 const event = (owner = h.owner) => ({ sender: owner, senderFrame: owner.mainFrame });
 const flush = async () => {
@@ -645,8 +652,9 @@ it.each([
   [true, false, 1, 0],
   [true, true, 1, 1],
 ] as const)(
-  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  'covers added X11 displays under privacy masks (active=%s, cannot cover=%s)',
   async (active, fails, extended, stops) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
     vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
     const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
       if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
@@ -657,6 +665,58 @@ it.each([
     expect(h.stop).toHaveBeenCalledTimes(stops);
   },
 );
+
+it('rechecks Mac session masks on unlock and display changes, never on lock or after stop', async () => {
+  const active = vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  const check = vi.spyOn(PrivacyScreen.prototype, 'recheckCoverage').mockResolvedValue();
+  h.powerHandlers.get('lock-screen')!();
+  expect(check).not.toHaveBeenCalled();
+  h.powerHandlers.get('unlock-screen')!();
+  expect(check).toHaveBeenCalledOnce();
+  h.screenHandlers.get('display-removed')({}, { id: 2 });
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  h.screenHandlers.get('display-metrics-changed')({}, { id: 2 }, ['bounds']);
+  expect(check).toHaveBeenCalledTimes(4);
+  active.mockReturnValue(false);
+  h.powerHandlers.get('unlock-screen')!();
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(check).toHaveBeenCalledTimes(4);
+  expect(h.stop).not.toHaveBeenCalled();
+});
+
+it('stops only the removed Mac display and rechecks privacy for the surviving control lease', () => {
+  const stopDisplay = vi.fn();
+  const check = vi.spyOn(PrivacyScreen.prototype, 'recheckCoverage').mockResolvedValue();
+  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  const ids = ['1', '2'];
+  Object.assign(remoteDesktop, { displayIds: ids, stopDisplay });
+  try {
+    h.screenHandlers.get('display-removed')({}, { id: 1 });
+    expect(stopDisplay).toHaveBeenCalledExactlyOnceWith('1', 'display-changed');
+    expect(check).toHaveBeenCalledOnce();
+    expect(h.stop).not.toHaveBeenCalled();
+    ids.shift();
+    h.screenHandlers.get('display-removed')({}, { id: 2 });
+    expect(check).toHaveBeenCalledOnce();
+  } finally {
+    Reflect.deleteProperty(remoteDesktop, 'displayIds');
+    Reflect.deleteProperty(remoteDesktop, 'stopDisplay');
+  }
+});
+
+it('routes failed Mac display recovery through privacy failure protection', async () => {
+  h.privacyFailed.mockClear();
+  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  vi.spyOn(PrivacyScreen.prototype, 'extend').mockRejectedValue(new Error('DESKTOP_DISPLAY_BUSY'));
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(false);
+  expect(h.logWarn).toHaveBeenCalledExactlyOnceWith('Mac privacy mask recovery failed', {
+    code: 'DESKTOP_DISPLAY_BUSY',
+  });
+  expect(h.stop).not.toHaveBeenCalled();
+});
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',
@@ -4578,5 +4638,81 @@ it('keeps existing multi-display video slots untouched when a third liveScreen l
     registerRemoteDesktopIpc();
     for (const res of openResponses) res.end();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('recovers a suspended live screen on explicit open while keeping polls and resume blocked', async () => {
+  let nowMs = 10_000;
+  let stuck = true;
+  const ghost = (id: string) =>
+    ({
+      dir: `/plugins/${id}`,
+      enabled: true,
+      manifest: {
+        id,
+        name: `${id} name`,
+        liveScreen: true,
+        node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' },
+      },
+    }) as unknown as InstalledGhost;
+  const request = vi.fn(async (instance: string, method: string) => {
+    if (instance === 'other') {
+      return { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' };
+    }
+    if (method === 'liveScreen.open') {
+      return {
+        ok: true as const,
+        result: {
+          ok: true,
+          url: 'http://127.0.0.1:41234/live-screen/tok',
+          screen: { platform: 'ios', width: 390, height: 844 },
+        },
+      };
+    }
+    if (method === 'liveScreen.close') {
+      return { ok: true as const, result: { ok: true } };
+    }
+    return stuck
+      ? { ok: false as const, errorCode: 'TIMEOUT' as const, message: 'slow' }
+      : {
+          ok: true as const,
+          result: {
+            ok: true,
+            screens: [{ id: 'UDID-1', name: 'iPhone', platform: 'ios', state: 'running' }],
+          },
+        };
+  });
+  const liveScreenHost = new LiveScreenHost({
+    plugins: () => [ghost('sim'), ghost('other')],
+    request,
+    locale: () => 'zh-CN',
+    now: () => nowMs,
+  });
+
+  for (let i = 0; i < LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD; i += 1) {
+    expect(await liveScreenHost.list()).toEqual([]);
+    nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+  }
+  const otherCallsAfterSuspend = request.mock.calls.filter(([id]) => id === 'other').length;
+  expect(otherCallsAfterSuspend).toBe(LIVE_SCREEN_LIST_TIMEOUT_SUSPEND_THRESHOLD);
+
+  registerRemoteDesktopIpc(undefined, undefined, () => liveScreenHost);
+  try {
+    stuck = false;
+    await expect(h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined, { resume: true }))
+      .rejects.toThrow('DESKTOP_SCREEN_NOT_FOUND');
+    expect(await h.deps.liveScreens.list()).toEqual([]);
+
+    const opened = await h.deps.liveScreens.open('sim', 'UDID-1', () => {}, undefined);
+    expect(opened.screen).toMatchObject({ plugin: 'sim', id: 'UDID-1', name: 'iPhone' });
+    expect(request.mock.calls.filter(([id]) => id === 'other')).toHaveLength(
+      otherCallsAfterSuspend,
+    );
+    expect((await h.deps.liveScreens.list()).map((item: { id: string }) => item.id)).toEqual([
+      'UDID-1',
+    ]);
+  } finally {
+    await h.deps.liveScreens.close?.();
+    registerRemoteDesktopIpc();
   }
 });

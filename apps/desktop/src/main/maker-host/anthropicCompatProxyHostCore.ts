@@ -198,6 +198,7 @@ function attachClaudeProviderBridge(route: RoutingDecision, providerId: string, 
           : thinkingFormat === 'zai' ? 'thinking.type' : 'reasoning_effort',
       },
       fetchImpl: outboundFetch,
+      onDiagnostic: diagnostic => log.warn('Claude provider bridge diagnostic', diagnostic),
     });
     return { ...route, localHandler: args => handler.handle({ ...args,
       ...(routing.modelInterface && isPlainObject(args.parsedBody) ? { parsedBody: { ...args.parsedBody, model: routing.modelInterface.wireModelId } } : {}),

@@ -119,6 +119,7 @@ export interface HookSessionRunner {
     usable: boolean;
     companionOwned?: boolean;
     requiresProjectAccess?: boolean;
+    directWorkspace?: boolean;
   } | null>;
   run(req: HookRunRequest): Promise<HookRunOutcome>;
   watchContinuation?(req: HookContinuationWatchRequest): () => void;
@@ -156,6 +157,7 @@ export interface HookRunRequest {
   createOnly?: boolean;
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
+  directWorkspace?: boolean;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -220,6 +222,10 @@ const COMPANION_FAILURE_TEXT_KEYS = {
   'no-model': 'imBot.text.hook.dispatch.companionNoModel',
   'companion-unavailable': 'imBot.text.hook.dispatch.companionUnavailable',
 } as const;
+function companionFailureNoticeText(failure: CompanionDispatchFailure, ownerLocale: unknown): string {
+  const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
+  return imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName });
+}
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
   x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
@@ -244,6 +250,7 @@ export interface HookDispatcherDeps {
     },
   ) => Promise<PrepareWorktreeResult>;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: (alias: string, workingDir: string) => boolean;
   prepareWorktreeTimeoutMs?: number;
   prepareWorktreeAckWaitMs?: number;
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
@@ -559,6 +566,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   function worktreeChainKey(workingDir: string): string {
     const resolved = path.resolve(workingDir);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+  function isDirectConfiguredWorkspace(connectionId: string, root: string, aliasHint?: string): boolean {
+    if (!deps.isDirectWorkspace) return false;
+    const connection = getConnection(connectionId);
+    if (!connection) return false;
+    const targetKey = worktreeChainKey(root);
+    const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+    if (aliasHint && !retiredNames.has(aliasHint)) {
+      const configuredRoot = connection.workspaces[aliasHint];
+      if (configuredRoot && worktreeChainKey(configuredRoot) === targetKey) {
+        return deps.isDirectWorkspace(aliasHint, root);
+      }
+    }
+    const matched = Object.entries(connection.workspaces)
+      .filter(([, candidate]) => worktreeChainKey(candidate) === targetKey)
+      .sort(
+        ([leftName], [rightName]) =>
+          Number(retiredNames.has(leftName)) - Number(retiredNames.has(rightName)),
+      )[0];
+    return matched ? deps.isDirectWorkspace(matched[0], root) : false;
   }
   function prepareWorktreeSerial(
     workingDir: string,
@@ -1427,8 +1454,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     source: TaskSource | undefined,
     failure: CompanionDispatchFailure,
   ): void {
-    const ownerLocale = payload.source?.ownerLocale;
-    const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
     const ack: TaskAckPayload = {
       requestId: payload.requestId,
       result: 'accepted',
@@ -1442,7 +1467,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       sessionId: null,
       status: 'error',
       finalText: '',
-      errorMessage: imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName }),
+      errorMessage: companionFailureNoticeText(failure, payload.source?.ownerLocale),
       usage: { durationMs: null },
     };
     const reactionTask = ackTaskOf({ connectionId, requestId: payload.requestId, externalKey: payload.externalKey, run: { source } });
@@ -2200,6 +2225,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (!deps.onDemandWorktree || !prepareWorktree || run.companionBotId || run.workspaceKind === 'dialogue') return;
     const { connectionId, externalKey } = run.origin;
     const root = run.workingDir;
+    if (!run.requiresProjectAccess && (run.directWorkspace || isDirectConfiguredWorkspace(connectionId, root, run.workspaceAlias))) return;
     const configured = () => Object.values(getConnection(connectionId)?.workspaces ?? {})
       .some(candidate => worktreeChainKey(candidate) === worktreeChainKey(root));
     if (!configured() || !await isHookGitProject(root)) {
@@ -2467,6 +2493,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir: info.workingDir as string,
             ...(info.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(info.workingDir as string),
             agentKind,
             model,
@@ -2617,6 +2644,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir,
             ...(info?.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info?.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(workingDir),
             agentKind,
             model,
@@ -2661,10 +2689,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
     let cleanupWorktree: (() => Promise<void>) | undefined;
     let pendingWorktree: PendingTask['pendingWorktree'];
-    const deferCheckout = Boolean(deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
+    const directWorkspace = Boolean(dir && !isChat && isDirectConfiguredWorkspace(connectionId, dir, effectiveWorkspace ?? undefined));
+    const deferCheckout = Boolean(!directWorkspace && deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
     if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
     if (signal?.aborted) return { cancelled: true };
-    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout) {
+    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout && !directWorkspace) {
       const ackWaitMs = deps.prepareWorktreeAckWaitMs ?? DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS;
       const canDefer = allowDeferredWorktree && ackWaitMs > 0 && Number.isFinite(ackWaitMs);
       if (canDefer) {
@@ -3334,20 +3363,29 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             if (!isCurrentGeneration(admittedGeneration)) {
               throw new Error('hook account changed while creating the task');
             }
-            const resolved = await resolveTarget(
-              connectionId,
-              config,
-              {
-                requestId: randomUUID(),
-                externalKey: request.externalKey,
-                workspace: request.workspace,
-                sessionId: null,
-                prompt: '',
-                ...(request.options ? { options: request.options } : {}),
-                ...(source ? { source } : {}),
-              },
-              admittedGeneration,
-            );
+            let resolved: Awaited<ReturnType<typeof resolveTarget>>;
+            try {
+              resolved = await resolveTarget(
+                connectionId,
+                config,
+                {
+                  requestId: randomUUID(),
+                  externalKey: request.externalKey,
+                  workspace: request.workspace,
+                  sessionId: null,
+                  prompt: '',
+                  ...(request.options ? { options: request.options } : {}),
+                  ...(source ? { source } : {}),
+                },
+                admittedGeneration,
+              );
+            } catch (error) {
+              if (error instanceof CompanionDispatchFailure
+                && COMPANION_FAILURE_NOTICE_PROVIDERS.has(connectionId.split(':').at(-1) ?? '')) {
+                throw new Error(companionFailureNoticeText(error, request.source?.ownerLocale), { cause: error });
+              }
+              throw error;
+            }
             if ('cancelled' in resolved) {
               throw new Error('session creation cancelled');
             }

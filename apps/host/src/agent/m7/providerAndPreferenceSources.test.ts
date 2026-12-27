@@ -79,6 +79,8 @@ async function fixture(context: TestContext) {
     const url = new URL(request.url ?? '/', 'http://fixture.invalid');
     if (url.pathname === '/api/models/legacy/repo') {
       response.writeHead(307, { location: '/api/models/fixture/repo?blobs=true' }).end();
+    } else if (url.pathname === '/api/models/private/repo') {
+      response.writeHead(403).end();
     } else if (url.pathname === '/api/models/escape/repo') {
       response.writeHead(302, { location: 'https://elsewhere.invalid/api/models/fixture/repo' }).end();
     } else if (url.pathname === '/api/models/fixture/repo' && url.searchParams.get('blobs') === 'true') {
@@ -163,6 +165,7 @@ test('maps invalid, missing and off-origin repositories to the Desktop error cod
   const f = await fixture(t);
   await assert.rejects(f.files('../etc'), { code: 'INVALID_PARAMS', message: /INVALID_MODEL/ });
   assert.equal(f.hits.length, 0);
+  await assert.rejects(f.files('private/repo'), { code: 'PRECONDITION_FAILED', message: /DOWNLOAD_FORBIDDEN/ });
   await assert.rejects(f.files('absent/repo'), { code: 'PRECONDITION_FAILED', message: /MODEL_NOT_FOUND/ });
   await assert.rejects(f.files('escape/repo'), { code: 'PRECONDITION_FAILED', message: /LLAMACPP_OPERATION_FAILED/ });
   assert.ok(f.dispatched.every(url => url.startsWith(HF + '/')));

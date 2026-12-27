@@ -123,6 +123,13 @@ async function workspaceMissing(cwd: string) {
   });
 }
 
+async function orphanReclaimed(cwd: string) {
+  return workspaceMissing(cwd).catch(error => {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return false;
+    throw error;
+  });
+}
+
 test('admits one snapshot read and one waiter, then reuses the slot after abort and actual closure', async () => {
   const pool = createHostReviewPdf(pathToFileURL(supervisor));
   const first = new AbortController();
@@ -193,7 +200,7 @@ test('a blocked PDF worker is reaped when its Host is killed', async () => {
     const seen = await Promise.race([observation('orphan', limits.timeoutMs), exitedBeforeObservation]);
     parent.kill('SIGKILL');
     await closed;
-    await eventually(async () => (await workspaceMissing(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
+    await eventually(async () => (await orphanReclaimed(seen.cwd)) && !processIdentity(seen.pid) && !processIdentity(seen.supervisor),
       'orphan PDF workspace and processes were not reclaimed');
     const attempts = (await readFile(journal, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(attempts, ['EACCES', 'EBUSY', 'removed']);

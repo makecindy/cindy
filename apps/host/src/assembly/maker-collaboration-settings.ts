@@ -11,7 +11,11 @@ export const makerCollaborationSettingsFamily = {
   family: 'maker-collaboration-settings',
   resultFields: {
     [channel]: {
-      result: { ...limits, remoteWorkerModel: 'optional', defaults: 'required', customizedKeys: 'required', isCustomized: 'required' },
+      result: { ...limits, botRotation: 'optional', remoteWorkerModel: 'optional', defaults: 'required', customizedKeys: 'required', isCustomized: 'required' },
+      'result.botRotation': {
+        softMessages: 'required', hardMessages: 'required', softBytes: 'required', hardBytes: 'required',
+        idleMinutes: 'required', intervalMinutes: 'required', contextTokens: 'optional',
+      },
       'result.remoteWorkerModel': { agent: 'required', model: 'required', providerId: 'optional', effort: 'optional' },
       'result.defaults': limits,
     },

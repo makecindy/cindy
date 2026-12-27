@@ -199,6 +199,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
           case 'PROVIDER_SHARE_SELF': return { status: 'self' };
           case 'PROVIDER_SHARE_LINK_EXPIRED':
           case 'PROVIDER_SHARE_LINK_USED':
+          case 'NOT_FOUND':
           case 'INVALID_PARAMS': return { status: 'invalid' };
         }
       }

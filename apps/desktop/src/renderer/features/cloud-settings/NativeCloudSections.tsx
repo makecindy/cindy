@@ -168,16 +168,23 @@ function Resource({
 }) {
   const { t } = useTranslation();
   const [maxDraft, setMaxDraft] = useState<string | null>(null);
+  const [depthDraft, setDepthDraft] = useState<string | null>(null);
   useEffect(() => {
-    changed('agentResource', maxDraft !== null);
-  }, [maxDraft, changed]);
+    changed('agentResource', maxDraft !== null || depthDraft !== null);
+  }, [maxDraft, depthDraft, changed]);
+  const rawDepth = num(state, 'maxDelegationDepth');
+  const defaultDepth = Number(state.defaults?.maxDelegationDepth ?? 4);
   const settings = {
     maxConcurrentCommands: num(state, 'maxConcurrentCommands'),
     processPriority: String(state.value?.processPriority) as 'normal' | 'low' | 'lowest',
     capToolchainThreads: bool(state, 'capToolchainThreads'),
+    maxDelegationDepth: Number.isFinite(rawDepth) ? rawDepth : (Number.isFinite(defaultDepth) ? defaultDepth : 4),
     isCustomized: state.isCustomized,
     customizedKeys: state.customizedKeys,
-    defaults: state.defaults,
+    defaults: {
+      ...(state.defaults ?? {}),
+      maxDelegationDepth: Number.isFinite(defaultDepth) ? defaultDepth : 4,
+    },
   } as ComponentProps<typeof AgentResourceSectionView>['settings'];
   const presets = {
     full: { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false },
@@ -207,6 +214,8 @@ function Resource({
       applyingPreset={disabled}
       maxDraft={maxDraft}
       setMaxDraft={setMaxDraft}
+      depthDraft={depthDraft}
+      setDepthDraft={setDepthDraft}
       persist={(key, value) => void commit({ [key]: value })}
       applyPreset={async (id) => {
         if (id === 'balanced' && !cpuCount) {
@@ -214,6 +223,7 @@ function Resource({
           return;
         }
         setMaxDraft(null);
+        setDepthDraft(null);
         await commit(presets[id]);
       }}
       reset={() => void commit({}, Object.keys(state.defaults ?? {}))}
