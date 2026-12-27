@@ -826,7 +826,6 @@ export function addSessionAttention(
       scheduleErrorExpiryTimer();
     }
   }
-  // A second completion invalidates pending reads even when the unread dot stays on.
   if (kind === 'done') {
     for (const listener of completionListeners) listener(sessionId);
   }

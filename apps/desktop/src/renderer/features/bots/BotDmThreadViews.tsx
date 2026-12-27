@@ -143,11 +143,9 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
       && Number.isFinite(latest) && latest > 0 && at >= latest && at >= (getBotLastReadAt(key) ?? 0);
     if (!Number.isFinite(at) || !covers(lastAssistantAt)) return;
     const kind = getSessionAttentionKind(readableThreadId);
-    // Main may have cleared attention but lost focus before dismissing the Windows notification.
     const retry = kind === undefined && window.electronAPI.platform === 'win32' && !dismissedInForeground.current;
     if (kind !== 'done' && !retry) return;
 
-    // The list and stream can both still contain the previous reply when a topic reopens.
     void window.electronAPI.localDb.bots.dmThread.list({ botId: bot.id, rootSessionId }).then(rows => {
       if (attempt !== readAttempt.current || !isCurrent() || getSessionAttentionKind(readableThreadId) !== kind) return;
       const thread = rows.find(row => row.rootClientId === rootClientId && row.sessionId === readableThreadId);
