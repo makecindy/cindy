@@ -1211,7 +1211,7 @@ function UnifiedModelPanelContent({
     const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
     for (const section of listedSections) {
       for (const row of section.rows) {
-        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        const brand = modelBrand({ id: row.entry.modelId });
         if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
       }
     }
@@ -1282,7 +1282,7 @@ function UnifiedModelPanelContent({
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
     return all
-      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
