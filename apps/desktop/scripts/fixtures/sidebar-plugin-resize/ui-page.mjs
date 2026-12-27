@@ -11,7 +11,7 @@ export default {
       export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement, viewId }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
-        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored'].includes(fixtureCase));
+        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase));
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         useEffect(() => {
           const requestApproval = () => setApprovalPending(true);
@@ -41,12 +41,30 @@ export default {
     multiple: { about: 'Resizing one automatic section does not release extra space to its sibling', viewport: { width: 900, height: 600 } },
     restored: { about: 'Remounting preserves both automatic and saved manual sections within the list limit', viewport: { width: 900, height: 900 } },
     'collapse-restored': { about: 'Collapsing a restored section leaves enough room for its resized sibling', viewport: { width: 900, height: 900 } },
+    'collapsed-sibling': { about: 'An in-flow collapsed header fits between two resized sections after the window grows', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'collapsed-sibling') {
+      const details = page.getByRole('separator', { name: 'Plan details' });
+      const notes = page.getByRole('button', { name: 'Plan notes · Planner' });
+      await details.waitFor();
+      assert.equal(await notes.getAttribute('aria-expanded'), 'false');
+      await separator.press('ArrowDown');
+      await details.press('ArrowDown');
+      const height = await pageEl.evaluate(el => el.getBoundingClientRect().height);
+      await page.setViewportSize({ width: 900, height: 1100 });
+      await page.waitForFunction(previous => document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height > previous, height);
+      const geometry = await separator.evaluate(el => {
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
+        return { height: viewport.clientHeight, content: viewport.scrollHeight };
+      });
+      assert.equal(geometry.height, geometry.content);
+      return;
+    }
     if (ui.case === 'collapse-restored') {
       const details = page.getByRole('separator', { name: 'Plan details' });
       await separator.press('Home');
@@ -59,7 +77,7 @@ export default {
       await toggle.click();
       await details.evaluate(el => el.closest('aside').getAnimations({ subtree: true }).forEach(animation => animation.finish()));
       const geometry = () => details.evaluate(el => {
-        const list = el.parentElement.parentElement;
+        const list = el.closest('[data-sidebar-plugin-sections]');
         const body = list.querySelector('[data-plugin-page="details"]');
         return { height: list.clientHeight, content: list.scrollHeight, body: Math.round(body.getBoundingClientRect().height) };
       });
@@ -76,7 +94,7 @@ export default {
       const details = page.locator('[data-plugin-page="details"]');
       await detailsSeparator.waitFor();
       const geometry = () => separator.evaluate(el => {
-        const list = el.parentElement.parentElement;
+        const list = el.closest('[data-sidebar-plugin-sections]');
         return { height: list.clientHeight, content: list.scrollHeight };
       });
       const grow = async handle => {
@@ -122,7 +140,7 @@ export default {
       await detailsSeparator.press('End');
       await remount(3);
       const limit = await separator.evaluate(el => {
-        const list = el.parentElement.parentElement;
+        const list = el.closest('[data-sidebar-plugin-sections]');
         const upper = list.previousElementSibling;
         return Math.floor(Math.round(list.getBoundingClientRect().height + upper.getBoundingClientRect().height) * 0.8);
       });
@@ -134,7 +152,7 @@ export default {
     if (ui.case === 'multiple') {
       const details = page.locator('[data-plugin-page="details"]');
       await details.waitFor();
-      const list = () => separator.evaluate(el => el.parentElement.parentElement.getBoundingClientRect().height);
+      const list = () => separator.evaluate(el => el.closest('[data-sidebar-plugin-sections]').getBoundingClientRect().height);
       const expectHeight = height => page.waitForFunction(expected =>
         Math.abs(document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height - expected) < 1, height);
       const automatic = await list();
@@ -183,7 +201,7 @@ export default {
       await page.waitForFunction(() => document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height > 124);
       assert.ok(await heightOf(details) > second);
       const listGeometry = await separator.evaluate(el => {
-        const viewport = el.parentElement.parentElement;
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
         return { height: viewport.clientHeight, content: viewport.scrollHeight };
       });
       assert.equal(listGeometry.height, listGeometry.content);
@@ -197,7 +215,7 @@ export default {
       const box = await pageEl.boundingBox();
       assert.equal(Math.round(box.height), automaticHeight);
       const viewportBottom = await separator.evaluate(el => {
-        const viewport = el.parentElement.parentElement;
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
         return viewport.getBoundingClientRect().bottom - parseFloat(getComputedStyle(viewport).paddingBottom);
       });
       const visible = Math.round(viewportBottom - box.y);
@@ -223,9 +241,9 @@ export default {
       const beforeApproval = await savedHeight();
       assert.ok(Number(beforeApproval) > 0);
       if (ui.case === 'clipped') {
-        const before = await separator.evaluate(el => el.parentElement.parentElement.clientHeight);
+        const before = await separator.evaluate(el => el.closest('[data-sidebar-plugin-sections]').clientHeight);
         const waitForListHeight = height => page.waitForFunction(expected =>
-          document.querySelector('[aria-label="Weekly plan"][role="separator"]')?.parentElement.parentElement.clientHeight === expected, height);
+          document.querySelector('[data-sidebar-plugin-sections]')?.clientHeight === expected, height);
         await page.evaluate(() => window.dispatchEvent(new Event('fixture-request-approval')));
         await approval.waitFor();
         await waitForListHeight(before + 96);

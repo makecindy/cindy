@@ -14,10 +14,12 @@ const ghost = { enabled: true, dir: '/fixture', installationSource: { kind: 'loc
     } } };
 const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpApps.host.contributions[0] };
 const secondEntry = { ...entry, contribution: { ...entry.contribution, id: 'details', title: 'Plan details' } };
+const collapsedEntry = { ...entry, contribution: { ...entry.contribution, id: 'notes', title: 'Plan notes' } };
 const alternateEntry = { ...entry, contribution: { ...entry.contribution, view: 'alternate' } };
 
 function Specimen() {
-  const multiple = ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
+  const collapsedSibling = window.__uiPage.ctx.case === 'collapsed-sibling';
+  const multiple = collapsedSibling || ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
   const [mount, setMount] = useState(0);
   const [alternate, setAlternate] = useState(false);
   useEffect(() => {
@@ -35,7 +37,8 @@ function Specimen() {
   }, [multiple]);
   return <FeatureSidebarSlotProvider isCollapsed={false}>
     <div data-sidebar-mount={mount} className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
-      <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null} pluginSections={multiple ? [entry, secondEntry] : [alternate ? alternateEntry : entry]} />
+      <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null}
+        pluginSections={collapsedSibling ? [entry, collapsedEntry, secondEntry] : multiple ? [entry, secondEntry] : [alternate ? alternateEntry : entry]} />
       <main className="min-w-0 flex-1 p-8">
         <h1 className="text-16 font-medium">Project workspace</h1>
         <p className="mt-2 text-13 text-[var(--text-secondary)]">Fixture project content</p>

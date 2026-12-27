@@ -882,12 +882,14 @@ export function PluginUiSidebarSections({ entries, sessionId, upperRef }: {
   const { dataOwnerId } = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const { list, available, limit, maxHeight, setSectionBudget } = useSidebarSpace(upperRef, dataOwnerId);
   if (!dataOwnerId) return null;
-  return <div ref={list} style={{ maxHeight }} className="shrink-0 overflow-y-auto px-3 pb-2">
-    {entries.map(entry => {
-      const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
-      return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId}
-        availableHeight={available} limit={limit} viewportRef={list} setSectionBudget={setSectionBudget} />;
-    })}
+  return <div ref={list} data-sidebar-plugin-sections="" style={{ maxHeight }} className="shrink-0 overflow-y-auto px-3 pb-2">
+    <div>
+      {entries.map(entry => {
+        const storageKey = sidebarOwnerStorageKey(`sidebar.pluginSection.v2:${entry.instanceId}:${entry.contribution.id}`, dataOwnerId);
+        return <PluginUiSidebarSection key={storageKey} storageKey={storageKey} entry={entry} sessionId={sessionId}
+          availableHeight={available} limit={limit} viewportRef={list} setSectionBudget={setSectionBudget} />;
+      })}
+    </div>
   </div>;
 }
 function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight, limit, viewportRef, setSectionBudget }: {
