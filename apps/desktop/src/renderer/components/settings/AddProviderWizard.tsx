@@ -831,7 +831,9 @@ export function AddProviderWizard({
   const localLoginRef = useRef<{ cancel: () => void } | null>(null);
   const pendingOAuthRef = useRef<{ brand: string; domain?: string; id: string; created: boolean; owner: ReturnType<typeof getDataOwnerGeneration>; scope?: string } | null>(null);
   const pendingCreateRef = useRef<{ id: string; owner: ReturnType<typeof getDataOwnerGeneration>; scope?: string } | null>(null);
+  const pendingOAuthResetRef = useRef(0);
   useEffect(() => {
+    pendingOAuthResetRef.current += 1;
     pendingOAuthRef.current = null;
     pendingCreateRef.current = null;
   }, [sel, setupSource?.scopeKey]);
@@ -905,6 +907,7 @@ export function AddProviderWizard({
       const selected = sel?.kind === 'oauth' ? sel.provider : undefined;
       if (!selected || (method === 'local' && (setupSource || selected.id !== PI_GOOGLE_AI_ULTRA_PROVIDER))) return;
       const attempt = ++oauthAttemptRef.current;
+      const pendingResetAtStart = pendingOAuthResetRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
       if (copilotEnterpriseMissing) return;
@@ -964,6 +967,8 @@ export function AddProviderWizard({
               pendingOAuthRef.current = null;
               keepEntry = reused !== null && await api.readProvider(id).then((view) => view?.connected === true, () => true);
               if (!keepEntry) await api.deleteCustomProvider(id);
+              else if (pendingResetAtStart === pendingOAuthResetRef.current)
+                pendingOAuthRef.current ??= reused && { ...reused, created: true };
             }
           }
           if (ok) pendingOAuthRef.current = null;
@@ -1029,7 +1034,7 @@ export function AddProviderWizard({
         }
       } catch (error) {
         if (!isCloudSetupUnknownError(error)) {
-          pendingOAuthRef.current = null;
+          if (!keepEntry) pendingOAuthRef.current = null;
           if (preset && id !== preset.id && !oauthDraftRef.current && !keepEntry) await api.deleteCustomProvider(id).catch(() => undefined);
           toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }

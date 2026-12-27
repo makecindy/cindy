@@ -63,6 +63,10 @@ export function isCloudSetupUnknownError(error: unknown): boolean {
   return error instanceof Error && error.message === 'SETUP_UNKNOWN';
 }
 
+export function isCloudDisconnectUnknownError(error: unknown): boolean {
+  return error instanceof Error && error.message === 'DISCONNECT_UNKNOWN';
+}
+
 export function cloudScopedProviderId(id: string, scopeKey: string | undefined): string {
   return scopeKey ? `${id.slice(0, 31)}-${crypto.randomUUID().slice(0, 8)}` : id;
 }

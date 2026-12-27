@@ -29,7 +29,8 @@ vi.mock('../ModelGroupsSection', () => ({
     return <button disabled={!open} onClick={open ?? undefined}>Open member</button>;
   },
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
+const confirmAnswer = vi.hoisted(() => ({ value: false }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => confirmAnswer.value) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
@@ -326,6 +327,7 @@ function renderPage(
 }
 
 beforeEach(() => {
+  confirmAnswer.value = false;
   electronCalls = [];
   (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(electronCalls);
 });
@@ -720,6 +722,77 @@ describe('providers page capabilities', () => {
       await Promise.resolve();
     });
     expect(toast.error).toHaveBeenCalledWith('settings.connections.xai.toast.loginFailed');
+  });
+
+  it('suppresses the Claude login failure toast for an unknown setup result', async () => {
+    const claudeOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockRejectedValueOnce(new Error('LOGIN_FAILED'));
+    const claude = { ...xai, id: 'anthropic', name: 'Anthropic', agents: ['claude-code'],
+      auth: { method: 'oauth', native: 'claude' }, models: { 'claude-code': [] } } as unknown as ProviderView;
+    renderPage(claude, true, [], undefined, (source) => {
+      source.api = new Proxy(source.api, {
+        get: (api, key) =>
+          key === 'maker'
+            ? new Proxy(api.maker, {
+                get: (maker, makerKey) =>
+                  makerKey === 'claudeOAuthLogin' ? claudeOAuthLogin : Reflect.get(maker, makerKey),
+              })
+            : Reflect.get(api, key),
+      });
+    });
+    await screen.findByTestId('provider-detail-scroll');
+    const authorize = await screen.findByRole('button', { name: 'settings.providers.localAccount.useClaude' });
+    const click = () => act(async () => {
+      fireEvent.click(authorize);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await click();
+    expect(claudeOAuthLogin).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await click();
+    expect(toast.error).toHaveBeenCalledWith('settings.connections.claude.toast.loginFailed');
+  });
+
+  it('suppresses the ChatGPT disconnect failure toast for an unknown result', async () => {
+    confirmAnswer.value = true;
+    const logout = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('DISCONNECT_UNKNOWN'))
+      .mockRejectedValueOnce(new Error('DISCONNECT_FAILED'));
+    renderPage(openai, true, [], undefined, (source) => {
+      const useCodexAuth = source.hooks.useCodexAuth;
+      source.hooks.useCodexAuth = () => ({ ...useCodexAuth(), state: { kind: 'authenticated', authSource: 'oauth' } as never });
+      source.api = new Proxy(source.api, {
+        get: (api, key) =>
+          key === 'maker'
+            ? new Proxy(api.maker, {
+                get: (maker, makerKey) =>
+                  makerKey === 'auth' ? { logout }
+                    : makerKey === 'listProviders' ? async () => ({ dataOwnerId: 'account-1', ownerGeneration: 1 })
+                      : makerKey === 'setProviderPresentation' ? async () => undefined
+                        : Reflect.get(maker, makerKey),
+              })
+            : Reflect.get(api, key),
+      });
+    });
+    await screen.findByTestId('provider-detail-scroll');
+    const disconnect = await screen.findByRole('button', { name: 'settings.providers.button.disconnect' });
+    const click = () => act(async () => {
+      fireEvent.click(disconnect);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await click();
+    await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+    expect(toast.error).not.toHaveBeenCalled();
+
+    await click();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.connections.codex.toast.logoutFailed'));
   });
 
   it('keeps desktop behavior and remote device gating unchanged and guards reorder writes when order becomes unavailable', async () => {

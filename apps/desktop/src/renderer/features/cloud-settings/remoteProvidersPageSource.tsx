@@ -20,7 +20,7 @@ import type {
   ProvidersPageSource,
   ProvidersPageSourceApi,
 } from '@/components/settings/providersPageSource';
-import type { ProviderSetupSource } from '@/components/settings/providerSetupSource';
+import { isCloudSetupUnknownError, type ProviderSetupSource } from '@/components/settings/providerSetupSource';
 import { useDeviceProviderSubscriptionCard } from '@/components/settings/useProviderSubscriptionCard';
 import type { ProviderShareSource } from '@/features/provider-share/providerShareSource';
 import {
@@ -292,7 +292,7 @@ function useRemoteCodexAuth(): Result<'useCodexAuth'> {
             : result.reason === 'login_cancelled'
               ? 'cancelled'
               : 'failed',
-        () => 'failed' as const,
+        (error) => (isCloudSetupUnknownError(error) ? ('cancelled' as const) : ('failed' as const)),
       ),
     [],
   );

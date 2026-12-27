@@ -942,6 +942,194 @@ describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse
     ...overrides,
   });
 
+  const xaiRow = {
+    id: 'xai',
+    name: 'xAI',
+    source: 'builtin',
+    agents: ['codex'],
+    auth: { method: 'oauth' },
+    routing: {},
+    models: { codex: [] },
+    connected: false,
+  } as unknown as ProviderView;
+
+  async function startXaiLogin(overrides: Partial<ProviderSetupSource>) {
+    const createCustomProvider = vi.fn(async (_config: { id: string }) => ({ ok: true }));
+    const deleteCustomProvider = vi.fn(async () => undefined);
+    const onDone = vi.fn();
+    const source = baseSetupSource({
+      createCustomProvider: createCustomProvider as never,
+      deleteCustomProvider,
+      readProvider: vi.fn(async (id: string) => ({ id, connected: true } as unknown as ProviderView)),
+      ...overrides,
+    });
+    render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard providers={[xaiRow]} onClose={vi.fn()} onDone={onDone} onOpenCustomForm={vi.fn()} />
+      </ProviderSetupSourceContext.Provider>,
+    );
+    fireEvent.click(await screen.findByTitle('xAI'));
+    const login = async () =>
+      fireEvent.click(await screen.findByRole('button', { name: /settings\.connections\.xai\.deviceLogin/i }));
+    return { createCustomProvider, deleteCustomProvider, onDone, login };
+  }
+
+  it.each([
+    ['a failed result', async () => ({ ok: false, reason: 'login_failed' })],
+    ['a rejected call', async () => { throw new Error('CLOUD_SETTINGS_UNAVAILABLE'); }],
+  ])('AddProviderWizard OAuth: keeps reusing a connected provider after %s', async (_case, fail) => {
+    const providerOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce({ ok: true });
+    const wizard = await startXaiLogin({ providerOAuthLogin: providerOAuthLogin as never });
+
+    await wizard.login();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    await wizard.login();
+    await waitFor(() => expect(toastCalls.error).toHaveBeenCalledTimes(1));
+    await wizard.login();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+
+    const ids = providerOAuthLogin.mock.calls.map((call) => call[0]);
+    expect(wizard.createCustomProvider).toHaveBeenCalledTimes(1);
+    expect(ids).toEqual([ids[0], ids[0], ids[0]]);
+    expect(wizard.deleteCustomProvider).not.toHaveBeenCalled();
+    await waitFor(() => expect(wizard.onDone).toHaveBeenCalledWith(ids[0]));
+  });
+
+  it('AddProviderWizard OAuth: keeps reusing a connected provider after the user cancels a retry', async () => {
+    let rejectLogin!: (error: Error) => void;
+    const providerOAuthLogin = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectLogin = reject; }))
+      .mockResolvedValueOnce({ ok: true });
+    const wizard = await startXaiLogin({
+      providerOAuthLogin: providerOAuthLogin as never,
+      providerOAuthCancel: vi.fn(async () => {
+        rejectLogin(new Error('SETUP_UNKNOWN'));
+        return { ok: true as const };
+      }),
+    });
+
+    await wizard.login();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+    await wizard.login();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.button\.cancel/i }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await wizard.login();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+
+    const ids = providerOAuthLogin.mock.calls.map((call) => call[0]);
+    expect(wizard.createCustomProvider).toHaveBeenCalledTimes(1);
+    expect(ids).toEqual([ids[0], ids[0], ids[0]]);
+    expect(wizard.deleteCustomProvider).not.toHaveBeenCalled();
+    expect(toastCalls.error).not.toHaveBeenCalled();
+  });
+
+  it.each(['a failed retry', 'a cancelled retry'] as const)(
+    'AddProviderWizard OAuth: does not bring back the old id after %s when the provider was picked again',
+    async (outcome) => {
+      let rejectLogin!: (error: Error) => void;
+      let answerRead!: (view: ProviderView) => void;
+      const providerOAuthLogin = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+        .mockImplementationOnce(outcome === 'a failed retry'
+          ? async () => ({ ok: false, reason: 'login_failed' })
+          : () => new Promise((_resolve, reject) => { rejectLogin = reject; }))
+        .mockResolvedValueOnce({ ok: true });
+      const readProvider = vi.fn(() => new Promise<ProviderView>((resolve) => { answerRead = resolve; }));
+      const wizard = await startXaiLogin({
+        providerOAuthLogin: providerOAuthLogin as never,
+        readProvider,
+        providerOAuthCancel: vi.fn(async () => {
+          rejectLogin(new Error('SETUP_UNKNOWN'));
+          return { ok: true as const };
+        }),
+      });
+
+      await wizard.login();
+      await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(1));
+      await wizard.login();
+      await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(2));
+      if (outcome === 'a cancelled retry')
+        fireEvent.click(await screen.findByRole('button', { name: /settings\.providers\.button\.cancel/i }));
+      await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.wizard\.back/i }));
+      fireEvent.click(await screen.findByTitle('xAI'));
+      await act(async () => {
+        answerRead({ id: providerOAuthLogin.mock.calls[0]![0], connected: true } as unknown as ProviderView);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await wizard.login();
+      await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+
+      const ids = providerOAuthLogin.mock.calls.map((call) => call[0]);
+      expect(wizard.createCustomProvider).toHaveBeenCalledTimes(2);
+      expect(ids[2]).not.toBe(ids[0]);
+      expect(wizard.deleteCustomProvider).not.toHaveBeenCalled();
+    },
+  );
+
+  const probeDraft = {
+    config: {
+      id: 'my-gateway',
+      name: 'My Gateway',
+      auth: { method: 'apiKey' as const },
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://gateway.example.test/v1',
+          wireProtocol: 'anthropic-messages' as const,
+          models: [{ id: 'gpt-x', name: 'GPT X', defaultEnabled: true }],
+        },
+      },
+    },
+    keys: { 'claude-code': 'sk-keep-me' },
+  };
+
+  async function probeTwice(method: 'fetchProviderModels' | 'testProviderConnection', button: RegExp) {
+    const probe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('SETUP_UNKNOWN'))
+      .mockRejectedValueOnce(new Error('PROBE_FAILED'));
+    render(
+      <ProviderSetupSourceContext.Provider value={baseSetupSource({ [method]: probe as never })}>
+        <ProviderConnectionDialog draft={probeDraft as never} existingIds={[]} onSaved={vi.fn()} onClose={vi.fn()} />
+      </ProviderSetupSourceContext.Provider>,
+    );
+    const click = async (calls: number) => {
+      const target = await screen.findByRole('button', { name: button });
+      await act(async () => {
+        fireEvent.click(target);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(probe).toHaveBeenCalledTimes(calls);
+    };
+    return click;
+  }
+
+  it('ProviderConnectionDialog fetch models: no failure toast on SETUP_UNKNOWN, still one on a real failure', async () => {
+    const click = await probeTwice('fetchProviderModels', /settings\.providers\.custom\.fetch\.button/);
+    await click(1);
+    expect(toastCalls.error).not.toHaveBeenCalled();
+    await click(2);
+    expect(toastCalls.error).toHaveBeenCalledWith('settings.providers.custom.fetch.failed');
+  });
+
+  it('ProviderConnectionDialog test connection: no failed verdict on SETUP_UNKNOWN, still one on a real failure', async () => {
+    const click = await probeTwice('testProviderConnection', /settings\.providers\.custom\.test\.button/);
+    await click(1);
+    expect(screen.queryByText('providerError.UNKNOWN')).toBeNull();
+    await click(2);
+    expect(screen.getByText('providerError.UNKNOWN')).toBeTruthy();
+  });
+
   it('AddProviderWizard OAuth: does not delete or show error on SETUP_UNKNOWN, reuses same id on retry, and still cleans up on explicit failure', async () => {
     const createCustomProvider = vi.fn(async () => ({ ok: true }));
     const deleteCustomProvider = vi.fn(async () => undefined);

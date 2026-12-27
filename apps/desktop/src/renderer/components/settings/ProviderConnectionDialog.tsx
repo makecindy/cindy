@@ -1643,6 +1643,10 @@ export function ProviderConnectionDialog({
       )
         return;
       if (requestId) connectionTestRef.current = null;
+      if (isCloudSetupUnknownError(e)) {
+        setTest((prev) => ({ ...prev, [agent]: IDLE_TEST }));
+        return;
+      }
       const ipc = extractIpcError(e);
       setTest((prev) => ({ ...prev, [agent]: { status: 'fail', code: 'UNKNOWN',
         ...(useSaved ? {} : { modelId: firstModel }) } }));
@@ -1818,6 +1822,7 @@ export function ProviderConnectionDialog({
       )
         return;
       showFetchError();
+      if (isCloudSetupUnknownError(e)) return;
       const ipc = extractIpcError(e);
       toast.error(ipc?.message ?? t('settings.providers.custom.fetch.failed'));
     } finally {

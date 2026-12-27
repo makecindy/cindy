@@ -27,7 +27,7 @@ import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEf
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isHostWeb, useProvidersPageSource, type ProvidersPageSourceApi } from './providersPageSource';
-import { isCloudSetupUnknownError } from './providerSetupSource';
+import { isCloudDisconnectUnknownError, isCloudSetupUnknownError } from './providerSetupSource';
 import {
   ArrowLeft,
   Copy,
@@ -559,8 +559,9 @@ function useProviderManagement(provider?: ProviderView) {
         ...scope,
       });
       toast.success(t('settings.providers.custom.toast.deleted'));
-    } catch {
-      toast.error(t('settings.providers.custom.toast.deleteFailed'));
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(t('settings.providers.custom.toast.deleteFailed'));
     } finally {
       setBusy(false);
       refetch();
@@ -1152,8 +1153,8 @@ function AnthropicHeader({
       } else {
         toast.error(t('settings.connections.claude.toast.loginFailed'));
       }
-    } catch {
-      if (loginRef.current === login)
+    } catch (error) {
+      if (loginRef.current === login && !isCloudSetupUnknownError(error))
         toast.error(t('settings.connections.claude.toast.loginFailed'));
     } finally {
       if (loginRef.current === login) {
@@ -1177,8 +1178,9 @@ function AnthropicHeader({
       if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.claude.toast.loggedOut'));
       onChanged();
-    } catch {
-      toast.error(t('settings.connections.claude.toast.logoutFailed'));
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(t('settings.connections.claude.toast.logoutFailed'));
     } finally {
       setBusy(false);
     }
@@ -1289,8 +1291,9 @@ function OpenAiHeader({
       if (!confirmed) return;
       if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.codex.toast.loggedOut'));
-    } catch {
-      toast.error(t('settings.connections.codex.toast.logoutFailed'));
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(t('settings.connections.codex.toast.logoutFailed'));
     } finally {
       onChanged();
     }
@@ -1477,8 +1480,9 @@ function XaiHeader({
       if (provider) await disconnectProvider(pageApi, provider, scope);
       toast.success(t('settings.connections.xai.toast.loggedOut'));
       onChanged();
-    } catch {
-      toast.error(t('settings.connections.xai.toast.logoutFailed'));
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(t('settings.connections.xai.toast.logoutFailed'));
     } finally {
       setBusy(false);
     }
@@ -1630,8 +1634,9 @@ function GenericOAuthHeader({
         return;
       toast.success(t('settings.providers.genericOAuth.toast.loggedOut', { name: provider.name }));
       onChanged();
-    } catch {
-      toast.error(t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }));
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }));
     } finally {
       setBusy(false);
     }
@@ -1787,10 +1792,11 @@ function BuiltinApiKeyHeader({
         t('settings.providers.builtinApiKey.toast.disconnected', { name: provider.name }),
       );
       onChanged();
-    } catch {
-      toast.error(
-        t('settings.providers.builtinApiKey.toast.disconnectFailed', { name: provider.name }),
-      );
+    } catch (error) {
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(
+          t('settings.providers.builtinApiKey.toast.disconnectFailed', { name: provider.name }),
+        );
     } finally {
       setBusy(false);
     }
@@ -2299,10 +2305,11 @@ function CustomProviderHeader({
       if (!(await confirmProviderChange((options) => disconnectProvider(pageApi, provider, scope, options))))
         return;
     } catch (error) {
-      toast.error(
-        customProviderPartialSaveMessage(error, t) ??
-          t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }),
-      );
+      if (!isCloudDisconnectUnknownError(error))
+        toast.error(
+          customProviderPartialSaveMessage(error, t) ??
+            t('settings.providers.genericOAuth.toast.logoutFailed', { name: provider.name }),
+        );
     } finally {
       setDisconnecting(false);
       onChanged();

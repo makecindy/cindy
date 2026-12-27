@@ -11,6 +11,7 @@ const captured = vi.hoisted(() => ({
   share: null as null | import('@/features/provider-share/providerShareSource').ProviderShareSource,
   setup: null as null | import('@/components/settings/providerSetupSource').ProviderSetupSource,
   rows: null as null | { refetch: () => Promise<unknown> },
+  codex: null as null | { triggerLogin: () => Promise<string> },
 }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -28,6 +29,7 @@ vi.mock('@/components/settings/ProvidersSection', async () => {
     ProvidersSection: () => {
       captured.page = useProvidersPageSource();
       captured.rows = captured.page.hooks.useProviders();
+      captured.codex = captured.page.hooks.useCodexAuth();
       captured.models = useModelSettingsSource();
       captured.share = useProviderShareSource();
       captured.setup = useProviderSetupSource();
@@ -73,6 +75,7 @@ let runs: Array<{ actionId: string; values: Record<string, string> }>;
 let answers: Record<string, unknown>;
 let providers: ProviderView[];
 let listLatency: boolean;
+let runPhase: string;
 let listsInFlight = 0;
 
 function mount({ supportedOps = [...CLOUD_PROVIDER_SETTINGS_OPS] as string[], online = true } = {}) {
@@ -116,7 +119,7 @@ function mount({ supportedOps = [...CLOUD_PROVIDER_SETTINGS_OPS] as string[], on
       if (request.actionId === items[1]!.actions[0]!.id)
         providers = providers.map((p) => (p.id === 'anthropic' ? { ...p, connected: false } : p));
     }
-    return { kind: 'operation', operationId: request.operationId, phase: 'succeeded' };
+    return { kind: 'operation', operationId: request.operationId, phase: runPhase };
   });
   Object.assign(window, {
     electronAPI: new Proxy({ deviceLink: { invoke } } as Record<string, unknown>, {
@@ -155,6 +158,7 @@ beforeEach(() => {
   answers = {};
   providers = [custom, anthropic];
   listLatency = false;
+  runPhase = 'succeeded';
   captured.page = captured.models = captured.share = captured.setup = null;
 });
 
@@ -292,6 +296,21 @@ describe('remote providers page writes', () => {
     expect(runs).toEqual([{ actionId: items[1]!.actions[0]!.id, values: {} }]);
     expect(requests.filter((request) => request.op !== 'list' && request.op !== 'xd' && request.op !== 'byok'
       && request.op !== 'share')).toEqual([]);
+  });
+
+  it.each([
+    ['unknown', 'cancelled'],
+    ['failed', 'failed'],
+  ])('reports a ChatGPT sign-in whose instance operation ends %s as %s', async (phase, outcome) => {
+    runPhase = phase;
+    mount();
+    await ready();
+    let result: string | undefined;
+    await act(async () => {
+      result = await captured.codex!.triggerLogin();
+    });
+    expect(runs).toHaveLength(1);
+    expect(result).toBe(outcome);
   });
 
   it('reports a change the instance holds for confirmation instead of a success', async () => {
