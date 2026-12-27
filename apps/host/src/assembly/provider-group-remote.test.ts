@@ -375,3 +375,54 @@ test('committed conditional writes and rebalance choices return their result eve
   await assert.rejects(concurrentRead, /no longer current|not current/);
   await detach();
 });
+
+test('forwards readLocalReservePercent into remote group picks and bound-reserve checks', async t => {
+  const { state, remote, ask } = setup(t);
+  let seenLocalReserve: number | undefined;
+  let seenBoundReserve: number | undefined;
+  const source = createHostProviderGroupRemoteSource({
+    bundle: () => state.bundle,
+    localDeviceId: () => 'host-device-1',
+    isProfileHeld: () => false,
+    holdGeneration: () => 0,
+    isRemoteAllowed: () => true,
+    readGroup: () => GROUP,
+    readLocalReservePercent: () => 20,
+    readBoundSubscriptionBelowReserve: async (_providerId, _sessionId, _model, reserve) => {
+      seenBoundReserve = reserve;
+      return reserve >= 20;
+    },
+  });
+  const detach = remote.attach(source);
+  state.bundle = {
+    policy: { check() {} },
+    runtime: {
+      captureRemoteAccess: () => () => true,
+      ownerScope: () => ({
+        isCurrent: () => true,
+        externalLoad: { recordPick() {}, replaceLeases() {} },
+        router: {
+          async pick(input: { localReservePercent?: number }) {
+            seenLocalReserve = input.localReservePercent;
+            return { kind: 'unavailable' };
+          },
+          markCooling() {},
+        },
+      } as never),
+    },
+    command: {
+      inbound: {
+        bindFastPolicy: async () => {},
+        read: async () => ({}),
+        rebalance: async () => ({ ok: true }),
+        conditionalWrite: async () => ({}),
+      },
+    },
+  };
+  await ask({ action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-sonnet-4-5', sessionId: 's1', exclude: [] });
+  assert.equal(seenLocalReserve, 20);
+  const bound = await ask({ action: 'bound-reserve', providerId: 'anthropic', sessionId: 's1', model: 'claude-sonnet-4-5', reservePercent: 5 }) as { belowReserve?: boolean };
+  assert.equal(seenBoundReserve, 20);
+  assert.equal(bound.belowReserve, true);
+  await detach();
+});

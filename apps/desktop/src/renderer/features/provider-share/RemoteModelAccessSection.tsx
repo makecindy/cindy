@@ -44,6 +44,7 @@ function ShareReserveRow({
   const effective = value === null ? inherited : value;
   const [draft, setDraft] = useState(String(effective));
   const [editing, setEditing] = useState(false);
+  const skipBlurCommit = useRef(false);
 
   useEffect(() => {
     if (!editing) setDraft(String(effective));
@@ -108,12 +109,29 @@ function ShareReserveRow({
               aria-invalid={outOfRange || undefined}
               aria-describedby={hintId}
               value={draft}
-              onFocus={() => setEditing(true)}
+              onFocus={() => { skipBlurCommit.current = false; setEditing(true); }}
               onChange={(event) => setDraft(event.currentTarget.value)}
-              onBlur={() => { setEditing(false); commitDraft(); }}
+              onBlur={() => {
+                setEditing(false);
+                if (skipBlurCommit.current) {
+                  skipBlurCommit.current = false;
+                  return;
+                }
+                commitDraft();
+              }}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') { setEditing(false); commitDraft(); event.currentTarget.blur(); }
-                if (event.key === 'Escape') { setEditing(false); setDraft(String(effective)); event.currentTarget.blur(); }
+                if (event.key === 'Enter') {
+                  skipBlurCommit.current = true;
+                  setEditing(false);
+                  commitDraft();
+                  event.currentTarget.blur();
+                }
+                if (event.key === 'Escape') {
+                  skipBlurCommit.current = true;
+                  setEditing(false);
+                  setDraft(String(effective));
+                  event.currentTarget.blur();
+                }
               }}
               className="h-full w-10 bg-transparent pr-0.5 pl-1 text-right text-13 font-medium tabular-nums text-[var(--text-primary)] outline-none disabled:opacity-50"
             />

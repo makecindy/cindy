@@ -196,6 +196,15 @@ describe('remote model settings', () => {
       models: ['small'],
       shareReservePercent: null,
     }));
+
+    const callsBeforeEscape = local.mock.calls.length;
+    const input = within(row).getByTestId('remote-share-reserve-input') as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(input.value).toBe('5');
+    expect(local.mock.calls.length).toBe(callsBeforeEscape);
   });
 
   it('hides share quota reserve controls when host does not advertise shareReserveSupported', async () => {
