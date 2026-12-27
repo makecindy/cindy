@@ -81,7 +81,7 @@ import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-obser
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { getSessionProvider } from './maker-host/session-provider-store.js';
 import type { AgentMeta, Message } from '../renderer/lib/ccAgent.types';
-import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-core';
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails, type UserMessageEventData } from '@cindy/maker-core';
 
 function stripNulChars(text: string): string {
   return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
@@ -2748,6 +2748,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistId;
   }
 
+  function onEngineUserMessage(sessionId: string, { text, sourcePlugin }: UserMessageEventData): void {
+    const persistId = createId();
+    enqueueVisibleDbMessage(`engine_user_message:${sessionId}:${persistId}`, sessionId, {
+      clientId: persistId,
+      role: 'user',
+      content: { text, images: [], files: [] },
+      agentMeta: { sourcePlugin, engineReported: true },
+      createdAt: Date.now(),
+    });
+  }
+
   function onAssistantTextEvent(
     sessionId: string,
     data: {
@@ -3588,6 +3599,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     flushOrphanToolResults,
     resetTurnPersistState,
     onStandaloneTextEvent,
+    onEngineUserMessage,
     onAssistantTextEvent,
     promotePluginProgress,
     flushAssistantBlock,

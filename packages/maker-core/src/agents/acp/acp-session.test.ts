@@ -1161,6 +1161,29 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  it.each([{ inTurn: false }, { inTurn: true }])('shows a user message from another client without waiting for a reply (in turn: $inTurn)', async ({ inTurn }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      if (inTurn) {
+        await session.send({ type: 'user', content: 'local question' });
+        await vi.advanceTimersByTimeAsync(0);
+        agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'echo', content: { type: 'text', text: 'local question' } });
+      }
+      agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'remote', content: { type: 'text', text: 'remote question' } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.filter((event) => event.type === 'user_message')).toEqual([{
+        type: 'user_message',
+        data: { text: 'remote question', sourcePlugin: { pluginId: 'sample-plugin' } },
+        ...(inTurn ? {} : { turnScope: 'background' }),
+      }]);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recognizes a lone license warning split by an idle text flush', async () => {
     vi.useFakeTimers();
     try {
