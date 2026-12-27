@@ -26,12 +26,14 @@ interface StoredComposerDraft {
   v: 1;
   text: JSONContent;
   updatedAt: number;
+  gestureAt?: number;
 }
 
 export interface PersistedComposerDraft {
   sessionId: string;
   text: JSONContent;
   updatedAt: number;
+  gestureAt?: number;
   pendingClear?: PersistedLocalComposerDraftPendingClear;
 }
 
@@ -91,6 +93,9 @@ function parseStored(raw: string): StoredComposerDraft | null {
       v: 1,
       text: parsed.text,
       updatedAt: parsed.updatedAt,
+      ...(typeof parsed.gestureAt === 'number' && Number.isFinite(parsed.gestureAt)
+        ? { gestureAt: parsed.gestureAt }
+        : {}),
       ...(parsed.missingHostHandler === true ? { missingHostHandler: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
     };
@@ -126,6 +131,7 @@ export function writePersistedComposerDraft(
   replacementGuard?: {
     wallNow?: number;
     expected?: ReadonlyArray<{ text: JSONContent; updatedAt: number }>;
+    gestureAt?: number;
     onBlocked?: () => void;
   },
 ): boolean {
@@ -134,7 +140,14 @@ export function writePersistedComposerDraft(
   const key = storageKeyFor(ownerScopedKey);
   let replacementAllowed = !replacementGuard;
   try {
-    const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
+    const value = JSON.stringify({
+      v: 1,
+      text,
+      updatedAt: now,
+      ...(replacementGuard?.gestureAt !== undefined && replacementGuard.gestureAt !== now
+        ? { gestureAt: replacementGuard.gestureAt }
+        : {}),
+    } satisfies StoredComposerDraft);
     if (replacementGuard) {
       const previousRaw = store.getItem(key);
       if (previousRaw === value) return true;
@@ -245,6 +258,7 @@ function readStoredDrafts(ownerPrefix: string, storagePrefix: string, now: numbe
     sessionId,
     text: draft.text,
     updatedAt: draft.updatedAt,
+    ...(draft.gestureAt !== undefined ? { gestureAt: draft.gestureAt } : {}),
     ...(draft.pendingClear ? { pendingClear: draft.pendingClear } : {}),
   }));
 }
@@ -297,7 +311,11 @@ export function writePersistedLocalComposerDraftReplay(
   }
 }
 
-export function updateMissingHostDraft(key: string, text?: JSONContent | null, through?: number): number | undefined {
+export function updateMissingHostDraft(
+  key: string,
+  text?: JSONContent | null,
+  through?: number,
+): { updatedAt: number; gestureAt?: number } | undefined {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
@@ -310,7 +328,10 @@ export function updateMissingHostDraft(key: string, text?: JSONContent | null, t
     }
     if (JSON.stringify(staged.text) === JSON.stringify(text)) {
       store.setItem(storageKey, JSON.stringify({ ...staged, missingHostHandler: true }));
-      return staged.updatedAt;
+      return {
+        updatedAt: staged.updatedAt,
+        ...(staged.gestureAt !== undefined ? { gestureAt: staged.gestureAt } : {}),
+      };
     }
     return undefined;
   } catch {
@@ -356,6 +377,7 @@ export interface PersistedRemoteComposerDraftSnapshot {
   sessionKey: string;
   text: JSONContent | null;
   updatedAt: number;
+  gestureAt?: number;
   revision: number;
   dirtyText?: boolean;
   pendingClear?: PersistedRemoteComposerDraftPendingClear;
@@ -434,6 +456,9 @@ function parseStoredRemoteSnapshot(raw: string): PersistedRemoteComposerDraftSna
       sessionKey: parsed.sessionKey,
       text,
       updatedAt: parsed.updatedAt,
+      ...(typeof parsed.gestureAt === 'number' && Number.isFinite(parsed.gestureAt)
+        ? { gestureAt: parsed.gestureAt }
+        : {}),
       revision,
       ...(parsed.dirtyText === true ? { dirtyText: true } : {}),
       ...(pendingClear ? { pendingClear } : {}),
@@ -475,6 +500,7 @@ export function writePersistedRemoteComposerDraft(
           const nextRemovedAttachmentIds = [...(snapshot.pendingRemovedAttachmentIds ?? [])].sort();
           const sameSnapshotIntent =
             JSON.stringify(current.text ?? null) === JSON.stringify(snapshot.text ?? null) &&
+            (current.gestureAt ?? current.updatedAt) === (snapshot.gestureAt ?? snapshot.updatedAt) &&
             current.pendingClear?.reason === snapshot.pendingClear?.reason &&
             current.pendingClear?.baseRevision === snapshot.pendingClear?.baseRevision &&
             current.pendingClear?.clearedAt === snapshot.pendingClear?.clearedAt &&
@@ -542,7 +568,8 @@ export function removePersistedRemoteComposerDraft(
           current.revision > clear.revision) return;
       if (clear.exactSnapshot && JSON.stringify(current) !== JSON.stringify(clear.exactSnapshot)) return;
       if (clear.clearedAt !== undefined) {
-        const newer = current.updatedAt > clear.clearedAt;
+        const textUpdatedAt = current.gestureAt ?? current.updatedAt;
+        const newer = textUpdatedAt > clear.clearedAt;
         if (current.dirtyText && newer) return;
         const clearedIds =
           clear.clearedRemovedIds?.length &&
@@ -552,7 +579,9 @@ export function removePersistedRemoteComposerDraft(
             : undefined;
         const remainingRemovedIds = current.pendingRemovedAttachmentIds?.filter((id) => !clearedIds?.has(id));
         const hasNewerRemoved = Boolean(remainingRemovedIds?.length && newer);
-        const hasNewerClear = Boolean(current.pendingClear && current.pendingClear.clearedAt > clear.clearedAt);
+        const hasNewerClear = Boolean(
+          current.pendingClear && (current.pendingClear.gestureAt ?? current.pendingClear.clearedAt) > clear.clearedAt,
+        );
         if (hasNewerRemoved || hasNewerClear) {
           const removedChanged = remainingRemovedIds?.length !== current.pendingRemovedAttachmentIds?.length;
           if (((!current.dirtyText && current.text) || removedChanged) && store.getItem(key) === raw) {
