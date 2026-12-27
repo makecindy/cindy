@@ -14,14 +14,22 @@ export default {
         const tall = fixtureCase === 'clipped' || fixtureCase === 'reset-manual' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase))
           || (composerPlacement === JSON.stringify(['tall']) && fixtureCase === 'stacked-overflow');
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
+        const [shrunk, setShrunk] = useState(false);
         useEffect(() => {
           const requestApproval = () => setApprovalPending(true);
+          const shrink = () => setShrunk(true);
           window.addEventListener('fixture-request-approval', requestApproval);
-          return () => window.removeEventListener('fixture-request-approval', requestApproval);
+          window.addEventListener('fixture-shrink-details', shrink);
+          return () => {
+            window.removeEventListener('fixture-request-approval', requestApproval);
+            window.removeEventListener('fixture-shrink-details', shrink);
+          };
         }, []);
+        const autoShrink = fixtureCase === 'auto-shrink' && details;
+        const autoHeight = autoShrink ? (shrunk ? 80 : 420) : tall ? 420 : viewId === 'alternate' ? 250 : 132;
         return <div>
           {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
-          <div ref={sidebarViewportRef} data-plugin-view={viewId} data-plugin-page={details ? 'details' : composerPlacement === JSON.stringify(['tall']) ? 'tall' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : viewId === 'alternate' ? 250 : 132), overflowY: 'auto', padding: 12 }}>
+          <div ref={sidebarViewportRef} data-plugin-view={viewId} data-plugin-page={details ? 'details' : composerPlacement === JSON.stringify(['tall']) ? 'tall' : 'summary'} style={{ height: sidebarHeight ?? autoHeight, overflowY: 'auto', padding: 12 }}>
             <div style={{ height: 600 }}>Fixture plugin content</div>
           </div>
         </div>;
@@ -47,6 +55,7 @@ export default {
     'stacked-overflow': { about: 'Sequential shrinks of siblings each return their space to the task list', viewport: { width: 900, height: 900 } },
     'collapse-auto': { about: 'Collapsing an automatic sibling releases its old clipping', viewport: { width: 900, height: 900 } },
     'reset-manual': { about: 'Returning the last manual section to automatic starts a fresh clipping baseline', viewport: { width: 900, height: 900 } },
+    'auto-shrink': { about: 'An automatic sibling reporting a smaller height releases its old clipping', viewport: { width: 900, height: 600 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
@@ -82,6 +91,25 @@ export default {
       const collapsed = await geometry();
       assert.equal(collapsed.height, collapsed.content);
       assert.ok(collapsed.height > 124);
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
+      return;
+    }
+    if (ui.case === 'auto-shrink') {
+      const list = () => separator.evaluate(el => {
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
+        return { height: viewport.clientHeight, content: viewport.scrollHeight };
+      });
+      await page.locator('[data-plugin-page="details"]').waitFor();
+      const automatic = await list();
+      await separator.press('ArrowDown');
+      assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
+      const shrunkList = await list();
+      assert.equal(shrunkList.height, automatic.height - 8);
+      await page.evaluate(() => window.dispatchEvent(new Event('fixture-shrink-details')));
+      await page.waitForFunction(() => Math.round(document.querySelector('[data-plugin-page="details"]').getBoundingClientRect().height) === 80);
+      await page.waitForFunction(previous => document.querySelector('[data-sidebar-plugin-sections]').clientHeight >= previous, shrunkList.height);
+      const after = await list();
+      assert.equal(after.height, shrunkList.height);
       assert.equal(Math.round((await pageEl.boundingBox()).height), 124);
       return;
     }
