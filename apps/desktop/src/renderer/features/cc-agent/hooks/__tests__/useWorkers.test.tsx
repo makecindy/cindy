@@ -268,6 +268,30 @@ describe('useWorkers / worker projection store', () => {
     release();
   });
 
+  it('tells all-lead subscribers when a lead with known members is retained again', async () => {
+    mocks.isRemoteSessionSticky.mockReturnValue(true);
+    const members = [workerRecord('worker-1', 'session-1', false, 'running')];
+    mocks.listWorkersByLead.mockResolvedValueOnce(members);
+    const release = retainWorkerProjection('lead-returning');
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('applied'));
+    mocks.listWorkersByLead.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+    await revalidateWorkersProjection('lead-returning');
+    expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('failed');
+    release();
+
+    const retainedLeads: string[][] = [];
+    const offAll = subscribeAllWorkerProjections(() => {
+      retainedLeads.push(listRetainedWorkerProjections().map(([leadSessionId]) => leadSessionId));
+    });
+    mocks.listWorkersByLead.mockResolvedValueOnce(members);
+    const releaseAgain = retainWorkerProjection('lead-returning');
+    await waitFor(() => expect(getWorkerProjectionSnapshot('lead-returning').workerStatus).toBe('applied'));
+    expect(retainedLeads).toEqual([['lead-returning']]);
+
+    offAll();
+    releaseAgain();
+  });
+
   it('keeps projection owners when the lead collection is only reordered', async () => {
     vi.useFakeTimers();
     const hook = renderHook(({ sessions }) => useOrcaLeadWorkerMap(sessions), {

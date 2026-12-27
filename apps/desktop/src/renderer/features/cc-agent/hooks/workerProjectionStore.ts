@@ -953,6 +953,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   if (entry.ownerCount === 1) {
     entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, current => invalidateLead(leadSessionId, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
+    if (entry.snapshot.workers.length > 0) emitGlobal();
   }
   return () => {
     entry.ownerCount = Math.max(0, entry.ownerCount - 1);
