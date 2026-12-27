@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
-import { useRef } from 'react';
+import { StrictMode, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -33,9 +33,11 @@ function NativeTab({
   surfaceId = 'surface-canvas',
   visible = true,
   focusRequest = 0,
-}: { surfaceId?: string; visible?: boolean; focusRequest?: number }) {
+  onClosed,
+}: { surfaceId?: string; visible?: boolean; focusRequest?: number; onClosed?: () => void }) {
   const slot = useRef<HTMLDivElement>(null);
   const { closed } = useNativePopupSurface(surfaceId, 'session-a', 'tab-canvas', slot, visible, focusRequest);
+  useEffect(() => { if (closed) onClosed?.(); }, [closed, onClosed]);
   return <div ref={slot} data-native-slot data-closed={closed} />;
 }
 
@@ -148,7 +150,7 @@ describe('native popup visibility beneath global previews', () => {
     async flags => {
       const claim = Promise.withResolvers<RsbNativePopupClaimResult>();
       native.claim.mockReturnValue(claim.promise);
-      const tab = render(<NativeTab />);
+      const tab = render(<NativeTab focusRequest={1} />);
       await flushFrame();
       expect(native.setBounds).not.toHaveBeenCalled();
 
@@ -206,6 +208,70 @@ describe('native popup visibility beneath global previews', () => {
     expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({
       surfaceId: 'surface-next', visible: true, focus: true, revision: expect.any(Number),
     }));
+  });
+
+  it.each([
+    [false, false], [true, false], [false, true], [true, true],
+  ])('discards focus requested while hidden before claim settles (geometry %s, overlay %s)', async (popupGeometry, popupOverlay) => {
+    const claim = Promise.withResolvers<RsbNativePopupClaimResult>();
+    native.claim.mockReturnValue(claim.promise);
+    native.setBounds.mockResolvedValue({ ok: true });
+    const tab = render(<NativeTab />);
+    await flushFrame();
+
+    tab.rerender(<NativeTab visible={false} focusRequest={1} />);
+    await flushFrame();
+    tab.rerender(<NativeTab focusRequest={1} />);
+    await flushFrame();
+    expect(native.setBounds).not.toHaveBeenCalled();
+
+    await act(async () => { claim.resolve({ alive: true, snapshot, popupGeometry, popupOverlay }); });
+    await flushFrame();
+    expectVisible(true);
+    expect(native.setBounds.mock.lastCall?.[0]).not.toHaveProperty('focus');
+
+    tab.rerender(<NativeTab focusRequest={2} />);
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true, focus: true }));
+  });
+
+  it.each([0, 1])('uses a fresh enhanced focus baseline when the replacement starts at %s', async focusRequest => {
+    native.claim.mockResolvedValue({ alive: true, snapshot, popupOverlay: true });
+    native.setBounds.mockResolvedValue({ ok: true });
+    const tab = render(<NativeTab focusRequest={1} />);
+    await flushFrame();
+    expect(native.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ surfaceId: 'surface-canvas', focus: true }));
+
+    tab.rerender(<NativeTab surfaceId="surface-next" focusRequest={focusRequest} />);
+    await flushFrame();
+    const update = native.setBounds.mock.lastCall?.[0];
+    expect(update).toMatchObject({ surfaceId: 'surface-next', visible: true });
+    if (focusRequest === 0) expect(update).not.toHaveProperty('focus');
+    else expect(update).toHaveProperty('focus', true);
+  });
+
+  it('ignores a synchronous claim failure from the first StrictMode mount', async () => {
+    const next = Promise.withResolvers<RsbNativePopupClaimResult>();
+    const unsubscribeFirst = vi.fn();
+    const unsubscribeNext = vi.fn();
+    const onClosed = vi.fn();
+    native.onEvent.mockReturnValueOnce(unsubscribeFirst).mockReturnValueOnce(unsubscribeNext);
+    native.claim.mockImplementationOnce(() => { throw new Error('first claim threw'); }).mockReturnValueOnce(next.promise);
+    native.setBounds.mockResolvedValue({ ok: true });
+    const tab = render(<StrictMode><NativeTab onClosed={onClosed} /></StrictMode>);
+    await flushFrame();
+    expect(native.claim).toHaveBeenCalledTimes(2);
+    expect(unsubscribeFirst).toHaveBeenCalledOnce();
+    expect(unsubscribeNext).not.toHaveBeenCalled();
+    expect(onClosed).not.toHaveBeenCalled();
+    expect(native.setBounds).not.toHaveBeenCalled();
+
+    await act(async () => { next.resolve({ alive: true, snapshot, popupGeometry: true }); });
+    await flushFrame();
+    expectVisible(true);
+    expect(onClosed).not.toHaveBeenCalled();
+    tab.unmount();
+    expect(unsubscribeNext).toHaveBeenCalledOnce();
   });
 
   it.each([

@@ -298,13 +298,22 @@ export function useNativePopupSurface(
   const closed = claim?.alive === false;
   const geometry = claimed && claim.popupGeometry === true;
   const overlay = claimed && claim.popupOverlay === true;
-  const initialFocusRequest = useRef(focusRequest);
-  const consumedFocusRequest = useRef<number>(undefined);
-  const enhancedInputs = useRef({ target, visible, focusRequest });
+  const popupInputs = useRef({
+    target, visible, focusRequest,
+    initialFocusRequest: focusRequest,
+    consumedFocusRequest: undefined as number | undefined,
+  });
   const enhancedSync = useRef<(() => void) | undefined>(undefined);
 
   useLayoutEffect(() => {
-    enhancedInputs.current = { target, visible, focusRequest };
+    const previous = popupInputs.current.target === target ? popupInputs.current : undefined;
+    popupInputs.current = {
+      target,
+      visible,
+      focusRequest,
+      initialFocusRequest: previous?.initialFocusRequest ?? focusRequest,
+      consumedFocusRequest: visible ? previous?.consumedFocusRequest : focusRequest,
+    };
     enhancedSync.current?.();
   }, [target, visible, focusRequest]);
 
@@ -340,6 +349,7 @@ export function useNativePopupSurface(
         setClaimState({ target, result });
         setSnapshot(result.snapshot);
       } catch (err) {
+        await Promise.resolve();
         if (cancelled) return;
         log.warn('native popup claim failed', { surfaceId: target.surfaceId, err });
         close();
@@ -355,14 +365,14 @@ export function useNativePopupSurface(
     const bounds = watchPopupBounds(
       slot,
       target.surfaceId,
-      () => enhancedInputs.current.target === target && enhancedInputs.current.visible,
+      () => popupInputs.current.target === target && popupInputs.current.visible,
       geometry,
       overlay,
       (canFocus) => {
-        const { target: currentTarget, focusRequest: request } = enhancedInputs.current;
-        if (currentTarget !== target) return false;
-        const focus = canFocus && (consumedFocusRequest.current ?? 0) !== request;
-        consumedFocusRequest.current = request;
+        const inputs = popupInputs.current;
+        if (inputs.target !== target) return false;
+        const focus = canFocus && (inputs.consumedFocusRequest ?? 0) !== inputs.focusRequest;
+        inputs.consumedFocusRequest = inputs.focusRequest;
         return focus;
       },
     );
@@ -386,6 +396,8 @@ export function useNativePopupSurface(
     const sync = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
+        const inputs = popupInputs.current;
+        if (inputs.target !== target) return;
         const rect = slot?.getBoundingClientRect();
         const left = rect ? Math.max(0, Math.ceil(rect.left)) : 0;
         const top = rect ? Math.max(0, Math.ceil(rect.top)) : 0;
@@ -394,15 +406,15 @@ export function useNativePopupSurface(
         const width = Math.max(1, right - left);
         const height = Math.max(1, bottom - top);
         const actuallyVisible =
-          visible &&
+          inputs.visible &&
           Boolean(rect) &&
           rect!.width > 0 &&
           rect!.height > 0 &&
           right > left &&
           bottom > top &&
           !isCoveredByGlobalOverlay(slot!, (left + right) / 2, (top + bottom) / 2);
-        const focus = actuallyVisible && (consumedFocusRequest.current ?? initialFocusRequest.current) !== focusRequest;
-        consumedFocusRequest.current = focusRequest;
+        const focus = actuallyVisible && (inputs.consumedFocusRequest ?? inputs.initialFocusRequest) !== inputs.focusRequest;
+        inputs.consumedFocusRequest = inputs.focusRequest;
         if (
           !focus && lastUpdate?.visible === actuallyVisible &&
           lastUpdate.bounds.x === left && lastUpdate.bounds.y === top &&
