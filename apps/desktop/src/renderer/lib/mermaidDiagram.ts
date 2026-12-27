@@ -134,7 +134,7 @@ async function databaseLayout(
         ['cylinder', 'cyl', 'db', 'database'].includes(type) &&
         !icon &&
         !img &&
-        /^[\p{L}\p{N}\p{M}_.-]+$/u.test(id),
+        /^[\p{L}\p{N}\p{M}_.:/-]+$/u.test(id),
     )
     .map(({ id }) => id);
   if (!ids.length) return source;
