@@ -11,7 +11,7 @@ import {
   type BotGroupMention,
   type BotGroupQuoteView,
 } from '../../shared/botGroupChat.js';
-import { ChatResponseError, chatGroupFailure, missingGroupCode } from './chatServerErrors.js';
+import { ChatResponseError, chatGroupFailure, chatRetryDeadline, missingGroupCode } from './chatServerErrors.js';
 import {
   bodyText,
   chatAttachmentName,
@@ -234,7 +234,11 @@ function mapToolError(error: unknown): GroupToolOutcome {
       };
     }
     const mapped = chatGroupFailure(error);
-    return { ok: false, errorCode: mapped.errorCode, message: mapped.message };
+    const deadline = error.status === 503 ? chatRetryDeadline(error) : 0;
+    return {
+      ok: false, errorCode: mapped.errorCode, message: mapped.message,
+      ...(deadline ? { data: { retry_after_ms: Math.max(0, deadline - Date.now()) } } : {}),
+    };
   }
   if (error instanceof Error) {
     switch (error.message) {

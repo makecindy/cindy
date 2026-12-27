@@ -1,3 +1,4 @@
+import type { GroupToolOutcome } from '@cindy/mcps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildGroupReplyFollowMessage,
@@ -35,6 +36,9 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
 }
 
 function harness(options: {
+  current?: () => boolean;
+  targetActive?: (sessionId: string) => Promise<boolean | undefined>;
+  beforeSave?: (records: GroupReplyFollowRecord[]) => void;
   deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
   records?: GroupReplyFollowRecord[];
 } = {}) {
@@ -42,7 +46,8 @@ function harness(options: {
   let clock = 1_000_000;
   const groupMessages: FakeMessage[] = [];
   const deliveries: GroupReplyFollowDelivery[] = [];
-  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }) => {
+  const warn = vi.fn();
+  const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome> => {
     const after = BigInt(input.afterSeq);
     const rows = groupMessages
       .filter(m => BigInt(m.seq) > after)
@@ -52,20 +57,22 @@ function harness(options: {
   });
   const follows = createGroupReplyFollows({
     load: () => stored.map(record => ({ ...record })),
-    save: records => { stored = records.map(record => ({ ...record })); },
+    log: { warn },
+    save: records => { options.beforeSave?.(records); stored = records.map(record => ({ ...record })); },
     readMessages: reads,
     deliver: async input => {
       deliveries.push(input);
       return options.deliver ? options.deliver(input) : 'delivered';
     },
-    current: () => true,
+    targetActive: options.targetActive,
+    current: options.current ?? (() => true),
     now: () => clock,
   });
   const start = () => follows.follow({
     sessionId: 'task-1', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '10',
   });
   return {
-    follows, start, reads, deliveries, groupMessages,
+    follows, start, reads, deliveries, groupMessages, warn,
     records: () => stored,
     advance: (ms: number) => { clock += ms; },
   };
@@ -381,11 +388,240 @@ describe('group reply follow-ups', () => {
     expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'later']);
   });
 
+  it('stops reading when the target task disappears during backoff', async () => {
+    const targetActive = vi.fn(async () => false);
+    const h = harness({ targetActive });
+    h.start();
+    h.reads.mockResolvedValue({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(targetActive).toHaveBeenCalledWith('task-1');
+    expect(h.records()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the follow if the target database is temporarily unavailable', async () => {
+    const targetActive = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValue(true);
+    const h = harness({ targetActive });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '', data: { retry_after_ms: 90_000 } });
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(targetActive).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(h.records()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer']);
+  });
+
+  it('coalesces signals while a due retry waits behind a slow question', async () => {
+    const h = harness();
+    h.start();
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    h.groupMessages.push(message('answer', 11));
+    for (let i = 0; i < 3; i++) {
+      h.follows.notifyGroup(GROUP, [{ threadRootId: QUESTION, quotedMessageId: null }]);
+      await vi.advanceTimersByTimeAsync(1_500);
+    }
+    gate.resolve();
+    await h.follows.flush();
+    expect(h.reads.mock.calls.filter(([input]) => input.threadRootId === QUESTION)).toHaveLength(2);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps both ordinary scans when the first one stops at the page limit', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.start();
+    await vi.advanceTimersByTimeAsync(1_500);
+    for (let i = 0; i < 500; i++) h.groupMessages.push(message(String(i), 11 + i, { thread_root_id: null }));
+    h.groupMessages.push(message('quote', 511, { thread_root_id: null, quote: { message_id: QUESTION } }));
+    h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+    await vi.advanceTimersByTimeAsync(1_500);
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['quote']);
+  });
+
+  it.each([false, true])('continues a queued retry through two page limits with an earlier answer: %s', async earlier => {
+    const h = harness();
+    h.start();
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.follows.follow({
+      sessionId: 'slow', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: 'slow', askerActorId: ASKER, seq: '10',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const quote = { thread_root_id: null, quote: { message_id: QUESTION } };
+    for (let i = 0; i < 1_000; i++) {
+      h.groupMessages.push(message(String(i), 11 + i, earlier && !i ? quote : { thread_root_id: null }));
+    }
+    for (let i = 0; i < 2; i++) {
+      h.groupMessages.push(message(`answer-${i}`, 1011 + i, quote));
+      h.follows.notifyGroup(GROUP, [{ threadRootId: null, quotedMessageId: QUESTION }]);
+      await vi.advanceTimersByTimeAsync(1_500);
+    }
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(earlier ? ['0', 'answer-1'] : ['answer-1']);
+    expect(h.deliveries.at(-1)?.message).toContain('answer-0');
+    expect(h.records()[0]?.mainSeq).toBe('1012');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('drops the follow-up when the asking task is gone', async () => {
     const h = harness({ deliver: () => 'gone' });
     h.start();
     h.groupMessages.push(message('answer', 11));
     await h.follows.flush();
     expect(h.records()).toHaveLength(0);
+  });
+
+  it('backs off delivery failures, reuses the pending batch and catches up after acknowledgement', async () => {
+    let attempts = 0;
+    const h = harness({ deliver: () => ++attempts < 3 ? 'retry' : 'delivered' });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    h.groupMessages.push(message('later', 12));
+    h.follows.notifyGroup(GROUP);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.deliveries).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.deliveries).toHaveLength(2);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.deliveries).toEqual(Array(3).fill(h.deliveries[0]));
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['answer', 'answer', 'answer', 'later']);
+    expect(h.records()[0]).toMatchObject({ deliveries: 2, threadSeq: '12' });
+  });
+
+  it('keeps both cursors on a failed read and respects the server retry delay', async () => {
+    const h = harness();
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'RATE_LIMITED', message: '', data: { retry_after_ms: 20_000 } });
+    await h.follows.flush();
+    expect(h.records()[0]).toMatchObject({ mainSeq: '10', threadSeq: '10' });
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.deliveries).toHaveLength(1);
+  });
+
+  it.each(['dispose', 'account', 'expiry', 'gone'] as const)('stops retries on %s', async reason => {
+    let active = true;
+    const h = harness({ current: () => active, deliver: () => 'retry' });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    h.reads.mockRejectedValueOnce(new Error('offline'));
+    await h.follows.flush();
+    expect(vi.getTimerCount()).toBe(1);
+    if (reason === 'dispose') h.follows.dispose();
+    if (reason === 'account') active = false;
+    if (reason === 'expiry') h.advance(GROUP_REPLY_FOLLOW_MS);
+    if (reason === 'gone') h.records().splice(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(h.deliveries).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+
+  it('caps backoff at five minutes and stops after the final successful delivery', async () => {
+    let failing = true;
+    const h = harness({ deliver: () => {
+      if (failing) throw new Error('offline');
+      return 'delivered';
+    } });
+    h.start();
+    h.records()[0]!.deliveries = GROUP_REPLY_FOLLOW_MAX_DELIVERIES - 1;
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    for (const seconds of [5, 10, 20, 40, 80, 160, 300]) await vi.advanceTimersByTimeAsync(seconds * 1000);
+    expect(h.deliveries).toHaveLength(8);
+    failing = false;
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.deliveries).toHaveLength(9);
+    expect(h.records()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['PERMISSION_DENIED', 'MESSAGE_NOT_FOUND'])('does not poll a room after %s', async errorCode => {
+    const h = harness();
+    h.start();
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode, message: '' });
+    await h.follows.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a missing question when the parallel timeline read also fails', async () => {
+    const h = harness();
+    h.start();
+    h.reads.mockRejectedValueOnce({ code: 'MESSAGE_NOT_FOUND' })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, mainSeq: '10', threadSeq: '10' });
+  });
+
+  it.each(['save-pending', 'acknowledge'] as const)('reports %s failures without logging private details or losing the batch', async stage => {
+    let failing = true;
+    const h = harness({ beforeSave: ([next]) => {
+      if (failing && (stage === 'save-pending' ? next?.pending : next?.deliveries)) {
+        throw Object.assign(new Error('private file path'), { code: 'ENOSPC' });
+      }
+    } });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.warn.mock.calls).toEqual([['Group reply follow-up scan failed', { stage, code: 'ENOSPC' }]]);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    failing = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.records()[0]).toMatchObject({ deliveries: 1, threadSeq: '11' });
+    expect(new Set(h.deliveries.map(d => d.clientId)).size).toBe(1);
+  });
+
+  it('limits repeated diagnostics by stage and code and never forwards untrusted errors', async () => {
+    const h = harness({ deliver: () => { throw Object.assign(new Error('private message'), { code: 'SECRET_GROUP_TEXT' }); } });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    h.reads.mockRejectedValueOnce(Object.assign(new Error('private endpoint'), { code: 'ETIMEDOUT' }));
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.warn.mock.calls).toEqual([
+      ['Group reply follow-up scan failed', { stage: 'read-thread', code: 'ETIMEDOUT' }],
+      ['Group reply follow-up scan failed', { stage: 'deliver', code: 'UNKNOWN' }],
+    ]);
+    h.advance(300_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.warn).toHaveBeenCalledTimes(3);
   });
 });
