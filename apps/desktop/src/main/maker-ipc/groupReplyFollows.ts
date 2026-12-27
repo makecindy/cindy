@@ -9,6 +9,16 @@ export const GROUP_REPLY_FOLLOW_MAX_RECORDS = 200;
 const SIGNAL_DEBOUNCE_MS = 1_500;
 const FIRST_RETRY_MS = 5_000;
 const MAX_RETRY_MS = 5 * 60_000;
+const DIAGNOSTIC_INTERVAL_MS = 5 * 60_000;
+const TERMINAL_READ_CODES = new Set([
+  'PERMISSION_DENIED', 'AUTH_REQUIRED', 'INVALID_ARGS', 'NOT_FOUND', 'MESSAGE_NOT_FOUND',
+  'CONVERSATION_NOT_FOUND', 'GROUP_ARCHIVED', 'GROUP_DISSOLVED', 'NOT_A_GROUP',
+]);
+const DIAGNOSTIC_CODES = new Set([
+  'ENOSPC', 'EDQUOT', 'EIO', 'EACCES', 'EPERM', 'EROFS', 'ENOENT', 'EBUSY', 'EMFILE', 'ENFILE',
+  'BUSY', 'CONFLICT', 'UNREADABLE', 'SCOPE_CHANGED', 'SQLITE_BUSY', 'SQLITE_FULL', 'SQLITE_IOERR',
+  'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'REQUEST_TIMEOUT', 'SERVICE_ERROR', 'INTERNAL',
+]);
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 5;
 const REPLY_CHARS = 4_000;
@@ -79,6 +89,7 @@ export interface GroupReplyFollowsDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
+type ScanAttempt = { stage: 'load' | 'collect' | 'save-cursor' | 'save-pending' | 'deliver' | 'acknowledge' };
 type Retry = { retryAfter: number };
 
 interface ProjectedReply {
@@ -201,6 +212,19 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   const current = () => !disposed && deps.current();
   const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number }>();
   let chain: Promise<void> = Promise.resolve();
+  const lastWarning = new Map<string, number>();
+
+  function warnFailure(stage: ScanAttempt['stage'] | 'read-thread' | 'read-main', error: unknown) {
+    if (!deps.log || !current()) return;
+    const candidate = (error as { code?: unknown } | null)?.code;
+    const code = typeof candidate === 'string' && DIAGNOSTIC_CODES.has(candidate) ? candidate : 'UNKNOWN';
+    const key = stage + ':' + code;
+    const time = now();
+    const last = lastWarning.get(key);
+    if (last !== undefined && time - last < DIAGNOSTIC_INTERVAL_MS) return;
+    lastWarning.set(key, time);
+    deps.log.warn('Group reply follow-up scan failed', { stage, code });
+  }
 
   const live = (record: GroupReplyFollowRecord) =>
     record.expiresAt > now() && record.deliveries < GROUP_REPLY_FOLLOW_MAX_DELIVERIES;
@@ -237,16 +261,22 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     const replies: ProjectedReply[] = [];
     for (let page = 0; page < MAX_PAGES; page += 1) {
       if (!current() || !live(record)) return null;
-      const outcome = await deps.readMessages({
-        groupId: record.groupId,
-        ...(thread ? { threadRootId: record.questionMessageId } : {}),
-        afterSeq: seq,
-        limit: PAGE_LIMIT,
-      }).catch(() => null);
-      if (!outcome) return { retryAfter: 0 };
+      let outcome: GroupToolOutcome;
+      try {
+        outcome = await deps.readMessages({
+          groupId: record.groupId,
+          ...(thread ? { threadRootId: record.questionMessageId } : {}),
+          afterSeq: seq,
+          limit: PAGE_LIMIT,
+        });
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (typeof code === 'string' && TERMINAL_READ_CODES.has(code)) return null;
+        warnFailure(thread ? 'read-thread' : 'read-main', error);
+        return { retryAfter: 0 };
+      }
       if (!outcome.ok) {
-        if (['PERMISSION_DENIED', 'AUTH_REQUIRED', 'INVALID_ARGS', 'NOT_FOUND', 'CONVERSATION_NOT_FOUND',
-          'GROUP_ARCHIVED', 'GROUP_DISSOLVED', 'NOT_A_GROUP'].includes(outcome.errorCode)) return null;
+        if (TERMINAL_READ_CODES.has(outcome.errorCode)) return null;
         const wait = outcome.data?.retry_after_ms;
         return { retryAfter: typeof wait === 'number' && Number.isFinite(wait) ? Math.max(0, wait) : 0 };
       }
@@ -259,7 +289,8 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return { replies, seq };
   }
 
-  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending) {
+  async function deliverPending(key: string, record: GroupReplyFollowRecord, pending: GroupReplyFollowPending, attempt: ScanAttempt) {
+    attempt.stage = 'deliver';
     const result = await deps.deliver({
       sessionId: record.sessionId,
       clientId: pending.clientId,
@@ -273,6 +304,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     });
     if (!current() || !live(record)) return;
     if (result === 'retry') return { retryAfter: 0 };
+    attempt.stage = 'acknowledge';
     if (result === 'gone') {
       patch(key, latest => latest.pending?.clientId === pending.clientId ? null : latest);
       return;
@@ -287,11 +319,12 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     if (record.pending && record.deliveries + 1 < GROUP_REPLY_FOLLOW_MAX_DELIVERIES) schedule(key);
   }
 
-  async function scan(key: string): Promise<Retry | undefined> {
+  async function scan(key: string, attempt: ScanAttempt): Promise<Retry | undefined> {
     if (!current()) return;
     const record = readAll().find(candidate => keyOf(candidate) === key);
     if (!record) return;
-    if (record.pending) return deliverPending(key, record, record.pending);
+    if (record.pending) return deliverPending(key, record, record.pending, attempt);
+    attempt.stage = 'collect';
     const [thread, main] = await Promise.all([collect(record, true), collect(record, false)]);
     if (!current() || !live(record) || !thread || !main) return;
     if ('retryAfter' in thread || 'retryAfter' in main) {
@@ -302,6 +335,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
       .sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0));
     if (!replies.length) {
+      attempt.stage = 'save-cursor';
       patch(key, latest => ({ ...latest, threadSeq: laterSeq(latest.threadSeq, thread.seq), mainSeq: laterSeq(latest.mainSeq, main.seq) }));
       return;
     }
@@ -318,16 +352,19 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       threadSeq: thread.seq,
       mainSeq: main.seq,
     };
+    attempt.stage = 'save-pending';
     patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
+    attempt.stage = 'load';
     const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) return deliverPending(key, record, saved);
+    if (saved) return deliverPending(key, record, saved, attempt);
   }
 
   function enqueueScan(key: string, retryMs: number) {
     chain = chain.then(async () => {
       if (!current() || timers.get(key)?.retryMs) return;
-      const retry = await scan(key).catch(() => {
-        deps.log?.warn('Group reply follow-up scan failed');
+      const attempt: ScanAttempt = { stage: 'load' };
+      const retry = await scan(key, attempt).catch(error => {
+        warnFailure(attempt.stage, error);
         return { retryAfter: 0 };
       });
       if (retry && current()) {

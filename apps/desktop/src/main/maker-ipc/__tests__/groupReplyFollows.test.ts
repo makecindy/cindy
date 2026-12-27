@@ -37,6 +37,7 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
 
 function harness(options: {
   current?: () => boolean;
+  beforeSave?: (records: GroupReplyFollowRecord[]) => void;
   deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
   records?: GroupReplyFollowRecord[];
 } = {}) {
@@ -44,6 +45,7 @@ function harness(options: {
   let clock = 1_000_000;
   const groupMessages: FakeMessage[] = [];
   const deliveries: GroupReplyFollowDelivery[] = [];
+  const warn = vi.fn();
   const reads = vi.fn(async (input: { groupId: string; threadRootId?: string; afterSeq: string; limit: number }): Promise<GroupToolOutcome> => {
     const after = BigInt(input.afterSeq);
     const rows = groupMessages
@@ -54,7 +56,8 @@ function harness(options: {
   });
   const follows = createGroupReplyFollows({
     load: () => stored.map(record => ({ ...record })),
-    save: records => { stored = records.map(record => ({ ...record })); },
+    log: { warn },
+    save: records => { options.beforeSave?.(records); stored = records.map(record => ({ ...record })); },
     readMessages: reads,
     deliver: async input => {
       deliveries.push(input);
@@ -67,7 +70,7 @@ function harness(options: {
     sessionId: 'task-1', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '10',
   });
   return {
-    follows, start, reads, deliveries, groupMessages,
+    follows, start, reads, deliveries, groupMessages, warn,
     records: () => stored,
     advance: (ms: number) => { clock += ms; },
   };
@@ -463,11 +466,58 @@ describe('group reply follow-ups', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not poll a room after access is denied', async () => {
+  it.each(['PERMISSION_DENIED', 'MESSAGE_NOT_FOUND'])('does not poll a room after %s', async errorCode => {
     const h = harness();
     h.start();
-    h.reads.mockResolvedValueOnce({ ok: false, errorCode: 'PERMISSION_DENIED', message: '' });
+    h.reads.mockResolvedValueOnce({ ok: false, errorCode, message: '' });
     await h.follows.flush();
     expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a missing question when the parallel timeline read also fails', async () => {
+    const h = harness();
+    h.start();
+    h.reads.mockRejectedValueOnce({ code: 'MESSAGE_NOT_FOUND' })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'SERVICE_ERROR', message: '' });
+    await h.follows.flush();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, mainSeq: '10', threadSeq: '10' });
+  });
+
+  it.each(['save-pending', 'acknowledge'] as const)('reports %s failures without logging private details or losing the batch', async stage => {
+    let failing = true;
+    const h = harness({ beforeSave: ([next]) => {
+      if (failing && (stage === 'save-pending' ? next?.pending : next?.deliveries)) {
+        throw Object.assign(new Error('private file path'), { code: 'ENOSPC' });
+      }
+    } });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.warn.mock.calls).toEqual([['Group reply follow-up scan failed', { stage, code: 'ENOSPC' }]]);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10' });
+    failing = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(h.records()[0]).toMatchObject({ deliveries: 1, threadSeq: '11' });
+    expect(new Set(h.deliveries.map(d => d.clientId)).size).toBe(1);
+  });
+
+  it('limits repeated diagnostics by stage and code and never forwards untrusted errors', async () => {
+    const h = harness({ deliver: () => { throw Object.assign(new Error('private message'), { code: 'SECRET_GROUP_TEXT' }); } });
+    h.start();
+    h.groupMessages.push(message('answer', 11));
+    h.reads.mockRejectedValueOnce(Object.assign(new Error('private endpoint'), { code: 'ETIMEDOUT' }));
+    await h.follows.flush();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.warn.mock.calls).toEqual([
+      ['Group reply follow-up scan failed', { stage: 'read-thread', code: 'ETIMEDOUT' }],
+      ['Group reply follow-up scan failed', { stage: 'deliver', code: 'UNKNOWN' }],
+    ]);
+    h.advance(300_000);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.warn).toHaveBeenCalledTimes(3);
   });
 });
