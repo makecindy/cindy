@@ -29,7 +29,8 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: h.t, i18n: { language: 'en' } }),
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
-vi.mock('react-router-dom', () => ({
+vi.mock('react-router-dom', async importOriginal => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
   useLocation: () => ({ state: { searchJump: h.jump } }),
   useSearchParams: () => [h.params, vi.fn()],
 }));
@@ -177,18 +178,19 @@ describe('private topic read positions', () => {
         patchState: vi.fn(), onVisibilityChange: () => () => {}, setCloseInterceptor: () => () => {} }}
       state={{ botId: 'bot', rootSessionId: 'chat', rootClientId: 'c1', threadSessionId }} />;
 
-  const summary = { sessionId: 'thread-1', rootSessionId: 'chat', rootClientId: 'c1', lastAssistantAt: 200, replyCount: 2 };
-  const complete = (completionToken: string) => {
+  const summary = { sessionId: 'thread-1', rootSessionId: 'chat', rootClientId: 'c1', lastAssistantAt: 200, lastReplyAt: 200, replyCount: 2 };
+  const complete = (completionToken: string, startedAtMs = 100, lastActivityAtMs = 350) => {
     act(() => h.pushActivity!([{ sessionId: 'thread-1', phase: 'completed', attention: true,
-      completionToken, compactDetail: 'Same reply' } as AgentIslandSessionActivity]));
+      completionToken, startedAtMs, lastActivityAtMs, compactDetail: 'Same reply' } as AgentIslandSessionActivity]));
   };
   const refreshSummaries = () => act(async () => { vi.advanceTimersByTime(120); });
 
-  it.each(['inline', 'sidebar'])('acknowledges only the completed topic read through the %s stream', async entry => {
+  it.each(['inline', 'sidebar', 'detached'])('acknowledges only the completed topic read through the %s stream', async entry => {
+    h.detached = entry === 'detached';
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     h.list.mockResolvedValue([summary]);
-    const view = render(entry === 'sidebar' ? sidebar(true) :
+    const view = render(entry !== 'inline' ? sidebar(true) :
       <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
         <OpenThreadButton rootClientId="c1" />
       </BotDmThreadHost>);
@@ -221,7 +223,7 @@ describe('private topic read positions', () => {
     expect(first).not.toBe(beforeCompletion);
     await act(async () => first(200));
     expect(h.clearAttention.mock.calls).toEqual([['thread-1', 'passive', 'turn-1']]);
-    h.list.mockResolvedValue([{ ...summary, lastAssistantAt: 300 }]);
+    h.list.mockResolvedValue([{ ...summary, lastAssistantAt: 300, lastReplyAt: 300 }]);
     complete('turn-2');
     await act(async () => h.readThrough!(200));
     expect(h.clearAttention).toHaveBeenCalledTimes(1);
@@ -230,6 +232,27 @@ describe('private topic read positions', () => {
     expect(h.clearAttention).toHaveBeenCalledTimes(1);
     await act(async () => h.readThrough!(300));
     expect(h.clearAttention).toHaveBeenLastCalledWith('thread-1', 'passive', 'turn-2');
+    view.unmount();
+  });
+
+  it.each([
+    { startedAt: 210, lastReplyAt: 200 },
+    { startedAt: 350, lastReplyAt: 250 },
+  ])('ignores an older assistant even in fresh summaries with lastReplyAt $lastReplyAt', async ({ startedAt, lastReplyAt }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    h.list.mockResolvedValue([{ ...summary, lastReplyAt }]);
+    const view = render(sidebar(true));
+    await act(async () => {});
+    complete('new-turn', startedAt);
+    await refreshSummaries();
+    await act(async () => h.readThrough!(200));
+    expect(h.clearAttention).not.toHaveBeenCalled();
+    h.list.mockResolvedValue([{ ...summary, lastAssistantAt: 300, lastReplyAt: 300 }]);
+    act(() => { for (const listener of h.pushListeners) listener({ sessionId: summary.sessionId }); });
+    await refreshSummaries();
+    await act(async () => h.readThrough!(300));
+    expect(h.clearAttention.mock.calls).toEqual([['thread-1', 'passive', 'new-turn']]);
     view.unmount();
   });
 
@@ -259,7 +282,7 @@ describe('private topic read positions', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const delayed = Promise.withResolvers<typeof summary[]>();
-    h.list.mockReturnValueOnce(delayed.promise).mockResolvedValue([{ ...summary, lastAssistantAt: 300 }]);
+    h.list.mockReturnValueOnce(delayed.promise).mockResolvedValue([{ ...summary, lastAssistantAt: 300, lastReplyAt: 300 }]);
     const view = render(sidebar(true));
     complete('turn-2');
     await act(async () => delayed.resolve([summary]));

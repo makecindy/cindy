@@ -79,6 +79,32 @@ it.each([
   await expect(api[method](params)).rejects.toBe(failure);
 });
 
+it('only forwards passive reads of current automatic completions from detached topics', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  const receive = vi.fn();
+  const off = api.agentIsland.onSessionActivity(receive);
+  const [channel, deliver] = bridge.on.mock.calls.findLast(([name]) => name === 'agent-island:session-snapshots')!;
+  const topic = { sessionId: 'topic', phase: 'completed', attention: true, completionToken: 'turn', compactDetail: 'private' };
+  deliver({}, [topic, { ...topic, sessionId: 'busy', phase: 'running' }, { ...topic, sessionId: 'manual', completionToken: 'manual:id' }]);
+  expect(receive).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ sessionId: 'topic', completionToken: 'turn', compactDetail: '' })]);
+  bridge.invoke.mockClear().mockResolvedValueOnce([{ sessionId: 'topic', lastAssistantAt: 20, lastReplyAt: 20 }]);
+  await api.notificationClearSessionAttention('topic', 'passive', 'turn');
+  expect(bridge.invoke).not.toHaveBeenCalled();
+  await api.localDb.bots.dmThread.list({ botId: 'bot', rootSessionId: 'main' });
+  bridge.invoke.mockClear().mockResolvedValueOnce(undefined);
+  await api.notificationClearSessionAttention('topic', 'explicit', 'turn');
+  await api.notificationClearSessionAttention('topic', 'passive');
+  await api.notificationClearSessionAttention('topic', 'passive', 'older');
+  await api.notificationClearSessionAttention('manual', 'passive', 'manual:id');
+  await api.notificationClearSessionAttention('topic', 'passive', 'turn');
+  deliver({}, []);
+  await api.notificationClearSessionAttention('topic', 'passive', 'turn');
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('notification:clear-session-attention', 'topic', 'passive', 'turn');
+  off();
+  expect(bridge.removeListener).toHaveBeenCalledWith(channel, deliver);
+});
+
 it('lists last-turn changes in detached reviews without exposing mutations', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];

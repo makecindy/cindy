@@ -179,7 +179,8 @@ export function useCompletedThreadReplyAt(botId: string, rootSessionId: string, 
   const { threads } = useThreadSummaries(botId, rootSessionId, threadId ? [threadId] : [],
     !!threadId && !!completionToken, undefined, completionToken);
   const thread = threads.get(rootClientId);
-  return thread && thread.sessionId === threadId && thread.rootSessionId === rootSessionId ? thread.lastAssistantAt : null;
+  if (!thread || thread.sessionId !== threadId || thread.rootSessionId !== rootSessionId) return null;
+  return thread.lastAssistantAt === thread.lastReplyAt ? thread.lastAssistantAt : null;
 }
 
 export function useBotDmThreadList(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[], visible: boolean, deviceId?: string) {

@@ -3706,6 +3706,10 @@ describe('AgentIslandService native publishing', () => {
     service.handleUserPrompt(meta, 'second');
     expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', first)).toEqual({ cleared: false });
     expect(topic()?.phase).toBe('running');
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q', questions: [] });
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', first)).toEqual({ cleared: false });
+    expect(topic()).toMatchObject({ phase: 'needs-interaction', attention: true });
+    service.handleInteractionDismissed(meta.sessionId, 'q');
     service.handleAgentEvent(meta, doneEvent());
     const second = topic()!.completionToken!;
     expect(second).not.toBe(first);

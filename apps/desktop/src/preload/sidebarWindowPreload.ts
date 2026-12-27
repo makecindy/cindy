@@ -1,5 +1,7 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { createAttachmentSelection } from './attachmentSelectionCore';
+import { AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, type AgentIslandSessionActivity } from '../shared/agentIsland';
+import type { BotDmThreadSummary } from '../shared/botDmThread';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
@@ -78,6 +80,28 @@ function onPayload<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+const pendingCompletions = new Map<string, string>();
+const confirmedTopics = new Map<string, string>();
+
+function onTopicActivity(cb: (list: AgentIslandSessionActivity[]) => void): () => void {
+  return onPayload<AgentIslandSessionActivity[]>(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, list => {
+    pendingCompletions.clear();
+    const completions: AgentIslandSessionActivity[] = [];
+    for (const { sessionId, phase, attention, completionToken, startedAtMs, lastActivityAtMs, source } of list) {
+      if (phase !== 'completed' || !attention || !completionToken || completionToken.length > 128 || completionToken.startsWith('manual:')) continue;
+      pendingCompletions.set(sessionId, completionToken);
+      completions.push({
+        sessionId, phase, attention, completionToken, startedAtMs, lastActivityAtMs, source,
+        compactDetail: '', currentActionSummary: null, workflow: null, turnGeneration: null, gracefulStopState: 'none',
+      });
+    }
+    for (const [id, token] of confirmedTopics) {
+      if (pendingCompletions.get(id) !== token) confirmedTopics.delete(id);
+    }
+    cb(completions);
+  });
+}
+
 const selectedAttachments = process.argv.includes(HOST_CLIENT_MODE_ARGUMENT)
   ? createAttachmentSelection((file) => webUtils.getPathForFile(file))
   : null;
@@ -137,6 +161,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
+  agentIsland: { onSessionActivity: onTopicActivity },
+  notificationClearSessionAttention: async (sessionId: string, intent?: string, token?: string): Promise<void> => {
+    if (intent !== 'passive' || !token || confirmedTopics.get(sessionId) !== token) return;
+    await ipcRenderer.invoke('notification:clear-session-attention', sessionId, 'passive', token);
+  },
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
       onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),
@@ -752,8 +781,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       dmThread: {
         ensure: (body: { botId: string; rootSessionId: string; rootClientId: string; title?: string }): Promise<unknown> =>
           ipcRenderer.invoke('local-db:bots:dm-thread:ensure', body),
-        list: (body: { botId: string; rootSessionId: string }): Promise<unknown> =>
-          ipcRenderer.invoke('local-db:bots:dm-thread:list', body),
+        list: async (body: { botId: string; rootSessionId: string }): Promise<BotDmThreadSummary[]> => {
+          const rows: BotDmThreadSummary[] = await ipcRenderer.invoke('local-db:bots:dm-thread:list', body);
+          for (const row of rows) {
+            const token = pendingCompletions.get(row.sessionId);
+            if (token && row.lastAssistantAt && row.lastAssistantAt === row.lastReplyAt) confirmedTopics.set(row.sessionId, token);
+          }
+          return rows;
+        },
       },
     },
     sessionShare: {

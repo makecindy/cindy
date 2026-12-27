@@ -1778,11 +1778,6 @@ export class AgentIslandService {
     const allowUnversionedManualUnread = options?.fromRemote !== true;
     const isVersionedOrRemoteReceipt =
       options?.fromRemote === true || expectedCompletionToken !== undefined;
-    if (source === 'passive' && !options?.fromRemote && expectedCompletionToken !== undefined && (
-      isAgentIslandDeviceSession(this.state, sessionId)
-      || isAgentIslandManualUnread(this.state, sessionId)
-      || getAgentIslandCompletionToken(this.state, sessionId) !== expectedCompletionToken
-    )) return { cleared: false };
     if (isAgentIslandDeviceSession(this.state, sessionId)) {
       const tokenBefore = getAgentIslandCompletionToken(this.state, sessionId);
       const deviceAck = acknowledgeAgentIslandSessionRead(this.state, sessionId, Date.now(), {

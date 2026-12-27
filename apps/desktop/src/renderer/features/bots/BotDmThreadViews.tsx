@@ -112,7 +112,8 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const pendingJump = visible && jump !== consumed ? jump : null;
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
   const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
-  const completionToken = completion?.attention ? completion.completionToken : undefined;
+  const completionToken = completion?.attention && !completion.completionToken?.startsWith('manual:') ? completion.completionToken : undefined;
+  const turnStartedAt = completion?.startedAtMs !== completion?.lastActivityAtMs ? completion?.startedAtMs : null;
   const completedReplyAt = useCompletedThreadReplyAt(bot.id, rootSessionId, rootClientId, readableThreadId, completionToken);
   const readOwner = useRef(getDataOwnerGeneration());
   const activeRead = useRef<((at: number) => void) | null>(null);
@@ -123,12 +124,13 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     if (!isWindowShown() || !document.hasFocus()) return;
     markBotRead(botDmThreadReadKey(readableThreadId), at);
     if (!completionToken || at !== completedReplyAt || sentCompletion.current === completionToken) return;
+    if (turnStartedAt != null && at < turnStartedAt) return;
     sentCompletion.current = completionToken;
     void window.electronAPI.notificationClearSessionAttention(readableThreadId, 'passive', completionToken).catch(() => {
       if (sentCompletion.current === completionToken) sentCompletion.current = undefined;
       log.warn('failed to acknowledge completed topic');
     });
-  }, [readableThreadId, completionToken, completedReplyAt]);
+  }, [readableThreadId, completionToken, completedReplyAt, turnStartedAt]);
 
   useLayoutEffect(() => {
     activeRead.current = onReadThrough;
