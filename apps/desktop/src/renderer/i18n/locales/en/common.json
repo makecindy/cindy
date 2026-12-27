@@ -15696,6 +15696,7 @@
       "mention": {
         "all": "Everyone",
         "allHint": "People only",
+        "peopleOnlyNotice": "@Everyone only notifies people. Use @All buddies to wake all buddies.",
         "label": "Mention a buddy",
         "allBots": "All buddies",
         "groupBuddyTag": "Group buddy",

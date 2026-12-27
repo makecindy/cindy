@@ -15861,6 +15861,7 @@
       "mention": {
         "all": "Todos",
         "allHint": "Solo personas",
+        "peopleOnlyNotice": "@Todos solo avisa a personas. Usa @Todos los amigos para despertar a todos los amigos.",
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
         "groupBuddyTag": "Amigo del grupo",
