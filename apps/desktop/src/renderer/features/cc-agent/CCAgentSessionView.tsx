@@ -37,6 +37,7 @@ import {
   isQueueEffectivelyPaused,
   mapVisibleQueueTargetIndex,
 } from '@cindy/maker-shared/queue';
+import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { canContinueFailedTurn } from '@cindy/maker-shared/synthetic-trigger';
 
 import {
@@ -3616,7 +3617,18 @@ function CCAgentSessionContent({
     worktreeCreation?.status === 'handing-off-first-input' ||
     (worktreeCreation?.status === 'failed' && worktreeCreation.canRetry === true);
 
-  const [remoteHandoffPreparing, setRemoteHandoffPreparing] = useState(false);
+  const [remoteHandoffPreparingSessionIds, setRemoteHandoffPreparingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const remoteHandoffPreparing = !!sessionId && remoteHandoffPreparingSessionIds.has(sessionId);
+  const setRemoteHandoffPreparing = useCallback((targetSessionId: string | null, preparing: boolean) => {
+    if (!targetSessionId) return;
+    setRemoteHandoffPreparingSessionIds((prev) => {
+      if (prev.has(targetSessionId) === preparing) return prev;
+      const next = new Set(prev);
+      if (preparing) next.add(targetSessionId);
+      else next.delete(targetSessionId);
+      return next;
+    });
+  }, []);
   const sessionHandoffPreparing = worktreePreparing || remoteHandoffPreparing || !!creationPreview;
 
   useEffect(() => {
@@ -6138,11 +6150,14 @@ function CCAgentSessionContent({
   const continueWithText = localTaskComposer && pluginEngineTask && session.source === 'desktop' &&
     !session.agentDeviceId && !window.electronAPI?.hostClientMode && !queueHeadRetry && !inputNotDispatched &&
     isAcpInlineMediaLimit(error, errorReason);
+  const continueAfterCompact = localTaskComposer && session?.agentKind === 'codex' && session.source === 'desktop'
+    && !session.agentDeviceId && !queueHeadRetry && !inputNotDispatched && !liveErrorReason
+    && !!error && !!codexCompactProxyLimit(error);
   const canContinueError = canContinueFailedTurn({
     error,
-    retryText: continueWithText ? null : errorRetryText,
+    retryText: continueWithText || continueAfterCompact ? null : errorRetryText,
     running: isAgentBusy || errorIsRecoverable || !!credentialSwitchWait || syntheticContinuationPending,
-    hostCanContinue: errorCanContinue === true || (continueWithText && Boolean(errorRetryText)),
+    hostCanContinue: errorCanContinue === true || ((continueWithText || continueAfterCompact) && Boolean(errorRetryText)),
   });
   const handleContinueAfterError = useCallback(async () => {
     if (!sessionId || !canContinueError || isHistoryRecoveryPending()) return;
@@ -6290,7 +6305,7 @@ function CCAgentSessionContent({
       let deferredUiAssignment = pending.deferredUiAssignment;
       const holdComposer = !!(pending.remoteCollab || newTaskTeam);
       const releaseLocalTeamHandoff = localTeamHandoff ? worktreeCreationStore.holdFirstInputHandoff(sessionId) : undefined;
-      if (holdComposer) setRemoteHandoffPreparing(true);
+      if (holdComposer) setRemoteHandoffPreparing(sessionId, true);
       const restorePendingHandoff = async (requireBuiltInSkillIntent: boolean) => {
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
         if (requireBuiltInSkillIntent && !pending.builtInSkillIntent) return;
@@ -6485,7 +6500,7 @@ function CCAgentSessionContent({
         await restorePendingHandoff(true);
         throw err;
       } finally {
-        if (holdComposer) setRemoteHandoffPreparing(false);
+        if (holdComposer) setRemoteHandoffPreparing(sessionId, false);
         releaseLocalTeamHandoff?.();
         if (localTeamHandoff && !sentFirstMessage && isDataOwnerGenerationCurrent(handoffOwner)) {
           restoreRecoverableHandoff('message');
@@ -6522,7 +6537,7 @@ function CCAgentSessionContent({
     const handoffOwner = getDataOwnerGeneration();
     void (async () => {
       let deferredUiAssignment: DeferredUiAssignment | undefined;
-      setRemoteHandoffPreparing(true);
+      setRemoteHandoffPreparing(sessionId, true);
       const deviceId = getStickySessionDeviceId(sessionId);
       const goalSubscription = deviceId
         ? createRemoteSessionSubscription(deviceId, sessionId)
@@ -6590,7 +6605,7 @@ function CCAgentSessionContent({
           toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } finally {
-        setRemoteHandoffPreparing(false);
+        setRemoteHandoffPreparing(sessionId, false);
         goalSubscription?.release();
       }
     })();
@@ -7104,6 +7119,7 @@ function CCAgentSessionContent({
                   deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                   modelId={session?.model}
+                  pendingModelId={storedAgentSwitchIntent?.model}
                   providerId={session?.providerId}
                   sessionSource={session?.source}
                   onViewBalance={canAccessBilling ? handleViewBalance : undefined}
@@ -7204,6 +7220,7 @@ function CCAgentSessionContent({
                 deviceLinkDeviceId={remoteDeviceId}
                 agentDeviceId={session?.agentDeviceId}
                 modelId={session?.model}
+                pendingModelId={storedAgentSwitchIntent?.model}
                 providerId={session?.providerId}
                 sessionSource={session?.source}
                 onSwitchToClaudeSubscription={

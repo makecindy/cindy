@@ -667,7 +667,17 @@
       "loadFailed": "Could not load model access. Reopen these settings.",
       "saveFailed": "Could not save model access. Try again.",
       "needsUpdate": "Update Cindy on the provider’s computer to manage model access.",
-      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here."
+      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here.",
+      "shareReserve": {
+        "title": "Minimum quota reserve for remote & sharing",
+        "followRouting": "Follow Smart routing",
+        "followRoutingValue": "Follow Smart routing · {{percent}}%",
+        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). Direct local use is unaffected.",
+        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). Direct local use is unaffected.",
+        "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
+        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). Direct local use is unaffected.",
+        "presetsAria": "Share quota reserve presets"
+      }
     },
     "entry": {
       "label": "Remote & Sharing",
@@ -6594,7 +6604,7 @@
       },
       "tidy": {
         "label": "Memory & skill tidying",
-        "description": "Periodically deduplicates and compacts buddies' memories and skills in the background. Runs only when there is enough new activity, costs nothing when idle, and leaves no lingering session.",
+        "description": "When enough activity builds up, a model tidies buddies’ memories and skills in the background. With a cloud model, recent conversation content may go to the provider. Tidying may use quota even if nothing changes, and charges may apply.",
         "cadenceLabel": "Tidying cadence",
         "cadences": {
           "weekly": "Weekly",
@@ -6607,7 +6617,7 @@
         "toast": {
           "cadenceSaved": "Tidying cadence updated",
           "cadenceFailed": "Failed to update tidying cadence",
-          "updated": "Tidying finished ({{count}} updated)",
+          "updated": "Tidying finished ({{count}} in scope)",
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"
@@ -8011,7 +8021,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projects and models",
-          "workspacesCardDescription": "Shared by every official bot. Projects come from your sidebar — create, rename, or remove them there. Changes made with /model in a chat show up here too.",
+          "workspacesCardDescription": "Shared by every official bot. Projects come from your sidebar — create or rename them there. Removing one here leaves the sidebar unchanged. Changes made with /model in a chat show up here too.",
           "workspacesBoundCount_one": "{{count}} project",
           "workspacesBoundCount_other": "{{count}} projects",
           "aliasPlaceholder": "Alias, e.g. my-server",
@@ -8024,7 +8034,26 @@
           "defaultProjectFullAccessWarning": "The default project “{{name}}” has Full access: an @mention from any group runs with full access inside it.",
           "sharedSettingsPointer": "Projects, models and permissions are shared by all official bots.",
           "sharedSettingsPointerAction": "Open settings",
-          "workspacesCardDescriptionWithPlugins": "Shared by every official bot and IM plugin. Projects come from your sidebar — create, rename, or remove them there. Changes made with /model in a chat show up here too. Models and permissions changed for a single chat in a plugin are not affected."
+          "workspacesCardDescriptionWithPlugins": "Shared by every official bot and IM plugin. Projects come from your sidebar — create or rename them there. Removing one here leaves the sidebar unchanged. Changes made with /model in a chat show up here too. Models and permissions changed for a single chat in a plugin are not affected."
+        },
+        "removeProject": {
+          "confirm": "Remove",
+          "cancel": "Cancel",
+          "aria": "Remove {{name}} from IM",
+          "title": "Remove “{{name}}” from IM?",
+          "description": "You can no longer pick it for new sessions in messaging apps. Its files, sessions and sidebar project all stay, and you can add it back anytime.",
+          "descriptionBuddy": "You can no longer pick it for new sessions in messaging apps. The buddy’s own sessions and automations keep running, its files stay, and you can add it back anytime.",
+          "effectDefault": "This is the default project. After removal, the default becomes “{{chat}}”.",
+          "effectChosen": "Chosen for {{places}}. New sessions there will no longer use it until you add it back.",
+          "effectChosenMore": "Chosen for {{places}} and {{count}} more. New sessions there will no longer use it until you add it back.",
+          "effectTasks_one": "{{count}} official bot session is in this project. It stays, but new messages will not continue it.",
+          "effectTasks_other": "{{count}} official bot sessions are in this project. They stay, but new messages will not continue them.",
+          "effectChats": "Chats that picked it in an official bot or IM plugin need to choose a project again.",
+          "ownBot": "your {{app}} bot",
+          "unnamedChat": "Unnamed chat",
+          "removedTitle": "Removed projects",
+          "restore": "Add back",
+          "restoreAria": "Add {{name}} back"
         },
         "binding": {
           "copyLink": "Copy link",
@@ -8043,7 +8072,8 @@
           "saveFailed": "Failed to save",
           "toggleFailed": "Failed to toggle",
           "actionFailed": "Operation failed",
-          "addProjectFailed": "Failed to add project"
+          "addProjectFailed": "Failed to add project",
+          "removeProjectFailed": "Failed to remove the project"
         },
         "loginRequired": "Sign in to your {{appName}} account first; the connection resumes automatically after login.",
         "standbyHint": "Another Cindy instance on this computer is using the Slack connection. Close it, then turn this switch back on to take over.",
@@ -16813,6 +16843,7 @@
       "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
       "setupDeferred": "Continue sign-in and verification in the buddy chat.",
       "automationInvalid": "The automation definition could not be converted; it was not created.",
+      "backgroundServiceUnsupported": "Not available yet in background service mode: importing buddies from other apps",
       "itemFailed": "This item is unfinished. Retry or view import details.",
       "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
       "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",
@@ -20561,6 +20592,7 @@
       "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
+      "codexCompactProxyLimit": "The Codex compaction request ({{observed}} bytes) exceeded the local proxy limit ({{limit}} bytes). When you continue, Cindy will rebuild the context from saved history.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
@@ -20588,6 +20620,9 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
+      "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
+      "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+      "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
       "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "modelToolsUnsupported": "This model can’t call tools. Switch to a model that supports tool calls and try again.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
@@ -28689,6 +28724,7 @@
     "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
     "openOnPluginComputer": "Open this page on the computer running this plugin.",
+    "remoteDeviceUnsupported": "Opening this here isn’t supported yet.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
     "pendingApprovals": "{{count}} pending approvals",

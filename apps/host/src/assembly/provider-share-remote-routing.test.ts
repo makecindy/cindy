@@ -82,7 +82,7 @@ function fixture(t: TestContext) {
       };
     },
   };
-  const inbound = createProviderGroupInbound({
+  const inbound = createProviderGroupInbound({ readLocalReservePercent: () => 0, 
     lifetime: lifetime.signal, localDeviceId: () => state.local, sameAccount: () => true, captureController: () => () => true,
     readOwner: getActiveDataOwnerPushStamp, ownerKey: () => user, isBoundaryPending: () => state.boundary,
     isProfileHeld: () => state.held, holdGeneration: () => state.hold, assertWritable: () => authority.assertCurrent(),

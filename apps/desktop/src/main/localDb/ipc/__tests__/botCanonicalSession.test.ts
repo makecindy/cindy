@@ -13,6 +13,7 @@ import { setMainLocale } from '../../../i18n.desktop';
 import Database from 'better-sqlite3';
 import { createMessage } from '../messages';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
+import { restoreArchivedTaskForSend } from '../../archivedTaskRestore';
 import type { ProviderView } from '@cindy/model-providers';
 import { createHash } from 'node:crypto';
 import { createCompanionCloudHost } from '../../../companion-cloud/host';
@@ -2870,6 +2871,67 @@ describe('Bot canonical Session lifecycle', () => {
     expect(
       h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').pluck().get(created.session.id),
     ).toBe('active');
+  });
+
+  it('reopens the archived main task once with its history and passes the ordinary send guard', async () => {
+    const channel = 'local-db:bots:create-canonical-session';
+    const profile = { botId: 'bot-1', expectedProfileVersion: 1 };
+    const { session } = await invoke(channel, { ...profile, expectedCanonicalSessionId: null });
+    const request = { ...profile, expectedCanonicalSessionId: session.id };
+    h.sqlite!.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      VALUES ('prior', 'prior', ?, 'user', '"prior message"', 1)`).run(session.id);
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 2 WHERE id = ?").run(session.id);
+    const patchSessionMetaInDb = vi.fn();
+    const checkSend = () => restoreArchivedTaskForSend(session.id, {}, {
+      patchSessionMetaInDb, captureOwnerScope: () => h.ownerScopeKey, isOwnerScopeCurrent: key => key === h.ownerScopeKey,
+    });
+    await expect(checkSend()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(invoke(channel, { ...request, recoverMissingOnly: true }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(invoke(channel, { ...profile, expectedCanonicalSessionId: null }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions').pluck().get()).toBe('archived');
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(invoke(channel, request)).resolves.toMatchObject({
+        created: false, canonicalSessionId: session.id,
+        session: { id: session.id, status: 'active', model: session.model, permissionMode: session.permissionMode },
+      });
+    }
+    await expect(checkSend()).resolves.toBeUndefined();
+    expect(patchSessionMetaInDb).not.toHaveBeenCalled();
+    expect(h.sqlite!.prepare('SELECT id, archived_at FROM sessions').all()).toEqual([{ id: session.id, archived_at: null }]);
+    expect(h.sqlite!.prepare('SELECT session_id, content FROM messages').all())
+      .toEqual([{ session_id: session.id, content: '"prior message"' }]);
+    expect(h.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['profile paused', "UPDATE bot_profiles SET status = 'paused'"],
+    ['profile archived', "UPDATE bot_profiles SET status = 'archived'"],
+    ['profile updated', 'UPDATE bot_profiles SET current_version = 2'],
+    ['pointer cleared', 'UPDATE bot_profiles SET canonical_session_id = NULL'],
+    ['link retired', "UPDATE bot_session_links SET role = 'history', archived_at = 3"],
+    ['link archived', 'UPDATE bot_session_links SET archived_at = 3'],
+    ['link version changed', 'UPDATE bot_session_links SET profile_version = 2'],
+    ['task detached', "UPDATE sessions SET source = 'desktop'"],
+    ['worker assigned', "UPDATE sessions SET orca_role = 'worker'"],
+    ['remote lead assigned', "UPDATE sessions SET orca_remote_lead = 'remote'"],
+    ['follow-up closing', 'UPDATE sessions SET side_chat_close_pending = 1'],
+    ['owner changed', null],
+  ])('does not restore an archived main task after %s during the canonical CAS', async (_, change) => {
+    const profile = { botId: 'bot-1', expectedProfileVersion: 1 };
+    const { session } = await createBotCanonicalSession({ ...profile, expectedCanonicalSessionId: null });
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 2 WHERE id = ?").run(session.id);
+    const beforeCommit = vi.fn(async () => {
+      if (change) h.sqlite!.exec(change);
+      else h.ownerScopeKey = 'owner-b:2';
+    });
+    await expect(createBotCanonicalSession({ ...profile, expectedCanonicalSessionId: session.id }, beforeCommit))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(beforeCommit).toHaveBeenCalledOnce();
+    expect(h.sqlite!.prepare('SELECT id, status, archived_at FROM sessions').all())
+      .toEqual([{ id: session.id, status: 'archived', archived_at: 2 }]);
   });
 
   it('keeps the same healthy main task across dates and long idle periods', async () => {
