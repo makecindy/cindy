@@ -1,3 +1,4 @@
+import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import type { RemoteRunEndedClaim, RemoteRunReadCheckpoint } from '../controller/readRecovery.js';
 import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
@@ -39,7 +40,7 @@ import type {
   UserMessage,
 } from '@cindy/maker-core';
 import { AcpAgent, AcpAuthRequiredError, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, MakerMemoryManager,
-  openAcpSession, Session, toSessionDispatchOutcome, TurnDispatchRejectedError, type AcpLineTransport, type AcpSession,
+  openAcpSession, PiAgent, Session, toSessionDispatchOutcome, TurnDispatchRejectedError, type AcpLineTransport, type AcpSession,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
 import { DeviceLinkError, isProviderSharePeer, parseRemoteAgentPollResult, providerShareGuestPeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
@@ -68,6 +69,8 @@ import { createRemoteAgentHost, type HostedStartInput, type PluginEngineHostedSt
 import { relayKeyFor, relaySessionIdFor } from '../host/groupRelay';
 import { createNativeHistoryTransfer, NATIVE_HISTORY_CHECKPOINT } from '../nativeHistoryTransfer';
 import { hostedAttachmentPreservation } from '../../maker-host/attachmentPreservation';
+import { buildPiGoogleAiUltraProvider } from '../../maker-host/pi-google-ai-ultra-catalog';
+import { classifyBotFailureReason, isBotFailureAttentionWorthy } from '../../../shared/botFailureReason';
 import { hostedStartOptions } from '../host/service';
 import * as modelGroupBindings from '../../model-groups/sessionBindings.js';
 import { mcpTargets } from '../controller/localEnvironment';
@@ -394,6 +397,38 @@ function createHost(
 }
 
 describe('remote agent round trip', () => {
+  it('reports Google AI Ultra as unsupported remotely when Pi filters the resolved local sign-in', async () => {
+    const native = buildPiGoogleAiUltraProvider({ file: path.join(root, 'auth.json'), assertCurrent: vi.fn() });
+    const agent = new PiAgent({
+      logger: historyLogger,
+      binaryPath: path.join(root, 'pi'),
+      runtimeConfig: { endpoint: 'http://127.0.0.1:0' },
+      auth: {
+        getState: async () => ({ authenticated: true, authSource: 'oauth', identity: native.name }),
+        getAuthEnv: async () => ({}),
+        triggerLogin: async () => ({ authenticated: true }),
+        logout: async () => undefined,
+      },
+      resolvePiAgentHome: () => root,
+      resolvePiNativeProviders: async ({ providerId }) => ({
+        providers: providerId === native.id ? [native] : [], env: {},
+      }),
+    });
+    const host = createHost(undefined, undefined, input => agent.startSession(hostedStartOptions(input)));
+    try {
+      const start = startRemoteAgentSession('pi', {
+        sessionId: 'hosted-ultra', workingDir: project, providerId: native.id, model: 'gemini-4-neon', effort: 'xhigh',
+      }, makeDeps(host));
+      await expect(start).rejects.toThrow('[REMOTE_PROVIDER_UNSUPPORTED]');
+      expect(native.nativeAuth!.assertCurrent).not.toHaveBeenCalled();
+      const reason = classifyBotFailureReason(await start.catch((error: unknown) => error));
+      expect(reason).toBe('missing_config');
+      expect(isBotFailureAttentionWorthy(reason)).toBe(true);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it('closes a replacement thread on the executor before publishing a successful strict resume', async () => {
     const close = vi.fn(async () => {});
     const host = createHost(undefined, undefined, input => ({ ...fakeHostedAgent(input), id: 'replacement', close }));
@@ -5748,7 +5783,7 @@ describe('shared startup lease budget', () => {
     historyOpenLink.mockResolvedValue(undefined);
     historyCloseEpoch.mockReturnValue(0);
     historyCrossRegion.mockReturnValue(false);
-    return { owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
+    return { remoteInvoke, owner, target, generation, state, calls, wireCalls, openOptions, runs, disposed, mcpSessionCount: (sessionId = 'historical') => Number(mcpSessions.has(sessionId)),
       pendingClose, prepare, allocation, capsReply, emit, started, guestSwitch, renewals, start,
       open: (sessionId = 'pending', deviceId = owner, model = 'm', resumeSessionId?: string, remainingMs?: number) => {
         const options = { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) };
@@ -6736,6 +6771,31 @@ describe('shared startup lease budget', () => {
     })]);
     expect(f.calls.some(call => call.op === 'call')).toBe(false);
     await outcome.handle.close({ reason: 'navigation' });
+  });
+
+  it.each([
+    ['renew', 'Transport disabled by current host policy'],
+    ['invoke', 'Untrusted transport mode'],
+    ['result', 'Encrypted transport required'],
+  ])('does not schedule remote recovery after transport policy denial at %s', async (stage, message) => {
+    const f = fixture();
+    f.state.ready = true;
+    f.state.duration = 300_000;
+    const denial = new DeviceLinkError('CHANNEL_NOT_ALLOWED', message);
+    if (stage === 'renew') {
+      guestPermission.availabilityOwner = { hostDeviceId: 'owner-host', memberId: 'm1', hostOnline: true };
+      historyOpenLink.mockRejectedValueOnce(denial);
+    } else if (stage === 'invoke') {
+      f.remoteInvoke.mockRejectedValueOnce(denial);
+    } else {
+      f.remoteInvoke.mockResolvedValueOnce({ ok: false, error: { code: denial.code, message } } as never);
+    }
+    const error = await f.open('policy-denial', stage === 'renew' ? f.owner : 'ordinary-device')
+      .then(() => null, (err: unknown) => err);
+    expect(error).toMatchObject({ code: 'CHANNEL_NOT_ALLOWED', message: expect.stringContaining(message) });
+    const detail = (error as Error).message;
+    expect(classifyNetworkRecoveryReason({ code: 'LAZY_CREATE_FAILED', message: detail })).toBeNull();
+    expect(detail).toMatch(/^\[REMOTE_AGENT_ACCESS_DENIED\]/);
   });
 
   it('wraps raw link-accept DeviceLinkError from renewSharedProviderLink into standard REMOTE_AGENT_TIMEOUT and preserves bracketed temporary codes', async () => {

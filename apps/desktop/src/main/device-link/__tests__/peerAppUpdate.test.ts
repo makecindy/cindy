@@ -430,7 +430,7 @@ describe('installing once this computer is idle', () => {
     const before = await ctx.handler.handle(status, 'ctrl-1', 'Studio Mac');
     expect(before).toMatchObject({ state: 'available', idleInstallSupported: true, idleBlockedBy: 'person' });
     expect(before).not.toHaveProperty('idleInstall');
-    expect(ctx.readIdleWait).toHaveBeenLastCalledWith('ctrl-1');
+    expect(ctx.readIdleWait).toHaveBeenLastCalledWith('ctrl-1', '0.1.145');
 
     ctx.setWait(null);
     await expect(ctx.handler.handle(status, 'ctrl-1', 'Studio Mac')).resolves.toMatchObject({ idleBlockedBy: null });

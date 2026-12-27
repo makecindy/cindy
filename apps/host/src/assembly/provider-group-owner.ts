@@ -89,6 +89,7 @@ export type HostProviderGroupAccountFactsFactory = (owner: SubscriptionAccountFa
 export interface HostProviderGroupOwnerAccountAllocation {
   accountFacts(factory: HostProviderGroupAccountFactsFactory): HostProviderGroupAccountFactsFactory;
   readonly acquireAccount: HostProviderGroupExecutionPrerequisites['acquireAccount'];
+  canSwitchAccount?(providerId: string, hostSessionId: string, model: string, check: () => void): Promise<boolean>;
   readonly allocator: NonNullable<HostPoolSchedulingDeps['allocator']>;
   readonly memoryCooling: NonNullable<HostPoolSchedulingDeps['memoryCooling']>;
   close(): void | Promise<void>;
@@ -502,6 +503,23 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
     pool: activePool,
     providerGroupCommand: activeWired.providerGroupCommand,
     providerGroup: activeWired.providerGroup,
+    shareGroupGuestRelay() {
+      const bundle = activeWired.bundle();
+      if (!bundle) return null;
+      return {
+        identity: bundle,
+        ownerScope: () => bundle.runtime.ownerScope(),
+        readGroup: (providerId: string) => storage.groups.readProviderGroup(providerId),
+        resolveMembers: (providerId: string, group: Parameters<typeof bundle.runtime.directory.resolveMembers>[1]) =>
+          bundle.runtime.directory.resolveMembers(providerId, group),
+        reshareAllows: (agentDeviceId: string, reshareKey: string) => activeReshare.allows(agentDeviceId, reshareKey),
+        noteReshareDenied: (agentDeviceId: string, reshareKey: string) => activeReshare.noteDenied(agentDeviceId, reshareKey),
+        reshareNeedsUpdate: (agentDeviceId: string) => activeReshare.needsUpdate(agentDeviceId),
+        bindFastPolicy: bundle.command.dispatchFastPolicy,
+        canSwitchSubscriptionAccount: (providerId: string, hostSessionId: string, model: string, check: () => void) =>
+          activeSources.accounts?.canSwitchAccount?.(providerId, hostSessionId, model, check) ?? Promise.resolve(false),
+      };
+    },
     sync(): void {
       activeShares.sync();
       activeWired.sync();

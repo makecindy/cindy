@@ -47,6 +47,12 @@
     "footer": "日志存于手机，至多 7 天、8 MB，不自动上呈。所输之完整日志不含言谈内文与凭证；上呈仅遣筛后之执行记录与版本信息。"
   },
   "title": "规制",
+  "newTaskPermission": {
+    "title": "新差事预设权柄",
+    "followLast": "沿用前选",
+    "footer": "新差事以此权柄始，前后皆可另改。唯此机适用。",
+    "saveFailed": "未能存妥，请再试。"
+  },
   "promptRecommendation": {
     "label": "输入之议",
     "description": "答毕荐续语，唯此机适用。",
@@ -684,7 +690,9 @@
     "cameraNeeded": "须用相机以扫码",
     "grantCamera": "许用相机",
     "openSettings": "启系统设置",
-    "wrongCode": "此非 Cindy 登门之码"
+    "wrongCode": "此非 Cindy 登门之码",
+    "switchMessage": "既续，此手机将易为彼电脑所登之名籍。若非君亲自于电脑发之，请罢。",
+    "switchDevice": "链接所书电脑之名（未核）：{{name}}"
   },
   "voice": {
     "sectionTitle": "声语",

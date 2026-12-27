@@ -383,6 +383,11 @@ export type UnifiedMobileFavoriteItem =
   | { kind: "pluginEngine"; row: UnifiedMobilePluginEngineRow }
   | { kind: "modelGroup"; row: UnifiedMobileModelGroupRow };
 
+function favoriteBrand(item: UnifiedMobileFavoriteItem): ModelBrand | undefined {
+  if (item.kind === "modelGroup") return undefined;
+  return modelBrand({ id: item.kind === "model" ? item.row.entry.modelId : item.row.modelId });
+}
+
 export interface UnifiedMobileGroup {
   key: string;
   title: string;
@@ -1795,6 +1800,8 @@ function UnifiedModelPickerSheetBody(
     const shownFavorites = all || listFilter === "favorites" ? favoriteItems : favoriteItems.filter((item) =>
       item.kind === "pluginEngine"
         ? pluginEngineFilterId(item.row.providerId, item.row.deviceId) === listFilter
+          || (!item.row.deviceId && displayProviderById.has(listFilter)
+            && pluginEngineHostProviderIdFromProviderId(item.row.providerId) === listFilter)
         : item.kind === "modelGroup"
           ? false
           : (item.row.remoteDevice
@@ -1929,6 +1936,7 @@ function UnifiedModelPickerSheetBody(
     shownFilter,
     smartRouteSubPick,
     displayProviders,
+    displayProviderById,
     p.existingSessionRoute,
     p.agentKind,
     otherChoiceActive,
@@ -3410,10 +3418,14 @@ function UnifiedModelPickerSheetBody(
   const { shownGroups, brandTabs, activeBrand } = useMemo(() => {
     const brandsInView = new Map<string, ModelBrand>();
     if (brandFilterId) {
+      const addBrand = (brand: ModelBrand | undefined) => {
+        if (brand && !brandsInView.has(brand.key)) brandsInView.set(brand.key, brand);
+      };
       for (const group of groups) {
-        for (const item of group.rows) {
-          const brand = modelBrand({ id: item.entry.modelId });
-          if (brand && !brandsInView.has(brand.key)) brandsInView.set(brand.key, brand);
+        if (group.items) {
+          for (const item of group.items) addBrand(favoriteBrand(item));
+        } else {
+          for (const row of group.rows) addBrand(modelBrand({ id: row.entry.modelId }));
         }
       }
     }
@@ -3426,9 +3438,9 @@ function UnifiedModelPickerSheetBody(
           .map((group) => ({
             ...group,
             rows: group.rows.filter((item) => modelBrand({ id: item.entry.modelId })?.key === active),
-            ...(group.items ? { items: group.items.filter((item) => item.kind === "model" && modelBrand({ id: item.row.entry.modelId })?.key === active) } : {}),
+            ...(group.items ? { items: group.items.filter((item) => favoriteBrand(item)?.key === active) } : {}),
           }))
-          .filter((group) => group.rows.length > 0);
+          .filter((group) => group.rows.length > 0 || !!group.items?.length);
     return { shownGroups: filteredGroups, brandTabs: tabs, activeBrand: active };
   }, [brandFilterId, groups, subPicks]);
   const hasSmartRouteSubTabs =

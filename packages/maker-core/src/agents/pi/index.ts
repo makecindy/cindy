@@ -1,8 +1,8 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { CINDY_PI_WINDOW_STATUS, estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -98,6 +98,7 @@ import {
   PiManagedPackageMutationCancelledError,
   PiManagedPackageMutationFailedError,
   projectPiPackageCommandDiagnostic,
+  PiLocalSignInRequiredError,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
@@ -139,6 +140,7 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
+import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME } from './permission-payload.js';
 import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
@@ -2547,6 +2549,7 @@ export class PiAgent extends BaseAgent {
     let nativeProviders: PiNativeProviderSpec[] = [];
     let nativeEnv: Record<string, string> = {};
     let nativeResolveFailed = false;
+    let selectedNativeAuthFiltered = false;
     if (resolvePiNativeProviders) {
       try {
         const resolved = await resolvePiNativeProviders({
@@ -2557,11 +2560,16 @@ export class PiAgent extends BaseAgent {
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           resumeSessionId: opts.resumeSessionId,
         });
-        nativeProviders = (resolved?.providers ?? []).filter(provider =>
-          !provider.nativeAuth || (!remote && !hosted));
+        nativeProviders = (resolved?.providers ?? []).filter(provider => {
+          if (!provider.nativeAuth || (!remote && !hosted)) return true;
+          if (opts.providerId && (provider.id === opts.providerId || provider.sourceProviderId === opts.providerId)) {
+            selectedNativeAuthFiltered = true;
+          }
+          return false;
+        });
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
-        if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
+        if (err instanceof PiNativeProviderProxyNotReadyError || err instanceof PiLocalSignInRequiredError) throw err;
         nativeResolveFailed = true;
         this.deps.logger.warn('pi resolvePiNativeProviders failed', {
           message: err instanceof Error ? err.message : String(err),
@@ -2640,6 +2648,7 @@ export class PiAgent extends BaseAgent {
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
       if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
+        if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
       }
       throw new Error(message);
@@ -4611,23 +4620,14 @@ export class PiAgent extends BaseAgent {
       let input: Record<string, unknown> = {};
       let resolvedWritePath: string | null | undefined;
       let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      const approvalPayload = approval.method === 'input'
-        ? approval.placeholder
-        : approval.message;
-      if (approval.title === 'cindy:permission' && approvalPayload) {
-        try {
-          const payload = JSON.parse(approvalPayload) as {
-            toolName?: unknown;
-            input?: unknown;
-            resolvedWritePath?: unknown;
-            resolvedWritableRoots?: unknown;
-            controlPlaneWrite?: unknown;
-          };
-          if (typeof payload.toolName === 'string' && payload.toolName) toolName = payload.toolName;
-          if (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)) {
-            input = payload.input as Record<string, unknown>;
-          }
+      let requireUserDecision = false;
+      if (approval.title === 'cindy:permission') {
+        const payload = parsePiPermissionPayload(
+          approval.method === 'input' ? approval.placeholder : approval.message,
+        );
+        if (payload) {
+          toolName = payload.toolName;
+          input = payload.input;
           if (Object.hasOwn(payload, 'resolvedWritePath')) {
             resolvedWritePath = typeof payload.resolvedWritePath === 'string'
               && payload.resolvedWritePath.length > 0
@@ -4643,8 +4643,10 @@ export class PiAgent extends BaseAgent {
               ? payload.resolvedWritableRoots as string[]
               : null;
           }
-          controlPlaneWrite = payload.controlPlaneWrite === true;
-        } catch {
+          requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+        } else if (!piSubagentApprovalDecisions.has(key)) {
+          this.deps.logger.warn('PI Subagent permission request unreadable; denying');
+          piSubagentApprovalDecisions.set(key, piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         }
       }
       if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
@@ -4749,7 +4751,7 @@ export class PiAgent extends BaseAgent {
       };
       let cacheResolution = true;
       const resolveConfirmation = async (): Promise<PiPermissionResolution | null> => {
-        if (controlPlaneWrite) return requestUserDecision({ forcePrompt: true });
+        if (requireUserDecision) return requestUserDecision({ forcePrompt: true });
         if (adopted && permissionMode !== 'auto') return requestUserDecision({ forcePrompt: true });
         if (permissionMode === 'bypassPermissions') {
           return 'allow';
@@ -5584,7 +5586,13 @@ export class PiAgent extends BaseAgent {
               context: { agentKind: 'pi', workingDir: opts.workingDir, vendorOptions: mutableVendorOptions,
                 sessionId: opts.sessionId, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
               memoryEnabled: sessionMemoryEnabled,
-            }).then(reply).catch(() => undefined);
+            }).then(result => {
+              if (!result && imQuery.snapshot && isGithubProjectQuery(input)) {
+                reply({ error: GITHUB_QUERY_UNAVAILABLE_TEXT });
+              } else {
+                reply(result);
+              }
+            }).catch(() => undefined);
             return;
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
@@ -5721,6 +5729,10 @@ export class PiAgent extends BaseAgent {
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
               const id = event.statusText;
               nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
+              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
@@ -8213,6 +8225,12 @@ export class PiAgent extends BaseAgent {
               );
             }
             providerAccepted = true;
+            if (previousModelRequestControl && !activeModelRequestControl) {
+              deps.logger.info('model request plugin diagnostic', {
+                stage: 'send',
+                reason: 'request-control-not-attached',
+              });
+            }
             await reportAcceptedPiUserEntry(userEntriesBefore, sendOpts?.onTranscriptUserEntry);
             if (managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
               try {
@@ -9599,50 +9617,40 @@ export class PiAgent extends BaseAgent {
         }
         proc.send({ type: 'extension_ui_response', id, confirmed: resolution === 'allow' });
       };
-      let toolName = 'tool';
-      let input: Record<string, unknown> = {};
+      const payload = parsePiPermissionPayload(method === 'input' ? event.placeholder : event.message);
+      if (!payload) {
+        this.deps.logger.warn('pi permission request unreadable; denying');
+        sendPermissionResolution(piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
+        return;
+      }
+      const { toolName, input } = payload;
       let resolvedCredentialPaths: string[] | null | undefined;
       let resolvedWritePath: string | null | undefined;
       let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      try {
-        const rawPayload = method === 'input' ? event.placeholder : event.message;
-        const payload = JSON.parse(typeof rawPayload === 'string' ? rawPayload : '{}') as {
-          toolName?: unknown;
-          input?: unknown;
-          resolvedCredentialPaths?: unknown;
-          resolvedWritePath?: unknown;
-          resolvedWritableRoots?: unknown;
-          controlPlaneWrite?: unknown;
-        };
-        if (typeof payload.toolName === 'string' && payload.toolName.length > 0) toolName = payload.toolName;
-        if (payload.input && typeof payload.input === 'object') input = payload.input as Record<string, unknown>;
-        if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
-          resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
-            && payload.resolvedCredentialPaths.length <= 64
-            && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
-            ? payload.resolvedCredentialPaths as string[]
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritePath')) {
-          resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-            && payload.resolvedWritePath.length > 0
-            ? payload.resolvedWritePath
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-          resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-            && payload.resolvedWritableRoots.length <= 64
-            && payload.resolvedWritableRoots.every(
-              (root) => typeof root === 'string' && root.length > 0,
-            )
-            ? payload.resolvedWritableRoots as string[]
-            : null;
-        }
-        controlPlaneWrite = payload.controlPlaneWrite === true;
-      } catch {
+      if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
+        resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
+          && payload.resolvedCredentialPaths.length <= 64
+          && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
+          ? payload.resolvedCredentialPaths as string[]
+          : null;
       }
-      if (toolName === 'cindy:ask_user_question_preflight') {
+      if (Object.hasOwn(payload, 'resolvedWritePath')) {
+        resolvedWritePath = typeof payload.resolvedWritePath === 'string'
+          && payload.resolvedWritePath.length > 0
+          ? payload.resolvedWritePath
+          : null;
+      }
+      if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
+        resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
+          && payload.resolvedWritableRoots.length <= 64
+          && payload.resolvedWritableRoots.every(
+            (root) => typeof root === 'string' && root.length > 0,
+          )
+          ? payload.resolvedWritableRoots as string[]
+          : null;
+      }
+      const requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+      if (toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME) {
         sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
           ? piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL) : 'allow');
         return;
@@ -9789,7 +9797,7 @@ export class PiAgent extends BaseAgent {
           : 'allow';
       };
       void (async () => {
-        if (controlPlaneWrite) {
+        if (requireUserDecision) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,
             requireExplicitDecision: true,

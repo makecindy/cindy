@@ -104,11 +104,11 @@ async function fixture(t: TestContext, limits?: Parameters<typeof createHostShar
 test('allocation has no production importers or global writers', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') &&
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-direct-allocation|createHostShareDirectAllocation|createShareDirectAllocationCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectAllocationCore.ts',
-    'assembly/provider-share-direct-allocation.ts'].map(file => path.normalize(file)));
+    'assembly/provider-share-direct-allocation.ts', 'assembly/provider-share-direct-guest.ts'].map(file => path.normalize(file)));
 });
 
 test('records before delivery and commits only after policy and grant', async t => {

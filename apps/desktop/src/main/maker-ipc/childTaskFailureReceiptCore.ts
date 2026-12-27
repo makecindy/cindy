@@ -17,7 +17,7 @@ import { isModelGroupConnectionOutOfCredit } from './botCandidateRecovery.js';
 import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
 import { readTaskResponsibilities } from './botTaskResponsibility.js';
 import type { ProductTurnFailureOwner } from './productTurnFailureOwner.js';
-import { resolveWorkerTerminalOutcome } from './sessionTurnActivityTracker.js';
+import { resolveProductTerminalOutcome } from './sessionTurnActivityTracker.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
 import { waitForPendingTeammateTaskCreation } from './teammateRefusalReceipt.js';
 
@@ -157,7 +157,7 @@ export function classifyChildTaskTerminalFailure(error: unknown): ChildTaskTermi
 export function classifyChildTaskTerminalEventFailure(
   event: AgentEvent,
 ): ChildTaskTerminalFailureKind | null {
-  const outcome = resolveWorkerTerminalOutcome(event);
+  const outcome = resolveProductTerminalOutcome(event);
   if (outcome.status !== 'error' || asRecord(event.data)?.reason === ACP_ACTION_REQUIRED_REASON) return null;
   return (
     classifyChildTaskTerminalFailure(event.data) ??
