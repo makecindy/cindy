@@ -191,6 +191,7 @@ function trackClose(transport: AcpLineTransport): {
     whenStopped,
     transport: {
       ...(transport.byokModelEffort ? { byokModelEffort: transport.byokModelEffort } : {}),
+      setSessionOpening: (opening) => transport.setSessionOpening?.(opening),
       write: (line) => transport.write(line),
       onLine: (listener) => transport.onLine(listener),
       onClose: (listener) => transport.onClose(listener),
