@@ -1,5 +1,6 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, SNAPSHOT_TASK_ACTIONS, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -775,19 +776,14 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
 const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Request an isolated checkout to continue the same user request. All snapshot checkout requests require user confirmation. '
-    + 'Call cindy_request_worktree with {} or purpose "task" for edits, builds, local tests or explicitly requested desktop actions the snapshot cannot perform (such as clicking a button in an open app). '
-    + 'No file edit or Git commit is required. Never use "task" to bypass external plugin or web tool restrictions. '
-    + 'A blocked Bash or other tool call alone does not mean this is an external read. '
-    + 'When the user explicitly requests an external read, try approved project queries first. Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". '
-    + 'Never bypass any denial. After success end this turn immediately without replying. Confirmation only prepares the checkout. Normal tool permissions and OS desktop permissions still apply.',
+  description: SNAPSHOT_CHECKOUT_DESCRIPTION,
   inputSchema: {
     type: 'object',
     properties: {
       purpose: {
         type: 'string',
         enum: ['task', 'external_read'],
-        description: 'Omit or use "task" for edits, builds, local tests or explicitly requested desktop actions the snapshot cannot perform. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
+        description: 'Omit or use "task" for ' + SNAPSHOT_TASK_ACTIONS + '. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
       },
     },
     additionalProperties: false,
@@ -10922,12 +10918,11 @@ assertRouteCurrent();
         success: false,
         contentItems: [{ type: 'inputText', text: SNAPSHOT_CHECKOUT_DENIED_TEXT }],
       });
-      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
-        return {
-          contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
-          success: false,
-        };
-      }
+      const unavailableTool = (): DynamicToolCallResponse => ({
+        success: false,
+        contentItems: [{ type: 'inputText', text: imQuery?.snapshot ? SNAPSHOT_CHECKOUT_HINT : 'Cindy Review does not allow dynamic tools.' }],
+      });
+      if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) return unavailableTool();
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) {
         if (snapshotRequestWorktree) return snapshotWorktreeDenied();
@@ -10952,9 +10947,8 @@ assertRouteCurrent();
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
-        if (!readIsActive() || params.namespace) {
-          return snapshotRequestWorktree && !params.namespace ? snapshotWorktreeDenied() : reviewReadDenied();
-        }
+        if (!readIsActive()) return snapshotRequestWorktree ? snapshotWorktreeDenied() : reviewReadDenied();
+        if (params.namespace) return imQuery?.snapshot ? unavailableTool() : reviewReadDenied();
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
@@ -11007,9 +11001,7 @@ assertRouteCurrent();
               requestId: 'project-checkout-' + randomUUID(),
               toolName: 'cindy_request_worktree',
               input: inputForApproval,
-              description: externalRead
-                ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
-                : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+              description: snapshotCheckoutConfirmation(externalRead),
             }, { turnId: params.turnId, serverRequestId: String(meta.requestId) });
             if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
               || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) {
@@ -11027,8 +11019,9 @@ assertRouteCurrent();
           return { success: true, contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare a worktree and continue the request.' }] };
         }
         const response = await callReviewReadTool(params.tool, params.arguments, opts.workingDir, reviewReadGrants);
-        return await gateServerRequestTurn(params.turnId, params.threadId) && readIsActive()
-          ? response : reviewReadDenied();
+        if (!await gateServerRequestTurn(params.turnId, params.threadId) || !readIsActive()) return reviewReadDenied();
+        return !response.success && imQuery?.snapshot && !REVIEW_READ_TOOLS.some(tool => tool.name === params.tool)
+          ? unavailableTool() : response;
       }
       const toolUseId = activeDynamicToolUseId(params);
       if (isAskUserDynamicTool(params)) {

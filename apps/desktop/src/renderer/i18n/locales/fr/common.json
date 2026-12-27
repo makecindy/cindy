@@ -20251,7 +20251,7 @@
       "setAsDefault": "Définir par défaut",
       "isolateOnDemand": "À la demande",
       "isolateNow": "Immédiatement",
-      "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
+      "onDemandHint": "Démarrez en lecture seule. Les modifications, compilations, tests, certaines requêtes et les actions sur le bureau peuvent nécessiter un espace de travail.",
       "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
       "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
       "globalDefault": "Réglage par défaut",
@@ -21057,7 +21057,7 @@
       "enablePlugin": "Activer le plugin",
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
-    "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
+    "worktreeCheckoutPending": "L’espace {{workspace}} est en attente d’extraction. La branche {{branch}} sera créée à l’extraction. L’instantané en lecture seule limite les appels aux extensions et les accès externes et bloque les actions sur le bureau. Demandez à Cindy d’extraire l’espace et de poursuivre ici. L’absence d’un outil ne permet pas de vérifier l’installation de l’extension, ses autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",

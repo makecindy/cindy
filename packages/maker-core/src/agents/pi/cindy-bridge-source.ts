@@ -1,3 +1,4 @@
+import { SNAPSHOT_TASK_ACTIONS } from '../shared/snapshot-checkout-text.js';
 import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL } from '../shared/project-query.js';
 import { isPiPlan } from './plan.js';
 import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
@@ -5395,6 +5396,10 @@ export default async function cindyBridge(piApi: any) {
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';
+  const snapshotCheckoutHint = 'The read-only snapshot limits plugin calls and web access and cannot control desktop apps. '
+    + 'Try approved project queries first for external reads. Call cindy_request_worktree with {} for ${SNAPSHOT_TASK_ACTIONS}, '
+    + 'or when the request requires local commands/scripts, local plugins or local MCP servers. No edit or Git commit is required. '
+    + 'Never bypass a denial or retry an empty remote lookup. Tool and OS desktop permissions still apply.';
   const imQueryEnabled = imWorktreeToken && (snapshotQuery || process.env.CINDY_PI_IM_QUERY_TOOLS === '1');
   if (imWorktreeToken) {
     pi.on('session_start', () => {
@@ -5420,7 +5425,9 @@ export default async function cindyBridge(piApi: any) {
     pi.registerTool({
       name: 'cindy_request_worktree',
       label: 'Request worktree',
-      description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+      description: snapshotQuery
+        ? snapshotCheckoutHint + ' After success end this turn immediately without replying. The host will continue the request in an isolated worktree.'
+        : 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
       execute: async (_id: string, params: unknown, signal: AbortSignal | undefined, _update: unknown, ctx: any) => {
         if (toolsDisabledForTurn() || !currentPermissionState().reviewOnly || signal?.aborted || !params
@@ -6504,6 +6511,7 @@ export default async function cindyBridge(piApi: any) {
           permission.reviewReadPaths,
         )
       ) return;
+      if (snapshotQuery && imWorktreeToken) return { block: true, reason: snapshotCheckoutHint };
       return {
         block: true,
         reason: 'Cindy Review only permits read-only access to this task and its explicit artifacts.',
