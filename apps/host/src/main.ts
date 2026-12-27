@@ -397,6 +397,7 @@ import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../.
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
 import { createHostPluginRuntime } from './plugins/runtime.js';
+import { mountHostPluginEvents } from './assembly/plugin-events.js';
 import { createHostPluginAutomationAccounts } from './assembly/plugin-automation-account.js';
 import { createHostPluginOneshotTextPorts } from './assembly/plugin-oneshot-text.js';
 import { createHostPluginCindyImagePorts } from './assembly/plugin-cindy-images.js';
@@ -2261,6 +2262,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   maintenanceLifecycle.registerPluginGateway(pluginGateway, getActiveDataOwnerPushStamp());
 
   const taskPlugins = plugins.taskPlugins;
+  const pluginEvents = mountHostPluginEvents(plugins, eventHub);
   warmRuntimePluginSettings();
   setGhostToolApprovalResolver(taskPlugins.resolveToolApproval);
   setRemoteGhostToolApprovalResolver(target => deviceLink?.remotePluginCallService.resolveRemoteToolApproval(target) ?? 'prompt-each-time');
@@ -2273,7 +2275,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       if (!agentGraph) throw new Error('Agent runtime is unavailable');
       return agentGraph.maker;
     },
-    pluginHost: taskPlugins, selection: runtimeSelection, log: hostLog,
+    pluginHost: taskPlugins, ...pluginEvents.task, selection: runtimeSelection, log: hostLog,
     readClaudeApiKey: () => currentGateway()?.credential ?? null,
     publish: event => {
       if (plugins?.taskPlugins !== taskPlugins || !toolOwnerCurrent()) return;
@@ -2388,7 +2390,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           taskRuntimePlugins?.forgetSession(id);
         return platformTools?.closeSession(id);
       },
-      toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
+      toolLifecycleControl: taskPlugins.ghostToolLifecycleControl, ...pluginEvents.engine,
       codexRuntime,
       sshCodex: hostSsh.codex,
       claudeProxy,
