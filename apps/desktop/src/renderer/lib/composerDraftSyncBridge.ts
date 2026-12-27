@@ -760,7 +760,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       sessionKey,
       text: hasText ? textDoc : null,
       updatedAt,
-      revision: lastRevisionByKey.get(hostRevisionKey(key, deviceId)) ?? 0,
+      revision:
+        dirty?.baseRevision !== undefined
+          ? dirty.baseRevision
+          : (lastRevisionByKey.get(hostRevisionKey(key, deviceId)) ?? 0),
       ...(dirty ? { dirtyText: true } : {}),
       ...(pendingClear
         ? {
@@ -2448,7 +2451,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           plain,
           richKey: JSON.stringify(snapshot.text ?? null),
           updatedAt: snapshot.updatedAt,
-          ...(snapshot.revision === 0 && lastRevisionByKey.get(revKey) === undefined ? { baseRevision: 0 } : {}),
+          baseRevision: snapshot.revision,
         });
       }
       const snapshotShowsText = Boolean(snapshot.text && (!snapshot.pendingClear || snapshot.dirtyText));
@@ -2544,7 +2547,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               plain,
               richKey: JSON.stringify(textDoc),
               updatedAt: item.updatedAt,
-              ...(lastRevisionByKey.get(revKey) === undefined ? { baseRevision: 0 } : {}),
+              baseRevision: lastRevisionByKey.get(revKey) ?? 0,
             });
             persistRemoteSnapshot(key, localKey, remoteDeviceId, remoteSessionKey);
             projectRemoteDraft(localKey, remoteDeviceId, textDoc, item.updatedAt);
@@ -2584,6 +2587,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             const dirty = dirtyRemoteTextByKey.get(key);
             if (dirty && event.clearedAt !== undefined && dirty.updatedAt > event.clearedAt) {
               lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, event.revision));
+              if (dirty.baseRevision !== undefined) {
+                dirty.baseRevision = Math.max(dirty.baseRevision, event.revision);
+              }
               localClearRevisionByKey.set(revKey, Math.max(localClearRevisionByKey.get(revKey) ?? 0, event.revision));
               rememberSyncedText(revKey, event.revision, '', 'null');
               persistRemoteSnapshot(key, sessionId, deviceId, event.sessionKey);
@@ -3458,7 +3464,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               remainingReconciliations.delete(entry);
             } else {
               listedDrafts.delete(entry.sessionKey);
-              if (!isLocalClearPending(revKey) && (queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key))) {
+              if (isLocalClearPending(revKey)) {
+                rejectedDraftDuringClear = true;
+              } else if (queuedLocalTextByKey.has(key) || dirtyRemoteTextByKey.has(key)) {
                 lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, setTextRes.revision));
               }
               if (setTextRes.clearedAt !== undefined) {
@@ -4000,7 +4008,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           return;
         }
       }
-      let baseRevision = lastRevisionByKey.get(revKey) ?? (target.kind === 'remote' ? edit.baseRevision : undefined);
+      let baseRevision =
+        target.kind === 'remote' && edit.baseRevision !== undefined
+          ? edit.baseRevision
+          : lastRevisionByKey.get(revKey);
       const editAtDispatch = localEdits.get(key) ?? 0;
       const remoteWriteAt = target.kind === 'remote'
         ? Math.max(updatedAt, displayedRecoveryByKey.get(key)?.updatedAt ?? 0)
@@ -4023,13 +4034,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (
         target.kind === 'remote' &&
         isClearEpochCurrent(key, clearEpochAtStart) &&
-        baseRevision === 0 &&
+        edit.baseRevision !== undefined &&
+        baseRevision !== undefined &&
         res &&
         !res.applied &&
         !res.draft &&
         res.clearedAt !== undefined &&
         updatedAt > res.clearedAt &&
-        res.revision > 0 &&
+        res.revision > baseRevision &&
         plain.trim().length > 0 &&
         !isRemoteDeviceUnsupported(target.deviceId)
       ) {
@@ -4052,7 +4064,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
               revKey,
               Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision, res.draft?.revision ?? 0),
             );
-          } else if (res.draft) {
+          } else {
             rejectedDraftDuringClear = true;
           }
         }

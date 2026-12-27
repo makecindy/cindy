@@ -2151,7 +2151,7 @@ describe('composerDraftSyncBridge', () => {
           op: 'setText',
           sessionKey,
           text: 'recovered unsent edit',
-          baseRevision: 5,
+          baseRevision: 0,
         }),
       ]);
       expect(activeText.get(sessionKey)).toEqual(recovered);
@@ -12369,6 +12369,261 @@ describe('composerDraftSyncBridge', () => {
         expect(seenSetText).toEqual([{ baseRevision: 0, text: 'new unsent edit' }]);
         expect(activeAttachments.get(sessionKey)?.map((item) => item.id)).toEqual([file.id]);
         expect(hostDraft?.attachments.map((item) => item.id)).toEqual([file.id]);
+      }
+    },
+  );
+
+  it.each([
+    'deferred-get-then-flush',
+    'deferred-get-then-offline-restart',
+  ] as const)(
+    'preserves recovery baseRevision 0 after a deferred remote GET of a newer draft: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const deviceId = 'mac-mini';
+      const sessionKey = `remote-deferred-get-recovery-${mode}`;
+      const now = Date.now();
+      const recoveredUpdatedAt = now - 5_000;
+      const recoveredDoc = plainTextToComposerDocument('stale deferred recovery text');
+      const newerRemoteDoc = plainTextToComposerDocument('newer remote draft text');
+      expect(writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + sessionKey, {
+        v: 1,
+        text: recoveredDoc,
+        updatedAt: recoveredUpdatedAt,
+        missingHostHandler: true,
+      })).toBe(true);
+
+      let remoteDraft: ComposerDraftRecord = {
+        sessionKey,
+        text: 'newer remote draft text',
+        richDoc: newerRemoteDoc as Record<string, unknown>,
+        richDocText: 'newer remote draft text',
+        attachments: [],
+        revision: 5,
+        updatedAt: now - 1_000,
+      };
+      let remoteRevision = remoteDraft.revision;
+      let allowMutate = mode === 'deferred-get-then-flush';
+      const seenSetText: Array<{ baseRevision?: number; text: string; updatedAt?: number }> = [];
+
+      remoteInvoke.mockImplementation(async (_device: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return {
+            draft: remoteDraft,
+            revision: remoteRevision,
+          };
+        }
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          if (!allowMutate) {
+            throw new Error('Peer offline');
+          }
+          const mutation = args[0] as ComposerDraftMutation;
+          if (mutation.op === 'setText') {
+            seenSetText.push({
+              baseRevision: mutation.baseRevision,
+              text: mutation.text,
+              updatedAt: mutation.updatedAt,
+            });
+            const stale =
+              mutation.baseRevision !== undefined &&
+              mutation.baseRevision < remoteDraft.revision &&
+              (mutation.updatedAt ?? now) < remoteDraft.updatedAt;
+            if (stale) {
+              return { applied: false, draft: remoteDraft, revision: remoteDraft.revision };
+            }
+            remoteRevision += 1;
+            remoteDraft = {
+              ...remoteDraft,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              revision: remoteRevision,
+              updatedAt: Math.max(remoteDraft.updatedAt, mutation.updatedAt ?? now),
+            };
+            return { applied: true, draft: remoteDraft, revision: remoteRevision };
+          }
+        }
+        return { applied: false, draft: remoteDraft, revision: remoteRevision };
+      });
+
+      let resolvedRemote: string | null = null;
+      const firstBridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? resolvedRemote : null),
+      });
+      await firstBridge.hydrateOwner(ownerId, ownerPrefix);
+      await firstBridge.syncRemoteDraft(deviceId, sessionKey);
+
+      resolvedRemote = deviceId;
+      firstBridge.resumeLegacyDrafts();
+
+      let activeBridge = firstBridge;
+      if (mode === 'deferred-get-then-offline-restart') {
+        await firstBridge.syncRemoteDraft(deviceId, sessionKey);
+        firstBridge.resetForTest();
+        bridges.delete(firstBridge);
+        activeText.clear();
+        allowMutate = true;
+        activeBridge = createBridge({
+          isKnownLocalSession: () => false,
+          resolveRemoteSessionDeviceId: (sid) => (sid === sessionKey ? deviceId : null),
+        });
+        await activeBridge.hydrateOwner(ownerId, ownerPrefix);
+      }
+
+      await activeBridge.syncRemoteDraft(deviceId, sessionKey);
+      await vi.waitFor(() => {
+        expect(seenSetText).toEqual([
+          { baseRevision: 0, text: 'stale deferred recovery text', updatedAt: recoveredUpdatedAt },
+        ]);
+      });
+      expect(remoteDraft.text).toBe('newer remote draft text');
+      expect(activeText.get(sessionKey)).toEqual(newerRemoteDoc);
+      expect(readMissingHostDrafts(ownerPrefix)).toEqual([]);
+      expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toMatchObject([
+        {
+          localKey: sessionKey,
+          snapshot: {
+            deviceId,
+            sessionKey,
+            revision: 5,
+            text: newerRemoteDoc,
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each(['push-text', 'reconcile'] as const)(
+    'guards waiting local clears with baseRevision 0 after null-draft write rejections: %s',
+    async (mode) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const sessionKey = `null-draft-reject-waiting-clear-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const baseNow = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 100);
+      try {
+        const peerDoc = plainTextToComposerDocument('peer newer after tombstone');
+        const peerDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: 'peer newer after tombstone',
+          richDoc: peerDoc,
+          richDocText: 'peer newer after tombstone',
+          attachments: [],
+          revision: 4,
+          updatedAt: baseNow + 500,
+        };
+        const file = hostImage();
+        const attachmentOnlyDraft: ComposerDraftRecord = {
+          sessionKey,
+          text: '',
+          attachments: [file],
+          revision: 1,
+          updatedAt: baseNow,
+        };
+        if (mode === 'reconcile') {
+          expect(writePersistedComposerDraft(key, plainTextToComposerDocument('legacy body'), baseNow - 1_000)).toBe(true);
+        }
+
+        let hostDraft: ComposerDraftRecord | null = null;
+        let hostRevision = 3;
+        let releaseList!: () => void;
+        if (mode === 'push-text') {
+          localList.mockImplementationOnce(
+            () =>
+              new Promise((resolve) => {
+                releaseList = () =>
+                  resolve({
+                    revision: hostRevision,
+                    drafts: hostDraft ? [hostDraft] : [],
+                    clearedBySessionKey: {},
+                  });
+              }),
+          );
+        } else {
+          localList.mockImplementation(async () => ({
+            revision: 1,
+            drafts: [attachmentOnlyDraft],
+            clearedBySessionKey: {},
+          }));
+        }
+
+        let resolveSetText!: () => void;
+        const seenMutations: ComposerDraftMutation[] = [];
+        localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+          seenMutations.push(mutation);
+          if (mutation.op === 'importLegacy') {
+            return { applied: false, draft: null, revision: 1 };
+          }
+          if (mutation.op === 'setText') {
+            return await new Promise<ComposerDraftMutateResult>((resolve) => {
+              resolveSetText = () => {
+                hostDraft = peerDraft;
+                hostRevision = peerDraft.revision;
+                resolve({
+                  applied: false,
+                  draft: null,
+                  revision: 3,
+                  clearedAt: baseNow + 150,
+                });
+              };
+            });
+          }
+          if (mutation.op === 'clear') {
+            const incomingAt = mutation.updatedAt ?? baseNow + 200;
+            if (hostDraft) {
+              const baseOk = mutation.baseRevision === undefined || mutation.baseRevision >= hostDraft.revision;
+              if (!baseOk && incomingAt < hostDraft.updatedAt) {
+                return { applied: false, revision: hostDraft.revision, draft: hostDraft };
+              }
+            }
+            hostRevision += 1;
+            hostDraft = null;
+            return { applied: true, revision: hostRevision, draft: null, clearedAt: incomingAt };
+          }
+          return { applied: true, draft: hostDraft, revision: hostRevision };
+        });
+
+        const bridge = createBridge({
+          isKnownLocalSession: (sid) => sid === sessionKey,
+          resolveRemoteSessionDeviceId: () => null,
+        });
+        const hydrating = bridge.hydrateOwner(ownerId, ownerPrefix);
+
+        let writing: Promise<void> | undefined;
+        if (mode === 'push-text') {
+          const localEdit = plainTextToComposerDocument('stale cold-start edit');
+          activeText.set(sessionKey, localEdit);
+          bridge.stageLocalTextEdit(sessionKey, localEdit);
+          writing = bridge.pushText(sessionKey, localEdit);
+        }
+
+        await vi.waitFor(() => {
+          expect(seenMutations.some((item) => item.op === 'setText')).toBe(true);
+        });
+
+        nowSpy.mockReturnValue(baseNow + 200);
+        activeText.delete(sessionKey);
+        const clearing = bridge.pushClear(sessionKey, 'manual');
+        await Promise.resolve();
+        expect(seenMutations.some((item) => item.op === 'clear')).toBe(false);
+
+        resolveSetText();
+        if (mode === 'push-text') {
+          await Promise.all([writing, clearing]);
+          releaseList();
+          await hydrating;
+        } else {
+          await Promise.all([hydrating, clearing]);
+        }
+
+        const clearMutation = seenMutations.find((item) => item.op === 'clear');
+        expect(clearMutation).toMatchObject({ op: 'clear', baseRevision: 0, reason: 'manual' });
+        expect(hostDraft).toEqual(peerDraft);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('peer newer after tombstone');
+      } finally {
+        nowSpy.mockRestore();
       }
     },
   );
