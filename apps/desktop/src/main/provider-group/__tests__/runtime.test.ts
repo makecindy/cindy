@@ -3,7 +3,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type ProviderGroupConfig } from '../../../shared/providerGroup.js';
-import { handleProviderMetadataSourcePush, invalidateProviderMetadataContinuity } from '../../device-link/providerMetadataContinuity.js';
+import { handleProviderMetadataSourcePush } from '../../device-link/providerMetadataContinuity.js';
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
