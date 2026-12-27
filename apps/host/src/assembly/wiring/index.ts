@@ -1,3 +1,4 @@
+import { wireDeviceMediaSource } from '../device-media.js';
 import { wireAccountRestoredNotice, type AccountRestoredNoticeServices } from './account-restored-notice.js';
 import { wireAccountsCompanions, type AccountsCompanionsServices } from './accounts-companions.js';
 import { wireAnalytics, type AnalyticsServices } from './analytics.js';
@@ -104,6 +105,7 @@ type HostWiringServices =
   & WorkspaceMaintenanceServices;
 
 export function hostAssemblySources(ports: HostWiringServices): HostAssemblySources {
+  wireDeviceMediaSource(ports);
   return {
     ...wireGroupChat(ports),
     ...wireSessions(ports),
