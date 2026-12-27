@@ -1528,6 +1528,7 @@ var cindyMail = (function () {
           if (attachmentCidPattern && typeof edit.fields.bodyHtml === 'string')
             edit.fields.bodyHtml = edit.fields.bodyHtml.replace(attachmentCidPattern, '');
           const currentError = edit.error;
+          await showMailDraft({ callId: record.callId }, selected, edit.readBack, currentError.message, key, edit.fields, true, false, undefined, () => liveForAttachment(), copy);
           return { ok: false, execution: currentError.execution || 'not_executed', message: currentError.message || copy.failed };
         }
         if (!(edit.additions || []).includes(message.mailAttachment) && !edit.savedAttachments?.has(message.mailAttachment))
