@@ -3323,6 +3323,26 @@ describe('plugin engine account pool', () => {
     ]));
   });
 
+  it('shows a truncated quota report but does not let it clear a cooldown', async () => {
+    const now = Date.now();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.cooling = { [ENGINE]: { [A]: { 'model:gemini-4-neon': now + 86_400_000 } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const complete = {
+      updatedAt: now + 1_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
+    };
+    const truncated = { ...complete, windowsTruncated: true as const };
+    h.usage.set(A, truncated);
+    const view = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(view.accounts.find(account => account.id === A)?.usage?.plugin).toEqual(truncated);
+    expect(h.clearCooling).not.toHaveBeenCalled();
+
+    h.usage.set(A, complete);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+  });
+
   it('invalidates cached quota on sign-out without resetting backoff on repeated signed-out reads', async () => {
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
     h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
@@ -4065,7 +4085,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
     expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
   });
 
-  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'truncated windows', 'oversized pool'])(
     'preserves per-model cooling for %s', async scenario => {
       const now = Date.now();
       const resetsAt = now + 3_600_000;
@@ -4075,7 +4095,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
       const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
       if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
       const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
-      await hitLimit({ updatedAt: now, windows }, reset, key);
+      await hitLimit({ updatedAt: now, windows, ...(scenario === 'truncated windows' ? { windowsTruncated: true as const } : {}) }, reset, key);
       expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
       expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
     },

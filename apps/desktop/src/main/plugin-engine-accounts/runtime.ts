@@ -946,7 +946,7 @@ function sharedGeminiCoolingScopes(
   resetAt: number | null,
   now: number,
 ): string[] {
-  if (!scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
+  if (usage?.windowsTruncated || !scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
     || !isAntigravityProviderId(pluginEngineProviderId(engineKey))) return [];
   const model = scope.slice('model:'.length);
   const matches = usage?.windows?.filter(window => window.resetsAt === resetAt && window.models?.includes(model));
@@ -1013,6 +1013,7 @@ function reconcileCoolingWithUsage(
   usage: GhostHarnessUsage,
   now: number,
 ): void {
+  if (usage.windowsTruncated) return;
   const key = accountKey(engineKey, accountId);
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
