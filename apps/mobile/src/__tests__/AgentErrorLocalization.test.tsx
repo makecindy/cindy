@@ -72,6 +72,9 @@ it('preserves explicit Codex model access denial in live and saved errors', asyn
   expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   expect(localizeUnclassifiedAgentError(message)).toBe(expected);
   expect(remoteActionErrorI18nKey(message)).toBe('session.tail.modelAccessDenied');
+  expect(describeRemoteError(error)).toBe(expected);
+  expect(humanizeRemoteError(message)).toBe(expected);
+  expect(humanizeOutboxFailureError(error)).toBe(expected);
   expect(localizeUnclassifiedAgentError('[MODEL_SELECTION_UNAVAILABLE] HTTP 403: Forbidden'))
     .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
 });
