@@ -83,18 +83,15 @@ export function historySnapshotAgedOutAnchor(
   const sentAt = Date.parse(anchor.createdAt);
   if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
   const leaves = historyViewLeaves(historyLoadedItems(snapshot));
-  const first = leaves.find(item => item.type === 'messages' && item.messages.length > 0);
+  const first = leaves.find(item => item.type === 'messages'
+    ? item.messages.length > 0
+    : Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0);
+  if (first?.type === 'work') return sentAt < first.summary.startedAtMs;
   const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
-  if (oldest) {
-    if (!Number.isFinite(oldest.rowid)) return false;
-    const oldestAt = Date.parse(oldest.createdAt);
-    return Number.isFinite(oldestAt)
-      && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
-  }
-  const firstWork = leaves.find(
-    item => item.type === 'work' && Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0,
-  );
-  return firstWork?.type === 'work' && sentAt < firstWork.summary.startedAtMs;
+  if (!oldest || !Number.isFinite(oldest.rowid)) return false;
+  const oldestAt = Date.parse(oldest.createdAt);
+  return Number.isFinite(oldestAt)
+    && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
 }
 
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;

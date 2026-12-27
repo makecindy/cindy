@@ -11,7 +11,7 @@ import {
   mergeHistoryPrefetchRequest,
 } from '../historyViewPrefetch.js';
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
-import { HISTORY_VIEW_GAP_MAX_PAGES, readContinuousHistoryPage, type HistoryMessageSource, type HistoryViewItem, type HistoryViewPage, type HistoryWorkSummary } from '../historyView.js';
+import { HISTORY_VIEW_GAP_MAX_PAGES, historyDetailRevision, readContinuousHistoryPage, type HistoryMessageSource, type HistoryViewItem, type HistoryViewPage, type HistoryWorkSummary } from '../historyView.js';
 
 const summary = (key: string, revision: string, endedAtMs = 0): HistoryWorkSummary => ({
   key, firstMessageId: `${key}-first`, lastMessageId: `${key}-last`, startedAtMs: 0, endedAtMs,
@@ -1101,6 +1101,32 @@ describe('history read ahead', () => {
       await vi.waitFor(() => expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true));
       expect(detailReads).toHaveBeenCalled();
       expect(release).toBeDefined();
+    });
+
+    it('brings back opened work and its details when cached history joins after the newest page', async () => {
+      let restore!: (snapshot: HistoryViewSnapshot<HistoryMessageSource>) => void;
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        refreshOnResume: false,
+        maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+        publishLatestBeforeGap: true,
+        fallbackOnGapError: true,
+        page: async (before) => before ? new Promise(() => undefined)
+          : { version: 1, items: [timedWork(9)], hasMore: true, nextCursor: '9' },
+        details: vi.fn(async () => ({ version: 1 as const, messages: [], hasMore: false, nextCursor: null })),
+        expanded: vi.fn(async () => undefined),
+      });
+      const restoring = controller.restoreCachedView(() => new Promise((resolve) => { restore = resolve; }));
+      await controller.refresh();
+      const opened = timedWork(1);
+      const revision = historyDetailRevision((opened as { summary: HistoryWorkSummary }).summary);
+      restore({
+        ...cached([opened, timedWork(2)]),
+        details: new Map([['w-1', { messages: [], revision, lastMessageId: 'x', loading: false, complete: true, error: null }]]),
+        expanded: new Set(['w-1']),
+      });
+      await restoring;
+      expect(controller.getSnapshot().details.get('w-1')?.complete).toBe(true);
+      expect(controller.getSnapshot().expanded.has('w-1')).toBe(true);
     });
 
     it('keeps both windows when the newest page jumps ahead again', async () => {

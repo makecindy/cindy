@@ -391,6 +391,14 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       fetchedPages: 0, seenCursors: new Set(), failedAttempts: 0, paused: false,
       awaitingLatest: false,
     }, undefined, false);
+    const retained = this.pendingGap?.windows.flatMap((window) => window.items) ?? [];
+    const details = this.mergePriorDetails(retained, cached.details);
+    const present = new Set(historyWorkSummaries(retained).map((summary) => summary.key));
+    const restoredExpanded = [...cached.expanded].filter((key) => present.has(key) && !this.state.expanded.has(key));
+    if (details !== this.state.details || restoredExpanded.length) {
+      this.publish({ details, ...(restoredExpanded.length
+        ? { expanded: new Set([...this.state.expanded, ...restoredExpanded]) } : {}) });
+    }
     void this.runGapBridge(this.generation);
   }
 

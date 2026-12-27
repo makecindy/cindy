@@ -47,7 +47,7 @@ function coversMessage(
   anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
 ): boolean {
   if (!snapshot.ready) return false;
-  const leaves = historyViewLeaves(snapshot.items);
+  const leaves = historyViewLeaves(historyLoadedItems(snapshot));
   if (leaves.some(item => item.type === 'messages'
     && item.messages.some(row => row.role === 'user' && row.clientId === clientId))) return true;
   return historySnapshotAgedOutAnchor(snapshot, anchor);

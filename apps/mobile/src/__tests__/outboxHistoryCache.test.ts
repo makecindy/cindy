@@ -354,6 +354,25 @@ describe('outbox to offline history handoff', () => {
     expect(historySnapshotAgedOutAnchor(snapshot as never, inside)).toBe(false);
     expect(historySnapshotAgedOutAnchor(snapshot as never, before)).toBe(true);
   });
+  it('finishes the cache handoff for a send held in an earlier window, and keeps one that lies after earlier work', async () => {
+    state.rows = [];
+    const { entry } = await opened([row('latest', 20)]);
+    const base = entry.view.getSnapshot();
+    const messages = (id: string, n: number) => ({ type: 'messages' as const, key: id, messages: [row(id, n)] });
+    const startedAtMs = row('w', 4).createdAt;
+    const work = { type: 'work' as const, key: 'w', summary: { key: 'w', firstMessageId: 'a', lastMessageId: 'b', startedAtMs: Date.parse(startedAtMs),
+      endedAtMs: Date.parse(startedAtMs) + 1000, isStreaming: false, messageCount: 1, toolCount: 1, revision: 'r' } };
+    const withWindow = (windowItems: unknown[]) => ({ ...base, earlier: { windows: [{ items: windowItems, hasMore: true, nextCursor: 'c' }], loading: false } });
+    const held = withWindow([messages('sent', 5)]);
+    const inWindow = { createdAt: row('sent', 5).createdAt, rowid: 5 };
+    vi.spyOn(entry.view, 'getSnapshot').mockReturnValue(held as never);
+    expect(historySnapshotAgedOutAnchor(held as never, inWindow)).toBe(false);
+    expect(await cacheOutboxHistory('d', 's', 'sent', () => true, inWindow)).toBe(true);
+    expect(await cacheOutboxHistory('d', 's', 'other', () => true, { createdAt: row('other', 6).createdAt, rowid: 6 })).toBe(false);
+    const afterWork = { createdAt: row('sent', 6).createdAt, rowid: 6 };
+    expect(historySnapshotAgedOutAnchor(withWindow([work, messages('later', 9)]) as never, afterWork)).toBe(false);
+    expect(historySnapshotAgedOutAnchor(withWindow([work, messages('later', 9)]) as never, { createdAt: row('s', 1).createdAt, rowid: 1 })).toBe(true);
+  });
   it('recognizes an aged-out send against a work-only snapshot strictly newer than its anchor', async () => {
     state.rows = [];
     const { entry } = await opened([
