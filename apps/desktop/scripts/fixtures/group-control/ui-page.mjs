@@ -81,6 +81,10 @@ export default {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
     },
+    'topic-send-status': {
+      about: 'A topic retains its title and body while sending, after failure, on retry and when the receipt arrives',
+      data: { ...base, sidebar: false, topicMode: 'open', sendStatus: true },
+    },
     'composer-lists': {
       about: 'Group lists recognize markers, continue and exit on Shift+Enter, and roundtrip through plain-text copy and paste',
       data: { ...base, sidebar: false },
@@ -859,6 +863,42 @@ export default {
         Math.round(p.getBoundingClientRect().top - ps[i].getBoundingClientRect().bottom)));
       assert.ok(gaps[0] > 0 && gaps[1] >= 2 * gaps[0] - 1, String(gaps));
       await ui.capture('sent');
+      return;
+    }
+    if (ui.case === 'topic-send-status') {
+      const title = '新版本回访安排';
+      const content = '周五下午三点讨论试用反馈。';
+      const timeline = page.getByTestId('bot-group-timeline');
+      const row = timeline.locator('[data-bot-group-message-id]').filter({ hasText: content });
+      const outbox = timeline.getByTestId('bot-group-outbox');
+      const receipt = result => page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture-send-receipt', { detail })), result);
+      const checkTitle = async state => {
+        await row.waitFor();
+        await ui.capture(state, { locator: row });
+        assert.deepEqual(await row.getByTestId('bot-group-topic-title').allTextContents(), [title], state);
+      };
+      await page.getByTestId('bot-group-new-topic-button').click();
+      const titleInput = page.getByTestId('bot-group-topic-title-input');
+      const body = page.getByRole('textbox', { name: await ui.t('bots.groupChat.composer.label'), exact: true });
+      await page.waitForFunction(el => el === document.activeElement, await body.elementHandle());
+      await titleInput.fill(title);
+      await body.fill(content);
+      assert.equal(await titleInput.inputValue(), title);
+      await page.getByRole('button', { name: await ui.t('bots.send'), exact: true }).click();
+      await outbox.waitFor();
+      await checkTitle('pending-topic');
+      await page.getByTestId('bot-group-new-topic-button').click();
+      await titleInput.fill('下一条草稿');
+      await receipt('failed');
+      await outbox.getByRole('alert').waitFor();
+      await checkTitle('failed-topic');
+      await outbox.getByRole('button', { name: await ui.t('bots.retry'), exact: true }).click();
+      await outbox.getByRole('alert').waitFor({ state: 'detached' });
+      await checkTitle('retry-topic');
+      await receipt('ok');
+      await outbox.waitFor({ state: 'detached' });
+      await checkTitle('sent-topic');
+      assert.equal(await titleInput.inputValue(), '下一条草稿');
       return;
     }
     if (ui.case === 'send-status') {

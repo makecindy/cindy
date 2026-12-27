@@ -1149,7 +1149,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
-          clientId: entry.input.clientId, text: entry.input.text, mentions: entry.input.mentions,
+          clientId: entry.input.clientId, text: entry.input.text, title: entry.input.title, mentions: entry.input.mentions,
           attachments: [...entry.attachments], quote: entry.quote ?? null,
           createdAt: entry.createdAt, afterSequence: entry.after,
         }), outbox: entry, ...(blockedIds.has(entry.input.clientId) ? { outboxBlocked: true as const } : {}) };

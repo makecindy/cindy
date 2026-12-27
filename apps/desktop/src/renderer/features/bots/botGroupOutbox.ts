@@ -1029,6 +1029,7 @@ export function projectBotGroupOutbox(
         message.sequence > baseline &&
         !claimedIds.has(message.id) &&
         message.content.trim() === entry.input.text &&
+        (message.title ?? '') === (entry.input.title ?? '') &&
         message.attachments.length === entry.files.length,
     );
     if (copy) replaced(copy.id, entry);

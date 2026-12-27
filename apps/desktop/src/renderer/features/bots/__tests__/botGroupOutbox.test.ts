@@ -232,6 +232,30 @@ describe('botGroupOutbox', () => {
     expect(getBotGroupOutbox('g1')).toEqual([]);
   });
 
+  it.each([
+    ['明天交付', '下周交付'],
+    ['明天交付', undefined],
+    ['明天交付', null],
+    [undefined, '下周交付'],
+  ])('keeps a pending topic titled %s when an earlier echo with the same body is titled %s', async (title, otherTitle) => {
+    const pending = deferred();
+    mocks.send.mockReturnValueOnce(pending.promise);
+    noteBotGroupTimeline('g1', [], beginBotGroupTimelineRead());
+    enqueueBotGroupSend(draft({ title }));
+    await flush();
+
+    const other = msg({ id: 'other', sequence: 1, content: '你好', title: otherTitle });
+    const own = msg({ id: 'own', sequence: 2, content: '你好', title });
+    expect(visible('g1', [other])).toEqual(['c1:sending']);
+    const projection = projectBotGroupOutbox(getBotGroupOutbox('g1'), [other, own], []);
+    expect([...projection.replacements]).toEqual([['own', 'c1']]);
+    expect(projection.pending).toHaveLength(0);
+
+    pending.resolve({ ok: true, messageId: 'own' });
+    await flush();
+    expect(visible('g1', [{ ...own, title: otherTitle }])).toEqual([]);
+  });
+
   it('never lets a re-read hide a message that is not the one in flight', async () => {
     const first = deferred();
     const second = deferred();
