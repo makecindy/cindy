@@ -2,6 +2,7 @@ import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { parseProviderAccountUsage, parseProviderAccountUsageQuery, type ProviderAccountQuotaResult } from '../../../desktop/src/shared/providerAccountQuota.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { recordQuotaFailure } from '../provider-quota-diagnostics.js';
 import { createSubscriptionPoolQuotaReader } from '../subscription-pool-quota.js';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
 
@@ -75,6 +76,7 @@ export function subscriptionPoolQuotaIpcBindings(
       } catch (error) {
         assertCurrent(ctx);
         if (isIpcError(error)) throw error;
+        recordQuotaFailure('binding', error);
         throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'Could not read subscription accounts');
       }
       assertCurrent(ctx);
