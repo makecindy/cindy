@@ -10470,7 +10470,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
     it('stops typing once when send is rejected', async () => {
       const { adapter, setTyping } = makeTypingAdapter();
-      const harness = createSessionHarness(async () => ({ accepted: false, reason: 'send_rejected' }), SESSION_ID);
+      const harness = createSessionHarness(async () => ({ accepted: false, reason: 'provider-rejected-before-dispatch' }), SESSION_ID);
       mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
       const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
       try {
