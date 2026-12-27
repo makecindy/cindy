@@ -19,6 +19,7 @@ import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import type { CatastrophicDeleteShell } from '@cindy/maker-core';
 import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
+import { localStartEnvironment } from './execServerEnvironment';
 import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
@@ -73,6 +74,7 @@ interface Connection {
   readsByMethod: Map<string, number>;
   lastReadStallLogAt: Map<string, number>;
   child: ChildProcessWithoutNullStreams;
+  env: NodeJS.ProcessEnv;
   buffer: string;
   closed: boolean;
   queue?: Promise<void>;
@@ -517,6 +519,7 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
 
 export class ExecServerRelay {
   private readonly connections = new Map<string, Connection>();
+  private droppedVariablesLogged = false;
   private outbox: RemoteAgentPushFrame[] = [];
   private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
@@ -604,6 +607,7 @@ export class ExecServerRelay {
     const connection: Connection = {
       abort: new AbortController(),
       child,
+      env,
       buffer: '',
       closed: false,
       processes: new Set(),
@@ -696,6 +700,7 @@ export class ExecServerRelay {
           message.params = splitBatch.params;
         } else {
           message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+          if (message.method === 'process/start') message.params = this.startParams(connection, message.params);
         }
       } catch (error) {
         if (!(error instanceof ExecutorPathError)) throw error;
@@ -731,6 +736,15 @@ export class ExecServerRelay {
       return;
     }
     connection.child.stdin.write(line());
+  }
+
+  private startParams(connection: Connection, params: unknown): Record<string, unknown> {
+    const start = localStartEnvironment(params, connection.env);
+    if (start.dropped > 0 && !this.droppedVariablesLogged) {
+      this.droppedVariablesLogged = true;
+      this.deps.log?.warn('remote agent: exec-server start variables not applied', { dropped: start.dropped });
+    }
+    return start.params;
   }
 
   private trackRead(connection: Connection, id: unknown, method: string): PendingRead | undefined {
