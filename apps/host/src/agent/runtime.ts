@@ -1,3 +1,4 @@
+import { withServicePath } from '../service-path.js';
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
@@ -100,6 +101,7 @@ import { createDesktopInputShellGuardEvaluator } from '../../../desktop/src/main
 import { createMacosHeadlessChromeShellGuardEvaluator } from '../../../desktop/src/main/maker-host/claude-hooks/macos-headless-chrome-shell-guard-hook.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
 import { createCommandConcurrencyGate } from '../../../desktop/src/main/maker-host/command-concurrency-gate.js';
+import { heavyCommandLimit } from '../../../desktop/src/main/maker-host/cpu-pressure.js';
 import { captureKnownFileBefore, noteOpaqueTurnChange, recordKnownFilePreimage } from '../../../desktop/src/main/turn-change-set/store.js';
 import { isCurrentCodexImport, readCodexHistoryHasProductPrompt, writeCodexHistoryHasProductPrompt } from '../../../desktop/src/main/maker-host/session-storage.js';
 import { buildPiRuntimeConfig, claudeUpstreamEndpoint, createAgentRuntimeConfigs } from '../../../desktop/src/main/maker-host/runtimeConfigsCore.js';
@@ -149,6 +151,8 @@ export interface HostAgentGraphOptions {
   makerMemory?: MakerMemoryManager;
   mcpProviders?: NonNullable<AgentDeps['mcpProviders']>;
   companion?: ReturnType<typeof createHostCompanionStart>;
+  resolveSessionEnvironment?: AgentDeps['resolveSessionEnvironment'];
+  servicePath?: Promise<void>;
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
@@ -717,7 +721,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   }) : null;
   const piModelResolvers = createPiModelResolvers({ getCatalog: getActiveCatalog, resolveContextProviderId: resolveModelContextProviderId });
   const commandConcurrencyGate = createCommandConcurrencyGate({
-    readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
+    readMaxConcurrent: () => {
+      const { maxConcurrentCommands: total, capToolchainThreads } = readAgentResourceSettings();
+      return { total, heavy: heavyCommandLimit(total, capToolchainThreads) };
+    },
     log: LOGGER.child('command-gate'),
   });
   const claudeCommandGate: ClaudeCommandGateAdapter = {
@@ -747,7 +754,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
     claudeHooks: undefined,
     claudeCommandGate,
-    auth: withClaudeSkillPreparation(claudeAuth, options.sharedGlobalSkills),
+    auth: withServicePath(withClaudeSkillPreparation(claudeAuth, options.sharedGlobalSkills), options.servicePath),
     runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
       { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
     binaryPath: options.binaryPath,
@@ -781,7 +788,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getRemoteAgentFileOps: undefined,
     remoteCcQueryFactory: undefined,
     resolveRemoteClaudeRoute: undefined,
-    resolveSessionEnvironment: undefined,
+    resolveSessionEnvironment: options.resolveSessionEnvironment,
     scanLocalCustomizations: undefined,
   })) : null;
   const codexRuntimePorts = options.codexRuntime?.deps ?? {
@@ -803,7 +810,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_PI_READS,
         ...PORTS_ONLY_CLAUDE_AND_PI_READ,
-        auth: codexAuth,
+        auth: withServicePath(codexAuth, options.servicePath),
         ...options.mcpRuntime.codexDeps,
         ...codexRuntimePorts,
         isCurrentCodexImport: input => isCurrentCodexImport(path.join(options.userDataDir, 'codex-home'), input),
@@ -851,7 +858,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         getRemoteCodexTransport: options.sshCodex?.getRemoteCodexTransport,
         prepareCodexHostToolCatalog: undefined,
         prepareCodexSkills: undefined,
-        resolveSessionEnvironment: undefined,
+        resolveSessionEnvironment: options.resolveSessionEnvironment,
         scanLocalCustomizations: undefined,
       }))
     : null;
@@ -880,7 +887,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         ...PORTS_ONLY_CLAUDE_READS,
         ...PORTS_ONLY_CODEX_READS,
         ...PORTS_ONLY_CLAUDE_AND_CODEX_READ,
-        auth: piAuth,
+        auth: withServicePath(piAuth, options.servicePath),
         getLocalPiHttpsProxy: async env => hasProxyEnvConfig(env)
           ? undefined
           : ensureCliProxyBridge(resolveHostOutboundProxy),
@@ -974,7 +981,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         remotePiSkipMcpBridge: undefined,
         resolveRemotePiBinaryPath: undefined,
         resolvePiProjectTrustInput: undefined,
-        resolveSessionEnvironment: undefined,
+        resolveSessionEnvironment: options.resolveSessionEnvironment,
         scanLocalCustomizations: undefined,
       }))
     : null;
