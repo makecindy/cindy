@@ -20,6 +20,12 @@ If you already have sessions in other AI coding tools on this computer, Session 
 - Tick individual sessions or a whole project group, then click **Import**. Progress runs in the background so you can leave the page and return anytime.
 - **Continuation harness:** Claude Code, Codex, and Pi continue natively; Antigravity and DeepSeek sessions prefer their matching local ACP plugin engine when installed and enabled; other tools continue with your selected local plugin engine or built-in harness via a structured handoff.
 
+**Continuing a terminal session from a phone:**
+
+- On the computer’s details page, open **Import from Other Tools > Continue from Terminal** and link a project. This optional view shows up to 100 recent Codex CLI and Claude Code sessions, including earlier imports. Tap **Scan Again** to refresh or **Unlink project** to forget it on this phone.
+- Tap a session to preview up to 8 recent text messages. Stop the task in the terminal before creating a copy. Both sessions use the same working folder.
+- If the terminal changes, scan again. Opening an existing Cindy task preserves its own history. Continuing from updated terminal history creates a separate task.
+
 **Importing a shared session (.cshare):**
 
 - Click **Import from .cshare…** on the same page, or drag a `.cshare` file onto the Cindy window.

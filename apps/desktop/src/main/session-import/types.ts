@@ -67,6 +67,7 @@ export interface NormalizedMessage {
 }
 
 export interface ReadContext {
+  independentCopy?: boolean;
   cindySessionId: string;
   nativeSessionId?: string;
   signal?: AbortSignal;

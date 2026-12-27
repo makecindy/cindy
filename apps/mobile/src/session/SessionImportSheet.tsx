@@ -23,6 +23,7 @@ import {
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction, SESSION_IMPORT_REMOTE_COLLECTION, SESSION_IMPORT_REMOTE_PRIMITIVES } from '@/device-link/remoteResources';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { TerminalRelay } from './TerminalRelay';
 import { CompanionSheet } from './CompanionSheet';
 import { coldStartRelayKey } from './mobileColdStartCache';
 
@@ -133,7 +134,7 @@ interface Candidate {
   key: string; source: ImportSourceKey; title: string; group: string; groupName: string; dialogue: boolean;
   updatedAt: number; archived: boolean; sizeBytes: number; missingDir: boolean; unsupported: boolean;
 }
-interface ScanData { kind: 'scan'; total: number; candidates: Candidate[]; hiddenTotal: number }
+interface ScanData { kind: 'scan'; terminalRelay?: true; total: number; candidates: Candidate[]; hiddenTotal: number }
 interface JobItem { key: string; source: ImportSourceKey; title: string; status: string; step: string | null; messagesWritten: number; mode: string | null; harness: string | null; harnessLabel?: string | null; issue: string | null; sessionId: string | null }
 interface JobData { kind: 'job'; requestId: string; status: string; items: JobItem[] }
 
@@ -193,6 +194,14 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
+  const [relay, setRelay] = useState<SessionImportCacheScope | null>(null);
+  useEffect(() => {
+    const reset = () => setRelay(null);
+    reset();
+    const offOwner = subscribeMobileAuthOwner(reset);
+    const offRelay = subscribeSelfHostedRelayRoute(reset);
+    return () => { offOwner(); offRelay(); };
+  }, [deviceId, visible, online]);
 
   useEffect(() => {
     setScan(getCachedSessionImportScan(deviceId, i18n.language));
@@ -311,6 +320,19 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     return { icon: <CircleCheck size={size} strokeWidth={iconStroke.regular} color={colors.statusDone} />, text: it.mode === 'native' ? tr('readyNative', { harness }) : tr('readyHandoff', { harness }) };
   };
 
+  const showingRelay = visible && online && scan?.terminalRelay && isSessionImportScopeCurrent(relay);
+  const continueTerminal = async (id: string, revision: string) => {
+    if (!isSessionImportScopeCurrent(relay)) return;
+    const response = await invokeRemoteResourceAction(invoke, { deviceId, deviceName }, {
+      collectionId: COLLECTION, actionId: 'continue-terminal', input: { id, revision, confirmed: true },
+    }, i18n.language);
+    if (!alive.current || !isSessionImportScopeCurrent(relay)) return;
+    const data = response.result as JobData | undefined;
+    if (data?.kind !== 'job') throw Error('Missing terminal import job');
+    setSelected(new Set());
+    setConfirming(false);
+    setJob(data);
+  };
   const running = job?.status === 'running';
   const count = (s: string) => job?.items.filter(it => it.status === s).length ?? 0;
   const order: Record<string, number> = { action: 0, failed: 1, cancelled: 2, ready: 3 };
@@ -319,7 +341,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const footer = job ? <View style={styles.footer}>
     {running ? <Text style={styles.note}>{tr('background')}</Text> : null}
     <MainWindowActionButton grow action={running ? { label: tr('stop'), onPress: stop, testID: 'sessionImport.stop' } : { label: tr('done'), tone: 'primary', onPress: done, testID: 'sessionImport.done' }} />
-  </View> : scan && scan.candidates.length > 0 ? <View style={styles.footer}>
+  </View> : !showingRelay && scan && scan.candidates.length > 0 ? <View style={styles.footer}>
     {confirming ? <Text style={styles.note}>{tr('confirmBody', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : picked.length > 0 ? <Text style={styles.note}>{tr('selected', { count: picked.length, size: formatSize(pickedBytes) })}</Text> : null}
     <MainWindowActionButton grow action={{ label: picked.length ? tr('importCount', { count: picked.length }) : tr('import'), tone: 'primary', busy, disabled: !online || busy || picked.length === 0, onPress: () => void start(), testID: 'sessionImport.start' }} />
   </View> : undefined;
@@ -328,6 +350,9 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
     <View style={styles.content}>
       {!online || error ? <Text accessibilityRole="alert" style={styles.note}>{!online ? t('devices.companionProfile.offline', { deviceName }) : tr('loadFailed')}</Text> : null}
       {error ? <MainWindowActionButton action={{ label: tr('retry'), disabled: !online, onPress: () => void load(true) }} /> : null}
+      {!job && !showingRelay && scan?.terminalRelay && online && captureSessionImportScope() ? <MainWindowActionButton action={{
+        label: tr('relayTitle'), disabled: busy, onPress: () => setRelay(captureSessionImportScope()), testID: 'sessionImport.relay',
+      }} /> : null}
       {job ? <>
         <Text style={styles.heading}>{running ? tr('progressTitle', { count: job.items.length }) : tr('resultTitle', { count: count('ready') + count('action') })}</Text>
         {!running ? <View style={styles.summary}>
@@ -349,7 +374,11 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
             </Pressable>;
           })}
         </View>
-      </> : !scan ? (!error ? <Text style={styles.note}>{tr('scanning')}</Text> : null) : scan.candidates.length === 0 ? <>
+      </> : showingRelay && relay ? <TerminalRelay
+        scope={JSON.stringify([relay.owner.accountKey, relay.relayKey, deviceId])}
+        get={get} onBack={() => setRelay(null)} onContinue={continueTerminal}
+        onOpen={id => { onOpenSession(id); onClose(); }}
+      /> : !scan ? (!error ? <Text style={styles.note}>{tr('scanning')}</Text> : null) : scan.candidates.length === 0 ? <>
         <Text style={styles.heading}>{tr('emptyTitle')}</Text>
         <Text style={styles.note}>{tr('emptyDescription')}</Text>
         <View style={styles.supported}>{(Object.keys(IMPORT_SOURCE_NAMES) as ImportSourceKey[]).map(k => <View key={k} style={styles.supportedItem}>

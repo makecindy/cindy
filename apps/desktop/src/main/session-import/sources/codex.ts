@@ -13,7 +13,8 @@ import { peerEditionCodexHomes } from '../peerEditions.js';
 import { importRuntime } from '../sessionImportOwnership.js';
 import type { SqlRow, CodexThreadSummary } from '../../maker-host/codexLocalSessionsCore.js';
 import { stripCompleteIdeOpenedFileBlocks } from '../../maker-host/imported-user-content.js';
-import { writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
+import { migrationNativeContext } from '../../session-share/migrationNativeContext.js';
+import { TranscriptLines, writeMigratedTranscript } from '../../session-share/migrationTranscriptWriter.js';
 import { capWorkLouderTaskTitle } from '../../../shared/workLouderCodex.js';
 import { isZstdPath, parseJsonLine, readFirstLine, readLines } from '../lineReader.js';
 import type {
@@ -402,14 +403,14 @@ async function* read(session: SourceSession, ctx: ReadContext): AsyncIterable<No
     for await (const line of readLines(part.file, { maxBytes: part.maxBytes, signal: ctx.signal, onBytes: ctx.onBytes })) {
       lineNo += 1;
       const obj = parseJsonLine(line);
-      if (obj) yield* parseCodexRolloutLine(obj, `a${depth}-${lineNo}`, loc.threadId);
+      if (obj) yield* parseCodexRolloutLine(obj, `a${depth}-${lineNo}`, ctx.nativeSessionId ?? loc.threadId);
     }
   }
   let lineNo = 0;
   for await (const line of readLines(loc.file, { signal: ctx.signal, onBytes: ctx.onBytes })) {
     lineNo += 1;
     const obj = parseJsonLine(line);
-    if (obj) yield* parseCodexRolloutLine(obj, String(lineNo), loc.threadId);
+    if (obj) yield* parseCodexRolloutLine(obj, String(lineNo), ctx.nativeSessionId ?? loc.threadId);
   }
 }
 
@@ -463,7 +464,11 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const resolvePath = ctx.pathFor ?? ((file: string) => file);
   const foundDb = findLatestStateDb(desktopHome);
   const desktopDb = foundDb && resolvePath(foundDb);
-  if (session.conversationOnly) return null;
+  if (session.conversationOnly && !ctx.independentCopy) return null;
+  const context = ctx.independentCopy
+    ? migrationNativeContext(`session-import:codex:${ctx.ownerId ?? ''}:${ctx.cindySessionId}`, [loc.threadId])
+    : null;
+  const threadId = context?.id(loc.threadId) ?? loc.threadId;
   const modelProvider = await runtime.modelProvider(ctx.route?.providerId ?? null, ctx.route?.model ?? loc.model ?? '');
   ctx.assertCurrent?.();
   const header = parseJsonLine((await readFirstLine(loc.file)) ?? '');
@@ -471,23 +476,31 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   const rewriteHeader = !!headerPayload && headerPayload.history_mode !== 'paginated' &&
     str(headerPayload.model_provider) !== modelProvider &&
     (loc.peerEdition === true || !str(headerPayload.model_provider).startsWith('cindy_'));
-  const stateRows = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
-  const filename = path.basename(loc.file).replace(/\.zst$/, '');
+  const original = await dumpCodexThreadStateRows(loc.threadId, { sqliteHome: loc.home, rolloutPath: loc.file });
+  const stateRows = context ? context.stateRows(original) : original;
+  const basename = path.basename(loc.file).replace(/\.zst$/, '');
+  if (context && codexRolloutIdentity(basename)?.threadId !== loc.threadId.toLowerCase()) return null;
+  const filename = context ? basename.replace(ROLLOUT_NAME, (name, id: string) => name.replace(id, threadId)) : basename;
   ctx.assertCurrent?.();
-  if (desktopDb && readRawThreadRow(desktopDb, loc.threadId)) return null;
+  if (desktopDb && readRawThreadRow(desktopDb, threadId)) return null;
   if (fs.existsSync(resolvePath(path.join(desktopHome, 'sessions', filename)))) return null;
   const result = await importSharedCodexThread({
     assertCurrent: ctx.assertCurrent, pathFor: ctx.pathFor,
-    threadId: loc.threadId,
+    threadId,
     stateRows: {
       threads: stateRows.threads,
       threadDynamicTools: stateRows.threadDynamicTools,
       threadSpawnEdges: stateRows.threadSpawnEdges,
     },
     rolloutBuffer: null,
-    writeRollout: (target) => rewriteHeader
-      ? writeMigratedTranscript(openPlain(loc.file), target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent)
-      : copyNativeFile(loc.file, target, ctx.assertCurrent),
+    writeRollout: (target) => {
+      if (!context && !rewriteHeader) return copyNativeFile(loc.file, target, ctx.assertCurrent);
+      const input = openPlain(loc.file);
+      if (!context) return writeMigratedTranscript(input, target, { agent: 'codex-provider', modelProvider }, ctx.assertCurrent);
+      const stream = rewriteHeader ? input.pipe(new TranscriptLines({ agent: 'codex-provider', modelProvider })) : input;
+      if (stream !== input) input.on('error', error => stream.destroy(error));
+      return writeMigratedTranscript(stream, target, { agent: 'codex', context }, ctx.assertCurrent);
+    },
     rolloutFilename: filename,
     newCwd: session.cwd ?? '',
     title: session.title,
@@ -496,14 +509,14 @@ async function materialize(session: SourceSession, ctx: ReadContext): Promise<Na
   if (!result.rolloutPath) throw new Error('Codex rollout could not be placed');
   ctx.assertCurrent?.();
   const writtenDb = findLatestStateDb(desktopHome);
-  retagThreadProvider(writtenDb && resolvePath(writtenDb), loc.threadId, modelProvider, loc.peerEdition === true);
+  retagThreadProvider(writtenDb && resolvePath(writtenDb), threadId, modelProvider, loc.peerEdition === true);
   for (const part of await ancestorChain(loc.home, loc.file)) {
     const rel = path.relative(loc.home, part.file).replace(/\.zst$/, '');
     const dest = path.join(desktopHome, rel);
     if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('unsafe Codex ancestor path');
     if (!fs.existsSync(dest)) await copyNativeFile(part.file, resolvePath(dest), ctx.assertCurrent);
   }
-  return { sdkSessionId: loc.threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
+  return { sdkSessionId: threadId, model: loc.model || undefined, tokensUsed: loc.tokensUsed };
 }
 
 async function verify(m: NativeMaterialization): Promise<VerifyOutcome> {

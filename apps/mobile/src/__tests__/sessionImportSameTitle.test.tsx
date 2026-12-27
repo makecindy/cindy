@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   openLink: vi.fn(),
+  links: new Map<string, string>(),
   candidates: [] as Array<Record<string, unknown>>,
 }));
 vi.mock('react-native', () => ({
@@ -21,11 +22,19 @@ vi.mock('@/components/AppText', () => ({
   Text: ({ children }: any) => <span>{children}</span>,
   TextInput: ({ value, onChangeText }: any) => <input value={value} onInput={(e: any) => onChangeText(e.target.value)} onChange={() => {}} />,
 }));
-vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  getItem: async (key: string) => h.links.get(key) ?? null,
+  setItem: async (key: string, id: string) => { h.links.set(key, id); },
+  removeItem: async (key: string) => { h.links.delete(key); },
+} }));
+vi.mock('@/components/MobilePrimitives', () => ({
+  MainWindowActionButton: ({ action }: any) => <button data-testid={action.testID} disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
+}));
 vi.mock('@/components/MobileAgentMark', () => ({ MobileAgentMark: () => null }));
 vi.mock('@/device-link/useDeviceLinkActions', () => ({ useDeviceLinkActions: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children }: { children: ReactNode }) => children }));
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { SessionImportSheet } from '@/session/SessionImportSheet';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -103,4 +112,51 @@ it('omits a source or status it cannot name from what the host sent', async () =
     candidate('c', undefined, 'Same', { archived: true }),
   );
   expect(described()).toEqual([['Same', null, 'Same'], ['Same', null, 'Same'], ['Same', archived, `Same${archived}`]]);
+});
+
+it('opts into one project, previews before copying and clears the link without importing on refresh', async () => {
+  setMobileAuthOwner('relay-user');
+  const actions: unknown[] = [];
+  const click = async (id: string) => act(async () => {
+    container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+  });
+  const data: Record<string, unknown> = {
+    scan: { kind: 'scan', candidates: [], total: 0, terminalRelay: true },
+    'terminal:projects': { kind: 'projects', projects: [{ id: 'p', name: 'Demo' }] },
+    'terminal:list:p': { kind: 'terminal', name: 'Demo', total: 1, sessions: [{ id: 's', source: 'codex', title: 'Fix', updatedAt: 1 }] },
+    'terminal:preview:s': { kind: 'preview', id: 's', revision: 'r2', changed: true, sessionId: 'old', messages: [{ role: 'user', text: 'latest' }] },
+  };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.actionId) {
+      actions.push(request);
+      return { result: { kind: 'job', status: 'done', items: [] } };
+    }
+    return { blocks: [{ primitive: 'session-import', data: data[request.ref.id] }] };
+  });
+  try {
+    await mount();
+    expect(h.links.size).toBe(0);
+    expect(h.invoke.mock.calls.map(call => call[2][0].ref.id)).toEqual(['job:latest', 'scan']);
+    await click('sessionImport.relay');
+    await click('relay.project.p');
+    expect([...h.links.values()]).toEqual(['p']);
+    await act(async () => root!.unmount());
+    await mount();
+    await click('sessionImport.relay');
+    await click('relay.unlink');
+    expect(h.links.size).toBe(0);
+    await click('relay.project.p');
+    await click('relay.session.s');
+    expect(container.textContent).toContain('latest');
+    expect(container.textContent).toContain('relayChanged');
+    expect(container.querySelector('[data-testid="relay.open"]')).toBeTruthy();
+    await click('relay.continue');
+    expect(container.textContent).toContain('relayWarning');
+    expect(actions).toEqual([]);
+    await click('relay.continue');
+    expect(actions).toMatchObject([{ actionId: 'continue-terminal', input: { id: 's', revision: 'r2', confirmed: true } }]);
+  } finally {
+    h.links.clear();
+    act(() => setMobileAuthOwner(null));
+  }
 });
