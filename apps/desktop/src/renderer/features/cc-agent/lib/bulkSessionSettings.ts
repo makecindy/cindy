@@ -102,6 +102,20 @@ function persistedBatchProfile(session: Session) {
   };
 }
 
+function recordPermissionFailure(stage: 'commit' | 'verification', error: unknown) {
+  const target = window as typeof window & {
+    __cindyRpcFailures?: Array<{ path: string; error: unknown }>;
+  };
+  const failures = target.__cindyRpcFailures ??= [];
+  const rawCode = (error as { code?: unknown } | null)?.code;
+  const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]*$/.test(rawCode) ? rawCode : 'REQUEST_FAILED';
+  failures.push({
+    path: 'bulkSessionSettings.setPermissionMode',
+    error: { operation: 'setPermissionMode', stage, code },
+  });
+  if (failures.length > 200) failures.shift();
+}
+
 export async function applySettings(
   plan: SettingsPlan,
   running: () => ReadonlySet<string>,
@@ -140,17 +154,28 @@ export async function applySettings(
     if (changeMode) {
       if (!isDataOwnerGenerationCurrent(owner)) return modelApplied ? 'partial' : 'changed';
       const persisted = persistedBatchProfile(beforePermission);
-      await maker.setPermissionMode(id, changeMode, {
-        ...stamp,
-        agentKind: persisted.agentKind,
-        model: persisted.model,
-        providerId: persisted.providerId,
-        effort: persisted.effort,
-        fastMode: persisted.fastMode,
-        permissionMode: beforePermission.permissionMode,
-        activeTurnStartedAt: beforePermission.activeTurnStartedAt ?? null,
-      });
-      const updated = await readSession(id, stamp);
+      try {
+        await maker.setPermissionMode(id, changeMode, {
+          ...stamp,
+          agentKind: persisted.agentKind,
+          model: persisted.model,
+          providerId: persisted.providerId,
+          effort: persisted.effort,
+          fastMode: persisted.fastMode,
+          permissionMode: beforePermission.permissionMode,
+          activeTurnStartedAt: beforePermission.activeTurnStartedAt ?? null,
+        });
+      } catch (error) {
+        recordPermissionFailure('commit', error);
+        throw error;
+      }
+      let updated: Session;
+      try {
+        updated = await readSession(id, stamp);
+      } catch (error) {
+        recordPermissionFailure('verification', error);
+        throw error;
+      }
       if (updated.id !== id || updated.userId !== session.userId || !matchesModel(updated, changeModel ?? session) ||
         !matchSupportedPermissionMode(updated.permissionMode, [changeMode])) return modelApplied ? 'partial' : 'failed';
     }

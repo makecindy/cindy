@@ -65,6 +65,18 @@ describe('sidebar session settings', () => {
       agentKind: 'codex', model: 'persisted-model', providerId: 'persisted-provider', effort: 'medium', fastMode: false,
     }));
   });
+  it('records controlled permission failure diagnostics in browser Host mode', async () => {
+    const failures: unknown[] = [];
+    (window as typeof window & { __cindyRpcFailures?: unknown[] }).__cindyRpcFailures = failures;
+    api.setPermissionMode.mockRejectedValueOnce(Object.assign(new Error('private detail'), { code: 'PRECONDITION_FAILED' }));
+    const plan = planSettings(session, { permission: 'auto' }, catalog, idle());
+    expect(await applySettings(plan, idle)).toBe('failed');
+    expect(api.setPermissionMode).toHaveBeenCalled();
+    expect(failures).toEqual([{
+      path: 'bulkSessionSettings.setPermissionMode',
+      error: { operation: 'setPermissionMode', stage: 'commit', code: 'PRECONDITION_FAILED' },
+    }]);
+  });
   it('replans a failed verification from the persisted state instead of writing twice', async () => {
     const settings = { permission: 'auto' };
     const plan = planSettings(session, settings, catalog, idle());
