@@ -1202,6 +1202,21 @@ describe('Agent Island display state', () => {
     });
   });
 
+  it.each([
+    { questions: [{ question: 'Continue?' }] },
+    { description: 'Clean the build output before packaging. '.repeat(5) },
+  ])('always shows the command first on the permission card', (extra) => {
+    const state = createAgentIslandState();
+    applyAgentIslandInteractionRequest(state, { sessionId: 'ask', title: 'Ask' }, {
+      ...permissionRequest('r1'),
+      input: { command: 'rm -rf dist', ...extra },
+    }, 1_000);
+    const session = buildAgentIslandDisplayState(state, 1_100).sessions[0];
+    expect(session?.permissionAction).toMatchObject({ requestId: 'r1' });
+    expect(session?.detail).toMatch(/^\$ rm -rf dist/);
+    expect(session?.compactDetail).toMatch(/^\$ rm -rf dist/);
+  });
+
   it('omits session approval action when permission suggestions are not session scoped', () => {
     const state = createAgentIslandState();
     applyAgentIslandInteractionRequest(
@@ -2892,14 +2907,14 @@ describe('Agent Island display state', () => {
       input: { command: 'pnpm lint' },
     }, 1_200);
 
-    expect(buildAgentIslandDisplayState(state, 1_250).sessions[0]?.detail).toBe('运行测试 · $ pnpm test');
+    expect(buildAgentIslandDisplayState(state, 1_250).sessions[0]?.detail).toBe('$ pnpm test · 运行测试');
 
     applyAgentIslandInteractionDismissed(state, 'ask', 'r1', 1_300);
     const display = buildAgentIslandDisplayState(state, 1_350);
 
     expect(display.sessions[0]).toMatchObject({
       permissionAction: { requestId: 'r2' },
-      detail: '代码检查 · $ pnpm lint',
+      detail: '$ pnpm lint · 代码检查',
     });
   });
 
@@ -2920,7 +2935,7 @@ describe('Agent Island display state', () => {
 
     expect(display.sessions[0]).toMatchObject({
       permissionAction: { requestId: 'r1' },
-      detail: '运行测试 · $ pnpm test',
+      detail: '$ pnpm test · 运行测试',
     });
   });
 
