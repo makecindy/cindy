@@ -1,11 +1,13 @@
 import { createId } from '@paralleldrive/cuid2';
 import { eq } from 'drizzle-orm';
 import { extractIpcError } from '../../../shared/ipcError.js';
+import type { AgentHandoffPendingRegistry } from '../../maker-ipc/agentHandoff.js';
 import { coordinateBotCanonicalReplacement } from '../../maker-ipc/botCanonicalReplacementCoordinator.js';
+import { isSessionClearInProgress } from '../../maker-ipc/clearSessionBoundary.js';
 import type { DbClient } from '../client/DbClient.js';
 import type { ContextRebuildArgs } from '../client/tx/types.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
-import { botDelegations, sessions } from '../schema.js';
+import { botDelegations, botSessionLinks, sessions } from '../schema.js';
 import { and, inArray } from 'drizzle-orm';
 import { ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES } from '../worker/opHandlers/toolResultCompactionTx.js';
 import {
@@ -106,6 +108,7 @@ export const BOT_ACTIVE_PREFIX_COMPACTION_CANDIDATES_SQL = `SELECT bsl.bot_id AS
  ORDER BY bsl.bot_id ASC, s.id ASC`;
 
 export interface BotSessionSlimmingPorts extends BotCanonicalRotationPorts {
+  pendingHandoff?: Pick<AgentHandoffPendingRegistry, 'readGeneration' | 'set' | 'clear'>;
   hasPendingInput?(sessionId: string): boolean;
   groupMainPolicy?: BotCanonicalRotationPolicy;
   groupSublaneIdleArchiveMs?: number;
@@ -218,6 +221,40 @@ async function hasActiveBotDelegation(client: DbClient, sessionId: string): Prom
     if (/no such table/i.test(message)) return false;
     throw error;
   }
+}
+
+const laneLookupErrorCodes = new Set([
+  'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_BUSY_TIMEOUT',
+  'SQLITE_LOCKED', 'SQLITE_LOCKED_SHAREDCACHE', 'SQLITE_IOERR', 'SQLITE_IOERR_READ',
+  'SQLITE_ERROR', 'SQLITE_CORRUPT', 'SQLITE_NOTADB', 'SQLITE_CANTOPEN',
+]);
+
+function laneLookupErrorCode(error: unknown): string {
+  const ipc = extractIpcError(error);
+  if (ipc) return ipc.code;
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && laneLookupErrorCodes.has(code) ? code : 'UNKNOWN';
+}
+
+async function isActiveBotGroupMainLane(
+  client: DbClient,
+  botId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const [link] = await client.drizzle
+    .select({
+      role: botSessionLinks.role,
+      archivedAt: botSessionLinks.archivedAt,
+      routeKey: botSessionLinks.routeKey,
+    })
+    .from(botSessionLinks)
+    .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.sessionId, sessionId)))
+    .limit(1);
+  if (!link || link.role !== 'group' || link.archivedAt !== null || typeof link.routeKey !== 'string') return false;
+  return !link.routeKey.includes(':thread:')
+    && !link.routeKey.includes(':talk:')
+    && !link.routeKey.includes(':plan:')
+    && !link.routeKey.includes(':personal-digest');
 }
 
 async function compactArchivedSessionChunked(
@@ -333,6 +370,11 @@ export async function rotateOversizedBotGroupMainLanes(
     try {
       const outcome = await coordinateBotCanonicalReplacement(row.sessionId, async () => {
         ports.assertCurrent();
+        if (isSessionClearInProgress(row.sessionId)) return null;
+        const pendingHandoff = ports.pendingHandoff;
+        const generation = pendingHandoff ? pendingHandoff.readGeneration(row.sessionId) : 0;
+        const handoffCurrent = () => !isSessionClearInProgress(row.sessionId)
+          && (!pendingHandoff || pendingHandoff.readGeneration(row.sessionId) === generation);
         const [current] = await ports.client.drizzle
           .select({
             id: sessions.id,
@@ -367,9 +409,11 @@ export async function rotateOversizedBotGroupMainLanes(
         });
         if (!built) return null;
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         await ports.closeSession(row.sessionId);
         ports.assertCurrent();
+        if (!handoffCurrent()) return null;
 
         const { updatedAt } = await commitContextRebuildWithPorts(
           {
@@ -393,6 +437,26 @@ export async function rotateOversizedBotGroupMainLanes(
         );
         ports.assertCurrent();
 
+        if (pendingHandoff) {
+          const activeLane = await isActiveBotGroupMainLane(ports.client, row.botId, row.sessionId).catch((error: unknown) => {
+            ports.log?.warn?.('Group lane lookup failed after rotation, deferring handoff to the next read', {
+              botId: row.botId,
+              sessionId: row.sessionId,
+              code: laneLookupErrorCode(error),
+            });
+            return null;
+          });
+          ports.assertCurrent();
+          if (!handoffCurrent()) return null;
+          if (activeLane === null) {
+            pendingHandoff.clear(row.sessionId);
+          } else {
+            if (!activeLane) return null;
+            pendingHandoff.set(row.sessionId, built.handoff, generation);
+          }
+        } else if (!handoffCurrent()) {
+          return null;
+        }
         ports.onSessionPatched?.(row.sessionId, {
           sdkSessionId: null,
           contextTokens: 0,

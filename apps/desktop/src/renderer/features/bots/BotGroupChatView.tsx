@@ -1587,7 +1587,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const actions = (
       <div className="ml-auto flex shrink-0 items-center gap-0.5 text-[hsl(var(--titlebar-icon))]">
         {showInviteMenu &&
-          <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
+          <ChatGroupInviteMenu key={headerGroup.id} group={{
+            id: headerGroup.id, members, canInvite: headerGroup.canInvite,
+            canInviteBots: headerGroup.canInviteBots, supportsJoinControl: headerGroup.supportsJoinControl,
+            joinScope: headerGroup.joinScope, joinVerification: headerGroup.joinVerification,
+          }}
             variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
         {(headerGroup.supportsPersonalMentionHistory || mentionHistory) && !direct && (
           <GroupMentionHistoryButton
@@ -1666,7 +1670,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       </div>
     );
     return { header, contentActions: actionsInContent ? actions : null };
-  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, mentionHistory, mentionListOpen, locateMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.avatarUrl, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.canInviteBots, headerGroup?.supportsJoinControl, headerGroup?.joinScope, headerGroup?.joinVerification, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, mentionHistory, mentionListOpen, locateMention, effectiveThreadPanelKey, hasUnreadThreads, effectiveThreadListOpen, t]);
   useRegisterContentHeader(header);
 
   const running = group?.round.status === 'running';

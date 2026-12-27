@@ -7,6 +7,7 @@ import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { GeneratedFilesCard, _clearLocalGeneratedFileStatCache } from '@/components/chat/GeneratedFilesCard';
+import { UserAttachmentChip } from '@/components/chat/UserAttachmentChip';
 import { UserMessage } from '@/components/chat/UserMessage';
 import { UserMessageImageLink } from '@/components/chat/UserMessageImageLink';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -194,4 +195,49 @@ it('hides cached plugin choices while a refreshed path is unresolved', async () 
   expect(listFileOpeners).not.toHaveBeenCalled();
   resolveRefresh?.({ status: 'multiple', candidates: ['/repo/ambiguous.md', '/repo/other.md'] });
   await waitFor(() => expect(listFileOpeners).not.toHaveBeenCalled());
+});
+
+it('loads plugin choices for local file attachments in user messages', async () => {
+  const path = '/repo/quarterly.docx';
+  render(
+    <ChatSessionFileProvider value={{
+      sessionId: 'local', workingDir: '/repo', origin: { kind: 'local' }, localConfirmed: true,
+    }}>
+      <Tooltip.Provider>
+        <MemoryRouter>
+          <UserMessage
+            pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+            content="please review"
+            files={[{ name: 'quarterly.docx', path }]}
+            workingDir="/repo"
+            sessionId="local"
+            messageClientId="user-attachment"
+          />
+        </MemoryRouter>
+      </Tooltip.Provider>
+    </ChatSessionFileProvider>,
+  );
+  const trigger = await screen.findByRole('button', { name: 'quarterly.docx' });
+  expect(listFileOpeners).not.toHaveBeenCalled();
+  fireEvent.contextMenu(trigger);
+  await waitFor(() => expect(listFileOpeners).toHaveBeenCalledExactlyOnceWith(path));
+  fireEvent.click(await screen.findByRole('menuitem', { name: /TestViewer/ }));
+  expect(openWithPlugin).toHaveBeenCalledExactlyOnceWith(path, 'viewer');
+});
+
+it('skips plugin lookup for dynamically restaged attachments with resolvePath', async () => {
+  render(
+    <ChatSessionFileProvider value={{
+      sessionId: 'local', workingDir: '/repo', origin: { kind: 'local' }, localConfirmed: true,
+    }}>
+      <UserAttachmentChip
+        file={{ name: 'cached.docx', path: '/cache/cached.docx' }}
+        resolvePath={vi.fn(async () => '/cache/restaged.docx')}
+        onOpenTextPreview={vi.fn()}
+      />
+    </ChatSessionFileProvider>,
+  );
+  fireEvent.contextMenu(await screen.findByRole('button', { name: 'cached.docx' }));
+  await screen.findByRole('menu');
+  expect(listFileOpeners).not.toHaveBeenCalled();
 });

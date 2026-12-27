@@ -633,6 +633,10 @@ test('the session hooks stay dormant: only the local domain loads them and no ch
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
     && /provider-share-session-hooks|createHostProviderShareSessionHooks|providerShareSessionHooksCore/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), ['provider-share-local-domain.ts', 'provider-share-session-hooks.ts'].map(file => path.join('assembly', file)));
+  assert.deepEqual(users.sort(), [
+    path.join('agent', 'wave4', 'providerShareGuestExecutionCore.ts'),
+    path.join('assembly', 'provider-share-local-domain.ts'),
+    path.join('assembly', 'provider-share-session-hooks.ts'),
+  ].sort());
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

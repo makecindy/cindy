@@ -6,7 +6,8 @@ import {
   createProviderGroupHostRuntime, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope,
   type ProviderGroupSharePorts, type ProviderGroupWriterSlot,
 } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
-import { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
+import { createHostOpenAiAccountSources, hostOpenAiAccountReads, publishHostOpenAiAccountReads,
+  type HostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostProviderGroupCommand } from './provider-group-command.js';
 import { hostProviderGroupInputs, type ProviderGroupInputServices, type ProviderGroupOwnerHostServices } from './provider-group-inputs.js';
 import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
@@ -29,6 +30,7 @@ export type ProviderGroupWiringServices = Pick<SharedWiringServices,
 
 export function wireProviderGroup(services: ProviderGroupWiringServices, group: ProviderGroupWiringSources) {
   const admission = services.taskWriteAdmission;
+  let accounts: HostOpenAiAccountSources | null = null;
   const baseInputs = hostProviderGroupInputs(services, group, group.storage.bindings);
   let bundleExecution: ProviderExecutionSources | undefined;
   let bundleLive: (() => boolean) | null = null;
@@ -70,7 +72,7 @@ export function wireProviderGroup(services: ProviderGroupWiringServices, group: 
     inputs,
     scheduling: hostProviderGroupScheduling(services.eventHub, group.storage),
     ...(!group.openExecution && group.execution ? { execution: group.execution } : {}),
-    createAccounts: createHostOpenAiAccountSources,
+    createAccounts: options => (accounts = createHostOpenAiAccountSources(options)),
     share: group.share,
     cutover: lifetime => group.cutover(lifetime),
     createRuntime: createHostProviderGroupRuntime,
@@ -85,6 +87,7 @@ export function wireProviderGroup(services: ProviderGroupWiringServices, group: 
     });
   }
   const runtime = createProviderGroupHostRuntime(runtimeSources);
+  const unpublishReads = publishHostOpenAiAccountReads(services, () => (runtime.current() ? hostOpenAiAccountReads(accounts) : null));
   const releaseGate = services.profileHolds.addReleaseGate(async () => {
     await runtime.drained();
     return true;
@@ -101,6 +104,7 @@ export function wireProviderGroup(services: ProviderGroupWiringServices, group: 
       try {
         await runtime.dispose();
       } finally {
+        unpublishReads();
         releaseGate();
       }
     },
