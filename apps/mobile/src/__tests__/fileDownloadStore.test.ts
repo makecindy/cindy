@@ -259,3 +259,21 @@ it('still resumes a download whose retry came due while the computer was offline
   expect(attempts).toHaveLength(2);
   expect(state('a')?.phase).toBe('downloading');
 });
+
+it('resumes a download whose retry timer fired while the computer was unreachable and nothing was refreshed meanwhile', async () => {
+  const { store, attempts, start, state } = setup();
+  let online = true;
+  store.setAvailability(() => online);
+  void start('a').catch(() => undefined);
+  attempts[0]!.progress(50, 100);
+  attempts[0]!.fail('DROPPED');
+  await vi.advanceTimersByTimeAsync(0);
+  online = false;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(attempts).toHaveLength(1);
+  online = true;
+  store.refreshAvailability();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(attempts).toHaveLength(2);
+  expect(state('a')?.phase).toBe('downloading');
+});
