@@ -44,7 +44,7 @@ import {
 } from '@/lib/composerListDocument';
 import type { AttachedFile, FileCategory } from '@/lib/fileTypes';
 import { createLogger } from '@/lib/logger';
-import { isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
+import { existsOnlyOnRemoteDevice, isRemoteMaterializationValid } from '@/lib/messageAttachmentPayload';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '../contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
@@ -276,6 +276,7 @@ function toHostAttachmentInput(
   file: AttachedFile,
   target: DraftSyncTarget,
 ): ComposerDraftAttachmentInput | null {
+  if (existsOnlyOnRemoteDevice(file) && !isValidComposerDraftBlobUrl(file.path)) return null;
   const category = toDraftAttachmentCategory(file.category);
   if (target.kind === 'remote') {
     if (!shouldPreuploadComposerDraftAttachment(category, file.size)) return null;
@@ -840,10 +841,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const hostAttachmentIds = new Set(hostAttachments.map((att) => att.id));
     const removedLastAttachment = op === 'removeAttachment' &&
       record.text.trim().length === 0 && hostAttachments.length === 0;
-    const unconfirmedLocalAttachmentIds = remoteDeviceId || removedLastAttachment
+    const unconfirmedLocalAttachmentIds = remoteDeviceId
       ? undefined
       : new Set(adapter.getDraftSnapshot(localKey).attachments
           .filter((att) =>
+            (!removedLastAttachment || existsOnlyOnRemoteDevice(att)) &&
             !previouslySynced?.has(att.id) &&
             !hostAttachmentIds.has(att.id) &&
             !pendingRemovedIds?.has(att.id) &&

@@ -35,7 +35,7 @@ import {
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
-import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
+import { existsOnlyOnRemoteDevice } from './messageAttachmentPayload';
 import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
@@ -1128,12 +1128,6 @@ const REMOTE_MATERIALIZATION_KEYS = [
   'remoteMaterializedSourcePath',
 ] as const;
 const remoteMaterializationKeySet: ReadonlySet<keyof AttachedFile> = new Set(REMOTE_MATERIALIZATION_KEYS);
-
-function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
-  if (!file.remoteTargetDeviceId) return false;
-  if (file.url) return isRemoteMediaUrl(file.url);
-  return !file.path || file.path === file.remoteStagedPath;
-}
 
 function withoutRemoteMaterialization(file: AttachedFile): AttachedFile {
   if (!REMOTE_MATERIALIZATION_KEYS.some(key => key in file)) return file;
