@@ -254,3 +254,88 @@ it('deduplicates self-hosted connection lanes while keeping official channel ses
   expect(await screen.findByText('官方企业版测试群')).toBeTruthy();
   expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
 });
+
+it('keeps archived connection lanes hidden from the fallback channel card', async () => {
+  const selfHostedConnection: BotImConnectionView = {
+    id: 'conn-feishu',
+    botId: 'bot-1',
+    channel: 'feishu',
+    service: 'feishu',
+    createdAt: 1,
+    botContextId: 'cli_fixture',
+    status: { kind: 'connected', appId: 'cli_fixture' },
+    identity: { username: null, ownerUserId: 'ou_1' },
+  };
+  vi.stubGlobal('electronAPI', {
+    botImConnection: {
+      list: async () => ({ connections: [selfHostedConnection], pluginConnections: [] }),
+      listLanes: async () => ({
+        connectionId: 'conn-feishu',
+        lanes: [],
+        archivedSessionIds: ['archived-self-lane'],
+      }),
+      resetLane: vi.fn(),
+      onChanged: () => () => undefined,
+    },
+    ghosts: {
+      listSync: () => ({ ghosts: [] }),
+      onChanged: () => () => undefined,
+    },
+  });
+  const channelTasks = [
+    {
+      session: {
+        id: 'archived-self-lane',
+        title: '已归档自建群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 7, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+    {
+      session: {
+        id: 'official-feishu-3',
+        title: '官方测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 8, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+  ] as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <ConfirmDialogProvider>
+      <BotPanelChannelsTab
+        botId="bot-1"
+        botName="Cindy"
+        channelTasks={channelTasks}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    </ConfirmDialogProvider>,
+  );
+  expect(await screen.findByText('官方测试群')).toBeTruthy();
+  expect(screen.queryByText('已归档自建群')).toBeNull();
+  expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
+});

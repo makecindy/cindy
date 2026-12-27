@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
     { id: 'other', botId: 'other-bot', channel: 'discord' },
   ] as any[],
   lanes: [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }] as any[],
+  lanesByConnection: null as Record<string, { lanes: any[]; archivedSessionIds?: string[] }> | null,
   homeSessions: [] as any[],
 }));
 const invoke = vi.fn(async (device: string, channel: string, args: any[]) => {
@@ -22,9 +23,13 @@ const invoke = vi.fn(async (device: string, channel: string, args: any[]) => {
   h.requests.push({ device, channel, request });
   const op = request.input.op;
   if (op === 'caps' && h.rejectCaps) throw h.rejectCaps;
+  const connId = request.input.args?.id as string | undefined;
+  const laneResult = connId && h.lanesByConnection?.[connId]
+    ? { connectionId: connId, ...h.lanesByConnection[connId] }
+    : { ...(connId ? { connectionId: connId } : {}), lanes: h.lanes };
   const value = op === 'caps' ? { ops: h.supported ? ['channels.im.list', 'channels.im.listLanes'] : [] }
     : op === 'channels.im.list' ? { connections: h.connections }
-      : { lanes: h.lanes };
+      : laneResult;
   return { result: { ok: !h.fail, value } };
 });
 const link = { invoke, status: 'online', connectionEpoch: 1, getPresenceAvailability: () => true };
@@ -62,6 +67,7 @@ afterEach(() => {
     { id: 'other', botId: 'other-bot', channel: 'discord' },
   ];
   h.lanes = [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }];
+  h.lanesByConnection = null;
   h.homeSessions = [];
   vi.clearAllMocks();
 });
@@ -133,13 +139,42 @@ it('shows official Feishu channel sessions when no self-hosted connection exists
   expect(open).toHaveBeenCalledWith('official-feishu-1');
 });
 
-it('merges and deduplicates self-hosted lanes with official sessions under the same platform', async () => {
-  h.connections = [{ id: 'conn-feishu', botId: 'bot', channel: 'feishu' }];
-  h.lanes = [{ sessionId: 'self-lane', name: 'Self-hosted QA', chatId: 'oc_1', kind: 'group' }];
+it('keeps multi-connection lanes scoped per connection, preserves archived lanes, and renders official sessions once', async () => {
+  h.connections = [
+    { id: 'conn-a', botId: 'bot', channel: 'feishu', identity: { username: 'bot_a' } },
+    { id: 'conn-b', botId: 'bot', channel: 'feishu', identity: { username: 'bot_b' } },
+  ];
+  h.lanesByConnection = {
+    'conn-a': {
+      lanes: [{ sessionId: 'lane-a', name: 'Group A', chatId: 'oc_a', kind: 'group' }],
+      archivedSessionIds: ['archived-a'],
+    },
+    'conn-b': {
+      lanes: [{ sessionId: 'lane-b', name: 'Group B', chatId: 'oc_b', kind: 'group' }],
+    },
+  };
   h.homeSessions = [
     {
-      id: 'self-lane',
-      title: 'Self-hosted QA',
+      id: 'lane-a',
+      title: 'Group A',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T06:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'archived-a',
+      title: 'Archived Group A',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T06:30:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'lane-b',
+      title: 'Group B',
       status: 'active',
       source: 'bot',
       deviceLinkDeviceId: 'studio',
@@ -157,10 +192,30 @@ it('merges and deduplicates self-hosted lanes with official sessions under the s
     },
   ];
   await render();
-  expect(host.querySelectorAll('button')).toHaveLength(1);
-  await act(async () => host.querySelector('button')!.click());
-  const labels = [...host.querySelectorAll('button')].slice(1).map(button => button.textContent);
-  expect(labels).toEqual(['Self-hosted QA', 'Official QA Group']);
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_a',
+    'Feishu · bot_b',
+  ]);
+  await act(async () => host.querySelectorAll('button')[0]!.click());
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_a',
+    'Group A',
+    'Feishu · bot_b',
+  ]);
   await act(async () => host.querySelectorAll('button')[2]!.click());
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_a',
+    'Feishu · bot_b',
+    'Group B',
+    'Feishu',
+  ]);
+  await act(async () => host.querySelectorAll('button')[3]!.click());
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+    'Feishu · bot_a',
+    'Feishu · bot_b',
+    'Feishu',
+    'Official QA Group',
+  ]);
+  await act(async () => host.querySelectorAll('button')[3]!.click());
   expect(open).toHaveBeenCalledWith('official-lane');
 });

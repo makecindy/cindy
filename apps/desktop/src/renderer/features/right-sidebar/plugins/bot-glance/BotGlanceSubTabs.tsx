@@ -243,6 +243,9 @@ export function BotPanelChannelsTab({
     for (const ids of Object.values(settledLanes)) {
       for (const id of ids) coveredIds.add(id);
     }
+    for (const conn of connections) {
+      for (const id of Object.keys(conn.archivedTaskRows ?? {})) coveredIds.add(id);
+    }
     const pendingPlatforms = new Set<string>();
     if (lanesSupported) {
       for (const conn of connections) {

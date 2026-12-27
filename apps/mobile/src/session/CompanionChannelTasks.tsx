@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
@@ -12,8 +12,16 @@ import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 import type { RemoteSession } from './types';
 
 type Result<T> = { result?: { ok: boolean; value?: T } };
-type Connection = { id: string; botId: string; channel: string; service?: string; identity?: { username?: string | null } };
+type Connection = {
+  id: string;
+  botId: string;
+  channel: string;
+  service?: string;
+  identity?: { username?: string | null };
+  archivedTaskRows?: Record<string, number>;
+};
 type Lane = { sessionId: string; name: string | null; chatId: string | null; kind: string };
+type LanesPayload = { connectionId?: string; lanes: Lane[]; archivedSessionIds?: string[] };
 const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [] };
 function request(op: string, botId?: string, args?: Record<string, unknown>) {
   return [{ client, collectionId: 'teammates', actionId: 'management:settings',
@@ -44,13 +52,37 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [settledByConnection, setSettledByConnection] = useState<Record<string, readonly string[]>>({});
   const homeSessions = useRemoteHomeSessions();
   const caps = useRemoteCompanionQuery<Result<{ ops: string[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('caps'), { enabled: online });
   const supported = caps.value?.result?.ok && ['channels.im.list', 'channels.im.listLanes'].every(op => caps.value?.result?.value?.ops?.includes(op));
   const connections = useRemoteCompanionQuery<Result<{ connections: Connection[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.list', botId), { enabled: online && !!supported });
   const rows = connections.value?.result?.value?.connections?.filter(row => row.botId === botId) ?? [];
   const expandedConnection = rows.find(row => row.id === expanded) ?? null;
-  const lanes = useRemoteCompanionQuery<Result<{ lanes: Lane[] }>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
+  const lanes = useRemoteCompanionQuery<Result<LanesPayload>>(deviceId, REMOTE_RESOURCE_INVOKE_CHANNEL, request('channels.im.listLanes', botId, { id: expanded }), { enabled: online && !!supported && !!expandedConnection });
+
+  useEffect(() => {
+    setExpanded(null);
+    setSettledByConnection({});
+  }, [botId, deviceId]);
+
+  const expandedPayload = lanes.value?.result?.ok ? lanes.value.result.value : null;
+  const expandedConnectionId = expandedConnection?.id ?? null;
+  useEffect(() => {
+    if (!expandedConnectionId || !expandedPayload) return;
+    if (expandedPayload.connectionId && expandedPayload.connectionId !== expandedConnectionId) return;
+    const coveredIds = Array.from(new Set([
+      ...expandedPayload.lanes.map(lane => lane.sessionId),
+      ...(expandedPayload.archivedSessionIds ?? []),
+    ]));
+    setSettledByConnection(previous => {
+      const existing = previous[expandedConnectionId];
+      if (existing && existing.length === coveredIds.length && existing.every((id, index) => id === coveredIds[index])) {
+        return previous;
+      }
+      return { ...previous, [expandedConnectionId]: coveredIds };
+    });
+  }, [expandedConnectionId, expandedPayload]);
 
   const channelSessionsByPlatform = useMemo(() => {
     const grouped = new Map<string, RemoteSession[]>();
@@ -71,16 +103,38 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
     return grouped;
   }, [botId, deviceId, homeSessions]);
 
-  const connectionPlatforms = useMemo(
-    () => new Set(rows.map(row => row.channel.trim().toLowerCase())),
-    [rows],
-  );
-  const standaloneGroups = useMemo(
-    () => [...channelSessionsByPlatform.entries()]
-      .filter(([channel]) => !connectionPlatforms.has(channel))
-      .map(([channel, sessions]) => ({ id: `channel:${channel}`, channel, sessions })),
-    [channelSessionsByPlatform, connectionPlatforms],
-  );
+  const connectionsByPlatform = useMemo(() => {
+    const grouped = new Map<string, Connection[]>();
+    for (const row of rows) {
+      const key = row.channel.trim().toLowerCase();
+      const bucket = grouped.get(key);
+      if (bucket) bucket.push(row);
+      else grouped.set(key, [row]);
+    }
+    return grouped;
+  }, [rows]);
+
+  const standaloneGroups = useMemo(() => {
+    const groups: Array<{ id: string; channel: string; sessions: RemoteSession[] }> = [];
+    for (const [channel, sessions] of channelSessionsByPlatform.entries()) {
+      const platformConnections = connectionsByPlatform.get(channel) ?? [];
+      if (platformConnections.length === 0) {
+        groups.push({ id: `channel:${channel}`, channel, sessions });
+        continue;
+      }
+      if (!platformConnections.every(conn => Object.hasOwn(settledByConnection, conn.id))) continue;
+      const coveredIds = new Set<string>();
+      for (const conn of platformConnections) {
+        for (const id of settledByConnection[conn.id] ?? []) coveredIds.add(id);
+        for (const id of Object.keys(conn.archivedTaskRows ?? {})) coveredIds.add(id);
+      }
+      const remaining = sessions.filter(session => !coveredIds.has(session.id));
+      if (remaining.length > 0) {
+        groups.push({ id: `channel:${channel}`, channel, sessions: remaining });
+      }
+    }
+    return groups;
+  }, [channelSessionsByPlatform, connectionsByPlatform, settledByConnection]);
 
   const unsupported = caps.error && requiresHostUpgrade(caps.cause) || caps.value?.result?.ok === true && !supported;
   const failed = caps.error || caps.value?.result?.ok === false || connections.error || connections.value?.result?.ok === false;
@@ -95,31 +149,16 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
       <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: retry }} />
     </> : connectionsLoading ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>
       : !hasAny ? <Text style={styles.note}>{t('devices.companionProfile.channelsEmpty')}</Text> : null}
-    {rows.map(row => {
-      const platformKey = row.channel.trim().toLowerCase();
-      const extraForPlatform = channelSessionsByPlatform.get(platformKey) ?? [];
-      const fetchedLanes = expanded === row.id ? (lanes.value?.result?.value?.lanes ?? []) : [];
-      const fetchedIds = new Set(fetchedLanes.map(lane => lane.sessionId));
-      const mergedItems: Array<{ sessionId: string; label: string }> = [
-        ...fetchedLanes.map(lane => ({ sessionId: lane.sessionId, label: lane.name || lane.chatId || t('devices.companions.openTask') })),
-        ...extraForPlatform
-          .filter(session => !fetchedIds.has(session.id))
-          .map(session => ({ sessionId: session.id, label: session.title?.trim() || t('devices.companions.openTask') })),
-      ];
-      return <View key={row.id} style={styles.content}>
-        <MainWindowActionButton action={{ label: `${t(`devices.companionProfile.channelPlatforms.${row.service === 'lark' ? 'lark' : row.channel}`, { defaultValue: row.channel })}${row.identity?.username ? ` · ${row.identity.username}` : ''}`, onPress: () => setExpanded(expanded === row.id ? null : row.id) }} />
-        {expanded === row.id ? lanes.error || lanes.value?.result?.ok === false ? <>
-          <Text style={styles.note}>{t('devices.companionProfile.readFailed')}</Text>
-          <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: lanes.refresh }} />
-          {extraForPlatform.map(session => <MainWindowActionButton key={session.id} action={{
-            label: session.title?.trim() || t('devices.companions.openTask'), onPress: () => onOpenTask(session.id),
-          }} />)}
-        </> : !lanes.value ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>
-          : mergedItems.length ? mergedItems.map(item => <MainWindowActionButton key={item.sessionId} action={{
-            label: item.label, onPress: () => onOpenTask(item.sessionId),
-          }} />) : <Text style={styles.note}>{t('devices.companionProfile.channelTasksEmpty')}</Text> : null}
-      </View>;
-    })}
+    {rows.map(row => <View key={row.id} style={styles.content}>
+      <MainWindowActionButton action={{ label: `${t(`devices.companionProfile.channelPlatforms.${row.service === 'lark' ? 'lark' : row.channel}`, { defaultValue: row.channel })}${row.identity?.username ? ` · ${row.identity.username}` : ''}`, onPress: () => setExpanded(expanded === row.id ? null : row.id) }} />
+      {expanded === row.id ? lanes.error || lanes.value?.result?.ok === false ? <>
+        <Text style={styles.note}>{t('devices.companionProfile.readFailed')}</Text>
+        <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: lanes.refresh }} />
+      </> : !lanes.value ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>
+        : lanes.value.result?.value?.lanes?.length ? lanes.value.result.value.lanes.map(lane => <MainWindowActionButton key={lane.sessionId} action={{
+          label: lane.name || lane.chatId || t('devices.companions.openTask'), onPress: () => onOpenTask(lane.sessionId),
+        }} />) : <Text style={styles.note}>{t('devices.companionProfile.channelTasksEmpty')}</Text> : null}
+    </View>)}
     {visibleStandaloneGroups.map(group => <View key={group.id} style={styles.content}>
       <MainWindowActionButton action={{ label: formatChannelPlatform(group.channel, t), onPress: () => setExpanded(expanded === group.id ? null : group.id) }} />
       {expanded === group.id ? group.sessions.map(session => <MainWindowActionButton key={session.id} action={{

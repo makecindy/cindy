@@ -562,6 +562,20 @@ function ConnectionLanesBody({
   apiRef.current = api;
   const onLanesSettledRef = useRef(onLanesSettled);
   onLanesSettledRef.current = onLanesSettled;
+  const archivedLocallyRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    archivedLocallyRef.current.clear();
+  }, [connectionId]);
+
+  const reportSettledLanes = useCallback((lanesPayload: { lanes: readonly BotImConnectionLane[]; archivedSessionIds?: readonly string[] }) => {
+    const visibleIds = lanesPayload.lanes.map((lane) => lane.sessionId);
+    for (const id of visibleIds) archivedLocallyRef.current.delete(id);
+    const covered = new Set<string>(visibleIds);
+    for (const id of lanesPayload.archivedSessionIds ?? []) covered.add(id);
+    for (const id of archivedLocallyRef.current) covered.add(id);
+    onLanesSettledRef.current?.(connectionId, Array.from(covered));
+  }, [connectionId]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -574,12 +588,12 @@ function ConnectionLanesBody({
           setLanes(payload.lanes);
           setLoadFailed(false);
           setNow(Date.now());
-          onLanesSettledRef.current?.(connectionId, payload.lanes.map((lane) => lane.sessionId));
+          reportSettledLanes(payload);
         })
         .catch(() => {
           if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) {
             setLoadFailed(true);
-            onLanesSettledRef.current?.(connectionId, []);
+            onLanesSettledRef.current?.(connectionId, Array.from(archivedLocallyRef.current));
           }
         });
     };
@@ -591,7 +605,7 @@ function ConnectionLanesBody({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [connectionId, expanded, reloadToken]);
+  }, [connectionId, expanded, reloadToken, reportSettledLanes]);
 
   useEffect(() => {
     if (!archivePendingId) return;
@@ -649,9 +663,10 @@ function ConnectionLanesBody({
         connectionId,
         lane.sessionId,
       );
+      if (action === 'archive') archivedLocallyRef.current.add(lane.sessionId);
       setLanes(payload.lanes);
       setNow(Date.now());
-      onLanesSettledRef.current?.(connectionId, payload.lanes.map((item) => item.sessionId));
+      reportSettledLanes(payload);
       if (action === 'reset') setNotice({ tone: 'done', text: t('bots.channels.lanes.resetDone', { lane: name }) });
     } catch {
       if (action === 'archive') {

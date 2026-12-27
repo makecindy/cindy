@@ -386,9 +386,13 @@ function connectionForSettings(id: string): PluginImBinding {
 export async function listPluginImSettingsLanes(id: string): Promise<BotImConnectionLanesPayload> {
   const guard = pluginImOwnerGuard();
   const binding = connectionForSettings(id);
+  const archivedSessionIds: string[] = [];
   const rows = await Promise.all(binding.lanes.map(async (lane) => {
     if (await currentSession(binding, lane) !== lane.sessionId) return null;
-    if (lane.archived && !(await readBotImLaneArchiveActivity(lane.sessionId, lane.archived.messageId)).hasNewActivity) return null;
+    if (lane.archived && !(await readBotImLaneArchiveActivity(lane.sessionId, lane.archived.messageId)).hasNewActivity) {
+      archivedSessionIds.push(lane.sessionId);
+      return null;
+    }
     const activity = await readBotImLaneActivity(lane.sessionId);
     return {
       sessionId: lane.sessionId, kind: lane.isOwnerLane ? 'owner-dm' as const : lane.chatType === 'group' ? 'group' as const : 'guest-dm' as const,
@@ -398,8 +402,11 @@ export async function listPluginImSettingsLanes(id: string): Promise<BotImConnec
     };
   }));
   guard();
-  return { connectionId: id, lanes: rows.filter((row) => row !== null)
-    .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)) };
+  return {
+    connectionId: id,
+    lanes: rows.filter((row) => row !== null).sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0)),
+    ...(archivedSessionIds.length > 0 ? { archivedSessionIds } : {}),
+  };
 }
 
 export function managePluginImSettingsLane(id: string, sessionId: string, action: 'archive' | 'reset'): Promise<BotImConnectionLanesPayload> {
