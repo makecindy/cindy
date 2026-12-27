@@ -282,6 +282,10 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
   let retiring = false;
   const pendingStarts = new Set<Promise<void>>();
   const pendingEdits = new Set<Promise<unknown>>();
+  const identityWrites = new WeakMap<LiveInstance, {
+    target: string;
+    result: Promise<BotImConnectionRecord | null>;
+  }>();
   const { instances, releaseInstance, stopBotImConnections, regionalTeammates } =
     createBotImConnectionRuntimeCore(message => log.warn(message), () => [...pendingStarts, ...pendingEdits]);
 
@@ -337,6 +341,23 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
     ports.onConnectionsChanged(buildBotImConnectionListPayload());
   }
 
+  function persistIdentity(live: LiveInstance, target: string, write: () => Promise<BotImConnectionRecord | null>) {
+    const previous = identityWrites.get(live);
+    const commit = async () => {
+      if (previous) await previous.result.catch(() => undefined);
+      if (instances.get(live.record.id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
+      if (live.record.botContextId === target) return live.record;
+      const next = await write();
+      if (next) live.record = next;
+      return next;
+    };
+    const result = commit().finally(() => {
+      if (identityWrites.get(live)?.result === result) identityWrites.delete(live);
+    });
+    identityWrites.set(live, { target, result });
+    return result;
+  }
+
   function instantiate(record: BotImConnectionRecord, assertWrite?: () => void): LiveInstance {
     regionalTeammates.check();
     if (addRequest.getStore()?.id !== record.id) assertCanConnect();
@@ -360,17 +381,12 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
           if (retiring || !original || instances.get(record.id) !== original) return;
           try { check(); } catch { return; }
           const routingIdentity = routingIdentityOf(transport, status);
-          if (routingIdentity && original.record.botContextId !== routingIdentity) {
-            void track(ports.updateRoutingIdentity(record.id, routingIdentity, () => {
-              check();
-              if (retiring || instances.get(record.id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
-            }))
-              .then((next) => {
-                if (next) original.record = next;
-              })
-              .catch((err) => {
-                log.warn(`bot im connection ${record.id}: persist botContextId failed: ${String(err)}`);
-              });
+          const target = identityWrites.get(original)?.target ?? original.record.botContextId;
+          if (routingIdentity && target !== routingIdentity) {
+            const write = () => ports.updateRoutingIdentity(record.id, routingIdentity, current);
+            void track(persistIdentity(original, routingIdentity, write)).catch((err) => {
+              log.warn(`bot im connection ${record.id}: persist botContextId failed: ${String(err)}`);
+            });
           }
           broadcastChanged();
         })));
@@ -502,9 +518,18 @@ export function createTeammateImRuntime(ports: BotImRuntimePorts, initial: Teamm
       publishing.add(request.id);
       return addBotImConnectionRecord(input, { id: () => request.id });
     },
-    updateRecord: async (...args) => {
-      const updated = await updateBotImConnectionRecord(...args);
-      const live = instances.get(args[0]);
+    updateRecord: async (id, patch, assertWritable) => {
+      const live = instances.get(id);
+      if (live && patch.botContextId && Object.keys(patch).length === 1) {
+        const writer = captureBinding();
+        const check = () => {
+          writer();
+          assertWritable?.();
+          if (instances.get(id) !== live) throwIpcError('PRECONDITION_FAILED', 'IM_RETIRED');
+        };
+        return persistIdentity(live, patch.botContextId, () => updateBotImConnectionRecord(id, patch, check));
+      }
+      const updated = await updateBotImConnectionRecord(id, patch, assertWritable);
       if (updated && live) live.record = updated;
       return updated;
     },

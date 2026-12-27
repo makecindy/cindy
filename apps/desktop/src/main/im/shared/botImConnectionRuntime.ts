@@ -66,7 +66,7 @@ const runtime = createTeammateImRuntime({
   archiveLanes: routeKeyPrefix => archiveBotChannelLanes({ routeKeyPrefix }),
   directDeliveryDirectory, clearDirectDeliveries, readWechatChannelSettings,
   writeWechatBinding: (botId, check) => writeWechatCompanionBinding(botId, undefined, check),
-  updateRoutingIdentity: (id, botContextId, check) => { check(); return updateBotImConnectionRecord(id, { botContextId }); },
+  updateRoutingIdentity: (id, botContextId, check) => updateBotImConnectionRecord(id, { botContextId }, check),
   pluginConnectionViews: botId => pluginConnections ? {
     pluginConnections: pluginConnections.list(botId),
     pluginPairingCandidates: pluginConnections.pairingCandidates(),

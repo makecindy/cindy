@@ -79,6 +79,66 @@ it('shares one live transport across consumers and delivers status to both windo
   await runtime.stopBotImConnections(true);
 });
 
+it.each(['initial', 'final'])('keeps the last routing identity when a delayed write is followed by %s', async last => {
+  const { runtime, ports, callbacks } = fixture();
+  const row = { ...await addBotImConnectionRecord({ botId: 'fixture', channel: 'feishu' }), botContextId: 'initial' };
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  ports.updateRoutingIdentity = async (_id, identity, check) => {
+    if (identity === 'intermediate') {
+      entered.resolve();
+      await resume.promise;
+    }
+    check();
+    writes.push(identity);
+    return { ...row, botContextId: identity };
+  };
+  runtime.instantiate(row, () => {});
+  const connect = (appId: string) => callbacks.forEach(listener => listener({ kind: 'connected', appId }));
+  connect('intermediate');
+  await entered.promise;
+  connect('intermediate');
+  connect(last);
+  connect(last);
+  resume.resolve();
+  await vi.waitFor(() => expect(writes).toEqual(['intermediate', last]));
+  expect(runtime.instances.get(row.id)?.record.botContextId).toBe(last);
+  await runtime.stopBotImConnections(true);
+});
+
+it.each(['failure', 'replacement', 'owner change'])('rechecks queued identity updates after %s', async outcome => {
+  const { runtime, ports, callbacks, revoke } = fixture();
+  const row = await addBotImConnectionRecord({ botId: 'fixture', channel: 'feishu' });
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const committed: string[] = [];
+  ports.updateRoutingIdentity = async (_id, identity, check) => {
+    if (identity === 'first') {
+      started.resolve();
+      await resume.promise;
+      if (outcome === 'failure') throw new Error('temporary write failure');
+    }
+    check();
+    committed.push(identity);
+    return { ...row, botContextId: identity };
+  };
+  const transport = runtime.instantiate(row, () => {});
+  callbacks.forEach(listener => listener({ kind: 'connected', appId: 'first' }));
+  await started.promise;
+  callbacks.forEach(listener => listener({ kind: 'connected', appId: 'next' }));
+  if (outcome === 'replacement') {
+    await runtime.releaseInstance(row.id, transport);
+    runtime.instantiate(row, () => {});
+  }
+  if (outcome === 'owner change') revoke();
+  resume.resolve();
+  await vi.waitFor(() => expect(ports.log.warn).toHaveBeenCalledTimes(outcome === 'failure' ? 1 : 2));
+  expect(committed).toEqual(outcome === 'failure' ? ['next'] : []);
+  expect(runtime.instances.get(row.id)?.record.botContextId).toBe(outcome === 'failure' ? 'next' : row.botContextId);
+  await runtime.stopBotImConnections(true);
+});
+
 it('rejects duplicate app credentials from the original registry without creating another transport', async () => {
   const { runtime, secrets, guards } = fixture();
   const row = await addBotImConnectionRecord({ botId: 'first', channel: 'feishu' });
