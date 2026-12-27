@@ -1683,6 +1683,12 @@ describe('composerDraftsCore', () => {
     const beforeImport = await host.list();
     expect(beforeImport.drafts).toEqual([]);
     expect(beforeImport.clearedBySessionKey?.[sessionKey]).toBe(textClearedAt);
+    const beforeGet = await host.get(sessionKey);
+    expect(beforeGet.draft).toBeNull();
+    expect(beforeGet.clearedAt).toBe(textClearedAt);
+    const beforeGetReadOnly = await host.get(sessionKey, true);
+    expect(beforeGetReadOnly.draft).toBeNull();
+    expect(beforeGetReadOnly.clearedAt).toBe(textClearedAt);
     const result = await host.mutate({
       op: 'importLegacy', entries: [{ sessionKey, text: 'deferred body', updatedAt }],
     }, local);
@@ -1715,11 +1721,14 @@ describe('composerDraftsCore', () => {
     if (mode !== 'untouched') {
       await store.mutate({ op: 'setText', sessionKey, text: 'other' }, local);
     }
+    let textClearedAt = 0;
     if (mode === 'cleared') {
-      await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      const clear = await store.mutate({ op: 'clear', sessionKey, reason: 'manual' }, local);
+      textClearedAt = clear.clearedAt!;
     }
     await store.mutate({ op: 'addAttachment', sessionKey, attachment }, local);
     if (mode === 'deleted' || mode === 'newer-than-deletion') {
+      textClearedAt = clock;
       await store.mutate({ op: 'setText', sessionKey, text: '' }, local);
     }
     const updatedAt = mode === 'newer-than-deletion' ? clock + 1 : savedAt;
@@ -1732,6 +1741,7 @@ describe('composerDraftsCore', () => {
       }, local);
       expect(stale.applied).toBe(false);
       expect(stale.draft).toBeNull();
+      expect(stale.clearedAt).toBe(textClearedAt);
     }
     clock += 100;
     await makeStore().mutate({ op: 'addAttachment', sessionKey, attachment: { ...attachment, id: 'second' } }, local);

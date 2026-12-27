@@ -853,7 +853,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const read = readOnly ? await readDraftFile(target, now()) : await loadLocked(target);
       const state = adoptRead(target, read);
       const draft = state.drafts[rawSessionKey] ?? null;
-      const clearedAt = state.clearedAt[rawSessionKey];
+      const clearedAt = textClearedAt(state, rawSessionKey);
       return {
         sessionKey: rawSessionKey,
         draft: draft ? cloneRecord(draft) : null,
@@ -1059,6 +1059,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const sessionKey = parsed.sessionKey;
       const existing = state.drafts[sessionKey] ?? null;
       const existingClearedAt = state.clearedAt[sessionKey];
+      const existingTextClearedAt = textClearedAt(state, sessionKey);
       const existingClearedRevision = state.clearedRevision[sessionKey];
       const opUpdatedAt = parsed.updatedAt ?? currentNow;
       const sourceKey = effectiveSourceDeviceId ?? '__local__';
@@ -1080,7 +1081,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
             applied: false,
             draft: existing ? cloneRecord(existing) : null,
             revision: existing?.revision ?? Math.max(0, state.nextRevision - 1),
-            ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+            ...(existingTextClearedAt !== undefined ? { clearedAt: existingTextClearedAt } : {}),
           };
         }
         if (!existing && existingClearedRevision !== undefined) {
@@ -1110,7 +1111,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
               applied: false,
               draft: null,
               revision: Math.max(0, state.nextRevision - 1),
-              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+              ...(existingTextClearedAt !== undefined ? { clearedAt: existingTextClearedAt } : {}),
             };
           }
         }
@@ -1122,7 +1123,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
               applied: false,
               draft: null,
               revision: existingClearedRevision ?? Math.max(0, state.nextRevision - 1),
-              ...(existingClearedAt !== undefined ? { clearedAt: existingClearedAt } : {}),
+              ...(existingTextClearedAt !== undefined ? { clearedAt: existingTextClearedAt } : {}),
             };
           }
           const revision = state.nextRevision++;

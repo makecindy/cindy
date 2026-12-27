@@ -1955,7 +1955,7 @@ describe('composerDraftSyncBridge', () => {
   });
 
   const hostImage = () => ({
-    id: 'image', name: 'image.png', ext: '.png', size: 10, category: 'image', mimeType: 'image/png',
+    id: 'image', name: 'image.png', ext: '.png', size: 10, category: 'image' as const, mimeType: 'image/png',
     mediaUrl: 'cindy-media://blobs/' + 'e'.repeat(64) + '.png', addedAt: Date.now(),
   });
 
@@ -11556,6 +11556,101 @@ describe('composerDraftSyncBridge', () => {
       } else {
         expect(hostDraft.text).toBe('');
         expect(activeText.get(sessionKey)).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    ['attachment-only-removal', 0, true],
+    ['text-cleared', 500, false],
+  ] as const)(
+    'handles deferred remote GET tombstone during Host-client startup before ownership resolves: %s',
+    async (mode, clearOffset, shouldRecover) => {
+      setDataOwnerGeneration(ownerId, 1);
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      const deviceId = 'remote-host-1';
+      const sessionKey = `deferred-get-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() - 1000;
+      const legacyDoc = plainTextToComposerDocument('deferred remote legacy body');
+      expect(writePersistedComposerDraft(key, legacyDoc, savedAt)).toBe(true);
+      const clearedAt = clearOffset === 0 ? 0 : savedAt + clearOffset;
+
+      let resolvedRemote: string | null = null;
+      const seenRemoteMutations: ComposerDraftMutation[] = [];
+      const hostState: { draft: ComposerDraftRecord | null; revision: number } = { draft: null, revision: 2 };
+
+      remoteInvoke.mockImplementation(async (_targetDeviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return {
+            sessionKey,
+            draft: hostState.draft,
+            revision: hostState.revision,
+            ...(hostState.draft ? {} : { clearedAt }),
+          };
+        }
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+          const mutation = args[0] as ComposerDraftMutation;
+          seenRemoteMutations.push(mutation);
+          if (mutation.op === 'setText') {
+            hostState.revision += 1;
+            hostState.draft = {
+              sessionKey,
+              text: mutation.text,
+              ...(mutation.richDoc ? { richDoc: mutation.richDoc, richDocText: mutation.text } : {}),
+              attachments: [],
+              revision: hostState.revision,
+              updatedAt: mutation.updatedAt ?? Date.now(),
+            };
+            return { applied: true, revision: hostState.revision, draft: hostState.draft };
+          }
+        }
+        return { applied: true, draft: null, revision: hostState.revision };
+      });
+
+      const bridge = createBridge({
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: (sid: string) => (sid === sessionKey ? resolvedRemote : null),
+      });
+      await bridge.hydrateOwner(ownerId, ownerPrefix);
+      await bridge.syncRemoteDraft(deviceId, sessionKey);
+
+      resolvedRemote = deviceId;
+      bridge.resumeLegacyDrafts();
+      await vi.waitFor(() => {
+        expect(readPersistedComposerDrafts(ownerPrefix)).toEqual([]);
+      });
+      if (shouldRecover) {
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([
+          {
+            localKey: sessionKey,
+            snapshot: expect.objectContaining({
+              deviceId,
+              sessionKey,
+              revision: 2,
+              dirtyText: true,
+              text: legacyDoc,
+            }),
+          },
+        ]);
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('deferred remote legacy body');
+      } else {
+        expect(readPersistedRemoteComposerDrafts(ownerPrefix)).toEqual([]);
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
+      }
+
+      await bridge.syncRemoteDraft(deviceId, sessionKey);
+
+      if (shouldRecover) {
+        expect(seenRemoteMutations).toEqual([
+          expect.objectContaining({ op: 'setText', sessionKey, text: 'deferred remote legacy body', baseRevision: 2 }),
+        ]);
+        expect(hostState.draft?.text).toBe('deferred remote legacy body');
+        expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('deferred remote legacy body');
+      } else {
+        expect(seenRemoteMutations).toEqual([]);
+        expect(hostState.draft).toBeNull();
+        expect(activeText.get(sessionKey) ?? null).toBeNull();
       }
     },
   );
