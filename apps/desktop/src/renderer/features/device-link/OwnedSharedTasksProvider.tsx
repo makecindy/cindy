@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { startSharedTaskListPoller, type SharedTaskOwnedItem } from '@cindy/device-link';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
-import { OwnedSharedTasksContext } from './ownedSharedTasks';
+import { OwnedSharedTasksContext, publishOwnedSharedTasks } from './ownedSharedTasks';
 import { revokedDevicesStore } from './revokedDevicesStore';
+import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 import { useDeviceLinkDeviceList } from './useDeviceLinkDeviceList';
 import {
   clearAllSharedTaskRemoteDisabled,
@@ -25,6 +27,14 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
   const devices = useDeviceLinkDeviceList();
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
+  const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
+  const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
+  sharingVaultUnreadableRef.current = sharingVaultUnreadable;
+  const vaultRetryRef = useRef<{
+    owner: ReturnType<typeof getDataOwnerGeneration>;
+    retryAt: number;
+  } | null>(null);
+  const wasSharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   const pollerRefreshRef = useRef<(() => void) | null>(null);
   const prevControllableRef = useRef<Map<string, boolean>>(new Map());
   const [snapshot, setSnapshot] = useState<{ owner: ReturnType<typeof getDataOwnerGeneration>; tasks: SharedTaskOwnedItem[] }>();
@@ -48,10 +58,18 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     const owner = getDataOwnerGeneration();
     setSnapshot(undefined);
     if (!isAuthenticated || waitingForAssignment) return;
+    const vaultRetry = {
+      owner,
+      retryAt: sharingVaultUnreadableRef.current
+        ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
+        : 0,
+    };
+    vaultRetryRef.current = vaultRetry;
     let bypassNextPoll = false;
     const current = () => !disposed && isDataOwnerGenerationCurrent(owner);
     const poll = async ({ fresh }: { fresh: boolean }): Promise<number | null> => {
       if (!current()) return null;
+      if (Date.now() < vaultRetry.retryAt) return null;
       const bypassRemoteDisabledCooldown = bypassNextPoll;
       bypassNextPoll = false;
       try {
@@ -60,13 +78,18 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
           ...(fresh ? { fresh: true } : {}),
         }) as SharedTaskOwnedItem[];
         if (!current()) return null;
+        vaultRetry.retryAt = 0;
         const visible = await filterVisibleSharedTasks(items, current, {
           bypassRemoteDisabledCooldown,
           devices: devicesRef.current,
         });
         if (current()) setSnapshot({ owner, tasks: excludeClosedOwnedShares(visible) });
         return items.length;
-      } catch {
+      } catch (error) {
+        if (!current()) return null;
+        if (sharingVaultUnreadableRef.current && isSharedTaskVaultUnreadableError(error)) {
+          vaultRetry.retryAt = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
+        }
         return null;
       }
     };
@@ -120,6 +143,7 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
     });
     return () => {
       disposed = true;
+      if (vaultRetryRef.current === vaultRetry) vaultRetryRef.current = null;
       pollerRefreshRef.current = null;
       poller.dispose();
       window.removeEventListener('cindy:shared-task-owned-changed', refreshOwnedChanged);
@@ -133,7 +157,32 @@ export function OwnedSharedTasksProvider({ children }: { children: ReactNode }) 
       offRevoked();
     };
   }, [isAuthenticated, dataOwnerId, generation, waitingForAssignment]);
+  useEffect(() => {
+    const retry = vaultRetryRef.current;
+    if (sharingVaultUnreadable) {
+      wasSharingVaultUnreadableRef.current = true;
+      if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+        retry.retryAt = Math.max(
+          retry.retryAt,
+          Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
+        );
+      }
+      return;
+    }
+    const wasUnreadable = wasSharingVaultUnreadableRef.current;
+    wasSharingVaultUnreadableRef.current = false;
+    if (!wasUnreadable) return;
+    if (retry && isDataOwnerGenerationCurrent(retry.owner)) {
+      retry.retryAt = 0;
+      pollerRefreshRef.current?.();
+    }
+  }, [sharingVaultUnreadable]);
   const owned = isAuthenticated && !waitingForAssignment && snapshot?.tasks.length && isDataOwnerGenerationCurrent(snapshot.owner)
     ? snapshot.tasks : EMPTY_TASKS;
+  const confirmed = owned === EMPTY_TASKS ? null : snapshot ?? null;
+  useLayoutEffect(() => {
+    publishOwnedSharedTasks(confirmed);
+    return () => publishOwnedSharedTasks(null);
+  }, [confirmed]);
   return <OwnedSharedTasksContext.Provider value={owned}>{children}</OwnedSharedTasksContext.Provider>;
 }

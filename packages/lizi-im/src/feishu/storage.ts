@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isFeishuMessageId } from './codec.js';
-import { getHost, getLog, getScope } from './moduleScope.js';
+import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import type { BotCredentials, FeishuService } from './internal-types.js';
 
 const KEY_APP_ID = 'feishu_bot_app_id';
@@ -25,7 +25,9 @@ export function readAppIdentity() {
   const secrets = getHost().secrets;
   const appId = secrets.read(K(KEY_APP_ID));
   const service = secrets.read(K(KEY_SERVICE));
-  return appId && (service === 'feishu' || service === 'lark') ? { appId, service } : undefined;
+  if (!appId) return undefined;
+  if (service === null) return { appId, service: 'feishu' as const };
+  return service === 'feishu' || service === 'lark' ? { appId, service } : undefined;
 }
 
 export function readCredentials(): BotCredentials | null {
@@ -75,12 +77,14 @@ export function writeCredentials(creds: BotCredentials): boolean {
 }
 
 export function cardBindingGeneration(create: boolean): string | null {
-  const secrets = getHost().secrets;
-  const key = K(KEY_CARD_BINDING);
-  const current = secrets.read(key);
+  const current = getHost().secrets.read(K(KEY_CARD_BINDING));
   if (current || !create) return current;
+  return createCardBinding();
+}
+
+function createCardBinding(): string | null {
   const id = randomUUID();
-  return secrets.write(key, id) ? id : null;
+  return getHost().secrets.write(K(KEY_CARD_BINDING), id) ? id : null;
 }
 
 type TopicRoots = {
@@ -89,26 +93,39 @@ type TopicRoots = {
   roots: Record<string, string | { replyTo: string } | { unavailable: true } | null>;
 };
 
+const topicRootsSlot = Symbol('feishu.topicRoots');
+const lastTopicRoots = () => scopeSlot(topicRootsSlot, (): { record?: TopicRoots } => ({}));
+
 function clearCardBinding(): void {
   getHost().secrets.remove(K(KEY_CARD_BINDING));
+  delete lastTopicRoots().record;
+}
+
+function readTopicSecret(key: string): string | null {
+  const secrets = getHost().secrets;
+  const result = secrets.readResult?.(key);
+  if (result?.kind === 'error') throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
+  return result ? (result.kind === 'value' ? result.value : null) : secrets.read(key);
 }
 
 function readTopicRoots(): TopicRoots | undefined {
-  const secrets = getScope().host?.secrets;
-  const key = K(KEY_TOPIC_ROOTS);
-  const result = secrets?.readResult?.(key);
-  if (result?.kind === 'error') throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
-  const raw = result ? (result.kind === 'value' ? result.value : null) : secrets?.read(key);
-  if (!raw) return;
+  const raw = readTopicSecret(K(KEY_TOPIC_ROOTS));
+  if (raw === null) {
+    delete lastTopicRoots().record;
+    return;
+  }
   const record = JSON.parse(raw);
   if ((typeof record?.binding !== 'string' && record?.binding !== null) ||
       !record.roots || typeof record.roots !== 'object' || Array.isArray(record.roots))
     throw new Error('FEISHU_TOPIC_STORAGE_INVALID');
+  lastTopicRoots().record = record;
   return record;
 }
 
 function writeTopicRoots(record: TopicRoots): boolean {
-  return getHost().secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify(record));
+  if (!getHost().secrets.write(K(KEY_TOPIC_ROOTS), JSON.stringify(record))) return false;
+  lastTopicRoots().record = record;
+  return true;
 }
 
 export function initializeTopicRoots(): void {
@@ -123,16 +140,46 @@ export function initializeTopicRoots(): void {
   }
 }
 
+function saveTopicRoot(existing: TopicRoots | undefined, binding: string, lane: string, rootId: string): void {
+  const roots = existing?.binding === binding ? existing.roots : {};
+  if (roots[lane] === rootId) return;
+  if (!writeTopicRoots({ ...existing, binding, roots: { ...roots, [lane]: rootId } }))
+    throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
+}
+
+export function hasKnownDirectTopic(lane: string, rootId: string): boolean {
+  return lastTopicRoots().record?.roots[lane] === rootId;
+}
+
+export function resolveDirectTopic(lane: string, rootId: string, initial: boolean): 'root' | 'native' | 'unavailable' {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const record = readTopicRoots();
+      const current = readTopicSecret(K(KEY_CARD_BINDING));
+      if (!initial) {
+        if (!current || record?.binding !== current) {
+          delete lastTopicRoots().record;
+          return 'native';
+        }
+        return record.roots[lane] === rootId ? 'root' : 'native';
+      }
+      const binding = current ?? createCardBinding();
+      if (!binding) throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
+      saveTopicRoot(record, binding, lane, rootId);
+      return 'root';
+    } catch {
+      getLog().warn('[feishu/storage] direct topic route unavailable');
+    }
+  }
+  return 'unavailable';
+}
+
 export function rememberTopicRoot(lane: string, rootId: string): void {
   if (!getScope().host?.secrets || !isFeishuMessageId(rootId)) return;
   try {
     const existing = readTopicRoots();
     const binding = cardBindingGeneration(true);
-    if (!binding) return;
-    const roots = existing?.binding === binding ? existing.roots : {};
-    if (roots[lane] === rootId) return;
-    if (!writeTopicRoots({ ...existing, binding, roots: { ...roots, [lane]: rootId } }))
-      throw new Error('FEISHU_TOPIC_STORAGE_UNAVAILABLE');
+    if (binding) saveTopicRoot(existing, binding, lane, rootId);
   } catch {
     getLog().warn('[feishu/storage] topic root could not be saved');
   }

@@ -10,7 +10,7 @@ import {
 } from '../../maker-ipc/agentHandoff.js';
 import { retargetScheduleGrants } from '../../scheduler-host/feishuDeliveryStore.js';
 import {
-  listMessagesForAgentHandoff,
+  readAgentHandoffHistoryPage,
   type AgentHandoffHistoryRow,
 } from '../agentHandoffHistory.js';
 import { listBotRecallSessionIds } from '../botHistoryScope.js';
@@ -41,6 +41,7 @@ export interface BuiltBotNativeRotationHandoff {
 
 export interface BuildBotNativeRotationHandoffInput {
   client: DbClient;
+  assertCurrent?: () => void;
   botId?: string;
   sessionId: string;
   extraSourceSessionIds?: readonly string[];
@@ -109,9 +110,11 @@ async function loadRecentRotationMessages(
   client: DbClient,
   sessionIds: readonly string[],
   botId?: string,
+  assertCurrent?: () => void,
 ): Promise<{ rows: AgentHandoffHistoryRow[]; maxClearedAt: number | null }> {
   const uniqueIds = [...new Set(sessionIds.filter(Boolean))];
   if (uniqueIds.length === 0) return { rows: [], maxClearedAt: null };
+  assertCurrent?.();
   let sessionRows: Array<{
     id: string;
     status: string | null;
@@ -131,6 +134,7 @@ async function loadRecentRotationMessages(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/no such column/i.test(message)) throw error;
+    assertCurrent?.();
     const fallbackRows = await client.drizzle
       .select({
         id: sessions.id,
@@ -144,6 +148,7 @@ async function loadRecentRotationMessages(
   const linkArchivedBySession = new Map<string, number>();
   if (uniqueIds.length > 1 || sessionRows.some(row => row.status === 'archived')) {
     try {
+      assertCurrent?.();
       const linkRows = await client.drizzle
         .select({
           sessionId: botSessionLinks.sessionId,
@@ -190,6 +195,7 @@ async function loadRecentRotationMessages(
   const sessionsWithStoredMessages = new Set<string>();
   if (archivedPostClearCandidateIds.length > 0) {
     try {
+      assertCurrent?.();
       const storedRows = await client.drizzle
         .selectDistinct({ sessionId: messages.sessionId })
         .from(messages)
@@ -221,15 +227,15 @@ async function loadRecentRotationMessages(
   const after = maxClearedAt !== null
     ? { createdAt: maxClearedAt, rowid: Number.MAX_SAFE_INTEGER }
     : undefined;
+  const readMessages = async (id: string) => {
+    assertCurrent?.();
+    const page = await readAgentHandoffHistoryPage(id, {
+      limit: BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT, after, client, assertCurrent,
+    });
+    return page.messages;
+  };
   if (uniqueIds.length === 1) {
-    const rows = await listMessagesForAgentHandoff(
-      uniqueIds[0]!,
-      BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT,
-      after,
-      undefined,
-      undefined,
-      client,
-    );
+    const rows = await readMessages(uniqueIds[0]!);
     return {
       rows: maxClearedAt === null ? rows : rows.filter(row => row.createdAt > maxClearedAt),
       maxClearedAt,
@@ -237,14 +243,7 @@ async function loadRecentRotationMessages(
   }
   const combined: AgentHandoffHistoryRow[] = [];
   for (const id of uniqueIds) {
-    const rows = await listMessagesForAgentHandoff(
-      id,
-      BOT_CANONICAL_ROTATE_HANDOFF_SOURCE_LIMIT,
-      after,
-      undefined,
-      undefined,
-      client,
-    );
+    const rows = await readMessages(id);
     for (const row of rows) {
       if (maxClearedAt === null || row.createdAt > maxClearedAt) {
         combined.push(row);
@@ -266,13 +265,16 @@ export async function buildBotNativeRotationHandoff(
     input.client,
     sourceSessionIds,
     input.botId,
+    input.assertCurrent,
   );
+  input.assertCurrent?.();
   if (recentMessages.length === 0) return null;
 
   let agentKind = input.agentKind;
   let model = input.model;
   let providerId = input.providerId;
   if (agentKind === undefined || model === undefined || providerId === undefined) {
+    input.assertCurrent?.();
     const [row] = await input.client.drizzle
       .select({
         agentKind: sessions.agentKind,
@@ -287,11 +289,14 @@ export async function buildBotNativeRotationHandoff(
     if (providerId === undefined) providerId = row?.providerId ?? null;
   }
 
+  input.assertCurrent?.();
   const recall = await listBotRecallSessionIds(
     input.sessionId,
     COMPANION_SESSION_IDS_LIMIT,
     input.client,
+    input.assertCurrent,
   ).catch(() => ({ sessionIds: [input.sessionId], chatsTruncated: false }));
+  input.assertCurrent?.();
 
   const companionSessionIds = [
     ...new Set([input.sessionId, ...recall.sessionIds]),
@@ -362,10 +367,12 @@ export async function syncPostCanonicalRotationRuntime(
 ): Promise<void> {
   const previousIds = [...new Set(event.previousSessionIds.filter(id => id && id !== event.nextSessionId))];
   for (const previousSessionId of previousIds) {
+    event.assertCurrent();
     if (event.retargetedImBindings > 0) {
       try {
         await bindingStore.retargetSession(previousSessionId, event.nextSessionId);
       } catch (error) {
+        event.assertCurrent();
         event.warn('Failed to retarget in-memory IM binding after canonical restore', {
           botId: event.botId,
           previousSessionId,
@@ -373,6 +380,7 @@ export async function syncPostCanonicalRotationRuntime(
           error: String(error),
         });
       }
+      event.assertCurrent();
     }
     if (event.retargetedScheduleIds.length > 0) {
       try {
@@ -383,6 +391,7 @@ export async function syncPostCanonicalRotationRuntime(
           { assertCurrent: event.assertCurrent, assertWritable: event.assertWritable },
         );
       } catch (error) {
+        event.assertCurrent();
         event.warn('Failed to retarget Feishu schedule grants after canonical restore', {
           botId: event.botId,
           previousSessionId,
@@ -391,6 +400,7 @@ export async function syncPostCanonicalRotationRuntime(
           error: String(error),
         });
       }
+      event.assertCurrent();
     }
   }
 }

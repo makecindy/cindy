@@ -272,7 +272,8 @@ export function createHostWorktreeLifecycle(profileDir: string) {
           ownerSessionId = sessionId;
         } else {
           const registered = readWorktreesForRead(profileDir).find((meta) => pathKey(meta.path) === worktreeKey);
-          if (registered && scope.sessions.get(registered.sessionId)?.status !== 'deleted') {
+          const registeredRow = registered ? scope.sessions.get(registered.sessionId) : undefined;
+          if (registered && registeredRow && registeredRow.status !== 'deleted') {
             ownerSessionId = registered.sessionId;
           } else {
             const matching = [...scope.sessions.values()].filter(

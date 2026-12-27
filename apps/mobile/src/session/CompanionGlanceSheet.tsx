@@ -311,8 +311,9 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       const ownerDeviceId = task.createdBySession?.deviceId ?? taskDeviceId;
       return taskTeammateKey(creator, ownerDeviceId, cloudIds, cindyIds) === target
         || taskTeammateKey(creator, taskDeviceId, cloudIds, cindyIds) === target;
-    }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? '')).slice(0, 30);
+    }).sort((a, b) => Date.parse(getSessionListActivityAt(b) ?? '') - Date.parse(getSessionListActivityAt(a) ?? ''));
   }, [sessions, cloud.actors, cloud.cindyIds, botId, deviceId, sessionId, roster, groups]);
+  const prTasks = useMemo(() => tasks.slice(0, 30), [tasks]);
   const [schedules, setSchedules] = useState<ReadonlyMap<string, ReadonlyMap<string, RemoteSessionScheduleInfo>>>(() => new Map());
   const receiveSchedules = useCallback((id: string, index: ReadonlyMap<string, RemoteSessionScheduleInfo>) => {
     setSchedules(previous => previous.get(id) === index ? previous : new Map(previous).set(id, index));
@@ -329,6 +330,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
   }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
   const [allActive, setAllActive] = useState(false);
+  const [allChannels, setAllChannels] = useState(false);
   const [allSnoozed, setAllSnoozed] = useState(false);
   const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
@@ -354,10 +356,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
       const storeWithRunning = remoteSessionStore as {
         isSessionRunning?: (id: string, devId?: string) => boolean;
+        isSessionStarting?: (id: string) => boolean;
         getPendingInteractions?: (id: string, devId?: string) => unknown[];
       };
       for (const task of tasks) {
-        if (storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
+        if (storeWithRunning.isSessionStarting?.(task.id) ||
+            storeWithRunning.isSessionRunning?.(task.id, task.deviceLinkDeviceId ?? undefined) ||
             schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)?.running) {
           runningIds.add(task.id);
         }
@@ -366,17 +370,17 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
         tasks,
         {
           runningSessionIds: runningIds,
-          getLiveActivity: (id, devId) =>
-            remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
+          getLiveActivity: (id, devId) => storeWithRunning.isSessionStarting?.(id)
+            ? null : remoteSessionStore.getSessionLiveActivity(id, devId) ?? null,
           hasPendingInteraction: (id) =>
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
           isDeviceOnline,
           isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
           getAutoRuns,
-          getScheduleInfo: (task) => schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id),
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
+        { historyLimit: 30 },
       );
     },
     [tasks, cached, statusVersion, schedules, getAutoRuns, wakeRevision, projectAliases, isDeviceOnline],
@@ -386,11 +390,11 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     setResults(previous => previous[id] === value ? previous : { ...previous, [id]: value }), []);
   const prs = useMemo(() => {
     const unique = new Map<string, HomeSessionPrInfo>();
-    const values = tasks.flatMap(task => { const value = results[taskKey(task)]; return value ? [value, ...(value.additional ?? [])] : []; }).filter((value): value is HomeSessionPrInfo => !!value)
+    const values = prTasks.flatMap(task => { const value = results[taskKey(task)]; return value ? [value, ...(value.additional ?? [])] : []; }).filter((value): value is HomeSessionPrInfo => !!value)
       .sort((a, b) => b.ref.lastSeenAt - a.ref.lastSeenAt);
     for (const value of values) if (!unique.has(prStatusKey(value.ref))) unique.set(prStatusKey(value.ref), value);
     return [...unique.values()];
-  }, [results, tasks]);
+  }, [results, prTasks]);
   const renderTaskRow = (item: MobileTeammateTaskItem) => (
     <RecentTask
       key={taskKey(item.session)}
@@ -400,6 +404,12 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   );
   const activeVisible = allActive ? taskSummary.sidebarTasks : taskSummary.sidebarTasks.slice(0, TASK_PREVIEW);
   const activeRows = activeVisible.map(renderTaskRow);
+  const idleChannelTasks = useMemo(
+    () => taskSummary.channelTasks.filter(item => item.bucket === null),
+    [taskSummary.channelTasks],
+  );
+  const channelsVisible = allChannels ? idleChannelTasks : idleChannelTasks.slice(0, TASK_PREVIEW);
+  const channelRows = channelsVisible.map(renderTaskRow);
   const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
   const snoozedRows = snoozedVisible.map(renderTaskRow);
   const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
@@ -407,7 +417,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
   return <>
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
     {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
-    {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
+    {prTasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
     {activeRows.length ? (
       <CollapsibleSection sectionId="active" label={t('devices.glance.recentTasks')} count={taskSummary.sidebarTasks.length} hint={t('devices.glance.activeTasksHint')}>
         {joinRows(activeRows, true, styles)}
@@ -418,6 +428,20 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             open={allActive}
             onPress={() => setAllActive(value => !value)}
             testID="companion.glance.active.more"
+          />
+        ) : null}
+      </CollapsibleSection>
+    ) : null}
+    {channelRows.length ? (
+      <CollapsibleSection sectionId="channels" label={t('devices.glance.channelSessions')} count={idleChannelTasks.length}>
+        {joinRows(channelRows, true, styles)}
+        {idleChannelTasks.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allChannels ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allChannels}
+            onPress={() => setAllChannels(value => !value)}
+            testID="companion.glance.channels.more"
           />
         ) : null}
       </CollapsibleSection>

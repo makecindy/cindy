@@ -1,3 +1,9 @@
+import { historicalClaudeProcesses } from './process-monitor/windows-claude-ownership.js';
+import {
+  listRegisteredLocalAgentProcesses,
+  readInitialTaskHostIdentity,
+  resolveAgentProcessRegistration,
+} from './process-monitor/codex-process-registry.js';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +12,7 @@ import { CURRENT_CINDY_REGION } from '../shared/brandRegion.js';
 import { createLogger } from './logger';
 import {
   describeSafeWin32Error,
+  readWin32ProcessIdentityNative,
   redactDiagnosticPaths,
   terminateWin32PinnedProcessTreeNative,
   type Win32NativePinnedKillResult,
@@ -540,13 +547,19 @@ function classifyPowerShellPinnedKillError(
   ) {
     return { status: 'timeout', via: 'powershell', reason: describeSafeWin32Error(err) };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
+  const exitCode =
+    typeof execErr?.status === 'number'
+      ? execErr.status
+      : typeof execErr?.code === 'number'
+        ? execErr.code
+        : null;
+  if (exitCode === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
     return { status: 'identity-mismatch', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
     return { status: 'not-found', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
     return { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' };
   }
   return { status: 'failed', via: 'powershell', reason: describeSafeWin32Error(err) };
@@ -723,6 +736,44 @@ export function killProcessTree(pid: number, childrenByParent: Map<number, numbe
   }
 }
 
+function killRegisteredChild(pid: number, original: WindowsProcessIdentity, scan: ScanResult): boolean {
+  if (!isValidPinnedWindowsTarget(pid, original)) return false;
+  let result: Win32NativePinnedKillResult;
+  try {
+    result = terminateWin32PinnedProcessTreeNative(pid, original);
+  } catch (err) {
+    result = { status: 'fallback', reason: describeSafeWin32Error(err) };
+  }
+  if (result.status === 'terminated') return true;
+  if (result.status === 'not-found') return false;
+
+  log.debug('retrying registered child cleanup', { pid, status: result.status });
+  const scannedImage = original.executable.endsWith('\\claude.exe');
+  try {
+    let native: ReturnType<typeof readWin32ProcessIdentityNative>;
+    try {
+      native = readWin32ProcessIdentityNative(pid);
+    } catch (err) {
+      log.debug('failed to verify registered child', { pid, error: describeSafeWin32Error(err) });
+      native = { status: 'fallback' };
+    }
+    if (native.status === 'fallback') {
+      return scannedImage && result.status !== 'identity-mismatch' && killProcessTree(pid, scan.childrenByParent);
+    }
+    const current = readInitialTaskHostIdentity(pid, { readWindowsNative: () => native });
+    if (current?.start !== original.start || current.commandHash !== original.commandHash) return false;
+    if (current.executable !== original.executable) {
+      if (!scannedImage) return false;
+    } else if (result.status === 'identity-mismatch') {
+      return false;
+    }
+  } catch (err) {
+    log.debug('failed to verify registered child', { pid, error: describeSafeWin32Error(err) });
+    return false;
+  }
+  return killProcessTree(pid, scan.childrenByParent);
+}
+
 export function reapClaudeOrphansSync(): ReaperResult {
   const start = Date.now();
   let scan: ScanResult = { rows: [], childrenByParent: new Map() };
@@ -738,8 +789,25 @@ export function reapClaudeOrphansSync(): ReaperResult {
   let killedSelfSpawned = 0;
   let killedHistoricalOrphans = 0;
 
+  const registered = new Set<number>();
+  let scannedTotal = scan.rows.length;
+  if (process.platform === 'win32') {
+    for (const { pid, kind } of listRegisteredLocalAgentProcesses()) {
+      if (kind !== 'claude' || pid === process.pid) continue;
+      const registration = resolveAgentProcessRegistration(pid);
+      if (registration?.role !== 'task-host' || !registration.osIdentity) continue;
+      registered.add(pid);
+      const row = scan.rows.find(row => row.pid === pid);
+      if (!row) scannedTotal += 1;
+      const killed = row?.ppid === process.pid
+        ? killRegisteredChild(pid, registration.osIdentity, scan)
+        : killProcessTree(pid, scan.childrenByParent, registration.osIdentity);
+      if (killed) killedSelfSpawned += 1;
+    }
+  }
+
   for (const proc of scan.rows) {
-    if (proc.pid === process.pid) continue;
+    if (proc.pid === process.pid || registered.has(proc.pid)) continue;
 
     if (proc.ppid === process.pid) {
       if (killProcessTree(proc.pid, scan.childrenByParent)) killedSelfSpawned += 1;
@@ -752,7 +820,7 @@ export function reapClaudeOrphansSync(): ReaperResult {
   }
 
   const result = {
-    scannedTotal: scan.rows.length,
+    scannedTotal,
     killedSelfSpawned,
     killedHistoricalOrphans,
     durationMs: Date.now() - start,
@@ -802,7 +870,28 @@ export async function reapHistoricalClaudeOrphans(): Promise<ReaperResult> {
   }
 
   let killedHistoricalOrphans = 0;
+  const registered = new Set<number>();
+  if (process.platform === 'win32') {
+    for (const entry of historicalClaudeProcesses()) {
+      const { pid, owner } = entry;
+      if (pid === process.pid || isParentAlive(owner)) continue;
+      const identity = readInitialTaskHostIdentity(pid);
+      if (!identity) {
+        if (!isParentAlive(pid)) entry.forget();
+        continue;
+      }
+      if (!entry.matches(identity)) {
+        entry.forget();
+        continue;
+      }
+      registered.add(pid);
+      const result = await killPinnedWindowsProcessTreeAsync(pid, identity);
+      if (result.status === 'terminated') killedHistoricalOrphans += 1;
+      if (result.status !== 'failed' && result.status !== 'timeout') entry.forget();
+    }
+  }
   for (const proc of scan.rows) {
+    if (registered.has(proc.pid)) continue;
     if (proc.pid === process.pid || proc.ppid === process.pid) continue;
     if (hasXdtClaudeMarker(proc.cmdLine) && !isParentAlive(proc.ppid)) {
       if (await killProcessTreeAsync(proc.pid, scan.childrenByParent)) killedHistoricalOrphans += 1;

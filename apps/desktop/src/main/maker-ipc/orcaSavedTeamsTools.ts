@@ -129,12 +129,12 @@ function savedTeamMember(worker: OrcaWorkerRecord, placement: WorkerPlacement): 
   if (executionDevice && !modelIdentity) return;
   const agent = modelIdentity?.agentKind ?? session.agentKind;
   if (agent !== 'claude-code' && agent !== 'codex' && agent !== 'pi' && agent !== 'acp') return;
-  const effort = executionDevice ? modelIdentity?.effort : session.effort;
-  const modelGroup = executionDevice ? modelIdentity?.modelGroupRouteName : session.modelGroupRouteName;
-  const agentDeviceId = executionDevice ? modelIdentity?.agentDeviceId : session.agentDeviceId;
+  const effort = modelIdentity ? modelIdentity.effort : session.effort;
+  const modelGroup = modelIdentity ? modelIdentity.modelGroupRouteName : session.modelGroupRouteName;
+  const agentDeviceId = modelIdentity ? modelIdentity.agentDeviceId : session.agentDeviceId;
   return {
     agent, role: worker.role, model: modelIdentity?.model ?? session.model,
-    providerId: (executionDevice ? modelIdentity?.providerId : session.providerId) ?? null,
+    providerId: (modelIdentity ? modelIdentity.providerId : session.providerId) ?? null,
     followsWorkerPermissionDefault: true,
     ...(worker.bot ? { botId: worker.bot.id } : {}),
     ...(effort ? { effort } : {}),

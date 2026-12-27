@@ -123,6 +123,7 @@ interface AssistantMessageProps {
   agentKind?: RendererAgentKind | 'acp';
   remoteHostId?: string | null;
   forkBlocked?: boolean;
+  cloudOnly?: boolean;
   sessionRunning?: boolean;
   showActionBar?: boolean;
   simplifiedBotConversation?: boolean;
@@ -163,6 +164,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   agentKind,
   remoteHostId,
   forkBlocked,
+  cloudOnly = false,
   sessionRunning,
   showActionBar = false,
   simplifiedBotConversation = false,
@@ -221,6 +223,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   });
   const navigationMode = useSessionNavigationMode();
   const canFork =
+    !cloudOnly &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(currentSessionId && messageClientId) &&
     forkSupported;
@@ -247,8 +250,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     insertSessionLinkIntoComposer({
       targetSessionId: currentSessionId,
       href: messageDeepLink,
+      ...(cloudOnly ? { messageText: content } : {}),
     });
-  }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
+  }, [botQuote, cloudOnly, content, currentSessionId, messageClientId, messageDeepLink]);
 
   const displayContent = assistantDisplayContent(content, botStarterOptions);
   const messageBody = useRef<HTMLDivElement>(null);
@@ -297,7 +301,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       onFork={!sharedGuest && canFork ? handleFork : undefined}
       onAddToChat={messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!cloudOnly && !sharedGuest && currentSessionId && messageClientId ? handleDelete : undefined}
       turnMoney={turnMoney}
       turnCostUsd={turnCostUsd}
       turnCostIsEstimate={turnCostIsEstimate}
@@ -325,7 +329,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
-        <div data-selection-quote-body="" className="contents" ref={messageBody}>
+        <div data-selection-quote-body="" data-selection-quote-role="assistant" className="contents" ref={messageBody}>
           <PluginMessageBody surface={surface}>
           {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,

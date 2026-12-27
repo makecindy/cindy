@@ -18,7 +18,7 @@ import { settleTaskCopy, type PendingCopy } from './taskCopyCleanupCore.js';
 import { providers } from './taskReceiveCore.js';
 import { captureTaskPeer, captureTaskSettlement, preflightTaskCopy, sendTaskCopy, type CopyProgress, type OutgoingCopy, type TaskCopySourceLink, type TaskSettlement } from './taskSendCore.js';
 import type { RestoredBindings, TaskMoveBindingsBundle } from '../../../../desktop/src/main/task-migration/moveBindingsBundle.js';
-import { readTaskBindings, settleTaskBindings, type TaskBindingOwners } from './taskBindingsCore.js';
+import { readTaskBindings, settleTaskBindings, validGoalBeforeStop, type GoalBeforeStop, type TaskBindingOwners } from './taskBindingsCore.js';
 import { bindingMark, checkMoveSource, finishPeerMove, movableBindings, moveRevision, sameBindingMark } from './taskMoveCore.js';
 import { assertCopyableSource, assertPortableMessages, checkSentImages } from './taskSnapshotCore.js';
 import { openTaskProject } from './taskWorkspaceCore.js';
@@ -163,13 +163,13 @@ export function createTaskCopySource(input: {
       peerCheck = peer.delivery;
       const preSend = () => { check(); peer.writable(); };
       preSend();
-      const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps' }], { preSend });
+      const reply = await peer.link.invokeTaskMigration(id, TASK_MIGRATION_CHANNEL, [{ action: 'caps', peerMove: 1 }], { preSend });
       preSend();
       if (!reply.ok) {
         const reason = taskPeerRefusal(reply.error);
         throw new Error(waitJob && reason === 'MIGRATION_PEER_REJECTED' ? taskWaitFailure(reply.error) : reason);
       }
-      const view = reply.result as TaskMigrationView;
+      const view = reply.result as TaskMigrationView & { peerMove?: unknown };
       if (view?.supported !== true || view.deviceId !== id) unsupported();
       return view;
     };
@@ -180,6 +180,7 @@ export function createTaskCopySource(input: {
         return {
           supported: true, deviceId: id,
           ...(view.copyEstimate && { copyEstimate: true }),
+          ...(view.taskMove === true && view.peerMove === 1 && { taskMove: true }),
           ...(Array.isArray(view.agents) && { agents: view.agents.filter(agent => agent === 'acp') }),
           ...(Array.isArray(view.acpProviders) && { acpProviders: view.acpProviders }),
           ...(Array.isArray(view.projects) && { projects: view.projects.filter(item => typeof item === 'string') }),
@@ -204,7 +205,7 @@ export function createTaskCopySource(input: {
         const acpProviders = [...providers()];
         check();
         if (!link() || !source.version) return { ...local, copyEstimate: true };
-        return { ...local, copyEstimate: true, agents: acpProviders.length ? ['acp'] : [], acpProviders };
+        return { ...local, copyEstimate: true, taskMove: true, agents: acpProviders.length ? ['acp'] : [], acpProviders };
       }
       if (action.action === 'start' && (action.targetDeviceId === source.device || !source.version)) unsupported();
       if (action.action !== 'estimate' && action.action !== 'status' && action.action !== 'cancel' &&
@@ -258,9 +259,11 @@ export function createTaskCopySource(input: {
             (record.targetProject !== null && (typeof record.targetProject !== 'string' || !record.targetProject)) ||
             ((record.stage === 'preparing' || record.peerWait !== undefined || record.waitingForTurn !== undefined ||
               record.peerWaitError !== undefined) && !validWait(record)) ||
+            (record.goalBeforeStop !== undefined && (!record.move || !validGoalBeforeStop(record.goalBeforeStop))) ||
             (record.move ? record.move !== true || typeof record.autoContinue !== 'boolean' ||
               (record.stage === 'complete') !== !!record.finalized
-              : record.finalized || record.peerMove || record.peerBindings !== undefined || record.bindingBasis !== undefined) ||
+              : record.finalized || record.peerMove || record.peerBindings !== undefined || record.bindingBasis !== undefined ||
+                record.goalBeforeStop !== undefined) ||
             record.targetDeviceId === source.device || isSharedTaskPeer(record.targetDeviceId) ||
             record.workingDir !== members[0].workingDir || fileIdentity(file) !== revision) denied();
         const outgoing = path.join(root, 'outgoing');
@@ -325,7 +328,7 @@ export function createTaskCopySource(input: {
         };
         const settled = async () => {
           await recheck(false);
-          const found = move ? await movableBindings(db.client, id, exact, owners()) : undefined;
+          const found = move ? await movableBindings(db.client, id, exact, owners(), record.goalBeforeStop) : undefined;
           exact();
           return found;
         };
@@ -477,6 +480,9 @@ export function createTaskCopySource(input: {
         openTaskProject(member.workingDir, source.profile, !!move, check);
         await assertPortableMessages(db.client, id, check);
         const found = move ? await movableBindings(db.client, id, check, owners()) : undefined;
+        const stopped = turn && move?.whenRunning === 'stop' ? found?.bundle.goals[0] : undefined;
+        const goalBeforeStop: GoalBeforeStop | undefined = stopped && (stopped.status === 'active' || stopped.status === 'usageLimited')
+          ? { status: stopped.status, objective: stopped.objective, startedAt: stopped.startedAt } : undefined;
         const caps = await remoteCaps(target);
         check();
         if (!member.providerId || !caps.agents?.includes('acp') || !caps.acpProviders?.includes(member.providerId)) unsupported();
@@ -524,7 +530,7 @@ export function createTaskCopySource(input: {
             transferBytes: estimate.bytes, unpackedBytes: estimate.bytes, entries: estimate.fileCount,
             manifestBytes: 0, contextBytes: 0, repositoryBytes: 0,
           }, exact, 0, !!found && !!bindingMark(found).peerBindings);
-          const waiting: OutgoingCopy = { ...record, peerWait: {
+          const waiting: OutgoingCopy = { ...record, ...(goalBeforeStop && { goalBeforeStop }), peerWait: {
             inputs: await taskWaitInputs(db.client, id, exact),
             witness: taskWaitWitness(owner, record, directory(member.workingDir) ?? denied(), member.providerId),
           } };
@@ -687,7 +693,7 @@ export function createTaskCopySource(input: {
                   if (await moveRevision(db.client, source.profile, member, pending, expected.id,
                     expected.peerGit && { sent: expected.peerGit }) !== expected.peerMove) changed();
                   await recheck();
-                  if (!sameBindingMark(await movableBindings(db.client, id, pending, owners()), expected)) changed();
+                  if (!sameBindingMark(await movableBindings(db.client, id, pending, owners(), expected.goalBeforeStop), expected)) changed();
                 }
                 const resending = () => {
                   guard();

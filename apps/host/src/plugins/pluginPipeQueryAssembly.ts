@@ -44,6 +44,7 @@ import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../.
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
+import { createPluginCompanionRemote } from '../../../desktop/src/main/maker-ipc/pluginCompanionRemoteCore.js';
 import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { selectSessionWithCount } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
@@ -58,8 +59,10 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { createHostPluginTargetProjects } from './pluginTargetProjectCore.js';
+import { createHostPluginTargetWorktrees } from './pluginTargetWorktreeCore.js';
 import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginCompanionDevices } from './pluginCompanionDevicesCore.js';
 import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
 import { createHostPluginObserveOpen } from './pluginObserveOpenCore.js';
 import { createHostPluginObserveRemoteStatus, type HostPluginObserveDevicePorts } from './pluginObserveRemoteStatusCore.js';
@@ -74,7 +77,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   execution(): HostPluginTaskExecutionPorts | undefined;
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
-  observeDevices?: HostPluginObserveDevicePorts;
+  remoteDevices?: HostPluginObserveDevicePorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -583,8 +586,15 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     readLiveSession: deps.getSession,
   });
 
+  const targetWorktrees = createHostPluginTargetWorktrees({
+    execution: deps.execution,
+    captureTaskDb,
+    projects: guard => listTargetCandidates('project', guard),
+  });
+
   const targetDelivery = createHostPluginTargetDelivery({
     projects: targetProjects,
+    worktrees: targetWorktrees,
     ...(deps.invocations ? { invocations: deps.invocations } : {}),
     store(guard) {
       const { client, check } = captureDb(guard);
@@ -634,7 +644,18 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   });
 
+  const companionRemote = createPluginCompanionRemote({
+    ...(deps.remoteDevices ? { remote: createHostPluginCompanionDevices(deps.remoteDevices) } : {}),
+    readPosition: async () => null,
+    ...(deps.remoteDevices?.now ? { now: deps.remoteDevices.now } : {}),
+  });
+  const isRemoteCompanion = (companionId: string) => !companionHomes.isHomeHere(companionId) && companionRemote.actor(companionId) !== null;
+
   const companionAnswers = createHostPluginCompanionAnswers({
+    remote: {
+      request: (companionId, ref, guard) => companionRemote.request(companionId, ref, guard),
+      resolve: (found, decision, guard) => companionRemote.resolve(found, decision, guard),
+    },
     view: guard => makeCompanionCore(guard).localView(guard),
     pending: sessionId => deps.interactions?.()?.pending(sessionId) ?? [],
     respond: (sessionId, requestId, decision) => deps.interactions?.()?.respond(sessionId, requestId, decision) === true,
@@ -678,7 +699,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       return row ?? null;
     },
   });
-  const remoteStatus = deps.observeDevices && createHostPluginObserveRemoteStatus(deps.observeDevices);
+  const remoteStatus = deps.remoteDevices && createHostPluginObserveRemoteStatus(deps.remoteDevices);
 
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
@@ -728,32 +749,40 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           readStateLedger.load(),
           readStateLedger.loadAcknowledged(),
         );
-        return local.companions.map(companion => {
+        const homes = await companionRemote.homes(new Set(local.companions.map(companion => companion.id)), check);
+        check();
+        const remote = await companionRemote.companions(homes);
+        check();
+        return [...local.companions.map(companion => {
           const readAt = hostReadAt.get(companion.id);
           return {
             ...companion,
             unread: readAt !== undefined && (companion.lastReplyAt ?? 0) > readAt,
           };
-        });
+        }), ...remote];
       },
       async avatar(companionId, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
         const sources = await readLocalBotSources(check);
         const local = sources.find(source => source.id === companionId && companionHomes.isHomeHere(source.id));
-        if (!local) throw coded('TARGET_UNAVAILABLE');
-        const avatar = local.avatar.trim();
-        const fallback = isSingleBotAvatarGrapheme(avatar) ? avatar : Array.from(local.name.trim())[0] ?? '?';
+        const actor = !local && isRemoteCompanion(companionId) ? companionRemote.actor(companionId) : null;
+        if (!local && !actor) throw coded('TARGET_UNAVAILABLE');
+        const avatar = (local?.avatar ?? actor?.avatar ?? '').trim();
+        const name = local?.name ?? actor?.name ?? '';
+        const fallback = isSingleBotAvatarGrapheme(avatar) ? avatar : Array.from(name.trim())[0] ?? '?';
         check();
         return { src: null, fallback };
       },
       async reply(companionId, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
+        if (isRemoteCompanion(companionId)) return await companionRemote.reply(companionId, check);
         const reply = await makeCompanionCore(check).localReply(companionId, check);
         check();
         return reply;
       },
       async history(companionId, limit, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
+        if (isRemoteCompanion(companionId)) return await companionRemote.history(companionId, limit, check);
         const history = await makeCompanionCore(check).localHistory(companionId, limit, check);
         check();
         return history;
@@ -1014,6 +1043,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       dispatch.reset();
       permissions.bind(ports);
       targetDelivery.reset();
+      targetWorktrees.interrupt();
       unbind = ports.tasks?.bind({
         ...dispatch.hooks,
         onTargetAccepted: targetDelivery.accepted,
@@ -1022,28 +1052,33 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           targetDelivery.settled(...args);
         },
       });
+      void targetWorktrees.recover();
     },
     recoverTaskWriteAccess: permissions.recover,
     flushTaskWrites(id) {
       const writes = dispatch.flush(id);
       const pending = permissions.flush();
       const targets = targetDelivery.flush();
-      const all = [writes, pending, targets].filter(item => item !== undefined);
+      const cleanup = id === undefined ? targetWorktrees.flush() : undefined;
+      const all = [writes, pending, targets, cleanup].filter(item => item !== undefined);
       return all.length > 1 ? Promise.all(all) : all[0];
     },
     pause() {
       dispatch.reset();
       targetDelivery.hold();
+      targetWorktrees.interrupt();
       queries.pause();
     },
     resume() {
       targetDelivery.resume();
+      void targetWorktrees.recover();
     },
     close() {
       unbind?.();
       unbind = undefined;
       dispatch.reset();
       targetDelivery.reset();
+      targetWorktrees.interrupt();
       permissions.reset();
       queries.close();
     },

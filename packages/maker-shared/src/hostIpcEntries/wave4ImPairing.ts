@@ -51,6 +51,7 @@ const result = object({ hook: object({
   dingtalk: lane,
 }) });
 const feishuReply = object({
+  directTopics: { ...flag, literal: true, optional: true },
   progressCard: { ...flag, literal: false, optional: true },
   reactions: { ...flag, literal: false, optional: true },
 });
