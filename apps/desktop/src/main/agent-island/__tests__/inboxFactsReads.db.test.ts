@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEvent } from '@cindy/maker-core';
@@ -6,13 +9,15 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import type { DbTransport } from '../../localDb/client/DbTransport';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 
+const readSessionRow = vi.hoisted(() => vi.fn(async () => null));
+
 vi.mock('electron', () => ({
   app: { getPreferredSystemLanguages: () => ['en'], getLocale: () => 'en', on: vi.fn(), getPath: () => '/nonexistent' },
   BrowserWindow: { fromWebContents: () => null, getAllWindows: () => [] },
   dialog: {}, shell: {}, ipcMain: { handle: vi.fn(), on: vi.fn() },
   screen: { on: vi.fn(), getAllDisplays: () => [], getPrimaryDisplay: () => null },
 }));
-vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionRowSnapshot: async () => null, patchSessionMetaInDb: vi.fn() }));
+vi.mock('../../localDb/ipc/sessions.js', () => ({ getSessionRowSnapshot: readSessionRow, patchSessionMetaInDb: vi.fn() }));
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: () => false, isSessionHiddenSync: () => false, isPersistedOrcaWorkerSessionSync: () => false,
 }));
@@ -26,12 +31,15 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 }));
 
 import { AgentIslandService } from '../service';
+import { writeCompletedUnreadHandoff } from '../completedUnreadHandoff';
 
 const TASKS = 35;
 const QUEUE_CAPACITY = 128 + 512;
 const start = Date.parse('2026-01-01T00:00:00.000Z');
 const taskIds = Array.from({ length: TASKS }, (_, index) => `task-${index}`);
 
+let userDataDir: string;
+let storageScope: { userDataDir: string; ownerId: string } | null;
 let sqlite: Database.Database;
 let service: AgentIslandService;
 let refuse: boolean;
@@ -46,6 +54,8 @@ let peak: number;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(start);
+  userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-facts-reads-'));
+  storageScope = null;
   refuse = false;
   gate = null;
   replyDelayMs = 0;
@@ -85,6 +95,7 @@ beforeEach(() => {
   installDatabase();
   service = new AgentIslandService({
     getMainWindow: () => null,
+    getManualUnreadStorageScope: () => storageScope,
     nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
   });
   service.setEnabled(false);
@@ -100,6 +111,7 @@ afterEach(() => {
   service.resetRuntimeState();
   clearCurrentDbClient();
   sqlite.close();
+  fs.rmSync(userDataDir, { recursive: true, force: true });
   vi.useRealTimers();
 });
 
@@ -211,6 +223,20 @@ describe('inbox facts reads under database load', () => {
     for (const id of taskIds) service.handleSessionClosed(id);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(sent).toBe(1);
+  });
+
+  it('retries only inbox facts, not the details of other tasks that are still missing', async () => {
+    writeCompletedUnreadHandoff(userDataDir, 'test-owner', taskIds.map((id) => (
+      { sessionId: `restored-${id}`, completionToken: `token-${id}`, completedAt: start })));
+    storageScope = { userDataDir, ownerId: 'test-owner' };
+    refuse = true;
+    readSessionRow.mockClear();
+    unread();
+    expect(readSessionRow).toHaveBeenCalledTimes(TASKS);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(readSessionRow).toHaveBeenCalledTimes(TASKS);
+    expect(sent).toBeGreaterThan(1);
+    expect(sent).toBeLessThanOrEqual(20);
   });
 
   it('reads again after the database is reinstalled for the same account', async () => {

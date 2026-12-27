@@ -452,7 +452,7 @@ export class AgentIslandService {
   private readonly inboxFacts = new InboxFactsCache({
     read: readSessionInboxFactsBatch,
     databaseEpoch: () => getCurrentDbClientSnapshot()?.clientEpoch,
-    refresh: () => { this.getLocalTaskOverview(); },
+    refresh: () => { this.collectTaskOverview(Date.now(), { loadMissing: false }); },
     onChanged: () => this.notifyTaskOverview(),
     onReadFailed: (error, detail) => log.warn('session inbox facts load failed', { ...detail, error: describeErrorChain(error) }),
     onReadRecovered: (detail) => log.info('session inbox facts load recovered', detail),
@@ -2494,20 +2494,25 @@ export class AgentIslandService {
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
     const now = Date.now();
+    const { rows, restored } = this.collectTaskOverview(now, { loadMissing: true });
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId), now)
+      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId));
+  }
+
+  private collectTaskOverview(now: number, { loadMissing }: { loadMissing: boolean }) {
     this.ensureManualUnreadHydrated();
     const restored = buildRestoredUnreadTaskOverview(this.state, now).flatMap((row) => {
       if (this.archivedSessionIds.has(row.sessionId) || isLocalActivitySuppressed(row.sessionId)) return [];
       const meta = this.metadataCache.get(row.sessionId);
-      if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
+      if (loadMissing && meta?.companion === undefined) this.ensureMetadata(row.sessionId);
       return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    const extra = new Map([...this.leadRunningRows(now), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
+    const extra = new Map([...this.leadRunningRows(now, loadMissing), ...this.restoredAwaitingRows(now)].map((row) => [row.sessionId, row]));
     for (const row of rows) extra.delete(row.sessionId);
     this.refreshInboxFacts([...rows, ...extra.values()], now);
-    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId), now)
-      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId));
+    return { rows, restored };
   }
 
   getPhoneTaskOverview(): AgentIslandSessionSnapshot[] {
@@ -2523,22 +2528,22 @@ export class AgentIslandService {
     this.notifyTaskOverview();
   }
 
-  private leadRunningRows(now: number): AgentIslandSessionSnapshot[] {
-    return [...this.leadsWithRunningWorkers()].flatMap((sessionId) => {
+  private leadRunningRows(now: number, loadMissing = true): AgentIslandSessionSnapshot[] {
+    return [...this.leadsWithRunningWorkers(loadMissing)].flatMap((sessionId) => {
       if (this.archivedSessionIds.has(sessionId) || isLocalActivitySuppressed(sessionId)) return [];
-      if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
+      if (loadMissing && !this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
       return [{ sessionId, phase: 'running', attention: false, lastActivityAt: now,
         title: this.metadataCache.get(sessionId)?.title ?? '' } as AgentIslandSessionSnapshot];
     });
   }
 
-  private leadsWithRunningWorkers(): Set<string> {
+  private leadsWithRunningWorkers(loadMissing = true): Set<string> {
     const leads = new Set(orcaWorkerSource?.runningRemoteLeads() ?? []);
     for (const [sessionId, session] of this.state.sessions) {
       if (!session.running || session.sourceDeviceId !== null || !isOrcaWorkerForActivity(sessionId)) continue;
       const lead = this.orcaWorkerLeads.get(sessionId);
       if (lead) leads.add(lead);
-      else if (lead === undefined) this.resolveOrcaWorkerLead(sessionId);
+      else if (loadMissing && lead === undefined) this.resolveOrcaWorkerLead(sessionId);
     }
     return leads;
   }
