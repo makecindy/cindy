@@ -60,7 +60,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleEdit, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -995,6 +995,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
     const indexed = [thread({ rootId: 'first' })];
     expect(includeRunningThreadRoots(indexed, ids, [root])).toBe(indexed);
     expect(includeRunningThreadRoots([], new Set(), [root])).toEqual([]);
+    const attached: BotGroupMessageView = {
+      ...root, id: 'attached', title: null,
+      content: '已生成 [验收报告](cindy-attachment://60000000-0000-4000-8000-000000000001)',
+    };
+    expect(includeRunningThreadRoots([], new Set(['attached']), [attached])[0]?.rootText).toBe('已生成 验收报告');
   });
 
   it('retains a topic until its final running speaker finishes, excluding main, unknown and inactive work', () => {
@@ -1135,6 +1140,28 @@ describe('group @ mention candidate sorting', () => {
     avatarColor: '',
     status: 'active',
     ...overrides,
+  });
+
+  it('finds the original prefix across Greek sigma forms in the directory and mention picker', () => {
+    const prefix = mk({ botId: 'prefix', name: 'ΚΟΣΜΟΣ' });
+    const exact = mk({ botId: 'exact', name: 'κος' });
+    const other = mk({ botId: 'other', name: 'ΚΟΤ' });
+    const roster = [prefix, other, exact];
+    const directory = createBotGroupMemberSearch(roster, member => member.name);
+    const mentions = createBotGroupMentionSearch(roster);
+
+    for (const query of ['ΚΟΣ', 'κοσ', 'κος']) {
+      expect(directory(query)).toEqual([exact, prefix]);
+      expect(mentions(query)).toEqual([exact, prefix]);
+    }
+  });
+
+  it('matches a sigma at the end of a copied alias prefix without changing the name', () => {
+    const member = { ...mk({ botId: 'alias', name: 'Team' }), aliases: ['ΚΟΣΜΟΣ'] };
+    const matches = createBotGroupMentionSearch([member])('ΚΟΣ');
+
+    expect(matches).toEqual([member]);
+    expect(matches[0]?.name).toBe('Team');
   });
 
   it('orders the group assistant, own and other buddies, managers including self, and other members', () => {
@@ -1506,6 +1533,24 @@ it('groups only viewer-relevant runtime failures onto live source messages', () 
 });
 
 describe('topic mode pure rules and permissions', () => {
+  it('limits edits by code point before normalizing whitespace for submission', () => {
+    const title = '🚀'.repeat(80);
+    expect(limitBotGroupTopicTitleEdit(title + '界')).toBe(title);
+    expect(limitBotGroupTopicTitleEdit('  a  b ')).toBe('  a  b ');
+    expect(limitBotGroupTopicTitleEdit('界'.repeat(79) + '🚀x')).toBe('界'.repeat(79) + '🚀');
+    expect(limitBotGroupTopicTitleEdit('a\uD800b\uDC00')).toBe('ab');
+    expect(limitBotGroupTopicTitleEdit('🚀'.repeat(40) + 'e\u0301')).toBe('🚀'.repeat(40) + 'e\u0301');
+  });
+
+  it('preserves text outside a replacement even with repeated characters and a long paste', () => {
+    const prefix = '字'.repeat(77);
+    const before = prefix + '甲乙🚀';
+    expect(limitBotGroupTopicTitleEdit(prefix + '🍇'.repeat(5000) + '🚀', before)).toBe(prefix + '🍇🍇🚀');
+    expect(limitBotGroupTopicTitleEdit(prefix + '新甲乙🚀', before)).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '甲新乙🚀', before, '甲乙🚀')).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '新乙丙🚀', before, '')).toBe(prefix + '新乙丙');
+  });
+
   it.each([
     [null, null],
     ['   \n\t  ', null],
@@ -1607,6 +1652,23 @@ describe('topic mode pure rules and permissions', () => {
     expect(merged[0]?.locked).toBe(true);
   });
 
+  it('enforces topic rename permissions for creator, owner, admin, legacy untitled topics, and standard mode fallback', () => {
+    expect(canRenameBotGroupTopic({ supportsTopicRename: false, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u2', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u2', viewerRole: 'admin', threadRootId: null, messageAuthorId: 'u-owner' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u-owner', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: 'root-1', messageAuthorId: 'u1' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', deleted: true })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', messageOrigin: 'system' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'topic', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', isSpecialCard: true })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u1', viewerRole: 'owner', threadRootId: null, messageAuthorId: 'u1', title: null, entryMode: 'standard' })).toBe(false);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u1', viewerRole: 'member', threadRootId: null, messageAuthorId: 'u1', title: '正式合同' })).toBe(true);
+    expect(canRenameBotGroupTopic({ supportsTopicRename: true, chatMode: 'standard', viewerActorId: 'u2', viewerRole: 'admin', threadRootId: null, messageAuthorId: 'u1', title: null, entryMode: 'topic' })).toBe(true);
+    expect(botGroupErrorVariant('TOPIC_RENAME_FORBIDDEN')).toBe('topicRenameForbidden');
+    expect(botGroupErrorVariant('TOPIC_TITLE_REQUIRED')).toBe('topicTitleRequired');
+  });
+
   it('resolves legacy existing-group switch boundaries, round-trip switches, and chat-mode change cards', () => {
     const card = buildBotGroupChatModeChangeCard('topic', 'Topic mode starts here', 'Ada');
     expect(readBotGroupChatModeChangeEvent({ content: [card], deleted: false })).toEqual({ chatMode: 'topic', actorName: 'Ada' });
@@ -1655,5 +1717,12 @@ describe('botGroupRichAnswerMentions', () => {
     expect(botGroupRichAnswerMentions({ direct: true, authorKind: 'bot', authorBotId: 'mimi', members })).toEqual(empty);
     expect(botGroupRichAnswerMentions({ authorKind: 'user', authorBotId: 'mimi', members })).toEqual(empty);
     expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: null, members })).toEqual(empty);
+  });
+
+  it('does not target a disabled group assistant', () => {
+    const assistant = { ...member('active'), assistant: true };
+    expect(botGroupRichAnswerMentions({ assistantEnabled: false, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ assistantEnabled: true, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] }))
+      .toEqual({ all: false, botIds: ['mimi'] });
   });
 });

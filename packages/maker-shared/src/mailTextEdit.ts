@@ -11,27 +11,45 @@ export function mailTextParagraphs(html: string, { preserveMultilineWhitespace =
   const doc = parse(html, { sourceCodeLocationInfo: true });
   const result: Paragraph[] = [];
   let runs: Run[] = [];
+  let text = '';
+  let pendingNewlineWhitespace = false;
   let insertAt = html.length;
   const flush = (force = false) => {
-    const text = runs.map(run => run.text).join('');
-    if (text.trim() || (force && runs.length)) result.push({ text, runs });
+    const paragraphText = preserveMultilineWhitespace ? runs.map(run => run.text).join('') : text;
+    if (paragraphText.trim() || (force && runs.length)) result.push({ text: paragraphText, runs });
     runs = [];
+    text = '';
+    pendingNewlineWhitespace = false;
   };
-  const walk = (node: DefaultTreeAdapterTypes.Node) => {
+  const walk = (node: DefaultTreeAdapterTypes.Node, inPre = false) => {
+    const insidePre = inPre || ('tagName' in node && node.tagName === 'pre');
     if ('tagName' in node) {
       if (omitted.has(node.tagName) || node.attrs.some(a => a.name === 'hidden' || (a.name === 'aria-hidden' && a.value === 'true'))) return;
       if (node.tagName === 'body') insertAt = node.sourceCodeLocation?.endTag?.startOffset ?? html.length;
       if (blocks.has(node.tagName)) flush();
       if (node.tagName === 'br' && node.sourceCodeLocation) {
         runs.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: '\n' });
+        text += '\n';
+        pendingNewlineWhitespace = false;
       }
     }
     const count = result.length;
+    if ('value' in node && node.sourceCodeLocation) {
+      if (!preserveMultilineWhitespace) {
+        if (insidePre) text += node.value;
+        else if (/^[\t \r\n]+$/.test(node.value) && /[\r\n]/.test(node.value)) pendingNewlineWhitespace = true;
+        else {
+          if (pendingNewlineWhitespace && /\S$/.test(text) && /^\S/.test(node.value)) text += ' ';
+          text += node.value;
+          pendingNewlineWhitespace = false;
+        }
+      }
+    }
     if ('value' in node && node.sourceCodeLocation
       && (preserveMultilineWhitespace || node.value.trim() || !/[\r\n]/.test(node.value))) {
       runs.push({ start: node.sourceCodeLocation.startOffset, end: node.sourceCodeLocation.endOffset, text: node.value });
     }
-    if ('childNodes' in node) for (const child of node.childNodes) walk(child);
+    if ('childNodes' in node) for (const child of node.childNodes) walk(child, insidePre);
     if ('tagName' in node && blocks.has(node.tagName)) {
       if (!runs.length && result.length === count && node.sourceCodeLocation?.startTag) {
         const at = node.sourceCodeLocation.startTag.endOffset;

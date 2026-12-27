@@ -155,29 +155,46 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(other.groups[0].data).toEqual([skipped]);
   });
 
-  it("keeps the local shape by default and states that the result is local only", async () => {
+  it("preserves the local data array and reports summary coverage with or without remote support", async () => {
+    for (const remote of [true, false]) {
+      const s = setup({ remote });
+      const payload = parse(await s.registry.call("schedule_list", {}));
+      expect(payload).toEqual({
+        ok: true,
+        data: LOCAL.map(({ prompt, ...row }) => ({ ...row, promptChars: prompt.length })),
+        scope: "local",
+        page: {
+          total: 2, offset: 0, limit: 10, hasMore: false, nextOffset: null,
+          compact: true, detail: expect.stringContaining("schedule_get"),
+        },
+        ...(remote ? { note: expect.stringContaining('device="all"') } : {}),
+      });
+      expect(s.invoke).not.toHaveBeenCalled();
+    }
+  });
+
+  it("pages each device independently after filtering without sending paging options to older peers", async () => {
     const s = setup();
-    const payload = parse(await s.registry.call("schedule_list", {}));
-    expect(payload).toEqual({
-      ok: true,
-      data: LOCAL,
-      scope: "local",
-      note: expect.stringContaining('device="all"'),
-    });
-    expect(s.invoke).not.toHaveBeenCalled();
-    expect(
-      parse(await setup({ remote: false }).registry.call("schedule_list", {})),
-    ).toEqual({
-      ok: true,
-      data: LOCAL,
-      scope: "local",
-    });
+    const first = parse(await s.registry.call("schedule_list", { device: "all", limit: 1, query: "heartbeat" }));
+    expect(first.groups.slice(0, 2)).toMatchObject([
+      { data: [{ id: "l1" }], page: { total: 1, hasMore: false, nextOffset: null } },
+      { data: [{ id: "r1", hasPreRunHook: true }], page: { total: 1, hasMore: false, nextOffset: null } },
+    ]);
+    expect(first.groups[1].data[0]).not.toHaveProperty("preRunHook");
+    expect(s.invoke).toHaveBeenCalledWith("mbp", "list", [undefined]);
+    const second = parse(await s.registry.call("schedule_list", { device: "all", limit: 1, offset: 1 }));
+    expect(second.groups.slice(0, 2)).toMatchObject([
+      { data: [{ id: "l2" }], page: { total: 2, offset: 1, nextOffset: null } },
+      { data: [{ id: "r2", targetSessionId: "mbp::sess-9" }], page: { total: 2, offset: 1, nextOffset: null } },
+    ]);
+    expect(second.partial).toBe(true);
+    expect(second.groups[2]).not.toHaveProperty("page");
   });
 
   it("groups device=all per computer and keeps unreachable or older computers with a reason", async () => {
     const s = setup();
     const payload = parse(
-      await s.registry.call("schedule_list", { device: "all" }),
+      await s.registry.call("schedule_list", { device: "all", compact: false }),
     );
     expect(payload.partial).toBe(true);
     expect(payload.groups.map((g: any) => [g.deviceId, g.ok, g.code])).toEqual([
@@ -200,6 +217,7 @@ describe("cindy_scheduler cross-device routing", () => {
     const s = setup();
     const payload = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         device: "all",
         query: "PULL/7",
       }),
@@ -208,6 +226,7 @@ describe("cindy_scheduler cross-device routing", () => {
     expect(payload.groups[1].data).toEqual([REMOTE[0]]);
     const local = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         query: "pull/1",
         status: "active",
       }),
@@ -220,6 +239,7 @@ describe("cindy_scheduler cross-device routing", () => {
     const s = setup();
     const bare = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         device: "all",
         targetSessionId: "sess-9",
       }),
@@ -231,6 +251,7 @@ describe("cindy_scheduler cross-device routing", () => {
 
     const scopedMatch = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         device: "mbp",
         targetSessionId: "mbp::sess-9",
       }),
@@ -241,6 +262,7 @@ describe("cindy_scheduler cross-device routing", () => {
 
     const scopedOther = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         device: "mbp",
         targetSessionId: "other::sess-9",
       }),
@@ -261,6 +283,7 @@ describe("cindy_scheduler cross-device routing", () => {
       const remoteRow = { ...REMOTE[1], targetSessionId: "mbp::sess-9" };
 
       const direct = parse(await s.registry.call("schedule_list", {
+        compact: false,
         targetSessionId: "self-device::sess-9",
       }));
       expect(direct).toMatchObject({ scope: "local", data: [localRow] });
@@ -273,6 +296,7 @@ describe("cindy_scheduler cross-device routing", () => {
         ["sess-9", [[localRow], [remoteRow]]],
       ] as const) {
         const result = parse(await s.registry.call("schedule_list", {
+          compact: false,
           device: "all",
           targetSessionId,
         }));
@@ -317,7 +341,7 @@ describe("cindy_scheduler cross-device routing", () => {
       },
     });
     const all = parse(
-      await s.registry.call("schedule_list", { device: "all" }),
+      await s.registry.call("schedule_list", { device: "all", compact: false }),
     );
     expect(all).toMatchObject({
       partial: true,
@@ -393,6 +417,7 @@ describe("cindy_scheduler cross-device routing", () => {
     });
     const found = parse(
       await s.registry.call("schedule_list", {
+        compact: false,
         device: "mbp",
         query: "mbp::sess-9",
       }),

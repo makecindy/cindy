@@ -125,13 +125,57 @@ describe('useAttachments inline rejections', () => {
       add = result.current.addFiles(fileListOf(['first.png', 'note.txt', 'second.png'].map(name => ({ name, size: 10 }))));
     });
     expect(cacheImageFromPath).toHaveBeenCalledTimes(2);
-    expect(result.current.pendingImages).toHaveLength(2);
+    expect(result.current.pendingImages?.map(file => file.name)).toEqual(['first.png', 'note.txt', 'second.png']);
     act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
     await act(async () => { cache.resolve({ url: 'cindy-media://blobs/second.png' }); await add; });
     expect(result.current.pendingImages).toBeUndefined();
     expect(result.current.attachments.map(file => file.name)).toEqual(['note.txt', 'second.png']);
     unmount();
     clearDraft('mixed-batch');
+  });
+
+  it.each([
+    ['document.pdf', 'slow.png'],
+    ['slow.png', 'document.pdf'],
+  ])('keeps the document pending after cancelling the image in %s + %s', async (first, second) => {
+    const cache = deferred<{ url: string }>();
+    const cacheImageFromPath = vi.fn(() => cache.promise);
+    Object.assign(window.electronAPI, { cacheImageFromPath });
+    const { result, unmount } = renderHook(() => useAttachments('mixed-document'));
+    let add!: Promise<void>;
+    await act(async () => {
+      add = result.current.addFiles(fileListOf([first, second].map(name => ({ name, size: 10 }))));
+    });
+    expect(cacheImageFromPath).toHaveBeenCalledOnce();
+    const image = result.current.pendingImages!.find(file => file.name === 'slow.png')!;
+    act(() => result.current.removeFile(image.id));
+    expect(result.current.attachments).toHaveLength(0);
+    expect(result.current.pendingImages).toMatchObject([{ name: 'document.pdf' }]);
+    const documentId = result.current.pendingImages![0]!.id;
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); await add; });
+    expect(result.current.pendingImages).toBeUndefined();
+    expect(result.current.attachments).toMatchObject([{ id: documentId, name: 'document.pdf', category: 'pdf' }]);
+    unmount();
+    clearDraft('mixed-document');
+  });
+
+  it('does not restore a cancelled document when a later image finishes', async () => {
+    const cache = deferred<{ url: string }>();
+    Object.assign(window.electronAPI, { cacheImageFromPath: () => cache.promise });
+    const { result, unmount } = renderHook(() => useAttachments('cancel-document'));
+    let add!: Promise<void>;
+    await act(async () => {
+      add = result.current.addFiles(fileListOf([{ name: 'note.pdf', size: 10 }, { name: 'slow.png', size: 10 }]));
+    });
+    const pendingDocument = result.current.pendingImages!.find(file => file.name === 'note.pdf');
+    expect(pendingDocument).toBeDefined();
+    act(() => result.current.removeFile(pendingDocument!.id));
+    expect(result.current.pendingImages).toMatchObject([{ name: 'slow.png' }]);
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); await add; });
+    expect(result.current.pendingImages).toBeUndefined();
+    expect(result.current.attachments).toMatchObject([{ name: 'slow.png' }]);
+    unmount();
+    clearDraft('cancel-document');
   });
 
   it('isolates pending pasted images across drafts and cancels them on discard', async () => {

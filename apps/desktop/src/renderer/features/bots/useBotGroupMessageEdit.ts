@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BOT_GROUP_EDIT_TEXT_MAX_CHARS,
@@ -11,12 +11,10 @@ import {
 } from '../../../shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
-import { chatErrorKey } from './chatError';
+import { chatErrorKey, threadAccessLost } from './chatError';
+import { useBotGroupMessageEditState, type BotGroupEditConflict } from './BotGroupMessageEditState';
 
-export interface BotGroupEditConflict {
-  latestRevision?: number;
-  latestText?: string;
-}
+export type { BotGroupEditConflict } from './BotGroupMessageEditState';
 
 export interface BotGroupInlineEditProps {
   messageId: string;
@@ -33,20 +31,6 @@ export interface BotGroupInlineEditProps {
   onReloadLatest: () => void;
   onCancel: () => void;
   onDraftTextChange?: (text: string) => void;
-}
-
-interface EditSession {
-  token: number;
-  messageId: string;
-  expectedRevision: number;
-  baselineText: string;
-  hasAttachments: boolean;
-  saving: boolean;
-  attempt: { text: string; expectedRevision: number; clientId: string; rerunIfActive?: boolean } | null;
-  conflict: BotGroupEditConflict | null;
-  error: string | null;
-  loadNonce: number;
-  loadText: string;
 }
 
 export function useBotGroupMessageEdit(options: {
@@ -74,26 +58,26 @@ export function useBotGroupMessageEdit(options: {
     onSaved,
   } = options;
   const { t } = useTranslation();
-  const [session, setSession] = useState<EditSession | null>(null);
-  const sessionRef = useRef<EditSession | null>(null);
-  sessionRef.current = session;
-  const nextTokenRef = useRef(0);
-  const nextNonceRef = useRef(0);
-  const draftTextRef = useRef('');
+  const {
+    session, setSession, sessionRef, nextTokenRef, nextNonceRef, draftTextRef, onSavedRef,
+  } = useBotGroupMessageEditState();
+
+  useLayoutEffect(() => {
+    onSavedRef.current = onSaved;
+    return () => { onSavedRef.current = undefined; };
+  }, [onSaved, onSavedRef]);
 
   const clearSession = useCallback(() => {
     nextTokenRef.current += 1;
+    draftTextRef.current = '';
     sessionRef.current = null;
     setSession(null);
-  }, []);
+  }, [draftTextRef, nextTokenRef, sessionRef, setSession]);
 
   useEffect(() => {
-    if (sessionRef.current) clearSession();
-  }, [scopeKey, enabled, clearSession]);
-
-  useEffect(() => {
-    if ((readOnly || sharing) && sessionRef.current) clearSession();
-  }, [readOnly, sharing, clearSession]);
+    const current = sessionRef.current;
+    if (current && (current.scopeKey !== scopeKey || !enabled || readOnly || sharing)) clearSession();
+  }, [scopeKey, enabled, readOnly, sharing, clearSession, sessionRef]);
 
   const liveMessage = useMemo(
     () => (session ? messages.find(item => item.id === session.messageId) : undefined),
@@ -104,12 +88,13 @@ export function useBotGroupMessageEdit(options: {
 
   useEffect(() => {
     const current = sessionRef.current;
-    if (!current || !liveMessage || current.saving) return;
-    if (liveMessage.deleted) {
+    if (!current || !liveMessage) return;
+    if (!isBotGroupMessageEditable(liveMessage)) {
       clearSession();
-      toast.warning(t('bots.groupChat.server.edit.deleted'));
+      if (liveMessage.deleted) toast.warning(t('bots.groupChat.server.edit.deleted'));
       return;
     }
+    if (current.saving) return;
     const liveRevision = typeof liveMessage.revision === 'number' && liveMessage.revision > 0
       ? liveMessage.revision
       : 1;
@@ -139,7 +124,7 @@ export function useBotGroupMessageEdit(options: {
       conflict: { latestRevision: liveRevision, latestText: liveMessage.content },
       error: null,
     } : prev);
-  }, [liveMessage, isSaving, clearSession, t]);
+  }, [liveMessage, isSaving, clearSession, draftTextRef, nextNonceRef, sessionRef, setSession, t]);
 
   const startEdit = useCallback((message: BotGroupMessageView) => {
     if (!enabled || readOnly || sharing) return;
@@ -150,6 +135,7 @@ export function useBotGroupMessageEdit(options: {
     const nonce = ++nextNonceRef.current;
     draftTextRef.current = message.content;
     setSession({
+      scopeKey,
       token,
       messageId: message.id,
       expectedRevision: revision,
@@ -162,12 +148,12 @@ export function useBotGroupMessageEdit(options: {
       loadNonce: nonce,
       loadText: message.content,
     });
-  }, [enabled, readOnly, sharing]);
+  }, [enabled, readOnly, sharing, scopeKey, draftTextRef, nextNonceRef, nextTokenRef, sessionRef, setSession]);
 
   const onDraftTextChange = useCallback((value: string) => {
     draftTextRef.current = value;
     setSession(prev => prev && prev.error ? { ...prev, error: null } : prev);
-  }, []);
+  }, [draftTextRef, setSession]);
 
   const onReloadLatest = useCallback(() => {
     const current = sessionRef.current;
@@ -188,16 +174,16 @@ export function useBotGroupMessageEdit(options: {
       loadNonce: nonce,
       loadText: latestText,
     } : prev);
-  }, [liveMessage]);
+  }, [liveMessage, draftTextRef, nextNonceRef, sessionRef, setSession]);
 
   const onCancel = useCallback(() => {
     if (sessionRef.current?.saving) return;
     clearSession();
-  }, [clearSession]);
+  }, [clearSession, sessionRef]);
 
   const onSubmit = useCallback(async (rawText: string, submitOptions?: { overwriteConflict?: boolean }): Promise<boolean> => {
     const current = sessionRef.current;
-    if (!current || current.saving || readOnly || !enabled) return false;
+    if (!current || current.saving || readOnly || sharing || !enabled || current.scopeKey !== scopeKey) return false;
     const trimmed = rawText.trim();
     if (trimmed.length > BOT_GROUP_EDIT_TEXT_MAX_CHARS) {
       setSession(prev => prev && prev.token === current.token
@@ -287,13 +273,18 @@ export function useBotGroupMessageEdit(options: {
         } else if (result.rerun === 'failed') {
           toast.warning(t('bots.groupChat.server.edit.rerunFailed'));
         }
-        onSaved?.();
+        (onSavedRef.current ?? onSaved)?.();
         return true;
       }
       if (result.errorCode === 'MESSAGE_DELETED' || result.latestDeleted) {
         clearSession();
         toast.warning(t('bots.groupChat.server.edit.deleted'));
-        onSaved?.();
+        (onSavedRef.current ?? onSaved)?.();
+        return false;
+      }
+      if (threadAccessLost(result.errorCode) || result.errorCode === 'MESSAGE_NOT_EDITABLE') {
+        clearSession();
+        toast.warning(t(chatErrorKey(result.errorCode)));
         return false;
       }
       if (result.errorCode === 'REVISION_CONFLICT') {
@@ -307,7 +298,7 @@ export function useBotGroupMessageEdit(options: {
           },
           error: null,
         } : prev);
-        onSaved?.();
+        (onSavedRef.current ?? onSaved)?.();
         return false;
       }
       setSession(prev => prev && prev.token === token ? {
@@ -325,7 +316,7 @@ export function useBotGroupMessageEdit(options: {
       } : prev);
       return false;
     }
-  }, [assistantDeviceWaits, clearSession, enabled, groupId, hasOpenPlan, onSaved, readOnly, speakers, t]);
+  }, [assistantDeviceWaits, clearSession, enabled, groupId, hasOpenPlan, onSaved, onSavedRef, readOnly, scopeKey, sessionRef, setSession, sharing, speakers, t]);
 
   const activeWorkMode = useMemo<BotGroupEditActiveWorkMode>(
     () => (session
@@ -334,10 +325,11 @@ export function useBotGroupMessageEdit(options: {
     [assistantDeviceWaits, hasOpenPlan, session, speakers],
   );
 
-  const getDraftText = useCallback(() => draftTextRef.current, []);
+  const getDraftText = useCallback(() => draftTextRef.current, [draftTextRef]);
 
   const editSession = useMemo<BotGroupInlineEditProps | null>(() => {
-    if (!session) return null;
+    if (!session || session.scopeKey !== scopeKey || !enabled || readOnly || sharing
+      || !liveMessage || !isBotGroupMessageEditable(liveMessage)) return null;
     return {
       messageId: session.messageId,
       baselineText: session.baselineText,
@@ -354,10 +346,10 @@ export function useBotGroupMessageEdit(options: {
       onCancel,
       onDraftTextChange,
     };
-  }, [activeWorkMode, getDraftText, onCancel, onDraftTextChange, onReloadLatest, onSubmit, session]);
+  }, [activeWorkMode, enabled, getDraftText, liveMessage, onCancel, onDraftTextChange, onReloadLatest, onSubmit, readOnly, scopeKey, session, sharing]);
 
   return {
-    editingMessageId: session?.messageId ?? null,
+    editingMessageId: editSession?.messageId ?? null,
     startEdit,
     cancelEdit: onCancel,
     editSession,

@@ -227,6 +227,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: HookDispatcherDeps['isDirectWorkspace'];
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -257,6 +258,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     onDemandWorktree: overrides?.onDemandWorktree,
+    isDirectWorkspace: overrides?.isDirectWorkspace,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -7244,6 +7246,28 @@ describe('官方渠道交给伙伴但伙伴不能接活', () => {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { reason: 'no-model', name: 'Nova', ownerLocale: 'ja', key: 'imBot.text.hook.dispatch.companionNoModel' },
+    { reason: 'companion-unavailable', name: null, ownerLocale: 'en', key: 'imBot.text.hook.dispatch.companionUnavailable' },
+    { reason: 'model-unavailable', name: 'Nova', ownerLocale: 'ja', key: MODEL_KEY },
+  ] as const)('Telegram /new 建任务遇到伙伴不能接活 ($reason) 也给出本地化说明, 不暴露内部原因', async ({ reason, name, ownerLocale, key }) => {
+    const failure = reason === 'model-unavailable'
+      ? new CompanionDispatchFailure(reason, name, new Error('codex 当前没有已连接的供应商提供模型 "byok-example/model-a"'))
+      : new CompanionDispatchFailure(reason, name);
+    const { dispatcher, resolver, connectionId } = companionDispatcher('telegram', failure);
+    const error = await dispatcher.createSession(connectionId, {
+      previousExternalKey: 'telegram:dm:bot:user:g1',
+      externalKey: 'telegram:dm:bot:user:g2',
+      workspace: 'xdmaker',
+      source: { im: 'telegram', userText: '', ownerLocale },
+    }).catch((err: unknown) => err);
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(imTextIn(ownerLocale, key, { name }));
+    expect((error as Error).message).not.toMatch(/companion no-model|companion-unavailable|companion model-unavailable|byok-example|model-a/);
+    dispatcher.dispose();
+  });
 });
 
 describe('会话被其他来源占用时 hook 任务等待空闲而不报失败', () => {
@@ -7440,6 +7464,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');
@@ -7547,6 +7594,44 @@ describe('on-demand official project dispatch', () => {
       bindings.remove('conn-1', 'team-slack:C1:1.1');
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips on-demand read-only mode and worktree creation when a Git project opts into direct mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-direct-'));
+    try {
+      mkdirSync(path.join(root, '.git'));
+      let direct = true;
+      const sessions: Record<string, { workingDir: string; usable: boolean; directWorkspace?: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const prepareWorktree = vi.fn();
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dialogueDep().dep,
+        onDemandWorktree: true,
+        isDirectWorkspace: (alias) => alias === 'xdmaker' && direct,
+        prepareWorktree,
+      });
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-1', prompt: 'run local script' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].workingDir).toBe(root);
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      sessions[fr.calls[0].sessionId] = { workingDir: root, usable: true, directWorkspace: true };
+      fr.finish();
+      await tick();
+
+      direct = false;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-2', prompt: 'follow up' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1].workingDir).toBe(root);
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      fr.finish();
       await d.deactivateAccount();
     } finally {
       rmSync(root, { recursive: true, force: true });

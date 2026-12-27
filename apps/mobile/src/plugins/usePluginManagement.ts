@@ -4,7 +4,8 @@ import { AppState } from "react-native";
 import { useAuth } from "@/auth/AuthContext";
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { startFocusedTopicSubscription } from "@/device-link/focusedTopicSubscription";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkPeerConnection } from "@/device-link/deviceLinkStateStore";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import { createPluginManagementClient, type PluginManagementInvoke } from "./pluginManagementClient";
 import {
   createPluginManagementController,
@@ -352,7 +353,8 @@ export function usePluginManagement(
 ) {
   const sharedReads = usePluginPromptReads();
   const displayReads = chatPrompt ? sharedReads : null;
-  const { invoke, onRemoteResourceChanged, subscribe, unsubscribe, connectionEpoch } = useDeviceLink();
+  const { invoke, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLinkActions();
+  const { connectionEpoch } = useDeviceLinkPeerConnection();
   const { accountGeneration } = useAuth();
   const [state, setState] = useState<PluginManagementState | null>(null);
   const [controller, setController] =

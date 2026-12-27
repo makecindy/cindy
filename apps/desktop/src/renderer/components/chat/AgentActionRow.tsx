@@ -844,7 +844,9 @@ export function AgentActionRow({
   const [expanded, setExpanded] = useState(false);
   const previewPath = readPreviewPath(descriptor, message);
   const hasResultToggle = message.acp?.kind === 'read' && !!previewPath && !!userFacingToolResult && !onActivateOverride;
-  const isInlineExpand = expanded || (!previewPath && !isFilePathTool && !isFileChange);
+  const showFileFailure = timelineState === 'error' && !message.acp &&
+    (toolName === 'Edit' || toolName === 'Write') && !!userFacingToolResult?.trim();
+  const isInlineExpand = expanded || showFileFailure || (!previewPath && !isFilePathTool && !isFileChange);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -889,7 +891,7 @@ export function AgentActionRow({
         }
       }
     }
-    if (showResult) {
+    if (showResult || showFileFailure) {
       setExpanded(true);
       return;
     }
@@ -950,12 +952,12 @@ export function AgentActionRow({
 
   const inlineInputText = useMemo(
     () =>
-      isInlineExpand
+      isInlineExpand && !showFileFailure
         ? descriptor.kind === 'collab'
           ? formatCollabInlineInput(descriptor, inp, t)
           : formatInlineInput(toolName, inp)
         : '',
-    [isInlineExpand, descriptor, toolName, inp, t],
+    [isInlineExpand, showFileFailure, descriptor, toolName, inp, t],
   );
 
   const chipAbsolutePath = resolveToolFilePath(chipFilePath, fileCtx.workingDir);

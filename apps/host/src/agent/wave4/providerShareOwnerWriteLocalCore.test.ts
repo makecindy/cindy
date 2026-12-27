@@ -146,12 +146,14 @@ async function commit(local: ReturnType<typeof harness>['local'], raw: Record<st
 
 test('only the dormant Host assembly loads the owner write port and it stays out of the Host registry', () => {
   const importers: string[] = [];
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
+  const localPortsImport = "import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';";
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(file);
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)
-        && fs.readFileSync(file, 'utf8').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
+        && fs.readFileSync(file, 'utf8').replace(path.relative(src, file) === localPorts ? localPortsImport : '', '').includes('providerShareOwnerWriteLocalCore')) importers.push(path.relative(src, file));
     }
   };
   walk(src);

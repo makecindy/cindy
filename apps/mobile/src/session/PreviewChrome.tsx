@@ -237,6 +237,7 @@ export function PreviewHeader({
   closeTestID = "preview.close",
   standalone = true,
   sheetMenu = false,
+  onMenuOpenChange,
 }: {
   name: string;
   accessory?: ReactNode;
@@ -249,6 +250,7 @@ export function PreviewHeader({
   closeTestID?: string;
   standalone?: boolean;
   sheetMenu?: boolean;
+  onMenuOpenChange?: (open: boolean, source?: 'rail') => void;
 }) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
@@ -264,6 +266,10 @@ export function PreviewHeader({
     </PreviewGlassGroup>
   ) : null);
   const [menu, setMenu] = useState(false);
+  const changeMenu = (open: boolean) => {
+    setMenu(open);
+    onMenuOpenChange?.(open);
+  };
   const afterClose = useRef<(() => void) | null>(null);
   const menuActions: readonly PreviewAction[] = [
     {
@@ -272,7 +278,13 @@ export function PreviewHeader({
       onPress: () => Alert.alert(name, detail),
     },
     ...actions,
-  ];
+  ].map(action => ({
+    ...action,
+    onPress: () => {
+      onMenuOpenChange?.(false);
+      action.onPress();
+    },
+  }));
   const nativeMenu = !sheetMenu && usesNativePullDownMenu();
   const frame = [
     styles.header,
@@ -298,6 +310,8 @@ export function PreviewHeader({
           closeDisabled={closeDisabled}
           closeTestID={closeTestID}
           moreLabel={t("message.attachmentPreview.more")}
+          onMenuTouch={() => onMenuOpenChange?.(true)}
+          onRailMenu={active => onMenuOpenChange?.(active, "rail")}
           actions={menuActions}
         />
       </View>
@@ -330,36 +344,38 @@ export function PreviewHeader({
         </View>
         {accessory}
         {menuActions.length ? (
-          <NativePullDownMenu
-            disabled={sheetMenu}
-            accessibilityLabel={t("message.attachmentPreview.more")}
-            actions={menuActions.map((action) => ({
-              id: action.key,
-              title: action.label,
-              icon: action.icon,
-              disabled: action.disabled,
-            }))}
-            onAction={(id) => menuActions.find((action) => action.key === id)?.onPress()}
-            testID="preview.moreMenu"
-          >
-            <PreviewGlassGroup>
-              <PreviewIconButton
-                icon={Ellipsis}
-                systemImage="ellipsis"
-                label={t("message.attachmentPreview.more")}
-                onPress={nativeMenu ? () => {} : () => setMenu(true)}
-                testID="preview.more"
-              />
-            </PreviewGlassGroup>
-          </NativePullDownMenu>
+          <View onTouchStart={() => onMenuOpenChange?.(true)}>
+            <NativePullDownMenu
+              disabled={sheetMenu}
+              accessibilityLabel={t("message.attachmentPreview.more")}
+              actions={menuActions.map((action) => ({
+                id: action.key,
+                title: action.label,
+                icon: action.icon,
+                disabled: action.disabled,
+              }))}
+              onAction={(id) => menuActions.find((action) => action.key === id)?.onPress()}
+              testID="preview.moreMenu"
+            >
+              <PreviewGlassGroup>
+                <PreviewIconButton
+                  icon={Ellipsis}
+                  systemImage="ellipsis"
+                  label={t("message.attachmentPreview.more")}
+                  onPress={nativeMenu ? () => {} : () => changeMenu(true)}
+                  testID="preview.more"
+                />
+              </PreviewGlassGroup>
+            </NativePullDownMenu>
+          </View>
         ) : (
           <View style={styles.button} />
         )}
       </View>
       <SheetModal
         visible={menu}
-        onRequestClose={() => setMenu(false)}
-        onBackdropPress={() => setMenu(false)}
+        onRequestClose={() => changeMenu(false)}
+        onBackdropPress={() => changeMenu(false)}
         onClosed={() => {
           const action = afterClose.current;
           afterClose.current = null;
@@ -385,7 +401,7 @@ export function PreviewHeader({
                 disabled={action.disabled}
                 onPress={() => {
                   afterClose.current = action.onPress;
-                  setMenu(false);
+                  changeMenu(false);
                 }}
                 style={styles.menuRow}
               >

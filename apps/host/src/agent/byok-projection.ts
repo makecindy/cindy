@@ -118,7 +118,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
         return fresh ? structuredClone(providers) : [];
       });
     },
-    readMedia(): HostByokMediaDirectory | null {
+    readMedia() {
+      return readCurrent(fresh => fresh ? media : null);
+    },
+    peekMedia(): HostByokMediaDirectory | null {
       if (now() >= retryAt) reread?.();
       return scope && now() <= expiresAt ? media : null;
     },
