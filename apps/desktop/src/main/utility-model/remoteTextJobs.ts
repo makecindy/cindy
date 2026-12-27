@@ -1,0 +1,131 @@
+import {
+  isScopedPeer, REMOTE_AGENT_READ_WAIT_MS, REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS,
+  type RemoteAgentRequest, type RemoteTextReply,
+} from '@cindy/device-link';
+import type { RemoteAgentHostDeps } from '../remote-agent/host/runHost.js';
+
+type Request = Extract<RemoteAgentRequest, { op: 'text' }>;
+type Start = Extract<Request, { action: 'start' }>;
+export type GenerateRemoteText = (
+  prompt: string,
+  options: Pick<Start, 'providerId' | 'model' | 'agentKind' | 'systemPrompt' | 'maxTokens' | 'disableReasoning'> & {
+    source: string;
+    timeoutMs: number;
+    signal: AbortSignal;
+    beforeDispatch: () => Promise<boolean>;
+    onText: (text: string) => void;
+  },
+) => Promise<{ ok: true; text: string } | { ok: false }>;
+
+type Job = {
+  controller: string;
+  allowed: () => boolean;
+  abort: AbortController;
+  output: string;
+  done: boolean;
+  wake?: () => void;
+  expiry: ReturnType<typeof setTimeout>;
+};
+
+function unavailable(): never {
+  throw new Error('[REMOTE_AGENT_UNAVAILABLE] Remote text unavailable');
+}
+
+export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
+  const jobs = new Map<string, Job>();
+  const trusted = (controller: string) => !isScopedPeer(controller)
+    && deps.controllerTrust?.(controller) === 'owner' && deps.isControllerAuthorized(controller);
+  const generator = (controller: string) => trusted(controller) && deps.providerAccess
+    ? deps.getTextGenerator?.() : undefined;
+
+  function release(key: string, job: Job) {
+    if (jobs.get(key) !== job) return;
+    jobs.delete(key);
+    clearTimeout(job.expiry);
+    job.abort.abort();
+    job.wake?.();
+  }
+
+  function cancel(match: (controller: string) => boolean) {
+    for (const [key, job] of jobs) if (match(job.controller)) release(key, job);
+  }
+
+  function start(controller: string, key: string, request: Start, generate: GenerateRemoteText) {
+    if (jobs.has(key) || jobs.size >= 16) throw new Error('[REMOTE_AGENT_BUSY] Remote text busy');
+    const owner = deps.captureOwner();
+    const { providerId, model, agentKind, prompt, systemPrompt, maxTokens, disableReasoning } = request;
+    const allowed = () => {
+      try {
+        return deps.isOwnerCurrent(owner) && trusted(controller)
+          && deps.providerAccess?.isAllowed(providerId, controller, model) === true;
+      } catch { return false; }
+    };
+    if (!allowed()) unavailable();
+    const job: Job = {
+      controller, allowed, abort: new AbortController(), done: false, output: '',
+      expiry: setTimeout(() => release(key, job), 90_000),
+    };
+    job.expiry.unref?.();
+    jobs.set(key, job);
+    const current = () => !job.abort.signal.aborted && allowed();
+    const update = (value: string, done: boolean) => {
+      if (!current() || value.length > REMOTE_TEXT_OUTPUT_CHARS || !value.startsWith(job.output)) {
+        release(key, job);
+        return;
+      }
+      job.output = value;
+      job.done = done;
+      job.wake?.();
+    };
+    async function run() {
+      const selected = await deps.providerAccess?.resolve(agentKind, model, providerId, controller);
+      if (selected !== providerId || !current()) return release(key, job);
+      const result = await generate(prompt, {
+        providerId, model, agentKind, systemPrompt, maxTokens, disableReasoning,
+        source: 'remote-text', timeoutMs: 60_000, signal: job.abort.signal,
+        beforeDispatch: async () => current(), onText: text => update(text.trim(), false),
+      });
+      if (result.ok) update(result.text, true);
+      else release(key, job);
+    }
+    void run().catch(() => release(key, job));
+  }
+
+  async function handle(controller: string, request: Request): Promise<RemoteTextReply> {
+    if (!trusted(controller)) unavailable();
+    const key = JSON.stringify([controller, request.requestId]);
+    if (request.action === 'start') {
+      const generate = generator(controller);
+      if (!generate) unavailable();
+      start(controller, key, request, generate);
+      return { accepted: true };
+    }
+    const job = jobs.get(key);
+    if (request.action === 'release') {
+      if (job) release(key, job);
+      return { released: true };
+    }
+    if (!job || request.offset > job.output.length || job.wake) unavailable();
+    if (request.offset === job.output.length && !job.done && job.allowed()) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, REMOTE_AGENT_READ_WAIT_MS);
+        job.wake = () => { clearTimeout(timer); resolve(); };
+      });
+      job.wake = undefined;
+    }
+    if (jobs.get(key) !== job || !job.allowed()) {
+      release(key, job);
+      unavailable();
+    }
+    const text = job.output.slice(request.offset, request.offset + REMOTE_TEXT_CHUNK_CHARS);
+    return { text, done: job.done && request.offset + text.length === job.output.length };
+  }
+
+  return {
+    handle, cancel, available: (controller: string) => Boolean(generator(controller)),
+    activeCount: () => jobs.size,
+    revalidate() {
+      for (const [key, job] of jobs) if (!job.allowed()) release(key, job);
+    },
+  };
+}

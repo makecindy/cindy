@@ -1,0 +1,106 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  isScopedPeer, parseRemoteAgentCaps, parseRemoteAgentRequest, REMOTE_AGENT_CHANNEL,
+  REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS, type RemoteAgentRequest,
+} from '@cindy/device-link';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+
+type Start = Extract<RemoteAgentRequest, { op: 'text'; action: 'start' }>;
+type Deadline = { signal?: AbortSignal; timeoutMs?: number };
+type Options = Deadline & Omit<Start, 'op' | 'action' | 'requestId' | 'prompt'> & {
+  agentDeviceId: string;
+  onText?: (text: string) => void;
+  beforeDispatch?: () => Promise<boolean>;
+};
+
+function connection(device: string, options: Deadline, timeout: number) {
+  if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(device) || device === 'local' || device.startsWith('share:') || isScopedPeer(device)) {
+    throw new Error('REMOTE_TEXT_UNSUPPORTED');
+  }
+  const owner = activeOwnerScopeKey();
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error('REMOTE_TEXT_TIMEOUT')), options.timeoutMs ?? timeout);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
+  function check(release = false) {
+    if (!release) signal.throwIfAborted();
+    if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('REMOTE_TEXT_UNAVAILABLE');
+  }
+  let send: typeof import('../device-link/index.js').remoteBackgroundInvoke | undefined;
+  async function invoke(request: Extract<RemoteAgentRequest, { op: 'text' | 'caps' }>) {
+    const release = request.op === 'text' && request.action === 'release';
+    const preSend = () => check(release);
+    preSend();
+    send ??= (await import('../device-link/index.js')).remoteBackgroundInvoke;
+    preSend();
+    const reply = await send(device, REMOTE_AGENT_CHANNEL, [request], {
+      preSend, noResultCache: true,
+    }).catch(() => null);
+    preSend();
+    if (!reply?.ok) throw new Error('REMOTE_TEXT_UNAVAILABLE');
+    return reply.result;
+  }
+  async function probe() {
+    const caps = await invoke({ op: 'caps' });
+    if (!parseRemoteAgentCaps(caps).text) throw new Error('REMOTE_TEXT_UNSUPPORTED');
+  }
+  async function run<T>(work: () => Promise<T>): Promise<T> {
+    let abort: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      check();
+      return await Promise.race([work(), cancelled]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort!);
+    }
+  }
+  return { run, probe, invoke, check, signal };
+}
+
+export async function probeRemoteText(agentDeviceId: string, options: Deadline = {}): Promise<void> {
+  const peer = connection(agentDeviceId, options, 5_000);
+  return peer.run(peer.probe);
+}
+
+export async function requestRemoteText(prompt: string, options: Options): Promise<string> {
+  const requestId = randomUUID();
+  const start = parseRemoteAgentRequest({ ...options, prompt, op: 'text', action: 'start', requestId });
+  if (start.op !== 'text') throw new Error('REMOTE_TEXT_INVALID');
+  const peer = connection(options.agentDeviceId, options, 60_000);
+  let started = false;
+  try {
+    return await peer.run(async () => {
+      await peer.probe();
+      peer.check();
+      if (options.beforeDispatch && !await options.beforeDispatch()) throw new Error('REMOTE_TEXT_UNAVAILABLE');
+      peer.check();
+      started = true;
+      const accepted = await peer.invoke(start);
+      if (!accepted || typeof accepted !== 'object' || !('accepted' in accepted) || accepted.accepted !== true) {
+        throw new Error('REMOTE_TEXT_INVALID');
+      }
+      let result = '';
+      for (;;) {
+        const reply = await peer.invoke({ op: 'text', action: 'read', requestId, offset: result.length });
+        peer.check();
+        if (!reply || typeof reply !== 'object' || !('text' in reply) || !('done' in reply)
+          || typeof reply.done !== 'boolean' || typeof reply.text !== 'string'
+          || reply.text.length > REMOTE_TEXT_CHUNK_CHARS || result.length + reply.text.length > REMOTE_TEXT_OUTPUT_CHARS) {
+          throw new Error('REMOTE_TEXT_INVALID');
+        }
+        if (reply.text) {
+          result += reply.text;
+          options.onText?.(result);
+        }
+        if (reply.done) return result;
+        if (!reply.text) await delay(250, undefined, { signal: peer.signal });
+      }
+    });
+  } finally {
+    if (started) void peer.invoke({ op: 'text', action: 'release', requestId }).catch(() => undefined);
+  }
+}

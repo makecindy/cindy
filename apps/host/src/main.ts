@@ -6899,6 +6899,7 @@ function startDeviceLink(): void {
     },
   });
   const remoteAgentBuiltinHosting = createHostBuiltinRemoteHosting({
+    getOneShot: () => agentGraph?.autoReview.oneShot,
     getMaker: () => agentGraph?.maker ?? null,
     readProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     isRemoteProviderInvocationAllowed: id => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(id) ?? false,

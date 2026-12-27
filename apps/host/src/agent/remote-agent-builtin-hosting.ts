@@ -1,3 +1,4 @@
+import type { GenerateRemoteText } from '../../../desktop/src/main/utility-model/remoteTextJobs.js';
 import { isProviderSharePeer } from '@cindy/device-link';
 import type { Maker, StartSessionOptions } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
@@ -38,6 +39,7 @@ export interface HostRemoteModelAccess {
 }
 
 export interface HostBuiltinRemoteHostingPorts {
+  getOneShot?(): { requestExplicitUtilityText: GenerateRemoteText } | undefined;
   getMaker(): Pick<Maker, 'listAvailableAgents' | 'startHostedAgentSession' | 'forkSdkSession'> | null;
   readProviders(): Promise<readonly ProviderView[]>;
   isRemoteProviderInvocationAllowed(providerId: string): boolean;
@@ -81,7 +83,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve'>;
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -103,6 +105,7 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
     catch { return false; }
   };
   return {
+    getTextGenerator: () => ports.getOneShot?.()?.requestExplicitUtilityText,
     isAgentAvailable: kind => {
       try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
       catch { return false; }

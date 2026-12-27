@@ -964,6 +964,10 @@ export function installRemoteAgentHost(options: {
   };
 
   host = createRemoteAgentHost({
+    getTextGenerator: () => async (prompt, options) => {
+      const { requestExplicitUtilityText } = await import('../../utility-model/oneShotCandidates.js');
+      return requestExplicitUtilityText(prompt, options);
+    },
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
