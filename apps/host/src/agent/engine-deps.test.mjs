@@ -357,8 +357,32 @@ test('once the engines are chosen, an invalid Pi selection is not reported ready
     onUnavailable: (kind, error) => unavailable.push([kind, error]) });
   assert.equal(binaries.isPiSelectionInvalid(), false);
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: true });
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
   assert.deepEqual(await binaries.resolve(), { 'claude-code': claude, codex: null, pi: null });
   assert.deepEqual(binaries.status(), { 'claude-code': true, codex: false, pi: false });
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: false });
   assert.deepEqual(unavailable, [['pi', 'pi_selection_invalid']]);
   assert.equal(binaries.isPiSelectionInvalid(), true);
+});
+
+test('readStatus probes harness readiness asynchronously and shares concurrent scans before resolve', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const profile = binaryProfile(t);
+  installEngine(profile, 'claude-code', '1.0.0', '1.0.0');
+  installEngine(profile, 'codex', '1.0.0', '1.0.0', { verified: false });
+  const binaries = createHostHarnessBinaries({
+    userDataDir: () => profile,
+    harnessRoot: () => path.join(profile, 'no-bundled'),
+    onUnavailable: () => {},
+  });
+  const syncAccess = t.mock.method(fs, 'accessSync');
+  const syncReaddir = t.mock.method(fs, 'readdirSync');
+  const asyncReaddir = t.mock.method(fs.promises, 'readdir');
+  const [first, second] = await Promise.all([binaries.readStatus(), binaries.readStatus()]);
+  assert.deepEqual(first, { 'claude-code': true, codex: false, pi: false });
+  assert.deepEqual(second, first);
+  assert.equal(syncAccess.mock.callCount(), 0);
+  assert.equal(syncReaddir.mock.callCount(), 0);
+  assert.equal(asyncReaddir.mock.callCount(), 3);
+  installEngine(profile, 'pi', PI_A, '0.70.0');
+  assert.deepEqual(await binaries.readStatus(), { 'claude-code': true, codex: false, pi: true });
 });
