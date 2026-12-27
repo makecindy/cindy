@@ -332,9 +332,62 @@ describe('readDocxPreview', () => {
     });
     const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
     expect(data.blocks).toEqual([
-      { kind: 'heading', level: 1, text: '总则标题' },
+      { kind: 'heading', level: 1, text: '1. 总则标题' },
       { kind: 'table', rows: [['2. 表内条款']] },
       { kind: 'listItem', ordered: true, level: 0, text: '表后条款', marker: '3.' },
+    ]);
+  });
+
+  it('keeps empty and drawing-only numbered paragraphs and automatic table columns', async () => {
+    const item = (run = '') =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>${run}</w:p>`;
+    const row = (label: string) =>
+      `<w:tr><w:tc>${item()}</w:tc><w:tc><w:p><w:r><w:t>${label}</w:t></w:r></w:p></w:tc></w:tr>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${item('<w:r><w:t>A</w:t></w:r>')}${item()}${item('<w:r><w:drawing/></w:r>')}
+        <w:tbl>${row('x')}${row('y')}</w:tbl>
+        ${item('<w:r><w:t>C</w:t></w:r>')}
+      </w:body></w:document>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+      </w:numbering>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: '', marker: '3.' },
+      { kind: 'table', rows: [['4.', 'x'], ['5.', 'y']] },
+      { kind: 'listItem', ordered: true, level: 0, text: 'C', marker: '6.' },
+    ]);
+    expect(data.numberingIncomplete).toBeUndefined();
+  });
+
+  it('flags ambiguous shared templates but honors an explicit restart', async () => {
+    const item = (id: number, text: string) =>
+      `<w:p><w:pPr><w:numPr><w:numId w:val="${id}"/></w:numPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body>
+        ${item(1, 'A')}${item(1, 'B')}${item(2, 'C')}${item(2, 'D')}${item(3, 'E')}${item(3, 'F')}
+      </w:body></w:document>`,
+      'word/numbering.xml': `<w:numbering>
+        <w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+        <w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride></w:num>
+      </w:numbering>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.numberingIncomplete).toBe(true);
+    expect(data.blocks).toEqual([
+      { kind: 'listItem', ordered: true, level: 0, text: 'A', marker: '1.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'B', marker: '2.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'C' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'D' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'E', marker: '7.' },
+      { kind: 'listItem', ordered: true, level: 0, text: 'F', marker: '8.' },
     ]);
   });
 

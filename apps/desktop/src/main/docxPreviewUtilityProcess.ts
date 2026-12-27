@@ -52,6 +52,7 @@ interface ZipEntryInfo {
 interface ParseContext {
   styles: Map<string, ParagraphStyle>;
   numbering: NumberingDefinitions;
+  activeNumbering: Map<string, string | null>;
   numberingCounters: Map<string, Map<number, number>>;
   numberingIncomplete: boolean;
   deadline: number;
@@ -749,6 +750,14 @@ function resolveListMarker(
   if (levelDef.numFmt === 'none') {
     return { ordered: false, marker: '' };
   }
+  // A shared template alone cannot tell us whether a different instance continues the list.
+  const active = ctx.activeNumbering.get(instance.abstractNumId);
+  if (active !== undefined && active !== numId && !instance.startOverrides.has(0)) {
+    ctx.activeNumbering.set(instance.abstractNumId, null);
+    ctx.numberingIncomplete = true;
+    return { ordered: true };
+  }
+  ctx.activeNumbering.set(instance.abstractNumId, numId);
   const start = getEffectiveStart(instance, abstractDef, level);
   if (start === null) {
     ctx.numberingIncomplete = true;
@@ -860,24 +869,38 @@ function resolveParagraphNum(
   return { numId, level };
 }
 
+function prependMarker(text: string, marker: string | undefined, ctx: ParseContext): string {
+  if (!marker) return text;
+  const prefix = text ? `${marker} ` : marker;
+  if (ctx.textLength + prefix.length > MAX_DOCX_TEXT_LENGTH) {
+    ctx.truncated = true;
+    return text;
+  }
+  ctx.textLength += prefix.length;
+  return prefix + text;
+}
+
 function parseParagraphBlock(
   paragraphXml: string,
   ctx: ParseContext,
-): DocxPreviewBlock | null {
+): Exclude<DocxPreviewBlock, { kind: 'table' }> | null {
   const properties = currentParagraphProperties(paragraphXml);
   const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
   const style = ctx.styles.get(id);
   const direct = paragraphProperties(properties);
   const headingLevel = direct.headingLevel ?? style?.headingLevel ?? namedHeadingLevel(id) ?? 0;
   const text = extractParagraphText(paragraphXml, ctx);
-  if (!text) return null;
   const num = resolveParagraphNum(properties, style);
+  if (!text && !num) return null;
+  const resolved = num ? resolveListMarker(num.numId, num.level, ctx) : null;
   if (headingLevel > 0) {
-    if (num) resolveListMarker(num.numId, num.level, ctx);
-    return { kind: 'heading', level: Math.min(headingLevel, MAX_HEADING_LEVEL), text };
+    return {
+      kind: 'heading',
+      level: Math.min(headingLevel, MAX_HEADING_LEVEL),
+      text: prependMarker(text, resolved?.marker, ctx),
+    };
   }
-  if (num) {
-    const resolved = resolveListMarker(num.numId, num.level, ctx);
+  if (num && resolved) {
     return {
       kind: 'listItem',
       ordered: resolved.ordered,
@@ -895,25 +918,10 @@ function extractCellText(cellXml: string, ctx: ParseContext): string {
     if (ctx.truncated) return false;
     const separator = parts.length > 0 ? 1 : 0;
     ctx.textLength += separator;
-    const text = extractParagraphText(content, ctx);
-    if (text) {
-      const properties = currentParagraphProperties(content);
-      const id = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
-      const num = resolveParagraphNum(properties, ctx.styles.get(id));
-      let displayText = text;
-      if (num) {
-        const resolved = resolveListMarker(num.numId, num.level, ctx);
-        if (resolved.ordered && resolved.marker) {
-          const prefix = `${resolved.marker} `;
-          if (ctx.textLength + prefix.length <= MAX_DOCX_TEXT_LENGTH) {
-            ctx.textLength += prefix.length;
-            displayText = prefix + text;
-          } else {
-            ctx.truncated = true;
-          }
-        }
-      }
-      parts.push(displayText);
+    const block = parseParagraphBlock(content, ctx);
+    if (block) {
+      const marker = block.kind === 'listItem' ? block.marker : undefined;
+      parts.push(prependMarker(block.text, marker, ctx));
     } else {
       ctx.textLength -= separator;
     }
@@ -1043,6 +1051,7 @@ export async function parseDocxBuffer(
     const ctx: ParseContext = {
       styles,
       numbering,
+      activeNumbering: new Map(),
       numberingCounters: new Map(),
       numberingIncomplete: false,
       deadline,
