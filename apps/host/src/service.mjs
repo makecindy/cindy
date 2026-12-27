@@ -1,5 +1,5 @@
 import { routeHostTerminal } from './ipc-bindings/terminal.ts';
-import { holdError } from './agent/profile-hold.ts';
+import { holdError, runHostRequest } from './agent/profile-hold.ts';
 import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
@@ -54,6 +54,11 @@ function inputOptions({ item, options }, context) {
 }
 
 export function createHostService(deps) {
+  const invoke = createServiceInvoke(deps);
+  return (...request) => runHostRequest(() => invoke(...request));
+}
+
+function createServiceInvoke(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
     const url = { pathname };
     const held = deps.profileHold?.();

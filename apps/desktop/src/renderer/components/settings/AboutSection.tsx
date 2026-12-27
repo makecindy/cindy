@@ -379,6 +379,52 @@ function AgentVersionRow({
   );
 }
 
+function LocalEngineRow({ kind }: { kind: 'claude-code' | 'codex' }) {
+  const { t } = useTranslation();
+  const [source, setSource] = useState<{ path: string; invalid: boolean }>();
+  const [busy, setBusy] = useState(false);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.source(kind, 'get').then(value => {
+      if (!disposed) setSource(value);
+    }).catch(() => {
+      if (!disposed) setSource({ path: '', invalid: true });
+    });
+    return () => { disposed = true; };
+  }, [api, kind]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setSource(await api.source(kind, action));
+    } catch {
+      toast.error(t('settings.about.storage.localEngineError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const name = kind === 'codex' ? 'Codex' : 'Claude Code';
+  return (
+    <SettingsRow wrap title={name}
+      hint={<><span className="[overflow-wrap:anywhere]">{source?.path || (source && !source.invalid && t('settings.about.storage.managedEngine'))}</span>
+        <br />{source?.invalid && <>{t('settings.about.storage.localEngineError')}<br /></>}
+        {t('settings.about.storage.engineRootHint')}</>}
+      trailing={<div className="flex flex-wrap gap-2">
+        <Button data-settings-search-action="Choose a local Windows engine executable" variant="secondary" size="sm" disabled={busy || !source}
+          aria-label={name + ' — ' + t('settings.about.storage.localEngine')} onClick={() => void change('choose')}>
+          {t('settings.about.storage.localEngine')}
+        </Button>
+        {(source?.path || source?.invalid) && <Button data-settings-search-action="Restore the managed Windows engine" variant="secondary" size="sm" disabled={busy}
+          aria-label={name + ' — ' + t('settings.about.storage.managedEngine')} onClick={() => void change('reset')}>
+          {t('settings.about.storage.managedEngine')}
+        </Button>}
+      </div>}
+    />
+  );
+}
+
 function EngineRootRow() {
   const { t } = useTranslation();
   const [root, setRoot] = useState('');
@@ -421,6 +467,10 @@ function EngineRootRow() {
           </Button>}
         </div>}
       />
+      {window.electronAPI.platform === 'win32' && <>
+        <LocalEngineRow kind="claude-code" />
+        <LocalEngineRow kind="codex" />
+      </>}
     </SettingsBlock>
   );
 }

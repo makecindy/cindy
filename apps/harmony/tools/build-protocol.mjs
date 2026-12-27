@@ -251,7 +251,7 @@ const bundle = await build({
         CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
       export { OPENAI_PROVIDER_PATH, ANTHROPIC_PROVIDER_PATH, XD_SYMBOL_PATHS, XD_VIEW_BOX } from './apps/mobile/src/components/vendorIconPaths.ts';
       export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
-      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1 } from './packages/device-link/src/protocol.ts';
+      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer, CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1, CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1 } from './packages/device-link/src/protocol.ts';
       export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
       export { dbToMakerAgentKind, dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
       export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';

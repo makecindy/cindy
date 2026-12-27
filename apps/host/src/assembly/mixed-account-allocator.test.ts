@@ -20,7 +20,8 @@ import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-
 import { saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { defaultPool, readPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { DEFAULT_SUBSCRIPTION_ACCOUNT, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
+import { ownerScopedPath } from '../../../desktop/src/main/ownerContext.js';
+import { DEFAULT_SUBSCRIPTION_ACCOUNT, SUBSCRIPTION_ACCOUNTS_CHANGED, type SubscriptionAccountConfig } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
@@ -29,7 +30,7 @@ import { createProviderGroupHostInputs, type ProviderGroupOwnerServices } from '
 import { createProviderGroupHostRuntime } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { MixedCoolingStore, MixedSubscriptionFacts } from '../agent/wave4/providerGroup/mixedAccountCore.js';
 import { reserveMixedAccount } from '../agent/wave4/providerGroup/mixedPoolCore.js';
-import { createHostSubscriptionAccountFacts, type SubscriptionAccountAuthRead,
+import { createHostSubscriptionAccountFacts, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, type SubscriptionAccountAuthRead,
   type SubscriptionAccountFactsOwner } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -37,7 +38,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
 import { manualTimers } from '../test-support/providerGroupManualTimers.js';
 import { createHostMixedAccountAllocator, createHostSubscriptionCoolingStore } from './mixed-account-allocator.js';
-import { createHostProviderGroupAccountAllocation } from './provider-group-account-allocation.js';
+import { createHostProviderGroupAccountPorts, type HostProviderGroupAccountPortsDeps } from './provider-group-account-ports.js';
 import { createHostProviderGroupStore, hostProviderGroupOwnerExecution, hostProviderGroupOwnerPool } from './provider-group-owner.js';
 import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
 
@@ -122,6 +123,7 @@ async function fixture(t: TestContext, accounts: Partial<SubscriptionAccountConf
       ...(persist ? { coolingStore: coolingStore() } : {}),
       apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
       routeAllows: () => true,
+      legacyCanRun: () => true,
       assertWritable() { if (persist && state.held) throw new Error('profile held'); },
       now: () => state.now,
       changed: () => { state.changed++; },
@@ -904,7 +906,22 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
   };
   await signIn();
   t.after(() => commitVolatileAppSession('signed-out', null, true));
-  const state = { now: Date.now(), held: false, hold: 0, reads: 0, listening: 0 };
+  const state = {
+    now: Date.now(), held: false, hold: 0, reads: 0, listening: 0, boundary: false, keys: false, bundle: false, tokens: new Map<string, number>(),
+    invocation: true as boolean | null | 'throws', models: true as boolean | null,
+  };
+  const hub = {
+    notices: [] as { type?: string; channel?: string; payload?: unknown; ownerStamp?: unknown }[],
+    listeners: new Set<(event: unknown) => void>(),
+    publish(event: { type?: string; channel?: string; payload?: unknown; ownerStamp?: unknown }) {
+      hub.notices.push(event);
+      for (const listener of [...hub.listeners]) listener(event);
+    },
+    subscribe(listener: (event: unknown) => void) {
+      hub.listeners.add(listener);
+      return () => hub.listeners.delete(listener);
+    },
+  };
   const counted = (source: ReturnType<typeof createHostSubscriptionAccountFacts>) => ({
     ...source,
     onAccountChange(listener: Parameters<typeof source.onAccountChange>[0]) {
@@ -921,23 +938,42 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
     async readAuth(_provider, accountId): Promise<SubscriptionAccountAuthRead> {
       state.reads++;
       const name = names.get(accountId);
-      return name ? { authenticated: true, identity: `${name}@example.invalid`, accountKey: `key-${name}` } : { authenticated: false };
+      return name ? { authenticated: true, identity: `${name}@example.invalid`, accountKey: `key-${name}`, credential: `fp-${name}-${state.tokens.get(name) ?? 1}` }
+        : { authenticated: false };
     },
     async readUsage() { return roomy(state.now); },
     async readModels() { return [MODEL]; },
     unreachable: () => false,
   }, { ...owner, now: () => state.now }));
-  const allocation = createHostProviderGroupAccountAllocation({
-    apiKeys: { hasKey: () => false, usable: () => false, unavailable: () => true, revision: () => 0 },
-    routeAllows: () => true,
-    assertWritable() { if (state.held) throw new Error('profile held'); },
+  const ports = createHostProviderGroupAccountPorts({
+    services: {
+      profileDir: host.profile,
+      taskWriteAdmission: {
+        readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => state.boundary || isAppSessionBoundaryPending(),
+        assertWritable() { if (state.held) throw new Error('profile held'); },
+      },
+      eventHub: hub as unknown as HostProviderGroupAccountPortsDeps['services']['eventHub'],
+    },
+    providerConfig: () => null,
+    maker: () => null,
+    remoteProviderAccess: () => (state.invocation === null ? null : {
+      isRemoteProviderInvocationAllowed() {
+        if (state.invocation === 'throws') throw new Error('remote access unreadable');
+        return state.invocation === true;
+      },
+    }),
+    remoteModelAccess: () => (state.models === null ? null : { allows: () => state.models === true }),
+    hasKey: connectionId => state.keys && connectionId === 'work-key',
+    revision: () => 0,
+    accounts: () => (state.bundle ? { isUsable: () => true, isUnavailable: () => false } : null),
     now: () => state.now,
     timers: manualTimers().timers,
   });
+  const allocation = ports.accounts;
   t.after(() => allocation.close());
   const pool = hostProviderGroupOwnerPool({
     ...(setup.pool === false ? {} : {
-      pool: { legacyCanRun: () => true, allocator: allocation.allocator, memoryCooling: allocation.memoryCooling, now: () => state.now },
+      pool: { legacyCanRun: ports.pool.legacyCanRun, allocator: allocation.allocator, memoryCooling: allocation.memoryCooling, now: () => state.now },
       accountFacts: allocation.accountFacts(factory),
     }),
     isProfileHeld: () => state.held,
@@ -1041,7 +1077,17 @@ async function ownerFixture(t: TestContext, setup: { pool?: boolean } = {}) {
     send();
     return SENT;
   };
-  return { rows: rows.map(row => row.id), state, allocation, factory, pool, runtime, session, core, run, schedule, saved, fails, signIn };
+  const touched = new Set<string>();
+  const disable = (content: object | string | null) => {
+    const file = ownerScopedPath('model-disable-prefs.json');
+    touched.add(file);
+    fs.rmSync(file, { recursive: true, force: true });
+    if (content === null) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+  };
+  t.after(() => { for (const file of touched) fs.rmSync(file, { recursive: true, force: true }); });
+  return { rows: rows.map(row => row.id), state, hub, ports, allocation, factory, pool, runtime, session, core, run, schedule, saved, fails, signIn, disable };
 }
 
 test('a mixed-pool turn takes its account from the allocator over the owner pool facts, the pool schedules from the same cooling and load, and the bundle reopened after a hold keeps that allocator', async t => {
@@ -1284,4 +1330,295 @@ test('without the owner pool there is no allocator and no execution core, and cl
   assert.equal(f.allocation.acquireAccount(), null, 'a closed pool leaves nothing to allocate from');
   gate.resolve();
   await assert.rejects(pending, /Mixed pool account cannot be proved/, 'the bundle is still live, only the retired allocator stops the send');
+});
+
+test('the production ports let a remote turn use a group API key only while remote invocation and remote model access both allow it, refuse a disabled provider or model locally too, and never use a key without the bundle accounts', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const reserve = (remote: boolean) => reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote, resuming: false, exclude: new Set([s1, s2]) }, acquire, ok);
+  const refusedWhen = async (setup: () => void, remote: boolean, message: string) => {
+    setup();
+    await assert.rejects(reserve(remote), /No subscription account is available/, message);
+  };
+  const admitted = async (remote: boolean, message: string) => {
+    const lease = await reserve(remote);
+    assert.ok(lease && lease.accountId !== s1 && lease.accountId !== s2, message);
+    lease.release();
+  };
+  await refusedWhen(() => { f.state.keys = true; }, false, 'a saved key without the bundle accounts is never usable');
+  f.state.bundle = true;
+  await admitted(false, 'a local turn takes the key once the bundle reports it usable');
+  await refusedWhen(() => { f.state.invocation = null; }, true, 'remote invocation access not ready refuses a remote turn');
+  await refusedWhen(() => { f.state.invocation = 'throws'; }, true, 'an unreadable remote invocation access refuses it');
+  await refusedWhen(() => { f.state.invocation = false; }, true, 'a refused remote invocation refuses it');
+  await refusedWhen(() => { f.state.invocation = true; f.state.models = null; }, true, 'remote model access not ready refuses it');
+  await refusedWhen(() => { f.state.models = false; }, true, 'a refused remote model refuses it');
+  f.state.models = true;
+  await admitted(true, 'with both granted the remote turn takes the key');
+  await refusedWhen(() => { f.disable({ disabledProviders: { 'work-key': true } }); }, false, 'a disabled provider is refused locally');
+  await refusedWhen(() => { f.disable({ disabledModels: { [`work-key:chatgpt/${MODEL}`]: true } }); }, false,
+    'a model disabled under its chatgpt/ name is refused too');
+  f.disable(null);
+  await admitted(false, 'clearing the settings admits it again');
+
+  const legacy = f.ports.pool.legacyCanRun;
+  f.state.invocation = null;
+  assert.equal(legacy('openai', MODEL, { remote: true, newRoute: false }), false, 'a legacy Codex account refuses a remote guest while admission is not ready');
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false }), true, 'and still runs a local turn on its existing route');
+  f.state.invocation = true;
+  f.disable({ disabledProviders: { openai: true } });
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false }), true, 'a disabled provider keeps an existing route, as on the desktop');
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: true }), false, 'but refuses a new route');
+  f.disable({ disabledModels: { [`openai:${MODEL}`]: true } });
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false, modelSwitch: true }), false, 'and a switch to a disabled model');
+});
+
+test('a legacy Codex account follows the desktop rule from selection to dispatch: an existing route keeps running with its provider disabled, only a switch to a disabled model or a revoked remote access refuses it', async t => {
+  const f = await ownerFixture(t);
+  const [s1] = f.rows as [string, string];
+  const LEGACY = 'codex-work', OTHER = 'gpt-5.1';
+  const pool = readPool('openai') ?? assert.fail('the seeded pool is there');
+  await updatePool('openai', () => ({ ...pool, accounts: pool.accounts.map(row => ({ ...row, limit: 4 })), legacyCodexAccounts: { [LEGACY]: s1 } }));
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const take = async (remote: boolean, resuming: boolean) => await acquire('openai', MODEL, [`task:${randomUUID()}`], false,
+    { includeApiKeys: true, agent: 'codex', remote, ownComputer: remote, resuming, exclude: new Set(), ...(resuming ? { accountId: s1 } : {}) }, ok)
+    ?? assert.fail('an account is taken');
+  const settings = {
+    'defaults': null,
+    'provider disabled': { disabledProviders: { [LEGACY]: true } },
+    'current model disabled': { disabledModels: { [`${LEGACY}:${MODEL}`]: true } },
+    'target model disabled': { disabledModels: { [`${LEGACY}:chatgpt/${OTHER}`]: true } },
+    'unreadable': '{',
+  };
+  const switches = { 'defaults': true, 'provider disabled': true, 'current model disabled': true, 'target model disabled': false, 'unreadable': false };
+  for (const remote of [false, true]) {
+    for (const [name, allowed] of Object.entries(switches) as [keyof typeof settings, boolean][]) {
+      const where = `${remote ? 'remote' : 'local'}, ${name}`;
+      f.disable(settings[name]);
+      const lease = await take(remote, true);
+      assert.equal(lease.accountId, s1, `${where}: resuming keeps the account`);
+      lease.assertDispatchable(MODEL);
+      const canRun = (modelSwitch: boolean) => f.ports.pool.legacyCanRun(LEGACY, modelSwitch ? OTHER : MODEL,
+        { remote, ownComputer: remote, newRoute: false, modelSwitch });
+      assert.deepEqual([canRun(false), canRun(true)], [true, allowed], `${where}: the shared rule`);
+      if (allowed) lease.assertDispatchable(OTHER);
+      else assert.throws(() => lease.assertDispatchable(OTHER), remote ? /remote access was revoked/ : /does not allow this model/, where);
+      if (remote) {
+        f.state.invocation = false;
+        assert.throws(() => lease.assertDispatchable(MODEL), /remote access was revoked/, `${where}: revoked`);
+        f.state.invocation = true;
+      }
+      lease.release();
+    }
+  }
+  f.disable(settings['provider disabled']);
+  const fresh = await take(false, false);
+  assert.notEqual(fresh.accountId, s1, 'a new route never starts on a disabled provider');
+  fresh.release();
+});
+
+test('occupancy notices from the production ports carry the stamp of the owner the allocator was built for, and none is sent during an owner boundary or after the owner changed', async t => {
+  const f = await ownerFixture(t);
+  const [s1] = f.rows as [string, string];
+  const loads = () => f.hub.notices.filter(notice => notice.channel === SUBSCRIPTION_ACCOUNTS_CHANGED);
+  const first = getActiveDataOwnerPushStamp();
+  f.hub.notices.length = 0;
+  assert.equal(await f.run(await f.session(), f.fails('none', [])), 'sent');
+  assert.ok(loads().length >= 2, 'taking and freeing the slot each notify');
+  for (const notice of loads()) {
+    assert.deepEqual(notice, { type: 'plugin_push', channel: SUBSCRIPTION_ACCOUNTS_CHANGED, payload: { providerId: 'openai', change: 'load' }, ownerStamp: first });
+  }
+
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const reserve = () => reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set() }, acquire, ok);
+  const bounded = await reserve();
+  assert.equal(bounded?.accountId, s1);
+  f.hub.notices.length = 0;
+  f.state.boundary = true;
+  bounded!.release();
+  assert.deepEqual(loads(), [], 'a slot freed while the owner boundary is pending sends nothing');
+  f.state.boundary = false;
+
+  const late = await reserve();
+  assert.equal(late?.accountId, s1);
+  await f.signIn();
+  const second = getActiveDataOwnerPushStamp();
+  assert.notDeepEqual(second, first);
+  f.hub.notices.length = 0;
+  late!.release();
+  assert.deepEqual(loads(), [], 'a slot of the old owner freed after the switch sends nothing');
+  await f.runtime.drained();
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', tried)), 'sent');
+  assert.deepEqual(tried, [s1]);
+  assert.ok(loads().length >= 2);
+  assert.ok(loads().every(notice => JSON.stringify(notice.ownerStamp) === JSON.stringify(second)), 'the new owner allocator notifies with its own stamp');
+});
+
+test('a quota reset for one account heard on the event hub clears only that account through the production ports, other notices change nothing, and closing the ports stops listening and waits for a reset still being written', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails(s1, tried)), 'sent');
+  assert.deepEqual(tried, [s1, s2]);
+  await settle(() => !!f.saved()[s1]);
+  for (const payload of [{ providerId: 'openai', resetAccountId: s2 }, { providerId: 'anthropic', resetAccountId: s1 }, { providerId: 'openai' },
+    { providerId: 'openai', resetAccountId: '' }]) {
+    f.hub.publish({ type: 'plugin_push', channel: SUBSCRIPTION_ACCOUNTS_CHANGED, payload });
+  }
+  f.hub.publish({ type: 'session_changed', channel: SUBSCRIPTION_ACCOUNTS_CHANGED, payload: { providerId: 'openai', resetAccountId: s1 } });
+  const cooled: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', cooled)), 'sent');
+  assert.deepEqual(cooled, [s2], 'a reset of another account, another provider or a notice without an account leaves the cooldown');
+  assert.ok(f.saved()[s1]);
+
+  f.hub.publish({ type: 'plugin_push', channel: SUBSCRIPTION_ACCOUNTS_CHANGED, payload: { providerId: 'openai', resetAccountId: s1 } });
+  await settle(() => !f.saved()[s1]);
+  const again: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', again)), 'sent');
+  assert.deepEqual(again, [s1], 'the reset account is used again');
+
+  assert.equal(await f.run(await f.session(), f.fails(s1, [])), 'sent');
+  await settle(() => !!f.saved()[s1]);
+  const listening = f.hub.listeners.size;
+  f.hub.publish({ type: 'plugin_push', channel: SUBSCRIPTION_ACCOUNTS_CHANGED, payload: { providerId: 'openai', resetAccountId: s1 } });
+  const closing = f.allocation.close();
+  assert.equal(f.hub.listeners.size, listening - 1, 'closing the ports stops listening for resets');
+  assert.equal(f.allocation.close(), closing, 'closing again waits for the same close');
+  assert.equal(f.hub.listeners.size, listening - 1);
+  await closing;
+  assert.equal(f.saved()[s1], undefined, 'a reset heard just before closing is on disk once the close settles');
+});
+
+test('a sign-in failure rejects only the credential that failed: that account stays out after its cooldown until its token changes, the other account keeps running, and one reported after the owner changed or during a hold rejects nothing', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  const NOT_SIGNED_IN = { kind: 'not-started' as const, error: onHold() };
+  const tried: string[] = [];
+  assert.equal(await f.run(await f.session(), async (route, send) => {
+    tried.push(route.accountId!);
+    if (route.accountId === s1) return NOT_SIGNED_IN;
+    send();
+    return SENT;
+  }), 'sent');
+  assert.deepEqual(tried, [s1, s2]);
+  const past = async () => {
+    f.state.now += PROVIDER_GROUP_FAILURE_COOLDOWN_MS + SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS + 1_000;
+    await clearSubscriptionAccountCooling('openai', s1);
+  };
+  await past();
+  const later: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', later)), 'sent');
+  assert.deepEqual(later, [s2], 'past the cooldown and the facts cache the same credential stays rejected, and the other account runs');
+  f.state.tokens.set('alice', 2);
+  await past();
+  const renewed: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', renewed)), 'sent');
+  assert.deepEqual(renewed, [s1], 'a new token brings the account back');
+
+  const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+  const reserve = () => reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+    nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set() }, acquire, ok);
+  const dropped = await reserve();
+  assert.equal(dropped?.accountId, s1);
+  f.pool!.accountFacts.invalidate('openai', s1, 'quota-reset');
+  assert.equal(dropped!.failure(onHold()), true);
+  dropped!.release();
+  await past();
+  const kept: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', kept)), 'sent');
+  assert.deepEqual(kept, [s2], 'the credential the lease used is rejected even when the facts cache was dropped in between');
+  f.state.tokens.set('alice', 3);
+  await past();
+  const back: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', back)), 'sent');
+  assert.deepEqual(back, [s1]);
+
+  const replaced = await reserve();
+  assert.equal(replaced?.accountId, s1);
+  f.state.tokens.set('alice', 4);
+  assert.equal(replaced!.failure(onHold()), true);
+  replaced!.release();
+  assert.equal((await f.pool!.accountFacts.facts('openai', s1, ok))?.authenticated, true,
+    'a login replaced while the turn ran is read at once, not hidden by the late failure of the token it replaced');
+  await past();
+
+  const lease = await reserve();
+  assert.equal(lease?.accountId, s1);
+  await f.signIn();
+  assert.throws(() => lease!.failure(onHold()), /Mixed pool account cannot be proved/, 'a failure reported after the owner changed is refused');
+  lease!.release();
+  await f.runtime.drained();
+  const switched: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', switched)), 'sent');
+  assert.deepEqual(switched, [s1], 'so the new owner still uses that account');
+
+  const held: string[] = [];
+  await assert.rejects(f.run(await f.session(), async route => {
+    held.push(route.accountId!);
+    f.state.held = true;
+    f.state.hold++;
+    return NOT_SIGNED_IN;
+  }), /Provider execution authority unavailable/);
+  assert.deepEqual(held, [s1]);
+  await f.runtime.drained();
+  f.state.held = false;
+  await past();
+  const after: string[] = [];
+  assert.equal(await f.run(await f.session(), f.fails('none', after)), 'sent');
+  assert.deepEqual(after, [s1], 'a failure reported after the hold began rejects nothing');
+});
+
+test('the production ports read the model access settings of the current owner: a missing file is the default, an unreadable one refuses group keys, new routes and switches while a legacy account keeps its route, and another owner reads its own file', async t => {
+  const f = await ownerFixture(t);
+  const [s1, s2] = f.rows as [string, string];
+  f.state.keys = true;
+  f.state.bundle = true;
+  const legacy = f.ports.pool.legacyCanRun;
+  const keyLease = async () => {
+    const acquire = f.allocation.acquireAccount() ?? assert.fail('the owner pool allocator is ready');
+    return reserveMixedAccount({ sessionId: randomUUID(), providerId: 'openai', model: MODEL,
+      nativeId: null, agent: 'codex', remote: false, resuming: false, exclude: new Set([s1, s2]) }, acquire, ok);
+  };
+  const admitted = async (message: string) => {
+    const lease = await keyLease();
+    assert.ok(lease && lease.accountId !== s1 && lease.accountId !== s2, message);
+    lease.release();
+    assert.equal(legacy('openai', MODEL, { remote: false, newRoute: true }), true, message);
+  };
+  const refused = async (message: string) => {
+    await assert.rejects(keyLease(), /No subscription account is available/, `${message}: the group key`);
+    assert.equal(legacy('openai', MODEL, { remote: false, newRoute: true }), false, `${message}: a new legacy route`);
+    assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false, modelSwitch: true }), false, `${message}: a model switch`);
+    assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false }), true, `${message}: a legacy account keeps its existing route`);
+  };
+  f.disable(null);
+  await admitted('with no settings file the defaults apply');
+  f.disable({});
+  await admitted('an empty settings file is the default too');
+  for (const [content, why] of [['{"disabledProviders":', 'a torn write'], ['[]', 'a file that is not an object'],
+    [{ disabledModels: { [`openai:${MODEL}`]: false } }, 'an entry that cannot be represented']] as const) {
+    f.disable(content);
+    await refused(why);
+  }
+  f.disable(null);
+  fs.mkdirSync(ownerScopedPath('model-disable-prefs.json'), { recursive: true });
+  await refused('a settings path that cannot be read as a file');
+  f.disable({ disabledProviders: { openai: true, 'work-key': true }, disabledModels: { [`openai:${MODEL}`]: true } });
+  await refused('a readable file still applies its rules');
+
+  f.disable('{');
+  await f.signIn();
+  await f.runtime.drained();
+  await admitted('another owner reads its own settings, not the unreadable file of the one before');
+  f.disable('{');
+  await refused('and its own unreadable file refuses in turn');
+  f.disable(null);
+  commitVolatileAppSession('signed-out', null, true);
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: true }), false, 'with no owner there are no settings to read, so a new route is refused');
+  assert.equal(legacy('openai', MODEL, { remote: false, newRoute: false }), true, 'while a legacy account keeps its existing route');
+  await f.runtime.drained();
 });

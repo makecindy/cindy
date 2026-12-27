@@ -896,8 +896,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     ),
     onSaved: onSent,
   });
+  const canSendRichAnswer = !readOnly && !sharing && !root?.locked;
   const sendRichAnswer = useCallback(async (text: string, sourceMessage: Pick<BotGroupMessageView, 'id' | 'authorKind' | 'authorBotId'>) => {
-    if (readOnly || sharing) return false;
+    if (!canSendRichAnswer) return false;
     const owner = getDataOwnerGeneration();
     const attemptKey = JSON.stringify([group.id, rootId, sourceMessage.id, text]);
     const input = { text, clientId: richReplyClientId(attemptKey),
@@ -913,7 +914,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (isDataOwnerGenerationCurrent(owner)) onSendSettled(input.clientId, { ok: false });
       return false;
     }
-  }, [group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, readOnly, rootId, sharing]);
+  }, [canSendRichAnswer, group.assistantEnabled, group.id, members, onSendSettled, onSendStart, onSent, rootId]);
   const quoteSourceMap = useMemo(
     () => new Map(quoteSources.map((message) => [message.id, message])),
     [quoteSources],
@@ -1033,7 +1034,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         readOnly={readOnly}
         onEdit={editable ? onEditMessage : undefined}
         edit={editingMessageId === message.id ? editSession ?? undefined : undefined}
-        onRichSend={sendRichAnswer}
+        onRichSend={canSendRichAnswer ? sendRichAnswer : undefined}
         reactionGroupId={group.id}
         readersEnabled={group.supportsMessageReaders === true}
         readReceiptMessageId={readReceipt?.messageId}

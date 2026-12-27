@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { ORGANIZATION_REVIEW_ID_PREFIX, type PersonalPluginSummary } from '../../../../shared/pluginAuthor';
 import type { PluginReviewUpdate } from '../../../../shared/pluginContributions';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from '../lib/ghostPluginViewModel';
 import { GhostPluginIcon } from '../GhostPluginIcon';
 import { VersionStatusIcon } from '../PluginPublishVersions';
 import { forgetTeamPluginIconUrl, teamLatestStateKey, teamMarketState, teamPluginIconUrl } from './teamPluginModel';
@@ -51,6 +51,8 @@ export function TeamPluginRows({
           : market.state === 'available' ? t(`${copy}.marketVersion`, { version: market.version })
             : t(`${copy}.market.${market.state}`);
         const localFact = local ? t(`${copy}.localState.installed`, { version: local.version }) : t(`${copy}.localState.missing`);
+        const iconUrl = teamPluginIconUrl(plugin);
+        const localIconDataUrl = ghostPluginIconSource(local?.iconDataUrl);
         const role = t(`${copy}.team.role.${plugin.myRole}`);
         const decidedAt = latest && plugin.latestReviewEvent?.releaseId === latest.id ? plugin.latestReviewEvent.at : null;
         const date = latest ? (status === 'pending' ? latest.publishedAt : decidedAt ?? latest.publishedAt) ?? null : null;
@@ -63,8 +65,9 @@ export function TeamPluginRows({
             >
               <span className="plugin-publish-list-icon flex">
                 <GhostPluginIcon
-                  iconDataUrl={teamPluginIconUrl(plugin)}
-                  placeholderIconDataUrl={local?.iconDataUrl}
+                  iconDataUrl={iconUrl}
+                  placeholderIconDataUrl={localIconDataUrl}
+                  iconAbsent={!iconUrl && !localIconDataUrl}
                   iconId={plugin.id}
                   iconName={plugin.name}
                   onIconLoadError={() => forgetTeamPluginIconUrl(plugin)}

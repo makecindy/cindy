@@ -10,6 +10,7 @@ import {
   pathToFileUrl,
 } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { isSeparateLinkActivation } from './linkInteraction';
+import { resolveTaskWebUrl, type TaskWebLinkContext } from './taskWebLink';
 
 export async function openInSidebar(sessionId: string, url: string, t: TFunction): Promise<void> {
   try {
@@ -51,14 +52,18 @@ export async function activateMessageUrl(
   sessionId: string | undefined,
   url: string,
   t: TFunction,
+  task?: TaskWebLinkContext,
 ): Promise<void> {
   event.preventDefault();
   event.stopPropagation();
+  const separate = isSeparateLinkActivation(event);
   try {
-    if (sessionId && !isSeparateLinkActivation(event)) {
-      await openUrlByPreference(sessionId, url, t);
+    const target = task ? await resolveTaskWebUrl(url, task, t) : url;
+    if (target === null) return;
+    if (sessionId && !separate) {
+      await openUrlByPreference(sessionId, target, t);
     } else {
-      const result = await window.electronAPI.openExternal(url);
+      const result = await window.electronAPI.openExternal(target);
       if (!result.success) toast.error(t('chat.markdownRenderer.openLinkFailed'));
     }
   } catch {
