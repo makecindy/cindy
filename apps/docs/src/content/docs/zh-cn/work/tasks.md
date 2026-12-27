@@ -70,11 +70,13 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeCheckoutNotice.tsx"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
@@ -104,6 +106,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 任务使用快照时，权限选择器旁会显示 **只读快照**。浏览器只能读取指定文档站，桌面操作工具暂不可用。如果快照拦截了网址，Cindy 可以说明请求尚未发往网站。检出隔离副本后，所选权限档生效。
 
 桌面本机任务在等待检出时会显示预留分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
+
+本机 Codex 或 Claude Code 任务需要用 SSH 等工具查询外部信息时，点击待检出提示中的 **填入检出请求**。检查草稿，按需补充查询内容，在原任务中发送。若 Cindy 申请创建隔离副本，确认检出后即可在原任务中继续，保留项目绑定和聊天记录。命令和联网仍按当前权限处理。
 
 如果 Git 后台检出失败，即使独立副本的目录还在，Cindy 也会阻止本机任务在不完整的副本中开始下一轮。请先检查本地仓库能否正常检出所选分支。如果重发仍失败，保留原副本中的改动，再新建任务并选择 **新建独立副本**。
 

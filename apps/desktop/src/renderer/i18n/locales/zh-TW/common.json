@@ -20625,6 +20625,10 @@
       "dismissTitle": "關閉歷史失敗提示"
     },
     "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
+    "worktreeCheckoutRecovery": "如需使用 SSH 等工具查詢外部資訊，請在此任務中申請建立隔離副本並確認簽出。工具和網路存取仍受任務權限限制。",
+    "worktreeCheckoutInsert": "填入簽出請求",
+    "worktreeCheckoutRequest": "請申請建立隔離副本，用我指定的工具繼續查詢外部資訊。",
+    "worktreeCheckoutInsertFailed": "無法填入請求，請在輸入框可用後重試。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",

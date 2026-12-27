@@ -20966,6 +20966,10 @@
       "dismissTitle": "Cerrar aviso de error anterior"
     },
     "worktreeCheckoutPending": "Extracción pendiente. La rama reservada {{branch}} se creará al extraer el espacio de trabajo de la tarea. Hasta entonces, las llamadas a complementos y el acceso externo son limitados. La ausencia de una herramienta en este estado no permite diagnosticar la instalación, la autorización ni el estado de la puerta de enlace.",
+    "worktreeCheckoutRecovery": "Para consultas externas con SSH u otras herramientas, solicita una copia aislada en esta tarea y confirma la extracción. Se mantienen los permisos de la tarea.",
+    "worktreeCheckoutInsert": "Insertar solicitud de extracción",
+    "worktreeCheckoutRequest": "Solicita una copia aislada y continúa mi consulta externa con las herramientas indicadas.",
+    "worktreeCheckoutInsertFailed": "No se pudo insertar la solicitud. Vuelve a intentarlo cuando el campo de texto esté disponible.",
     "worktreeRestoreBanner": {
       "text": "Se eliminó el worktree «{{name}}» de esta tarea (falta el directorio).",
       "textAutoRestoreFailed": "No se pudo restaurar automáticamente el worktree «{{name}}» al enviar el mensaje: {{message}}.",

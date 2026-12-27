@@ -20966,6 +20966,10 @@
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
     "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
+    "worktreeCheckoutRecovery": "Pour une requête externe via SSH ou un autre outil, demandez une copie isolée dans cette tâche et confirmez l’extraction. Les autorisations de la tâche restent en vigueur.",
+    "worktreeCheckoutInsert": "Insérer la demande d’extraction",
+    "worktreeCheckoutRequest": "Demande une copie isolée et poursuis ma requête externe avec les outils indiqués.",
+    "worktreeCheckoutInsertFailed": "Impossible d’insérer la demande. Réessayez quand le champ de saisie sera disponible.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
