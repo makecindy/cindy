@@ -1000,6 +1000,19 @@ describe('bot im connection runtime', () => {
     expect(buildBotImConnectionListPayload().connections).toHaveLength(2);
   });
 
+  it('persists the initial connected identity only once when configuration also reports it', async () => {
+    const update = vi.spyOn(connectionStore, 'updateBotImConnectionRecord');
+    try {
+      const { connection } = await addBotImConnection({
+        botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242',
+      });
+      expect(connectionStore.readBotImConnection(connection.id)?.botContextId).toBe('777');
+      expect(update.mock.calls.filter(([id, patch]) => id === connection.id && patch.botContextId === '777')).toHaveLength(1);
+    } finally {
+      update.mockRestore();
+    }
+  });
+
   it('retires other bot transports even if one close needs a retry', async () => {
     const first = await addBotImConnection({ botId: 'bot-mia', channel: 'telegram', token: '1:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
     const second = await addBotImConnection({ botId: 'bot-other', channel: 'telegram', token: '2:ABCDEFGHIJKLMNOPQRSTUVWXYZ', ownerUserId: '4242' });
