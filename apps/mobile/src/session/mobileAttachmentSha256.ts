@@ -34,6 +34,7 @@ export async function sha256MobileAttachmentFile(
   options: {
     readChunk?: MobileAttachmentChunkReader;
     openFile?: MobileAttachmentFileOpener;
+    onProgress?: (bytes: number) => void;
     signal?: AbortSignal;
   } = {},
 ): Promise<string> {
@@ -55,6 +56,7 @@ export async function sha256MobileAttachmentFile(
           throw new Error(i18n.t('composer.upload.incompleteRead', { expected: length, actual: bytes.byteLength }));
         }
         hash.update(bytes);
+        options.onProgress?.(position + length);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         if (options.signal?.aborted) throw new Error(i18n.t('composer.upload.cancelled'));
       }
@@ -77,6 +79,7 @@ export async function sha256MobileAttachmentFile(
       throw new Error(i18n.t('composer.upload.incompleteRead', { expected: length, actual: bytes.byteLength }));
     }
     hash.update(bytes);
+    options.onProgress?.(position + length);
   }
   return toHex(hash.digest());
 }
