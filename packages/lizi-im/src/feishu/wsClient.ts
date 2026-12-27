@@ -1083,10 +1083,22 @@ async function processClaimedMessage(
   }
 
   const { root_id: root, thread_id: thread } = data.message ?? {};
-  const directRoot = !isGroup && senderIsOwner && /^oc_[A-Za-z0-9_-]+$/.test(chatId) && getScope().directTopics?.()
-    ? !root && !thread && !parentMessageId ? messageId
-      : isFeishuTopicId(thread) ? root : undefined
-    : undefined;
+  let directScope: string | undefined;
+  const directTopics = getScope().directTopics;
+  if (!isGroup && senderIsOwner && directTopics && /^oc_[A-Za-z0-9_-]+$/.test(chatId)) {
+    const initial = !root && !thread && !parentMessageId;
+    const rootId = initial ? messageId : isFeishuTopicId(thread) ? root : undefined;
+    if (isFeishuMessageId(rootId) && (!initial || directTopics())) {
+      const key = 'feishu-root:' + rootId + ':' + chatId;
+      const lane = [botAppId, senderOpenId, key].join(':');
+      if (initial) {
+        storage.rememberTopicRoot(lane, rootId);
+        directScope = key;
+      } else if (storage.readTopicAnchor(lane)?.id === rootId) {
+        directScope = key;
+      }
+    }
+  }
 
   feishuEvents.emit('message', {
     channelName: 'feishu',
@@ -1097,7 +1109,7 @@ async function processClaimedMessage(
           replyThread: { rootMessageId: data.message.root_id, threadId: data.message.thread_id,
           ...(data.message.parent_id ? { parentMessageId: data.message.parent_id } : {}) } }
       : {}),
-    ...(isFeishuMessageId(directRoot) ? { scopeKey: 'feishu-root:' + directRoot + ':' + chatId } : {}),
+    ...(directScope ? { scopeKey: directScope } : {}),
     chatId,
     contextId: botAppId,
     messageId,
