@@ -4343,7 +4343,6 @@ export class AcpSession {
         };
       }
       case 'file': {
-        // Desktop sends some images as files with a generic MIME type, or text/plain for SVG.
         const ext = extname(block.path).toLowerCase();
         const declared = block.mimeType?.split(';', 1)[0]?.trim().toLowerCase();
         const mimeType = IMAGE_MIME_BY_EXTENSION[ext] ?? (declared?.startsWith('image/') ? declared : undefined);
