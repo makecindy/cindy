@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import type { ComposerFileMentionPayload } from '@/lib/composerMentionDrag';
 import { isDangerousAttachmentName } from '../../shared/attachmentSafety';
 import { readPluginUiEntries } from '@/cindy-brain/PluginUiContributions';
@@ -41,6 +42,58 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+
+const ATTACHMENT_RECOVERY_ERROR_CODES = new Set([
+  'EACCES',
+  'EBUSY',
+  'EDQUOT',
+  'EEXIST',
+  'EINVAL',
+  'EIO',
+  'ELOOP',
+  'EMFILE',
+  'ENAMETOOLONG',
+  'ENFILE',
+  'ENOENT',
+  'ENOSPC',
+  'ENOTDIR',
+  'EPERM',
+  'EROFS',
+  'SQLITE_BUSY',
+  'SQLITE_CANTOPEN',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_FULL',
+  'SQLITE_IOERR',
+  'SQLITE_LOCKED',
+  'SQLITE_READONLY',
+]);
+
+const RECOVERY_ERROR_CODE_RE =
+  /^(?:Error invoking remote method '[^']+': )?(?:[A-Za-z]*Error: )?(E[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)(?:$|:|\s)/;
+
+function safeAttachmentRecoveryErrorCode(err: unknown): string {
+  let current: unknown = err;
+  for (let depth = 0; depth <= 4 && current !== null && typeof current === 'object'; depth += 1) {
+    const ipcCode = extractIpcError(current)?.code;
+    if (ipcCode) return ipcCode;
+    const { code, errno, name, message, cause } = current as {
+      code?: unknown;
+      errno?: unknown;
+      name?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    if (typeof code === 'string' && ATTACHMENT_RECOVERY_ERROR_CODES.has(code)) return code;
+    if (typeof errno === 'string' && ATTACHMENT_RECOVERY_ERROR_CODES.has(errno)) return errno;
+    if (name === 'InvalidCharacterError') return 'INVALID_CHARACTER';
+    if (typeof message === 'string') {
+      const matched = RECOVERY_ERROR_CODE_RE.exec(message)?.[1];
+      if (matched && ATTACHMENT_RECOVERY_ERROR_CODES.has(matched)) return matched;
+    }
+    current = cause;
+  }
+  return 'UNKNOWN';
+}
 
 export interface AttachmentRejection {
   id: string;
@@ -789,7 +842,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 filePath: attachmentPath,
                 encoding: 'base64',
               }));
-              if (!result || isCancelled(item)) {
+              if (!result || isCancelled(item) || !getAttachmentDestination(operationScope).active) {
                 cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
                 continue;
               }
@@ -801,7 +854,32 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 clearPending(item);
                 continue;
               }
-              if (operationScope.sessionId && isAttachmentOperationScopeCurrent(operationScope)) {
+              if (imageCacheKey && result.data && !result.truncated) {
+                let stage: 'decode' | 'cache' = 'decode';
+                try {
+                  const buffer = base64ToUint8Array(result.data);
+                  if (buffer.byteLength > 0 && buffer.byteLength === result.size) {
+                    stage = 'cache';
+                    cached = await window.electronAPI.cacheImageFromBuffer({
+                      sessionId: imageCacheKey,
+                      buffer,
+                      mimeType: item.mimeType,
+                      suggestedName: item.name,
+                    });
+                  }
+                } catch (err) {
+                  log.warn('cacheImageFromBuffer fallback failed', {
+                    stage,
+                    code: safeAttachmentRecoveryErrorCode(err),
+                  });
+                }
+                if (isCancelled(item)) {
+                  cleanupRemovedCachedImage(cached ?? undefined);
+                  cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
+                  continue;
+                }
+              }
+              if (!cached?.url && operationScope.sessionId && isAttachmentOperationScopeCurrent(operationScope)) {
                 toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
               }
               newAttachments.push({
@@ -812,7 +890,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 size: item.size,
                 category: 'image',
                 mimeType: item.mimeType,
-                base64: result.data,
+                ...(cached?.url ? { url: cached.url } : { base64: result.data }),
                 originalName: item.name,
               });
             }
@@ -864,7 +942,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       });
       settleUserAddedAttachments(operationScope, ready, pluginSources, onBeforeCommit);
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const readClipboardImage = useCallback(
@@ -891,7 +969,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
-        if (imageCacheKey) {
+        const attempts = operationScope.sessionId ? 2 : 1;
+        for (let attempt = 1; imageCacheKey && attempt <= attempts; attempt++) {
+          if (!pendingRef.current.has(imageId) || !getAttachmentDestination(operationScope).active) return;
           try {
             cached = await window.electronAPI.cacheImageFromBuffer({
               sessionId: imageCacheKey,
@@ -899,9 +979,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               mimeType,
               suggestedName: name,
             });
+            if (cached?.url) break;
           } catch (err) {
-            log.warn('cacheImageFromBuffer failed:', err);
-            cached = null;
+            log.warn('cacheImageFromBuffer failed', { attempt, code: safeAttachmentRecoveryErrorCode(err) });
           }
         }
 
@@ -939,7 +1019,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
