@@ -3691,6 +3691,39 @@ describe('AgentIslandService native publishing', () => {
     ))).toBe(false);
   });
 
+  it('accepts a local passive completion receipt only for the current automatic completion', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish: () => true },
+    });
+    const meta = { sessionId: 'topic', agentKind: 'codex' };
+    const topic = () => service.getLocalTaskActivitySnapshots().find(row => row.sessionId === meta.sessionId);
+    service.handleUserPrompt(meta, 'first');
+    service.handleAgentEvent(meta, doneEvent());
+    const first = topic()!.completionToken!;
+    expect(first).toBeTruthy();
+    service.handleUserPrompt(meta, 'second');
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', first)).toEqual({ cleared: false });
+    expect(topic()?.phase).toBe('running');
+    handleInteractionRequestForTest(service, meta, { kind: 'ask_user_question', requestId: 'q', questions: [] });
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', first)).toEqual({ cleared: false });
+    expect(topic()).toMatchObject({ phase: 'needs-interaction', attention: true });
+    service.handleInteractionDismissed(meta.sessionId, 'q');
+    service.handleAgentEvent(meta, doneEvent());
+    const second = topic()!.completionToken!;
+    expect(second).not.toBe(first);
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', first)).toEqual({ cleared: false });
+    expect(topic()?.attention).toBe(true);
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', second)).toEqual({ cleared: true, completionToken: second });
+    expect(topic()?.attention).toBeFalsy();
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'active', title: 'Topic', archivedAt: null } as never);
+    const manual = await service.handleManualUnreadMarked(meta.sessionId);
+    expect(manual.marked).toBe(true);
+    expect(service.handleSessionAttentionCleared(meta.sessionId, 'passive', manual.completionToken)).toEqual({ cleared: false });
+    expect(service.listManualUnreadSessionIds()).toContain(meta.sessionId);
+  });
+
   it('clears stale visible sessions before applying app focus', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {

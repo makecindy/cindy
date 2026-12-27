@@ -708,6 +708,10 @@ test('Host manual unread persists across restart, guards higher priority states,
     assert.ok(replayedCold.completionToken?.startsWith('manual:'));
     assert.deepEqual(restarted.listManualUnreadSessionIds(), ['s-cold']);
 
+    await restarted.acknowledgeRead('s-cold', 'passive', replayedCold.completionToken, { allowUnversionedManualUnread: true });
+    assert.equal(restarted.getSessionActivity('s-cold')?.attention, true);
+    assert.deepEqual(restarted.listManualUnreadSessionIds(), ['s-cold']);
+
     await restarted.acknowledgeRead('s-cold', 'explicit', replayedCold.completionToken);
     assert.equal(restarted.getSessionActivity('s-cold'), null);
     assert.deepEqual(restarted.listManualUnreadSessionIds(), []);

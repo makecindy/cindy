@@ -1107,6 +1107,10 @@ export function acknowledgeAgentIslandSessionRead(
   }
   if (options.expectedCompletionToken) {
     const currentToken = getAgentIslandCompletionToken(state, sessionId);
+    const localPassiveRead = options.source === 'passive' && options.allowUnversionedManualUnread === true;
+    if (localPassiveRead && (!currentToken || isAgentIslandDeviceSession(state, sessionId) || isAgentIslandManualUnread(state, sessionId))) {
+      return 'stale-token';
+    }
     if (currentToken && currentToken !== options.expectedCompletionToken) {
       return 'stale-token';
     }

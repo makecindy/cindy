@@ -29,6 +29,7 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
   let runningStoreOff: (() => void) | undefined;
   let runningLoadToken = 0;
   let reading = false;
+  let readSequence = 0;
   let dirty = false;
   let visibilityCycle = 0;
   const current = () => listeners.size > 0 && isDataOwnerGenerationCurrent(owner);
@@ -37,6 +38,7 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
     if (!current()) return;
     if (reading) { dirty = true; return; }
     reading = true;
+    readSequence++;
     const cycle = visibilityCycle;
     const publish = (next: SummarySnapshot) => {
       if (!current() || cycle !== visibilityCycle) return;
@@ -78,11 +80,15 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
 
   return {
     reload,
-    subscribe(listener: SummaryListener, ids: string[]) {
+    subscribe(listener: SummaryListener, ids: string[], fresh = false) {
       const first = !listeners.size;
-      listeners.set(listener, ids);
+      const subscribedAt = readSequence;
+      const receive: SummaryListener = next => {
+        if (!fresh || readSequence > subscribedAt) listener(next);
+      };
+      listeners.set(receive, ids);
       const topicsChanged = updateTopics();
-      if (snapshot) listener(snapshot);
+      if (snapshot) receive(snapshot);
       if (first) {
         const offCreated = deviceId
           ? window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
@@ -121,11 +127,11 @@ function createSummaryReader(botId: string, rootSessionId: string, owner: Return
           window.removeEventListener('focus', reload);
         };
         void read();
-      } else if (topicsChanged) {
+      } else if (topicsChanged || fresh) {
         reload();
       }
       return () => {
-        listeners.delete(listener);
+        listeners.delete(receive);
         if (listeners.size) {
           updateTopics();
           return;
@@ -152,25 +158,38 @@ export function isDmThreadUnavailable(error: unknown): boolean {
     || /no local IPC handler for channel/.test(text);
 }
 
-export function useBotDmThreadList(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[], visible: boolean, deviceId?: string) {
+function useThreadSummaries(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[], visible: boolean, deviceId?: string, completionToken?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = JSON.stringify([owner.dataOwnerId, owner.generation, botId, rootSessionId, deviceId ?? null]);
-  const [result, setResult] = useState<{ key: string; snapshot: SummarySnapshot }>();
+  const [result, setResult] = useState<{ key: string; snapshot: SummarySnapshot; completionToken?: string }>();
   const reload = useCallback(() => summaryReaders.get(key)?.reload(), [key]);
   const topicIds = JSON.stringify(topicSessionIds);
   useEffect(() => {
     if (!botId || !rootSessionId || !visible || !isDataOwnerGenerationCurrent(owner)) return;
     const reader = summaryReaders.get(key) ?? createSummaryReader(botId, rootSessionId, owner, () => summaryReaders.delete(key), deviceId);
     summaryReaders.set(key, reader);
-    return reader.subscribe(snapshot => setResult({ key, snapshot }), JSON.parse(topicIds) as string[]);
-  }, [botId, key, owner, rootSessionId, topicIds, visible, deviceId]);
+    return reader.subscribe(snapshot => setResult({ key, snapshot, completionToken }), JSON.parse(topicIds) as string[], !!completionToken);
+  }, [botId, key, owner, rootSessionId, topicIds, visible, deviceId, completionToken]);
+  const snapshot = result?.key === key && result.completionToken === completionToken ? result.snapshot : undefined;
+  return { threads: snapshot && snapshot !== 'unavailable' ? snapshot : EMPTY_SUMMARIES,
+    unavailable: snapshot === 'unavailable', reload };
+}
+
+export function useCompletedThreadReplyAt(botId: string, rootSessionId: string, rootClientId: string, threadId: string | null, completionToken?: string) {
+  const { threads } = useThreadSummaries(botId, rootSessionId, threadId ? [threadId] : [],
+    !!threadId && !!completionToken, undefined, completionToken);
+  const thread = threads.get(rootClientId);
+  if (!thread || thread.sessionId !== threadId || thread.rootSessionId !== rootSessionId) return null;
+  return thread.lastAssistantAt === thread.lastReplyAt ? thread.lastAssistantAt : null;
+}
+
+export function useBotDmThreadList(botId: string | null, rootSessionId: string | null, topicSessionIds: readonly string[], visible: boolean, deviceId?: string) {
+  const summaries = useThreadSummaries(botId, rootSessionId, topicSessionIds, visible, deviceId);
   const [readVersion, setReadVersion] = useState(0);
   useEffect(() => {
     if (visible && botId && rootSessionId) return subscribeBotReadState(() => setReadVersion(version => version + 1));
   }, [botId, rootSessionId, visible]);
-  const snapshot = result?.key === key ? result.snapshot : undefined;
-  return { threads: snapshot && snapshot !== 'unavailable' ? snapshot : EMPTY_SUMMARIES,
-    unavailable: snapshot === 'unavailable', reload, readVersion };
+  return { ...summaries, readVersion };
 }
 
 export { isBotDmThreadUnread };
