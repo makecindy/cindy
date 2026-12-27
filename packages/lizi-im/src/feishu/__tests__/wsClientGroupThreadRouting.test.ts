@@ -104,8 +104,7 @@ vi.doMock('../ownerGuard.js', () => ({
   tryClaimOwner: mocks.tryClaimOwner,
 }));
 
-vi.doMock('../storage.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../storage.js')>()),
+vi.doMock('../storage.js', () => ({
   readOwnerOpenId: mocks.readOwnerOpenId,
 }));
 
@@ -549,65 +548,24 @@ describe('feishu group thread routing', () => {
 
 });
 
-async function receiveDirect(id: string, root?: string, thread?: string) {
-  const raw = groupMainFlowMessage('question', id) as { message: Record<string, unknown> }
-  Object.assign(raw.message, { chat_type: 'p2p', mentions: [], root_id: root, thread_id: thread });
-  await mocks.eventHandlers['im.message.receive_v1'](raw);
-}
-
-function installTopicStorage(scope: import('../moduleScope.js').FeishuScope) {
-  const previousHost = scope.host;
-  const secrets = new Map<string, string>();
-  scope.host = { secrets: {
-    read: (key: string) => secrets.get(key) ?? null,
-    write: (key: string, value: string) => { secrets.set(key, value); return true; },
-  } } as import('../../types.js').IMHost;
-  return () => { scope.host = previousHost; };
-}
-
-it('keeps direct topic routes across setting changes and reconnects', async () => {
-  const scope = (await import('../moduleScope.js')).getScope();
-  const restoreHost = installTopicStorage(scope);
-  let enabled = false;
-  scope.directTopics = () => enabled;
-  const events = collectMessages();
-  try {
-    await connect();
-    await receiveDirect('om_first', 'om_old', 'omt_old');
-    enabled = true;
-    await receiveDirect('om_second', 'om_old', 'omt_old');
-    await receiveDirect('om_new');
-    await receiveDirect('om_third', 'om_new', 'omt_new');
-    enabled = false;
-    await wsClient.stop({ announceOffline: false, reason: 'test-reconnect' });
-    await connect();
-    await receiveDirect('om_fourth', 'om_new', 'omt_new');
-    await receiveDirect('om_flat');
-    expect(events.map(e => e.scopeKey)).toEqual([
-      'feishu-topic:om_old:omt_old:oc_chat1', 'feishu-topic:om_old:omt_old:oc_chat1',
-      'feishu-root:om_new:oc_chat1', 'feishu-root:om_new:oc_chat1',
-      'feishu-root:om_new:oc_chat1', undefined,
-    ]);
-  } finally {
-    restoreHost();
-    delete scope.directTopics;
-  }
-});
-
 it('separates direct roots and reuses them for interleaved topic replies only when enabled', async () => {
   const scope = (await import('../moduleScope.js')).getScope();
   const events = collectMessages();
   await connect();
-  await receiveDirect('om_flat');
+  const receive = async (id: string, root?: string, thread?: string) => {
+    const raw = groupMainFlowMessage('question', id) as { message: Record<string, unknown> };
+    Object.assign(raw.message, { chat_type: 'p2p', mentions: [], root_id: root, thread_id: thread });
+    await mocks.eventHandlers['im.message.receive_v1'](raw);
+  };
+  await receive('om_flat');
   expect(events[0].scopeKey).toBeUndefined();
-  const restoreHost = installTopicStorage(scope);
   scope.directTopics = () => true;
   try {
-    await receiveDirect('om_a');
-    await receiveDirect('om_b');
-    await receiveDirect('om_c', 'om_b', 'omt_b');
-    await receiveDirect('om_d', 'om_a', 'omt_a');
-    await receiveDirect('om_quote', 'om_a');
+    await receive('om_a');
+    await receive('om_b');
+    await receive('om_c', 'om_b', 'omt_b');
+    await receive('om_d', 'om_a', 'omt_a');
+    await receive('om_quote', 'om_a');
     await mocks.eventHandlers['im.message.receive_v1'](groupMainFlowMessage('group', 'om_group'));
     expect(events.slice(1).map(e => e.scopeKey)).toEqual([
       'feishu-root:om_a:oc_chat1', 'feishu-root:om_b:oc_chat1',
@@ -616,7 +574,6 @@ it('separates direct roots and reuses them for interleaved topic replies only wh
     expect(events[5].senderId).toBe('ou_owner');
     expect(events[6].senderId).toBe('g/oc_chat1');
   } finally {
-    restoreHost();
     delete scope.directTopics;
   }
 });

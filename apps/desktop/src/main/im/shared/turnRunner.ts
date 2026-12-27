@@ -114,7 +114,6 @@ import {
   type AutoReviewHistory,
 } from '../../maker-ipc/autoReviewUserIntent';
 import { bindingStore } from '../binding';
-import { taskBindingIdentity } from '../bindingSnapshot';
 import { buildImUserMessage } from './inboundMessage';
 import { buildImChannelNote, type ImChannelNoteSource } from './channelNote';
 import { clearPendingTurnChangeSets } from '../../turn-change-set/store';
@@ -953,8 +952,12 @@ export function createTurnRunner(
     scopeKey?: string,
     opts: { createCompanion?: boolean; skipBinding?: boolean } = {},
   ): Promise<RouteTarget | CompanionRouteUnavailable | null> {
-    const identity = taskBindingIdentity(channel, botContextId, userId, scopeKey);
-    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get(identity);
+    const targetSessionId = opts.skipBinding ? undefined : bindingStore.get({
+      channel,
+      botContextId,
+      userId,
+      ...(scopeKey ? { scopeKey } : {}),
+    });
     if (targetSessionId) {
       const db = getDbClient().drizzle;
       const rows = await db
@@ -985,7 +988,12 @@ export function createTurnRunner(
       log.warn(
         `binding hit but target session=...${targetSessionId.slice(-8)} missing/invalid — auto-detaching`,
       );
-      void bindingStore.detach(identity);
+      void bindingStore.detach({
+        channel,
+        botContextId,
+        userId,
+        ...(scopeKey ? { scopeKey } : {}),
+      });
     }
     const companionTarget = await resolveCompanionRouteTarget(
       botContextId,
