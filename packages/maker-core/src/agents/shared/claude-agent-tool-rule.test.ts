@@ -63,7 +63,7 @@ describe('parseClaudeAgentToolRule', () => {
     ['Write, "Bash(git push, x)"', ['Write', 'Bash(git push, x)']],
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
     ["Bash(printf 'Write, Read, Edit')", ["Bash(printf 'Write, Read, Edit')"]],
-    ["Bash(printf 'Write, Read, Edit'), Glob", ["Bash(printf 'Write, Read, Edit')", 'Glob']],
+    ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write']],
     ['Bash(python -c "print(1) or print(2)")', ['Bash(python -c "print(1) or print(2)")']],
   ])('separates entries around parentheses in %s', (value, entries) => {
     for (const field of ['tools', 'disallowedTools']) {
@@ -74,7 +74,7 @@ describe('parseClaudeAgentToolRule', () => {
 
   it('returns exactly the written entries when each scope can only end in one place', () => {
     const words = fc.array(fc.constantFrom('git', 'Write', 'Read', ',', ' ', '"', "'", ':*', '-m', '(x)', '((y))'), { maxLength: 8 });
-    const scope = words.map((parts) => parts.join('')).filter((text) => !/\)[\s,]/.test(text));
+    const scope = words.map((parts) => parts.join('')).filter((text) => !/\)["']?[\s,]/.test(text));
     const entry = fc.oneof(
       fc.constantFrom('Read', 'Write', '*', 'mcp__server__tool-a'),
       scope.map((text) => `Bash(${text})`),
@@ -94,7 +94,9 @@ describe('parseClaudeAgentToolRule', () => {
   });
 
   it.each<[string, string[], string[]]>([
-    ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write'], ['Write']],
+    ['Bash(printf "\\") Bash Read(\\"")', ['Bash', 'Bash(printf "\\") Bash Read(\\"")'], []],
+    ['Bash(printf "a, b"), Write', ['Bash(printf "a, b")', 'Write'], ['Write']],
+    ["Bash(printf 'Write, Read, Edit'), Glob", ["Bash(printf 'Write, Read, Edit')", 'Glob'], ['Glob']],
     ['Bash(printf ") Bash, Edit(")', ['Bash'], ['Edit(")']],
     ['Bash(python -c ") or Write print(")', ['Write', 'Bash(python -c ") or Write print(")'], []],
     ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"], []],
@@ -106,6 +108,15 @@ describe('parseClaudeAgentToolRule', () => {
       expect(ruleOf(agent('disallowedTools:', ...lines))?.disallowedTools).toEqual(expect.arrayContaining(denied));
       expect(ruleOf(agent('tools:', ...lines))).toEqual({ tools: allowed, unreadable: ['tools'] });
     }
+  });
+
+  it('never allows a tool that only appears inside quoted command text', () => {
+    const piece = fc.constantFrom('Bash', 'Read', 'Write', ' ', ' ', ')', '(', 'f(', '"', "'", '\\');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 10 }), fc.constantFrom('', 'Glob '), (pieces, before) => {
+      const value = `${before}Bash(printf ${JSON.stringify(pieces.join(''))})`;
+      const tools = ruleOf(agent('tools:', `  - ${JSON.stringify(value)}`))?.tools ?? [];
+      expect(tools.filter((tool) => ['Bash', 'Read', 'Write'].includes(tool))).toEqual([]);
+    }), { numRuns: 1_000 });
   });
 
   it('allows the only complete reading without its fragments', () => {
@@ -122,6 +133,18 @@ describe('parseClaudeAgentToolRule', () => {
   it('accepts the kebab-case key and prefers the documented one', () => {
     expect(ruleOf(agent('disallowed-tools:', '  - Bash'))).toEqual({ disallowedTools: ['Bash'] });
     expect(ruleOf(agent('disallowed-tools: Bash', 'disallowedTools: Write'))).toEqual({ disallowedTools: ['Write'] });
+  });
+
+  it('denies only the written entries when quoted text lists other tools', () => {
+    const entries = ["Bash(printf 'Write, Read, Edit')", 'Glob'];
+    expect(ruleOf(agent(`disallowedTools: ${entries.join(', ')}`))).toEqual({ disallowedTools: entries });
+  });
+
+  it('ignores the kebab-case key when the documented one is present but empty', () => {
+    for (const value of ['', ' []', ' ""']) {
+      expect(ruleOf(agent('disallowed-tools: Write', `disallowedTools:${value}`))).toEqual({});
+      expect(ruleOf(agent('note: a: b', 'disallowed-tools: Write', `disallowedTools:${value}`))).toEqual({});
+    }
   });
 
   it('returns no limit when the agent sets none or denies nothing', () => {
