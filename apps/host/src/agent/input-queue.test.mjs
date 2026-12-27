@@ -16848,8 +16848,20 @@ test('Host send rebuilds an idle Codex handle when DB reconciliation requires a 
   assert.equal(first.model, 'small');
 
   r.db.db.prepare('UPDATE sessions SET model = ? WHERE id = ?').run('big', id);
+  const closeReasons = [];
+  const baseCloseSession = r.h.maker.closeSession.bind(r.h.maker);
+  const baseCloseIfCurrent = r.h.maker.closeSessionIfCurrent.bind(r.h.maker);
+  r.h.maker.closeSession = async (targetId, reason = 'requested') => {
+    closeReasons.push(['closeSession', targetId, reason]);
+    return baseCloseSession(targetId, reason);
+  };
+  r.h.maker.closeSessionIfCurrent = async (targetSession, reason = 'requested', opts) => {
+    closeReasons.push(['closeSessionIfCurrent', targetSession, reason]);
+    return baseCloseIfCurrent(targetSession, reason, opts);
+  };
   const second = await runNamedCodexTurn(r, id, 'turn-2');
   assert.notEqual(second, first);
+  assert.deepEqual(closeReasons, [['closeSessionIfCurrent', first, 'runtime-refresh']]);
   assert.equal(second.model, 'big');
   assert.equal(r.h.queue.projection(id).error ?? null, null);
   assert.equal(r.userRows(id).length, 2);

@@ -1741,7 +1741,7 @@ export function createTurnExecutor(deps) {
         check();
         if (settingsOutcome === 'rebuild-required') {
           if (deps.getMaker().getSession(sessionId) === session && session.isTurnRunning?.() !== true) {
-            await closeRuntime(sessionId);
+            await closeRuntime(sessionId, true);
             check();
             session = null;
           } else if (deps.getMaker().getSession(sessionId) === session) {
