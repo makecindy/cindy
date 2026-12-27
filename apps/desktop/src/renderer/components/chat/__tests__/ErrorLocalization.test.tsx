@@ -34,7 +34,7 @@ import { UserMessage } from '../UserMessage';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { Tooltip } from '@/components/ui/tooltip';
-import { remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
+import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -287,6 +287,17 @@ it.each([
     rerender(banner(props));
     expect(picker()).toBeNull();
   }
+});
+
+it('keeps Pi pool guidance for remote actions and history without consuming the queue error', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.";
+  expect.soft(decodeRemoteErrorMessage(error)).toBe(decodeRemoteErrorMessage('No subscription account is available'));
+  expect(remoteErrorMessageForBanner(new Error(error))).toBe(error);
+  render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} onRetry={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.subscriptionAccountError.poolUnavailable)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
 });
 
 it.each([

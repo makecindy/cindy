@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -33,7 +34,6 @@ import {
   type Logger,
   type SendOptions,
 } from '@cindy/maker-core';
-import { localizeSubscriptionAccountError } from '@cindy/maker-shared/error-redaction';
 import { classifyScheduleFailureReason, localizeScheduleSubscriptionError } from '@cindy/maker-shared/schedule-model';
 import { executeGlobalTidyPrompt } from '../../maker-ipc/memoryTidyTurnCore.js';
 import { createCodexModelBackfillCoordinator } from '../../maker-host/codex-model-backfill.js';
@@ -1282,7 +1282,7 @@ it('reports a Pi subscription catalog miss when discovery contracts during start
     const run = { failureKind: 'execution' as const, errorMsg: failure.message };
     expect.soft(classifyScheduleFailureReason(run)).toEqual({ category: 'subscription-auth' });
     expect.soft(localizeScheduleSubscriptionError(run, t)).toBe('chat.subscriptionAccountError.poolUnavailable');
-    expect.soft(localizeSubscriptionAccountError(`LAZY_CREATE_FAILED: ${failure.message}`, t))
+    expect.soft(localizeSubscriptionSelectionError(`LAZY_CREATE_FAILED: ${failure.message}`, t))
       .toBe('chat.subscriptionAccountError.poolUnavailable');
 
     const resetAtMs = Date.now() + 3_600_000;

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { assertSendDispatched, isTerminalAgentErrorEvent, type AgentEvent, type EngineKind, type Maker, type Session } from '@cindy/maker-core';
 import type { GlobalMemoryTidyExecutionResult, TidyFailureReason } from './globalMemoryTidy.js';
-import { parseAgentErrorCode, parseSubscriptionResetAtMs, piSubscriptionCatalogMissModel } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode, parseSubscriptionResetAtMs } from '@cindy/maker-shared/error-redaction';
+import { piSubscriptionCatalogMissModel } from '@cindy/maker-shared/subscription-selection';
 
 export interface TidyRouteCandidate {
   agentKind: EngineKind;

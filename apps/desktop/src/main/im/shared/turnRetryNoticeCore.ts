@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
@@ -14,7 +15,6 @@ import {
   isAcpSignInRequiredStartupError,
   isAcpTransientExecutorStepErrorMessage,
   localizeUnavailableModelGroup,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
   REQUEST_BUDGET_EXCEEDED_REASON,
@@ -322,7 +322,7 @@ export function createTurnRetryNotices(
     )) {
       return imText('chat.errorBanner.pluginLoginRequired', { pluginName: engine.name });
     }
-    return localizeSubscriptionAccountError(
+    return localizeSubscriptionSelectionError(
       message,
       (key, vars) => imText(key, vars),
       getLocale(),

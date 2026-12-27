@@ -9,11 +9,10 @@ import {
   formatSubscriptionResetTime,
   isAcpSignInRequiredStartupError,
   isAmbiguousLegacySubscriptionError,
-  isSubscriptionPoolUnavailableError,
-  localizeSubscriptionAccountError,
   parseAgentErrorCode,
   parseSubscriptionResetAtMs,
 } from './errorRedaction.js';
+import { localizeSubscriptionSelectionError, piSubscriptionCatalogMissModel } from './subscriptionSelection.js';
 import {
   presentationDate,
   presentationText,
@@ -969,7 +968,8 @@ export function classifyScheduleFailureReason(
   ) {
     return { category: 'model-unavailable', errorCode: code };
   }
-  if (isSubscriptionPoolUnavailableError(detail)) {
+  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(detail)
+    || piSubscriptionCatalogMissModel(detail)) {
     return { category: 'subscription-auth' };
   }
   if (isAmbiguousLegacySubscriptionError(detail)) {
@@ -987,7 +987,7 @@ export function localizeScheduleSubscriptionError(
   if (run.failureKind && run.failureKind !== 'execution') return null;
   const detail = stripScheduleAutoResumePrefix(run.errorMsg);
   if (!detail || /^pre-run hook\b/i.test(detail)) return null;
-  return localizeSubscriptionAccountError(detail, translate, locale);
+  return localizeSubscriptionSelectionError(detail, translate, locale);
 }
 
 export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): string {

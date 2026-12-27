@@ -881,6 +881,11 @@ describe('Pi catalog miss on a retryable user queue head', () => {
       onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
   };
 
+  it('keeps Pi pool guidance outside queue recovery', () => {
+    expect(localizeAgentError(undefined, null, error)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+    expect(localizeUnclassifiedAgentError(error)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+  });
+
   it.each([error, error + ' Choose a different model for this task.'])('opens the picker without retrying: %s', async message => {
     retry.mockClear();
     openPicker.mockClear();

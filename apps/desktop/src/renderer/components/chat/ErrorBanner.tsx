@@ -1,3 +1,4 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { omittedImageName } from '@/lib/omittedImageName';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
@@ -54,7 +55,6 @@ import {
   parseGeminiInputRateLimit,
   PROVIDER_SAFETY_REFUSAL_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
   requiresAgentErrorConfigurationChange,
   isRemoteAgentResumeRejectedError,
@@ -669,7 +669,7 @@ export function ErrorBanner({
   const pluginManagedSignIn = usePluginManagedSignIn(pluginSignInProviderId, error, errorReason);
   const accountGuidance = pluginManagedSignIn
     ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
-    : localizeSubscriptionAccountError(error, t, i18n.resolvedLanguage ?? i18n.language);
+    : localizeSubscriptionSelectionError(error, t, i18n.resolvedLanguage ?? i18n.language);
   const externalErrorProviderId = errorReason === 'acp-usage-limit'
     ? (explicitErrorSourceProviderId ?? (isPluginEngineProviderIdShape(normalizedProviderId) ? normalizedProviderId : null))
     : authProviderId;
