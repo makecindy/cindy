@@ -225,12 +225,14 @@ vi.mock('@/hooks/useProviders', () => ({
   }),
 }));
 const remoteProvidersRef = vi.hoisted(() => ({
+  providerContinuity: undefined as { stale: boolean; remainingMs: number } | undefined,
   providers: [] as unknown[],
   modelVisibilityOverrides: undefined as Record<string, boolean> | undefined,
 }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   getCachedDeviceProviders: () => ({
     providers: remoteProvidersRef.providers,
+    providerContinuity: remoteProvidersRef.providerContinuity,
     modelVisibilityOverrides: remoteProvidersRef.modelVisibilityOverrides,
   }),
   getDeviceProvidersGeneration: () => 0,
@@ -239,6 +241,7 @@ vi.mock('@/hooks/useDeviceProviders', () => ({
   prefetchDeviceProviders: vi.fn(async () => {}),
   useDeviceProviders: () => ({
     providers: remoteProvidersRef.providers,
+    providerContinuity: remoteProvidersRef.providerContinuity,
     modelVisibilityOverrides: remoteProvidersRef.modelVisibilityOverrides,
     loading: false,
     error: null,
@@ -7262,7 +7265,44 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
   };
   afterEach(() => {
     remoteProvidersRef.providers = [];
+    remoteProvidersRef.providerContinuity = undefined;
     linkedDevices.list = null;
+  });
+  it.each([{ stale: true, window: 400000 }, { stale: false, window: 0 }])(
+    'warns on a verified remote Claude row with %j', ({ stale, window }) => {
+      remoteProvidersRef.providerContinuity = { stale, remainingMs: 120000 };
+      remoteProvidersRef.providers = [{ ...remoteSessionProviders[0]!, models: { 'claude-code': [
+        { ...remoteSessionProviders[0]!.models['claude-code'][1]!, contextWindow: window },
+      ] } }];
+      renderPanel({
+        actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-5',
+        currentProviderId: 'anthropic', remoteAgent, onUnifiedSelect: vi.fn(),
+      }, { keepInitialRail: true });
+      expect(within(rowFor('Opus 4')).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+    },
+  );
+  it('uses the remote candidate of a merged Claude model for window and version notices', () => {
+    remoteProvidersRef.providers = remoteSessionProviders;
+    linkedDevices.list = [
+      { deviceId: 'host', name: 'Host', online: true, appVersion: '0.1.192' },
+      { deviceId: 'supplier', name: 'Supplier', online: true, appVersion: '0.1.198' },
+    ];
+    const parent = { id: 'mixed', name: 'Mixed' };
+    const source = { agentDeviceId: 'supplier', providerId: 'anthropic' };
+    const config = {
+      sourceRoutes: [{ ...parent, strategy: 'expiring' as const, sources: [{ providerId: 'anthropic' }, source] }],
+      routes: [{ id: 'opus', name: 'Merged Opus', strategy: 'expiring' as const, parent,
+        candidates: [{ ...source, agentKind: 'cc' as const, model: 'claude-opus-5' }] }],
+    };
+    renderPanel({
+      actualRoute: true, vendorKey: 'cc', modelId: 'claude-opus-4', currentProviderId: 'anthropic', onUnifiedSelect: vi.fn(),
+      remoteAgent: { ...remoteAgent, selectedDeviceId: null, currentAgentDeviceId: null },
+      modelGroups: { config, active: null, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    const row = document.querySelector('[data-unified-anchor="model::sroute:mixed::claude-opus-5"]');
+    expect(row).toBeTruthy();
+    expect(row!.textContent).toContain('newChat.modelSelector.unified.windowUnverified');
+    expect(row!.textContent).toContain('Cindy 版本不同。任务电脑 0.1.192，模型供应电脑 0.1.198。');
   });
   it('marks an unverified window and shows the version difference without disabling selection', async () => {
     remoteProvidersRef.providers = remoteSessionProviders;
@@ -7412,5 +7452,6 @@ describe('远程任务选择 Claude 模型时的窗口提示', () => {
     const supplierFavorite = document.querySelector('[data-unified-anchor="fav::fav-supplier"]') as HTMLElement;
     expect(supplierFavorite).toBeTruthy();
     expect(within(supplierFavorite).getByText('newChat.modelSelector.unified.windowUnverified')).toBeTruthy();
+    expect(supplierFavorite.textContent).toContain('Cindy 版本不同。任务电脑 0.1.190，模型供应电脑 0.1.198。');
   });
 });

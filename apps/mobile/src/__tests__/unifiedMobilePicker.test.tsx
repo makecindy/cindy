@@ -963,6 +963,77 @@ async function mountRemote(selectedDeviceId:string|null,onSelect=vi.fn(async()=>
   }
   return {onSelect,onClose,modelMemory};
 }
+async function mountClaudeCatalog({ stale = false, verified = true, merged = false, differentVersion = false, window = 400000 } = {}) {
+  test.entriesFor = (providers, agents) => realEntries(providers, agents, undefined, true);
+  const provider = (model: string) => ({
+    id: 'account', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'apiKey' },
+    connected: true, remoteInvocationEnabled: true, routing: { 'claude-code': {} },
+    models: { 'claude-code': [{ id: model, name: model, contextWindow: window, contextWindowVerified: verified,
+      efforts: ['high'], defaultEffort: 'high' }] },
+  });
+  const deviceId = studioCatalog.deviceId;
+  const catalog = { ...studioCatalog, providers: [provider('claude-opus-5-6')], providerContinuity: { stale, remainingMs: 120000 } };
+  const getPresenceSnapshots = () => [
+    { deviceId: 'host', online: true, appVersion: differentVersion ? '0.1.192' : '0.1.198' },
+    { deviceId, online: true, appVersion: '0.1.198' },
+  ];
+  const onSelect = vi.fn(async () => true);
+  const onPickMerged = vi.fn(async () => true);
+  const sources = [{ providerId: 'account' }, { providerId: 'account', agentDeviceId: deviceId }];
+  const parent = { id: 'mixed', name: 'Mixed', sources };
+  await mount(onSelect, {
+    providers: [provider('claude-opus-5-5')], agentKind: 'claude-code', activeModelId: 'claude-opus-5-5', selectedEffort: 'high',
+    unified: { scope: 'user-device', agents: ['claude-code'], loadCapabilities: async () => ({}), onSelect,
+      remote: { catalogs: [catalog], selectedDeviceId: merged ? null : deviceId, hostDeviceId: 'host', getPresenceSnapshots },
+      modelGroups: merged ? { rows: [], onSelect: vi.fn(), onPickMerged, onAttach: vi.fn(), sourceRoutesPayload: {
+        groups: [], sourceRoutes: [parent], expandedRoutes: sources.map((source, i) => ({
+          id: 'route-' + i, name: 'Opus ' + i, parent,
+          candidates: [{ ...source, agentKind: 'cc', model: 'claude-opus-5-' + (5 + i) }],
+        })),
+      } } : undefined,
+    },
+  });
+  return { onSelect, onPickMerged };
+}
+
+it.each([{ stale: true }, { window: 0 }])('warns before selecting a verified remote Claude model with %j', async input => {
+  const { onSelect } = await mountClaudeCatalog(input);
+  const row = test.view.groups.find((group: any) => group.key === remoteId).rows[0];
+  expect(row.entry.capabilities['claude-code'].contextWindowVerified).toBe(true);
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'claude-opus-5-6' }), { deviceId: studioCatalog.deviceId });
+});
+
+it('warns only on the remote candidate of a merged Claude source', async () => {
+  const { onPickMerged } = await mountClaudeCatalog({ merged: true, verified: false });
+  const rows = test.view.groups.flatMap((group: any) => group.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  const row = rows.find((r: any) => r.config.modelId === 'claude-opus-5-6');
+  expect(rows.find((r: any) => r.config.modelId === 'claude-opus-5-5').windowNotice).toBeUndefined();
+  expect(row.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  await act(async () => test.view.onSelect(row));
+  expect(onPickMerged).toHaveBeenCalledWith('route-1', expect.objectContaining({ modelId: 'claude-opus-5-6' }));
+});
+
+it('shows the supplier version on a verified Claude favorite in all sources before selection', async () => {
+  test.prefs.favorites = [{ uid: 'remote', providerId: studioSource, modelId: 'claude-opus-5-6', agent: 'claude-code', effort: 'high', fast: false }];
+  const { onSelect } = await mountClaudeCatalog({ differentVersion: true });
+  const row = test.view.groups.find((group: any) => group.key === 'favorites').rows[0];
+  expect(test.view.warningNotice).toBeNull();
+  expect(row.windowNotice).toBe('message.queue.remoteModelVersions');
+  await act(async () => test.view.onOptions(row));
+  expect(test.view.options.context).toContain('models.picker.contextSuffix');
+  expect(test.view.options.context).toContain('message.queue.remoteModelVersions');
+  await act(async () => test.view.onBack());
+  expect(translationCalls.remoteModelVersions.at(-1)).toMatchObject({ host: '0.1.192', supplier: '0.1.198' });
+  await act(async () => test.view.onSelect(row));
+  expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'claude-opus-5-6' }), { deviceId: studioCatalog.deviceId });
+});
+
 it('shows a version difference when choosing a remote Claude model without disabling selection', async () => {
   const onSelect = vi.fn(async () => true);
   const entry = test.entries[0];

@@ -335,7 +335,7 @@ export interface UnifiedModelPanelProps {
   catalogNotice?: ReactNode;
   emptyCatalogNotice?: ReactNode;
   warningNotice?: string | null;
-  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig, deviceId: string | null) => string | undefined;
+  rowNoticeOf?: (entry: UnifiedModelEntry, config: UnifiedRowConfig, deviceId: string | null) => ReactNode;
   remoteSources?: {
     localRailItems: readonly UnifiedRailItem[];
     localProviders: readonly ProviderView[];
@@ -2058,8 +2058,8 @@ function UnifiedModelPanelContent({
             ? t('newChat.modelSelector.unified.remoteFavoriteUnavailable', { source: label })
             : label
         }
-        sourceNotice={[rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId),
-          rowNoticeOf?.(row.entry, config, rowDeviceId)].filter(Boolean).join(' · ') || undefined}
+        sourceNotice={rowBlockedReason(row) ?? remoteSources?.homeUnavailableReasonOf?.(rowDeviceId, row.entry.providerId)}
+        modelNotice={rowNoticeOf?.(row.entry, config, rowDeviceId)}
         selected={false}
         active={false}
         isFavoriteRow
@@ -2451,9 +2451,10 @@ function UnifiedModelPanelContent({
         config={config}
         sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
-        sourceNotice={[rowBlockedReason(row) ?? (remoteActiveDeviceId
+        sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
-          : undefined), rowNoticeOf?.(row.entry, config, deviceId ?? null)].filter(Boolean).join(' · ') || undefined}
+          : undefined)}
+        modelNotice={rowNoticeOf?.(row.entry, config, deviceId ?? null)}
         selected={!row.entry.upstreamAccess && isSelectedRow(row.anchor, row.entry)}
         active={sameAnchor(flyAnchor, row.anchor)}
         isFavoriteRow={!!starredFavorite}

@@ -2050,17 +2050,31 @@ function ModelSelectorContentView({
     && (sessionEngineFilter?.currentAgent ?? currentAgentKind) === 'claude-code';
   const remoteClaudeDeviceId = remoteClaudeSession && deviceId && deviceId !== homeDeviceId
     && !isProviderShareAgentDeviceId(deviceId) && !isScopedPeer(deviceId) ? deviceId : null;
-  const remoteModelVersions = remoteClaudeDeviceId
-    ? remoteModelVersionMismatch(readDeviceLinkDeviceList(), homeDeviceId ?? null, remoteClaudeDeviceId)
-    : null;
+  const devices = remoteClaudeSession && pickerOpen ? readDeviceLinkDeviceList() : null;
+  const remoteModelVersions = remoteModelVersionMismatch(devices, homeDeviceId, remoteClaudeDeviceId);
   const remoteWindowNoticeOf = remoteClaudeSession
-    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): string | undefined => {
+    ? (entry: UnifiedModelEntry, config: UnifiedRowConfig, rowDeviceId: string | null): ReactNode => {
         if (config.agent !== 'claude-code') return undefined;
-        if (!rowDeviceId || rowDeviceId === homeDeviceId
-          || isProviderShareAgentDeviceId(rowDeviceId) || isScopedPeer(rowDeviceId)) return undefined;
         const capability = entry.capabilities['claude-code'];
-        if (!capability || capability.contextWindowVerified) return undefined;
-        return t('newChat.modelSelector.unified.windowUnverified');
+        if (!capability) return undefined;
+        const merged = sourceRoutes.hit(entry.providerId, capability.wireModelId);
+        const supplier = merged ? merged.candidate.agentDeviceId : rowDeviceId;
+        if (!supplier || supplier === homeDeviceId
+          || isProviderShareAgentDeviceId(supplier) || isScopedPeer(supplier)) return undefined;
+        const catalog = merged
+          ? smartRouting.sourceRouteRemoteCatalogs.get(modelCatalogKey(supplier, routingMode.sourceRouteCatalogHostId)!)
+          : supplier === deviceId ? remoteProviders : remoteDeviceCatalogs.get(supplier);
+        const verified = !catalog?.providerContinuity?.stale && capability.contextWindowVerified
+          && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
+        const versions = supplier === remoteClaudeDeviceId ? null : remoteModelVersionMismatch(devices, homeDeviceId, supplier);
+        if (verified && !versions) return undefined;
+        return (
+          <>
+            {!verified && <span>{t('newChat.modelSelector.unified.windowUnverified')}</span>}
+            {!verified && versions && ' · '}
+            {versions && <span>{t('chat.errorBanner.remoteModelVersions', versions)}</span>}
+          </>
+        );
       }
     : undefined;
 

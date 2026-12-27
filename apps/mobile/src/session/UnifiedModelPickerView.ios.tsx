@@ -411,7 +411,7 @@ const IosModelRow = memo(function IosModelRow({
                     modifiers={[
                       font({ textStyle: "caption" }),
                       foregroundStyle(colors.textSecondary),
-                      lineLimit(2),
+                      ...(row.windowNotice ? [] : [lineLimit(2)]),
                       multilineTextAlignment("leading"),
                     ]}
                   >

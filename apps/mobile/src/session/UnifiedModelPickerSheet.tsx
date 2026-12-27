@@ -1211,17 +1211,36 @@ function UnifiedModelPickerSheetBody(
     const identity = quota?.accountIdentity;
     return identity === null ? "" : identity;
   };
+  const versionNotices = useMemo(() => {
+    const notices = new Map<string, { host: string; supplier: string }>();
+    if (!p.visible || !p.existingSessionRoute || p.agentKind !== 'claude-code' || !hostDeviceId) return notices;
+    const devices = p.unified.remote?.getPresenceSnapshots?.();
+    if (!devices) return notices;
+    for (const { deviceId } of remoteCatalogs) {
+      if (isProviderShareAgentDeviceId(deviceId)) continue;
+      const versions = remoteModelVersionMismatch(devices, hostDeviceId, deviceId);
+      if (versions) notices.set(deviceId, versions);
+    }
+    return notices;
+  }, [p.visible, p.existingSessionRoute, p.agentKind, hostDeviceId, p.unified.remote, remoteCatalogs]);
   const windowNotice = (
     entry: UnifiedModelEntry,
     config: MobileModelConfiguration,
     provider?: ProviderView | null,
     remoteDeviceId?: string | null,
+    verifiedSize?: string,
   ) => {
     if (config.agent === 'claude-code') {
       const capability = entry.capabilities['claude-code'];
-      if (!capability || capability.contextWindowVerified || !remoteDeviceId
-        || !p.existingSessionRoute || isProviderShareAgentDeviceId(remoteDeviceId)) return undefined;
-      return t("models.picker.windowUnverified");
+      if (!capability || !p.existingSessionRoute) return undefined;
+      const deviceId = remoteDeviceId ?? sourceRoutes.hit(entry.providerId, capability.wireModelId, config.agent)?.candidate.agentDeviceId;
+      if (!deviceId || deviceId === hostDeviceId || isProviderShareAgentDeviceId(deviceId)) return undefined;
+      const verified = !remoteCatalogById.get(deviceId)?.providerContinuity?.stale
+        && capability.contextWindowVerified && Number.isFinite(capability.contextWindow) && capability.contextWindow > 0;
+      const inDeviceTab = remoteDeviceId && filter === remoteFilterId(deviceId, entry.providerId) && !p.unified.warningNotice;
+      const versions = !inDeviceTab && versionNotices.get(deviceId);
+      return [verified ? verifiedSize : t("models.picker.windowUnverified"), versions && t("message.queue.remoteModelVersions", versions)]
+        .filter(Boolean).join(" · ") || undefined;
     }
     if (config.agent !== 'pi') return undefined;
     const capability = entry.capabilities.pi;
@@ -1678,6 +1697,10 @@ function UnifiedModelPickerSheetBody(
     remoteDirectories,
     remoteCatalogs,
     remoteCatalogById,
+    hostDeviceId,
+    filter,
+    versionNotices,
+    p.unified.warningNotice,
     sourceRoutes,
     sourceRouteShortNames,
     sourceRoutePluginEngines,
@@ -2768,6 +2791,9 @@ function UnifiedModelPickerSheetBody(
     });
   };
   const cap = row?.entry.capabilities[row.config.agent];
+  const windowSize = cap?.contextWindow
+    ? t("models.picker.contextSuffix", { size: `${Math.round(cap.contextWindow / 1000)}K` })
+    : undefined;
   const provider =
     row &&
     (sourceRemoteCatalog?.providers ?? displayProviders).find(
@@ -3637,11 +3663,7 @@ function UnifiedModelPickerSheetBody(
   const showModelGroupsSection =
     (all || (shownFilter === MODEL_GROUPS_FILTER_ID && (smartRouteSubPick === BRAND_ALL || smartRouteSubPick === "custom")))
     && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported);
-  const browsedRemoteDeviceId = shownRemoteCatalog?.deviceId;
-  const versions = p.visible && p.existingSessionRoute && p.agentKind === 'claude-code'
-    && !p.unified.warningNotice && hostDeviceId && browsedRemoteDeviceId
-    && browsedRemoteDeviceId !== hostDeviceId && !isProviderShareAgentDeviceId(browsedRemoteDeviceId)
-    ? remoteModelVersionMismatch(p.unified.remote?.getPresenceSnapshots?.(), hostDeviceId, browsedRemoteDeviceId) : null;
+  const versions = shownRemoteCatalog ? versionNotices.get(shownRemoteCatalog.deviceId) : null;
   return (
     <UnifiedModelPickerView
       visible={p.visible}
@@ -3798,11 +3820,7 @@ function UnifiedModelPickerSheetBody(
               onChange: change,
               context: [
                 rowProviderName(row),
-                windowNotice(row.entry, row.config, provider, row.remoteDevice?.deviceId) ?? (cap?.contextWindow
-                  ? t("models.picker.contextSuffix", {
-                      size: `${Math.round(cap.contextWindow / 1000)}K`,
-                    })
-                  : null),
+                windowNotice(row.entry, row.config, provider, row.remoteDevice?.deviceId, windowSize) ?? windowSize,
               ]
                 .filter(Boolean)
                 .join(" · "),
