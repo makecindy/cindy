@@ -4,6 +4,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,7 +22,10 @@ import {
 } from "@/auth/authOwnerGeneration";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { beginBackgroundWork } from "@/notifications/backgroundWork";
-import { beginBoundedConnectionWork } from "@/session/outboxBackgroundSend";
+import {
+  beginBoundedConnectionWork,
+  OUTBOX_BACKGROUND_SEND_BUDGET_MS,
+} from "@/session/outboxBackgroundSend";
 import { SheetModal } from "@/session/SheetModal";
 import {
   fontWeight,
@@ -42,6 +46,8 @@ import { runMobilePluginAuthorization } from "./pluginAuthorizationController";
 
 export default function PluginSetupNativeForm({
   initialAction,
+  retryAction,
+  stepUnfinished,
   requestRevision,
   requestIdentity,
   deviceId,
@@ -49,6 +55,8 @@ export default function PluginSetupNativeForm({
   onClosed,
 }: {
   initialAction: MobilePluginSetupAction;
+  retryAction?: MobilePluginSetupAction;
+  stepUnfinished: boolean;
   requestRevision: unknown;
   requestIdentity: string;
   deviceId: string;
@@ -104,10 +112,11 @@ export default function PluginSetupNativeForm({
     if (
       requestIdentity !== initialIdentity ||
       (!lock.current &&
+        !(disconnected && stepUnfinished && isMobileAuthOwnerCurrent(owner)) &&
         requestRevision !== initialAction.action.expectedRevision)
     )
       close();
-  }, [requestIdentity, requestRevision]);
+  }, [requestIdentity, requestRevision, disconnected, stepUnfinished]);
   const submit = async (action: MobilePluginSetupAction) => {
     if (
       lock.current ||
@@ -135,8 +144,24 @@ export default function PluginSetupNativeForm({
         throw new Error("OAUTH_BRIDGE_UNAVAILABLE");
     };
     const hold = (expiresAt: number) => {
-      if (link.holdBackgroundConnection)
-        release.current = beginBoundedConnectionWork(link.holdBackgroundConnection, beginBackgroundWork, Math.max(0, expiresAt - Date.now()));
+      if (!link.holdBackgroundConnection) return;
+      const previous = release.current;
+      const end = beginBoundedConnectionWork(link.holdBackgroundConnection, beginBackgroundWork, Math.max(0, expiresAt - Date.now()));
+      if (Platform.OS !== "ios") release.current = end;
+      else {
+        let limit: ReturnType<typeof setTimeout> | undefined;
+        const subscription = AppState.addEventListener("change", (state) => {
+          if (state !== "active" && state !== "background") return;
+          clearTimeout(limit);
+          if (state === "background") limit = setTimeout(end, OUTBOX_BACKGROUND_SEND_BUDGET_MS);
+        });
+        release.current = () => {
+          clearTimeout(limit);
+          subscription.remove();
+          end();
+        };
+      }
+      previous?.();
     };
     const invoke = (raw: unknown, cleanup = false) =>
       link.invoke(deviceId, PLUGIN_OAUTH_CHANNEL, [raw], {
@@ -271,6 +296,7 @@ export default function PluginSetupNativeForm({
   useEffect(() => {
     if (initialAction.kind === "oauth") void submit(initialAction);
   }, []);
+  const submission = selected?.kind === "oauth" ? retryAction : selected;
   return (
     <View>
       <SheetModal
@@ -289,7 +315,7 @@ export default function PluginSetupNativeForm({
                 selected?.connection?.ghostName ??
                 t("plugins.connectAccount")}
             </Text>
-            <Text style={styles.body}>{selected?.title}</Text>
+            <Text style={styles.body}>{submission?.title ?? selected?.title}</Text>
             {selected?.secret?.intro || selected?.connection?.intro ? (
               <Text style={styles.hint}>
                 {selected.secret?.intro ?? selected.connection?.intro}
@@ -391,12 +417,14 @@ export default function PluginSetupNativeForm({
                   accessibilityRole="button"
                   disabled={
                     busy ||
-                    (selected?.kind === "oauth" ? disabled || link.status !== "online" || requestRevision !== selected.action.expectedRevision : !secret.trim()) ||
+                    (selected?.kind === "oauth"
+                      ? disabled || link.status !== "online" || !retryAction
+                      : !secret.trim()) ||
                     (selected?.kind === "connection" && !host.trim())
                   }
                   style={[styles.button, styles.primary]}
                   onPress={() => {
-                    if (selected) void submit(selected);
+                    if (submission) void submit(submission);
                   }}
                 >
                   <Text style={styles.ctaText}>
