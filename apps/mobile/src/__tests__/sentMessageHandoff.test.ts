@@ -253,7 +253,6 @@ describe('sent message handoff', () => {
       const vanished = source === 'enqueue result' ? settleEnqueueResult([], old, true, input)
         : computeVanishedQueueItems(input);
       const settling = source === 'late echo' ? vanished.filter(item => !confirmed.has(item.clientId)) : vanished;
-      // Once cache handoff removes the outbox record, only the queue state can keep the old bubble alive.
       const render = () => {
         const snapshot = view.getSnapshot();
         const { messages } = handoff.reconcile(snapshot, raw);

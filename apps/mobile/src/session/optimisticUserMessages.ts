@@ -22,7 +22,6 @@ export function confirmedHistoryUserClientIds(
   const confirmed = userClientIds(authoritativeHistoryMessages(snapshot, rawMessages));
   if (!snapshot.ready) return confirmed;
   for (const id of agedOutClientIds ?? []) confirmed.add(id);
-  // A lookup can retire the outbox entry before the vanished queue row is reconciled.
   if (pending?.clientIds.size) {
     for (const row of rawMessages) {
       if (row.sessionId === pending.sessionId && row.role === 'user' && pending.clientIds.has(row.clientId)
