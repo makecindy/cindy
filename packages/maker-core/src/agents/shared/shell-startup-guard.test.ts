@@ -1,10 +1,17 @@
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyShellCommand, reviewAction } from './auto-review.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>();
+  return { ...original, statSync: vi.fn(original.statSync) };
+});
 
 const linkType = process.platform === 'win32' ? 'junction' : 'dir';
 const foldsCase = process.platform === 'darwin' || process.platform === 'win32';
@@ -54,7 +61,8 @@ const STARTUP_FILES = [
   '.xprofile', '.xinitrc', '.xsession', '.xsessionrc', '.config/zsh/.zshrc',
   '.config/fish/config.fish', '.config/fish/conf.d/path.fish',
   '.config/fish/functions/fish_prompt.fish', '.config/fish/completions/tool.fish',
-  '.local/share/fish/vendor_conf.d/tool.fish',
+  '.local/share/fish/vendor_conf.d/tool.fish', '.local/share/fish/vendor_functions.d/tool.fish',
+  '.local/share/fish/vendor_completions.d/tool.fish',
   '.config/powershell/profile.ps1', '.config/powershell/Microsoft.PowerShell_profile.ps1',
 ];
 const ORDINARY_FILES = [
@@ -92,9 +100,20 @@ describe('文件编辑工具写入 shell 启动文件', () => {
     const expected = foldsCase ? 'prompt-each-time' : 'auto-approve';
     expect(write('.ZshRC')).toBe(expected);
     expect(write('.Config/Fish/Config.fish')).toBe(expected);
-    expect(lexicalWrite('.ZSHRC', home, 'darwin')).toBe('prompt-each-time');
-    expect(lexicalWrite('.z\u017fhrc', home, 'darwin')).toBe('prompt-each-time');
-    expect(lexicalWrite('.ZSHRC', home, 'linux')).toBe('auto-approve');
+    expect(lexicalWrite('.ZSHRC', '/Users/dev', 'darwin')).toBe('prompt-each-time');
+    expect(lexicalWrite('.z\u017fhrc', '/Users/dev', 'darwin')).toBe('prompt-each-time');
+    expect(lexicalWrite('.ZSHRC', '/home/dev', 'linux')).toBe('auto-approve');
+  });
+
+  it('工作目录在别处时使用相同级别', () => {
+    const project = join(home, 'code', 'app');
+    mkdirSync(project, { recursive: true });
+    for (const path of ['.zshrc', '.config/fish/config.fish']) {
+      const target = join(home, path);
+      expect(write(target, { root: project, resolvedPath: target }), path).toBe('prompt-each-time');
+    }
+    const ordinary = join(home, 'notes.md');
+    expect(write(ordinary, { root: project, resolvedPath: ordinary })).toBe('prompt');
   });
 
   it('工作目录经目录链接指向主目录时同样识别', () => {
@@ -124,6 +143,24 @@ describe('文件编辑工具写入 shell 启动文件', () => {
     expect(write('shell/other')).toBe('auto-approve');
   });
 
+  it.runIf(supportsFileLinks)('工作目录只包含部分启动文件时同样识别链接', () => {
+    const config = join(home, '.config');
+    linkSync(put('.config/shared/fish.txt'), join(put('.config/fish/fish_variables'), '..', 'config.fish'));
+    symlinkSync(put('.config/shared/prompt.txt'), join(put('.config/fish/functions/a.txt'), '..', 'prompt.fish'));
+    put('.config/shared/other.txt');
+    expect(write('shared/fish.txt', { root: config })).toBe('prompt-each-time');
+    expect(write('shared/prompt.txt', { root: config })).toBe('prompt-each-time');
+    expect(write('shared/other.txt', { root: config })).toBe('auto-approve');
+
+    const settings = join(fixture, 'settings');
+    mkdirSync(join(settings, 'zsh'), { recursive: true });
+    writeFileSync(join(settings, 'shared'), '');
+    linkSync(join(settings, 'shared'), join(settings, 'zsh', '.zshrc'));
+    expect(write('shared', { root: settings })).toBe('auto-approve');
+    vi.stubEnv('ZDOTDIR', join(settings, 'zsh'));
+    expect(write('shared', { root: settings })).toBe('prompt-each-time');
+  });
+
   it('识别环境变量改过的配置目录', () => {
     vi.stubEnv('ZDOTDIR', join(home, 'zsh'));
     vi.stubEnv('XDG_CONFIG_HOME', join(home, 'conf'));
@@ -144,6 +181,19 @@ describe('文件编辑工具写入 shell 启动文件', () => {
     expect(lexicalWrite('.bashrc.', 'C:/Users/dev', 'win32')).toBe('prompt-each-time');
     expect(lexicalWrite('Documents/PowerShell/profile.ps1', 'C:/Users/dev', 'win32')).toBe('prompt-each-time');
     expect(lexicalWrite('.bashrc', '/repo', 'linux')).toBe('auto-approve');
+  });
+
+  it('目标在另一台电脑上时不使用本机的主目录和环境变量', () => {
+    vi.stubEnv('ZDOTDIR', '/srv/app/zsh');
+    const other = process.platform === 'linux' ? 'darwin' : 'linux';
+    expect(lexicalWrite('zsh/.zshrc', '/srv/app', other)).toBe('auto-approve');
+    expect(lexicalWrite('.zshrc', home, other)).toBe('auto-approve');
+    expect(lexicalWrite('.zshrc', home, process.platform)).toBe('prompt-each-time');
+    const command = (target: string) => reviewAction({
+      kind: 'exec', command: `echo x > ${target}`, cwd: '/repo', destructivePathResolution: 'unavailable',
+    }, ['/repo']);
+    expect(command('/srv/app/zsh/.zshrc')).toBe('prompt');
+    expect(command('/home/dev/.zshrc')).toBe('prompt-each-time');
   });
 
   it('读取不受影响', () => {
@@ -184,6 +234,24 @@ describe('shell 命令写入 shell 启动文件', () => {
     }
   });
 
+  it('工作目录在别处时使用相同级别', () => {
+    const project = join(home, 'code', 'app');
+    mkdirSync(project, { recursive: true });
+    const target = (path: string) => join(home, path).replaceAll('\\', '/');
+    for (const command of [`echo x > "${target('.zshrc')}"`, `cp sample "${target('.config/fish/config.fish')}"`]) {
+      expect(run(command, project), command).toBe('prompt-each-time');
+    }
+    expect(run(`echo x > "${target('notes.md')}"`, project)).toBe('prompt');
+  });
+
+  it.runIf(supportsFileLinks)('一次命令审核内同一目标只检查一次文件身份', () => {
+    put('notes.md');
+    const checked = vi.mocked(statSync);
+    checked.mockClear();
+    expect(run('echo x > notes.md')).toBe('prompt');
+    expect(checked.mock.calls.filter(([path]) => String(path) === join(home, 'notes.md'))).toHaveLength(1);
+  });
+
   it('按当前系统的大小写规则和链接识别', () => {
     const alias = join(fixture, 'alias');
     symlinkSync(home, alias, linkType);
@@ -193,5 +261,6 @@ describe('shell 命令写入 shell 启动文件', () => {
     if (!supportsFileLinks) return;
     symlinkSync(put('shell/zshrc'), join(home, '.zshrc'));
     expect(run('echo x > shell/zshrc')).toBe('prompt-each-time');
+    expect(run('echo x > shell/zshrc', alias)).toBe('prompt-each-time');
   });
 });

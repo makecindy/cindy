@@ -93,12 +93,11 @@ export function reviewAction(
         aliasFirmlinks,
       );
       const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
-      if ((lexicalTargetIsPrimary || lexicalTargetIsWritable)
-        && shellStartupWriteNeedsConsent(normalizedWriteTargets, {
-          platform: opts?.platform ?? process.platform,
-          evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
-          writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
-        })) return 'prompt-each-time';
+      if (shellStartupWriteNeedsConsent(normalizedWriteTargets, {
+        platform: opts?.platform ?? process.platform,
+        evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
+        writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
+      })) return 'prompt-each-time';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -1970,6 +1969,7 @@ type ShellReviewOptions = {
   platform?: NodeJS.Platform;
   writableRoots?: readonly string[];
   destructivePathResolution?: 'host' | 'unavailable' | 'lexical';
+  startupFileWrites?: Map<string, boolean>;
   gitContentRead?: (read: GitRead) => boolean;
   gitConfigRead?: (read: GitRead) => boolean;
 };
@@ -2164,15 +2164,31 @@ function destructiveTargetNeedsConsent(
   });
 }
 
+function startupFileWriteNeedsConsent(
+  target: string,
+  writableRoots: readonly string[],
+  opts: ShellReviewOptions,
+): boolean {
+  const known = opts.startupFileWrites?.get(target);
+  if (known !== undefined) return known;
+  const evidence = opts.destructivePathResolution ?? 'lexical';
+  const resolvedTarget = evidence === 'host' ? resolveDestructiveTargetPath(target) : null;
+  const needsConsent = shellStartupWriteNeedsConsent(
+    resolvedTarget === null ? [target] : [target, resolvedTarget],
+    { platform: opts.platform ?? process.platform, evidence, writableRoots },
+  );
+  opts.startupFileWrites?.set(target, needsConsent);
+  return needsConsent;
+}
+
 function writeTargetNeedsConsent(
   target: string,
   workspaceRoots: string[],
   opts: ShellReviewOptions,
 ): boolean {
-  if (/[$`{}]/.test(target) || target.startsWith('~')) {
-    return opts.destructivePathResolution === 'host'
-      || opts.destructivePathResolution === 'unavailable';
-  }
+  const reviewsOutsideWorkspace = opts.destructivePathResolution === 'host'
+    || opts.destructivePathResolution === 'unavailable';
+  if (/[$`{}]/.test(target) || target.startsWith('~')) return reviewsOutsideWorkspace;
   if (opts.cwdUnknown && !isAbsolutePath(toForwardSlashes(target))) return true;
   const writableRoots = resolveWritableRoots(workspaceRoots, opts.writableRoots);
   const cwd = opts.cwd ?? workspaceRoots[0] ?? writableRoots[0];
@@ -2182,15 +2198,10 @@ function writeTargetNeedsConsent(
   if (isProtectedSystemPath(lexicalTarget) || isSensitiveCredentialPath(lexicalTarget)) return true;
   const matchedRoot = writableRoots.find((root) =>
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
+  if ((matchedRoot || reviewsOutsideWorkspace)
+    && startupFileWriteNeedsConsent(normalizedTarget, writableRoots, opts)) return true;
   if (!matchedRoot) return false;
   if (opts.destructivePathResolution === 'unavailable') return true;
-  const hostEvidence = opts.destructivePathResolution === 'host';
-  const hostTarget = hostEvidence ? resolveDestructiveTargetPath(normalizedTarget) : null;
-  if (shellStartupWriteNeedsConsent(hostTarget === null ? [normalizedTarget] : [normalizedTarget, hostTarget], {
-    platform: opts.platform ?? process.platform,
-    evidence: hostEvidence ? 'host' : 'lexical',
-    writableRoots,
-  })) return true;
   if (opts.destructivePathResolution !== 'host') return false;
 
   const resolvedTarget = resolveDestructiveTargetPath(normalizedTarget);
@@ -5250,8 +5261,9 @@ export function isReadOnlyShellInspectionCommand(
 export function classifyShellCommand(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions = {},
+  options: ShellReviewOptions = {},
 ): ReviewVerdict {
+  const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';

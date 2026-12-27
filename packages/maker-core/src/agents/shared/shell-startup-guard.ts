@@ -24,7 +24,7 @@ const WILDCARD = /[*?[\]]/;
 
 export type ShellStartupWriteContext = {
   platform: NodeJS.Platform;
-  evidence: 'host' | 'lexical';
+  evidence: 'host' | 'lexical' | 'unavailable';
   writableRoots: readonly string[];
 };
 
@@ -49,8 +49,8 @@ function configLocations(directory: string): StartupLocation[] {
 }
 
 function dataLocations(directory: string): StartupLocation[] {
-  return ['conf.d', 'functions', 'completions'].map((name) => (
-    { directory: `${directory}/fish/vendor_${name}`, files: ANY_FISH_FILE }));
+  return ['conf', 'functions', 'completions'].map((name) => (
+    { directory: `${directory}/fish/vendor_${name}.d`, files: ANY_FISH_FILE }));
 }
 
 function homeLocations(home: string, platform: NodeJS.Platform): StartupLocation[] {
@@ -65,12 +65,22 @@ function homeLocations(home: string, platform: NodeJS.Platform): StartupLocation
   ];
 }
 
+function withRealPath(path: string | undefined): string[] {
+  if (!path || !nodePath.isAbsolute(path)) return [];
+  const absolute = nodePath.resolve(path);
+  try {
+    return [...new Set([absolute, realpathSync(absolute)])];
+  } catch {
+    return [absolute];
+  }
+}
+
 function environmentLocations(): StartupLocation[] {
   const { ZDOTDIR, XDG_CONFIG_HOME, XDG_DATA_HOME } = process.env;
   return [
-    ...(ZDOTDIR && nodePath.isAbsolute(ZDOTDIR) ? [{ directory: nodePath.resolve(ZDOTDIR), files: ZSH_FILES }] : []),
-    ...(XDG_CONFIG_HOME && nodePath.isAbsolute(XDG_CONFIG_HOME) ? configLocations(nodePath.resolve(XDG_CONFIG_HOME)) : []),
-    ...(XDG_DATA_HOME && nodePath.isAbsolute(XDG_DATA_HOME) ? dataLocations(nodePath.resolve(XDG_DATA_HOME)) : []),
+    ...withRealPath(ZDOTDIR).map((directory) => ({ directory, files: ZSH_FILES })),
+    ...withRealPath(XDG_CONFIG_HOME).flatMap(configLocations),
+    ...withRealPath(XDG_DATA_HOME).flatMap(dataLocations),
   ];
 }
 
@@ -83,14 +93,7 @@ function accountHome(): string {
 }
 
 function currentHomes(): string[] {
-  return [...new Set([nodeOs.homedir(), accountHome()].flatMap((home) => {
-    if (!home || !nodePath.isAbsolute(home)) return [];
-    try {
-      return [nodePath.resolve(home), realpathSync(home)];
-    } catch {
-      return [nodePath.resolve(home)];
-    }
-  }))];
+  return [...new Set([nodeOs.homedir(), accountHome()].flatMap(withRealPath))];
 }
 
 function nameCouldMatch(name: string, files: readonly string[], platform: NodeJS.Platform): boolean {
@@ -131,6 +134,9 @@ function linksToStartupFile(
     if (location === null) return false;
     if (parent?.id === location.id && nameCouldMatch(nodePath.basename(target), files, platform)) return true;
     if (file === null) return false;
+    if (files !== ANY_FISH_FILE) {
+      return files.some((name) => fileIdentity(nodePath.join(directory, name))?.id === file.id);
+    }
     let entries: Dirent[];
     try {
       entries = readdirSync(directory, { withFileTypes: true });
@@ -147,24 +153,28 @@ export function shellStartupWriteNeedsConsent(
   targets: readonly string[],
   { platform, evidence, writableRoots }: ShellStartupWriteContext,
 ): boolean {
-  const homes = currentHomes();
-  if (evidence === 'lexical') {
+  const mayBeThisComputer = platform === process.platform && evidence !== 'unavailable';
+  const homes = mayBeThisComputer ? currentHomes() : [];
+  if (evidence !== 'host') {
     homes.push(...targets.flatMap((target) => CONVENTIONAL_HOME.exec(target)?.[0] ?? []));
   }
-  const locations = [...homes.flatMap((home) => homeLocations(home, platform)), ...environmentLocations()];
-  if (targets.some((target) => {
+  const locations = [
+    ...homes.flatMap((home) => homeLocations(home, platform)),
+    ...(mayBeThisComputer ? environmentLocations() : []),
+  ].map((location) => ({ ...location, comparable: comparablePath(location.directory, platform) }));
+  const uniqueTargets = [...new Set(targets)];
+  if (uniqueTargets.some((target) => {
     const slash = target.lastIndexOf('/');
     const parent = comparablePath(target.slice(0, slash), platform);
-    return locations.some(({ directory, files }) => comparablePath(directory, platform) === parent
+    return locations.some(({ comparable, files }) => comparable === parent
       && nameCouldMatch(target.slice(slash + 1), files, platform));
   })) return true;
   if (evidence !== 'host') return false;
-  const roots = writableRoots.map((root) => `${comparablePath(root, platform).replace(/\/+$/, '')}/`);
-  const writableHomes = homes.filter((home) =>
-    roots.some((root) => `${comparablePath(home, platform)}/`.startsWith(root)));
-  if (writableHomes.length === 0) return false;
-  const linkable = [...writableHomes.flatMap((home) => homeLocations(home, platform)), ...environmentLocations()];
-  return targets.some((target) => linksToStartupFile(target, linkable, platform));
+  const roots = writableRoots.flatMap(withRealPath).map((root) => `${comparablePath(root, platform).replace(/\/+$/, '')}/`);
+  const writableLocations = locations.filter(({ comparable }) =>
+    roots.some((root) => `${comparable}/`.startsWith(root)));
+  return writableLocations.length > 0
+    && uniqueTargets.some((target) => linksToStartupFile(target, writableLocations, platform));
 }
 
 export function isShellStartupFileName(name: string, platform: NodeJS.Platform): boolean {
