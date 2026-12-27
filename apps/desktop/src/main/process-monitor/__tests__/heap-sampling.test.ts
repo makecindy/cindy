@@ -27,6 +27,20 @@ function node(functionName: string, url: string, selfSize: number, children: Sam
 }
 
 describe('summarizeSamplingProfile', () => {
+  it.each([
+    '/fixture#1/.vite/build/main.js',
+    '/fixture?1/.vite/build/main.js',
+    String.raw`C:\fixture#1\.vite\build\main.js`,
+    String.raw`\\?\C:\fixture\.vite\build\main.js`,
+    'file:///fixture/.vite/build/main.js?source=/.vite/build/other.js',
+    'file:///fixture/.vite/build/main.js#/.vite/build/other.js',
+  ])('distinguishes raw path characters from URL delimiters in %s', url => {
+    const summary = summarizeSamplingProfile({ head: node('restore', url, 100) });
+    const expected = [{ site: 'restore .vite/build/main.js:10:1', bytes: 100 }];
+    expect(summary.byAppFrame).toEqual(expected);
+    expect(summary.byAllocationFrame).toEqual(expected);
+  });
+
   it('omits URL parameters, external names and dynamic function text', () => {
     const profile = {
       head: node('private text', APP + '?private#private', 1, [

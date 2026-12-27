@@ -31,7 +31,8 @@ const SUMMARY_TOP = 40;
 const HIGH_WATER_MB = [1536, 2560, 3200];
 
 function bundlePath(url: string): string | undefined {
-  const normalized = url.replaceAll('\\', '/').split(/[?#]/, 1)[0]!;
+  const slashed = url.replaceAll('\\', '/');
+  const normalized = slashed.startsWith('file://') ? slashed.split(/[?#]/, 1)[0]! : slashed;
   if (!/^(?:file:\/\/|[A-Za-z]:\/|\/)/.test(normalized) || /\/node_modules\//i.test(normalized)) return;
   return normalized.match(/\/(\.vite\/build\/(?:[\w-]+\/)*[\w.-]+\.[cm]?js)$/)?.[1];
 }
