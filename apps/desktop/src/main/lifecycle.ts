@@ -575,7 +575,6 @@ function shutDownAfterMainRendererOomRecoveryFailure(): void {
 function safeMainRendererRoute(contents: Electron.WebContents, previousRoute?: string): string | undefined {
   try {
     const url = new URL(contents.getURL());
-    // A second OOM can hit the safe view before the user returns to the original task.
     if (
       previousRoute && url.hash === MAIN_RENDERER_OOM_SAFE_HASH &&
       url.searchParams.get('oomRecovery') === '1' && url.searchParams.get('oomRoute') === previousRoute
