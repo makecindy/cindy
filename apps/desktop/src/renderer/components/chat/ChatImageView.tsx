@@ -27,7 +27,7 @@ import { useImageClipboard } from './useImageClipboard';
 import { ModelLightbox } from './ModelLightbox';
 import { ImageMissingPlaceholder } from './ImageMissingPlaceholder';
 import { ChatLoadingImage } from './ChatLoadingImage';
-import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import { composerImagePreviewUrl, LONG_IMAGE_RATIO } from '../../../shared/composerImagePreview';
 import { useRemoteMediaUrl } from '@/hooks/useRemoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
 import {
@@ -124,12 +124,12 @@ export function ChatImageView({
       }
     : undefined;
   const tileCropped = Boolean(
-    tileGeometry?.anchor === 'top' && tileSize && tileSize.height / tileSize.width > 3,
+    tileGeometry?.anchor === 'top' && tileSize && tileSize.height / tileSize.width > LONG_IMAGE_RATIO,
   );
   const longImage =
     !tile && variant === 'user-attached' && !modelFile &&
     imageSize?.src === displaySrc && imageSize.width > 0 &&
-    imageSize.height / imageSize.width > 3;
+    imageSize.height / imageSize.width > LONG_IMAGE_RATIO;
   const closePreview = () => {
     setLightboxOpen(null);
     previewTriggerRef.current?.focus({ preventScroll: true });

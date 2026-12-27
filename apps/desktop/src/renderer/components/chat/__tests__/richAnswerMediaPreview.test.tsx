@@ -10,6 +10,9 @@ import * as thumbnails from '../../../../main/device-link/chatThumbnail';
 import * as store from '../../../../main/cindy-media/blobStore.desktop';
 import { registerCindyMediaProtocolHandler } from '../../../../main/cindy-media/cindyMediaProtocol';
 import { composerImagePreviewUrl } from '../../../../shared/composerImagePreview';
+import { BotGroupMessageAttachments } from '@/features/bots/BotGroupMessageAttachments';
+import { AskUserQuestionBubble } from '../AskUserQuestionBubble';
+import { ChatImageView } from '../ChatImageView';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 
 const h = vi.hoisted(() => ({ dir: '', handle: vi.fn(), touch: vi.fn() }));
@@ -162,5 +165,64 @@ describe('cindy-ui media preview sizing through the real cindy-media protocol', 
     const response = await handler(new Request(preview));
     expect(response.headers.get('Content-Type')).toBe('image/webp');
     expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({ width: 369, height: 1024 });
+  });
+});
+
+describe('managed attachment crop after thumbnail rounding', () => {
+  it.each([3239, 3240, 3241, 4000])('preserves the long-image hint and crop for 1080×%i', async (height) => {
+    const { url, buffer } = await writePngBlob(1080, height);
+    const long = height > 3240;
+    render(
+      <>
+        <AskUserQuestionBubble sessionId="session" message={{
+          clientId: 'answer', role: 'ask_user', content: 'Layout?', isStreaming: false,
+          askUserStatus: 'answered', askUserQuestions: [{ question: 'Layout?' }],
+          askUserAnswers: { 'Layout?': '' },
+          askUserImages: [{ url, mimeType: 'image/png', originalName: 'answer.png' }],
+        }} />
+        <BotGroupMessageAttachments align="start" attachments={[{
+          id: 'group', category: 'image', name: 'group.png', mimeType: 'image/png', size: buffer.length, url, path: null,
+        }]} />
+        <ChatImageView src={url} variant="user-attached" tileHeight={176} filename="tile.png" />
+      </>,
+    );
+    const renderThumbnail = vi.spyOn(thumbnails, 'renderChatThumbnailSharp');
+    for (const name of ['answer.png', 'group.png', 'tile.png']) {
+      const image = screen.getByAltText(name);
+      const src = image.getAttribute('src')!;
+      expect(src).toBe(composerImagePreviewUrl(url));
+      expect(image.getAttribute('data-gallery-src')).toBe(url);
+      const response = await handler(new Request(src));
+      expect(response.headers.get('Content-Type')).toBe('image/webp');
+      const size = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+      expect(size.width * size.height).toBeLessThanOrEqual(1024 * 1024);
+      Object.defineProperties(image, { naturalWidth: { value: size.width }, naturalHeight: { value: size.height } });
+      fireEvent.load(image);
+      const tile = name === 'tile.png';
+      expect(image.style.objectPosition).toBe(tile || long ? 'top' : '');
+      expect(image.style.objectFit).toBe(tile || long ? 'cover' : '');
+      if (!tile) expect(image.parentElement?.style.width).toBe(long ? '240px' : '');
+      const description = image.getAttribute('aria-describedby');
+      expect(Boolean(description)).toBe(long);
+      if (description) expect(document.getElementById(description)?.textContent).toBe(i18n.t('chat.media.longImagePreview'));
+    }
+    expect(renderThumbnail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([2799, 2800, 2801])('preserves the tile anchor for %i×4000 on load and remount', async (width) => {
+    const { url } = await writePngBlob(width, 4000);
+    const tile = <ChatImageView src={url} variant="user-attached" tileHeight={176} filename="tile.png" />;
+    const view = render(tile);
+    const image = screen.getByAltText('tile.png');
+    const response = await handler(new Request(image.getAttribute('src')!));
+    expect(response.headers.get('Content-Type')).toBe('image/webp');
+    const size = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+    Object.defineProperties(image, { naturalWidth: { value: size.width }, naturalHeight: { value: size.height } });
+    fireEvent.load(image);
+    const anchor = width < 2800 ? 'top' : 'center';
+    expect(image.style.objectPosition).toBe(anchor);
+    view.unmount();
+    render(tile);
+    expect(screen.getByAltText('tile.png').style.objectPosition).toBe(anchor);
   });
 });
