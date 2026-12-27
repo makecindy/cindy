@@ -97,7 +97,7 @@ export interface ChatExecutionCorePorts {
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean,
-    rootId?: string, accepts?: (message: Message) => boolean) => Promise<BotGroupQuoteView>;
+    rootId?: string, accepts?: (message: Message) => boolean, ownerRoster?: Promise<readonly Member[]>) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
   projectFolders: Pick<GroupProjectFolders, 'forWork' | 'registered'>;
@@ -172,7 +172,7 @@ export interface ChatExecutionRun {
   laneLookup?: Promise<void>;
   laneLookupFailures?: number;
   laneLookupAfter?: number;
-  replyQuote?: { messageId: string; members: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
+  replyQuote?: { messageId: string; members: Member[]; ownerMembers?: Member[]; multiple: boolean; accepts?: (message: Message) => boolean };
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
@@ -936,7 +936,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     return { members, teammateIds };
   }
 
-  function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId) {
+  function selectReplyQuote(run: Running, members: Member[], source: Message, original: Message | undefined, history: Message[], targetThreadRootId: string | null = source.threadRootId, ownerMembers: Member[] = members) {
     const e = run.execution;
     if (source.deleted || targetThreadRootId !== null || source.id !== e.source_message_id || e.mask_kind === 'digest'
       || (e.plan_id && run.plan?.kind !== 'talk')) return;
@@ -948,7 +948,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         && (!message.mentionAudience || message.mentionAudience === 'bots')
         && message.mentions?.includes(recipient) === true
         && !message.content.some(block => block.namespace === 'cindy.quote');
-      if (accepts(source)) run.replyQuote = { messageId: source.id, members, multiple: false, accepts };
+      if (accepts(source)) run.replyQuote = { messageId: source.id, members, ownerMembers, multiple: false, accepts };
       return;
     }
     const notes = new Set(run.plan?.note_message_ids);
@@ -963,7 +963,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (quote && original?.authorId === recipient) target = original;
       else if (!source.mentions?.includes(recipient) || (e.mask_owner_id && !quote)) return;
     }
-    run.replyQuote = { messageId: target.id, members, multiple };
+    run.replyQuote = { messageId: target.id, members, ownerMembers, multiple };
   }
 
   function replyMention(source: Message, run: Running) {
@@ -1017,7 +1017,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       } else if (!source.threadRootId && quote?.excerpt) {
         background.unshift(t('bots.groupChat.assistant.replyingTo').replaceAll('{{name}}', () => quote.authorName).replaceAll('{{text}}', () => quote.excerpt));
       }
-      selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null);
+      selectReplyQuote(run, s.members, source, quotedMessage, [], threadRootId ?? null, activeRoster(s));
       const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
       const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
         roomId, [...explicitAttachments, ...attachmentSources], explicitAttachments.length,
@@ -1453,7 +1453,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead } = await contextRead;
       if (!current()) throw new Error('OWNER_CHANGED');
       if (notice) void postCapabilityNotice(run, notice, threadRootId ?? undefined);
-      if (source) selectReplyQuote(run, s.members, source, quotedMessage, history, threadRootId);
+      if (source) selectReplyQuote(run, s.members, source, quotedMessage, history, threadRootId, activeRoster(s));
       const runtime = laneContext(lane.sessionId);
       const contextScope = JSON.stringify([s.room.id, threadRootId, run.plan?.id, execution.access_mode, execution.access_revision, execution.mask_owner_id]);
       const savedProgress = !digest && (!run.plan || run.plan.kind === 'talk') ? textProgress.get(lane.sessionId) : undefined;
