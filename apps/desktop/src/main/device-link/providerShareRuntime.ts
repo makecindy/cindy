@@ -941,7 +941,7 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
     captureMemberWrite: captureProviderShareMemberWrite,
     budgetStatus: (providerId, memberId) => readMemberBudgetStatus(providerId, memberId, true),
   },
-  pluginEngine: readPluginEngineModelCatalog,
+  pluginEngine: providerId => readPluginEngineModelCatalog(providerId),
   shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
