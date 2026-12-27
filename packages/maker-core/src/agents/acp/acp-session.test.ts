@@ -1634,6 +1634,55 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it('downgrades external GIF file blocks on send and steer without changing other file links', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: {} },
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const cwd = resolve('project');
+    const localGif = join(cwd, 'local.gif');
+    const { session, events } = await open(agent, { cwd });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'text', text: 'Check this animation' },
+          { type: 'file', path: resolve('media', 'blobs', 'clip.gif'), mimeType: 'image/gif' },
+          { type: 'file', path: localGif, mimeType: 'image/gif' },
+          { type: 'file', path: NOTES },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await session.steer({
+        type: 'user',
+        content: [{ type: 'file', path: 'C:\\Temp\\extra.GIF' }],
+      });
+      const steering = agent.sent.find(message => message.method === '_session/steering')!;
+      expect(asRecord(steering.params).prompt).toEqual([
+        { type: 'text', text: expect.stringContaining('extra.GIF') },
+      ]);
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt).toEqual([
+        { type: 'text', text: 'Check this animation' },
+        { type: 'text', text: expect.stringContaining('does not declare image input support') },
+        { type: 'resource_link', uri: pathToFileURL(localGif).href, name: 'local.gif', mimeType: 'image/gif' },
+        { type: 'resource_link', uri: pathToFileURL(NOTES).href, name: 'notes.md' },
+      ]);
+      expect(prompt[1]!.text).toContain('clip.gif');
+      expect(prompt[1]!.text).not.toContain('blobs');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
     const workspaceDir = resolve('workspace-vision');
     const blobPath = resolve('cindy-media-blobs', 'vision.png');

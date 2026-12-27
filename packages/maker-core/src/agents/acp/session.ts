@@ -4341,8 +4341,20 @@ export class AcpSession {
           }),
         };
       }
-      case 'file':
+      case 'file': {
+        const mimeType = IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()] ?? block.mimeType?.toLowerCase();
+        if (!this.initializeResult.agentCapabilities.promptCapabilities.image
+          && mimeType && Object.values(IMAGE_MIME_BY_EXTENSION).includes(mimeType)
+          && !isAcpAttachmentPathInsideCwd(block.path, this.cwd)) {
+          return {
+            type: 'text',
+            text: formatUnsupportedImageAttachmentText({
+              name: imageAttachmentName(block.path), mimeType, imageInputSupported: false,
+            }),
+          };
+        }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(block.mimeType ? { mimeType: block.mimeType } : {}) };
+      }
       case 'mention':
         if (block.kind === 'agent') return { type: 'text', text: `@${block.name}` };
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: block.name };
