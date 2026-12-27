@@ -380,11 +380,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               streamFadeKey={streamFadeKey}
               allowPrivilegedLinks={allowPrivilegedLinks}
             />
-          ) : disclosureKey ? (
-            <ProgressDisclosure key={disclosureKey} blockId={disclosureKey} reveal={progressDisclosure === 'reveal'}>
+          ) : (
+            <ProgressDisclosure blockId={disclosureKey} reveal={progressDisclosure === 'reveal'}>
               {markdown}
             </ProgressDisclosure>
-          ) : markdown)}
+          ))}
           </PluginMessageBody>
         </div>
         {pluginUi.turnFooter && !isStreaming && showActionBar && <PluginUiSlot position="turn.footer" sessionId={currentSessionId} clientId={messageClientId} role="assistant" />}

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
@@ -110,6 +111,49 @@ describe('standalone assistant progress in the message stream', () => {
     view.rerender(stream(messages, { focusMessageClientId: 'progress', focusMessageRequestId: 1 }));
     expect(row('progress').textContent).toContain(extra.content.slice(-6));
     expect(toggle().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it.each([
+    { content: '', systemCardType: 'auto-resume' as const },
+    { content: CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT },
+  ])('keeps the fold through continuation and completed history ($systemCardType)', async continuation => {
+    const running = [...progress({ content: '核'.repeat(601) }), result('second')];
+    const view = render(stream(running, { isSessionStreaming: true }));
+    fireEvent.click(toggle());
+    const resumed: ChatMessage[] = [
+      ...running, { clientId: 'resume', role: 'user', ...continuation }, call('third'),
+    ];
+    await act(async () => { view.rerender(stream(resumed, { isSessionStreaming: true })); });
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(row('progress').textContent).not.toContain(prose);
+    const complete = [...resumed, result('third'), report];
+    view.rerender(stream(complete));
+    await waitFor(() => expect(row('report').textContent).toContain(report.content));
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    view.unmount();
+    await act(async () => { render(stream(complete)); });
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { fireEvent.click(toggle()); });
+    expect(row('progress').textContent).toContain('核'.repeat(601));
+  });
+
+  it('preserves selected prose when a tool starts and when a new question follows a stop', async () => {
+    const running = progress({ content: '核'.repeat(601) });
+    const view = render(stream(running.slice(0, -1), { isSessionStreaming: true }));
+    const paragraph = row('progress').querySelector('p')!;
+    const selection = window.getSelection()!;
+    selection.selectAllChildren(paragraph);
+    expect(selection.toString()).toBe('核'.repeat(601));
+    await act(async () => { view.rerender(stream(running, { isSessionStreaming: true })); });
+    expect(toggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(selection.toString()).toBe('核'.repeat(601));
+    await act(async () => {
+      view.rerender(stream([...running, result('second'),
+        { clientId: 'next', role: 'user', content: 'Next question' }, call('third')], { isSessionStreaming: true }));
+    });
+    expect(toggle()).toBeNull();
+    expect(row('progress').querySelector('p')).toBe(paragraph);
+    expect(selection.toString()).toBe('核'.repeat(601));
   });
 
   it('includes folded prose in image sharing without changing the reading state', async () => {
