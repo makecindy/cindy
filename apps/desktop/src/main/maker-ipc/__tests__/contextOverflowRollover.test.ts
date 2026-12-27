@@ -701,6 +701,19 @@ describe('createContextOverflowRollover', () => {
     expect(deps.closeSession).not.toHaveBeenCalled();
   });
 
+  it('rebuilds before the next companion input when Claude Code returns no assistant summary', async () => {
+    const deps = makeDeps([
+      msg('user', 'save the game', 'u1'),
+      msg('assistant', 'Game saved', 'a1'),
+      msg('error', { message: 'Error during compaction: no assistant message in summarization response' }, 'e1'),
+    ], 'claude-code');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical' });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('Game saved');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Error running remote compact task: summarization produced empty response', true],
     ['Error running remote compact task: invalid_request_error', true],

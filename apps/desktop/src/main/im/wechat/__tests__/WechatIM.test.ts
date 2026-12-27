@@ -1155,6 +1155,69 @@ describe('WechatIM host boundary', () => {
     });
   });
 
+  describe('plans longer than one WeChat message', () => {
+    const planRequest = (size: number) => ({
+      kind: 'plan_review' as const,
+      requestId: 'long-plan',
+      plan: Array.from({ length: size }, (_, index) => String.fromCodePoint(0x4e00 + (index % 5_000))).join(''),
+    });
+    const approve = { kind: 'plan_review' as const, behavior: 'allow' as const };
+
+    it.each([
+      [3_000, 1],
+      [3_600, 2],
+      [9_000, 2],
+    ])('sends a %i-character plan in %i part(s) and waits for the reply', async (size, parts) => {
+      const im = new WechatIM(deps());
+      const sent: string[] = [];
+      vi.spyOn(im, 'sendText').mockImplementation(async (_userId, text) => {
+        if (Array.from(text).length > 3_500) throw new Error('PROTOCOL_ERROR');
+        sent.push(text);
+        return { messageId: `part-${sent.length}` };
+      });
+      const request = planRequest(size);
+      const pending = im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 });
+      await vi.waitFor(() => expect(sent).toHaveLength(parts));
+
+      expect(sent.join('')).toContain(request.plan.slice(0, 6_000));
+      expect(sent.at(-1)).toContain('回复“');
+      expect(im.cancelTextInteraction('peer-1', request.requestId, approve)).toBe(true);
+      await expect(pending).resolves.toEqual(approve);
+    });
+
+    it.each(['sent', 'failed'])('keeps an answer given before a part is %s and sends no more parts', async (outcome) => {
+      const im = new WechatIM(deps());
+      const request = planRequest(6_000);
+      const answer = () => im.cancelTextInteraction('peer-1', request.requestId, approve);
+      const send = vi.spyOn(im, 'sendText').mockImplementation(async () => {
+        if (outcome === 'sent') answer();
+        else if (send.mock.calls.length === 2) {
+          answer();
+          throw new Error('socket hang up');
+        }
+        return { messageId: 'part' };
+      });
+
+      await expect(im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 })).resolves.toEqual(approve);
+      expect(send).toHaveBeenCalledTimes(outcome === 'sent' ? 1 : 2);
+    });
+
+    it('ends the review when a later part cannot be sent', async () => {
+      const im = new WechatIM(deps());
+      vi.spyOn(im, 'sendText')
+        .mockResolvedValueOnce({ messageId: 'part-1' })
+        .mockRejectedValue(new Error('socket hang up'));
+      const request = planRequest(6_000);
+
+      await expect(im.handleTextInteraction('peer-1', request, { timeoutMs: 60_000 })).resolves.toMatchObject({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: 'wechat_interaction_send_failed',
+      });
+      expect(im.cancelTextInteraction('peer-1', request.requestId, approve)).toBe(false);
+    });
+  });
+
   it.each([true, false])('keeps guest tool approval on the owner surface (available=%s)', async (hasDesktop) => {
     const im = new WechatIM(deps());
     im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'cindy' } } as never);

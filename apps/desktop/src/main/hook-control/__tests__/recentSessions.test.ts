@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { minimiseRecentSessions } from '../recentSessions.js';
 
 describe('minimiseRecentSessions', () => {
+  it('does not list a removed nested project under its parent', () => {
+    const row = (id: string, workingDir: string) => ({
+      id, title: id, workingDir, workspaceKind: 'project' as const, source: 'desktop', userSendAt: 1, updatedAt: 1,
+    });
+    const rows = [row('nested', '/workspace/project/sub/src'), row('parent', '/workspace/project')];
+    expect(minimiseRecentSessions(rows, { repo: '/workspace/project' }, { sub: '/workspace/project/sub' })
+      .map((entry) => entry.id)).toEqual(['parent']);
+  });
+
   it('returns aliases only and filters sessions outside the local allowlist', () => {
     const result = minimiseRecentSessions(
       [

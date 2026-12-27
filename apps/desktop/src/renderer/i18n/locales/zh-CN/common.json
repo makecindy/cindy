@@ -667,7 +667,17 @@
       "loadFailed": "未能读取模型范围，请重新打开此设置。",
       "saveFailed": "未能保存模型范围，请重试。",
       "needsUpdate": "请更新供应商所在电脑的 Cindy 后再设置模型范围。",
-      "followsPool": "这条连接已并进「{{pool}}」，远程可用的模型跟随「{{pool}}」，请在那里修改。下方各成员的模型限制仍可在这里设置。"
+      "followsPool": "这条连接已并进「{{pool}}」，远程可用的模型跟随「{{pool}}」，请在那里修改。下方各成员的模型限制仍可在这里设置。",
+      "shareReserve": {
+        "title": "分享与远程最低保留配额",
+        "followRouting": "跟随智能路由",
+        "followRoutingValue": "跟随智能路由 · {{percent}}%",
+        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试），本机直接选用不受影响。",
+        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试），本机直接选用不受影响。",
+        "hintOff": "已设为 0% 关闭，不拦截远程与分享调用，可用至配额耗尽。",
+        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试），本机直接选用不受影响。",
+        "presetsAria": "分享最低保留配额档位"
+      }
     },
     "entry": {
       "label": "远程与分享",
@@ -6533,7 +6543,7 @@
       },
       "tidy": {
         "label": "记忆与技能整理",
-        "description": "定期在后台轻量整理各伙伴的记忆与技能（去重、精简、对照全局技能）。仅在有足够积压时才触发，无变动不消耗额度，也不在侧栏留下多余任务。",
+        "description": "有足够积压时，后台会调用模型为伙伴的记忆与技能去重、精简。使用云端模型时，近期对话内容可能会发给供应商。即使无需改动，也可能消耗配额或产生费用。",
         "cadenceLabel": "整理频率",
         "cadences": {
           "weekly": "每周",
@@ -6546,7 +6556,7 @@
         "toast": {
           "cadenceSaved": "整理频率已更新",
           "cadenceFailed": "更新整理频率失败",
-          "updated": "整理完成（已更新 {{count}} 位伙伴）",
+          "updated": "整理完成（涉及 {{count}} 位伙伴）",
           "idle": "当前记忆与技能都很整洁，无需改动",
           "skipped": "暂无需要整理的伙伴",
           "failed": "记忆整理失败"
@@ -7950,7 +7960,7 @@
         },
         "form": {
           "workspacesCardTitle": "项目与模型",
-          "workspacesCardDescription": "所有官方机器人共用这一份。项目来自侧栏，新建、改名或移除请在侧栏操作；在 IM 里用 /model 改，这里也会跟着变。",
+          "workspacesCardDescription": "所有官方机器人共用这一份。项目来自侧栏，新建或改名请在侧栏操作；从这里移除不影响侧栏；在 IM 里用 /model 改，这里也会跟着变。",
           "workspacesBoundCount_one": "{{count}} 个项目",
           "workspacesBoundCount_other": "{{count}} 个项目",
           "aliasPlaceholder": "别名，如 my-server",
@@ -7963,7 +7973,26 @@
           "defaultProjectFullAccessWarning": "默认项目「{{name}}」的权限是完全访问：任何群里 @ 机器人，都会以完全访问在它里面执行。",
           "sharedSettingsPointer": "项目、模型与权限由所有官方机器人共用。",
           "sharedSettingsPointerAction": "去设置",
-          "workspacesCardDescriptionWithPlugins": "官方机器人和 IM 插件共用这一份。项目来自侧栏，新建、改名或移除请在侧栏操作；在 IM 里用 /model 改，这里也会跟着变。插件里给群聊或私聊单独改过的模型和权限不受影响。"
+          "workspacesCardDescriptionWithPlugins": "官方机器人和 IM 插件共用这一份。项目来自侧栏，新建或改名请在侧栏操作；从这里移除不影响侧栏；在 IM 里用 /model 改，这里也会跟着变。插件里给群聊或私聊单独改过的模型和权限不受影响。"
+        },
+        "removeProject": {
+          "confirm": "移除",
+          "cancel": "取消",
+          "aria": "从 IM 里移除「{{name}}」",
+          "title": "从 IM 里移除「{{name}}」？",
+          "description": "移除后，消息应用里不能再选它开新任务。文件、任务和侧栏里的项目都会保留，随时可以加回来。",
+          "descriptionBuddy": "移除后，消息应用里不能再选它开新任务。伙伴自己的任务和自动化照常运行，文件也会保留，随时可以加回来。",
+          "effectDefault": "它是当前的默认项目，移除后默认改为「{{chat}}」。",
+          "effectChosen": "以下位置选了这个项目：{{places}}。之后的新任务不再进这里，加回来就会恢复。",
+          "effectChosenMore": "以下位置选了这个项目：{{places}}，以及另外 {{count}} 处。之后的新任务不再进这里，加回来就会恢复。",
+          "effectTasks_one": "官方机器人有 {{count}} 个任务在这个项目里。任务会保留，但之后的消息不会再接着它们。",
+          "effectTasks_other": "官方机器人有 {{count}} 个任务在这个项目里。任务会保留，但之后的消息不会再接着它们。",
+          "effectChats": "在官方机器人或 IM 插件里单独选过它的群聊和私聊，需要重新选项目。",
+          "ownBot": "你的 {{app}} 机器人",
+          "unnamedChat": "未命名的群聊",
+          "removedTitle": "已移除的项目",
+          "restore": "加回",
+          "restoreAria": "把「{{name}}」加回来"
         },
         "binding": {
           "copyLink": "复制链接",
@@ -7982,7 +8011,8 @@
           "saveFailed": "保存失败",
           "toggleFailed": "切换失败",
           "actionFailed": "操作失败",
-          "addProjectFailed": "添加项目失败"
+          "addProjectFailed": "添加项目失败",
+          "removeProjectFailed": "移除项目失败"
         },
         "loginRequired": "需要先登录 {{appName}} 账号，连接会在登录后自动恢复。",
         "standbyHint": "本机另一 Cindy 实例正在使用 Slack 连接。关闭它后，重新打开此开关即可接管。",
@@ -16708,6 +16738,7 @@
       "permissionDenied": "没有权限读取或保存此项，修复权限后可重试。",
       "setupDeferred": "可在伙伴对话中继续登录与验证。",
       "automationInvalid": "自动化定义无法转换，尚未创建。",
+      "backgroundServiceUnsupported": "后台服务模式下暂不支持从其他应用导入伙伴",
       "itemFailed": "此项未完成，可重试或查看导入详情。",
       "chatPartial": "伙伴已创建，但部分资料未完整保存。以下项目仍需处理；其他内容和对话可以正常使用。",
       "imBotOwnerMissing": "没找到绑定用户的 ID，请到伙伴的「消息平台」页把这个机器人连上。",
@@ -20450,6 +20481,9 @@
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
+      "targetModelWindowUnverified": "无法核实目标型号的窗口大小。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
+      "remoteModelCatalogStale": "远程模型目录已过期。请选回原型号，或等目录刷新后再重试发送。",
+      "remoteModelCatalogUnchecked": "无法检查远程模型目录。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
       "piModelUnavailable": "所选模型当前不在 Pi 的模型目录中。请换个模型后重试。",
       "modelToolsUnsupported": "当前模型不支持工具调用。请切换到支持工具调用的模型后重试。",
       "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",

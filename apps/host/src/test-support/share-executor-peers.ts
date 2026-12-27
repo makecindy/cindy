@@ -98,7 +98,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
   });
   const machine = (deviceId: string): Machine => {
     const state: Machine['state'] = { starts: 0, sends: [], aborts: 0, emit: null };
-    const host = createRemoteAgentHost({
+    const host = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
       isAgentAvailable: () => true,
       async startHosted(input) {
         state.starts++;
