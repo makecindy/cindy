@@ -9,15 +9,17 @@ import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
 import { RemoteAgentRunClient, RemoteAgentPoller, remoteAgentInvoker } from '../../remote-agent/controller/runClient';
 import { PushTiming } from '../../remote-agent/controller/pushTiming';
-import { invalidateProviderMetadataContinuity, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
+import { captureProviderMetadataReadAccess, handleProviderMetadataSourcePush, invalidateProviderMetadataContinuity, invokeLiveProviderMetadata, invokeProviderMetadataContinuity, isTemporaryProviderMetadataFailure } from '../providerMetadataContinuity';
 import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../shared/controlledModelCatalog';
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
 import { PLUGIN_ENGINES_INVOKE } from '../../../shared/pluginEngines';
+import { createProviderGroupRuntime } from '../../provider-group/runtimeCore';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const declarations = source.statements.filter((node): node is ts.FunctionDeclaration =>
@@ -43,6 +45,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
     getRemoteLinkCloseEpoch: (id: string) => epochs.get(id) ?? 0,
     invokeProviderMetadataContinuity: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
+    invokeLiveProviderMetadata: (_target: string, _channel: string, _args: unknown[], read: () => unknown) => read(),
     resolveRemoteAgentTarget: (id: string) => id,
     resolveRemoteAgentTargetWhenReady: async (id: string) => id,
     assertBackgroundLinkAccepted: () => {}, snapshotSubscriptions: () => [],
@@ -616,6 +619,77 @@ it.each(['host', providerShareHostPeer('share', 'host')])('sends a live recovery
   await expect(remoteBackgroundInvoke(target, 'maker:provider:list', [], { liveProviderMetadata: true }))
     .resolves.toMatchObject({ ok: true, result: { providers: [] } });
   expect(invoke).toHaveBeenCalledTimes(1); expect(metadata).not.toHaveBeenCalled();
+});
+
+const claudeSource = { id: 'anthropic', name: 'Claude', connected: true, remoteInvocationEnabled: true,
+  auth: { method: 'oauth', native: 'claude' }, agents: ['claude-code'], models: { 'claude-code': [{ id: 'model' }] }, routing: {} };
+const claudeCatalog = (): InvokeResultPayload => ({ ok: true, result: { providers: [claudeSource],
+  providerContinuity: { stale: false, remainingMs: 60_000 } } });
+const accessEnded: InvokeResultPayload = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'access ended' } };
+const directoryChanged = () => handleProviderMetadataSourcePush({ v: 1, kind: 'push', src: 'mini', payload: { channel: 'maker:provider:changed' } });
+
+function groupDirectoryOverLink(invoke: () => Promise<InvokeResultPayload>) {
+  invalidateProviderMetadataContinuity();
+  return createProviderGroupRuntime({
+    ownerKey: () => 'owner', isBoundaryPending: () => false,
+    onSubscriptionAccountsChanged: () => () => {}, onRemotePushChannel: () => () => {},
+    remoteBackgroundInvoke: loadBackgroundInvoke({ invokeProviderMetadataContinuity, invokeLiveProviderMetadata, client: { invoke } }),
+    getRemoteLinkCloseEpoch: () => 0, captureRemoteReadAccess: captureProviderMetadataReadAccess,
+    readSubscriptionPoolUsage: async () => undefined,
+    readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
+    getReceivedShares: () => [], providerShareAccessEpoch: () => 0, receivedShareRemoved: () => false, captureCatalogAccess: null,
+    listLocalProviders: async () => [claudeSource as never], pluginGroups: null,
+    localDeviceName: () => 'here', localAppVersion: () => '1.0.0',
+    listDevices: async () => [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: null,
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }],
+    deviceLinkEndpoint: () => 'https://example.invalid', prepareGroup: async () => {},
+    readGroup: () => null, listBindings: () => ({}), readCooling: () => ({}), writeCooling: () => {},
+  }).directory;
+}
+
+it.each([
+  ['the repeated read', 1],
+  ['the final live read', 2],
+] as const)('drops a computer that refuses access during %s and lists it again once access returns', async (_stage, changes) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let refusing = false;
+  const invoke = vi.fn(async (): Promise<InvokeResultPayload> => {
+    if (refusing) return accessEnded;
+    const call = invoke.mock.calls.length;
+    if (call <= changes) directoryChanged();
+    if (call === changes + 1) await held;
+    return claudeCatalog();
+  });
+  const directory = groupDirectoryOverLink(invoke);
+  try {
+    const listing = directory.listCandidates('anthropic', null);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(changes + 1));
+    refusing = true;
+    expect(await directory.probe('mini', 'anthropic')).not.toBe('ok');
+    refusing = false;
+    const sent = invoke.mock.calls.length;
+    release();
+    expect(await listing).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(sent);
+    expect(await directory.probe('mini', 'anthropic')).toBe('ok');
+    expect(await directory.listCandidates('anthropic', null)).toMatchObject([{ agentDeviceId: 'mini' }]);
+  } finally {
+    invalidateProviderMetadataContinuity();
+  }
+});
+
+it('honours a live refusal that arrives after the directory changed', async () => {
+  invalidateProviderMetadataContinuity();
+  let refuse!: (reply: InvokeResultPayload) => void;
+  const live = invokeLiveProviderMetadata('mini', 'maker:provider:list', [], () => new Promise(resolve => { refuse = resolve; }));
+  const access = captureProviderMetadataReadAccess('mini');
+  directoryChanged();
+  expect(access()).toBe(true);
+  refuse(accessEnded);
+  await expect(live).resolves.toEqual(accessEnded);
+  expect(access()).toBe(false);
+  invalidateProviderMetadataContinuity();
 });
 
 it.each(['target resolution', 'link opening', 'online wait', 'reliable link recovery'])(

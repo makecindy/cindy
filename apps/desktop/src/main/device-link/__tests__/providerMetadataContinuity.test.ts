@@ -34,7 +34,6 @@ vi.mock('@cindy/device-link', async () => {
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
     PROVIDER_METADATA_TRUST_MS: metadata.PROVIDER_METADATA_TRUST_MS,
     REMOTE_CATALOG_FRESH_MS: metadata.REMOTE_CATALOG_FRESH_MS,
-    mayRereadInterruptedCatalog: metadata.mayRereadInterruptedCatalog,
     PROVIDER_GROUP_REMOTE_CHANNEL: group.PROVIDER_GROUP_REMOTE_CHANNEL,
     REMOTE_AGENT_CHANNEL: remoteAgent.REMOTE_AGENT_CHANNEL,
     parseProviderSharePeer: protocol.parseProviderSharePeer,
@@ -111,6 +110,18 @@ describe('source refresh during metadata admission', () => {
     });
     await expect(read('A', 'maker:provider:list', [], request)).rejects.toThrow('Metadata scope changed');
     expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    ['a group catalog read', 'maker:provider:list', [], { ownFreshness: true as const }],
+    ['a remote group view', 'provider-group:remote', [{ action: 'view' }], undefined],
+  ] as const)('keeps %s to one replacement read', async (_name, channel, args, options) => {
+    const request = vi.fn(async () => {
+      if (request.mock.calls.length <= 2) handleProviderMetadataSourcePush(push());
+      return catalog();
+    });
+    await expect(read('A', channel, [...args], request, undefined, options)).rejects.toThrow('Metadata scope changed');
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('serves joined readers from the same replacement reads', async () => {

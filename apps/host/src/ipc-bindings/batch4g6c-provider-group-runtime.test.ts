@@ -376,7 +376,7 @@ for (const denial of ['ACCESS_REVOKED', 401, 403] as const) {
   });
 }
 
-test('a refusal during a burst of directory changes ends the candidate read without asking again', async t => {
+test('a refusal while a changed directory is read again ends the candidate read without asking again', async t => {
   const f = await fixture(t);
   const answer = stampedMini();
   let release!: () => void;
@@ -387,8 +387,8 @@ test('a refusal during a burst of directory changes ends the candidate read with
   f.peers.set('mini', async (channel: string, args: unknown[]) => {
     if (channel !== 'maker:provider:list') return answer(channel, args);
     calls += 1;
-    if (calls <= 2) f.remotePush('mini', 'maker:provider:changed');
-    if (calls === 3) { parked(); await held; }
+    if (calls === 1) f.remotePush('mini', 'maker:provider:changed');
+    if (calls === 2) { parked(); await held; }
     return answer(channel, args);
   });
   const listing = f.runtime.directory.listCandidates('anthropic', null);
@@ -576,36 +576,6 @@ test('every order of a directory read outcome, a directory change and a revoke p
       });
     }
   }
-});
-
-test('a burst of directory changes still delivers the newest answer and stays bounded', async () => {
-  const h = continuityHarness();
-  let calls = 0;
-  const burst = (changes: number) => () => {
-    calls += 1;
-    if (calls <= changes) h.continuity.onPush('desk', 'maker:provider:changed');
-    return stampedReply({ providers: [`answer-${calls}`] });
-  };
-  const delivered = await h.read('maker:provider:list', burst(3)) as { ok: true; result: { providers: string[] } };
-  assert.deepEqual(delivered.result.providers, ['answer-4']);
-  calls = 0;
-  await assert.rejects(h.read('maker:get-capabilities', burst(Number.POSITIVE_INFINITY)), /Metadata scope changed/);
-  assert.equal(calls, 4);
-});
-
-test('a slow computer that keeps changing its directory gets one replacement read', async t => {
-  const h = continuityHarness();
-  let now = performance.now();
-  t.mock.method(performance, 'now', () => now);
-  let calls = 0;
-  const slow = () => {
-    calls += 1;
-    now += 30_000;
-    h.continuity.onPush('desk', 'maker:provider:changed');
-    throw Object.assign(new Error('timed out'), { code: 'INVOKE_TIMEOUT' });
-  };
-  await assert.rejects(h.read('maker:provider:list', slow), /Metadata scope changed/);
-  assert.equal(calls, 2);
 });
 
 test('a late denial over a replaced link leaves the new link\'s authority alone', async () => {

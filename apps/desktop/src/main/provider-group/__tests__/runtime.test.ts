@@ -3,7 +3,7 @@ import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeProviderGroupConfig, providerGroupSummaryForWire, type ProviderGroupConfig } from '../../../shared/providerGroup.js';
-import * as liveMetadata from '../../device-link/providerMetadataContinuity.js';
+import { handleProviderMetadataSourcePush } from '../../device-link/providerMetadataContinuity.js';
 import { PROVIDER_GROUP_PICK_QUICK_MS } from '../router.js';
 import { PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS, providerGroupMemberUsageState } from '../usage.js';
 import { createGroupContinuityExecutor } from '../continuityExecutor.js';
@@ -666,18 +666,16 @@ describe('provider group runtime quota account selection', () => {
     expect(io.catalogState).toHaveBeenCalledTimes(1);
   });
 
-  it.each([['directory change', 2], ['refusal', 1]] as const)('rereads a candidate interrupted by a %s only while access holds', async (event, reads) => {
-    liveMetadata.invalidateProviderMetadataContinuity();
+  it('rereads a candidate live after its directory changed mid-read', async () => {
     const { localId } = harness();
     io.shares.mockReturnValue([]);
     io.catalogState.mockClear();
     io.catalogState.mockImplementationOnce(async () => {
-      if (event === 'refusal') liveMetadata.invalidateProviderMetadataContinuity('mini');
-      else liveMetadata.handleProviderMetadataSourcePush({ kind: 'push', src: 'mini', payload: { channel: 'maker:provider:changed' } } as never);
+      handleProviderMetadataSourcePush({ kind: 'push', src: 'mini', payload: { channel: 'maker:provider:changed' } } as never);
       throw new Error('Metadata scope changed');
     });
-    expect(await getProviderGroupDirectory().listCandidates(localId, null)).toHaveLength(reads - 1);
-    expect(io.catalogState).toHaveBeenCalledTimes(reads);
+    expect(await getProviderGroupDirectory().listCandidates(localId, null)).toHaveLength(1);
+    expect(io.catalogState).toHaveBeenCalledTimes(2);
   });
 
   it('wires pending same-account picks through the owner runtime and actual remote handler', async () => {

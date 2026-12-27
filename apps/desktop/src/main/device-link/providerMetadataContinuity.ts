@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { CATALOG_SOURCE_PUSH_CHANNELS, MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
   readProviderMetadataContinuity,
   PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS,
-  mayRereadInterruptedCatalog,
   type Envelope, type InvokeResultPayload, type MetadataContinuityScope } from '@cindy/device-link';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -31,6 +30,9 @@ const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
 const FRESH_WINDOW_CHANNELS = new Set<string>([
   'maker:provider:list', 'maker:get-capabilities', 'maker:list-available-agents',
 ]);
+
+const CATALOG_CHANGE_BURST_MS = 15_000;
+const CATALOG_CHANGE_BURST_REREADS = 3;
 
 interface ResolvedMetadataRead {
   target: string;
@@ -520,7 +522,44 @@ export function captureProviderMetadataContinuityScope(target: string): () => bo
 }
 
 export function captureProviderMetadataReadAccess(target: string): () => boolean {
-  return scope(() => true, target, { ignoreSourceChanges: true, ignoreReconnects: true }).current;
+  return readAccessScope(target).current;
+}
+
+function readAccessScope(target: string, hostTarget?: string): MetadataContinuityScope {
+  return scope(() => true, target, { liveFallback: true, ignoreSourceChanges: true, ignoreReconnects: true,
+    ...(hostTarget ? { hostTarget } : {}) });
+}
+
+function metadataResourceKey(target: string, channel: string, args: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify([target, channel, args])).digest('hex');
+}
+
+export async function invokeLiveProviderMetadata(
+  target: string, channel: string, args: unknown[], request: () => Promise<InvokeResultPayload>,
+): Promise<InvokeResultPayload> {
+  const resolved = resolveMetadataRead(target, channel, args);
+  if (!resolved) return request();
+  const access = readAccessScope(resolved.target, resolved.hostTarget);
+  const resource = metadataResourceKey(target, channel, args);
+  const settleFailure = (error: unknown): void => {
+    if (isProviderMetadataDenial(error) && access.current()) notifyTargetDenial(resolved.target, resource);
+  };
+  let result: InvokeResultPayload;
+  try {
+    result = await request();
+  } catch (error) {
+    settleFailure(error);
+    throw error;
+  }
+  if (!result.ok) {
+    settleFailure(result.error);
+    return result;
+  }
+  if (!access.current()) throw new Error('Metadata scope changed');
+  if (!readProviderMetadataContinuity(result.result)?.stale) {
+    clearDenialMark(resolved.target, resource, resolved.channel, result.result);
+  }
+  return result;
 }
 
 export interface ProviderMetadataReadOptions {
@@ -547,6 +586,8 @@ export async function invokeProviderMetadataContinuity(
   const connectionVersion = () => (targetGenerations.get(resolved.target)?.connection ?? 0)
     + (resolved.hostTarget ? targetGenerations.get(resolved.hostTarget)?.connection ?? 0 : 0);
   const captured = scopeFacts(resolved.target, resolved.hostTarget);
+  const burstRereads = options?.ownFreshness || resolved.channel === PROVIDER_GROUP_REMOTE_CHANNEL
+    ? 1 : CATALOG_CHANGE_BURST_REREADS;
   const startedAt = performance.now();
   let interruptions = 0;
   for (;;) {
@@ -562,7 +603,8 @@ export async function invokeProviderMetadataContinuity(
       const reconnected = connectionVersion() !== originalConnection;
       if (sourceChanged || interruptions > 1) interruptions += 1;
       if (!permissionScope.current() || !(sourceChanged || reconnected)
-        || !mayRereadInterruptedCatalog(interruptions, performance.now() - startedAt)) {
+        || (interruptions > 1 && (interruptions > burstRereads
+          || performance.now() - startedAt >= CATALOG_CHANGE_BURST_MS))) {
         logScopeChange(resolved.target, resolved.channel, captured, allowed, resolved.hostTarget);
         throw error;
       }
@@ -628,7 +670,7 @@ async function readProviderMetadataOnce(
   options?: ProviderMetadataReadOptions,
 ): Promise<InvokeResultPayload> {
   const { target, hostTarget, channel, freshEligible } = resolved;
-  const resource = createHash('sha256').update(JSON.stringify([wireTarget, wireChannel, args])).digest('hex');
+  const resource = metadataResourceKey(wireTarget, wireChannel, args);
   const capturedScope = scope(allowed, target, {
     liveFallback: true,
     ...(hostTarget ? { hostTarget } : {}),
