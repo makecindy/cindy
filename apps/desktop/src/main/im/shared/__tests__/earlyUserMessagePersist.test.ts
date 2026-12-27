@@ -512,3 +512,12 @@ describe('messageHandler fallback error localization', () => {
     expect(h.sendText.mock.calls[0]![1]).toBe(slackUi.agent.sendInternalError('unexpected crash'));
   });
 });
+
+it('preserves the private root before Feishu assigns a thread id', async () => {
+  const h = wire({ withPrepare: true });
+  const scopeKey = 'feishu-root:om_root:oc_chat';
+  h.deliver(makeEvent({ senderId: 'ou_owner', scopeKey, messageId: 'om_root' }));
+  await vi.waitFor(() => expect(h.runAgentTurn).toHaveBeenCalled());
+  expect(h.persistEarly).toHaveBeenCalledWith(expect.objectContaining({ userId: 'ou_owner', scopeKey }));
+  expect(turnArgs(h.runAgentTurn)).toMatchObject({ userId: 'ou_owner', scopeKey });
+});

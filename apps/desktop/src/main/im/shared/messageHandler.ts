@@ -69,6 +69,8 @@ export function createMessageHandler(
   const log = createLogger(`im:${channel}:msg`);
 
   const userLocks = new Map<string, Promise<void>>();
+  const isPrivateRoot = (event: IMMessageEvent) =>
+    channel === 'feishu' && event.scopeKey?.startsWith('feishu-root:');
 
   async function ackProcessingEarly(
     im: TextChannelIM,
@@ -119,13 +121,18 @@ export function createMessageHandler(
       }
     }
 
+    const privateRoot = isPrivateRoot(event);
     if (event.replyThread) {
-      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.replyThread.rootMessageId };
+      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') || privateRoot ? event.scopeKey : event.replyThread.rootMessageId };
     }
     let notificationSessionId: string | undefined;
     if (event.replyThread && adapter.resolveNotificationReply) {
       try {
         notificationSessionId = (await adapter.resolveNotificationReply(event)) ?? undefined;
+        if (notificationSessionId && privateRoot) {
+          const { rootMessageId, threadId } = event.replyThread;
+          event = { ...event, scopeKey: ['feishu-topic', rootMessageId, threadId, event.chatId].join(':') };
+        }
       } catch (error) {
         if (isImAccountScopeClosedError(error)) throw error;
         log.warn('notification reply route unavailable');
@@ -140,6 +147,7 @@ export function createMessageHandler(
       }
     }
 
+    const turnScope = event.replyThread || privateRoot || threadScoped ? event.scopeKey : undefined;
     const blockedByControl = threadScoped
       ? isInControl(event.contextId, event.senderId) &&
         (!event.threadTs || event.threadTs === getControlScope(event.contextId, event.senderId))
@@ -183,7 +191,7 @@ export function createMessageHandler(
         const result = await turnRunner.stopActiveTurn({
           botContextId: event.contextId,
           userId: event.senderId,
-          scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+          scopeKey: turnScope,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
         reply = result.stopped || droppedExternal > 0
@@ -242,7 +250,7 @@ export function createMessageHandler(
         await slash.handleSlashCommand(event.text, {
           botContextId: event.contextId,
           userId: event.senderId,
-          ...(event.replyThread && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
+          ...((event.replyThread || privateRoot) && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
           ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
           consumePendingOpener: sink,
         });
@@ -387,7 +395,7 @@ export function createMessageHandler(
             (await turnRunner.persistInboundUserMessageEarly?.({
               botContextId: event.contextId,
               userId: event.senderId,
-              scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+              scopeKey: turnScope,
               text: event.text,
               attachments: event.attachments,
               requesterIsOwner,
@@ -515,7 +523,7 @@ export function createMessageHandler(
           : {}),
         attachments: event.attachments,
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
-        scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
+        scopeKey: turnScope,
         trackBackgroundTask: (operation) => {
           void runInbound(channel, check => runInImAccountGeneration(accountGeneration, () => {
             if (check) {
@@ -616,7 +624,7 @@ export function createMessageHandler(
         event.delivery?.accept();
         return answer().catch(() => log.warn('IM question reply failed'));
       }
-      const key = `${event.contextId}:${event.senderId}:${threadScoped ? (event.scopeKey ?? '') : ''}`;
+      const key = `${event.contextId}:${event.senderId}:${(threadScoped || isPrivateRoot(event)) ? (event.scopeKey ?? '') : ''}`;
       const prev = userLocks.get(key) ?? Promise.resolve();
       const process = () => prev
         .catch(() => {

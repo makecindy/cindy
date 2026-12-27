@@ -842,7 +842,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 filePath: attachmentPath,
                 encoding: 'base64',
               }));
-              if (!result || isCancelled(item)) {
+              if (!result || isCancelled(item) || !getAttachmentDestination(operationScope).active) {
                 cleanupStagedChatAttachmentFiles([{ path: stagedAttachmentPath ?? '' }]);
                 continue;
               }
@@ -854,21 +854,18 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
                 clearPending(item);
                 continue;
               }
-              if (
-                imageCacheKey && result.data && !result.truncated &&
-                isDataOwnerGenerationCurrent(operationScope.dataOwner)
-              ) {
+              if (imageCacheKey && result.data && !result.truncated) {
                 let stage: 'decode' | 'cache' = 'decode';
                 try {
                   const buffer = base64ToUint8Array(result.data);
                   if (buffer.byteLength > 0 && buffer.byteLength === result.size) {
                     stage = 'cache';
-                    cached = await window.electronAPI.cacheImageFromBuffer({
+                    cached = await waitForFile(pendingFile(item), window.electronAPI.cacheImageFromBuffer({
                       sessionId: imageCacheKey,
                       buffer,
                       mimeType: item.mimeType,
                       suggestedName: item.name,
-                    });
+                    }), late => cleanupRemovedCachedImage(late ?? undefined)) ?? null;
                   }
                 } catch (err) {
                   log.warn('cacheImageFromBuffer fallback failed', {
@@ -945,7 +942,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       });
       settleUserAddedAttachments(operationScope, ready, pluginSources, onBeforeCommit);
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const readClipboardImage = useCallback(
@@ -972,7 +969,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const name = `clipboard-${timestamp}${ext}`;
 
         let cached: { url: string } | null = null;
-        if (imageCacheKey) {
+        const attempts = operationScope.sessionId ? 2 : 1;
+        for (let attempt = 1; imageCacheKey && attempt <= attempts; attempt++) {
+          if (!pendingRef.current.has(imageId) || !getAttachmentDestination(operationScope).active) return;
           try {
             cached = await window.electronAPI.cacheImageFromBuffer({
               sessionId: imageCacheKey,
@@ -980,9 +979,9 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
               mimeType,
               suggestedName: name,
             });
+            if (cached?.url) break;
           } catch (err) {
-            log.warn('cacheImageFromBuffer failed:', err);
-            cached = null;
+            log.warn('cacheImageFromBuffer failed', { attempt, code: safeAttachmentRecoveryErrorCode(err) });
           }
         }
 
@@ -1020,7 +1019,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         ]);
       }
     },
-    [registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
+    [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
   const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {

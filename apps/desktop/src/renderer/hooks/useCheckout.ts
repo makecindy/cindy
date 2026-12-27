@@ -102,6 +102,7 @@ export function useCheckout(
     };
   }, [key, dismissError, scope]);
   const serial = useRef(0);
+  const intent = useRef(0);
   const invoke = useCallback(
     async (req: CheckoutRequest): Promise<CheckoutReply> =>
       deviceId
@@ -126,25 +127,28 @@ export function useCheckout(
     },
     [key, t, update, dismissError, isCurrent],
   );
-  const refresh = useCallback(
-    async (branch?: string) => {
+  const read = useCallback(
+    async (branch: string | undefined, forAction: boolean) => {
       if (!isCurrent() || !repo || !supported || active.current) return;
       const request = ++serial.current;
+      const action = forAction ? ++intent.current : undefined;
+      const superseded = () => request !== serial.current && action !== intent.current;
       try {
         const reply = await invoke({ action: 'status', baseRepo: repo, branch });
-        if ('status' in reply && isCurrent() && request === serial.current) {
-          update({ status: reply.status, error: undefined });
+        if ('status' in reply && isCurrent() && !superseded()) {
+          if (request === serial.current) update({ status: reply.status, error: undefined });
           return reply.status;
         }
       } catch (error) {
-        if (request === serial.current) {
-          update({ status: undefined });
+        if (!superseded()) {
+          if (request === serial.current) update({ status: undefined });
           reportError(resolveCheckoutErrorCode(error));
         }
       }
     },
     [repo, supported, invoke, key, update, reportError, isCurrent],
   );
+  const refresh = useCallback((branch?: string) => read(branch, false), [read]);
   useEffect(() => {
     void refresh();
     const focus = () => {
@@ -241,6 +245,7 @@ export function useCheckout(
       active.current = true;
       onBusyChange?.(true);
       ++serial.current;
+      ++intent.current;
       update({ busy: true, error: undefined });
       try {
         let reply: CheckoutReply | undefined;
@@ -382,7 +387,7 @@ export function useCheckout(
       onBusyChange?.(true);
       update({ busy: true });
       try {
-        const status = await refresh(branch);
+        const status = await read(branch, true);
         if (!status || !isCurrent()) return;
         if (status.blocked) {
           if (
@@ -404,7 +409,7 @@ export function useCheckout(
         update({ busy: false });
       }
     },
-    [refresh, key, update, performSwitch, onBusyChange, reportError, dismissError, isCurrent],
+    [read, key, update, performSwitch, onBusyChange, reportError, dismissError, isCurrent],
   );
   const undo = useCallback(
     async (expectedReceiptId?: string) => {
@@ -419,7 +424,7 @@ export function useCheckout(
         return;
       }
       if (!matches()) {
-        if (!(await refresh())) return;
+        if (!(await read(undefined, true))) return;
         if (!matches()) {
           reportError('undoUnavailable');
           return;
@@ -440,7 +445,7 @@ export function useCheckout(
         if (!reply.blocked) toast.success(t('newChat.checkout.undone'));
       }
     },
-    [repo, key, mutate, update, t, refresh, reportError, dismissError, isCurrent],
+    [repo, key, mutate, update, t, read, reportError, dismissError, isCurrent],
   );
   const restore = useCallback(
     async (stashId: string) => {
@@ -452,7 +457,7 @@ export function useCheckout(
         return;
       }
       if (!status || !status.stashes.some((stash) => stash.id === stashId)) {
-        status = await refresh();
+        status = await read(undefined, true);
         if (!status) return;
         if (!status.stashes.some((stash) => stash.id === stashId)) {
           reportError('savedMissing');
@@ -468,7 +473,7 @@ export function useCheckout(
       });
       if (reply && !reply.blocked) toast.success(t('newChat.checkout.restored'));
     },
-    [repo, key, mutate, t, refresh, reportError, dismissError, isCurrent],
+    [repo, key, mutate, t, read, reportError, dismissError, isCurrent],
   );
   actions.current = { undo, restore };
   const status = state.key === key ? state.status : undefined;

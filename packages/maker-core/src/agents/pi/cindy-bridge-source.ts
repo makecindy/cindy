@@ -4914,7 +4914,7 @@ function lunaChatToolPayload(payload, model) {
   if (model?.api !== 'openai-completions' || !Array.isArray(payload?.tools)
       || typeof payload.reasoning_effort !== 'string' || !payload.reasoning_effort || payload.reasoning_effort === 'none') return payload;
   const id = payload.model ?? model.id;
-  if (typeof id !== 'string' || !/(^|\/)gpt-6-luna(?:\[1m\])?$/.test(id)
+  if (typeof id !== 'string' || !/(^|[/.])gpt-6-luna(?:\[1m\])?$/i.test(id)
       || !payload.tools.some(tool => tool?.type === 'function')) return payload;
   return { ...payload, reasoning_effort: 'none' };
 }
