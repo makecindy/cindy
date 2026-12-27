@@ -550,6 +550,14 @@ export class AgentNetWebRtcOverlay {
     this.cleanupPeer(peer, false);
   }
 
+  private interruptedRetryAt(peer: PeerRtcState, nowMs: number): number | null {
+    if (!peer.attempt) return null;
+    if (peer.runtimeFailures > 0) return nowMs + this.computeRuntimeRetryDelayMs(peer.runtimeFailures);
+    if (peer.failures > 0) return nowMs + this.computeFailureRetryDelayMs(peer.failures, '');
+    if (peer.slowerFailures > 0) return nowMs + this.computeSlowerRetryDelayMs(peer.slowerFailures);
+    return null;
+  }
+
   private rememberRetry(peer: PeerRtcState): void {
     const {
       deviceId, failures, slowerFailures, runtimeFailures, negotiationFailures, directPreferred,
@@ -558,8 +566,7 @@ export class AgentNetWebRtcOverlay {
     this.detachedRetries.delete(deviceId);
     if (this.options.role !== 'initiator') return;
     const nowMs = this.now();
-    const pendingRetryAt = peer.retryAt
-      ?? (peer.attempt && failures ? nowMs + this.computeFailureRetryDelayMs(failures, '') : null);
+    const pendingRetryAt = peer.retryAt ?? this.interruptedRetryAt(peer, nowMs);
     const hasRetry = (failures > 0 || slowerFailures > 0 || runtimeFailures > 0)
       && pendingRetryAt !== null && pendingRetryAt > nowMs;
     const hasRelayTls = icePolicyMode === 'relay-tls' && relayTlsUntil !== null && relayTlsUntil > nowMs;
@@ -1595,14 +1602,20 @@ export class AgentNetWebRtcOverlay {
     );
   }
 
+  private computeRuntimeRetryDelayMs(runtimeFailures: number): number {
+    return Math.min(INITIAL_RETRY_MAX_MS, this.computeFailureRetryDelayMs(runtimeFailures, ''));
+  }
+
+  private computeSlowerRetryDelayMs(slowerFailures: number): number {
+    const cap = Math.max(this.slowerRetryMs, this.retryMaxMs);
+    return Math.min(cap, this.slowerRetryMs * (2 ** Math.min(slowerFailures - 1, 20)));
+  }
+
   private scheduleSlowerRetry(peer: PeerRtcState): void {
     peer.failures = 0;
     peer.runtimeFailures = 0;
     peer.slowerFailures += 1;
-    const cap = Math.max(this.slowerRetryMs, this.retryMaxMs);
-    const delay = this.jitterLongRetry(
-      Math.min(cap, this.slowerRetryMs * (2 ** Math.min(peer.slowerFailures - 1, 20))),
-    );
+    const delay = this.jitterLongRetry(this.computeSlowerRetryDelayMs(peer.slowerFailures));
     this.logRetry(peer, 'slower-than-relay', peer.slowerFailures, delay);
     this.scheduleRetry(peer, delay);
   }
@@ -1626,8 +1639,9 @@ export class AgentNetWebRtcOverlay {
         peer.runtimeFailures = 0;
       }
       const failures = runtimeLimited ? peer.runtimeFailures : peer.failures;
-      const nominal = this.computeFailureRetryDelayMs(failures, reason);
-      const delay = runtimeLimited ? Math.min(INITIAL_RETRY_MAX_MS, nominal) : this.jitterLongRetry(nominal);
+      const delay = runtimeLimited
+        ? this.computeRuntimeRetryDelayMs(failures)
+        : this.jitterLongRetry(this.computeFailureRetryDelayMs(failures, reason));
       this.logRetry(peer, reason, failures, delay);
       this.scheduleRetry(peer, delay);
     }

@@ -145,7 +145,7 @@ function createRejectedOfferFixture(beforeCreate?: (events: AgentNetRtcSessionEv
     },
   });
   const attempts = new Map<string, number[]>();
-  const attach = (deviceId: string, reason?: 'capacity') => {
+  const attach = (deviceId: string, reason?: 'capacity' | 'pending') => {
     const port: AgentNetRtcPeerPort = {
       sendControl(message) {
         const signal = parseAgentNetRtcSignal(message.rtcSignal);
@@ -153,6 +153,7 @@ function createRejectedOfferFixture(beforeCreate?: (events: AgentNetRtcSessionEv
         const times = attempts.get(deviceId) ?? [];
         times.push(Date.now());
         attempts.set(deviceId, times);
+        if (reason === 'pending') return;
         queueMicrotask(() => overlay.onControl(deviceId, {
           rtcSignal: { v: 1, id: signal.id, action: 'close', reason },
         }, port));
@@ -297,9 +298,7 @@ it('keeps a device cooldown through control replacement and wakes on real change
   }
 });
 
-it('backs off repeated slower-than-relay rejections and keeps cooldown across control replacement', async () => {
-  vi.useFakeTimers();
-  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+function createSlowerThanRelayFixture() {
   const pair = createLinkedRtcRuntimes({ oneWayDelayMs: 100 });
   const initiator = new AgentNetWebRtcOverlay({
     runtime: pair.initiatorRuntime,
@@ -332,6 +331,13 @@ it('backs off repeated slower-than-relay rejections and keeps cooldown across co
     initiator.attachPeer('slower-peer', initPort);
     responder.attachPeer('slower-peer', respPort);
   };
+  return { initiator, responder, attachBoth, offerTimes };
+}
+
+it('backs off repeated slower-than-relay rejections and keeps cooldown across control replacement', async () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const { initiator, responder, attachBoth, offerTimes } = createSlowerThanRelayFixture();
   try {
     attachBoth();
     await vi.advanceTimersByTimeAsync(1_000);
@@ -367,6 +373,68 @@ it('backs off repeated slower-than-relay rejections and keeps cooldown across co
     initiator.close();
     responder.close();
     random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('keeps the slow-path deadline when replacing control during an in-flight retry', async () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const { initiator, responder, attachBoth, offerTimes } = createSlowerThanRelayFixture();
+  try {
+    attachBoth();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      expect(offerTimes).toHaveLength(attempt);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersToNextTimerAsync();
+    }
+    expect(offerTimes).toHaveLength(7);
+    attachBoth();
+    await vi.advanceTimersByTimeAsync(899_999);
+    expect(offerTimes).toHaveLength(7);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offerTimes).toHaveLength(8);
+    await vi.advanceTimersByTimeAsync(810_000);
+    expect(offerTimes).toHaveLength(8);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(offerTimes).toHaveLength(9);
+  } finally {
+    initiator.close();
+    responder.close();
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])('keeps the capacity deadline during an in-flight retry (prior negotiation failure: %s)', async priorFailure => {
+  vi.useFakeTimers();
+  const { overlay, attach, offers } = createRejectedOfferFixture();
+  try {
+    if (priorFailure) {
+      attach('phone');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    attach('phone', 'capacity');
+    if (priorFailure) await vi.advanceTimersByTimeAsync(5_000);
+    for (const delay of [5_000, 10_000, 20_000, 40_000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    const rejections = priorFailure ? 6 : 5;
+    expect(offers('phone')).toHaveLength(rejections);
+    attach('phone', 'pending');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(offers('phone')).toHaveLength(rejections + 1);
+
+    attach('phone', 'capacity');
+    for (const count of [rejections + 1, rejections + 2]) {
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(offers('phone')).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(offers('phone')).toHaveLength(count + 1);
+    }
+  } finally {
+    overlay.close();
     vi.useRealTimers();
   }
 });
