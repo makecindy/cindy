@@ -31,6 +31,7 @@ import {
   queueMobileOfflineInboxComplete, queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent, clearAllMobileOfflineInboxIntents,
   replayMobileOfflineInboxIntentsForDevice, __testing as inboxTesting,
 } from '@/session/offlineInboxIntents';
+import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
 import { projectSessionWithOfflineInboxIntent } from '@cindy/maker-shared/offline-inbox-intent';
 import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
@@ -3211,6 +3212,208 @@ describe('online actions after an offline inbox decision', () => {
     if (mode === 'unchanged') expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { status: 'archived' });
     else expect(patchMeta).not.toHaveBeenCalled();
     expect(getMobileOfflineInboxIntent('host', id)).toBeUndefined();
+  });
+
+  describe('reminder baseline while an online change awaits its reply', () => {
+    const id = 'baseline-task';
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    const read = () => remoteSessionStore.getSessions().find(item => item.id === id)!;
+    const queued = () => getMobileOfflineInboxIntent('host', id);
+    const lost = () => Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' });
+    const rejected = () => new Error('UNSUPPORTED_CAPABILITY');
+
+    function setup(snoozedAt = at(-60_000)) {
+      const original = { ...row, id, title: 'Baseline', pinnedAt: null, snoozedAt, snoozedUntil: at(86_400_000) };
+      remoteSessionStore.upsertDeviceSession('host', 'Computer', original);
+      const net = { offline: false };
+      function Probe() {
+        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId: scope[0], inboxMode: true, isDeviceOffline: () => net.offline });
+        return null;
+      }
+      act(() => root.render(createElement(Probe)));
+      return { original, net };
+    }
+    function reply() {
+      const pendingReply = Promise.withResolvers<RemoteSession>();
+      mocks.invoke.mockImplementationOnce(() => pendingReply.promise);
+      return pendingReply;
+    }
+    const wake = () => act(async () => { actions.sessionSwipeControls.onSnooze?.(read()); });
+    async function reschedule(until: string) {
+      act(() => actions.sessionSwipeControls.onSnooze?.({ ...read(), snoozedUntil: null, snoozedAt: null }));
+      act(() => actions.confirmSnooze(until));
+      await act(async () => actions.handleSnoozeClosed());
+    }
+    async function loseReply(pendingReply: ReturnType<typeof reply>) {
+      await act(async () => { pendingReply.reject(lost()); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    }
+    const expectSent = (snoozedUntil: string) => expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { snoozedUntil });
+
+    it('keeps an offline reschedule made while a wake that is then rejected was pending', async () => {
+      const { original, net } = setup();
+      const waking = reply();
+      await wake();
+      net.offline = true;
+      const until = at(172_800_000);
+      await reschedule(until);
+      await act(async () => { waking.reject(rejected()); });
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('keeps a reschedule queued after both the wake and the reschedule lost their replies', async () => {
+      const { original } = setup();
+      const waking = reply();
+      const changing = reply();
+      await wake();
+      const until = at(172_800_000);
+      await reschedule(until);
+      vi.useFakeTimers();
+      try {
+        mocks.invoke.mockRejectedValue(lost());
+        await loseReply(waking);
+        await loseReply(changing);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(queued()?.basedOnSnoozedAt).toBe(original.snoozedAt);
+      expect(read().snoozedAt).toBe(original.snoozedAt);
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('does not use the phone clock as the baseline when the computer clock is two minutes ahead', async () => {
+      const { original, net } = setup(at(60_000));
+      const changing = reply();
+      await reschedule(at(172_800_000));
+      net.offline = true;
+      const until = at(259_200_000);
+      await reschedule(until);
+      await act(async () => { changing.reject(rejected()); });
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('moves the baseline forward when an earlier reschedule is accepted', async () => {
+      const { original, net } = setup(at(60_000));
+      const first = reply();
+      const second = reply();
+      const firstUntil = at(172_800_000);
+      await reschedule(firstUntil);
+      await reschedule(at(200_000_000));
+      const accepted = { ...original, snoozedAt: at(120_000), snoozedUntil: firstUntil };
+      await act(async () => { first.resolve(accepted); });
+      net.offline = true;
+      const until = at(259_200_000);
+      await reschedule(until);
+      await act(async () => { second.reject(rejected()); });
+      await replay(accepted);
+      expectSent(until);
+    });
+
+    it.each(['reschedule', 'complete'] as const)(
+      'keeps an offline %s when the computer stamped a lost reschedule 200 ms after the phone did', async (kind) => {
+        const { original, net } = setup();
+        const first = reply();
+        const second = reply();
+        const firstUntil = at(172_800_000);
+        vi.useFakeTimers();
+        try {
+          await reschedule(firstUntil);
+          const applied = { ...original, snoozedAt: at(200), snoozedUntil: firstUntil };
+          await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+          await reschedule(at(200_000_000));
+          await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+          await loseReply(first);
+          net.offline = true;
+          const until = at(259_200_000);
+          if (kind === 'reschedule') await reschedule(until);
+          else await act(async () => { actions.sessionSwipeControls.onComplete?.(read()); });
+          expect(queued()?.kind).toBe(kind === 'reschedule' ? 'snooze' : 'complete');
+          await replay(applied);
+          if (kind === 'reschedule') expectSent(until);
+          else expect(patchMeta).toHaveBeenCalledExactlyOnceWith('host', id, { status: 'archived' });
+          expect(queued()).toBeUndefined();
+        } finally {
+          await act(async () => { second.reject(rejected()); });
+          vi.useRealTimers();
+        }
+      });
+
+    it.each([
+      ['had reached the computer', true, -60_000],
+      ['never arrived at a computer whose clock is ahead', false, 60_000],
+    ] as const)('keeps the offline reschedule when an earlier one that lost its reply %s', async (_case, arrived, offset) => {
+      const { original, net } = setup(at(offset));
+      const first = reply();
+      const second = reply();
+      const firstUntil = at(172_800_000);
+      vi.useFakeTimers();
+      try {
+        await reschedule(firstUntil);
+        const applied = { ...original, snoozedAt: read().snoozedAt, snoozedUntil: firstUntil };
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        await reschedule(at(200_000_000));
+        await loseReply(first);
+        net.offline = true;
+        const until = at(259_200_000);
+        await reschedule(until);
+        await replay(arrived ? applied : original);
+        expectSent(until);
+      } finally {
+        await act(async () => { second.reject(rejected()); });
+        vi.useRealTimers();
+      }
+    });
+
+    it('still drops the phone change when the computer set a newer reminder', async () => {
+      const { original, net } = setup();
+      const changing = reply();
+      await reschedule(at(172_800_000));
+      net.offline = true;
+      await reschedule(at(259_200_000));
+      await act(async () => { changing.reject(rejected()); });
+      await replay({ ...original, snoozedAt: at(1_000), snoozedUntil: at(300_000_000) });
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(queued()).toBeUndefined();
+    });
+
+    it('sends one offline reschedule unchanged when nothing is awaiting a reply', async () => {
+      const { original, net } = setup();
+      net.offline = true;
+      const until = at(172_800_000);
+      await reschedule(until);
+      expect(mocks.invoke).not.toHaveBeenCalled();
+      expect(queued()?.basedOnSnoozedAt).toBe(original.snoozedAt);
+      await replay(original);
+      expectSent(until);
+    });
+
+    it('logs a failed cleanup of the offline record once, without the storage error', async () => {
+      const { net } = setup();
+      net.offline = true;
+      await reschedule(at(172_800_000));
+      net.offline = false;
+      mocks.invoke.mockImplementation(async (_device, _channel, args) => ({ ...read(), ...(args as [string, object])[1] }));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const write = vi.spyOn(AsyncStorage, 'setItem').mockRejectedValue(new Error('private-storage-detail'));
+      const erase = vi.spyOn(AsyncStorage, 'removeItem').mockRejectedValue(new Error('private-storage-detail'));
+      try {
+        await reschedule(at(200_000_000));
+        net.offline = true;
+        write.mockResolvedValueOnce(undefined);
+        await reschedule(at(210_000_000));
+        net.offline = false;
+        await reschedule(at(220_000_000));
+        expect(notifyCacheWriteFailure).toHaveBeenCalledTimes(2);
+        expect(warn.mock.calls).toEqual([['[offline-inbox] replay', { phase: 'clear-superseded-intent', code: 'STORAGE_WRITE_FAILED' }]]);
+      } finally {
+        warn.mockRestore();
+        write.mockRestore();
+        erase.mockRestore();
+      }
+    });
   });
 
   it('checks for a computer reminder received during archive preflight', async () => {
