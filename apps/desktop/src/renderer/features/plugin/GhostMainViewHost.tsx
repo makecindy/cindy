@@ -12,6 +12,7 @@ import {
 import { WINDOW_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useSingleInstanceViewGuard } from '@/features/right-sidebar/pluginPlacement';
 import { useMacFullscreen } from '@/hooks/useMacFullscreen';
+import { usePaneAtWindowLeft, usePaneAtWindowTop } from '@/layout/panePlacement';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 
 export function GhostMainViewHost() {
@@ -25,6 +26,8 @@ export function GhostMainViewHost() {
   );
   const isContentHeaderHidden = useIsContentHeaderHidden();
   const { isFullscreen } = useMacFullscreen();
+  const atLeft = usePaneAtWindowLeft();
+  const atTop = usePaneAtWindowTop();
   useSingleInstanceViewGuard(item?.installedGhost ?? null);
 
   useEffect(() => {
@@ -50,7 +53,11 @@ export function GhostMainViewHost() {
           aria-hidden="true"
           data-testid="ghost-main-view-drag-band"
           className="shrink-0"
-          style={{ height: CONTENT_HEADER_HEIGHT_PX, ...WINDOW_DRAG_STYLE }}
+          style={{
+            height: CONTENT_HEADER_HEIGHT_PX,
+            marginLeft: atLeft && atTop ? 'var(--docked-sidebar-chrome-overlap, 0px)' : undefined,
+            ...WINDOW_DRAG_STYLE,
+          }}
         />
       )}
       {broken ? (

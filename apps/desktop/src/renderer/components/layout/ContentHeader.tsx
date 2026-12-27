@@ -39,6 +39,7 @@ interface ContentHeaderProps {
   sidebarWidth?: number;
   rightSidebarAvailable: boolean;
   hidden: boolean;
+  contentHasDragBand?: boolean;
   trailing?: ReactNode;
 }
 
@@ -49,6 +50,7 @@ export function ContentHeader({
   sidebarWidth,
   rightSidebarAvailable,
   hidden,
+  contentHasDragBand,
   trailing,
 }: ContentHeaderProps) {
   const { isMac, isFullscreen } = useMacFullscreen();
@@ -69,7 +71,7 @@ export function ContentHeader({
   const isInvisibleChrome = !sidebarVisible && !showCollapsedActions;
 
   if (hidden) {
-    return atLeft && atTop ? (
+    return !contentHasDragBand && atLeft && atTop ? (
       <div aria-hidden className="shrink-0" style={{
         height: `calc(${CONTENT_HEADER_HEIGHT_PX}px * sign(var(--docked-sidebar-chrome-overlap, 0px)))`,
       }} />
@@ -138,6 +140,7 @@ export function ContentHeaderSlot({
   isSidebarRail,
   sidebarWidth,
   rightSidebarAvailable,
+  contentHasDragBand,
   trailing,
   children,
 }: Omit<ContentHeaderProps, 'hidden'> & { children: ReactNode }) {
@@ -150,6 +153,7 @@ export function ContentHeaderSlot({
         isSidebarRail={isSidebarRail}
         sidebarWidth={sidebarWidth}
         rightSidebarAvailable={rightSidebarAvailable}
+        contentHasDragBand={contentHasDragBand}
         hidden={hidden}
         trailing={trailing}
       />

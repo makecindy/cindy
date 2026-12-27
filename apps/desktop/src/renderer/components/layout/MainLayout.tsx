@@ -2323,6 +2323,7 @@ function MainLayoutContent() {
                 }}
               >
                 <ContentHeaderSlot
+                  contentHasDragBand={contentFeatureKey === 'apps'}
                   sidebarVisible={!isSettingsRoute && !isSidebarCollapsed && !isRailMode}
                   showCollapsedActions={!isSettingsRoute && (isSidebarCollapsed || isRailMode)}
                   isSidebarRail={hasRailChromeActions && !rightSidebarOwnsRailChromeActions}

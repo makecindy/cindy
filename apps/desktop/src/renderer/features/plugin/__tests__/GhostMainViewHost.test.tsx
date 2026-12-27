@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { CONTENT_HEADER_HEIGHT_PX, ContentHeaderSlot } from '@/components/layout/ContentHeader';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
+import { PaneAtWindowLeftProvider, PaneAtWindowTopProvider } from '@/layout/panePlacement';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -80,6 +81,7 @@ function HeaderSlotView({
         showCollapsedActions={!sidebarVisible}
         isSidebarRail={isSidebarRail}
         rightSidebarAvailable={rightSidebarAvailable}
+        contentHasDragBand
       >
         <GhostMainViewHost />
       </ContentHeaderSlot>
@@ -149,6 +151,28 @@ describe('GhostMainViewHost', () => {
     render(<GhostMainViewHost />);
     expect(screen.getByTestId('webview').textContent).toBe('main-view.html');
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reserves one draggable row when a narrow docked sidebar overlaps the window controls', () => {
+    const { container } = renderInHeaderSlot();
+    const band = screen.getByTestId('ghost-main-view-drag-band');
+    expect(container.firstElementChild?.contains(band)).toBe(true);
+    expect(band.style.marginLeft).toBe('var(--docked-sidebar-chrome-overlap, 0px)');
+    expect(band.nextElementSibling).toBe(screen.getByTestId('webview'));
+  });
+
+  it.each([
+    { atLeft: false, atTop: true },
+    { atLeft: true, atTop: false },
+  ])('keeps the full drag width away from the window controls ($atLeft, $atTop)', ({ atLeft, atTop }) => {
+    render(
+      <PaneAtWindowLeftProvider value={atLeft}>
+        <PaneAtWindowTopProvider value={atTop}>
+          <HeaderSlotView />
+        </PaneAtWindowTopProvider>
+      </PaneAtWindowLeftProvider>,
+    );
+    expect(screen.getByTestId('ghost-main-view-drag-band').style.marginLeft).toBe('');
   });
 
   it.each([
