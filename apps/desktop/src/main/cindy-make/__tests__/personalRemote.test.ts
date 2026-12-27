@@ -315,6 +315,14 @@ describe('classifyRemoteGitError', () => {
       'network',
     ],
     [{ stderr: 'error: RPC failed; HTTP 200 curl 55 OpenSSL SSL_write: Broken pipe' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 56 SSLRead() return error -9806' }, 'network'],
+    [{ stderr: 'error: RPC failed; HTTP 200 curl 55 SSLWrite() return error -9806' }, 'network'],
+    [{ stderr: 'curl: (56) SSLRead() return error -9806' }, 'network'],
+    [{ stderr: 'error: RPC failed; curl 23 SSLWrite()/output: Permission denied' }, 'failed'],
+    [
+      { stderr: "error: failed to push some refs to '/tmp/SSLRead() return error -9806/repo'" },
+      'failed',
+    ],
     [{ stderr: 'curl: (35) TLS handshake failed' }, 'network'],
     [
       {

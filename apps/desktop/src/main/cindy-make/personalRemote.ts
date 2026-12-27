@@ -199,6 +199,7 @@ function hasTlsDiagnostic(text: string): boolean {
     if (curl) {
       const code = Number(curl[1] ?? curl[2]);
       if (CURL_TLS_ERRORS.has(code) || CURL_TLS_BACKEND.test(message)) return true;
+      if (/^SSL(?:Read|Write)\(\)(?:[:\s]|$)/i.test(message)) return true;
     }
     return (
       /^(?:OpenSSL )?SSL(?:_(?:connect|read|write)\b|_ERROR_| routines\b)/i.test(message) ||
