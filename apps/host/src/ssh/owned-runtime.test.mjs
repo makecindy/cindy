@@ -80,10 +80,13 @@ async function ownedProxyFixture(t, { live = () => false, stopDaemon = () => 0, 
       onStatus(host.snapshot());
       await setImmediate();
     },
-    async reconnect() {
-      status = 'reconnecting';
+    interrupt(next) {
+      status = next;
       onStatus(host.snapshot());
       epoch++;
+    },
+    async reconnect() {
+      this.interrupt('reconnecting');
       await this.connect();
     },
   };
@@ -130,6 +133,32 @@ test('owned SSH proxy restores an unchanged forward after reconnect during a liv
   fixture.admissions[2].assertCurrent();
   assert.equal(fixture.statuses.at(-1).agentProxyTunnel?.phase, 'active');
 });
+
+for (const scenario of ['unchanged', 'changed port', 'explicit disconnect']) {
+  test('owned SSH proxy handles a failed reconnect during a live turn: ' + scenario, async t => {
+    let live = false;
+    const fixture = await ownedProxyFixture(t, { live: () => live });
+    await fixture.connect();
+    live = true;
+    fixture.interrupt('reconnecting');
+    fixture.interrupt('connecting');
+    fixture.interrupt('failed');
+    if (scenario === 'changed port') await fixture.writePrefs({ ...fixture.agentProxy, localPort: 7891 });
+    if (scenario === 'explicit disconnect') {
+      fixture.interrupt('disconnected');
+      await fixture.connect();
+    } else {
+      await fixture.reconnect();
+    }
+
+    assert.equal(fixture.admissions[0].signal.aborted, true);
+    assert.deepEqual(fixture.trace, scenario === 'unchanged' ? ['open', 'close', 'open'] : ['open', 'close']);
+    live = false;
+    await fixture.afterTurnSettled();
+    assert.deepEqual(fixture.trace, ['open', 'close', 'open']);
+    fixture.admissions[1].assertCurrent();
+  });
+}
 
 test('owned SSH proxy rolls back its marker when stopping Codex throws', async t => {
   const fixture = await ownedProxyFixture(t, { stopDaemon() { throw new Error('remote stop timed out'); } });

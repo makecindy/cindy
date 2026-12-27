@@ -3023,6 +3023,8 @@ const contextRecovery = createHostContextRecoveryWiring({
   log: createLogger('context-recovery'),
   rehydrateColdPiRuntimeForWindowVerification: sessionId => runtimeSelection.rehydrateColdPiRuntimeForWindowVerification(sessionId),
 });
+const isSessionTurnPendingCompletion = (id: string): boolean => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
+  || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id);
 const hostAutoTitle = createHostAutoTitle({
   getAutoReview: () => agentGraph?.autoReview ?? null,
   getMaker: () => agentGraph?.maker ?? null,
@@ -3030,8 +3032,7 @@ const hostAutoTitle = createHostAutoTitle({
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   hasEnabledUserMessageHookGhost: () => Boolean(plugins?.taskPlugins.hasEnabledUserMessageHookGhost()),
   drainHistories: () => inputQueue.drainHistories(),
-  isSessionTurnPendingCompletion: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
-    || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
+  isSessionTurnPendingCompletion,
   publish: event => eventHub.publish(event),
 });
 eventHub.subscribe(hostAutoTitle.observe);
@@ -3041,6 +3042,7 @@ const hostTaskSummary = createHostTaskSummary({
   getMaker: () => agentGraph?.maker ?? null,
   profileHoldReason: () => inputQueue.profileHoldReason(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  isSessionTurnPendingCompletion,
   publish: event => eventHub.publish(event),
 });
 const hostModelGroups = createHostModelGroups({
