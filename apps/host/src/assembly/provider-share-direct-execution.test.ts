@@ -137,11 +137,11 @@ async function fixture(t: TestContext, limits?: Parameters<typeof createHostShar
 test('execution is dormant with no production importers', () => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') &&
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-direct-execution|createHostShareDirectExecution|createShareDirectSwitchCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), ['agent/wave4/providerShareDirectSwitchCore.ts',
-    'assembly/provider-share-direct-execution.ts'].map(file => path.normalize(file)));
+    'assembly/provider-share-direct-execution.ts', 'assembly/provider-share-direct-guest.ts'].map(file => path.normalize(file)));
 });
 
 test('uses exactly one journal and retains direct usage and task state', async t => {

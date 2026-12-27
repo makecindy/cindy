@@ -384,6 +384,7 @@
     "saveImage": "儲存原圖",
     "imageSaved": "圖片已儲存",
     "saveFailed": "圖片儲存失敗，請再試一次",
+    "cachedOriginal": "正在檢視快取副本，可能不是最新版本。",
     "originalUnavailable": "原圖暫時無法載入",
     "retryOriginal": "重試原圖",
     "loadingOriginal": "正在載入原圖…",

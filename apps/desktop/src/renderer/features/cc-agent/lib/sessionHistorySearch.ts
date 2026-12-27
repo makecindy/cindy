@@ -1,3 +1,4 @@
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { findTextSearchHit, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
 import { isSubagentInternalMessage } from '@cindy/maker-shared/message-render';
 import { createHistoryPreviewCache, createLongHistoryPreviewReader } from './sessionHistoryPreview';
@@ -122,7 +123,7 @@ async function* searchPages(
         continue;
       const projection = message.role === 'user'
         ? resolveUserDisplayText(message)
-        : previewText(message.content, projectLong);
+        : previewText(stripGoalVerdictBlock(message.content), projectLong);
       const text = typeof projection === 'string' ? projection : await projection;
       if (signal.aborted || text === null) return;
       const preview = keyword

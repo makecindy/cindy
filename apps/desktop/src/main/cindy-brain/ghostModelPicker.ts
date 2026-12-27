@@ -55,13 +55,13 @@ export function getPluginModelPickerAgents(): readonly string[] {
   return agentProvider();
 }
 
-type PluginEngineReader = (providerId?: string) => Promise<readonly PluginEngineView[]>;
+type PluginEngineReader = (providerId?: string, model?: string) => Promise<readonly PluginEngineView[]>;
 let pluginEnginesProvider: PluginEngineReader = async () => [];
 export function setPluginModelPickerPluginEnginesProvider(provider: PluginEngineReader): void {
   pluginEnginesProvider = provider;
 }
-export function getPluginModelPickerPluginEngines(providerId?: string): Promise<readonly PluginEngineView[]> {
-  return pluginEnginesProvider(providerId);
+export function getPluginModelPickerPluginEngines(providerId?: string, model?: string): Promise<readonly PluginEngineView[]> {
+  return pluginEnginesProvider(providerId, model);
 }
 
 export function chooseModelPickerWindow<W>(
@@ -182,7 +182,7 @@ export async function isGhostCardModelRouteAvailable(
   if (base.agentKind === 'acp') {
     const isHostRouted = !!pluginEngineHostProviderIdFromProviderId(base.providerId);
     if (!agentDeviceId) {
-      const engines = await sources.localPluginEngines?.(base.providerId) ?? [];
+      const engines = await sources.localPluginEngines?.(base.providerId, base.model) ?? [];
       const views = isHostRouted ? await sources.localViews() : undefined;
       return isPluginEngineModelRouteAvailable(base, engines, views);
     }

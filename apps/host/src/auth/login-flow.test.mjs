@@ -38,7 +38,6 @@ const SENTINELS = {
   verificationTicket: 'SENTINEL_VERIFY_TICKET_V33G',
   bindTicket: 'SENTINEL_BIND_TICKET_B44H',
   pkceVerifier: 'SENTINEL_PKCE_VERIFIER_K55I',
-  pollSecret: 'SENTINEL_POLL_SECRET_S66J',
 };
 
 const PROVIDERS = {
@@ -64,6 +63,14 @@ function makeMembership(id = 'user-sentinel') {
   };
 }
 
+async function approveInBrowser(authorizeUrl) {
+  const authorize = new URL(authorizeUrl);
+  const callback = new URL(authorize.searchParams.get('redirect_uri'));
+  callback.searchParams.set('code', 'code-1');
+  callback.searchParams.set('state', authorize.searchParams.get('state'));
+  return (await fetch(callback, { redirect: 'manual' })).headers.get('location');
+}
+
 function assertNoLeaks(payload, logs, { allowContactInField = null } = {}) {
   const sanitized = structuredClone(payload);
   if (allowContactInField === 'verification-code' && sanitized?.state?.step === 'verification-code') {
@@ -84,6 +91,7 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
   const logs = [];
   let completed = [];
   let openedUrl = '';
+  let browserPage = null;
   let verifyCount = 0;
 
   const client = {
@@ -200,10 +208,6 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
         membership: makeMembership('user-sentinel'),
       };
     },
-    async pollDesktopAuthorization(pollSecret) {
-      assert.equal(pollSecret, SENTINELS.pollSecret);
-      return { status: 'ok', code: 'auth-code-hosted' };
-    },
     async signup() { throw new Error('unused'); },
   };
 
@@ -213,13 +217,11 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
     createAuthClient: () => client,
     getEndpoints: () => ({
       authApiBaseUrl: 'https://auth.example.invalid',
-      authDesktopCallbackUrl: 'https://auth.example.invalid/desktop-callback',
     }),
-    openBrowser: async (url) => { openedUrl = url; },
+    openBrowser: async (url) => { openedUrl = url; browserPage = approveInBrowser(url); await browserPage; },
     completeLogin: async (input) => { completed.push(input); },
     generatePkce: () => ({ codeVerifier: SENTINELS.pkceVerifier, codeChallenge: 'CHALLENGE_PUB_123' }),
     generateState: () => 'STATE_PUB_123',
-    generatePollCredentials: () => ({ pollSecret: SENTINELS.pollSecret, clientState: 'CLIENT_STATE_123' }),
     log: (level, message, fields) => logs.push({ level, message, fields }),
   });
 
@@ -281,7 +283,8 @@ test('S5 sentinel test: secrets across code, select-account, sso-verification, b
   assert.equal(rBrowser.success, true);
   assert.equal(rBrowser.state?.step, 'completed');
   assert.equal(openedUrl.includes(SENTINELS.pkceVerifier), false, 'PKCE verifier must never enter authorize URL');
-  assert.equal(openedUrl.includes(SENTINELS.pollSecret), false, 'pollSecret must never enter authorize URL');
+  assert.equal(new URL(openedUrl).searchParams.get('state'), 'STATE_PUB_123');
+  assert.equal(await browserPage, 'https://auth.example.invalid/desktop/login-callback?status=ok');
   assertNoLeaks(rBrowser, logs);
 
   const flow2 = createHostLoginFlow({
@@ -564,7 +567,6 @@ test('§3.4 cindy-host login writes saved account and passport into vault atomic
     buildAuthorizeUrl({ redirectUri, codeChallenge, state }) {
       return `https://auth.example.invalid/authorize?redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${codeChallenge}&state=${state}`;
     },
-    async pollDesktopAuthorization() { return { status: 'ok', code: 'code-1' }; },
     async exchangeAuthorizationCode() { return { status: 'ok', ...nextPair }; },
     async logout() {},
   });
@@ -608,9 +610,9 @@ test('§3.4 cindy-host login writes saved account and passport into vault atomic
     region: 'global',
     packageRegion: 'global',
     client: makeCliClient(pair),
-    hostedCallbackUrl: 'https://auth.example.invalid/desktop-callback',
+    authApiBaseUrl: 'https://auth.example.invalid',
     store,
-    openBrowser: async () => {},
+    openBrowser: approveInBrowser,
     persistSession: persistWithVault(),
   });
 
@@ -633,9 +635,9 @@ test('§3.4 cindy-host login writes saved account and passport into vault atomic
         accountRefreshToken: 'cli-pass-ref-2',
         membership: makeMembership('cli-owner-2'),
       }),
-      hostedCallbackUrl: 'https://auth.example.invalid/desktop-callback',
+      authApiBaseUrl: 'https://auth.example.invalid',
       store,
-      openBrowser: async () => {},
+      openBrowser: approveInBrowser,
       persistSession: persistWithVault(async () => {
         throw new Error('simulated owner commit failure');
       }),

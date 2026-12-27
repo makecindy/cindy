@@ -342,6 +342,18 @@ describe('outbox to offline history handoff', () => {
     expect(persisted?.items[0]?.key).toBe('p-1');
     expect(persisted?.items.at(-1)?.key).toBe('sent');
   });
+  it('does not treat a send inside an earlier retained window as aged out', () => {
+    const item = (key: string, n: number) => ({ type: 'messages' as const, key, messages: [row(key, n)] });
+    const snapshot = {
+      items: [item('latest', 20)], details: new Map(), expanded: new Set<string>(), nextCursor: 'c', hasMore: true,
+      loading: false, ready: true, error: null,
+      earlier: { windows: [{ items: [item('read', 3), item('read-2', 5)], hasMore: true, nextCursor: 'c' }], loading: false },
+    };
+    const inside = { createdAt: row('sent', 4).createdAt, rowid: 4 };
+    const before = { createdAt: row('sent', 1).createdAt, rowid: 1 };
+    expect(historySnapshotAgedOutAnchor(snapshot as never, inside)).toBe(false);
+    expect(historySnapshotAgedOutAnchor(snapshot as never, before)).toBe(true);
+  });
   it('recognizes an aged-out send against a work-only snapshot strictly newer than its anchor', async () => {
     state.rows = [];
     const { entry } = await opened([

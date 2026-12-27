@@ -384,6 +384,7 @@
     "saveImage": "Bild speichern",
     "imageSaved": "Bild gespeichert",
     "saveFailed": "Das Bild konnte nicht gespeichert werden. Bitte erneut versuchen.",
+    "cachedOriginal": "Die angezeigte Kopie aus dem Cache ist möglicherweise veraltet.",
     "originalUnavailable": "Originalbild nicht verfügbar",
     "retryOriginal": "Originalbild erneut laden",
     "loadingOriginal": "Originalbild wird geladen…",

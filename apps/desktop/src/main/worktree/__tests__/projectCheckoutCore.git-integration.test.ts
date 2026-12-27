@@ -848,6 +848,80 @@ it('preserves a precreated branch checked out in another worktree when discardin
   expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
 }, 30_000);
 
+it('deletes a precreated generated branch when its source branch matches an earlier tag', async () => {
+  const { id: sessionId, repo } = await initProject();
+  git(repo, 'tag', 'main');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'updated');
+  git(repo, 'commit', '-qam', 'advance main');
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const beforeRefs = refs();
+  const beforeWorktrees = git(repo, 'worktree', 'list', '--porcelain');
+
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'main', name: 'tag-collision', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: true });
+  expect(refs()).toBe(beforeRefs);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(beforeWorktrees);
+  expect(await fs.readdir(path.dirname(created.meta.path))).toEqual([]);
+}, 30_000);
+
+it('deletes a precreated generated branch when its branch name matches a tag outside its source branch', async () => {
+  const { id: sessionId, repo } = await initProject();
+  const baseCommit = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '--detach', '-q');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'tag-only commit');
+  git(repo, 'commit', '-qam', 'tag commit');
+  git(repo, 'tag', 'cindy/branch-tag-collision');
+  git(repo, 'checkout', '-q', 'main');
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(baseCommit);
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const beforeRefs = refs();
+  const beforeWorktrees = git(repo, 'worktree', 'list', '--porcelain');
+
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'main', name: 'branch-tag-collision', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: true });
+  expect(refs()).toBe(beforeRefs);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(beforeWorktrees);
+  expect(await fs.readdir(path.dirname(created.meta.path))).toEqual([]);
+}, 30_000);
+
+it('preserves a precreated generated branch when only an earlier same-named tag remains for its source branch', async () => {
+  const { id: sessionId, repo } = await initProject();
+  git(repo, 'tag', 'release');
+  git(repo, 'checkout', '-qb', 'release');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'updated');
+  git(repo, 'commit', '-qam', 'advance release');
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'release', name: 'tag-only-source', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'branch', '-D', 'release');
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: false });
+  expect(git(repo, 'rev-parse', `refs/heads/${created.meta.branch}`))
+    .not.toBe(git(repo, 'rev-parse', 'refs/tags/release'));
+}, 30_000);
+
 it('preserves a reservation branch claimed by another worktree during activation rollback', async () => {
   const { id, repo, meta, head } = await reserve();
   const other = path.join(root, 'activation-other');

@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "O Cindy não conseguiu verificar a pasta do perfil ou o serviço em segundo plano. Mantém os ficheiros, verifica a localização e envia o código abaixo ao suporte.",
     "HOST_OFFLINE": "Não foi possível ligar ao serviço em segundo plano do Cindy. Inicia o serviço neste computador e abre o Cindy.",
     "HOST_BUSY": "O serviço em segundo plano do Cindy está a iniciar ou ocupado. Tenta novamente dentro de instantes. Se continuar sem responder, envia o código abaixo ao suporte.",
-    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente."
+    "HANDOVER_PENDING": "A transferência do perfil ficou incompleta. Inicia a mesma versão ou uma versão mais recente do serviço em segundo plano do Cindy para continuar. Não voltes à versão anterior nem apagues ficheiros manualmente.",
+    "ROUTINES_WAITING": "Alguns Amigos ainda têm rotinas antigas que não foram convertidas em automatizações, por isso o Cindy não mudou para o serviço em segundo plano. As tuas rotinas e dados continuam intactos. Abre o Cindy de novo para tentar outra vez. Se a mensagem voltar a aparecer, envia ao suporte os nomes dos Amigos indicados abaixo."
   },
   "antigravityVerification": {
     "title": "Valide a sua Conta Google",
@@ -3486,7 +3487,9 @@
         "downloadingTooltip": "A transferir em segundo plano — reinicie a partir da janela principal quando terminar",
         "downloadingTooltipVersion": "A transferir {{version}} em segundo plano — reinicie a partir da janela principal quando terminar",
         "readyTooltip": "Atualização pronta — reinicie a partir da janela principal para aplicar",
-        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar"
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar",
+        "downloadingProgressLabel": "Transferência da atualização",
+        "downloadingProgressLabelVersion": "A transferir a versão {{version}}"
       },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
@@ -3697,6 +3700,7 @@
         "legacyImagesClearConfirmButton": "Limpar cache de imagens",
         "legacyImagesCleared": "Cache de imagens limpa",
         "legacyImagesClearFailed": "Não foi possível limpar a cache de imagens. Tente novamente.",
+        "legacyImagesClearUnavailable": "A limpeza da cache de imagens está temporariamente indisponível.",
         "chatAttachmentsLabel": "Pasta da cache de anexos de mensagens",
         "chatAttachmentsDescription": "Alguns anexos que envia são armazenados aqui. O Cindy não analisa nem limpa esta pasta automaticamente. Eliminar ficheiros pode tornar indisponíveis os anexos no histórico de mensagens.",
         "chatAttachmentsOpenButton": "Abrir diretório",
@@ -6730,7 +6734,7 @@
     },
     "auxiliaryModels": {
       "title": "Modelos auxiliares",
-      "description": "Utilizado para nomear tarefas automaticamente e mudar nomes com IA, sugestões de prompts no editor, Ajuda, resumos de tarefas afixadas, títulos de IM / Feishu e verificações de contexto de grupo, scripts de tarefas agendadas, perguntas e respostas rápidas de plugins com “seguir predefinição” e aperfeiçoamento de voz BYOK.",
+      "description": "Utilizado para nomear tarefas automaticamente e mudar nomes com IA, sugestões de prompts no editor, Ajuda, resumos de tarefas afixadas, resumos do progresso, títulos de IM / Feishu e verificações de contexto de grupo, scripts de tarefas agendadas, perguntas e respostas rápidas de plugins com “seguir predefinição” e aperfeiçoamento de voz BYOK.",
       "automatic": "Recomendação automática",
       "customize": "Personalizado",
       "preferred": {
@@ -7077,6 +7081,13 @@
         "description": "Mostra uma coluna de marcas junto à conversa, uma por pergunta: passe o cursor para pré-visualizar a pergunta e o início da resposta, ou clique para voltar a essa interação. Aparece apenas quando existem perguntas suficientes e a janela tem largura suficiente."
       },
       "toggleAria": "Ativar/desativar barra de navegação de perguntas"
+    },
+    "sessionRecap": {
+      "cell": {
+        "label": "Mostrar resumo do progresso",
+        "description": "Ao voltar a uma tarefa que esteve algum tempo sem atividade, mostra um breve resumo automático do que foi feito e do que se segue. Utiliza um modelo auxiliar. O resumo não é adicionado à conversa nem enviado ao Agent."
+      },
+      "toggleAria": "Ativar/desativar o resumo do progresso"
     },
     "worktreeModelNaming": {
       "cell": {
@@ -13542,6 +13553,10 @@
     "completeSignIn": "Concluir início de sessão",
     "preparing": "A preparar o início de sessão",
     "preparingSubtitle": "A carregar os métodos disponíveis para esta região",
+    "localBlocked": "Dados locais indisponíveis",
+    "stalledInstance": "Outra instância do Cindy está a utilizar os dados locais e pode ter deixado de responder. Feche essa instância antes de continuar.",
+    "quitOtherInstance": "Feche a outra instância do Cindy e tente de novo.",
+    "localRetry": "Tente de novo dentro de instantes.",
     "recoveringTitle": "A restaurar o início de sessão",
     "recoveringSubtitle": "O seu início de sessão guardado é mantido e será retomado automaticamente ao ligar",
     "signInAnotherWay": "Usar outra conta",
@@ -15025,7 +15040,13 @@
       "confirmAria": "Reiniciar e aplicar a atualização; as conversas elegíveis serão retomadas automaticamente, enquanto o trabalho em segundo plano será terminado",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
-      "dismissAria": "Fechar a faixa de atualização por agora"
+      "dismissAria": "Fechar a faixa de atualização por agora",
+      "downloadingTitle": "A transferir a versão {{version}}",
+      "downloadingTitleNoVersion": "A transferir atualização",
+      "downloadingSubtitle": "Reinicie para atualizar quando a transferência terminar",
+      "downloadingLabel": "Progresso da transferência",
+      "downloadingTooltip": "A transferir atualização",
+      "downloadingTooltipVersion": "A transferir atualização {{version}}"
     },
     "notice": {
       "title": "Novidades",
@@ -15168,6 +15189,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Ver notas de lançamento",
       "reopenUpdateBanner": "Atualização pronta — clique para rever",
+      "reopenDownloadingBanner": "A transferir atualização — clique para rever",
       "downloadMobile": "Transferir Cindy Mobile"
     },
     "accountSwitcher": {
@@ -15269,6 +15291,7 @@
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
       "silentTasks": "Tarefas silenciosas",
+      "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -16163,6 +16186,8 @@
         "threadRecent": "Mensagens recentes do tópico",
         "threadNew": "Mensagens novas do tópico",
         "replyingTo": "Em resposta a «{{name}}»: {{text}}",
+        "skippedEmptyFile": "Ficheiro vazio ignorado",
+        "skippedOversizedFile": "Ficheiro ignorado por exceder o limite de tamanho",
         "filesUnavailable": "Algumas ligações apontam para pastas ou ficheiros vazios ou que já não existem. Esses itens não foram anexados.",
         "filesOutsideWorkingDir": "Os ficheiros fora do diretório de trabalho não foram anexados.",
         "modelFallback": "O modelo predefinido não está definido ou não pode ser utilizado, por isso foi substituído por {{model}} no computador de execução.",
@@ -17068,6 +17093,7 @@
       "switchDescription": "A partir de agora, {{name}} é executado em «{{device}}», juntamente com o histórico da conversa. Os diretórios de trabalho, as ligações e os ficheiros locais permanecem no computador onde estão.",
       "switchAction": "Mover para «{{device}}»",
       "switched": "{{name}} é agora executado em “{{device}}”",
+      "taskListAfterSwitch": "Mudar de computador principal não transfere as tarefas da barra lateral. Para atualizar a lista de tarefas do computador anterior, tem de se ligar a esse computador.",
       "operationResultUnknown": "Não foi possível confirmar o resultado. Atualiza o estado do amigo antes de tentares novamente.",
       "switchConflict": "O computador principal de {{name}} já foi alterado, pelo que não foi movido",
       "switchOffline": "Não foi possível ligar. O computador principal de {{name}} não mudou",
@@ -17215,6 +17241,8 @@
       "feishuReply": {
         "reactions": "Reações com emoji",
         "reactionsHint": "Reagir automaticamente às mensagens recebidas com um emoji.",
+        "directTopics": "Conversas em mensagens diretas",
+        "directTopicsHint": "Cada nova mensagem direta inicia uma conversa separada. Responda na conversa para continuar.",
         "progressCard": "Cartão de progresso",
         "progressCardHint": "Desative para ocultar o progresso. Normalmente, a resposta chega numa nova mensagem quando a tarefa termina. Antes de fazer uma pergunta ou pedir confirmação, parte do texto da resposta poderá ainda assim ser enviada.",
         "saveFailed": "Não foi possível guardar. Tente novamente."
@@ -17989,7 +18017,10 @@
           "formDone": "Concluído",
           "formSubmit": "Enviar resposta",
           "thinking": "A pensar…",
-          "uploadedImageAlt": "Imagem"
+          "uploadedImageAlt": "Imagem",
+          "imagesUndelivered_one": "⚠️ Ficou por enviar {{count}} imagem (acima do limite por mensagem, ilegível ou falha no envio).",
+          "imagesUndelivered_other": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio).",
+          "imagesUndelivered_many": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio)."
         },
         "common": {
           "cardExpired": "Este cartão expirou",
@@ -19886,6 +19917,8 @@
       "mcpCancel": "Cancelar",
       "alwaysAllowScoped": "Permitir sempre {{scope}} nesta tarefa",
       "alwaysAllowScopedHint": "Aplica-se a toda a tarefa e apenas ao que está listado aqui.",
+      "scopeEditFolder": "editar ficheiros em “{{path}}”",
+      "scopeAccessFolder": "aceder a ficheiros em “{{path}}” (as alterações seguem as permissões atuais)",
       "alwaysAllowSessionHint": "Aplica-se a toda a tarefa, não apenas a este pedido.",
       "alwaysAllowForgePlugin": "Permitir sempre",
       "alwaysAllowForgePluginHint": "Ignorar confirmações futuras ao atualizar este plugin desenvolvido localmente a partir da mesma pasta.",
@@ -20431,6 +20464,11 @@
     "verificationFailed": "O Cindy não conseguiu confirmar se o início de sessão no ChatGPT foi restabelecido. Verifique novamente."
   },
   "chat": {
+    "sessionRecap": {
+      "title": "Onde ficou",
+      "autoGenerated": "Gerado automaticamente",
+      "dismiss": "Fechar resumo"
+    },
     "routeRecovery": {
       "retrying": "A tentar novamente",
       "retryCurrentSource": "A tentar novamente com a origem atual",
@@ -25644,6 +25682,33 @@
       "importSuccess": "{{name}} importada{{suffix}}",
       "importFailed": "Falha ao importar Skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill não é utilizada há algum tempo",
+      "notice_many": "{{count}} Skills não são utilizadas há algum tempo",
+      "notice_other": "{{count}} Skills não são utilizadas há algum tempo",
+      "noticeDescription": "Sem utilização registada neste computador nos últimos {{days}} dias.",
+      "review": "Rever",
+      "dismiss": "Não voltar a lembrar destas Skills",
+      "title": "Skills sem utilização há algum tempo",
+      "description": "Sem utilização registada neste computador nos últimos {{days}} dias. A utilização anterior pode não ter sido registada. Desativar não elimina a Skill; pode voltar a ativá-la em qualquer altura nos detalhes.",
+      "lastUsed": "Última utilização: {{date}}",
+      "noRecord": "Sem registo em {{days}} dias",
+      "selectAll": "Selecionar tudo",
+      "disable": "Desativar",
+      "disableSelected_one": "Desativar {{count}} Skill",
+      "disableSelected_many": "Desativar {{count}} Skills",
+      "disableSelected_other": "Desativar {{count}} Skills",
+      "disabled_one": "{{count}} Skill desativada. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_many": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "disabled_other": "{{count}} Skills desativadas. Inicie ou reinicie o Agent para aplicar.",
+      "undo": "Anular",
+      "disableFailed_one": "Não foi possível desativar {{count}} Skill. Tente novamente.",
+      "disableFailed_many": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "disableFailed_other": "Não foi possível desativar {{count}} Skills. Tente novamente.",
+      "enableFailed_one": "Não foi possível reativar {{count}} Skill. Tente novamente.",
+      "enableFailed_many": "Não foi possível reativar {{count}} Skills. Tente novamente.",
+      "enableFailed_other": "Não foi possível reativar {{count}} Skills. Tente novamente."
+    },
     "builtIn": {
       "official": "Oficial",
       "officialDetail": "Incluída e mantida pelo Cindy.",
@@ -26518,6 +26583,8 @@
       "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
       "recheckMember": "Verifique as definições deste membro no novo computador.",
+      "recheckLeadProject": "O projeto mudou. Reveja as definições de worktree da equipa antes de enviar.",
+      "recheckLeadProjectMember": "O projeto do Lead mudou. Verifique as definições de worktree deste membro.",
       "teamCount_one": "Equipa · {{count}} membro",
       "teamCount_many": "Equipa · {{count}} membros",
       "teamCount_other": "Equipa · {{count}} membros"
@@ -29935,6 +30002,10 @@
       "title": "O processo da interface do Cindy falhou",
       "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
     },
+    "rendererOom": {
+      "title": "O processo da interface do Cindy ficou sem memória",
+      "description": "Um processo da interface foi encerrado por falta de memória, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registos relevantes (excerto, possivelmente incompleto)",
@@ -30281,6 +30352,7 @@
       "deleteMergedRouteConfirmDescription": "As tarefas já iniciadas não são afetadas.",
       "delete": "Eliminar",
       "cancel": "Cancelar",
+      "saveConflict": "O encaminhamento mudou noutro local. As alterações não foram guardadas. Verifique as definições atuais e tente novamente.",
       "saveFailed": "Não foi possível guardar. Tente novamente.",
       "exceptions": {
         "title": "Exceções",
@@ -31103,8 +31175,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente depois de ficar sem memória. As tarefas em curso foram mantidas.",

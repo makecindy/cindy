@@ -384,6 +384,7 @@
     "saveImage": "存原圖",
     "imageSaved": "圖已存",
     "saveFailed": "圖未存，請再試。",
+    "cachedOriginal": "今所見乃暫存之本，或非最新。",
     "originalUnavailable": "原圖暫不可載",
     "retryOriginal": "再載原圖",
     "loadingOriginal": "方載原圖…",

@@ -114,6 +114,7 @@ export interface BotWorkspaceTasksSummary {
   snoozed: BotWorkspaceTaskItem[];
   archived: BotWorkspaceTaskItem[];
   silentTasks: BotWorkspaceTaskItem[];
+  channelTasks: BotWorkspaceTaskItem[];
   inboxCount: number;
   workingCount: number;
   snoozedCount: number;
@@ -341,6 +342,9 @@ export function classifyBotWorkspaceTasks(
   const sidebarTasks = shared.sidebarTasks
     .map((item) => desktopItemBySession.get(item.session))
     .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
+  const channelTasks = shared.channelTasks
+    .map((item) => desktopItemBySession.get(item.session))
+    .filter((item): item is BotWorkspaceTaskItem => item !== undefined);
 
   return {
     allTasks,
@@ -350,6 +354,7 @@ export function classifyBotWorkspaceTasks(
     snoozed,
     archived,
     silentTasks,
+    channelTasks,
     inboxCount: shared.inboxCount,
     workingCount: shared.workingCount,
     snoozedCount: shared.snoozedCount,

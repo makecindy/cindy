@@ -116,7 +116,7 @@ it('never announces a rejected write or one whose owner changed before publicati
   expect(push).not.toHaveBeenCalled();
 });
 
-it('only signals after persistence and does not fail the save if a peer disconnects', () => {
+it('only signals after persistence and does not fail the save if a peer disconnects', async () => {
   const push = vi.fn(() => { throw new Error('disconnected'); });
   setBroadcastTapListener(push);
   const update = { routes: [], sourceRoutes: [{ ...route, name: 'Saved' }] };
@@ -128,6 +128,6 @@ it('only signals after persistence and does not fail the save if a peer disconne
   } finally {
     host.file = file;
   }
-  expect(handlers.set(update).sourceRoutes?.[0]?.name).toBe('Saved');
+  expect((await handlers.set(update)).sourceRoutes?.[0]?.name).toBe('Saved');
   expect(push).toHaveBeenCalledTimes(1);
 });
