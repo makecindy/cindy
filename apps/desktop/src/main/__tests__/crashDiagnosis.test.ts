@@ -71,11 +71,29 @@ describe('restart diagnosis', () => {
     ] });
     expect(crashExit.summary()).toMatchObject({ count: 1, cause: 'renderer-crashed' });
 
-    const oom = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+    const launchFailed = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('shutdown-incomplete', 'render-process-gone:launch-failed'),
+    ] });
+    expect(launchFailed.summary()).toMatchObject({ count: 1 });
+    expect(launchFailed.summary()?.cause).toBeUndefined();
+  });
+
+  it('classifies a previous run that exited because a renderer ran out of memory', () => {
+    const incomplete = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
       report('shutdown-incomplete', 'render-process-gone:oom'),
     ] });
-    expect(oom.summary()).toMatchObject({ count: 1 });
-    expect(oom.summary()?.cause).toBeUndefined();
+    expect(incomplete.summary()).toMatchObject({ count: 1, cause: 'renderer-oom' });
+
+    const crashExit = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:oom'),
+    ] });
+    expect(crashExit.summary()).toMatchObject({ count: 1, cause: 'renderer-oom' });
+
+    const unknown = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:integrity-failure'),
+    ] });
+    expect(unknown.summary()).toMatchObject({ count: 1 });
+    expect(unknown.summary()?.cause).toBeUndefined();
   });
 
   it('keeps diagnosis usable without logs, and never reads arbitrary recent logs for a corrupt marker', async () => {

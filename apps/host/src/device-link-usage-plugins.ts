@@ -569,7 +569,12 @@ function captureSubscriptionReadOwner(): () => void {
 }
 
 async function readStoredUsageRecord(provider: SubscriptionProvider, accountId: string, assertCurrent = () => {}) {
-  if (accountId !== 'default') return readStoredAccountUsage(provider, accountId, []).catch(() => null);
+  if (accountId !== 'default') {
+    const legacyId = provider === 'openai' ? readLegacyCodexProviderId(accountId) : undefined;
+    const record = await readStoredAccountUsage(provider, accountId, []).catch(() => null);
+    assertCurrent();
+    return legacyId ? currentCodexUsageRecord(record, legacyId) : record;
+  }
   const legacyKeys = [provider === 'anthropic' ? 'claude-code' : 'codex'];
   for (const read of [readStoredAccountUsage, readStoredLegacyAccountUsage]) {
     const record = await read(provider, accountId, legacyKeys).catch(() => null);

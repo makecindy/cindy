@@ -92,6 +92,47 @@ export const TEXT_FILE_GLOB_ARGS: readonly string[] = buildTextFileGlobArgs(
   KNOWN_TEXT_FILENAMES,
 );
 
+const DEFAULT_CASE_INSENSITIVE_PATHS = process.platform === 'darwin' || process.platform === 'win32';
+const GLOB_AMBIGUOUS_PATH = /[\\*?[\]{}\r\n]|\s$/u;
+
+export function normalizeScanRelPath(relPath: string): string {
+  const normalized = process.platform === 'win32' ? relPath.replace(/\\/g, '/') : relPath;
+  let start = normalized.startsWith('./') ? 2 : 0;
+  while (start < normalized.length && normalized.charCodeAt(start) === 47) start += 1;
+  let end = normalized.length;
+  while (end > start && normalized.charCodeAt(end - 1) === 47) end -= 1;
+  return normalized.slice(start, end);
+}
+
+export function excludedPathArgs(
+  paths: readonly string[] = [],
+  caseInsensitive = DEFAULT_CASE_INSENSITIVE_PATHS,
+): string[] {
+  const flag = caseInsensitive ? '--iglob' : '--glob';
+  return paths
+    .map((relPath) => normalizeScanRelPath(relPath))
+    .filter((relPath) => relPath.length > 0 && !GLOB_AMBIGUOUS_PATH.test(relPath))
+    .flatMap((relPath) => [flag, `!/${relPath}`, flag, `!/${relPath}/**`]);
+}
+
+export function createScanPathFilter(
+  exclude?: readonly string[],
+  accepts?: (relPath: string) => boolean,
+  caseInsensitive = DEFAULT_CASE_INSENSITIVE_PATHS,
+): ((relPath: string) => boolean) | undefined {
+  const prefixes = exclude
+    ?.map((relPath) => normalizeScanRelPath(relPath))
+    .filter((relPath) => relPath.length > 0)
+    .map((relPath) => (caseInsensitive ? relPath.toLowerCase() : relPath));
+  if (!prefixes?.length) return accepts;
+  return (relPath: string) => {
+    const clean = normalizeScanRelPath(relPath);
+    const key = caseInsensitive ? clean.toLowerCase() : clean;
+    if (prefixes.some((ex) => key === ex || key.startsWith(`${ex}/`))) return false;
+    return accepts ? accepts(clean) : true;
+  };
+}
+
 interface RgJsonBegin {
   type: 'begin';
   data: { path: { text?: string } | { bytes: string } };
@@ -187,12 +228,14 @@ export class RipgrepSearcher extends EventEmitter {
   start(query: SearchQuery): string {
     const searchId = randomUUID();
 
+    const acceptsPath = createScanPathFilter(query.exclude, query.accepts, query.excludeCaseInsensitive);
     const args = [
       '--json',
       '-F',
       `--max-count=${query.maxMatches}`,
       '--hidden',
       ...TEXT_FILE_GLOB_ARGS,
+      ...excludedPathArgs(query.exclude, query.excludeCaseInsensitive),
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');
@@ -241,16 +284,17 @@ export class RipgrepSearcher extends EventEmitter {
         return;
       }
       if (parsed.type === 'begin') {
-        const p = extractPath((parsed as RgJsonBegin).data.path);
-        if (p && !seenFiles.has(p)) {
-          seenFiles.add(p);
+        const raw = extractPath((parsed as RgJsonBegin).data.path);
+        const rel = raw ? normalizeMatchRelPath(raw, query.workdir, this.projectRootOnly) : null;
+        if (rel && acceptsPath?.(rel) !== false && !seenFiles.has(rel)) {
+          seenFiles.add(rel);
           state.fileCount += 1;
         }
         return;
       }
       if (parsed.type === 'match') {
         const m = toSearchMatch(searchId, parsed as RgJsonMatch, query.workdir, this.projectRootOnly);
-        if (!m) return;
+        if (!m || acceptsPath?.(m.relPath) === false) return;
         state.matchCount += 1;
         this.emit('event', { type: 'match', ...m } satisfies SearchEvent);
         if (state.matchCount >= query.maxMatches) {
@@ -378,6 +422,17 @@ function extractText(t: { text?: string } | { bytes: string }): string {
   return '';
 }
 
+function normalizeMatchRelPath(
+  absPath: string,
+  workdir: string,
+  projectRootOnly: boolean,
+): string | null {
+  const target = projectRootOnly ? path.resolve(workdir, absPath) : absPath;
+  const relative = path.relative(workdir, target);
+  if (projectRootOnly && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) return null;
+  return relative.split(path.sep).join('/');
+}
+
 function toSearchMatch(
   searchId: string,
   m: RgJsonMatch,
@@ -386,10 +441,8 @@ function toSearchMatch(
 ): SearchMatch | null {
   const absPath = extractPath(m.data.path);
   if (!absPath) return null;
-  const target = projectRootOnly ? path.resolve(workdir, absPath) : absPath;
-  const relative = path.relative(workdir, target);
-  if (projectRootOnly && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) return null;
-  const rel = relative.split(path.sep).join('/');
+  const rel = normalizeMatchRelPath(absPath, workdir, projectRootOnly);
+  if (rel === null) return null;
   const lineText = extractText(m.data.lines).replace(/\r?\n$/, '');
   return {
     searchId,

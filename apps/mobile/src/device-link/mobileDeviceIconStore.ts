@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isCloudDeviceId, type DeviceView } from '@cindy/device-link';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   isValidDeviceCustomIcon,
   resolveAutoDevicePreset,
@@ -335,7 +336,7 @@ export function resolveMobileDeviceSfSymbol(input: {
   const normalized = platform?.toLowerCase() ?? '';
   if (normalized === 'darwin') return 'desktopcomputer';
   if (normalized === 'linux') return 'server.rack';
-  if (normalized === 'ios' || normalized === 'android') return 'iphone';
+  if (isMobilePlatform(normalized)) return 'iphone';
   return 'desktopcomputer';
 }
 
