@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { collectScheduleChanges, scheduleChangesSent } from '../test-support/schedule-changes.js';
 import { gatewayImage, gatewayImageHd, imageFixture, ownImage, plugin } from './pluginCindyImage.fixture.js';
 import { pluginTaskSourceSessionId } from './pluginCindyImageCore.js';
 
@@ -25,6 +26,39 @@ test('a gateway image lands in the plugin gallery and is billed to the task that
   assert.equal(f.a.invocations(), 1);
   assert.equal(f.a.charged(), 0.25);
   assert.equal(f.a.sessionCost('task-1'), 0.25);
+});
+
+test('cancelling a pending image catalog wait ends the image request without reaching the gateway', async t => {
+  const started = Promise.withResolvers<void>();
+  const prepared = Promise.withResolvers<void>();
+  const f = await imageFixture(t, {
+    prepare: () => { started.resolve(); return prepared.promise; },
+  });
+  const controller = new AbortController();
+  const pending = f.send({ kind: 'gen_image', prompt: 'p', callId: 'c1' }, controller.signal);
+  try {
+    await started.promise;
+    controller.abort();
+    const result = await Promise.race([pending, new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+    assert.ok(result, 'the image request stayed waiting for the catalog after cancellation');
+    assert.equal(result.ok, false);
+    assert.match(String(result.message), /插件页面已不可用/);
+    notCharged(f);
+  } finally {
+    prepared.resolve();
+    await pending;
+  }
+});
+
+test('an image paid for by an automation announces that automation once', async t => {
+  const f = await imageFixture(t);
+  const changes = collectScheduleChanges(cleanup => t.after(cleanup));
+  f.a.db.prepare("UPDATE messages SET agent_meta = ? WHERE id = 'message-1'")
+    .run(JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'schedule-1', runId: 'run-1' } }));
+  f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+  assert.equal((await f.send({ kind: 'gen_image', prompt: 'p', callId: 'call-1' })).ok, true);
+  await scheduleChangesSent();
+  assert.deepEqual(changes.map(change => change.scheduleId), ['schedule-1']);
 });
 
 test('tiers and explicit gateway models pick models the way Desktop does', async t => {

@@ -122,10 +122,20 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await server.start();
     const offer = vi.spyOn(NativeMediaClient.prototype, 'offer').mockResolvedValue('answer-sdp');
     const udp = { urls: ['turn:example.test:3478?transport=udp'], username: 'test', credential: 'test' };
+    const stun = { urls: ['stun:example.test:3478'] };
     const tcp = { urls: ['turns:example.test:5349?transport=tcp'], username: 'test', credential: 'test' };
+    const mixed = {
+      urls: ['stun:example.test:3478', 'turns:example.test:5349?transport=tcp'],
+      username: 'test',
+      credential: 'test',
+    };
     const loadDesktopVideoIce = vi.fn(async (): Promise<DesktopVideoIceConfig> => ({
       kind: 'grouped', expiresAt: Date.now() + 600_000,
-      groups: [{ region: 'example-tcp', iceServers: [tcp], iceTransportPolicy: 'all' }, { region: 'example-udp', iceServers: [udp, tcp], iceTransportPolicy: 'relay' }],
+      groups: [
+        { region: 'example-mixed', iceServers: [mixed], iceTransportPolicy: 'all' },
+        { region: 'example-turns', iceServers: [tcp], iceTransportPolicy: 'all' },
+        { region: 'example-udp', iceServers: [udp], iceTransportPolicy: 'all' },
+      ],
     }));
     desktopV1 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'desktop', appVersion: '1.0.0', onInvoke: async () => null, loadDesktopVideoIce,
@@ -141,24 +151,45 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     const negotiate = (iceRegion: string, iceRoute?: string) => server.routeInboundInvoke('viewer', REMOTE_DESKTOP_CHANNEL, [
       { op: 'offer', lease, attemptId: 'attempt-1', sdp: 'v=0\r\n', iceRegion, iceRoute },
     ]);
-    await expect(negotiate('example-udp')).resolves.toEqual({ sdp: 'answer-sdp' });
+    await expect(negotiate('example-mixed')).resolves.toEqual({ sdp: 'answer-sdp' });
     expect(loadDesktopVideoIce).toHaveBeenCalledExactlyOnceWith('viewer');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([mixed]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    await negotiate('example-mixed', 'relay');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([mixed]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-turns', 'relay');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([tcp]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
+    await negotiate('example-udp');
+    expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    await negotiate('example-udp', 'relay');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual([udp]);
     expect(offer.mock.lastCall?.[0].relayOnly).toBe(true);
-    await negotiate('example-udp', 'direct');
-    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(1);
+    await negotiate('example-mixed', 'direct');
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(5);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
-    await negotiate('example-tcp');
-    expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await negotiate('unknown');
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
+    expect(offer.mock.lastCall?.[0].relayOnly).toBe(false);
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({ kind: 'stun' }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({
+      kind: 'flat', expiresAt: Date.now() + 600_000, iceServers: [], iceTransportPolicy: 'all',
+    }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
+    loadDesktopVideoIce.mockImplementationOnce(async () => ({
+      kind: 'flat', expiresAt: Date.now() + 600_000, iceServers: [stun], iceTransportPolicy: 'all',
+    }));
+    await expect(negotiate('example-mixed', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
     desktopV2 = new RemoteDaemonBridgeClient({
       rootDir, kind: 'host', appVersion: '2.0.0', onInvoke: async () => null,
     });
     await desktopV2.connect();
     await negotiate('example-udp');
-    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(3);
+    expect(loadDesktopVideoIce).toHaveBeenCalledTimes(9);
     expect(offer.mock.lastCall?.[0].iceServers).toEqual(desktopStunServers());
     await expect(negotiate('example-udp', 'relay')).rejects.toThrow('DESKTOP_RELAY_UNAVAILABLE');
   });
@@ -744,5 +775,78 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     desktopV1.sendPush('viewer', 'second:channel', { ok: true });
     await deliveredTwice;
     expect(received).toEqual(['first:channel', 'second:channel']);
+  });
+
+  it('expires stuck upstreamUpgrading after grace window and reconciles capabilities back to disconnected', async () => {
+    const rootDir = path.join(tmpRoot, 'stuck-upgrade-grace');
+    let clock = 5_000_000;
+    const reconciled: string[][] = [];
+    const server = new RemoteDaemonServer({
+      rootDir,
+      now: () => clock,
+      upstreamUpgradeGraceMs: 180_000,
+      adapter: {
+        platform: process.platform,
+        listDisplays: async () => [],
+        canControl: async () => false,
+      },
+    });
+    server.attachEdgeManager({
+      setStandby: () => {},
+      dispose: () => {},
+      reconcileUpstreamCapabilities: (caps: string[]) => { reconciled.push([...caps]); },
+    } as never);
+    daemon = server;
+    await server.start();
+
+    desktopV1 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.0.0',
+      capabilities: ['cap-a'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV1.connect();
+    reconciled.length = 0;
+
+    desktopV1.prepareForAppUpgrade('1.1.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    desktopV1.disconnect();
+    await vi.waitFor(() => expect(server.getStatus().upstream.attached).toBe(false));
+    expect(server.getStatus().upstream.upgrading).toBe(true);
+    expect(reconciled).toEqual([]);
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_APP_UPGRADING');
+
+    clock += 180_000;
+    await expect(
+      server.routeInboundInvoke('viewer-mac', 'sidebar-settings:get-project-aliases', []),
+    ).rejects.toThrow('CINDY_UPSTREAM_DISCONNECTED');
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[]]);
+
+    desktopV2 = new RemoteDaemonBridgeClient({
+      rootDir,
+      kind: 'desktop',
+      appVersion: '1.1.0',
+      capabilities: ['cap-b'],
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktopV2.connect();
+    desktopV2.prepareForAppUpgrade('1.2.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    expect(server.getUpstreamCapabilities()).toEqual([]);
+
+    clock += 180_000;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(server.getUpstreamCapabilities()).toEqual(['cap-b']);
+
+    desktopV2.prepareForAppUpgrade('1.3.0');
+    await vi.waitFor(() => expect(server.getStatus().upstream.upgrading).toBe(true));
+    await server.close();
+    daemon = null;
+    expect(server.getStatus().upstream.upgrading).toBe(false);
+    expect(reconciled).toEqual([[], ['cap-b']]);
   });
 });

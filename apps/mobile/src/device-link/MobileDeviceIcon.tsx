@@ -264,7 +264,7 @@ export function resolveMobileDeviceLucideIcon(input: {
 
   const normalized = platform?.toLowerCase() ?? '';
   if (normalized === 'linux') return Server;
-  if (normalized === 'ios' || normalized === 'android') return Smartphone;
+  if (isMobilePlatform(normalized)) return Smartphone;
   return Monitor;
 }
 

@@ -44,9 +44,9 @@ export function expandHome(
 ): string {
   const pathApi = options?.pathApi ?? path;
   const home = options?.homeDir ?? os.homedir();
-  const raw = (input ?? '').trim();
+  const raw = pathApi.sep === '\\' ? (input ?? '').trim() : (input ?? '').trimStart();
   if (raw === '') return home;
-  if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
+  if (raw.trimEnd() === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
     const expanded = expandLocalHomeWorkingDir(raw, { homeDir: home, pathApi });
     if (!pathApi.isAbsolute(expanded)) {
       throwIpcError('INVALID_PARAMS', 'invalid home-relative path');

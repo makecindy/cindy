@@ -77,6 +77,9 @@ const MAX_CONCURRENT_PULLS = 4;
 const DEFAULT_PULL_TIMEOUT_MS = 3_000;
 const APPROVAL_BINDING_TTL_MS = 5 * 60_000;
 const APPROVAL_BINDING_MAX_ENTRIES = 512;
+const PROMPTED_APPROVAL_MAX_ENTRIES = 512;
+const EVICTED_APPROVAL_KEY_MAX_ENTRIES = 4096;
+const EVICTED_APPROVAL_SESSION_MAX_ENTRIES = 1024;
 
 function computeCatalogVersion(cards: readonly RemotePluginCard[]): string {
   const hash = createHash('sha256');
@@ -96,6 +99,7 @@ function computeCatalogVersion(cards: readonly RemotePluginCard[]): string {
 }
 
 interface ApprovalBindingRecord {
+  sessionId: string;
   deviceId: string;
   ghostId: string;
   namespaceKey: string;
@@ -121,6 +125,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
   const catalogStore = new RemotePluginCatalogStore();
   const infoCache = new RemotePluginInfoCache();
   const approvalBindings = new Map<string, ApprovalBindingRecord>();
+  const promptedApprovals = new Set<string>();
+  const evictedApprovalKeys = new Map<string, string>();
+  const evictedApprovalSessions = new Set<string>();
+  let evictedApprovalSessionsOverflow = false;
   const peerGens = new Map<string, number>();
   const catalogSeqs = new Map<string, number>();
   const lastSentLocalCatalogSeqByPeer = new Map<string, number>();
@@ -139,6 +147,40 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     return next;
   };
 
+  function noteEvictedApprovalSession(sessionId: string): void {
+    const trimmed = sessionId.trim();
+    if (!trimmed || evictedApprovalSessions.has(trimmed)) return;
+    if (evictedApprovalSessions.size >= EVICTED_APPROVAL_SESSION_MAX_ENTRIES) {
+      evictedApprovalSessionsOverflow = true;
+      return;
+    }
+    evictedApprovalSessions.add(trimmed);
+  }
+
+  function noteEvictedApprovalKey(key: string, sessionId: string): void {
+    evictedApprovalKeys.delete(key);
+    while (evictedApprovalKeys.size >= EVICTED_APPROVAL_KEY_MAX_ENTRIES) {
+      const oldest = evictedApprovalKeys.entries().next().value;
+      if (oldest === undefined) break;
+      evictedApprovalKeys.delete(oldest[0]);
+      noteEvictedApprovalSession(oldest[1]);
+    }
+    evictedApprovalKeys.set(key, sessionId.trim());
+  }
+
+  function isApprovalBindingExpired(rec: ApprovalBindingRecord, currentMs: number): boolean {
+    return currentMs - rec.recordedAt > APPROVAL_BINDING_TTL_MS;
+  }
+
+  function pruneExpiredApprovalBindings(currentMs: number): void {
+    for (const [key, rec] of approvalBindings) {
+      if (isApprovalBindingExpired(rec, currentMs)) {
+        approvalBindings.delete(key);
+        noteEvictedApprovalKey(key, rec.sessionId);
+      }
+    }
+  }
+
   function invalidateApprovalBindingsForDevice(deviceId?: string): void {
     for (const rec of approvalBindings.values()) {
       if (!deviceId || rec.deviceId === deviceId) {
@@ -147,11 +189,49 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     }
   }
 
+  function recordPromptedApproval(sessionId: string | undefined, toolUseId: string | undefined): void {
+    if (!sessionId?.trim() || !toolUseId?.trim()) return;
+    const key = approvalBindingCallKey(sessionId, toolUseId);
+    approvalBindings.delete(key);
+    evictedApprovalKeys.delete(key);
+    promptedApprovals.delete(key);
+    while (promptedApprovals.size >= PROMPTED_APPROVAL_MAX_ENTRIES) {
+      const oldest = promptedApprovals.values().next().value;
+      if (oldest === undefined) break;
+      promptedApprovals.delete(oldest);
+    }
+    promptedApprovals.add(key);
+  }
+
+  function consumePromptedApproval(
+    sessionId: string | undefined,
+    toolUseId: string | undefined,
+  ): boolean {
+    if (!sessionId?.trim() || !toolUseId?.trim()) return false;
+    const key = approvalBindingCallKey(sessionId, toolUseId);
+    return promptedApprovals.delete(key);
+  }
+
+  function consumeEvictedApprovalKey(
+    sessionId: string | undefined,
+    toolUseId: string | undefined,
+  ): boolean {
+    if (!sessionId?.trim() || !toolUseId?.trim()) return false;
+    const key = approvalBindingCallKey(sessionId, toolUseId);
+    return evictedApprovalKeys.delete(key);
+  }
+
   function recordApprovalBinding(sessionId: string, toolUseId: string, rec: ApprovalBindingRecord): boolean {
     const key = approvalBindingCallKey(sessionId, toolUseId);
     if (!approvalBindings.has(key) && approvalBindings.size >= APPROVAL_BINDING_MAX_ENTRIES) {
-      return false;
+      pruneExpiredApprovalBindings(rec.recordedAt);
+      if (approvalBindings.size >= APPROVAL_BINDING_MAX_ENTRIES) {
+        return false;
+      }
     }
+    promptedApprovals.delete(key);
+    evictedApprovalKeys.delete(key);
+    approvalBindings.delete(key);
     approvalBindings.set(key, rec);
     return true;
   }
@@ -837,7 +917,7 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
       callId?: string;
     },
     signal?: AbortSignal,
-    options?: { preSend?: () => void; sessionId?: string; toolUseId?: string },
+    options?: { preSend?: () => void; sessionId?: string; toolUseId?: string; bypassPermissions?: boolean },
   ): Promise<RemotePluginReceiptPushFrame['response']> {
     if (!handshake.isSupported(deviceId)) {
       const failure = peerNotSupportedFailure(deviceId);
@@ -857,10 +937,20 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     const cached = infoCache.get(deviceId, request.ghostId, liveNamespace, card?.catalogVersion);
 
     const binding = consumeApprovalBinding(options?.sessionId, options?.toolUseId);
+    const evictedKey = consumeEvictedApprovalKey(options?.sessionId, options?.toolUseId);
+    const prompted = consumePromptedApproval(options?.sessionId, options?.toolUseId);
+    const approvalChangedResponse = () => ({
+      ok: false as const,
+      errorCode: 'APPROVAL_CHANGED',
+      message: uiText(
+        'remotePluginCall.approvalChanged',
+        '目标电脑上的插件版本、实例或审批策略已变化，请重新查询插件信息并确认后再调用。',
+      ),
+    });
 
     let expectedApprovalToken = request.expectedApprovalToken ?? cached?.approvalToken ?? card?.approvalToken;
     if (binding) {
-      const expired = now() - binding.recordedAt > APPROVAL_BINDING_TTL_MS;
+      const expired = isApprovalBindingExpired(binding, now());
       const liveToken = cached?.approvalToken ?? card?.approvalToken;
       const targetMismatch =
         binding.deviceId !== deviceId
@@ -868,16 +958,21 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
         || binding.tool !== request.tool
         || (binding.resolvedNamespace !== undefined && liveNamespace !== binding.resolvedNamespace);
       if (binding.revoked || expired || !liveToken || liveToken !== binding.approvalToken || targetMismatch) {
-        return {
-          ok: false,
-          errorCode: 'APPROVAL_CHANGED',
-          message: uiText(
-            'remotePluginCall.approvalChanged',
-            '目标电脑上的插件版本、实例或审批策略已变化，请重新查询插件信息并确认后再调用。',
-          ),
-        };
+        return approvalChangedResponse();
       }
       expectedApprovalToken = binding.approvalToken;
+    } else if (evictedKey) {
+      return approvalChangedResponse();
+    } else {
+      const trimmedSessionId = options?.sessionId?.trim();
+      const trimmedToolUseId = options?.toolUseId?.trim();
+      const sessionHadEviction = Boolean(
+        trimmedSessionId
+        && (evictedApprovalSessionsOverflow || evictedApprovalSessions.has(trimmedSessionId)),
+      );
+      if (trimmedSessionId && trimmedToolUseId && sessionHadEviction && !prompted && !options?.bypassPermissions) {
+        return approvalChangedResponse();
+      }
     }
 
     const response = await callClient.call(
@@ -907,13 +1002,19 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     sessionId?: string;
     toolUseId?: string;
   }): RemoteGhostEffectiveToolApproval | null {
+    const returnPromptPolicy = (
+      policy: Exclude<RemoteGhostEffectiveToolApproval, 'auto-approve'>,
+    ): RemoteGhostEffectiveToolApproval => {
+      recordPromptedApproval(target.sessionId, target.toolUseId);
+      return policy;
+    };
     const nsKey = remotePluginNamespaceKey(target.namespace);
     if (!handshake.isSupported(target.device)) {
-      return 'prompt-each-time';
+      return returnPromptPolicy('prompt-each-time');
     }
     const matchingCards = catalogStore.findCards(target.device, target.ghostId, target.namespace);
     if (target.namespace === undefined && matchingCards.length > 1) {
-      return 'prompt-each-time';
+      return returnPromptPolicy('prompt-each-time');
     }
     const card = matchingCards.length === 1 ? matchingCards[0]! : null;
     const resolvedNamespace = card?.namespace ?? target.namespace;
@@ -926,10 +1027,13 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     );
     const policy = resolved?.policy ?? 'prompt-each-time';
     if (policy === 'auto-approve' && resolved) {
-      if (!target.sessionId?.trim() || !target.toolUseId?.trim()) {
-        return 'prompt-each-time';
+      const trimmedSessionId = target.sessionId?.trim();
+      const trimmedToolUseId = target.toolUseId?.trim();
+      if (!trimmedSessionId || !trimmedToolUseId) {
+        return returnPromptPolicy('prompt-each-time');
       }
-      const recorded = recordApprovalBinding(target.sessionId, target.toolUseId, {
+      const recorded = recordApprovalBinding(trimmedSessionId, trimmedToolUseId, {
+        sessionId: trimmedSessionId,
         deviceId: target.device,
         ghostId: target.ghostId,
         namespaceKey: nsKey,
@@ -940,9 +1044,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
         catalogVersion: resolved.catalogVersion,
         recordedAt: now(),
       });
-      if (!recorded) return 'prompt-each-time';
+      if (!recorded) return returnPromptPolicy('prompt-each-time');
+      return policy;
     }
-    return policy;
+    return returnPromptPolicy(policy === 'prompt' ? 'prompt' : 'prompt-each-time');
   }
 
   function onPeerOnline(peerId: string): void {
@@ -1023,6 +1128,10 @@ export function createRemotePluginCallService(deps: RemotePluginCallServiceDeps)
     catalogStore.clear();
     infoCache.clear();
     approvalBindings.clear();
+    promptedApprovals.clear();
+    evictedApprovalKeys.clear();
+    evictedApprovalSessions.clear();
+    evictedApprovalSessionsOverflow = false;
     callClient.failAll();
     callManager.cancelAll({ clearReceipts: true });
   }

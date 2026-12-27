@@ -259,3 +259,11 @@ export function providerShareIdOfAgentDeviceId(value: string | null | undefined)
   if (typeof value !== 'string' || !value.startsWith(PROVIDER_SHARE_AGENT_DEVICE_PREFIX)) return null;
   return value.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length) || null;
 }
+
+export const PROVIDER_SHARE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function isRemoteAgentDeviceSource(value: string | null | undefined): boolean {
+  if (!value || value.trim() !== value) return false;
+  if (!isProviderShareAgentDeviceId(value)) return true;
+  return PROVIDER_SHARE_ID_PATTERN.test(providerShareIdOfAgentDeviceId(value) ?? '');
+}

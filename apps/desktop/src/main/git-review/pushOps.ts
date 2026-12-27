@@ -358,7 +358,7 @@ async function pushNormally(
     ? ['push', '--porcelain', '--no-follow-tags', target.remote, refspec]
     : ['push', '--porcelain', '--no-follow-tags', '--set-upstream', target.remote, refspec];
   try {
-    const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
+    const result = await runGit(args, { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true });
     return {
       kind: 'pushed',
       remote: target.remote,
@@ -411,6 +411,7 @@ async function syncAndPush(
         cwd: repoRoot,
         timeoutMs: 120_000,
         maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES,
+        settleAfterExit: true,
         extraEnv: { GIT_REFLOG_ACTION: reflogAction },
       });
     } catch (error) {
@@ -455,7 +456,7 @@ async function pushWithLease(
       `--force-with-lease=${target.remoteRef}:${confirmForce.expectedOid}`,
       target.remote,
       `${localRef}:${target.remoteRef}`,
-    ], { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES });
+    ], { cwd: repoRoot, timeoutMs: 120_000, maxStdoutBytes: GIT_WRITE_MAX_STDOUT_BYTES, settleAfterExit: true });
     return {
       kind: 'pushed',
       remote: target.remote,

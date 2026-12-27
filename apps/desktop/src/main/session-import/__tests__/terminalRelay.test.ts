@@ -30,6 +30,7 @@ vi.mock('../../localDb/client/current.js', () => ({
   getDbClient: () => ({
     query: async (sql: string) => sql.includes('FROM session_imports')
       ? h.rows.map(row => ({ ...row, sourceSessionId: row.origin, status: 'active' })) : [],
+    queryOne: async () => null,
   }),
 }));
 vi.mock('../scanCandidateDirectories.js', () => ({ scanCandidateDirectories: async () => {} }));

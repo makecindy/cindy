@@ -29,6 +29,7 @@ export default {
       'missing-workdir': '本机工作目录缺失，仅未投递的队首消息显示原因并保留操作菜单',
       'cleanup-failure': '本机 Codex 发送前失败，原消息保留在队首',
       'codex-metadata-stale': '本机 Codex 版本与 Cindy 期望的不一致，队首显示启动失败而不是「排队中」',
+      'workdir-missing': '绑定工作目录或 worktree 已不存在，队首和提示条明确显示未发送而不是「排队中」',
       credential: '等待切换凭证',
       'own-credential': '本任务等待自己的凭证切换',
       'remote-edit': '另一端正在编辑',
@@ -81,11 +82,22 @@ export default {
         0,
       );
     }
+    if (ui.case === 'workdir-missing') {
+      await page.getByText(await ui.t('chat.errorBanner.workdirMissing'), { exact: true }).waitFor();
+      await page.getByText(await ui.t('chat.errorBanner.workdirMissingQueuedRecovery'), { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('newChat.pendingQueue.workdirMissing'), exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.errorBanner.retry'), exact: true }).waitFor();
+      assert.equal(
+        await page.getByText(await ui.t('newChat.pendingQueue.queued'), { exact: true }).count(),
+        0,
+      );
+    }
     if (
       ui.case === 'error' ||
       ui.case === 'quota' ||
       ui.case === 'cleanup-failure' ||
-      ui.case === 'codex-metadata-stale'
+      ui.case === 'codex-metadata-stale' ||
+      ui.case === 'workdir-missing'
     ) {
       const details = page.getByRole('button', {
         name: await ui.t('chat.errorBanner.networkShowRaw'),

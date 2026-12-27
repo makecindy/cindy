@@ -17,7 +17,7 @@ const budgetMessage = (index: number) => `${PREFIX}${EXECUTOR}${at(index)}`;
 const classified = { reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
 const STATUS_LIKE_INDEXES = [502, 503, 504, 529] as const;
 
-type FailureData = { message: string; reason: string; sdkError?: string; usageLimit?: boolean; errorStatus?: number };
+type FailureData = { message: string; reason: string; sdkError?: string; usageLimit?: boolean; errorStatus?: number; unreadableMedia?: boolean };
 
 function makeItem(): AgentInputQueuedMessage {
   return {
@@ -170,6 +170,33 @@ describe('inline media budget companion recovery', () => {
     await expect(runTurnFailures(failure, { switches: 20 })).resolves.toMatchObject({
       sends: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1,
       fallbacks: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+    });
+  });
+
+  const unreadableMediaMessage = `${PREFIX}INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.`;
+
+  it.each([
+    ['message only', {}],
+    ['structured signal', { unreadableMedia: true }],
+  ])('sends once without auto retry or source switch for unreadable media rejection (%s)', async (_label, structured) => {
+    await expect(runTurnFailures(
+      { reason: 'acp-request-failed', errorStatus: 400, usageLimit: false, ...structured, message: unreadableMediaMessage },
+      { switches: 20 },
+    )).resolves.toEqual({
+      sends: 1, fallbacks: 0, closes: 0, surfaced: 0, error: unreadableMediaMessage,
+    });
+  });
+
+  it.each([
+    ['model group enabled', { group: 'enabled' as const }],
+    ['model group disabled', { group: 'disabled' as const }],
+    ['no companion fallback', { bot: false }],
+  ])('sends once for unreadable media rejection with %s', async (_label, route) => {
+    await expect(runTurnFailures(
+      { reason: 'acp-request-failed', errorStatus: 400, usageLimit: false, unreadableMedia: true, message: unreadableMediaMessage },
+      { ...route, switches: 20 },
+    )).resolves.toEqual({
+      sends: 1, fallbacks: 0, closes: 0, surfaced: 0, error: unreadableMediaMessage,
     });
   });
 });

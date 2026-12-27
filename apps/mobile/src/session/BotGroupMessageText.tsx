@@ -16,7 +16,7 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
-import { HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
+import { HorizontalSwipeClaimContext, HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
@@ -281,10 +281,12 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
     [wallpaper, colors, mode, paperAppearance],
   );
+  const claimsHorizontalSwipe = useContext(HorizontalSwipeClaimContext) !== null;
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setAvailableWidth(event.nativeEvent.layout.width);
-  }, []);
+    const width = event.nativeEvent.layout.width;
+    setAvailableWidth(claimsHorizontalSwipe ? Math.max(0, width - StyleSheet.hairlineWidth * 2) : width);
+  }, [claimsHorizontalSwipe]);
   const measured = useMemo(() => {
     const measureCells = (cells: readonly MobileMarkdownInline[][]) => cells.map(cell => cell.map(
       (inline): MobileMarkdownInline => inline.type === 'image'
@@ -449,9 +451,10 @@ function SelectionQuotes({ quotes, styles, selectable, followed }: { quotes: rea
   </View>;
 }
 
-export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false }: {
+export function BotGroupMarkdownText({ content: source, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, inlineAttachmentIds, onOpenInlineAttachment, onOpenDiagram, messageKey, messageId, readOnly = false, onRichSend }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
+  onRichSend?: (text: string) => Promise<boolean>;
 } & BodyOptions) {
   const { quotes, body: content } = useMemo(() => authorKind === 'user'
     ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
@@ -526,7 +529,7 @@ export function BotGroupMarkdownText({ content: source, authorKind, mentionConte
   );
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
-      <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
+      <SessionQuickSendProvider value={readOnly || !interactive ? null : onRichSend && sender ? onRichSend : sender}>
         <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}

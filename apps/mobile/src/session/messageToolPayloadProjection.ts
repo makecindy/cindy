@@ -2,6 +2,7 @@ import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import {
   isAgentPlanToolName,
 } from '@cindy/maker-shared/message-render';
+import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse, projectAcpLocations } from '@cindy/maker-shared/message-normalize';
 import {
@@ -61,7 +62,7 @@ export function projectLargeSettledToolInputs(
       || !settledToolUseIds.has(tool.toolUseId)
     ) return message;
     if (unprojectedSettledToolInputs.has(message)) return message;
-    if (!toolInputCanBeProjected(tool.toolName, tool.input) || !toolInputExceedsProjectionThreshold(tool.input)) {
+    if (!toolInputCanBeProjected(tool.toolName, tool.input, tool.mcpToolName) || !toolInputExceedsProjectionThreshold(tool.input)) {
       unprojectedSettledToolInputs.add(message);
       return message;
     }
@@ -111,7 +112,10 @@ export function buildMobileToolInputDetail(
   ) return null;
 
   const tool = parseMessageToolUse(message);
-  if (tool.toolUseId !== ref.toolUseId || tool.toolName !== ref.toolName) return null;
+  if (
+    tool.toolUseId !== ref.toolUseId
+    || !matchesProjectedToolName(tool.toolName, message, ref.toolName)
+  ) return null;
   const body = formatFullToolInput(tool.input);
   return body ? { body, toolName: tool.toolName } : null;
 }
@@ -126,11 +130,12 @@ export async function fetchMobileToolInputDetail(
   return detail;
 }
 
-function toolInputCanBeProjected(toolName: string, input: unknown): boolean {
+function toolInputCanBeProjected(toolName: string, input: unknown, mcpToolName?: string): boolean {
   if (!toolName) return false;
   if (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode') return false;
   if (isAgentTaskToolName(toolName) || isAgentPlanToolName(toolName)) return false;
-  if (classifyOrcaDispatchTool(toolName) !== null) return false;
+  if (classifyOrcaDispatchTool(resolveHistoryToolName(toolName, input)) !== null) return false;
+  if (mcpToolName && classifyOrcaDispatchTool(resolveHistoryToolName(mcpToolName, input)) !== null) return false;
   return buildPayloadToolDiff(toolName, input) === undefined;
 }
 
@@ -141,6 +146,27 @@ function readToolUseId(message: RemoteMessage): string | null {
   }
   const toolUseId = (message.content as Record<string, unknown>).toolUseId;
   return typeof toolUseId === 'string' && toolUseId.length > 0 ? toolUseId : null;
+}
+
+function readRawToolName(message: RemoteMessage): string | null {
+  if (!message.content || typeof message.content !== 'object' || Array.isArray(message.content)) {
+    return null;
+  }
+  const toolName = (message.content as Record<string, unknown>).toolName;
+  return typeof toolName === 'string' && toolName.length > 0 ? toolName : null;
+}
+
+function isOrcaCallToolWrapperName(toolName: string): boolean {
+  return toolName === 'mcp__cindy_orca__call_tool' || toolName === 'mcp:cindy_orca:call_tool';
+}
+
+function matchesProjectedToolName(
+  parsedToolName: string,
+  message: RemoteMessage,
+  refToolName: string,
+): boolean {
+  if (parsedToolName === refToolName) return true;
+  return isOrcaCallToolWrapperName(refToolName) && readRawToolName(message) === refToolName;
 }
 
 interface JsonByteBudget {

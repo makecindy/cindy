@@ -239,7 +239,7 @@ export function addCompatibleRegionalMoney(
 }
 
 export function userRoundCostProjection(
-  prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[] },
+  prior: { money: RegionalMoney | null; hasEstimatedValue: boolean; amounts?: RegionalMoney[]; conversationAmounts?: RegionalMoney[] },
   current: RegionalMoney | null,
   details: unknown,
 ) {
@@ -255,6 +255,7 @@ export function userRoundCostProjection(
     money: { ...primary, amount: selected.amount, approximate: selected.approximate || primary.approximate },
     isEstimate: selected.kind === 'value-estimate',
     ...(amounts.length > 1 && { userTurnAmounts: amounts }),
+    ...(prior.conversationAmounts && { userTurnConversationAmounts: sumUsageAmounts([...prior.conversationAmounts, ...segment]) }),
   };
 }
 

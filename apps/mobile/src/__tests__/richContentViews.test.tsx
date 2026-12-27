@@ -14,7 +14,8 @@ import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 import type { ReadingScale } from '@/theme/tokens';
 
 const state = vi.hoisted(() => ({
-  props: {} as any, image: null as any, layout: null as any, mounts: 0, live: 0, imageLive: 0, height: 0,
+  props: {} as any, image: null as any, layout: null as any, layouts: [] as ((event: any) => void)[],
+  mounts: 0, live: 0, imageLive: 0, height: 0,
   dark: false, inject: vi.fn(), play: null as any, openURL: vi.fn().mockResolvedValue(undefined),
   postMessage: vi.fn(), stopLoading: vi.fn(),
   appState: 'active' as 'active' | 'background',
@@ -24,7 +25,7 @@ vi.mock('react-native', async () => {
   const { useEffect } = await import('react');
   return {
     View: (props: any) => {
-      if (props.onLayout) state.layout = props.onLayout;
+      if (props.onLayout) { state.layout = props.onLayout; state.layouts.push(props.onLayout); }
       state.height = props.style?.find((style: any) => typeof style?.height === 'number')?.height;
       return props.children;
     },
@@ -90,7 +91,7 @@ function message(props: any, payload: unknown) { act(() => props.onMessage({ nat
 beforeEach(() => {
   vi.useFakeTimers(); runtime = new RichContentRuntime();
   state.appState = 'active';
-  state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.dark = false;
+  state.mounts = 0; state.live = 0; state.imageLive = 0; state.image = null; state.layout = null; state.layouts = []; state.dark = false;
   state.openURL.mockClear(); state.play = null;
   state.postMessage.mockClear(); state.stopLoading.mockClear();
   container = document.createElement('div');
@@ -348,12 +349,27 @@ it('keeps the live view when snapshots fail or exceed the cache budget, and fall
   expect(state.props.source.html).toContain('if (!false) return;');
 });
 
-function RichHistory({ active = true, diagram = false }: { active?: boolean; diagram?: boolean }) {
-  useMessageRichContentLifecycle(runtime, active, false);
+function RichHistory({ active = true, diagram = false, companion = false }: { active?: boolean; diagram?: boolean; companion?: boolean }) {
+  useMessageRichContentLifecycle(runtime, active, companion);
   return <RichContentContext.Provider value={runtime}>
     {diagram ? <MermaidDiagramWebView active={active} cachePreview source="graph TD; A-->B" />
       : <MathFormulaWebView active={active} source="x^2" />}
   </RichContentContext.Provider>;
+}
+
+function RichQueue({ companion, historyActive = true, active = true, sources }: {
+  companion: boolean; historyActive?: boolean; active?: boolean; sources: string[];
+}) {
+  useMessageRichContentLifecycle(runtime, historyActive, companion);
+  return <RichContentContext.Provider value={runtime}>
+    {sources.map(source => <MathFormulaWebView key={source} active={active} source={source} />)}
+  </RichContentContext.Provider>;
+}
+
+function layoutAll(width = 360) {
+  act(() => {
+    for (const onLayout of [...state.layouts]) onLayout({ nativeEvent: { layout: { width } } });
+  });
 }
 
 function changeAppState(next: typeof state.appState) {
@@ -409,6 +425,101 @@ it('removes the listener and resumed timer if the history unmounts before admiss
   expect(state.onAppStateChange).toBeUndefined();
   tick();
   expect(state.mounts).toBe(0);
+});
+
+it.each([false, true])('starts companion histories paused in background and resumes at the first interval (diagram=%s)', diagram => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory companion diagram={diagram} />));
+  layoutAll();
+  tick(500);
+  expect(state.mounts).toBe(0);
+  expect(state.live).toBe(0);
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+  expect(state.live).toBe(1);
+});
+
+it.each([false, true])('keeps mounted companion content across background transitions without rebuilding (diagram=%s)', diagram => {
+  act(() => root.render(<RichHistory companion diagram={diagram} />));
+  layoutAll();
+  tick(40);
+  expect(state.mounts).toBe(1);
+  const mounted = state.props;
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  tick(500);
+  expect(state.live).toBe(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props).toBe(mounted);
+  changeAppState('active');
+  tick(500);
+  expect(state.live).toBe(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props).toBe(mounted);
+});
+
+it('keeps companion waiters in order, honors the stagger interval on return and drops unmounted work', () => {
+  act(() => root.render(<RichQueue companion sources={['first-formula', 'second-formula', 'hidden-formula']} />));
+  layoutAll();
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  act(() => root.render(<RichQueue companion sources={['first-formula', 'second-formula']} />));
+  tick(500);
+  expect(state.mounts).toBe(0);
+  changeAppState('active');
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+  expect(state.props.source.html).toContain('first-formula');
+  tick(99);
+  expect(state.mounts).toBe(1);
+  tick(1);
+  expect(state.mounts).toBe(2);
+  expect(state.props.source.html).toContain('second-formula');
+  tick(500);
+  expect(state.mounts).toBe(2);
+  expect(state.props.source.html).not.toContain('hidden-formula');
+});
+
+it('cancels offscreen companion work while backgrounded and admits fresh requests on return', () => {
+  act(() => root.render(<RichQueue companion sources={['first-formula']} />));
+  layoutAll();
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('background');
+  act(() => root.render(<RichQueue companion active={false} sources={['first-formula']} />));
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  changeAppState('active');
+  tick(500);
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichQueue companion sources={['first-formula']} />));
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
+});
+
+it('discards pending companion work when history becomes inactive and stops listening', () => {
+  state.appState = 'background';
+  act(() => root.render(<RichHistory companion />));
+  layoutAll();
+  tick(500);
+  expect(state.mounts).toBe(0);
+  expect(state.onAppStateChange).toEqual(expect.any(Function));
+  act(() => root.render(<RichHistory companion active={false} />));
+  expect(state.onAppStateChange).toBeUndefined();
+  state.appState = 'active';
+  tick(500);
+  expect(state.mounts).toBe(0);
+  act(() => root.render(<RichHistory companion />));
+  tick(39);
+  expect(state.mounts).toBe(0);
+  tick(1);
+  expect(state.mounts).toBe(1);
 });
 
 it('keeps immediate formula mounting and measured height reuse without the Android runtime', () => {

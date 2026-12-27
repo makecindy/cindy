@@ -102,7 +102,7 @@ it('refuses a certificate from another root or for another account even when the
 
 it('never allows the unencrypted V1 connection on a V2-only route, whatever the Agent-Net switch says', async () => {
   await waitForMobileAgentNetPreferences();
-  expect(getMobileAgentNetPreferences()).toMatchObject({ ready: true, enabled: false, onlyEncrypted: false });
+  expect(getMobileAgentNetPreferences()).toMatchObject({ ready: true, enabled: false, onlyEncrypted: false, undecided: true });
   expect(mobileAgentNetAllowsLegacy()).toBe(true);
   setActiveSelfHostedRelay({ relayId: randomUUID(), name: 'Shared', baseUrl: 'https://relay.example.test', credential: null,
     signing: null, agentNetOnly: true, shared: { ownerName: 'Alice' } });
@@ -121,4 +121,5 @@ it('keeps the removed note with the switch off until the person changes it, stor
   expect(getMobileAgentNetPreferences()).toMatchObject({ enabled: true, removed: false });
   expect(stored()).toEqual({ version: 1, enabled: true, onlyEncrypted: false });
   await setMobileAgentNetPreferences({ enabled: false });
+  expect(getMobileAgentNetPreferences()).toMatchObject({ enabled: false, removed: false, undecided: false });
 });

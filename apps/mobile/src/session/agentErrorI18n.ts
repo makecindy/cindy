@@ -31,8 +31,8 @@ import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@
 import {
   isMobileNetworkError,
   isMobileOverloadError,
-  isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
+  mobileProviderLimitFromMessage,
   mobileRequestBudgetGuidance,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
@@ -131,7 +131,7 @@ export function parseMobileToolLoopErrorDetails(value: unknown): MobileToolLoopE
 }
 
 export function thirdPartyLimitKind(message: string, reason?: unknown): 'gemini-suggested' | 'limit' | null {
-  const match = /^third[- ]party quota reached\b(\. (?:please )?switch to gemini models\b)?/i.exec(message.trim());
+  const match = /^(?:ACP [^\n:]+ failed \(-?\d+\): )?third[- ]party quota (?:reached|exhausted)\b(\. (?:please )?switch to gemini models\b)?/i.exec(message.trim());
   if (!match || (reason !== 'acp-usage-limit' && !isAccountUsageLimitReachedText(message))) return null;
   return match[1] ? 'gemini-suggested' : 'limit';
 }
@@ -218,6 +218,10 @@ export function localizeAgentError(
   if (reason === WORKTREE_RESERVATION_CONFLICT_REASON) return i18n.t('session.tail.worktreeReservationConflict');
   if (reason === 'unexecuted-tool-markup') return i18n.t('session.tail.unexecutedToolMarkup');
   if (reason === 'yield-continuation-incomplete') return i18n.t('session.tail.executionResultUnavailable');
+  if ((reason == null || reason === 'codex-unrecoverable-tool-call') && (
+    message === 'Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.' ||
+    message === 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.'
+  )) return i18n.t('session.tail.codexUnrecoverableToolCall');
   if (reason === 'codex_reconnect_stalled') {
     const summary = i18n.t('session.tail.codexReconnectStalled');
     if (reconnectHandoff === 'disabled') return `${summary} ${i18n.t('session.tail.reconnectAutoResumeDisabled')}`;
@@ -266,14 +270,14 @@ export function localizeAgentError(
   if (isAccountUsageLimitReachedText(message) && provider) {
     return i18n.t('session.tail.usageLimitReachedWithProvider', { provider });
   }
-  if (
-    !isAccountUsageLimitReachedText(message) &&
-    (providerCtx?.providerId?.trim() || null) !== 'xd' &&
-    isMobileQuotaExhaustedError(message)
-  ) {
-    return provider
-      ? i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider })
-      : i18n.t('session.tail.providerQuotaExhausted');
+  if (!isAccountUsageLimitReachedText(message) && providerCtx?.providerId?.trim() !== 'xd') {
+    const limit = mobileProviderLimitFromMessage(message);
+    if (limit === 'RATE_LIMITED') return i18n.t('session.tail.providerRateLimited');
+    if (limit === 'QUOTA_EXCEEDED') {
+      return provider
+        ? i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider })
+        : i18n.t('session.tail.providerQuotaExhausted');
+    }
   }
   return null;
 }

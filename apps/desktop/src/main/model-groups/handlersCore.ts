@@ -32,6 +32,7 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { readModelGroupDecisions } from './decisionLog.js';
 import { assertModelGroupsCallerCore } from './remoteAccessCore.js';
+import { resolveModelGroupWithRemoteRecheck } from './remoteRecheckCore.js';
 import { acceptModelGroupRouteNote, type ModelGroupRouteNotePorts } from './routeNote.js';
 import type { ModelGroupRuntime } from './runtimeCore.js';
 import {
@@ -324,7 +325,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       const previewScope = remote && request.dryRun && request.passiveQuota && readSharedQuota
         ? captureDataOwnerBroadcastScope() : null;
       const runtime = ports.runtime();
-      let result = await runtime.resolver.resolve(request);
+      let result = await resolveModelGroupWithRemoteRecheck(runtime, request);
       if (result.outcome === 'missing') {
         await runtime.refreshAutoModelGroupRoutes({ waitRemote: true });
         result = await runtime.resolver.resolve(request);
@@ -508,7 +509,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts & (Model
       await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: false });
       const entry = readModelGroupSessionBinding(sessionId);
       const saved = await ports.readSessionModelChoice?.(sessionId);
-      if (saved?.choice.kind === 'manual') return null;
+      if (saved?.choice.kind === 'manual' && saved.choice.intent.runtimeSource !== 'agent') return null;
       if (saved?.choice.kind === 'applied' && !saved.choice.binding) return null;
       const applied = saved?.choice.kind === 'applied' ? saved.choice.binding : null;
       const current = await ports.readSessionTarget(sessionId);

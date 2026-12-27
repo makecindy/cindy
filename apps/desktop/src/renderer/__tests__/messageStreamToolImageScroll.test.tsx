@@ -18,6 +18,8 @@ vi.mock('@/components/chat/ChatImageView', async (importOriginal) => {
 
 import { MessageStream } from '@/components/chat/MessageStream';
 import { shareSelectionStore } from '@/components/chat/shareSelectionStore';
+import { clearMessageViewportHeightCache } from '@/components/chat/useMessageViewport';
+import { clearSessionScroll } from '@/lib/sessionScrollStore';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { ChatMessage } from '@/lib/makerChatStore';
@@ -102,6 +104,8 @@ describe('tool images while a long conversation scrolls', () => {
     frames = new Map();
     sequence = 0;
     renders.clear();
+    clearSessionScroll(SESSION);
+    clearMessageViewportHeightCache(SESSION);
     vi.stubGlobal('CSS', { escape: (value: string) => value, supports: () => false });
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
       frames.set(++sequence, callback);
@@ -181,6 +185,33 @@ describe('tool images while a long conversation scrolls', () => {
     expect(row.querySelector('input[type="checkbox"]')).not.toBeNull();
     await act(async () => { shareSelectionStore.exit(); });
     expect(row.querySelector('input[type="checkbox"]')).toBeNull();
+  });
+
+  it('does not rerender unchanged tool images when a new message is appended', async () => {
+    const view = await mount(history());
+    const mounted = [...renders.keys()];
+    expect(mounted.length).toBeGreaterThan(5);
+    renders.clear();
+    const tail: ChatMessage = {
+      clientId: 'tail',
+      role: 'assistant',
+      content: 'Done',
+      createdAt: new Date(Date.UTC(2026, 0, 2)).toISOString(),
+    };
+    await act(async () => { view.rerender(stream([...history(), tail])); });
+    await settle();
+    expect(mounted.filter((src) => renders.has(src))).toEqual([]);
+  });
+
+  it('does not rerender unchanged tool images when older history is prepended', async () => {
+    const current = history();
+    const view = await mount(current);
+    const mounted = [...renders.keys()];
+    expect(mounted.length).toBeGreaterThan(5);
+    renders.clear();
+    await act(async () => { view.rerender(stream([...turn(-1, { xdt_image_url: imageUrl(100) }), ...current])); });
+    await settle();
+    expect(mounted.filter((src) => renders.has(src))).toEqual([]);
   });
 
   it('keeps the same video element through scrolling', async () => {

@@ -13,6 +13,8 @@ import { AudioPlayerScrubber } from './AudioPlayerScrubber';
 
 export interface VideoPreviewOptions {
   onControlsVisible(visible: boolean): void;
+  menuOpen?: boolean;
+  onMenuDone?(): void;
 }
 
 function clock(seconds: number) {
@@ -24,8 +26,11 @@ function clock(seconds: number) {
 
 const foreground = darkColors.mediaPlayForeground;
 
-export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: VideoPreviewOptions & {
+export function VideoPreviewControls({
+  player, fullscreen, onControlsVisible, menuOpen = false, onMenuDone, onPlay,
+}: VideoPreviewOptions & {
   player: VideoPlayer;
+  onPlay(): void;
   fullscreen(): void;
 }) {
   const { width, height } = useWindowDimensions();
@@ -43,7 +48,10 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
   const time = Math.max(0, Math.min(duration, drag ?? currentTime));
   const compact = width - insets.left - insets.right >= 600 && width > height;
   useEffect(() => setDrag(null), [compact]);
-  const touch = () => setInteraction(i => i + 1);
+  const touch = () => {
+    onMenuDone?.();
+    setInteraction(i => i + 1);
+  };
   const seek = (value: number) => {
     const target = Math.max(0, Math.min(duration, value));
     setCurrentTime(target);
@@ -60,10 +68,13 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
     if (!isPlaying || screenReader) setShown(true);
   }, [isPlaying, screenReader]);
   useEffect(() => {
-    if (screenReader || !shown || !isPlaying || drag !== null) return;
+    if (menuOpen) setShown(true);
+  }, [menuOpen]);
+  useEffect(() => {
+    if (screenReader || !shown || !isPlaying || drag !== null || menuOpen) return;
     const timer = setTimeout(() => setShown(false), 3200);
     return () => clearTimeout(timer);
-  }, [shown, isPlaying, interaction, drag, screenReader]);
+  }, [shown, isPlaying, interaction, drag, screenReader, menuOpen]);
   useEffect(() => { onControlsVisible(shown); }, [shown, onControlsVisible]);
   useEffect(() => () => onControlsVisible(true), [onControlsVisible]);
 
@@ -103,7 +114,7 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
   return <>
     <Pressable style={StyleSheet.absoluteFill} testID="video.toggleControls"
       accessibilityLabel={t('files.preview.videoControls')} accessibilityRole="button"
-      onPress={() => setShown(value => !value)} />
+      onPress={() => { onMenuDone?.(); setShown(value => !value); }} />
     {shown ? <View pointerEvents="box-none" style={[styles.dock, {
       left: insets.left + spacing.md, right: insets.right + spacing.md,
       bottom: insets.bottom + spacing.sm,
@@ -116,7 +127,10 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
           {button(t(isPlaying ? 'files.preview.pauseVideo' : 'message.richAnswer.playVideo'), () => {
             if (isPlaying) player.pause();
             else if (duration && player.currentTime >= duration) player.replay();
-            else player.play();
+            else {
+              player.play();
+              onPlay();
+            }
           }, <Toggle size={iconSize.xl} color={darkColors.surface} fill={darkColors.surface} />, true)}
           {skip(false)}
           {compact && timeline}

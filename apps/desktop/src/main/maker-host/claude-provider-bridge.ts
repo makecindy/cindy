@@ -7,6 +7,7 @@ import {
   createResponsesHandler,
   LocalUnsupportedFeatureError,
   type ResponsesBridgeHandler,
+  type ResponsesBridgeDiagnostic,
 } from '@cindy/anthropic-responses-bridge';
 import {
   type ChatBridgeCapabilities,
@@ -46,6 +47,12 @@ async function readBoundedErrorText(response: Response): Promise<string> {
   }
 }
 
+function omitDefaultChatOutputBudget(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+  return Object.fromEntries(Object.entries(payload).filter(([key]) =>
+    key !== 'max_tokens' && key !== 'max_completion_tokens'));
+}
+
 export function createClaudeProviderBridge(options: {
   url: string;
   protocol: 'openai-chat' | 'openai-responses';
@@ -59,9 +66,16 @@ export function createClaudeProviderBridge(options: {
   copilotOAuth?: boolean;
   nativeUpstream?: string;
   fetchImpl: typeof fetch;
+  onDiagnostic?: (diagnostic: ResponsesBridgeDiagnostic) => void;
 }): ResponsesBridgeHandler {
-  const nativeFetch = options.model ? createPiProviderFetch({ row: {
-    ...options.model, supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
+  const customChatOutputBudget = options.model !== undefined
+    && options.protocol === 'openai-chat'
+    && options.model.execution.pi.api === 'openai-completions'
+    && options.model.maxOutput === undefined;
+  const createNativeFetch = (maxOutput?: number, omitDefaultOutputTokens = false) => options.model ? createPiProviderFetch({ row: {
+    ...options.model,
+    ...(maxOutput !== undefined ? { maxOutput } : {}),
+    supportsFastMode: options.supportsFastMode ?? options.model.supportsFastMode,
   },
     providerId: options.providerId ?? 'custom',
     catalogPresetId: options.catalogPresetId,
@@ -70,8 +84,10 @@ export function createClaudeProviderBridge(options: {
     apiKey: nativeBridgeApiKey(options.headers),
     headers: Object.fromEntries(Object.entries(options.headers).filter(([name]) =>
       !['authorization', 'x-api-key', 'anthropic-version', 'anthropic-beta'].includes(name.toLowerCase()))),
+    ...(omitDefaultOutputTokens ? { onPayload: omitDefaultChatOutputBudget } : {}),
     fetchImpl: options.fetchImpl,
   }) : undefined;
+  const nativeFetch = createNativeFetch();
   const upstreamFetch: typeof fetch = async (_url, init) => {
     const responses = JSON.parse(String(init?.body)) as ResponsesRequest;
     if (responses.reasoning) {
@@ -80,7 +96,19 @@ export function createClaudeProviderBridge(options: {
       else delete responses.reasoning.effort;
       init = { ...init, body: JSON.stringify(responses) };
     }
-    if (nativeFetch) return nativeFetch(_url, init);
+    let effectiveNativeFetch = nativeFetch;
+    if (customChatOutputBudget && options.model) {
+      const requestedOutputTokens = typeof responses.max_output_tokens === 'number'
+        && Number.isSafeInteger(responses.max_output_tokens) && responses.max_output_tokens > 0
+        ? responses.max_output_tokens : undefined;
+      effectiveNativeFetch = createNativeFetch(
+        requestedOutputTokens !== undefined
+          ? Math.min(requestedOutputTokens, options.model.contextWindow ?? requestedOutputTokens)
+          : undefined,
+        requestedOutputTokens === undefined,
+      );
+    }
+    if (effectiveNativeFetch) return effectiveNativeFetch(_url, init);
     if (options.protocol === 'openai-responses') return options.fetchImpl(options.url, init);
     let translated: ReturnType<typeof translateResponsesRequestWithContext>;
     try {
@@ -181,5 +209,6 @@ export function createClaudeProviderBridge(options: {
       ...(options.supportsFastMode ? { fastServiceTier: 'priority' } : {}),
     }],
     fetchImpl: upstreamFetch,
+    onDiagnostic: options.onDiagnostic,
   });
 }

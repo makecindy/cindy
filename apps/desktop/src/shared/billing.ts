@@ -273,6 +273,14 @@ export type BillingTaxInvoice = {
   updatedAt: string;
 };
 
+export const BILLING_CNY_TAX_ID_PATTERN = /^[0-9A-Z]{15,20}$/i;
+export const BILLING_MAX_INVOICE_TAX_ID_LENGTH = 64;
+export const BILLING_MAX_INVOICE_COMPANY_ADDRESS_LENGTH = 1000;
+
+export function cleanBillingInvoiceField(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+}
+
 export type CreateBillingTaxInvoiceRequest = {
   sourceType: 'CREDIT_TOPUP' | 'SUBSCRIPTION_INVOICE' | 'GIFT_CARD';
   sourceId: string;
@@ -282,6 +290,7 @@ export type CreateBillingTaxInvoiceRequest = {
   deliveryEmail: string;
   contactName?: string | null;
   contactPhone?: string | null;
+  extra?: { companyAddress: string };
 };
 
 export type BillingCreateTaxInvoiceResult =

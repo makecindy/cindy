@@ -8,7 +8,13 @@ import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { startLocalAgentService, type LocalAgentEnvironment } from '../../../../desktop/src/main/local-agent/serviceCore.js';
 import { createInstalledLocalAgentSettings } from '../../../../desktop/src/main/local-agent/settingsCore.js';
-import { formatLocalAgentConnectionCode, type LocalAgentInstanceInfo } from '../../../../desktop/src/shared/localAgent.js';
+import {
+  formatLocalAgentConnectionCode,
+  isLocalAgentAuthorizationDecision,
+  isLocalAgentConfirmationApproved,
+  type LocalAgentConfirmationAnswer,
+  type LocalAgentInstanceInfo,
+} from '../../../../desktop/src/shared/localAgent.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { getHostDocumentLifetime, requireHostWindowBinding } from '../../ipc/document-lifetime.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -224,12 +230,12 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
       };
       const command = settings(copy => consent.confirm(copy, access.signal, check => {
         approved = check;
-      }, access.origin.registration), current);
+      }, access.origin.registration).then(isLocalAgentConfirmationApproved), current);
       const result = await command.revokeLocalAgentConnections(id, access.write);
       access.deliver();
       return result;
     },
-    async confirmation(ctx: HostIpcHandlerContext, value: unknown) {
+    async confirmation(ctx: HostIpcHandlerContext, value: unknown, allowStructured = true) {
       const access = request(ctx, true);
       if (!value || typeof value !== 'object') return deny();
       if ('wait' in value && value.wait === true) {
@@ -240,12 +246,38 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
           if (typeof result === 'object') consent.withdraw(access.origin, result.ticket);
           throw error;
         }
+        if (!allowStructured && typeof result === 'object') {
+          return {
+            ticket: result.ticket,
+            title: result.title,
+            message: result.message,
+            detail: result.detail,
+            confirmText: result.confirmText,
+            cancelText: result.cancelText,
+          };
+        }
         return result;
       }
-      if (!('ticket' in value) || typeof value.ticket !== 'string' ||
-          !('accepted' in value) || typeof value.accepted !== 'boolean') return deny();
+      if (!('ticket' in value) || typeof value.ticket !== 'string') return deny();
+      let response: LocalAgentConfirmationAnswer;
+      if ('accepted' in value && typeof value.accepted === 'boolean') {
+        response = value.accepted;
+      } else if (allowStructured && 'decision' in value) {
+        const keys = Object.keys(value);
+        const candidate = { decision: value.decision };
+        if (
+          keys.length !== 2 ||
+          !keys.every((key) => key === 'ticket' || key === 'decision') ||
+          !isLocalAgentAuthorizationDecision(candidate)
+        ) {
+          return deny();
+        }
+        response = candidate;
+      } else {
+        return deny();
+      }
       access.write();
-      return consent.answer(access.origin.registration, value.ticket, value.accepted);
+      return consent.answer(access.origin.registration, value.ticket, response);
     },
   };
 }

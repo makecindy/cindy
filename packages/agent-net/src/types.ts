@@ -129,9 +129,15 @@ export function isUsableIpv6Candidate(address: string): boolean {
   if (/^(fe[89ab][0-9a-f]:|ff)/i.test(address)) return false;
   return true;
 }
-export function candidatePriorityRank(address: string): number {
+export function isVpnCandidate(address: string, interfaceName = ''): boolean {
+  return /^(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:)/i.test(address)
+    || /^(tailscale|utun|tun|tap|wg|wireguard|zerotier|zt|vpn)/i.test(interfaceName);
+}
+export function candidatePriorityRank(address: string, interfaceName = ''): number {
+  if (isVpnCandidate(address, interfaceName)) return -1;
   const priv = isPrivateCandidateAddress(address);
   const v6 = address.includes(':');
+  if (priv && /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i.test(interfaceName)) return 4;
   if (!priv && !v6) return 0;
   if (!priv && v6) return 1;
   if (priv && !v6) return 2;

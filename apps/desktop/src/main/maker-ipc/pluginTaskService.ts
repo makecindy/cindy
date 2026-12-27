@@ -125,6 +125,8 @@ const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data,
 export interface PluginTaskCreateContext {
   taskId: string;
   workingDir?: string;
+  projectDir?: string;
+  worktreePath?: string;
   assertCurrent(): void;
 }
 export interface PluginTaskProject {
@@ -651,7 +653,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title!;
         const hidden = request.hidden === true;
         if (hidden) assertHiddenTasksAllowed(pluginId);
-        const input: unknown[] = [request.title, request.route ?? null, ...(request.isolatedWorkspace ? [true] : []), ...(request.callId ? [{ callId: request.callId }] : []), ...(hidden ? [{ hidden: true }] : []), ...(targetContext ? [{ workingDir: targetContext.workingDir }] : []), ...(request.autoTitle ? [{ autoTitle: true }] : []), ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
+        const input: unknown[] = [request.title, request.route ?? null, ...(request.isolatedWorkspace ? [true] : []), ...(request.callId ? [{ callId: request.callId }] : []), ...(hidden ? [{ hidden: true }] : []), ...(targetContext ? [{ workingDir: targetContext.workingDir }] : []), ...(targetContext?.projectDir ? [{ projectDir: targetContext.projectDir }] : []), ...(targetContext?.worktreePath ? [{ worktreePath: targetContext.worktreePath }] : []), ...(request.autoTitle ? [{ autoTitle: true }] : []), ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
         if (request.imProject !== undefined) input.push({ imProject: request.imProject });
         const fingerprint = hash(input);
         const previous = await exclusive(async () => replay(

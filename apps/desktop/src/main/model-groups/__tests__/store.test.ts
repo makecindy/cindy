@@ -618,6 +618,22 @@ describe('model groups store', () => {
     expect(remote.routes[0]?.note).toBe('复杂架构设计');
   });
 
+  it('persists the note of a converted provider route without sending it to other devices', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'expert', name: '专家', strategy: 'order' as const, sources: [] };
+    writeModelGroupsConfig(normalizeModelGroupsConfig({
+      routes: [],
+      sourceRoutes: [{ ...route, note: '  复杂架构设计\x07  ' }, { ...route, id: 'plain', note: '   ' }],
+    }), [], [{ id: 'expert', change: 'members' }, { id: 'plain', change: 'members' }]);
+
+    const stored = readStoredModelGroupsConfig();
+    expect(stored.sourceRoutes?.find((item) => item.id === 'expert')?.note).toBe('复杂架构设计');
+    expect(stored.sourceRoutes?.find((item) => item.id === 'plain')).not.toHaveProperty('note');
+    const remote = modelGroupsConfigForRemote(stored, { includeSourceRoutes: true });
+    expect(remote.sourceRoutes?.map((item) => item.id)).toEqual(['expert', 'plain']);
+    expect(JSON.stringify(remote)).not.toContain('复杂架构设计');
+  });
+
   it('waits for an in-flight refresh of a previously populated remote catalog', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let clock = 200_000;
@@ -661,6 +677,42 @@ describe('model groups store', () => {
     release();
     expect(await nextModels).toContain('gpt-new');
     expect(remoteViews).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks remote sources when picking a route for application', async () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({
+      routes: [{
+        id: 'remote-pick', name: 'Remote pick', strategy: 'order',
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' }],
+      }],
+    });
+    let remoteReady = false;
+    let remoteReads = 0;
+    const locations = vi.fn(async () => ({ status: 'complete' as const, locations: [{ agentDeviceId: 'peer-mac' }] }));
+    const remoteViews = vi.fn(async () => {
+      remoteReads += 1;
+      if (remoteReads >= 3) remoteReady = true;
+      return { views: remoteReady ? [providerView('openai', 'gpt-remote')] : [], stale: false };
+    });
+    const runtime = createModelGroupRuntime({
+      localSubscriptionQuota: () => null,
+      scope: () => paths.file,
+      localViews: async () => [],
+      localAgents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      runningSessions: () => [],
+      locations,
+      remoteViews,
+      readSession: async () => null,
+      isShared: () => false,
+      hasGoal: async () => false,
+      now: () => 100_000,
+    });
+    const picked = await runtime.pickModelGroupRoute('remote-pick', { dryRun: false });
+    expect(picked?.route).toMatchObject({ providerId: 'openai', model: 'gpt-remote', agentDeviceId: 'peer-mac' });
+    expect(remoteViews.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
   it('rebuilds menubar groups on a late remote catalog without delaying first paint or re-reading unchanged devices', async () => {
@@ -797,6 +849,28 @@ describe('model groups store', () => {
       const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoName: {} });
       expect(cleared.autoName).toBeUndefined();
       expect(readModelGroupsConfig().autoName).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists, preserves via keep, normalizes, and clears autoEffort', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-effort-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoEffort: { 'auto:anthropic': 'max', 'auto:ultra': 'ultra', 'auto:empty': '', 'manual:bad': 'high' },
+      }));
+      expect(saved.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+      expect(readModelGroupsConfig().autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoEffort']);
+      expect(kept.autoEffort).toEqual({ 'auto:anthropic': 'max' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoEffort: {} });
+      expect(cleared.autoEffort).toBeUndefined();
+      expect(readModelGroupsConfig().autoEffort).toBeUndefined();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

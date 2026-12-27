@@ -84,6 +84,7 @@ import {
   __testing as onDeviceTesting,
   createMobileOnDeviceAsrProvider,
   encodeArrayBufferToBase64,
+  warmOnDeviceSpeechAssets,
 } from '@/session/mobileOnDeviceAsrProvider';
 import {
   __testing as spokenLocaleTesting,
@@ -92,6 +93,7 @@ import {
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
 import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
+import { subscribeVoiceRecordingLevel } from '@/session/voiceRecordingLevel';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 
 class FakeCloudAsr implements AsrProvider {
@@ -182,6 +184,7 @@ beforeEach(() => {
   hoisted.errorListeners.clear();
   hoisted.appended.length = 0;
   vi.clearAllMocks();
+  hoisted.nativeModule.availability.mockReset();
   onDeviceTesting.resetNativeModule(hoisted.nativeModule);
   spokenLocaleTesting.reset();
 });
@@ -244,6 +247,8 @@ describe('mobile hybrid voice modules', () => {
       onLiveTranscript: (update) => liveUpdates.push(update),
     });
 
+    const recordingPillLevels: number[] = [];
+    const unsubscribe = subscribeVoiceRecordingLevel((level) => recordingPillLevels.push(level));
     await session.start();
     const startedSessionId = (hoisted.nativeModule.startPcmTranscription.mock.calls[0] as unknown[] | undefined)?.[0] as string;
     expect(startedSessionId).toBeTruthy();
@@ -251,6 +256,8 @@ describe('mobile hybrid voice modules', () => {
     emitChunk(makeVoicedChunk(0));
     expect(hoisted.appended).toHaveLength(1);
     expect(levels.length).toBeGreaterThan(0);
+    expect(recordingPillLevels).toEqual(levels);
+    unsubscribe();
 
     for (const listener of hoisted.transcriptListeners) {
       listener({
@@ -284,5 +291,49 @@ describe('mobile hybrid voice modules', () => {
     await provider!.stop();
     expect(events[0]?.type).toBe('connected');
     expect(hoisted.nativeModule.cancelPcmTranscription).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks after an Android support check times out and prepares assets only once', async () => {
+    vi.useFakeTimers();
+    hoisted.nativeModule.availability
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('needsDownload');
+
+    warmOnDeviceSpeechAssets('zh-CN');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hoisted.nativeModule.prepareAssets).not.toHaveBeenCalled();
+
+    warmOnDeviceSpeechAssets('zh-CN');
+    warmOnDeviceSpeechAssets('zh-CN');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hoisted.nativeModule.availability).toHaveBeenCalledTimes(2);
+    expect(hoisted.nativeModule.prepareAssets).toHaveBeenCalledTimes(1);
+    expect(hoisted.nativeModule.prepareAssets).toHaveBeenCalledWith('zh-CN');
+  });
+
+  it('retries asset warmup after a transient native availability error without retrying confirmed unsupported locales', async () => {
+    hoisted.nativeModule.availability
+      .mockRejectedValueOnce(new Error('bridge busy'))
+      .mockResolvedValueOnce('needsDownload');
+
+    warmOnDeviceSpeechAssets('zh-CN');
+    await vi.waitFor(() => expect(hoisted.nativeModule.availability).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(hoisted.nativeModule.prepareAssets).not.toHaveBeenCalled();
+
+    warmOnDeviceSpeechAssets('zh-CN');
+    await vi.waitFor(() => {
+      expect(hoisted.nativeModule.availability).toHaveBeenCalledTimes(2);
+      expect(hoisted.nativeModule.prepareAssets).toHaveBeenCalledWith('zh-CN');
+    });
+
+    hoisted.nativeModule.availability.mockResolvedValue('unsupported');
+    warmOnDeviceSpeechAssets('de-DE');
+    await vi.waitFor(() => expect(hoisted.nativeModule.availability).toHaveBeenCalledTimes(3));
+    await Promise.resolve();
+
+    warmOnDeviceSpeechAssets('de-DE');
+    await Promise.resolve();
+    expect(hoisted.nativeModule.availability).toHaveBeenCalledTimes(3);
   });
 });

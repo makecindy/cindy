@@ -4,6 +4,7 @@ import { mergePoolCooling, poolAccountModelAvailable, poolCoolingFor, poolProfil
   type PoolAvailabilityFacts } from '../../../../../desktop/src/main/subscription-accounts/poolSchedulingCore.js';
 import { parseSubscriptionPoolScheduling, type SubscriptionAccountConfig, type SubscriptionPoolConfig,
   type SubscriptionProvider } from '../../../../../desktop/src/shared/subscriptionAccounts.js';
+import { createHostBoundReserveReader, type HostBoundReservePorts, type HostReadBoundSubscriptionBelowReserve } from './boundReserveCore.js';
 
 type ReadScheduling = ProviderGroupRuntimePorts['readSubscriptionPoolScheduling'];
 type ReadAvailability = ProviderGroupRuntimePorts['readSubscriptionPoolModelAvailability'];
@@ -18,6 +19,7 @@ export interface HostPoolAccountFacts extends PoolAvailabilityFacts {
 export interface HostPoolRef {
   kind: SubscriptionProvider;
   providerId: string;
+  apiKey?: true;
 }
 
 export interface HostPoolLegacyAccess {
@@ -26,7 +28,7 @@ export interface HostPoolLegacyAccess {
   newRoute: true;
 }
 
-export interface HostPoolSchedulingPorts {
+export interface HostPoolSchedulingPorts extends HostBoundReservePorts {
   owner(): string | null;
   resolve(providerId: string): HostPoolRef | null;
   readPool(provider: SubscriptionProvider): SubscriptionPoolConfig | null;
@@ -44,6 +46,7 @@ export interface HostPoolSchedulingPorts {
 export interface HostPoolSchedulingSources {
   readSubscriptionPoolScheduling: ReadScheduling;
   readSubscriptionPoolModelAvailability: ReadAvailability;
+  readBoundSubscriptionBelowReserve: HostReadBoundSubscriptionBelowReserve;
   invalidate(): void;
   close(): void;
 }
@@ -137,7 +140,10 @@ export function createHostPoolSchedulingSources(ports: HostPoolSchedulingPorts):
     });
   }
 
+  const readBoundSubscriptionBelowReserve = createHostBoundReserveReader(ports, ports, scope);
+
   return {
+    readBoundSubscriptionBelowReserve,
     async readSubscriptionPoolModelAvailability(providerId, model, options = {}) {
       try {
         const read = scope();

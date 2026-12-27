@@ -336,6 +336,49 @@ describe('Codex cumulative tool audio recovery (#22104)', () => {
     }
   });
 
+  it('recovers a WebSocket cumulative audio rejection through the HTTP fallback', async () => {
+    const sent: unknown[] = [];
+    const upstream = createServer(async (req, res) => {
+      const payload = JSON.parse(await readBody(req));
+      sent.push(payload.input);
+      const audioCount = (JSON.stringify(payload.input).match(/"type":"input_audio"/g) ?? []).length;
+      const rejected = audioCount > 1;
+      res.writeHead(rejected ? 400 : 200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(rejected ? rejection : { id: 'resp_ok', output: [] }));
+    });
+    const wss = new WebSocketServer({ noServer: true });
+    upstream.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('message', () => ws.send(JSON.stringify({ type: 'error', status: 400, error: rejection.error })));
+    }));
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    const history = [...old, ...current];
+    let client: WebSocket | null = null;
+    try {
+      setCodexProxyAuthInjection('oauth-bearer');
+      await ensureCodexProxyReady();
+      const proxyUrl = getCodexProxyEndpoint();
+      registerComposed('session-audio', 'thread-audio', 'PRODUCT_PROMPT');
+      client = new WebSocket(`${proxyUrl.replace(/^http/, 'ws')}/v1/responses`, { headers: { 'thread-id': 'thread-audio' } });
+      await once(client, 'open');
+      const frame = once(client, 'message');
+      client.send(JSON.stringify({ type: 'response.create', ...body(history) }));
+      const [errorFrame] = await frame;
+      const message = (JSON.parse(errorFrame.toString()) as { error?: { message?: string } }).error?.message ?? '';
+      expect(armCodexHttpRecovery({ sessionId: 'session-audio', threadId: 'thread-audio', message }))
+        .toBe('responses_cumulative_audio');
+      const replay = await postReplay(body(history));
+      expect(replay.status).toBe(200);
+      expect(sent).toEqual([history, withOmitted(history, old.length)]);
+    } finally {
+      client?.terminate();
+      for (const ws of wss.clients) ws.terminate();
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('passes ambiguous, current-only and unrelated rejections through and limits recovery to one retry', async () => {
     const sent: unknown[] = [];
     let error = rejection;

@@ -25,7 +25,7 @@ vi.mock('@/components/ui/tooltip', () => ({
   ),
 }));
 
-import { PermissionPrompt } from '../PermissionPrompt';
+import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
 
@@ -311,5 +311,104 @@ describe('PermissionPrompt 的插件安装确认', () => {
       />,
     );
     expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+  });
+});
+
+describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
+  const longBatch = {
+    saved_team_id: 'team-favorite-1',
+    workers: Array.from({ length: 12 }, (_, idx) => ({
+      role: `reviewer-${idx}`,
+      label: `member-${idx}`,
+      agent: 'codex',
+      model: 'gpt-5-codex',
+    })),
+  };
+  const expectedJson = JSON.stringify(longBatch, null, 2);
+
+  it('keeps full JSON for flat and strict call_tool start_team and create_workers batches', () => {
+    expect(expectedJson.length).toBeGreaterThan(500);
+    expect(formatToolInput('mcp__cindy_orca__start_team', longBatch)).toBe(expectedJson);
+    expect(formatToolInput('mcp__cindy_orca__create_workers', longBatch)).toBe(expectedJson);
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['start_team', 'create_workers']) {
+        expect(formatToolInput(toolName, { name: inner, args: longBatch })).toBe(expectedJson);
+      }
+    }
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'start_team', args: longBatch },
+    })).toBe(expectedJson);
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolParams: { name: 'create_workers', args: longBatch },
+    })).toBe(expectedJson);
+  });
+
+  it('falls back to bounded preview for malformed or non-matching call_tool payloads', () => {
+    for (const [toolName, payload] of [
+      ['mcp__cindy_orca__call_tool', { name: ' start_team', args: longBatch }],
+      ['mcp__cindy_orca__call_tool', { name: 'start_team', args: longBatch, extra: true }],
+      ['mcp__cindy_orca__call_tool', { name: 'send_to_worker', args: longBatch }],
+      ['mcp__other__call_tool', { name: 'start_team', args: longBatch }],
+      ['mcp:cindy_orca', { serverName: 'other', toolName: 'call_tool', toolParams: { name: 'start_team', args: longBatch } }],
+      ['mcp:cindy_orca', { serverName: 'cindy_orca', toolName: 'list_workers', toolParams: { name: 'start_team', args: longBatch } }],
+    ] as const) {
+      const formatted = formatToolInput(toolName, payload as Record<string, unknown>);
+      expect(formatted.endsWith('...')).toBe(true);
+      expect(formatted).not.toBe(expectedJson);
+      expect(formatted.length).toBeLessThan(expectedJson.length);
+    }
+  });
+});
+
+describe('PermissionPrompt 的完整内容', () => {
+  const changes = [
+    { path: 'README.md', kind: { type: 'update' }, diff: `+${'x'.repeat(900)}` },
+    { path: '.env', kind: { type: 'update' }, diff: '+KEY=1' },
+    { path: '备份.sql', kind: { type: 'delete' }, diff: '-select 1' },
+  ];
+  const request = (requestId: string, toolName: string, input: Record<string, unknown>): PendingPermission =>
+    ({ requestId, toolName, input });
+  const code = (container: HTMLElement) => container.querySelector('pre')!.textContent!;
+
+  it('先列出全部文件和删除操作，再点开看全部改动', () => {
+    const onRespond = vi.fn();
+    const { container, rerender } = render(
+      <PermissionPrompt permission={request('files', 'file_change', { changes })} onRespond={onRespond} />,
+    );
+    const p = 'newChat.permissionPrompt';
+    expect(code(container)).toContain([
+      `${p}.fileCount:{"defaultValue":"共 3 个文件：","total":3}`,
+      `${p}.fileUpdate:{"defaultValue":"修改"} README.md`,
+      `${p}.fileUpdate:{"defaultValue":"修改"} .env`,
+      `${p}.fileDelete:{"defaultValue":"删除"} 备份.sql`,
+    ].join('\n'));
+    expect(code(container)).not.toContain('-select 1');
+    expect(screen.getByText(new RegExp(`${p}.hiddenCharacters:.*"hidden":\\d+`))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: `${p}.viewAll` }));
+    expect(code(container)).toContain('-select 1');
+    expect(screen.queryByText(new RegExp(`${p}.hiddenCharacters`))).toBeNull();
+    expect(screen.getByRole('button', { name: `${p}.showLess` }).getAttribute('aria-expanded')).toBe('true');
+    expect(onRespond).not.toHaveBeenCalled();
+
+    rerender(<PermissionPrompt permission={request('next', 'file_change', { changes })} onRespond={onRespond} />);
+    expect(code(container)).not.toContain('-select 1');
+  });
+
+  it.each(['mcp__db__run', 'custom_tool'])('%s 的长参数可以查看全部', (toolName) => {
+    const { container } = render(
+      <PermissionPrompt permission={request('args', toolName, { sql: `${'x'.repeat(900)} TAIL` })} onRespond={vi.fn()} />,
+    );
+    expect(code(container)).not.toContain('TAIL');
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.permissionPrompt.viewAll' }));
+    expect(code(container)).toContain('TAIL');
+  });
+
+  it('内容已经完整时不出现查看全部', () => {
+    render(<PermissionPrompt permission={permission()} onRespond={vi.fn()} />);
+    expect(screen.queryByRole('button', { name: 'newChat.permissionPrompt.viewAll' })).toBeNull();
   });
 });

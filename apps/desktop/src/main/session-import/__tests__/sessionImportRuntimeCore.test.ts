@@ -30,6 +30,7 @@ function fixture() {
     appPath: name => name === 'userData' ? '/profile' : null,
     dialogues: () => ['/workspace'],
     readsHostHistory: () => true,
+    allocateDialogueWorkspace: async (sessionId) => `/workspace/${sessionId}`,
   });
   return { runtime, preferred, fallback, listPluginEngineViews, codex, media, sendProgress, sessionCreated };
 }

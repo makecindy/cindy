@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { watchQueuedSteer } from './queuedSteerFeedback';
+import { settleQueuedSteerWatch, watchQueuedSteer } from './queuedSteerFeedback';
 
 function setup() {
   vi.useFakeTimers();
@@ -61,5 +61,55 @@ describe('manual queued steer', () => {
     vi.runAllTimers();
     expect(notify).not.toHaveBeenCalled();
     expect(listeners.size).toBe(0);
+  });
+
+  it.each(['false', 'reject'] as const)('cancels pending feedback when the queued steer returns %s', async (outcome) => {
+    const { notify, start, listeners } = setup();
+    const cancel = vi.fn(start());
+    const active = new Map([['a', cancel]]);
+    const pending = outcome === 'false'
+      ? Promise.resolve(false)
+      : Promise.reject(new Error('steer failed'));
+    await expect(settleQueuedSteerWatch(active, 'a', cancel, pending)).resolves.toBe(false);
+    vi.runAllTimers();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(active.has('a')).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(0);
+  });
+
+  it('keeps waiting for delivery after an accepted queued steer', async () => {
+    const { state, notify, start, emit, listeners } = setup();
+    const cancel = vi.fn(start());
+    const active = new Map([['a', cancel]]);
+    const pending = Promise.withResolvers<boolean>();
+    const settled = settleQueuedSteerWatch(active, 'a', cancel, pending.promise);
+    pending.resolve(true);
+    await expect(settled).resolves.toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(active.has('a')).toBe(true);
+    state.messages.push({ clientId: 'a', delivery: 'steer' });
+    emit();
+    expect(notify).toHaveBeenCalledExactlyOnceWith('steered');
+    expect(listeners.size).toBe(0);
+  });
+
+  it('does not cancel a newer watch for the same row when an older steer finishes', async () => {
+    const { notify, start, emit, listeners } = setup();
+    const firstCancel = vi.fn(start());
+    const active = new Map([['a', firstCancel]]);
+    const first = Promise.withResolvers<boolean>();
+    const settled = settleQueuedSteerWatch(active, 'a', firstCancel, first.promise);
+    firstCancel();
+    const secondCancel = vi.fn(start());
+    active.set('a', secondCancel);
+    first.resolve(false);
+    await expect(settled).resolves.toBe(false);
+    expect(firstCancel).toHaveBeenCalledOnce();
+    expect(secondCancel).not.toHaveBeenCalled();
+    expect(listeners.size).toBe(1);
+    emit();
+    vi.runAllTimers();
+    expect(notify.mock.calls).toEqual([['pending'], ['queued']]);
   });
 });

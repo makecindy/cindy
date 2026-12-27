@@ -10,6 +10,8 @@ import { createSendToSessionCreateDeduplicator } from '../xdt-helper/sendToSessi
 import {
   computeSendToSessionMaxConcurrentRunning,
   createSendToSessionCreateBreaker,
+  formatSendToSessionCreateBreakerMessage,
+  type SendToSessionCreateBreakerReason,
   type SendToSessionCreateBreakerTrippedEvent,
 } from '../xdt-helper/sendToSessionCreateBreaker.js';
 
@@ -135,6 +137,8 @@ describe('createSendToSessionCreateBreaker', () => {
     expect(blockedData.breaker_reason).toBe('caller_burst_limit');
     expect(blockedData.current).toBe(12);
     expect(blockedData.limit).toBe(12);
+    expect(String(blockedData.hint)).not.toContain('派生任务沿来源链累计深度');
+    expect(String(blockedData.hint)).not.toContain('手动新建独立任务');
     expect(typeof blockedData.retry_after_seconds).toBe('number');
     expect(Number(blockedData.retry_after_seconds)).toBeGreaterThan(500);
     expect(sendToSession).toHaveBeenCalledTimes(12);
@@ -292,7 +296,114 @@ describe('createSendToSessionCreateBreaker', () => {
     expect(blockedData.breaker_reason).toBe('delegation_depth_limit');
     expect(blockedData.current).toBe(4);
     expect(blockedData.limit).toBe(4);
+    const depthHint = String(blockedData.hint);
+    expect(depthHint).toContain('当前任务的嵌套派单深度已达 4 层（上限 4 层）');
+    expect(depthHint).toContain('派生任务沿来源链累计深度');
+    expect(depthHint).toContain('界面手动新建独立任务');
+    expect(depthHint).toContain('从 0 层重新计算');
+    expect(depthHint).toContain('继续给已有任务发消息');
+    expect(depthHint).toContain('请勿循环重试');
     expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    const otherReasons: SendToSessionCreateBreakerReason[] = [
+      'concurrency_limit',
+      'caller_burst_limit',
+      'host_burst_limit',
+      'caller_hourly_limit',
+      'host_hourly_limit',
+      'caller_daily_limit',
+      'host_daily_limit',
+    ];
+    for (const reason of otherReasons) {
+      const message = formatSendToSessionCreateBreakerMessage({ reason, current: 4, limit: 4 });
+      expect(message).not.toContain('派生任务沿来源链累计深度');
+      expect(message).not.toContain('手动新建独立任务');
+      expect(message).not.toContain('从 0 层重新计算');
+    }
+  });
+
+  it('reads maxDelegationDepth dynamically, honors 0 as unlimited depth, and falls back to 4 on invalid values', async () => {
+    let maxDepth: number = 4;
+    const seenMaxHops: number[] = [];
+    const breaker = createSendToSessionCreateBreaker({
+      readDelegationDepth: async (sessionId, maxHops) => {
+        seenMaxHops.push(maxHops);
+        return sessionId === 'deep-child' ? 4 : 1;
+      },
+      limits: { maxDelegationDepth: () => maxDepth, callerBurstLimit: 100, hostBurstLimit: 100 },
+    });
+    let seq = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => createdResult(`task-${++seq}`));
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'deep-child', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession,
+      createBreaker: breaker,
+    });
+
+    const blockedAtFour = parseToolResult(await registry.call('send_to_session', { message: 'blocked at four' }));
+    expect(blockedAtFour.ok).toBe(false);
+    expect(blockedAtFour.errorCode).toBe('RATE_LIMITED');
+    expect((blockedAtFour.data as Record<string, unknown>).breaker_reason).toBe('delegation_depth_limit');
+    expect((blockedAtFour.data as Record<string, unknown>).current).toBe(4);
+    expect((blockedAtFour.data as Record<string, unknown>).limit).toBe(4);
+    expect(sendToSession).not.toHaveBeenCalled();
+
+    maxDepth = 5;
+    const allowedAtFive = parseToolResult(await registry.call('send_to_session', { message: 'allowed at five' }));
+    expect(allowedAtFive.ok).toBe(true);
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+    expect(seenMaxHops).toEqual([4, 5]);
+
+    maxDepth = Number.NaN;
+    const invalidFallsBack = parseToolResult(await registry.call('send_to_session', { message: 'invalid fallback' }));
+    expect(invalidFallsBack.ok).toBe(false);
+    expect(invalidFallsBack.errorCode).toBe('RATE_LIMITED');
+    expect((invalidFallsBack.data as Record<string, unknown>).breaker_reason).toBe('delegation_depth_limit');
+    expect((invalidFallsBack.data as Record<string, unknown>).limit).toBe(4);
+    expect(seenMaxHops).toEqual([4, 5, 4]);
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+
+    maxDepth = 0;
+    const unlimitedBreaker = createSendToSessionCreateBreaker({
+      readDelegationDepth: async (_sessionId, maxHops) => {
+        seenMaxHops.push(maxHops);
+        return 99;
+      },
+      limits: { maxDelegationDepth: () => maxDepth, callerBurstLimit: 1, hostBurstLimit: 10 },
+    });
+    const unlimitedSend = vi.fn<SendToSessionCallback>(async () => createdResult('unlimited-created'));
+    const unlimitedRegistry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(unlimitedRegistry, {
+      getSessionContext: () => ({ sessionId: 'deep-child', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession: unlimitedSend,
+      createBreaker: unlimitedBreaker,
+    });
+    const unlimited = parseToolResult(await unlimitedRegistry.call('send_to_session', { message: 'deep allowed' }));
+    expect(unlimited.ok).toBe(true);
+    expect(unlimitedSend).toHaveBeenCalledTimes(1);
+    expect(seenMaxHops).toEqual([4, 5, 4]);
+    const burstStillActive = parseToolResult(await unlimitedRegistry.call('send_to_session', { message: 'burst blocked' }));
+    expect(burstStillActive.ok).toBe(false);
+    expect((burstStillActive.data as Record<string, unknown>).breaker_reason).toBe('caller_burst_limit');
+    expect(unlimitedSend).toHaveBeenCalledTimes(1);
+
+    const busyBreaker = createSendToSessionCreateBreaker({
+      listActiveSessionIds: () => ['busy-task'],
+      limits: { maxDelegationDepth: () => 0, maxConcurrentRunning: 1 },
+    });
+    const concurrencyBlocked = await busyBreaker.run<SendResult>({
+      callerKey: 'session:deep-child',
+      callerSessionId: 'deep-child',
+      isLocalTarget: true,
+      execute: async () => createdResult('never'),
+      cancelledResult: () => ({ ok: false as const, errorCode: 'REQUEST_CANCELLED' as const, message: 'cancelled' }),
+      rejectedResult: (r) => ({ ok: false as const, errorCode: 'RATE_LIMITED' as const, message: r.message, breakerRejection: r }),
+    });
+    expect(concurrencyBlocked.ok).toBe(false);
+    if (!concurrencyBlocked.ok) {
+      expect(concurrencyBlocked.breakerRejection?.reason).toBe('concurrency_limit');
+    }
   });
 
   it('allows creation when the checks fail and logs only throttled, controlled diagnostics', async () => {

@@ -87,6 +87,7 @@ describe('remoteOutboxStoreCore', () => {
     clock += 100;
     const followUp: DesktopRemoteOutboxMessageRecord = {
       kind: 'message',
+      companionId: 'writer',
       id: 'message:s1:c2',
       deviceId: 'mac-mini',
       sessionId: 's1',
@@ -125,6 +126,7 @@ describe('remoteOutboxStoreCore', () => {
       firstMessage: { attachments: creation.firstMessage.attachments },
     });
     expect(list[1]?.kind).toBe('message');
+    expect(list[1]).toMatchObject({ companionId: 'writer' });
     expect(list[0]?.localSeq).toBe(1);
     expect(list[1]?.localSeq).toBe(2);
     expect(restarted.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B].sort());

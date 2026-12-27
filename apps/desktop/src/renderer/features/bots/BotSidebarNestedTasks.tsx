@@ -139,6 +139,23 @@ function NestedTaskRow({
   const statusLabelKey = botTaskStatusLabelKey(item.status, item.unreadDone);
   const statusLabel = statusLabelKey ? t(statusLabelKey) : undefined;
 
+  const groupName = task.createdBySession?.botId ? task.createdBySession.groupName?.trim() : undefined;
+  const taskTitle = (
+    <span
+      title={title}
+      className={cn(
+        'block min-w-0 flex-1 truncate text-13 leading-[1.38]',
+        isActive
+          ? 'font-medium text-[var(--text-primary)]'
+          : isDone
+            ? 'text-[var(--sidebar-list-muted)]'
+            : 'text-[var(--sidebar-nav-text)]',
+      )}
+    >
+      {title}
+    </span>
+  );
+
   return (
     <div
       data-testid={rowTestId}
@@ -159,6 +176,7 @@ function NestedTaskRow({
       onDragEnd={(event) => finishSessionDrag(event, task.id, task.deviceLinkDeviceId)}
       className={cn(
         'group/nested relative flex min-w-0 items-center rounded-lg transition-colors',
+        groupName && '[container-type:inline-size]',
         isActive
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
@@ -166,7 +184,7 @@ function NestedTaskRow({
     >
       <button
         type="button"
-        aria-label={title}
+        aria-label={groupName ? `${title}, ${groupName}` : title}
         aria-description={statusLabel}
         onFocus={event => setStatusFocused(event.currentTarget.matches(':focus-visible'))}
         onBlur={() => setStatusFocused(false)}
@@ -190,7 +208,7 @@ function NestedTaskRow({
           onOpenMain(true);
         }}
         className={cn(
-          'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          'flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
           buttonPaddingClass,
         )}
       >
@@ -200,19 +218,18 @@ function NestedTaskRow({
           </span>
         </Tip>
         {leading}
-        <span
-          title={title}
-          className={cn(
-            'min-w-0 flex-1 truncate text-13 leading-[1.38]',
-            isActive
-              ? 'font-medium text-[var(--text-primary)]'
-              : isDone
-                ? 'text-[var(--sidebar-list-muted)]'
-                : 'text-[var(--sidebar-nav-text)]',
-          )}
-        >
-          {title}
-        </span>
+        {groupName ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2 [@container(max-width:216px)]:block [@container(max-width:216px)]:py-1">
+            {taskTitle}
+            <span
+              title={groupName}
+              className="flex min-w-0 max-w-[45%] items-center gap-1 text-11 text-[var(--sidebar-list-muted)] [@container(max-width:216px)]:max-w-full"
+            >
+              <Users size={11} className="shrink-0" aria-hidden />
+              <span className="truncate">{groupName}</span>
+            </span>
+          </span>
+        ) : taskTitle}
         <span className="flex shrink-0 items-center gap-1">
           <BotRelativeTimestamp
             timestampAt={item.activityAt}
@@ -341,14 +358,20 @@ export function BotNestedExpandToggle({
   expanded,
   count,
   onToggle,
+  hasNestedTasks = false,
 }: {
   expanded: boolean;
   count: number;
   onToggle: () => void;
+  hasNestedTasks?: boolean;
 }) {
   const { t } = useTranslation();
-  if (count <= 0) return null;
-  const label = expanded ? t('bots.workspace.collapseNested') : t('bots.workspace.nestedCount', { count });
+  if (!hasNestedTasks && count <= 0) return null;
+  const label = expanded
+    ? t('bots.workspace.collapseNested')
+    : count > 0
+      ? t('bots.workspace.needsResponse', { count })
+      : t('bots.workspace.expandNested');
   return (
     <Tip text={label} side="right">
       <button
@@ -463,8 +486,8 @@ export function BotSidebarNestedTasks({
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-1 pb-1">
-        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5 pt-1 pb-1">
           {visibleTasks.map((item) => (
             <NestedTaskRow
               key={`nested:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
@@ -589,16 +612,17 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.partnerKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
   const hasError = entries.some((e) => e.item.status === 'error');
-  const hasAwaiting = entries.some((e) => e.item.status === 'awaiting');
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((e) => e.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('bots.workspace.nestedCount', { count: entries.length })} · ${t('bots.workspace.summaryInProgress', { count: workingCount })}`
-      : workingCount > 0
-        ? t('bots.workspace.summaryInProgress', { count: workingCount })
-        : t('bots.workspace.nestedCount', { count: entries.length });
+  const summaryLabel = awaitingCount > 0
+    ? t('bots.workspace.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleLabel = summaryLabel || (expanded
+    ? t('bots.workspace.collapseNested')
+    : t('bots.workspace.expandNested'));
 
   const visibleEntries = showAllInline ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
@@ -655,7 +679,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   ];
   const collapsedStatusTip = summaryStatusLabels.length > 0
     ? summaryStatusLabels.join(' · ')
-    : summaryLabel;
+    : toggleLabel;
 
   return (
     <div data-testid="bot-icons-active-tasks" className="pr-0 pl-3 pb-1">
@@ -668,6 +692,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         <button
           type="button"
           data-testid="bot-icons-active-toggle"
+          aria-label={toggleLabel}
           aria-expanded={expanded}
           onClick={onToggleExpand}
           className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -689,7 +714,8 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         </button>
       </Tip>
 
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div className="flex flex-col gap-0.5 pt-0.5">
         {visibleEntries.map((entry) => {
           const { item, bot } = entry;
           const task = item.session;
@@ -740,6 +766,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
             </span>
           </button>
         ) : null}
+        </div>
       </SectionCollapse>
       <NestedTaskContextMenu
         state={contextMenu}

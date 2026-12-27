@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BufferedAsrProvider } from '../BufferedAsrProvider';
 import type { AsrEvent, AsrProvider } from '../types';
 
@@ -239,6 +239,42 @@ describe('BufferedAsrProvider', () => {
     expect(typeof provider.recover).toBe('function');
     await provider.recover?.();
     expect(recovered).toBe(1);
+  });
+
+  it('renews the shared cap 60 seconds after the last attempt and counts retries across windows', async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = new GatedInnerProvider();
+      inner.recover = vi.fn(async () => undefined);
+      const provider = new BufferedAsrProvider(inner, 3);
+      const start = provider.start();
+      inner.resolveStart();
+      await start;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        await provider.recover!();
+      }
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(provider.recover).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(provider.recover).toBeTypeOf('function');
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const pending = provider.recover!();
+        expect(provider.recover!()).toBe(pending);
+        await pending;
+      }
+      expect(provider.recover).toBeUndefined();
+      expect(inner.recover).toHaveBeenCalledTimes(6);
+      expect(provider.retryCount).toBe(6);
+      await provider.stop();
+      const restart = provider.start();
+      inner.resolveStart();
+      await restart;
+      expect(provider.retryCount).toBe(0);
+      expect(provider.recover).toBeTypeOf('function');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forwards events and dispose to the inner provider', async () => {

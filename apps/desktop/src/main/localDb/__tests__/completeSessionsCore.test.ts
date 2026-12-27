@@ -169,6 +169,49 @@ describe('completeSessionsInCore + taskInboxViewCore DB queries', () => {
     }
   });
 
+  it('marks worktree tasks handled with markSilent instead of archiving and reopens on new activity', async () => {
+    insertSession('wt-task', { working_dir: '/repo/.cindy-worktrees/feat-x' });
+    sqlite.prepare('UPDATE sessions SET worktree_path = ? WHERE id = ?').run('/repo/.cindy-worktrees/feat-x', 'wt-task');
+    const archiveSession = vi.fn(async () => ({ title: null, workingDir: '/repo/.cindy-worktrees/feat-x' }));
+    const handledOpts: Array<{ markSilent?: boolean } | undefined> = [];
+    const result = await completeSessionsInCore(['wt-task'], {
+      db,
+      archiveSession,
+      patchInboxHandled: async (id, activity, options) => {
+        handledOpts.push(options);
+        const stamp = Date.parse(activity!);
+        sqlite.prepare("UPDATE sessions SET inbox_handled_at = ?, last_turn_inbox_policy = 'silent' WHERE id = ?")
+          .run(stamp, id);
+        return { title: 'Task wt-task', workingDir: '/repo/.cindy-worktrees/feat-x', inboxHandledAt: activity };
+      },
+    });
+    expect(result.changed).toEqual([
+      {
+        sessionId: 'wt-task',
+        title: 'Task wt-task',
+        workingDir: '/repo/.cindy-worktrees/feat-x',
+        mode: 'handled',
+        inboxHandledAt: expect.any(String),
+      },
+    ]);
+    expect(handledOpts).toEqual([{ markSilent: true }]);
+    expect(archiveSession).not.toHaveBeenCalled();
+    const [row] = await db.select().from(sessions);
+    expect(
+      taskInboxSection(
+        {
+          status: row!.status,
+          worktreePath: row!.worktreePath,
+          lastTurnInboxPolicy: row!.lastTurnInboxPolicy,
+          inboxHandledAt: row!.inboxHandledAt ? new Date(row!.inboxHandledAt).toISOString() : null,
+          lastActivityAt: new Date(row!.lastActivityAt!).toISOString(),
+        },
+        { waiting: false, running: false },
+        Date.now(),
+      ),
+    ).toBe('archived');
+  });
+
   it('resolves following session IDs from direct schedules and active local Orca worker schedules', async () => {
     insertSession('direct-followed');
     insertSession('lead-1', { orca_role: 'lead' });

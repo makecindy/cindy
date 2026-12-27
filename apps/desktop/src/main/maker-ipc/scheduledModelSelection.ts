@@ -464,6 +464,24 @@ export function createScheduledModelSelectionResolver(deps: {
   };
 }
 
+function copySelectionDiagnostics(from: ScheduledModelSelection, to: ScheduledModelSelection): ScheduledModelSelection {
+  if (catalogConfirmedSelections.has(from)) catalogConfirmedSelections.add(to);
+  if (runtimeConfirmedSources.has(from)) runtimeConfirmedSources.add(to);
+  return to;
+}
+
+function selectionWhereTaskLanded(
+  requested: ScheduledModelSelection,
+  landed: ScheduledModelTarget | null,
+): ScheduledModelSelection {
+  if (!landed || landed.agentKind !== requested.agentKind) return requested;
+  const agentDeviceId = landed.agentDeviceId ?? null;
+  if (agentDeviceId === (requested.agentDeviceId ?? null)) return requested;
+  return copySelectionDiagnostics(requested, {
+    ...requested, agentDeviceId, providerId: landed.providerId ?? null, accountId: undefined,
+  });
+}
+
 export async function applyScheduledModelSelection(
   selection: ScheduledModelSelection,
   deps: {
@@ -485,11 +503,9 @@ export async function applyScheduledModelSelection(
     ...(selection.agentDeviceId === undefined && target.agentDeviceId !== undefined
       ? { agentDeviceId: target.agentDeviceId } : {}),
   }, target);
-  const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
-    ? { ...rawResolved, accountId: undefined }
+  let resolved: ScheduledModelSelection = rawResolved.agentDeviceId
+    ? copySelectionDiagnostics(rawResolved, { ...rawResolved, accountId: undefined })
     : rawResolved;
-  if (resolved !== rawResolved && catalogConfirmedSelections.has(rawResolved)) catalogConfirmedSelections.add(resolved);
-  if (resolved !== rawResolved && runtimeConfirmedSources.has(rawResolved)) runtimeConfirmedSources.add(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
@@ -504,13 +520,15 @@ export async function applyScheduledModelSelection(
     || changesAccount;
   if (needsSwitch) {
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
-    const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
+    const keepDevice = changesDevice || (resolved.agentKind === 'acp' && !!resolved.agentDeviceId);
+    const result = await deps.switchHarness(keepDevice ? resolved : harnessSelection);
     if (!result.engineReady || result.retryPending) {
       const bootstrapError = !result.retryPending && typeof result.bootstrapError === 'string'
         ? result.bootstrapError.trim() : '';
       if (bootstrapError) throw new Error(bootstrapError);
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
     }
+    resolved = selectionWhereTaskLanded(resolved, await deps.getTarget());
   }
   if (!needsSwitch || resolved.agentKind !== 'acp') {
     await deps.applyModel(resolved);

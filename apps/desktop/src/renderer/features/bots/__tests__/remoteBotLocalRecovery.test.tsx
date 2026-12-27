@@ -158,6 +158,9 @@ beforeEach(() => {
         links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'new-canonical' } }],
       };
     }
+    if (channel === 'local-db:bots:get') {
+      return { id: 'writer', name: 'Writer', dmThreadsSupported: false, canonicalSessionId: 'new-canonical', sessions: [] };
+    }
     if (!h.origin) expect(h.pin).toHaveBeenCalledWith('home', 'new-canonical');
     expect(args).toEqual(['new-canonical']);
     return { id: 'new-canonical', source: 'bot', status: 'active' };

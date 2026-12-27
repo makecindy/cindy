@@ -4,4 +4,8 @@ export interface Cindy3DStage {
   dispose: () => void;
 }
 
-export function createStage(canvas: HTMLCanvasElement, count: number): Promise<Cindy3DStage>;
+export function createStage(
+  canvas: HTMLCanvasElement,
+  count: number,
+  signal?: AbortSignal,
+): Promise<Cindy3DStage>;

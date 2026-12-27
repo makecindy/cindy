@@ -8,7 +8,7 @@
   "billing:create-gift-card-order": "2cc72a2a04b83f74",
   "billing:create-refund-request": "8c4560b6e4184cfe",
   "billing:create-subscription": "8f6dc8ad1ff3b6e0",
-  "billing:create-tax-invoice": "32ebcccac8a65460",
+  "billing:create-tax-invoice": "4ce5c361a1f4fa84",
   "billing:create-topup": "7f6fa56e31e73b94",
   "billing:get-balance": "eca62724b83b5008",
   "billing:get-catalog": "a47718767f839c19",

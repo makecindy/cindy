@@ -11,6 +11,7 @@ import { clearPeerMedia, recordPeerMedia, canStagePeerMedia } from '@/device-lin
 
 const io = vi.hoisted(() => ({
   os: 'android',
+  freeBytes: 4 * 1024 ** 3,
   size: 5,
   sizes: new Map<string, number>(),
   copying: new Set<string>(),
@@ -38,7 +39,7 @@ vi.mock('expo-file-system/legacy', () => ({
 }));
 
 vi.mock('expo-file-system', () => ({
-  Paths: { cache: 'file:///app/cache' },
+  Paths: { cache: 'file:///app/cache', get availableDiskSpace() { return io.freeBytes; } },
   Directory: class {
     uri: string;
     constructor(parent: { uri: string } | string, name: string) {
@@ -81,6 +82,7 @@ vi.mock('expo-file-system', () => ({
 beforeEach(() => {
   vi.restoreAllMocks();
   io.os = 'android';
+  io.freeBytes = 4 * 1024 ** 3;
   io.size = 5;
   io.sizes.clear();
   clearPeerMedia();
@@ -130,6 +132,73 @@ describe('versioned cache with the Expo adapter', () => {
 });
 
 describe('bounded temporary media downloads', () => {
+  it('holds a large local preview until its own lifetime ends and removes it exactly once', async () => {
+    io.size = 80 * 1024 ** 2;
+    const lifetime = new AbortController();
+    const uri = await withDownloadedRemoteMediaFile(
+      'file:///remote.pdf', 'application/pdf', undefined, async file => file.uri,
+      undefined, undefined, { retainUntil: () => lifetime.signal },
+    );
+    expect(uri).toContain('remote-media-share');
+    expect(io.remove).not.toHaveBeenCalled();
+    expect(io.copied.size).toBe(1);
+    lifetime.abort();
+    lifetime.abort();
+    expect(io.remove).toHaveBeenCalledExactlyOnceWith(uri);
+  });
+
+  it('keeps the disk reserve without a fixed preview size limit', async () => {
+    io.freeBytes = 256 * 1024 ** 2 + 4;
+    const read = vi.fn();
+    const full = vi.fn();
+    const value = await withDownloadedRemoteMediaFile('file:///test.txt', 'text/plain', undefined, read, undefined, full);
+    expect(value).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(full).toHaveBeenCalledOnce();
+    expect(io.copied.size).toBe(0);
+  });
+
+  it('discards an unclaimed result when the request ends during the first page read', async () => {
+    const abort = new AbortController();
+    const retainUntil = vi.fn();
+    const result = await withDownloadedRemoteMediaFile(
+      'file:///test.txt', 'text/plain', undefined, async () => { abort.abort(); return 'late'; },
+      abort.signal, undefined, { retainUntil },
+    );
+    expect(result).toBeNull();
+    expect(retainUntil).not.toHaveBeenCalled();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a short document download before rendering and does not retain the partial file', async () => {
+    const consume = vi.fn();
+    const retainUntil = vi.fn();
+    const result = await withDownloadedRemoteMediaFile('https://example.com/report.txt', 'text/plain',
+      undefined, consume, undefined, undefined, { expectedBytes: io.size + 1, retainUntil });
+    expect(result).toBeNull();
+    expect(consume).not.toHaveBeenCalled();
+    expect(retainUntil).not.toHaveBeenCalled();
+    expect(io.remove).toHaveBeenCalledOnce();
+  });
+
+  it('can stage a model beyond 50 MiB and protects free space on smaller devices', async () => {
+    io.size = 52 * 1024 ** 2;
+    const stage = () => downloadRemoteMediaShareTemp('file:///test.glb', 'model/gltf-binary', 'test.glb',
+      new AbortController().signal, undefined, { preview: true });
+    expect(await stage()).toMatch(/test\.glb$/);
+    io.freeBytes = 256 * 1024 ** 2 + io.size - 1;
+    expect(await stage()).toBeNull();
+    expect(io.copied.size).toBe(1);
+  });
+
+  it('rejects a partial response to a request for a complete preview', async () => {
+    io.resumable.mockResolvedValue({ status: 206 });
+    const consume = vi.fn();
+    expect(await withDownloadedRemoteMediaFile('https://example.com/file', 'text/plain', undefined, consume)).toBeNull();
+    expect(consume).not.toHaveBeenCalled();
+    expect(io.deleteAsync).toHaveBeenCalledOnce();
+  });
+
   it('saves a data-video larger than 1 MiB with native decoding', async () => {
     const encoded = 'AAAA'.repeat(400_000);
     const uri = await downloadRemoteMediaShareTemp(`data:video/mp4;base64,${encoded}`, 'video/mp4', 'clip.mp4');

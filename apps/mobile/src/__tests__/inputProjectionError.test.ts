@@ -6,6 +6,7 @@ import {
   inputProjectionErrorI18nKey,
   isModelImageInputUnsupportedProjectionError,
   isPiImageInputUnsupportedProjectionError,
+  workdirBlockedQueueHeadClientId,
 } from '@/session/inputProjectionError';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 
@@ -162,5 +163,45 @@ describe('ACP model not offered at startup', () => {
       .toBe('插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。');
     expect(i18n.getFixedT('zh-Hans-x-lzh')(key)).toContain('差事拥有者可试');
     expect(i18n.getFixedT('zh-Hant-x-lzh')(key)).toContain('差事擁有者可試');
+  });
+});
+
+describe('missing working directory projection error', () => {
+  const key = 'message.queue.workdirMissing';
+
+  it('maps WORKDIR_MISSING projection errors and ignores unrelated messages', () => {
+    expect(inputProjectionErrorI18nKey('WORKDIR_MISSING: working directory is missing for session s1')).toBe(key);
+    expect(inputProjectionErrorI18nKey('WORKDIR_MISSING')).toBeNull();
+    expect(inputProjectionErrorI18nKey('LAZY_CREATE_FAILED: WORKDIR_MISSING: other')).toBeNull();
+  });
+
+  it('has its own guidance in every supported language without raw wire text', () => {
+    const english = i18n.getFixedT('en')(key);
+    for (const locale of SUPPORTED_LOCALES) {
+      const text = i18n.getResource(locale, 'common', key);
+      expect(text, locale).toBeTypeOf('string');
+      expect(text, locale).not.toMatch(/WORKDIR_MISSING/);
+      if (locale !== 'en') expect(text, locale).not.toBe(english);
+    }
+    expect(i18n.getFixedT('zh-CN')(key))
+      .toBe('该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。');
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(i18n.getResource(locale, 'common', 'message.queue.workdirMissingStatus'), locale).toBeTypeOf('string');
+    }
+  });
+
+  it('marks only the dispatchable queue head blocked by WORKDIR_MISSING', () => {
+    const row = (clientId: string, held?: true) => ({ clientId, ...(held ? { held: true as const } : {}) }) as never;
+    const base = {
+      pendingQueue: [row('held-1', true), row('blocked-1')],
+      queueHoldPerMessage: true,
+      error: 'WORKDIR_MISSING: working directory is missing for session s1',
+      recovery: { kind: 'queue-head', clientId: 'blocked-1', workdirFailureId: 'f1' },
+    };
+    expect(workdirBlockedQueueHeadClientId(base)).toBe('blocked-1');
+    expect(workdirBlockedQueueHeadClientId({ ...base, recovery: { kind: 'queue-head', clientId: 'held-1' } })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, error: 'LAZY_CREATE_FAILED: other' })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, queueHoldPerMessage: false })).toBeNull();
+    expect(workdirBlockedQueueHeadClientId({ ...base, recovery: { kind: 'active-turn', clientId: 'blocked-1' } })).toBeNull();
   });
 });

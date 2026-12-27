@@ -71,6 +71,7 @@ import { registerRetiredBotDelegationIpc } from '../../maker-ipc/retiredBotDeleg
 import { setRemoteBotSessionLookup, type RemoteSessionLookupKind } from '../remoteBotSessionBoundary';
 import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
+import { readRecentMainLoopOperations, resetMainLoopOperationsForTest } from '../../diagnostics/eventLoopLagMonitorCore.js';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { HistoryViewController, type HistoryViewPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import * as subscriptions from '../subscriptions';
@@ -115,6 +116,100 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+it('records sanitized device-link operation tags for inbound handler dispatch', async () => {
+  registry.register('local-db:sessions:list', () => []);
+  resetMainLoopOperationsForTest();
+  try {
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toEqual({ ok: true, result: [] });
+    expect(readRecentMainLoopOperations()).toContain('device-link:local-db:sessions:list');
+
+    for (const channel of [
+      'has space',
+      'slash/channel',
+      'back\\slash',
+      '/tmp/secret',
+      'C:\\Users\\secret\\file.txt',
+      '../secret',
+      'a'.repeat(40),
+    ]) {
+      resetMainLoopOperationsForTest();
+      await runInvoke('ctrl-1', { channel, args: [] });
+      expect(readRecentMainLoopOperations()).toEqual([]);
+    }
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it('records tags for long allowlisted channels and skips unlisted, revoked or disabled invokes', async () => {
+  const longChannels = [
+    'local-db:messages:estimatedSessionValue',
+    'local-db:orca-workflows:get-by-worker-session',
+    'maker:schedule:list-sidebar-index-runs',
+    'sidebar-settings:list-project-imports',
+  ];
+  for (const channel of longChannels) registry.register(channel, () => 'ok');
+  try {
+    const seen = new Set<string>();
+    for (const channel of longChannels) {
+      resetMainLoopOperationsForTest();
+      await expect(runInvoke('ctrl-1', { channel, args: [] })).resolves.toEqual({ ok: true, result: 'ok' });
+      const tags = readRecentMainLoopOperations();
+      expect(tags).toHaveLength(1);
+      expect(tags[0]).toMatch(/^device-link:[a-zA-Z0-9._:-]+$/);
+      expect(tags[0]!.length).toBeLessThanOrEqual(48);
+      seen.add(tags[0]!);
+    }
+    expect(seen.size).toBe(longChannels.length);
+
+    resetMainLoopOperationsForTest();
+    await expect(runInvoke('ctrl-1', { channel: 'arbitrary-unlisted-channel', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-revoked'];
+    await expect(runInvoke('ctrl-revoked', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.remoteControlEnabled = false;
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.remoteControlEnabled = true;
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it('only records subscription tags after subscription admission succeeds', () => {
+  resetMainLoopOperationsForTest();
+  try {
+    const result = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(readRecentMainLoopOperations()).toContain(`device-link:${DL_SUBSCRIBE_CHANNEL}`);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-sub'];
+    const denied = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
 });
 
 it.each([
@@ -2097,6 +2192,22 @@ describe('modern link-open and viewing vs executing controller activity', () => 
     __testing.forwardPush('maker:event', { sessionId, event: { type: 'done' } });
     expect(getActiveControllers()).toEqual([]);
     expect(getUpdateRelaunchControllers()).toEqual([]);
+  });
+
+  it('leaves out the open task view of the computer that asked for the update, but not its remote desktop', () => {
+    __testing.setActiveClient(mkClient() as never);
+    for (const deviceId of ['studio', 'laptop']) {
+      __testing.handleSubscriptionFrame(deviceId, {
+        channel: DL_SUBSCRIBE_CHANNEL,
+        args: [{ topics: ['session:s-open'], controllerName: deviceId }],
+      });
+    }
+    expect(getUpdateRelaunchControllers()).toHaveLength(2);
+    expect(getUpdateRelaunchControllers('studio')).toEqual([{ deviceId: 'laptop', name: 'laptop' }]);
+
+    setRemoteDesktopSessionActivity({ peer: 'studio', controlling: false });
+    expect(getUpdateRelaunchControllers('studio').map(({ deviceId }) => deviceId).sort()).toEqual(['laptop', 'studio']);
+    setRemoteDesktopSessionActivity(null);
   });
 
   it('tracks remote desktop viewing vs active control separately and protects remote desktop from idle relaunch', () => {

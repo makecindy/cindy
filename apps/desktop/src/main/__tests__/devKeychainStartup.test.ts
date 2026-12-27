@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const mainDir = path.resolve(__dirname, '..');
@@ -45,12 +46,53 @@ describe('isolated profile identity at Desktop startup', () => {
       expect(result.logDir).toBe(mode === 'client' ? path.join(sandbox, 'logs') : path.join(root, 'logs'));
       expect(existsSync(path.join(sandbox, 'logs'))).toBe(true);
       expect(result.appName).toBe(existing ? 'Cindy' : 'CindyDev');
+      expect(result.v8Flags).toEqual(['--flush-baseline-code']);
       const marker = path.join(sandbox, 'keychain-identity');
       if (existing) expect(existsSync(marker)).toBe(false);
       else expect(readFileSync(marker, 'utf8')).toBe('CindyDev\n');
     });
   }
 });
+
+it('buffers macOS open-url during managed release verification and replays it once', () => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'cindy-open-url-'));
+  const receipt = path.join(profile, 'delivered.json');
+  try {
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'open-url',
+    ], { encoding: 'utf8' });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual(['cindy://session/task-1?device=desktop&message=m%202']);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { switches: { 'enable-features': 'SomeFeature', 'disable-features': 'OtherFeature' }, expected: ['--flush-baseline-code'] },
+  { switches: { 'js-flags': '' }, expected: [] },
+  { switches: { 'js-flags': '--no-flush-baseline-code,--abort-on-contradictory-flags' }, expected: [] },
+  { switches: { 'disable-features': 'SomeFeature, V8FlushBaselineCode' }, expected: [] },
+  { switches: { 'enable-features': 'V8Flag_no_flush_baseline_code' }, expected: [] },
+])('leaves V8 flags to launch switches: $switches', async ({ switches, expected }) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'cindy-v8-switches-')));
+  const receipt = path.join(root, 'receipt.json');
+  const env = { ...process.env, CINDY_HOST_API: 'http://127.0.0.1', STARTUP_SWITCHES: JSON.stringify(switches) };
+  Reflect.deleteProperty(env, 'XDT_USER_DATA_DIR');
+  try {
+    await promisify(execFile)(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), path.join(root, 'Cindy'), receipt,
+    ], { env });
+    const result = JSON.parse(readFileSync(receipt, 'utf8'));
+    expect(result.logDir).toBe(path.join(root, 'Cindy-dev2', 'logs'));
+    expect(result.v8Flags).toEqual(expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 describe('default Desktop profile rejection', () => {
   it.each([

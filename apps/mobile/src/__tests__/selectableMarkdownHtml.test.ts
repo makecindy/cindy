@@ -158,6 +158,15 @@ describe('buildSelectableMarkdownHtml 本地路径不出死链', () => {
     expect(html).toContain('<a href="https://example.com/a.ts">站点</a>');
   });
 
+  it('keeps balanced parentheses in markdown link destinations rendered as links', () => {
+    const html = buildSelectableMarkdownHtml(
+      '见 [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) 文档',
+    );
+    expect(html).toContain(
+      '<p>见 <a href="https://en.wikipedia.org/wiki/Python_(programming_language)">Python</a> 文档</p>',
+    );
+  });
+
   it('加粗 / 删除线里的 http(s) 链接仍是可点 <a>,外层套强调标签', () => {
     expect(buildSelectableMarkdownHtml('打开 **https://example.com/a** 看')).toContain(
       '<strong><a href="https://example.com/a">https://example.com/a</a></strong>',
@@ -235,6 +244,15 @@ it('preserves nested list rows and source-line locations in the file reader', ()
   expect(html).toContain('<div class="list-row" style="margin-left:1em"><span class="list-marker">◦</span>');
   expect(html).toContain('<div data-src-line="2"><div class="list-row" style="margin-left:2em">');
   expect(html).toContain('<span class="list-marker">2.</span>');
+});
+
+it('lets long ordered-list markers grow on one line', () => {
+  const html = buildSelectableMarkdownHtml('10. ten\n\n100. hundred', { markerWidth: 20 });
+  expect(html).toContain('<span class="list-marker">100.</span>');
+  const rule = html.match(/#xdt-content \.list-marker \{([^}]*)\}/)![1];
+  expect(rule).toMatch(/flex:\s*0 0 auto;/);
+  expect(rule).toMatch(/min-width:\s*20px;/);
+  expect(rule).toMatch(/white-space:\s*nowrap;/);
 });
 
 describe('buildSelectableMarkdownHtml carousel & interactive images', () => {

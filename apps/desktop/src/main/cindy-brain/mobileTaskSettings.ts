@@ -5,7 +5,7 @@ import {
   type ProviderView,
 } from '@cindy/model-providers';
 import { GHOST_ERRAND_PERMISSION_MODES } from '../../shared/ghost.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isPluginTaskAgentDeviceId, PLUGIN_TASK_PERMISSION_MODES } from '../../shared/pluginTasks.js';
 import { isPluginEngineModelRouteAvailable } from './ghostModelPicker.js';
 import { PLUGIN_TASK_EFFORTS, type PluginTaskConfig } from './pluginTaskPrefsStore.js';
@@ -87,7 +87,9 @@ export class MobileTaskSettings {
       } else {
         next.modelGroup = (v.modelGroup as string).trim();
       }
+      const hostProviderId = v.agentKind === 'acp' && pluginEngineHostProviderIdFromProviderId(v.providerId);
       if (agentDeviceId) {
+        if (hostProviderId) throw new Error('PLUGIN_MODEL_UNAVAILABLE');
         next.agentDeviceId = agentDeviceId;
         next.providerId = v.providerId;
         next.model = v.model;
@@ -101,7 +103,9 @@ export class MobileTaskSettings {
             fastMode: false,
           },
           await this.deps.pluginEngines?.(v.providerId) ?? [],
+          hostProviderId ? await this.deps.providers() : undefined,
         );
+        checkRevision();
         if (!available) throw new Error('PLUGIN_MODEL_UNAVAILABLE');
         if (agentDeviceId === null) next.agentDeviceId = null;
         else delete next.agentDeviceId;

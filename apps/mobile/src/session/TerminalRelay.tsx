@@ -144,7 +144,7 @@ export function TerminalRelay({ scope, get, onContinue, onOpen, onBack }: {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   row: { minHeight: 48, gap: spacing.xs, paddingVertical: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-  title: { flexShrink: 1, fontSize: typeScale.bodySmall, fontWeight: fontWeight.semibold, color: colors.textPrimary },
+  title: { flexShrink: 1, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.semibold, color: colors.textPrimary },
   body: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, color: colors.textPrimary },
   note: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
   warning: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.medium, color: colors.textPrimary },

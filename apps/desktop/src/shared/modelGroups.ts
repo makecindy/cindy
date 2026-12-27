@@ -203,7 +203,7 @@ export function modelGroupsConfigForRemote(
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder' && key !== 'note')) as ModelGroupSourceRoute)
     .map((route) => legacyStrategyRoute({ ...route, sources: route.sources.map(withoutCreditsSetting) }));
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -355,6 +355,7 @@ export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'same
 export interface ModelGroupSourceRoute {
   id: string;
   name: string;
+  note?: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
   accountSettings?: ModelGroupAccountSettings[];
@@ -383,6 +384,7 @@ export interface ModelGroupsConfig {
   autoStrategy?: Record<string, ModelGroupStrategy>;
   autoSwitchOff?: string[];
   autoReservePercent?: Record<string, number>;
+  autoEffort?: Record<string, ModelGroupEffort>;
   autoSources?: Record<string, ModelGroupSource[]>;
   autoExceptions?: Record<string, ModelGroupException[]>;
   autoModelPriorities?: Record<string, number>;
@@ -969,10 +971,11 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
   const reservePercent = sanitizeModelGroupReservePercent(value.reservePercent);
   const auto = isAutoModelGroupId(id);
+  const note = !auto ? sanitizeModelGroupNote(value.note) : undefined;
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources,
+    id, name, ...(note ? { note } : {}), strategy, sources,
     ...(accountSettings.length ? { accountSettings } : {}),
     ...(sourceOrder.length ? { sourceOrder } : {}),
     ...(effort ? { effort } : {}),
@@ -1072,6 +1075,11 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     .map(([id, percent]) => [id, sanitizeModelGroupReservePercent(percent)] as const)
     .filter((entry): entry is readonly [string, number] => entry[1] !== undefined)
     .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, number>;
+  const autoEffort = Object.fromEntries(Object.entries(value.autoEffort && typeof value.autoEffort === 'object' ? value.autoEffort : {})
+    .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
+    .map(([id, effort]) => [id, typeof effort === 'string' ? effort.trim() : ''] as const)
+    .filter((entry): entry is readonly [string, ModelGroupEffort] => (MODEL_GROUP_EFFORTS as readonly string[]).includes(entry[1]))
+    .slice(0, MODEL_GROUP_HIDDEN_AUTO_LIMIT)) as Record<string, ModelGroupEffort>;
   const autoSources = Object.fromEntries(Object.entries(value.autoSources && typeof value.autoSources === 'object' ? value.autoSources : {})
     .filter(([id]) => isAutoModelGroupId(id) && id.length <= MODEL_GROUP_LIMITS.id)
     .map(([id, sources]) => [id, normalizeSources(sources)] as const)
@@ -1094,6 +1102,7 @@ export function normalizeModelGroupsConfig(raw: unknown): ModelGroupsConfig {
     ...(Object.keys(autoName).length > 0 ? { autoName } : {}),
     ...(autoSwitchOff.length > 0 ? { autoSwitchOff } : {}),
     ...(Object.keys(autoReservePercent).length > 0 ? { autoReservePercent } : {}),
+    ...(Object.keys(autoEffort).length > 0 ? { autoEffort } : {}),
     ...(Object.keys(autoStrategy).length > 0 ? { autoStrategy } : {}),
     ...(Object.keys(autoSources).length > 0 ? { autoSources } : {}),
     ...(Object.keys(autoExceptions).length > 0 ? { autoExceptions } : {}),

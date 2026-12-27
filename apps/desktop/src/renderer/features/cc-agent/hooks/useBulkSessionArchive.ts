@@ -1,7 +1,6 @@
 import { useCallback, type Dispatch, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NavigateFunction } from 'react-router-dom';
-import type { ConfirmOptions } from '@/components/ui/confirm-dialog-provider';
 import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -10,6 +9,7 @@ import { summarizeWorktreesForRemoval } from '@/lib/worktreeRemovalWarning';
 import { archiveScheduleWarningMany } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
+import { beginBulkSessionAction, type BulkSessionConfirm } from '../lib/bulkSessionAction';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import {
@@ -22,7 +22,7 @@ interface Options {
   bulkActionPending: 'archive' | 'delete' | null;
   selectedSessions: readonly Session[];
   runningSessionIds: ReadonlySet<string>;
-  confirmDialog: (options: ConfirmOptions) => Promise<boolean>;
+  confirmDialog: BulkSessionConfirm;
   patchLocal: (id: string, patch: Partial<Session>) => void;
   refreshSessions: () => Promise<unknown>;
   viewedSessionId: string | null | undefined;
@@ -40,6 +40,7 @@ export function useBulkSessionArchive({
   const { t } = useTranslation();
   return useCallback(async () => {
     if (bulkActionPending !== null) return;
+    const action = beginBulkSessionAction(confirmDialog);
     if (selectedSessions.some((session) =>
       isRemoteSessionWriteBlocked(session) && !canQueueOfflineSessionArchive(session))) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -55,6 +56,7 @@ export function useBulkSessionArchive({
       (session) => session.status === 'active' && !runningSessionIds.has(session.id),
     );
     const bindings = await Promise.all(preflightCandidates.map(session => readBindingActionState(session.id, session)));
+    if (!action.isCurrent()) return;
     const candidates = preflightCandidates.filter((_session, index) => bindings[index] === 'unbound');
     const skippedAttached = bindings.filter(state => state === 'attached').length;
     const skippedUnavailable = bindings.includes('unavailable');
@@ -66,6 +68,7 @@ export function useBulkSessionArchive({
 
     const onlineCandidates = candidates.filter((session) => !canQueueOfflineSessionArchive(session));
     const scheduleWarning = await archiveScheduleWarningMany(t, onlineCandidates);
+    if (!action.isCurrent()) return;
     const { dirtyCount, gitOperationCount, unverifiedCount } =
       await summarizeWorktreesForRemoval(onlineCandidates, 'archive');
 
@@ -108,21 +111,23 @@ export function useBulkSessionArchive({
       .filter(Boolean)
       .join(' ');
 
-    const ok = await confirmDialog({
+    const ok = await action.confirm({
       title: t('ccAgent.sidebar.bulkSelection.confirmArchive.title'),
       description,
       confirmText: t('ccAgent.sidebar.bulkSelection.confirmArchive.confirm'),
       cancelText: t('ccAgent.sidebar.bulkSelection.confirmArchive.cancel'),
     });
-    if (!ok) return;
+    if (!ok || !action.isCurrent()) return;
 
     setBulkActionPending('archive');
     const failed: string[] = [];
     let queuedOffline = 0;
     try {
       for (const session of candidates) {
+        if (!action.isCurrent()) return;
         if (canQueueOfflineSessionArchive(session)) {
           const queued = (await queueOfflineArchiveForSession(session)) === 'queued';
+          if (!action.isCurrent()) return;
           if (queued) {
             queuedOffline += 1;
             makerChatStore.purgeSession(session.id);
@@ -133,7 +138,9 @@ export function useBulkSessionArchive({
         }
         try {
           const statusWriteTarget = await sessionService.resolveStatusWriteTarget(session.id);
+          if (!action.isCurrent()) return;
           await sessionService.setStatus(session.id, 'archived', statusWriteTarget);
+          if (!action.isCurrent()) return;
           makerChatStore.closeSessionQuery(session.id, undefined, { onlyIfIdle: true });
           if (statusWriteTarget.kind === 'local') {
             patchLocal(session.id, { status: 'archived', pinnedAt: null });
@@ -149,6 +156,7 @@ export function useBulkSessionArchive({
         }
       }
 
+      if (!action.isCurrent()) return;
       const failedIds = new Set(failed);
       const succeededIds = new Set(
         candidates.filter((session) => !failedIds.has(session.id)).map((session) => session.id),
@@ -159,6 +167,7 @@ export function useBulkSessionArchive({
         log.error('[bulk session archive] refresh sessions failed', err);
       }
 
+      if (!action.isCurrent()) return;
       if (viewedSessionId && succeededIds.has(viewedSessionId)) {
         navigate('/cc-agent');
       }

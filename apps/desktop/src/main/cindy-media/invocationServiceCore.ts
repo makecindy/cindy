@@ -53,12 +53,14 @@ import {
   resolveProviderHttpConnection,
   isMediaUrlWithinBase,
   isProviderMediaModelPaused,
+  providerMediaGuideProtocol,
   type ProviderMediaRuntimeModel,
   type ProviderVideoConnection,
 } from './providerMediaRuntime.js';
 import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
+import { isSvg, SVG_MIME } from './svgDocument.js';
 import { generateSharedImage } from './sharedImageClient.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
@@ -69,6 +71,7 @@ import {
   readMediaInvocationReceipt,
   recoverInterruptedMediaInvocations,
   serializeMediaInvocationReceipt,
+  touchMediaInvocationBlobs,
   transitionMediaInvocation,
   type MediaInvocationReceipt,
   type MediaValueTarget,
@@ -101,6 +104,7 @@ export interface MediaInvocationRuntime {
   imageCache: { resolveSafe: ResolveImageCacheRef };
   videoCache: { resolveSafe: ResolveImageCacheRef } | null;
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
+  renderSvgPreview(absPath: string): Promise<Buffer | null>;
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
   videoTaskContent: Pick<typeof videoTaskContent, 'fetchVideoTaskContent' | 'isVideoTaskContentRef' | 'videoTaskContentUrl'> | null;
   prepareGatewayMediaBilling(input: GatewayMediaBillingInput): Promise<GatewayMediaBillingRecorder>;
@@ -135,6 +139,10 @@ const PREPARED_INVOCATION_TTL_MS = 5 * 60 * 1_000;
 const MAX_INVOCATIONS = 128;
 const MAX_LOCAL_MEDIA_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_RESULT_BYTES = 32 * 1024 * 1024;
+const SVG_DELIVERY_HINT = 'svg_urls 是 SVG 原文件，把它交给用户：用 resolve_local_path 取得路径，复制到任务目录并起一个好认的 .svg 文件名，再用 deliver_files 交付。';
+const SVG_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + 'xdt_image_urls 是预览图，在最终回复中只嵌入预览图一次。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，改为嵌入 svg_urls 的地址，用户可以从图片另存原文件。';
+const SVG_NOT_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + '有 SVG 渲染不出预览图，直接显示可能让界面卡住，所以不要在回复中嵌入 svg_urls 的地址。有 xdt_image_urls 时只嵌入它们一次；告诉用户哪些没有预览图，文件可能很复杂，打开会比较慢。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，如实说明原文件已保存，但在这个任务里交付不了。';
+const SVG_REFERENCE_MESSAGE = 'SVG 不能作为参考图，请改用同一次生成返回的预览图';
 const MAX_AUDIO_RESULT_BYTES = 128 * 1024 * 1024;
 const MAX_VIDEO_RESULT_BYTES = 256 * 1024 * 1024;
 const MAX_MEDIA_RESULTS = 16;
@@ -181,6 +189,7 @@ interface MediaAuthScope {
   owner: string;
   dbOwnerId: string;
   generation: number;
+  db?: DbClient;
   downloadContext?: MediaDownloadContext;
   assertSourceCurrent?(): void;
   taskContent?: {
@@ -210,9 +219,9 @@ function currentAuthScope(downloadContext?: MediaDownloadContext): MediaAuthScop
   };
 }
 
-function assertAuthScope(scope: MediaAuthScope, expectedOwner = scope.owner): void {
-  scope.downloadContext?.assertActive();
-  scope.assertSourceCurrent?.();
+function assertLedgerAuthority(scope: MediaAuthScope, expectedOwner = scope.owner): void {
+  scope.downloadContext?.assertProfileWritable?.();
+  scope.downloadContext?.assertLedgerWritable?.();
   const current = currentAuthScope();
   if (
     current.owner !== expectedOwner ||
@@ -224,15 +233,38 @@ function assertAuthScope(scope: MediaAuthScope, expectedOwner = scope.owner): vo
       '媒体调用期间 Cindy 账号发生变化，请在当前账号下重新准备',
     );
   }
+  const dbOwnerId = getCurrentDbClientUserId();
+  if (dbOwnerId !== scope.dbOwnerId) {
+    throw new MediaInvocationError(
+      dbOwnerId ? 'ACCOUNT_CHANGED' : 'CONNECTION_UNAVAILABLE',
+      dbOwnerId ? '媒体调用期间 Cindy 账号发生变化' : '当前账号的本地数据尚未就绪',
+    );
+  }
+  if (scope.db && getDbClient() !== scope.db) {
+    throw new MediaInvocationError(
+      'ACCOUNT_CHANGED',
+      '媒体调用期间 Cindy 账号发生变化，请在当前账号下重新准备',
+    );
+  }
+}
+
+function assertAuthScope(scope: MediaAuthScope, expectedOwner = scope.owner): void {
+  scope.downloadContext?.assertActive();
+  scope.assertSourceCurrent?.();
+  assertLedgerAuthority(scope, expectedOwner);
 }
 
 function ledgerFence(scope: MediaAuthScope, owner = scope.owner): () => void {
+  return () => assertLedgerAuthority(scope, owner);
+}
+
+function activeFence(scope: MediaAuthScope, owner = scope.owner): () => void {
   return () => assertAuthScope(scope, owner);
 }
 
 function ledgerAuthorityLost(scope: MediaAuthScope, owner = scope.owner): boolean {
   try {
-    assertAuthScope(scope, owner);
+    assertLedgerAuthority(scope, owner);
     return false;
   } catch {
     return true;
@@ -248,16 +280,138 @@ function ledgerAuthorityLostResult(invocationId: string): Record<string, unknown
   );
 }
 
-function captureMediaDb(scope: MediaAuthScope): DbClient {
-  assertAuthScope(scope);
-  const dbOwnerId = getCurrentDbClientUserId();
-  if (dbOwnerId !== scope.dbOwnerId) {
-    throw new MediaInvocationError(
-      dbOwnerId ? 'ACCOUNT_CHANGED' : 'CONNECTION_UNAVAILABLE',
-      dbOwnerId ? '媒体调用期间 Cindy 账号发生变化' : '当前账号的本地数据尚未就绪',
+const RECEIPT_BLOB_STAT_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'EIO',
+  'ENOTDIR',
+  'ELOOP',
+  'ENAMETOOLONG',
+  'EBUSY',
+  'EMFILE',
+  'ENFILE',
+  'EROFS',
+]);
+
+const RECEIPT_SQLITE_CODES = new Set([
+  'SQLITE_BUSY',
+  'SQLITE_LOCKED',
+  'SQLITE_FULL',
+  'SQLITE_READONLY',
+  'SQLITE_IOERR',
+  'SQLITE_CORRUPT',
+  'SQLITE_CONSTRAINT',
+  'SQLITE_TOOBIG',
+]);
+
+function receiptBlobStatDiagnosticCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === 'string' && RECEIPT_BLOB_STAT_CODES.has(code)) return code;
+  if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) return error.code;
+  return 'BLOB_STAT_FAILED';
+}
+
+function receiptDiagnosticCode(error: unknown): string {
+  if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) {
+    return error.code;
+  }
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string') {
+      if (RECEIPT_SQLITE_CODES.has(code)) return code;
+      if (code.startsWith('SQLITE_')) return 'SQLITE_ERROR';
+    }
+    current = (current as { cause?: unknown }).cause;
+  }
+  if (error instanceof TypeError) return 'TYPE_ERROR';
+  if (error instanceof RangeError) return 'RANGE_ERROR';
+  if (error instanceof SyntaxError) return 'SYNTAX_ERROR';
+  return 'UNEXPECTED_ERROR';
+}
+
+async function rollbackUnsubmittedInvocation(
+  invocation: StoredMediaInvocation,
+  scope: MediaAuthScope,
+  db: DbClient,
+  error: unknown,
+): Promise<Record<string, unknown>> {
+  if (ledgerAuthorityLost(scope, invocation.owner)) {
+    throw error;
+  }
+  let restored = false;
+  try {
+    restored = await transitionMediaInvocation(
+      {
+        id: invocation.id,
+        owner: invocation.owner,
+        from: 'submitting',
+        to: 'prepared',
+      },
+      db,
+      ledgerFence(scope, invocation.owner),
+    );
+  } catch (rollbackError) {
+    if (!ledgerAuthorityLost(scope, invocation.owner)) {
+      log.warn('rollback unsubmitted media invocation failed', {
+        invocationId: invocation.id,
+        stage: 'restore_prepared',
+        error: mediaErrorForLog(describeErrorChain(rollbackError)),
+      });
+    }
+  }
+  if (error instanceof MediaDownloadError) {
+    if (restored) {
+      return failure(
+        'REQUEST_CANCELLED',
+        '当前任务已停止，本次生成未发出；同一 invocation_id 可直接再次 request',
+        true,
+        { outcomeKnown: true, invocation_id: invocation.id },
+      );
+    }
+    let markedFailed = false;
+    let fallbackThrew = false;
+    try {
+      markedFailed = await transitionMediaInvocation(
+        {
+          id: invocation.id,
+          owner: invocation.owner,
+          from: 'submitting',
+          to: 'failed',
+        },
+        db,
+        ledgerFence(scope, invocation.owner),
+      );
+    } catch (fallbackError) {
+      fallbackThrew = true;
+      if (!ledgerAuthorityLost(scope, invocation.owner)) {
+        log.warn('rollback unsubmitted media invocation failed', {
+          invocationId: invocation.id,
+          stage: 'mark_failed',
+          error: mediaErrorForLog(describeErrorChain(fallbackError)),
+        });
+      }
+    }
+    if (!markedFailed && !fallbackThrew && !ledgerAuthorityLost(scope, invocation.owner)) {
+      log.warn('rollback unsubmitted media invocation left submitting', {
+        invocationId: invocation.id,
+        stage: 'mark_failed_unapplied',
+      });
+    }
+    return failure(
+      'REQUEST_CANCELLED',
+      '当前任务已停止，本次生成未发出，请重新 prepare',
+      false,
+      { outcomeKnown: true, invocation_id: invocation.id },
     );
   }
+  throw error;
+}
+
+function captureMediaDb(scope: MediaAuthScope): DbClient {
+  assertAuthScope(scope);
   const db = getDbClient();
+  scope.db = db;
   assertAuthScope(scope);
   return db;
 }
@@ -336,13 +490,21 @@ function usesProviderReceipt(invocation: StoredMediaInvocation): boolean {
   return invocation.guide.binding.executor === 'provider-http' || isClientVideoInvocation(invocation);
 }
 
+function connectionMatchesRevision(
+  connection: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'> | undefined,
+  targetRevision: string,
+  persistedRevision: string,
+): boolean {
+  return persistedRevision === targetRevision || connection?.matchesRevision?.(persistedRevision) === true;
+}
+
 async function resolveInvocationConnection(invocation: StoredMediaInvocation): Promise<MediaConnection> {
   const binding = invocation.guide.binding;
   if (binding.executor !== 'provider-video' && binding.executor !== 'provider-http') return resolveConnection(binding.providerId);
   const connection = await (binding.executor === 'provider-http'
     ? resolveProviderHttpConnection(binding.providerId, invocation.modelId, invocation.capability, binding.sourceAgent)
     : resolveProviderVideoConnection(binding.providerId, invocation.modelId, binding.sourceAgent));
-  if (!connection || connection.revision !== binding.connectionRevision) {
+  if (!connection || !connectionMatchesRevision(connection, connection.revision, binding.connectionRevision)) {
     throw new MediaInvocationError('CONNECTION_CHANGED', '视频连接已改变，请恢复原连接后查询原任务；不要重新生成');
   }
   const assertCurrent = () => {
@@ -360,8 +522,10 @@ async function resolveInvocationConnection(invocation: StoredMediaInvocation): P
       if (!current || (binding.sourceAgent &&
           !(current.sourceAgents ?? (current.sourceAgent ? [current.sourceAgent] : [])).includes(binding.sourceAgent)) ||
           ('guideProtocol' in binding && binding.guideProtocol !== undefined && current.guideProtocol !== binding.guideProtocol)) {
-        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', isProviderMediaModelPaused(binding.providerId, invocation.modelId)
-          ? MODEL_PAUSED_MESSAGE : '该模型或来源已停用或不再支持本次能力，本次生成未发出');
+        if (isProviderMediaModelPaused(binding.providerId, invocation.modelId)) {
+          throw new MediaInvocationError('MODEL_PAUSED', MODEL_PAUSED_MESSAGE);
+        }
+        throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用或不再支持本次能力，本次生成未发出');
       }
     },
   };
@@ -595,6 +759,7 @@ async function dispatchRequest(input: {
   maxResponseBytes: number;
   operation: 'submit' | 'poll';
   errorRule?: MediaErrorRule;
+  beforeDispatch?(): void;
   recordBilling?(response: Response): Promise<void>;
   authRetried?: boolean;
 }): Promise<unknown> {
@@ -619,6 +784,7 @@ async function dispatchRequest(input: {
   };
   let responseStatus: number | undefined;
   let dispatched = false;
+  let deferredBeforeDispatch: MediaDownloadError | undefined;
   try {
     const requestBody = input.body
       ? input.bodyEncoding === 'multipart'
@@ -629,8 +795,25 @@ async function dispatchRequest(input: {
       ...requestLog,
       params: mediaRequestParamsForLog(input.body ?? {}),
     });
-    input.connection.assertCurrent?.();
-    if (input.operation === 'submit') input.connection.beforeSubmit?.();
+    const runBeforeDispatch = input.beforeDispatch
+      ? () => {
+          try {
+            input.beforeDispatch?.();
+            input.connection.assertCurrent?.();
+            if (input.operation === 'submit') input.connection.beforeSubmit?.();
+          } catch (error) {
+            dispatched = false;
+            if (error instanceof MediaDownloadError) deferredBeforeDispatch = error;
+            throw error;
+          }
+        }
+      : undefined;
+    if (runBeforeDispatch) {
+      runBeforeDispatch();
+    } else {
+      input.connection.assertCurrent?.();
+      if (input.operation === 'submit') input.connection.beforeSubmit?.();
+    }
     const managedHeaders: Record<string, string> = {
       ...(input.connection.apiKey ? { Authorization: `Bearer ${input.connection.apiKey}` } : {}),
       ...(input.connection.headers ?? {}),
@@ -644,13 +827,17 @@ async function dispatchRequest(input: {
       ...managedHeaders,
     };
     dispatched = true;
-    const response = await runtime().outboundFetch(url, {
-      method: input.method,
-      headers,
-      ...(requestBody ? { body: requestBody } : {}),
-      redirect: 'error',
-      signal: controller.signal,
-    });
+    const response = await runtime().outboundFetch(
+      url,
+      {
+        method: input.method,
+        headers,
+        ...(requestBody ? { body: requestBody } : {}),
+        redirect: 'error',
+        signal: controller.signal,
+      },
+      runBeforeDispatch,
+    );
     responseStatus = response.status;
     if (response.status === 401) input.connection.onUnauthorized?.();
     log.info('media request response', {
@@ -725,6 +912,9 @@ async function dispatchRequest(input: {
       throw new MediaInvocationError('UPSTREAM_RESPONSE_INVALID', '上游成功响应不是合法 JSON');
     }
   } catch (error) {
+    if (deferredBeforeDispatch) {
+      throw deferredBeforeDispatch;
+    }
     const stack = mediaErrorStackForLog(error);
     log.warn('media request failed', {
       ...requestLog,
@@ -851,6 +1041,7 @@ async function readLocalMediaRef(
   } else {
     return null;
   }
+  if (mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   state.localInputs += 1;
   state.localBytes += buffer.byteLength;
   if (
@@ -972,6 +1163,7 @@ async function localImagePath(
       '第三方 Provider 参考图必须是 Cindy 本地媒体引用',
     );
   }
+  if (resolved.mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   const stat = await fs.stat(resolved.absPath);
   state.localInputs += 1;
   state.localBytes += stat.size;
@@ -1093,7 +1285,11 @@ async function mediaBytes(
           const read = await file.read(probe, 0, probe.length, 0);
           probe = probe.subarray(0, read.bytesRead);
         }
-        const mimeType = sniffMediaMime(probe, extractor.mediaType ?? downloaded.headerMime ?? '');
+        const declaredMime = extractor.mediaType ?? downloaded.headerMime ?? '';
+        if (extractor.kind === 'image' && isSvg(probe, declaredMime)) {
+          return { filePath: downloaded.filePath, mimeType: SVG_MIME, dispose: downloaded.dispose };
+        }
+        const mimeType = sniffMediaMime(probe, declaredMime);
         if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
         assertResultMime(extractor.kind, mimeType);
         return { filePath: downloaded.filePath, mimeType, dispose: downloaded.dispose };
@@ -1144,10 +1340,40 @@ async function mediaBytes(
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游返回空媒体或媒体超过大小限制');
   }
   const declaredMime = extractor.mediaType ?? headerMime ?? '';
+  if (extractor.kind === 'image' && isSvg(buffer, declaredMime)) return { buffer, mimeType: SVG_MIME };
   const mimeType = sniffMediaMime(buffer, declaredMime);
   if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
   assertResultMime(extractor.kind, mimeType);
   return { buffer, mimeType };
+}
+
+async function ingestResult(
+  source: BlobSource & { mimeType: string; vector?: true },
+  scope: MediaAuthScope,
+  db: DbClient,
+): Promise<string> {
+  for (let attempt = 0; ; attempt += 1) {
+    assertAuthScope(scope);
+    try {
+      const stored = await runtime().ingestMedia(
+        { ...source, refs: [], assertStillValid: () => assertAuthScope(scope) },
+        db.drizzle,
+      );
+      assertAuthScope(scope);
+      return stored.url;
+    } catch (error) {
+      assertAuthScope(scope);
+      if (attempt >= 2) throw error;
+      await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
+    }
+  }
+}
+
+async function renderSvg(svgUrl: string, scope: MediaAuthScope): Promise<Buffer | null> {
+  const { absPath } = runtime().blobStore.resolveSafe(svgUrl);
+  const preview = await runtime().renderSvgPreview(absPath).catch(() => null);
+  assertAuthScope(scope);
+  return preview;
 }
 
 async function materializeResults(
@@ -1181,6 +1407,7 @@ async function materializeResults(
     throw new MediaInvocationError('MEDIA_RESULT_MISSING', '上游成功响应中没有找到媒体结果');
   }
   const images: string[] = [];
+  const svgs: string[] = [];
   const videos: string[] = [];
   const audio: string[] = [];
   for (const item of found) {
@@ -1198,36 +1425,29 @@ async function materializeResults(
     }
     try {
       assertAuthScope(scope);
-      let stored: Awaited<ReturnType<MediaInvocationRuntime['ingestMedia']>>;
-      for (let attempt = 0; ; attempt += 1) {
-        assertAuthScope(scope);
-        try {
-          stored = await runtime().ingestMedia(
-            {
-              ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
-              mimeType: media.mimeType,
-              refs: [],
-              assertStillValid: () => assertAuthScope(scope),
-            },
-            db.drizzle,
-          );
-          break;
-        } catch (error) {
-          assertAuthScope(scope);
-          if (attempt >= 2) throw error;
-          await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
-        }
-      }
-      assertAuthScope(scope);
-      if (item.extractor.kind === 'image') images.push(stored.url);
-      else if (item.extractor.kind === 'video') videos.push(stored.url);
-      else audio.push(stored.url);
+      const url = await ingestResult({
+        ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
+        mimeType: media.mimeType,
+        ...(media.mimeType === SVG_MIME ? { vector: true } : {}),
+      }, scope, db);
+      if (media.mimeType === SVG_MIME) svgs.push(url);
+      else if (item.extractor.kind === 'image') images.push(url);
+      else if (item.extractor.kind === 'video') videos.push(url);
+      else audio.push(url);
     } finally {
       await media.dispose?.();
     }
   }
+  const showPreviews = svgs.length > images.length;
+  let embeddable = true;
+  for (const svg of svgs) {
+    const preview = await renderSvg(svg, scope);
+    if (!preview) embeddable = false;
+    else if (showPreviews) images.push(await ingestResult({ buffer: preview, mimeType: 'image/png' }, scope, db));
+  }
   return {
     ...(images.length > 0 ? { xdt_image_urls: images } : {}),
+    ...(svgs.length > 0 ? { svg_urls: svgs, svg_embeddable: embeddable } : {}),
     ...(videos.length > 0 ? { xdt_video_urls: videos } : {}),
     ...(audio.length > 0
       ? { xdt_audio_tracks: audio.map((url) => ({ xdt_audio_url: url, kind: 'generated' })) }
@@ -1257,7 +1477,9 @@ function completedInvocationResult(invocation: StoredMediaInvocation): Record<st
     ...(media as Record<string, unknown>),
     ...(invocation.capability === 'image.generate' || invocation.capability === 'image.edit'
       ? {
-          hint: '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
+          hint: 'svg_embeddable' in media
+            ? media.svg_embeddable ? SVG_EMBEDDABLE_HINT : SVG_NOT_EMBEDDABLE_HINT
+            : '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
         }
       : {}),
     ok: true,
@@ -1318,6 +1540,62 @@ async function recordMediaValue(
   }
 }
 
+async function touchPendingProviderReceiptBlobs(
+  invocation: StoredMediaInvocation,
+  media: Record<string, unknown>,
+  scope: MediaAuthScope,
+  db: DbClient,
+): Promise<boolean> {
+  const urls = Array.isArray(media.xdt_image_urls) ? media.xdt_image_urls : [];
+  const hashes: string[] = [];
+  for (const url of urls) {
+    if (typeof url !== 'string') return false;
+    const parsed = runtime().blobStore.parseBlobUrl(url);
+    if (!parsed) return false;
+    try {
+      const resolved = runtime().blobStore.resolveSafe(url);
+      const stat = await fs.stat(resolved.absPath);
+      if (!stat.isFile()) {
+        log.warn('pending provider receipt blob check failed', {
+          operation: 'verify_pending_receipt_blob',
+          stage: 'stat_blob',
+          invocationId: invocation.id,
+          diagnosticCode: 'NOT_A_FILE',
+        });
+        return false;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+        log.warn('pending provider receipt blob check failed', {
+          operation: 'verify_pending_receipt_blob',
+          stage: 'stat_blob',
+          invocationId: invocation.id,
+          diagnosticCode: receiptBlobStatDiagnosticCode(error),
+        });
+      }
+      return false;
+    }
+    hashes.push(parsed.hash);
+  }
+  if (hashes.length === 0) return false;
+  try {
+    return await touchMediaInvocationBlobs(
+      hashes,
+      db,
+      ledgerFence(scope, invocation.owner),
+    );
+  } catch (error) {
+    if (ledgerAuthorityLost(scope, invocation.owner)) throw error;
+    log.warn('media receipt handling failed', {
+      operation: 'verify_pending_receipt_blob',
+      stage: 'touch_blob',
+      invocationId: invocation.id,
+      diagnosticCode: receiptDiagnosticCode(error),
+    });
+    return false;
+  }
+}
+
 async function persistCompletedInvocation(
   invocation: StoredMediaInvocation,
   media: Record<string, unknown>,
@@ -1335,7 +1613,7 @@ async function persistCompletedInvocation(
       responseJson,
     },
     db,
-    ledgerFence(scope, invocation.owner),
+    activeFence(scope, invocation.owner),
   );
   assertAuthScope(scope, invocation.owner);
   if (persisted) {
@@ -1392,7 +1670,7 @@ async function submitProviderInvocation(
       to: 'submitting',
     },
     db,
-    ledgerFence(scope, invocation.owner),
+    activeFence(scope, invocation.owner),
   );
   if (!claimed) {
     const current = await getMediaInvocation(invocation.id, invocation.owner, db);
@@ -1402,8 +1680,14 @@ async function submitProviderInvocation(
       `该 invocation 当前状态为 ${current?.state ?? 'unknown'}；付费提交不可重复执行`,
     );
   }
-  assertAuthScope(scope, invocation.owner);
+  try {
+    assertAuthScope(scope, invocation.owner);
+  } catch (error) {
+    return rollbackUnsubmittedInvocation(invocation, scope, db, error);
+  }
   let dispatchBlocked: MediaInvocationError | undefined;
+  let dispatchDeferred: MediaDownloadError | undefined;
+  let result: Awaited<ReturnType<typeof invokeProviderMedia>>;
   try {
     const signal = AbortSignal.timeout(invocation.guide.request.timeoutMs);
     const channel = connection && createGeminiImageChannel({
@@ -1420,6 +1704,10 @@ async function submitProviderInvocation(
               throw new MediaInvocationError('MODEL_NOT_AVAILABLE', '该模型或来源已停用，本次生成未发出');
             }
           } catch (error) {
+            if (error instanceof MediaDownloadError) {
+              dispatchDeferred = error;
+              throw error;
+            }
             dispatchBlocked = error instanceof MediaInvocationError ? error
               : new MediaInvocationError('CONNECTION_CHANGED', '图像连接已改变，本次生成未发出');
             throw dispatchBlocked;
@@ -1433,17 +1721,33 @@ async function submitProviderInvocation(
       }) as typeof fetch,
     });
     const imageRequest = { model: providerModel.id, ...input, signal };
-    const result = channel ? decodeImageResponse(await (
+    let startWritten = false;
+    result = channel ? decodeImageResponse(await (
       invocation.capability === 'image.edit' ? channel.editImage(imageRequest) : channel.generateImage(imageRequest)
     )) : shared ? await generateSharedImage(async command => {
+      if (command.action === 'release' && !startWritten) return undefined;
       const assertCurrent = () => {
-        assertAuthScope(scope, invocation.owner);
+        if (command.action === 'start' && !startWritten) {
+          try {
+            assertAuthScope(scope, invocation.owner);
+          } catch (error) {
+            if (error instanceof MediaDownloadError) dispatchDeferred = error;
+            throw error;
+          }
+        } else {
+          assertLedgerAuthority(scope, invocation.owner);
+        }
         const current = resolveSharedImageSource(providerId);
         if (!current || current.memberId !== shared.memberId || current.hostDeviceId !== shared.hostDeviceId) {
           throw new Error('SHARED_IMAGE_UNAVAILABLE');
         }
       };
-      return invokeSharedImageSource(providerId, command, assertCurrent);
+      return invokeSharedImageSource(
+        providerId,
+        command,
+        assertCurrent,
+        command.action === 'start' ? { onRequestWritten: () => { startWritten = true; } } : undefined,
+      );
     }, {
       op: 'shared-image', action: 'start', requestId: invocation.id, providerId: shared.providerId,
       model: providerModel.id, prompt: input.prompt, size: input.size,
@@ -1456,76 +1760,11 @@ async function submitProviderInvocation(
       ...input,
       signal,
     });
-    assertAuthScope(scope, invocation.owner);
-    if ('url' in result) {
-      const response = { url: result.url };
-      const responseJson = JSON.stringify(response);
-      const persisted = await transitionMediaInvocation(
-        { id: invocation.id, owner: invocation.owner, from: 'submitting', to: 'pending', responseJson },
-        db,
-        ledgerFence(scope, invocation.owner),
-      );
-      assertAuthScope(scope, invocation.owner);
-      if (!persisted) {
-        return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存结果；不要自动重提');
-      }
-      return materializeSyncInvocation(
-        { ...invocation, state: 'pending', responseJson }, response, scope, db,
-      );
-    }
-    if (
-      result.buffer.byteLength === 0 ||
-      result.buffer.byteLength > MAX_IMAGE_RESULT_BYTES ||
-      !result.mimeType.startsWith('image/') ||
-      !runtime().blobStore.supportedMime(result.mimeType)
-    ) {
-      throw new MediaInvocationError('MEDIA_RESULT_INVALID', '第三方 Provider 返回了无效图片');
-    }
-    const stored = await runtime().ingestMedia(
-      {
-        buffer: result.buffer,
-        mimeType: result.mimeType,
-        refs: [],
-        assertStillValid: () => assertAuthScope(scope, invocation.owner),
-      },
-      db.drizzle,
-    );
-    assertAuthScope(scope, invocation.owner);
-    const media = { xdt_image_urls: [stored.url] };
-    const responseJson = JSON.stringify(media);
-    const persisted = await transitionMediaInvocation(
-      {
-        id: invocation.id,
-        owner: invocation.owner,
-        from: 'submitting',
-        to: 'pending',
-        responseJson,
-      },
-      db,
-      ledgerFence(scope, invocation.owner),
-    );
-    assertAuthScope(scope, invocation.owner);
-    if (!persisted) {
-      await transitionMediaInvocation(
-        {
-          id: invocation.id,
-          owner: invocation.owner,
-          from: 'submitting',
-          to: 'unknown',
-        },
-        db,
-        ledgerFence(scope, invocation.owner),
-      ).catch(() => false);
-      return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存调用结果；不要自动重提');
-    }
-    return persistCompletedInvocation(
-      { ...invocation, state: 'pending', responseJson },
-      media,
-      scope,
-      db,
-    );
   } catch (error) {
     if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+    if (dispatchDeferred) {
+      return rollbackUnsubmittedInvocation(invocation, scope, db, dispatchDeferred);
+    }
     await transitionMediaInvocation(
       {
         id: invocation.id,
@@ -1548,6 +1787,137 @@ async function submitProviderInvocation(
         : '第三方媒体请求未能确认结果；不要自动重提',
     );
   }
+  if ('url' in result) {
+    const response = { url: result.url };
+    const responseJson = JSON.stringify(response);
+    let persisted = false;
+    try {
+      persisted = await transitionMediaInvocation(
+        { id: invocation.id, owner: invocation.owner, from: 'submitting', to: 'pending', responseJson },
+        db,
+        ledgerFence(scope, invocation.owner),
+      );
+    } catch (error) {
+      if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+      log.warn('persist provider media url failed', {
+        providerId,
+        modelId: providerModel.id,
+        error: mediaErrorForLog(error),
+      });
+      await transitionMediaInvocation(
+        { id: invocation.id, owner: invocation.owner, from: 'submitting', to: 'unknown' },
+        db,
+        ledgerFence(scope, invocation.owner),
+      ).catch(() => false);
+      return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存结果；不要自动重提');
+    }
+    if (!persisted) {
+      return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存结果；不要自动重提');
+    }
+    assertAuthScope(scope, invocation.owner);
+    return materializeSyncInvocation(
+      { ...invocation, state: 'pending', responseJson }, response, scope, db,
+    );
+  }
+  let media: { xdt_image_urls: string[] };
+  let responseJson: string;
+  try {
+    if (
+      result.buffer.byteLength === 0 ||
+      result.buffer.byteLength > MAX_IMAGE_RESULT_BYTES ||
+      !result.mimeType.startsWith('image/') ||
+      !runtime().blobStore.supportedMime(result.mimeType)
+    ) {
+      throw new MediaInvocationError('MEDIA_RESULT_INVALID', '第三方 Provider 返回了无效图片');
+    }
+    assertLedgerAuthority(scope, invocation.owner);
+    const stored = await runtime().ingestMedia(
+      {
+        buffer: result.buffer,
+        mimeType: result.mimeType,
+        isCache: false,
+        refs: [],
+        assertStillValid: () => assertLedgerAuthority(scope, invocation.owner),
+      },
+      db.drizzle,
+    );
+    media = { xdt_image_urls: [stored.url] };
+    responseJson = JSON.stringify(media);
+  } catch (error) {
+    if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+    await transitionMediaInvocation(
+      {
+        id: invocation.id,
+        owner: invocation.owner,
+        from: 'submitting',
+        to: 'unknown',
+      },
+      db,
+      ledgerFence(scope, invocation.owner),
+    ).catch(() => false);
+    log.warn('provider media submission failed after claim', {
+      providerId,
+      modelId: providerModel.id,
+      error: mediaErrorForLog(error),
+    });
+    return submissionOutcomeUnknown(
+      error instanceof Error
+        ? `第三方媒体请求未能确认结果：${mediaErrorForLog(error)}`
+        : '第三方媒体请求未能确认结果；不要自动重提',
+    );
+  }
+  let persisted = false;
+  try {
+    persisted = await transitionMediaInvocation(
+      {
+        id: invocation.id,
+        owner: invocation.owner,
+        from: 'submitting',
+        to: 'pending',
+        responseJson,
+      },
+      db,
+      ledgerFence(scope, invocation.owner),
+    );
+  } catch (error) {
+    if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+    log.warn('persist provider media buffer receipt failed', {
+      providerId,
+      modelId: providerModel.id,
+      error: mediaErrorForLog(error),
+    });
+    await transitionMediaInvocation(
+      {
+        id: invocation.id,
+        owner: invocation.owner,
+        from: 'submitting',
+        to: 'unknown',
+      },
+      db,
+      ledgerFence(scope, invocation.owner),
+    ).catch(() => false);
+    return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存调用结果；不要自动重提');
+  }
+  if (!persisted) {
+    await transitionMediaInvocation(
+      {
+        id: invocation.id,
+        owner: invocation.owner,
+        from: 'submitting',
+        to: 'unknown',
+      },
+      db,
+      ledgerFence(scope, invocation.owner),
+    ).catch(() => false);
+    return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存调用结果；不要自动重提');
+  }
+  assertAuthScope(scope, invocation.owner);
+  return persistCompletedInvocation(
+    { ...invocation, state: 'pending', responseJson },
+    media,
+    scope,
+    db,
+  );
 }
 
 async function materializeSyncInvocation(
@@ -1592,6 +1962,27 @@ async function materializeSyncInvocation(
   }
 }
 
+async function resolvePausedRecoveryModel(
+  sourceId: string,
+  target: { providerId?: string; modelId: string; capability: MediaCapability; sourceAgent?: AgentKind },
+  scope: MediaAuthScope,
+  db: DbClient,
+) {
+  const source = await readPaidRecoverySource(sourceId, scope, db);
+  const binding = source.guide.binding;
+  if (source.state === 'prepared' || binding.executor !== 'provider-http' ||
+      !binding.guideProtocol || !binding.sourceAgent || !isByokProviderId(binding.providerId)) return null;
+  if (source.modelId !== target.modelId || source.capability !== target.capability ||
+      (target.providerId && target.providerId !== binding.providerId) ||
+      (target.sourceAgent && target.sourceAgent !== binding.sourceAgent)) {
+    throw recoveryTargetMismatch();
+  }
+  if (!isProviderMediaModelPaused(binding.providerId, source.modelId)) return null;
+  const guideProtocol = providerMediaGuideProtocol({ providerId: binding.providerId, modelId: source.modelId, agent: binding.sourceAgent });
+  if (!guideProtocol) return null;
+  return { id: source.modelId, providerId: binding.providerId, guideDriven: true, sourceAgent: binding.sourceAgent, guideProtocol };
+}
+
 async function prepareInvocation(
   providerId: string | undefined,
   modelId: string,
@@ -1622,18 +2013,24 @@ async function prepareInvocation(
       matchingModels = legacyMatches;
     }
   }
-  const model = providerId
+  const availableModel = providerId
     ? matchingModels[0]
     : (matchingModels.find((candidate) => candidate.providerId === 'xd') ??
       matchingModels[0]);
-  if (!providerId && model && (model.id !== modelId || matchingModels.length !== 1)) {
+  if (!providerId && availableModel && (availableModel.id !== modelId || matchingModels.length !== 1)) {
     log.warn('legacy media prepare resolved to available model', {
       requestedModelId: modelId,
-      resolvedProviderId: model.providerId,
-      resolvedModelId: model.id,
+      resolvedProviderId: availableModel.providerId,
+      resolvedModelId: availableModel.id,
       matchingProviderCount: matchingModels.length,
     });
   }
+  const paused = !availableModel && isProviderMediaModelPaused(providerId, modelId);
+  const pausedRecoveryModel = paused && sourceInvocationId
+    ? await resolvePausedRecoveryModel(sourceInvocationId, { providerId, modelId, capability, sourceAgent }, scope, db)
+    : null;
+  assertAuthScope(scope);
+  const model: { id: string; providerId: string; name?: string } | null = availableModel ?? pausedRecoveryModel;
   if (!model) {
     if (capability === 'image.generate' && providerId &&
         getActiveCatalog().providers.some(provider => provider.id === providerId && provider.source === 'user')) {
@@ -1644,12 +2041,13 @@ async function prepareInvocation(
         guidance: '先用 cindy_helper.list_model_providers 核对供应商和型号是否启用，以及型号是否属于所选 runtime 的连接。确认目标连接支持文生图且声明缺失时，用 configure_model_connection 为该型号补齐 mode=image_generation、modalities.input 包含 text、modalities.output 包含 image，再查模型和 Guide。',
       });
     }
-    if (isProviderMediaModelPaused(providerId, modelId)) return pausedModelFailure();
+    if (paused) return pausedModelFailure();
     return failure('MODEL_NOT_AVAILABLE', '该模型或指定 Provider 当前不可见，或不是请求的媒体类型');
   }
   const resolvedModelId = model.id;
   let protocol = 'gateway';
   let binding: MediaInvocationBinding = { providerId: model.providerId, executor: 'gateway' };
+  let preparedConnection: ProviderVideoConnection | undefined;
   let selectedGuide: ResolvedMediaInvocationGuide | undefined;
   let nativeGuideTarget: { providerId: string; agent: AgentKind; modelId: string } | undefined;
   const shared = resolveSharedImageSource(model.providerId);
@@ -1657,11 +2055,9 @@ async function prepareInvocation(
     protocol = 'openai';
     binding = { providerId: model.providerId, executor: 'provider-image' };
   } else if (model.providerId !== 'xd') {
-    const providerModel = resolveProviderMediaModel(
-      model.providerId,
-      resolvedModelId,
-      capability,
-    );
+    const providerModel: Pick<ProviderMediaRuntimeModel,
+      'guideDriven' | 'guideProtocol' | 'sourceAgent' | 'sourceAgents' | 'imageProtocol' | 'videoProtocol'
+    > | null = pausedRecoveryModel ?? resolveProviderMediaModel(model.providerId, resolvedModelId, capability);
     if (!providerModel) {
       return failure('MODEL_NOT_AVAILABLE', '该第三方媒体模型或执行来源当前不可用');
     }
@@ -1674,7 +2070,8 @@ async function prepareInvocation(
       assertAuthScope(scope);
       if (!connection) return failure('CONNECTION_UNAVAILABLE', '指定媒体连接的端点、鉴权或凭证未就绪；请通过模型连接工具处理');
       let resolved: Awaited<ReturnType<MediaInvocationRuntime['mediaModels']['getMediaGuide']>>;
-      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId }, guideSource); }
+      try { resolved = await runtime().mediaModels.getMediaGuide({ providerId: model.providerId, agent, modelId: resolvedModelId },
+        pausedRecoveryModel ? 'official' : guideSource); }
       catch (error) {
         if (error instanceof runtime().mediaModels.MediaGuideCompatibilityError) return failure(error.code, error.message, false, { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
         if (error instanceof runtime().ServerApiError) return failure('GUIDE_SERVICE_UNAVAILABLE', '公开调用说明暂时无法读取，请稍后重试；不要改用原始 HTTP', true, { outcomeKnown: true });
@@ -1687,6 +2084,7 @@ async function prepareInvocation(
       if (!resolved) return failure('GUIDE_NOT_AVAILABLE', '没有适用 Guide。请通过 manage_media_guide 根据用户文档、cURL 或提示补齐，再重新 prepare', false,
         { outcomeKnown: true, allowedActions: ['get_or_complete_media_guide'], target: { providerId: model.providerId, agent, modelId: resolvedModelId } });
       selectedGuide = { modelId: resolvedModelId, guide: resolved.value };
+      preparedConnection = connection;
       binding = { providerId: model.providerId, executor: 'provider-http', connectionRevision: connection.revision, sourceAgent: agent, guideSource: resolved.source,
         ...(providerModel.guideProtocol ? { guideProtocol: providerModel.guideProtocol } : {}) };
       if (resolved.source === 'official' && resolved.protocol === 'gemini' && connection.imageProtocol === 'gemini') {
@@ -1703,6 +2101,7 @@ async function prepareInvocation(
         if (!videoConnection) return failure('GUIDE_NOT_AVAILABLE',
           '公开 Guide 依赖的视频通道不适用于所选连接；请根据接口资料补齐本地 HTTP Guide，再重新 prepare', false,
           { outcomeKnown: true, allowedActions: GUIDE_FALLBACK_ACTIONS });
+        preparedConnection = videoConnection;
         binding = { providerId: model.providerId, executor: 'provider-video', connectionRevision: videoConnection.revision,
           videoProtocol: resolved.protocol, sourceAgent: agent };
       }
@@ -1716,6 +2115,7 @@ async function prepareInvocation(
       assertAuthScope(scope);
       if (!connection) return failure('CONNECTION_UNAVAILABLE', '视频来源的接口或凭证未就绪');
       protocol = providerModel.videoProtocol;
+      preparedConnection = connection;
       binding = { providerId: model.providerId, executor: 'provider-video', connectionRevision: connection.revision,
         videoProtocol: providerModel.videoProtocol };
     } else {
@@ -1791,7 +2191,7 @@ async function prepareInvocation(
   };
   await pruneInvocations(scope, db);
   assertAuthScope(scope);
-  const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db) : undefined;
+  const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db, preparedConnection) : undefined;
   if ((await countMediaInvocations(owner, db, receipt !== undefined)) >= MAX_INVOCATIONS) {
     return failure('TOO_MANY_INVOCATIONS', '媒体任务数量已达上限，请等待现有任务完成后重试');
   }
@@ -1807,7 +2207,7 @@ async function prepareInvocation(
       receipt,
     },
     db,
-    ledgerFence(scope),
+    activeFence(scope),
   );
   assertAuthScope(scope);
   return {
@@ -1859,11 +2259,27 @@ export async function readMediaInvocationBinding(
   }
 }
 
-async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<{ taskId?: string; responseJson: string }> {
-  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
+async function readPaidRecoverySource(sourceId: string, scope: MediaAuthScope, db: DbClient): Promise<StoredMediaInvocation> {
   const source = await getMediaInvocation(sourceId, scope.owner, db);
   assertAuthScope(scope);
+  if (activeInvocations.has(`${scope.owner}:${sourceId}`)) throw new MediaInvocationError('MEDIA_INVOCATION_BUSY', '原调用仍在进行，请等待后 prepare');
   if (!source) throw new MediaInvocationError('INVOCATION_NOT_FOUND', '原调用不存在或不属于当前账号');
+  return source;
+}
+
+function recoveryTargetMismatch(): MediaInvocationError {
+  return new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+}
+
+async function preparePaidReceipt(
+  guide: PreparedMediaInvocationGuide,
+  sourceId: string,
+  scope: MediaAuthScope,
+  db: DbClient,
+  targetConnection?: Pick<ProviderVideoConnection, 'revision' | 'matchesRevision'>,
+): Promise<{ taskId?: string; responseJson: string }> {
+  const source = await readPaidRecoverySource(sourceId, scope, db);
+  assertAuthScope(scope);
   const targetBinding = guide.binding;
   const sourceBinding = source.guide.binding;
   if (source.modelId !== guide.modelId || source.capability !== guide.capability ||
@@ -1871,8 +2287,8 @@ async function preparePaidReceipt(guide: PreparedMediaInvocationGuide, sourceId:
       (targetBinding.executor !== 'provider-http' && targetBinding.executor !== 'provider-video') ||
       sourceBinding.executor !== targetBinding.executor ||
       sourceBinding.providerId !== targetBinding.providerId || sourceBinding.sourceAgent !== targetBinding.sourceAgent ||
-      sourceBinding.connectionRevision !== targetBinding.connectionRevision) {
-    throw new MediaInvocationError('RECOVERY_TARGET_MISMATCH', '复用回执必须保持原 provider、模型、能力和实际连接；请恢复原连接后重新 prepare');
+      !connectionMatchesRevision(targetConnection, targetBinding.connectionRevision, sourceBinding.connectionRevision)) {
+    throw recoveryTargetMismatch();
   }
   if (!['pending', 'unknown', 'failed'].includes(source.state)) throw new MediaInvocationError('RECOVERY_NOT_AVAILABLE', '原调用尚未提交或已经交付；请继续原调用');
   const receipt = readMediaInvocationReceipt(source.responseJson);
@@ -1928,7 +2344,19 @@ async function submitInvocation(
       }
       return materializeSyncInvocation(invocation, media, scope, db);
     }
-    return persistCompletedInvocation(invocation, media as Record<string, unknown>, scope, db);
+    const renewed = await touchPendingProviderReceiptBlobs(invocation, media as Record<string, unknown>, scope, db);
+    assertAuthScope(scope, invocation.owner);
+    if (!renewed) {
+      return failure('MEDIA_MATERIALIZATION_FAILED', '媒体结果暂时无法确认本地文件，已保留原调用记录', false, {
+        invocation_id: invocation.id,
+      });
+    }
+    return persistCompletedInvocation(
+      invocation,
+      media as Record<string, unknown>,
+      scope,
+      db,
+    );
   }
   if (
     invocation.state === 'pending' &&
@@ -2031,7 +2459,7 @@ async function submitInvocation(
         to: 'submitting',
       },
       db,
-      ledgerFence(scope, invocation.owner),
+      activeFence(scope, invocation.owner),
     );
     if (!claimed) {
       const current = await getMediaInvocation(invocation.id, invocation.owner, db);
@@ -2041,9 +2469,15 @@ async function submitInvocation(
         `该 invocation 当前状态为 ${current?.state ?? 'unknown'}；付费提交不可重复执行`,
       );
     }
-    assertAuthScope(scope, invocation.owner);
     try {
-      const response = await dispatchRequest({
+      assertAuthScope(scope, invocation.owner);
+    } catch (error) {
+      return rollbackUnsubmittedInvocation(invocation, scope, db, error);
+    }
+    let dispatchDeferred: MediaDownloadError | undefined;
+    let response: unknown;
+    try {
+      response = await dispatchRequest({
         invocationId: invocation.id,
         providerId: invocation.guide.binding.providerId,
         modelId: invocation.modelId,
@@ -2059,149 +2493,24 @@ async function submitInvocation(
         maxResponseBytes: invocation.guide.request.maxResponseBytes,
         operation: 'submit',
         errorRule: invocation.guide.response.errorPath,
-        recordBilling,
-      });
-      observeResponse?.(response);
-      if (invocation.guide.response.mode === 'sync') {
-        const responseJson = valueTarget
-          ? serializeMediaInvocationReceipt({ valueTarget, result: response }) : JSON.stringify(response);
-        let persisted = false;
-        try {
-          persisted = await transitionMediaInvocation(
-            {
-              id: invocation.id,
-              owner: invocation.owner,
-              from: 'submitting',
-              to: 'pending',
-              responseJson,
-            },
-            db,
-            ledgerFence(scope, invocation.owner),
-          );
-        } catch (error) {
-          if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
-          log.warn('persist sync media response failed', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-          await transitionMediaInvocation(
-            {
-              id: invocation.id,
-              owner: invocation.owner,
-              from: 'submitting',
-              to: 'unknown',
-            },
-            db,
-            ledgerFence(scope, invocation.owner),
-          ).catch(() => false);
-          return submissionOutcomeUnknown(
-            '上游结果已生成，但本地未能保存结果；不要自动重提',
-          );
-        }
-        if (!persisted) {
-          return submissionOutcomeUnknown(
-            '上游结果已生成，但本地未能保存结果；不要自动重提',
-          );
-        }
-        connection.assertCurrent?.();
-        scope.assertSourceCurrent = connection.assertCurrent;
-        assertAuthScope(scope, invocation.owner);
-        return materializeSyncInvocation(
-          { ...invocation, state: 'pending', responseJson },
-          response,
-          scope,
-          db,
-          connection,
-        );
-      }
-      const providerReceipt = usesProviderReceipt(invocation)
-        ? serializeMediaInvocationReceipt({ ...(valueTarget ? { valueTarget } : {}), submission: response }) : undefined;
-      const taskId = taskIdFrom(valuesAtPath(response, invocation.guide.response.taskIdPath));
-      if (!taskId) {
-        await transitionMediaInvocation(
-          {
-            id: invocation.id,
-            owner: invocation.owner,
-            from: 'submitting',
-            to: 'unknown',
-            responseJson: providerReceipt,
-          },
-          db,
-          ledgerFence(scope, invocation.owner),
-        );
-        return submissionOutcomeUnknown(
-          '上游响应没有任务 id，无法确认任务状态；不要自动重提',
-        );
-      }
-      let responseJson = providerReceipt;
-      const projection = finalBilling.projection;
-      if (settlementObserver && projection?.mode === 'final' && projection.settlement && finalBilling.target) {
-        const guide = invocation.guide.response.poll;
-        const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
-          path: `${connection.pathPrefix ?? ''}${guide.path}`, method: guide.method, taskId,
-          model: connection.requestModelId ?? invocation.modelId });
-        const binding = task && videoSettlementBinding(task, finalBilling.target);
-        if (binding) {
+        beforeDispatch: () => {
           try {
             assertAuthScope(scope, invocation.owner);
-            if (await settlementObserver.register(binding, projection)) {
-              responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
-            }
-          } catch {
-            log.warn('Video settlement registration unsuccessful');
+          } catch (error) {
+            if (error instanceof MediaDownloadError) dispatchDeferred = error;
+            throw error;
           }
-        }
-      }
-      let persisted = false;
-      try {
-        persisted = await transitionMediaInvocation(
-          {
-            id: invocation.id,
-            owner: invocation.owner,
-            from: 'submitting',
-            to: 'pending',
-            taskId,
-            responseJson,
-          },
-          db,
-          ledgerFence(scope, invocation.owner),
-        );
-      } catch (error) {
-        if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
-        log.warn('persist async media task id failed', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        await transitionMediaInvocation(
-          {
-            id: invocation.id,
-            owner: invocation.owner,
-            from: 'submitting',
-            to: 'unknown',
-            responseJson,
-          },
-          db,
-          ledgerFence(scope, invocation.owner),
-        ).catch(() => false);
-        return submissionOutcomeUnknown(
-          '上游任务已创建，但本地未能保存任务 id；不要自动重提',
-        );
-      }
-      if (!persisted) {
-        return submissionOutcomeUnknown(
-          '上游任务已创建，但本地未能保存任务 id；不要自动重提',
-        );
-      }
-      connection.assertCurrent?.();
-      assertAuthScope(scope, invocation.owner);
-      return {
-        ok: true,
-        status: 'pending',
-        invocation_id: invocation.id,
-        recommended_poll_after_ms: invocation.guide.response.poll.recommendedIntervalMs,
-      };
+        },
+        recordBilling,
+      });
     } catch (error) {
       if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+      if (dispatchDeferred && error === dispatchDeferred) {
+        return rollbackUnsubmittedInvocation(invocation, scope, db, dispatchDeferred);
+      }
       const expected = error instanceof MediaInvocationError ? error : null;
-      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
+      const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' ||
+        expected?.code === 'MODEL_PAUSED' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
         {
           id: invocation.id,
@@ -2225,10 +2534,255 @@ async function submitInvocation(
         });
       }
       log.warn('media submission failed', {
-        error: error instanceof Error ? error.message : String(error),
+        operation: 'submit_invocation',
+        stage: 'dispatch_request',
+        invocationId: invocation.id,
+        diagnosticCode: receiptDiagnosticCode(error),
       });
       return failure('INTERNAL', '媒体任务提交失败');
     }
+    try {
+      observeResponse?.(response);
+    } catch (error) {
+      if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+      log.warn('media receipt handling failed', {
+        operation: 'submit_invocation',
+        stage: 'observe_response',
+        invocationId: invocation.id,
+        diagnosticCode: receiptDiagnosticCode(error),
+      });
+    }
+    if (invocation.guide.response.mode === 'sync') {
+      let responseJson: string;
+      try {
+        responseJson = valueTarget
+          ? serializeMediaInvocationReceipt({ valueTarget, result: response }) : JSON.stringify(response);
+      } catch (error) {
+        if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+        log.warn('media receipt handling failed', {
+          operation: 'submit_invocation',
+          stage: 'serialize_sync_receipt',
+          invocationId: invocation.id,
+          diagnosticCode: receiptDiagnosticCode(error),
+        });
+        await transitionMediaInvocation(
+          {
+            id: invocation.id,
+            owner: invocation.owner,
+            from: 'submitting',
+            to: 'unknown',
+          },
+          db,
+          ledgerFence(scope, invocation.owner),
+        ).catch(() => false);
+        return submissionOutcomeUnknown(
+          '上游结果已生成，但本地未能序列化结果；不要自动重提',
+        );
+      }
+      let persisted = false;
+      try {
+        persisted = await transitionMediaInvocation(
+          {
+            id: invocation.id,
+            owner: invocation.owner,
+            from: 'submitting',
+            to: 'pending',
+            responseJson,
+          },
+          db,
+          ledgerFence(scope, invocation.owner),
+        );
+      } catch (error) {
+        if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+        log.warn('media receipt handling failed', {
+          operation: 'submit_invocation',
+          stage: 'persist_sync_receipt',
+          invocationId: invocation.id,
+          diagnosticCode: receiptDiagnosticCode(error),
+        });
+        await transitionMediaInvocation(
+          {
+            id: invocation.id,
+            owner: invocation.owner,
+            from: 'submitting',
+            to: 'unknown',
+          },
+          db,
+          ledgerFence(scope, invocation.owner),
+        ).catch(() => false);
+        return submissionOutcomeUnknown(
+          '上游结果已生成，但本地未能保存结果；不要自动重提',
+        );
+      }
+      if (!persisted) {
+        return submissionOutcomeUnknown(
+          '上游结果已生成，但本地未能保存结果；不要自动重提',
+        );
+      }
+      try {
+        connection.assertCurrent?.();
+      } catch (error) {
+        if (error instanceof MediaInvocationError) {
+          return failure(error.code, error.message, false, {
+            outcomeKnown: true,
+            invocation_id: invocation.id,
+          });
+        }
+        throw error;
+      }
+      scope.assertSourceCurrent = connection.assertCurrent;
+      assertAuthScope(scope, invocation.owner);
+      return materializeSyncInvocation(
+        { ...invocation, state: 'pending', responseJson },
+        response,
+        scope,
+        db,
+        connection,
+      );
+    }
+    let providerReceipt: string | undefined;
+    let taskId: string | undefined;
+    try {
+      providerReceipt = usesProviderReceipt(invocation)
+        ? serializeMediaInvocationReceipt({ ...(valueTarget ? { valueTarget } : {}), submission: response }) : undefined;
+      taskId = taskIdFrom(valuesAtPath(response, invocation.guide.response.taskIdPath));
+    } catch (error) {
+      if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+      log.warn('media receipt handling failed', {
+        operation: 'submit_invocation',
+        stage: 'extract_async_receipt',
+        invocationId: invocation.id,
+        diagnosticCode: receiptDiagnosticCode(error),
+      });
+      await transitionMediaInvocation(
+        {
+          id: invocation.id,
+          owner: invocation.owner,
+          from: 'submitting',
+          to: 'unknown',
+        },
+        db,
+        ledgerFence(scope, invocation.owner),
+      ).catch(() => false);
+      return submissionOutcomeUnknown(
+        '上游任务已创建，但本地未能解析回执；不要自动重提',
+      );
+    }
+    if (!taskId) {
+      try {
+        await transitionMediaInvocation(
+          {
+            id: invocation.id,
+            owner: invocation.owner,
+            from: 'submitting',
+            to: 'unknown',
+            responseJson: providerReceipt,
+          },
+          db,
+          ledgerFence(scope, invocation.owner),
+        );
+      } catch (error) {
+        if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+        log.warn('media receipt handling failed', {
+          operation: 'submit_invocation',
+          stage: 'persist_taskless_unknown_receipt',
+          invocationId: invocation.id,
+          diagnosticCode: receiptDiagnosticCode(error),
+        });
+        await transitionMediaInvocation(
+          {
+            id: invocation.id,
+            owner: invocation.owner,
+            from: 'submitting',
+            to: 'unknown',
+          },
+          db,
+          ledgerFence(scope, invocation.owner),
+        ).catch(() => false);
+      }
+      return submissionOutcomeUnknown(
+        '上游响应没有任务 id，无法确认任务状态；不要自动重提',
+      );
+    }
+    let responseJson = providerReceipt;
+    const projection = finalBilling.projection;
+    if (settlementObserver && projection?.mode === 'final' && projection.settlement && finalBilling.target) {
+      const guide = invocation.guide.response.poll;
+      const task = videoSettlementTask({ owner: scope.dbOwnerId, baseUrl: connection.baseUrl,
+        path: `${connection.pathPrefix ?? ''}${guide.path}`, method: guide.method, taskId,
+        model: connection.requestModelId ?? invocation.modelId });
+      const binding = task && videoSettlementBinding(task, finalBilling.target);
+      if (binding) {
+        try {
+          assertLedgerAuthority(scope, invocation.owner);
+          if (await settlementObserver.register(binding, projection)) {
+            responseJson = serializeMediaInvocationReceipt({ settlementRef: projection.settlement.ref });
+          }
+        } catch {
+          log.warn('Video settlement registration unsuccessful');
+        }
+      }
+    }
+    let persisted = false;
+    try {
+      persisted = await transitionMediaInvocation(
+        {
+          id: invocation.id,
+          owner: invocation.owner,
+          from: 'submitting',
+          to: 'pending',
+          taskId,
+          responseJson,
+        },
+        db,
+        ledgerFence(scope, invocation.owner),
+      );
+    } catch (error) {
+      if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
+      log.warn('media receipt handling failed', {
+        operation: 'submit_invocation',
+        stage: 'persist_async_receipt',
+        invocationId: invocation.id,
+        diagnosticCode: receiptDiagnosticCode(error),
+      });
+      await transitionMediaInvocation(
+        {
+          id: invocation.id,
+          owner: invocation.owner,
+          from: 'submitting',
+          to: 'unknown',
+          responseJson,
+        },
+        db,
+        ledgerFence(scope, invocation.owner),
+      ).catch(() => false);
+      return submissionOutcomeUnknown(
+        '上游任务已创建，但本地未能保存任务 id；不要自动重提',
+      );
+    }
+    if (!persisted) {
+      return submissionOutcomeUnknown(
+        '上游任务已创建，但本地未能保存任务 id；不要自动重提',
+      );
+    }
+    try {
+      connection.assertCurrent?.();
+    } catch (error) {
+      if (error instanceof MediaInvocationError) {
+        return failure(error.code, error.message, false, {
+          outcomeKnown: true,
+          invocation_id: invocation.id,
+        });
+      }
+      throw error;
+    }
+    assertAuthScope(scope, invocation.owner);
+    return {
+      ok: true,
+      status: 'pending',
+      invocation_id: invocation.id,
+      recommended_poll_after_ms: invocation.guide.response.poll.recommendedIntervalMs,
+    };
   } finally {
     recordBilling?.finish();
   }
@@ -2335,7 +2889,7 @@ async function pollInvocation(
         taskId: invocation.taskId,
         contentPath: `${connection.pathPrefix ?? ''}${guide.contentPath}`.replaceAll('{model}', encodeURIComponent(connection.requestModelId ?? invocation.modelId)),
         observeBilling: async projection => {
-          assertAuthScope(scope, invocation.owner);
+          assertLedgerAuthority(scope, invocation.owner);
           await taskSettlementObserver.observe(task, projection).catch(() => log.warn('Video settlement observation unsuccessful'));
         },
       };
@@ -2383,13 +2937,18 @@ async function pollInvocation(
           maxResponseBytes: guide.maxResponseBytes,
           operation: 'poll',
           errorRule: guide.errorPath,
+          beforeDispatch: () => assertAuthScope(scope, invocation.owner),
           ...(settlementTask && taskSettlementObserver ? { recordBilling: async (response: Response) => {
-            assertAuthScope(scope, invocation.owner);
+            assertLedgerAuthority(scope, invocation.owner);
             await taskSettlementObserver.observe(settlementTask, readGatewayVideoBilling(response));
           } } : {}),
         });
         break;
       } catch (error) {
+        if (error instanceof MediaUpstreamFailure && error.code === 'UPSTREAM_TASK_FAILED') {
+          assertLedgerAuthority(scope, invocation.owner);
+          throw error;
+        }
         assertAuthScope(scope, invocation.owner);
         if (!refreshExpiredUrl || attempt >= 2 ||
             !(error instanceof MediaInvocationError) || error.code !== 'POLL_UNAVAILABLE') {
@@ -2398,11 +2957,12 @@ async function pollInvocation(
         await delay(250 * (attempt + 1), undefined, { signal: context?.signal });
       }
     }
-    assertAuthScope(scope, invocation.owner);
+    assertLedgerAuthority(scope, invocation.owner);
     observeResponse?.(response);
     const status = upstreamStatus(valuesAtPath(response, guide.statusPath)[0]);
     if (guide.successValues.includes(status)) {
       if (hasSavedResult) {
+        assertAuthScope(scope, invocation.owner);
         return materializeAsyncInvocation(invocation, response, scope, db);
       }
       const responseJson = settlementRef || usesProviderReceipt(invocation)
@@ -2447,6 +3007,7 @@ async function pollInvocation(
       return downloaded;
     }
     if (hasSavedResult) {
+      assertAuthScope(scope, invocation.owner);
       return failure('MEDIA_DOWNLOAD_FAILED', '暂时无法刷新下载地址，已保留原生成结果', false, {
         invocation_id: invocation.id,
       });
@@ -2474,6 +3035,7 @@ async function pollInvocation(
       assertAuthScope(scope, invocation.owner);
       if (!saved) return failure('POLL_UNAVAILABLE', '原任务回执未能保存，请继续查询原调用', true);
     }
+    assertAuthScope(scope, invocation.owner);
     return {
       ok: true,
       status: 'pending',
@@ -2482,10 +3044,10 @@ async function pollInvocation(
       recommended_poll_after_ms: guide.recommendedIntervalMs,
     };
   } catch (error) {
-    assertAuthScope(scope, invocation.owner);
-    if (error instanceof MediaDownloadError) return failure(error.code, error.message, false);
     if (error instanceof MediaUpstreamFailure && error.code === 'UPSTREAM_TASK_FAILED') {
+      assertLedgerAuthority(scope, invocation.owner);
       if (hasSavedResult) {
+        assertAuthScope(scope, invocation.owner);
         return failure('MEDIA_DOWNLOAD_FAILED', '暂时无法刷新下载地址，已保留原生成结果', false, {
           invocation_id: invocation.id,
         });
@@ -2508,6 +3070,8 @@ async function pollInvocation(
         ...(error.httpStatus !== undefined ? { http_status: error.httpStatus } : {}),
       });
     }
+    assertAuthScope(scope, invocation.owner);
+    if (error instanceof MediaDownloadError) return failure(error.code, error.message, false);
     if (error instanceof MediaInvocationError) {
       return failure(error.code, error.message, error.code !== 'CONNECTION_CHANGED' && !hasSavedResult);
     }
@@ -2657,8 +3221,11 @@ export async function callCindyMedia(
       activeInvocations.delete(operationKey);
     }
   } catch (error) {
-    if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) return failure(error.code, error.message, false,
-      error instanceof MediaInvocationError && error.httpStatus !== undefined ? { http_status: error.httpStatus } : {});
+    if (error instanceof MediaInvocationError || error instanceof MediaDownloadError) return failure(error.code, error.message, false, {
+      ...(error instanceof MediaInvocationError && error.httpStatus !== undefined ? { http_status: error.httpStatus } : {}),
+      ...(error instanceof MediaDownloadError && (request.action === 'request' || request.action === 'poll')
+        ? { invocation_id: request.invocationId } : {}),
+    });
     if (error instanceof runtime().mediaModels.MediaModelCatalogError) {
       log.warn('media model catalog rejected by current client', { detail: error.detail });
       return failure('MODEL_CATALOG_UNAVAILABLE', error.message, true, {

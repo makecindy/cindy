@@ -1,5 +1,6 @@
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 
 import type {
   AgentEvent,
@@ -626,6 +627,33 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     await expect(fire).rejects.toThrow(`Scheduled turn ended with status: ${status}`);
     expect(ctx.signal.aborted).toBe(false);
     expect(notifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: `Scheduled turn ended with status: ${status}` });
+  });
+
+  it('does not apply a previous stop to a later turn cancellation', async () => {
+    vi.useFakeTimers();
+    const h = createSessionHarness(acceptingSend());
+    Object.assign(h.session, { getTurnGeneration: () => 32 });
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.advanceTimersByTimeAsync(0);
+    h.emitStatus('aborting');
+    h.emitStatus('active');
+    h.emit({ type: 'done', source: 'codex', sessionTurnGeneration: 33, data: { cancelled: true } });
+    await expect(fire).rejects.toThrow('Scheduled turn ended with status: cancelled');
+    expect(notifiedRun(notifier).status).toBe('failed');
+  });
+
+  it('settles an explicit stop during a pending continuation without notifying', async () => {
+    vi.useFakeTimers();
+    const h = createSessionHarness(acceptingSend());
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.advanceTimersByTimeAsync(0);
+    h.setContinuationState(3, 'awaiting');
+    h.emit({ type: 'done', data: {}, turnContinuationId: 3 });
+    h.setContinuationState(3, 'cancelled', true, 'user_stop');
+    await expect(fire).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
+    expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('continuation task stopped after done 收到 provider cancellation 后立即收口', async () => {

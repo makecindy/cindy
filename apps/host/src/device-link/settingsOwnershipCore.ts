@@ -133,6 +133,11 @@ export function guardHostSettingWrites(store: SettingsStore, ownership: Pick<Set
   }
   return {
     ...store,
+    activateRemoteControlAccount: assertCurrent => ownership.hostWrite(assertWritable =>
+      store.activateRemoteControlAccount(() => {
+        assertWritable();
+        assertCurrent?.();
+      })),
     updateDeviceLinkSetting: (key, updater, peer, publish) => ownership.hostWrite(assertWritable =>
       store.updateDeviceLinkSetting(key, current => {
         assertWritable();

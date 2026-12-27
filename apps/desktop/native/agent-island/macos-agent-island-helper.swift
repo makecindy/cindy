@@ -16,33 +16,41 @@ private let agentIslandSoundIds: Set<String> = [
 
 final class AgentIslandSoundPlayer: NSObject, NSSoundDelegate {
   static let shared = AgentIslandSoundPlayer()
+  private static let defaultVolume: Float = 0.58
 
   private var activeSounds: [NSSound] = []
 
-  func play(soundId: String) {
+  func play(soundId: String, volume: Double? = nil) {
     guard agentIslandSoundIds.contains(soundId), let url = soundURL(soundId: soundId) else {
       return
     }
-    play(url: url)
+    play(url: url, volume: volume)
   }
 
-  func play(filePath: String) {
+  func play(filePath: String, volume: Double? = nil) {
     guard !filePath.isEmpty else { return }
     let url = URL(fileURLWithPath: filePath)
     guard FileManager.default.fileExists(atPath: url.path) else {
       return
     }
-    play(url: url)
+    play(url: url, volume: volume)
   }
 
-  private func play(url: URL) {
+  private func play(url: URL, volume: Double? = nil) {
     guard let sound = NSSound(contentsOf: url, byReference: false) else {
       return
     }
-    sound.volume = 0.58
+    sound.volume = normalizedVolume(volume)
     sound.delegate = self
     activeSounds.append(sound)
     sound.play()
+  }
+
+  private func normalizedVolume(_ volume: Double?) -> Float {
+    guard let volume, volume.isFinite, volume >= 0, volume <= 1 else {
+      return Self.defaultVolume
+    }
+    return Float(volume)
   }
 
   func sound(_ sound: NSSound, didFinishPlaying flag: Bool) {
@@ -1544,6 +1552,7 @@ struct IncomingMessage: Codable {
   let statesByDisplayId: [String: AgentIslandDisplayState]?
   let soundId: String?
   let soundPath: String?
+  let volume: Double?
 }
 
 final class AgentIslandModel: ObservableObject {
@@ -7381,13 +7390,13 @@ final class AgentIslandAppDelegate: NSObject, NSApplicationDelegate {
       }
       if message.type == "play-sound", let soundPath = message.soundPath {
         DispatchQueue.main.async {
-          AgentIslandSoundPlayer.shared.play(filePath: soundPath)
+          AgentIslandSoundPlayer.shared.play(filePath: soundPath, volume: message.volume)
         }
         return
       }
       if message.type == "play-sound", let soundId = message.soundId {
         DispatchQueue.main.async {
-          AgentIslandSoundPlayer.shared.play(soundId: soundId)
+          AgentIslandSoundPlayer.shared.play(soundId: soundId, volume: message.volume)
         }
         return
       }

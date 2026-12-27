@@ -14,6 +14,7 @@ let snapshot: HostProjectAliasesSnapshot | undefined;
 const listeners = new Set<() => void>();
 let unsubscribe: (() => void) | undefined;
 let revision = 0;
+let pendingRevision: number | undefined;
 
 function notifyListeners() {
   listeners.forEach((fn) => fn());
@@ -30,6 +31,7 @@ async function refresh() {
   const api = window.electronAPI?.localDb?.projectAliases;
   if (!api?.snapshot) return;
   const currentRevision = ++revision;
+  pendingRevision = currentRevision;
   const owner = getDataOwnerGeneration();
   try {
     const next = await api.snapshot();
@@ -37,20 +39,19 @@ async function refresh() {
     snapshot = next;
     notifyListeners();
   } catch {
+  } finally {
+    if (pendingRevision === currentRevision) pendingRevision = undefined;
   }
 }
 
 function subscribe(fn: () => void) {
   listeners.add(fn);
   if (listeners.size === 1) {
-    const api = window.electronAPI?.localDb?.projectAliases;
-    if (api?.onChanged) {
-      unsubscribe = api.onChanged(() => {
-        void refresh();
-      });
+    unsubscribe = window.electronAPI?.localDb?.projectAliases?.onChanged?.(() => {
       void refresh();
-    }
+    });
   }
+  if (!getLocalSnapshot() && pendingRevision !== revision) void refresh();
   return () => {
     listeners.delete(fn);
     if (!listeners.size) {

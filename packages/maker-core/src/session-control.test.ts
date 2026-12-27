@@ -1455,3 +1455,24 @@ it('gates Session.send on beforeTurn with abort signal across all callers', asyn
     await session.close();
   }
 });
+
+it('calls onProviderDispatchRejected only for TurnDispatchRejectedError when cancellation coincides with failure', async () => {
+  for (const kind of ['rejected', 'unknown'] as const) {
+    const ac = new AbortController();
+    const onProviderDispatchRejected = vi.fn();
+    const stub = createHandle();
+    stub.handle.send = vi.fn(async () => {
+      ac.abort(new Error('cancelled mid-send'));
+      if (kind === 'rejected') throw new TurnDispatchRejectedError('provider rejected after cancel');
+      throw new Error('transport error after cancel');
+    });
+    const session = createSession(stub, 'pi');
+    try {
+      const result = await session.send('hello', { signal: ac.signal, onProviderDispatchRejected });
+      expect(result).toEqual({ accepted: false, reason: 'cancelled-before-dispatch' });
+      expect(onProviderDispatchRejected).toHaveBeenCalledTimes(kind === 'rejected' ? 1 : 0);
+    } finally {
+      await session.close();
+    }
+  }
+});

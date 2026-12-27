@@ -1,0 +1,130 @@
+.status-devices {
+  container: status-devices / inline-size;
+}
+
+.status-devices-panes {
+  display: grid;
+  grid-template-columns: clamp(272px, 32%, 328px) minmax(0, 1fr);
+}
+
+.status-devices-list {
+  border-right: 1px solid var(--border-default);
+}
+
+.status-devices-list-head {
+  padding: 0 var(--space-3) 0 var(--space-5);
+}
+
+.status-devices-back {
+  display: none;
+}
+
+.status-devices-body {
+  padding: var(--space-11) var(--space-8) var(--space-8);
+}
+
+.status-devices-head {
+  gap: var(--space-4);
+  min-height: var(--space-12);
+}
+
+.status-devices-head-icon {
+  width: var(--space-12);
+  height: var(--space-12);
+}
+
+.status-devices-update-row[data-current='true'] .status-devices-update-action {
+  display: none;
+}
+
+.status-devices-line-end {
+  max-width: 62%;
+}
+
+.status-devices-graph-kind {
+  display: none;
+}
+
+.status-devices-wire {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-primary) 26%, var(--surface));
+  stroke-width: 1.25;
+}
+
+.status-devices-wire[data-kind='cut'],
+.status-devices-wire[data-kind='pending'],
+.status-devices-wire[data-kind='broken'] {
+  stroke-dasharray: 3 4;
+}
+
+.status-devices-wire[data-kind='broken'] {
+  stroke: var(--error-fg);
+}
+
+@container status-devices (max-width: 760px) {
+  .status-devices-wires {
+    display: none;
+  }
+
+  .status-devices-graph-kind {
+    display: inline;
+  }
+}
+
+@container status-devices (max-width: 640px) {
+  .status-devices-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .status-devices-list {
+    border-right: 0;
+  }
+
+  .status-devices-panes[data-pane='list'] .status-devices-detail,
+  .status-devices-panes[data-pane='detail'] .status-devices-list {
+    display: none;
+  }
+
+  .status-devices-row[data-current='true']:not(:hover) {
+    background-color: transparent;
+  }
+
+  .status-devices-update-row[data-current='true'] .status-devices-update-action {
+    display: flex;
+  }
+
+  .status-devices-back {
+    position: sticky;
+    top: 0;
+    display: block;
+    padding: var(--space-2_5) 0 var(--space-1);
+    background: var(--surface);
+  }
+
+  .status-devices-list-head {
+    padding-right: var(--space-12);
+  }
+
+  .status-devices-body {
+    padding: 0 var(--space-2) var(--space-6) var(--space-5);
+  }
+}
+
+@container status-devices (max-width: 420px) {
+  .status-devices-body {
+    padding: 0 var(--space-1) var(--space-6) var(--space-4);
+  }
+
+  .status-devices-head {
+    gap: var(--space-3);
+  }
+
+  .status-devices-head-icon {
+    width: var(--space-10);
+    height: var(--space-10);
+  }
+
+  .status-devices-line-end {
+    max-width: 54%;
+  }
+}

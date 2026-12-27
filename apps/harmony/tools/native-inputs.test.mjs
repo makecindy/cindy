@@ -18,6 +18,21 @@ test('drawer content avoids the innermost edge of overlapping window obstruction
   assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
 });
 
+test('notification navigation removes stacked account and task pages while ordinary navigation retains account pages', async () => {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { isAccountPanel, panelAfterNotification } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  for (const panel of ['manage-devices', 'manage-desktop', 'manage-plugins', 'shared-guest']) {
+    assert.equal(isAccountPanel(panel), true);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  for (const panel of ['task-files', 'task-desktop', 'settings', 'device-name', 'display']) {
+    assert.equal(isAccountPanel(panel), false);
+    assert.equal(panelAfterNotification(panel), '', panel);
+  }
+  assert.equal(panelAfterNotification('rename'), 'rename');
+});
+
 test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
   const callbacks = new Map();
   const device = {
@@ -85,7 +100,7 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(events.map(e => e.type), ['playing']);
 });
 
-test('register, rotate and unbind one device and import only granted share URIs', async () => {
+async function nativeInputs(name) {
   const modules = {
     '@ohos.bundle.bundleManager': 'export default globalThis.nativeInputTest.bundleManager;',
     '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
@@ -96,15 +111,21 @@ test('register, rotate and unbind one device and import only granted share URIs'
     './dictation': 'export let dictation;',
     './callAudio': 'export let callAudio, callPermission;',
     './sso': 'export function receiveWant(){}',
-    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid', chatApiBaseUrl='https://chat.test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
   };
   const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
     bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
       b.onResolve({filter:/.*/},a=>a.path in modules?{namespace:'port',path:a.path}:null);
       b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
     }}]});
+  return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
+}
+
+test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
-  let rotate, permission=false, deleted=0;
+  let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
+  const tasks = 'https://test.invalid/api/device-link/push-token', chat = 'https://chat.test.invalid/v1/push-token';
+  const failures = new Set();
   const preferences = new Map();
   globalThis.nativeInputTest={
     bundleManager: {
@@ -113,30 +134,80 @@ test('register, rotate and unbind one device and import only granted share URIs'
     },
     notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
     notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
-    push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
+    push:{getToken:async()=>{ if (tokenError) throw Object.assign(new Error(), {code:1000900010}); return 'one'; },
+      deleteToken:async()=>{if(failDelete)throw new Error();deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
     readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
     request:async(url,body,token,method)=>{
       assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
-      calls.push({body,method});return method==='PUT'?{registered:true,deliveryConfigured:true}:{deleted:true};
+      calls.push({url,body,method});
+      if (method === 'DELETE') {
+        if (failDelete && url === chat) throw new Error();
+        return url === tasks ? {deleted:true} : {registered:false};
+      }
+      if (url === chat && !interrupted) interrupted = structuredClone(store.get('cn.push.owner'));
+      if (failures.has(url) && url === tasks) throw Object.assign(new Error(), {httpStatus:400});
+      return {registered:true,deliveryConfigured:!failures.has(url)};
     }
   };
   try {
-    const {installInputs,launch}=await import('data:text/javascript;base64,'+Buffer.from(files.outputFiles[0].text).toString('base64'));
+    const {installInputs,launch}=await nativeInputs('register');
     const ws={session:{id:'owner'},token:async()=>'access',refreshPush:t=>rotations.push(t)};
     const ability={context:{abilityInfo:{bundleName:'org.test.cindy'}}};
     launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
     assert.equal(ws.native.readAppVersion(), '1.2.3');
     await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
-    permission=true;await ws.native.enablePush(ws,'owner',true);
-    assert.equal(calls[0].body.preview, true);
+    permission = true;
+    tokenError = true;
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), { code: 1000900010 });
+    assert.equal(await ws.native.restorePush('owner'), 'disabled');
+    tokenError = false;
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_enabled');
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
     await ws.native.savePushPreview(ws.context, false);
     rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
-    assert.equal(calls[1].body.preview, false);
-    assert.deepEqual(calls.map(c=>[c.method,c.body.platform,c.body.provider,c.body.token]),
-      [['PUT','harmonyos','huawei','one'],['PUT','harmonyos','huawei','two']]);
     await ws.native.disablePush('owner','access');
-    assert.deepEqual(calls[2],{method:'DELETE',body:{token:'two'}});assert.equal(deleted,1);
-    assert.equal(await ws.native.restorePush('owner'),false);
+    assert.deepEqual(calls, ['one','two'].flatMap(token => [tasks,chat].map(url => ({
+      url, method:'PUT', body:{token,platform:'harmonyos',provider:'huawei',appVariant:'cn',preview:token==='one'}
+    }))).concat([tasks,chat].map(url=>({url,method:'DELETE',body:{token:'two'}}))));
+    assert.equal(deleted,1);
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    store.set('cn.push.owner', interrupted);
+    const restarted = { session: { id: 'owner' } };
+    installInputs(restarted);
+    assert.equal(await restarted.native.restorePush('other'), 'disabled');
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = true;
+    await assert.rejects(restarted.native.disablePush('owner','access'), { feedbackKey:'push_retry' });
+    assert.equal(await restarted.native.restorePush('owner'), 'pending');
+    failDelete = false;
+    await restarted.native.disablePush('owner','access');
+    assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
+    assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    failures.add(chat);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
+    failures.clear();
+    failures.add(tasks);
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    failDelete = true;
+    await assert.rejects(ws.native.disablePush('owner','access'), {feedbackKey:'push_retry'});
+    assert.equal(await ws.native.restorePush('owner'),'enabled');
+    failDelete = false;
+    await ws.native.disablePush('owner','access');
+    failures.add(chat);
+    await assert.rejects(ws.native.enablePush(ws,'owner',true), {feedbackKey:'push_unconfigured'});
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    failures.clear();
+    await ws.native.savePushPreview(ws.context,true);
+    await ws.native.enablePush(ws,'owner',true);
+    await ws.native.savePushPreview(ws.context,false);
+    failures.add(tasks);
+    await assert.rejects(ws.native.enablePush(ws,'owner',false), {feedbackKey:'push_unavailable'});
+    assert.equal(await ws.native.restorePush('owner'),'disabled');
+    assert.deepEqual(calls.slice(-2).map(c=>[c.method,c.url]), [['DELETE',tasks],['DELETE',chat]]);
+    const before = calls.length;
+    ws.token = async () => { ws.session = {id:'switched'}; return 'access'; };
+    await ws.native.enablePush(ws,'owner',true);
+    assert.equal(calls.length,before);
     launch({action:'ohos.want.action.sendData',records:[
       {uri:'file://org.test.cindy/data/storage/el2/base/files/private'},
       {uri:'file://docs/Download/%2E%2E/private'},{uri:'file:///data/private'},
@@ -171,7 +242,77 @@ test('register, rotate and unbind one device and import only granted share URIs'
     const countBeforeAuth = events.length;
     launch({action:'ohos.want.action.viewData',uri:'cindycn://auth?code=1&state=2'},ability);
     assert.equal(events.length, countBeforeAuth);
+    const [chatActorId, conversation, message, thread] = [1,2,3,4].map(i=>'00000000-0000-4000-a000-00000000000'+i);
+    const deepLink = '/companions/groups/'+conversation+'?messageId='+message;
+    launch({parameters:{chatActorId, deepLink:deepLink+'&threadRootId='+thread}},ability);
+    assert.deepEqual(events[9].target,{chatActorId,conversation,message,thread});
+    const buddyLink = '/sessions/t?deviceId=mac&resourceCollectionId=teammates&resourceId=bot%2F1&resourceKind=bot';
+    launch({parameters:{accountId:'owner',deepLink:buddyLink}},ability);
+    assert.deepEqual(events[10].target,{owner:'owner',task:'t',host:'mac',botId:'bot/1'});
+    launch({parameters:{accountId:'owner',deepLink:'/companions/groups/g?deviceId=mac'}},ability);
+    assert.deepEqual(events[11].target,{owner:'owner',localGroup:'g',host:'mac'});
+    for (const id of ['%', '%00', '%20', 'bot&resourceId=other']) {
+      launch({parameters:{accountId:'owner',deepLink:buddyLink.replace('bot%2F1',id)}},ability);
+    }
+    for (const parameters of [{chatActorId,deepLink:deepLink+'&extra=x'}, {chatActorId,deepLink,accountId:'owner'},
+      {chatActorId,deepLink:'https://example.invalid'+deepLink}, {chatActorId,deepLink:'/sessions/t?deviceId=mac'},
+      {chatActorId:'invalid',deepLink}, {accountId:'owner',deepLink}]) launch({parameters},ability);
+    assert.equal(events.length,12);
   } finally {delete globalThis.nativeInputTest;}
+});
+
+async function legacyPushFixture(t, name, preview = true) {
+  const calls = [];
+  const records = new Map([['cn.push.owner', { enabled: true, token: 'legacy' }]]);
+  let online = false;
+  globalThis.nativeInputTest = {
+    notificationPreferences: () => ({ getSync: () => preview }),
+    notification: { isNotificationEnabled: async () => true },
+    push: { getToken: async () => 'legacy', deleteToken: async () => calls.push('invalidate'), on() {} },
+    readSession: async key => records.get(key),
+    saveSession: async (value, key) => records.set(key, value),
+    request: async (url, body, access, method) => {
+      calls.push(method);
+      if (method === 'DELETE') return url.includes('device-link') ? { deleted: true } : { registered: false };
+      if (!online) throw new Error('offline');
+      return { registered: true, deliveryConfigured: true };
+    },
+  };
+  t.after(() => { delete globalThis.nativeInputTest; });
+  const { installInputs } = await nativeInputs(name);
+  const launch = () => {
+    const app = { session: { id: 'owner' }, token: async () => 'access' };
+    installInputs(app);
+    return app;
+  };
+  return { launch, calls, records, recover: () => { online = true; } };
+}
+
+test('legacy push opt-in survives a failed refresh and is confirmed only after recovery', async t => {
+  const { launch, calls, records, recover } = await legacyPushFixture(t, 'upgrade');
+  const app = launch();
+  assert.equal(await app.native.restorePush('owner'), 'enabled');
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT']);
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, token: 'legacy' });
+  const restarted = launch();
+  assert.equal(await restarted.native.restorePush('owner'), 'enabled');
+  recover();
+  assert.equal(await restarted.native.enablePush(restarted, 'owner', false, 'rotated'), 'push_enabled');
+  assert.deepEqual(records.get('cn.push.owner'), { enabled: true, confirmed: true, token: 'rotated', preview: true });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'PUT', 'PUT']);
+});
+
+test('legacy push migration preserves preview protection and excludes incomplete registrations', async t => {
+  const { launch, calls, records } = await legacyPushFixture(t, 'upgrade-preview', false);
+  const app = launch();
+  await assert.rejects(app.native.enablePush(app, 'owner', false), { feedbackKey: 'push_unavailable' });
+  assert.deepEqual(calls, ['PUT', 'PUT', 'DELETE', 'DELETE', 'invalidate']);
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: true });
+  assert.equal(await app.native.restorePush('owner'), 'disabled');
+  records.set('cn.push.owner', { enabled: false, confirmed: false, token: 'interrupted' });
+  assert.equal(await app.native.restorePush('owner'), 'pending');
 });
 
 test('module.json5 declares separate HarmonyOS viewData FileOpen skill with whitelisted UTDs', () => {

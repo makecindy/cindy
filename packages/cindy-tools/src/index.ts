@@ -9,6 +9,7 @@ export {
 export {
   buildGhostRosterPrompt,
   formatGhostRoster,
+  formatGhostRosterWithMeta,
   truncateGhostRosterBrief,
   createCindyGhostsMcpServer,
   prepareStartupGhostToolInputSchema,
@@ -55,6 +56,7 @@ export type {
   CindyGhostSetupRequirementState,
   CindyGhostToolInfo,
   CindyGhostsMcpDeps,
+  GhostRosterFormatResult,
   GhostRosterItem,
   GhostRosterOptions,
   GhostRosterRank,

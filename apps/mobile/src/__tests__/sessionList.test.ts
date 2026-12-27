@@ -29,7 +29,9 @@ beforeAll(async () => {
 });
 
 it('translates repeated list labels once per build and refreshes on language changes', async () => {
-  const spy = vi.spyOn(i18n, 't');
+  const { translator } = i18n as unknown as { translator: { translate: (...args: unknown[]) => unknown } };
+  i18n.addResource('zh-CN', 'common', 'sessionListTest.reset', '');
+  const spy = vi.spyOn(translator, 'translate');
   try {
     const translate = createSessionListTranslator();
     const first = translate('devices.detail.filter.active');
@@ -222,10 +224,14 @@ describe('sessionList', () => {
 
   it('shows the same plugin task running, awaiting a response and completed in the remote list', () => {
     const page = session('page', { source: 'plugin-page', deviceLinkDeviceId: 'provider', _count: { messages: 0 } });
-    const render = (phase: RemoteSession['pluginPageActivityPhase'], preview: string, doneUnread = false) => {
+    const render = (
+      phase: RemoteSession['pluginPageActivityPhase'],
+      preview: string,
+      livePhase?: 'completed' | 'error',
+    ) => {
       const [section] = buildRemoteSessionSections([{ ...page, pluginPageActivityPhase: phase, preview }], Date.now(), {
-        liveActivityIndex: new Map(doneUnread ? [['page', {
-          sessionId: 'page', phase: 'completed', attention: true, compactDetail: '',
+        liveActivityIndex: new Map(livePhase ? [['page', {
+          sessionId: 'page', phase: livePhase, attention: true, compactDetail: '',
         }]] : []),
       });
       const item = section.data[0];
@@ -234,7 +240,8 @@ describe('sessionList', () => {
     };
     expect(render('running', '正在检查第 2 页')).toEqual(['正在检查第 2 页', 'running']);
     expect(render('needs-interaction', '上一步进展')).toEqual(['等待你处理', 'awaiting']);
-    expect(render('completed', '已检查 3 页', true)).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'completed')).toEqual(['已检查 3 页', 'done']);
+    expect(render('completed', '已检查 3 页', 'error')).toEqual(['已检查 3 页', 'done']);
     expect(render('completed', '已检查 3 页')).toEqual(['已检查 3 页', 'time']);
   });
 

@@ -10,6 +10,7 @@ import { collectMobileOrcaLeadFollowingKeys } from './teammateWorkspaceTasks';
 export const HOME_SCHEDULE_INDEX_KEY = 'scheduleIndex';
 
 export function collectHomeListSnapshot(): HomeListSnapshot {
+  remoteSessionStore.flushHomeList();
   const sessions = remoteSessionStore.getSessions();
   const scheduleIndex = filterMobileScheduleIndexWithOptimisticReads(
     getHomeViewSession().read(HOME_SCHEDULE_INDEX_KEY, () => new Map<string, RemoteSessionScheduleInfo>()),

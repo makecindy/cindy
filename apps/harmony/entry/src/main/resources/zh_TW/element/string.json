@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "任務完成通知"
+      "value": "任務和聊天通知"
     },
     {
       "name": "last_input",
@@ -2350,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "任務通知已開啓"
+      "value": "已開啟任務和聊天通知"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "僅開啟任務通知，聊天通知暫時無法使用"
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "僅開啟聊天通知，任務通知暫時無法使用"
     },
     {
       "name": "feedback_push_signature",

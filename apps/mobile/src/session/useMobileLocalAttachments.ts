@@ -6,9 +6,9 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { retainComposerAttachmentFile } from './durableOutboxFiles';
 import * as ImagePicker from 'expo-image-picker';
-import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import { isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
-import { attachmentFailureDiagnostic, attachmentUploadFailureKey } from '@/session/attachmentUploadFailure';
+import { AttachmentCopyError, attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
 import {
   MOBILE_MAX_ATTACHMENTS,
@@ -106,6 +106,7 @@ export interface UseMobileLocalAttachmentsResult {
   hasPastePlaceholders: () => boolean;
   getPendingUploadCount: () => number;
   hasAttachmentInput: () => boolean;
+  watchForNewAttachments: (getAttachments: () => readonly Pick<RemoteSerializedAttachment, 'id'>[]) => () => boolean;
 }
 
 export function useMobileLocalAttachments(
@@ -127,6 +128,7 @@ export function useMobileLocalAttachments(
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
+  const pastePlaceholdersBegunRef = useRef(0);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
@@ -178,6 +180,7 @@ export function useMobileLocalAttachments(
   const beginPastePlaceholders = (count: number) => {
     if (count <= 0 || !isAttachmentScopeActive()) return;
     pastePlaceholderBatchesRef.current.push(count);
+    pastePlaceholdersBegunRef.current += count;
     setImageSelectionRevision((revision) => revision + 1);
     syncPastePlaceholders();
   };
@@ -234,7 +237,8 @@ export function useMobileLocalAttachments(
         if (candidate.cleanupLocalUris) void candidate.cleanupLocalUris(localUris).catch(() => undefined);
         return;
       }
-      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size);
+      const stageUri = await retainComposerAttachmentFile(stagingOwnerRef.current, attachment.id, uploadedUri, attachment.size)
+        .catch((cause: unknown) => { throw new AttachmentCopyError(i18n.t('composer.upload.copyFailed'), { cause }); });
       stagingUrisRef.current.add(stageUri);
       if (!isActive()) {
         await FileSystem.deleteAsync(stageUri, { idempotent: true });
@@ -272,9 +276,8 @@ export function useMobileLocalAttachments(
           stage: 'composer',
         });
       }
-      const failureKey = attachmentUploadFailureKey(err);
       optionsRef.current.onError(
-        failureKey ? i18n.t(failureKey) : formatRemoteError(err),
+        attachmentFailureMessage(err, (key) => i18n.t(key)),
         { uploadLocalId: localId },
       );
     },
@@ -465,8 +468,20 @@ export function useMobileLocalAttachments(
       enqueueUploads(candidates, { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(limit);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      const alreadyLocalized = error instanceof Error && (
+        ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
+      ).some(key => error.message === i18n.t(key) || error.message === t(key));
+      if (diagnostic.report && !alreadyLocalized) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(
+        error,
+        key => t(key),
+        diagnostic.report && !alreadyLocalized ? 'composer.upload.noFileRead' : undefined,
+      ));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'ImagePicker');
       endPick();
@@ -522,8 +537,13 @@ export function useMobileLocalAttachments(
       }], { token: optionsRef.current.getAccessToken() });
       unclaimedPickerUris = unclaimedPickerUris.slice(1);
       optionsRef.current.onPicked?.();
-    } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+    } catch (error) {
+      if (!isAttachmentScopeActive()) return;
+      const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
+      if (diagnostic.report) {
+        recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
+      }
+      optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));
     } finally {
       void deletePickerCacheCopies(unclaimedPickerUris, 'DocumentPicker');
       endPick();
@@ -569,7 +589,7 @@ export function useMobileLocalAttachments(
         };
       }), { token: optionsRef.current.getAccessToken() }, replacesPastePlaceholder);
     } catch (err) {
-      if (isAttachmentScopeActive()) optionsRef.current.onError(formatRemoteError(err));
+      if (isAttachmentScopeActive()) optionsRef.current.onError(attachmentFailureMessage(err, (key) => t(key)));
     }
   };
 
@@ -647,5 +667,17 @@ export function useMobileLocalAttachments(
     hasPastePlaceholders: () => isAttachmentScopeActive() && getPastePlaceholderTotal() > 0,
     getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),
     hasAttachmentInput: () => isAttachmentScopeActive() && (pickerBusyRef.current || getPendingSlotCount() > 0),
+    watchForNewAttachments: (getAttachments) => {
+      const currentKeys = () => new Set([
+        ...getAttachments().map(({ id }) => uploadedSourcesRef.current.get(id)?.localId ?? id),
+        ...controller.claimableTasks().map(({ localId }) => localId),
+      ]);
+      const initialKeys = currentKeys();
+      const initialBegun = pastePlaceholdersBegunRef.current;
+      return () => (
+        [...currentKeys()].some((key) => !initialKeys.has(key))
+        || pastePlaceholdersBegunRef.current > initialBegun
+      );
+    },
   };
 }

@@ -1,16 +1,29 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '../../../src/renderer/components/ui/confirm-dialog';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from '../../../src/renderer/components/ui/dropdown-menu';
 import { mountPage, type UiPageContext } from '../../ui-page/harness';
 
 function PushDialogSpecimen({ ctx }: { ctx: UiPageContext }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(ctx.case !== 'menu');
   const [choice, setChoice] = useState<string>('');
-  const isClean = ctx.case === 'default';
+  const isClean = ctx.case !== 'conflict';
 
   return (
     <main className="min-h-screen bg-background p-6 text-foreground">
+      {ctx.case === 'menu' && (
+        <DropdownMenu>
+          <DropdownMenuTrigger data-testid="push-menu">{t('rightSidebar.review.push.divergedTitle')}</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onSelect={() => setOpen(true)}>
+              {t('rightSidebar.review.push.syncAndPushConfirm')}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}

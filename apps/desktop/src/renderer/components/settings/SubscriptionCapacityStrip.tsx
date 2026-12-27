@@ -6,7 +6,7 @@ import {
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { modelBrand } from '@cindy/model-providers/model-brand';
+import { isGeminiModel } from '@cindy/model-providers/model-identity';
 import {
   capacityPlanLabel,
   formatCapacityMoney,
@@ -133,11 +133,7 @@ export function SubscriptionCapacityStrip({
 }
 
 function isGoogleGeminiModelId(id: string): boolean {
-  const normalized = id.trim();
-  if (!normalized) return false;
-  return normalized.toLowerCase() === 'gemini'
-    || /^gemini(?:-|$)/i.test(normalized)
-    || modelBrand({ id: normalized })?.key === 'google';
+  return isGeminiModel({ id });
 }
 
 function hasNamedOrScopedPluginPool(windows: readonly PluginQuotaWindow[] | undefined): boolean {

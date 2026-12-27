@@ -1,0 +1,4 @@
+{
+  "allow": ["SIGSEGV", "SEGV_MAPERR", "libhermes.so", "libc++_shared.so", "libexpo-modules-core.so", "_ZN6hermesEv", "Java_com_facebook_react", "Java_app_cindy_Test", "Java_android_os", "Java_expo_Test"],
+  "deny": ["SIGPRIVATE", "SI_GHP_DUMMY", "ABRT_PRIVATE", "SEGV_123456789012345678901", "libprivate.so", "_Zprivate", "Java_private_Test", "Java_app_cindy_x", "Java_com_facebook_ghp_sensitive"]
+}

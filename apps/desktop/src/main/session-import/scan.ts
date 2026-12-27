@@ -7,7 +7,8 @@ import { importExecution, importRuntime } from './sessionImportOwnership.js';
 
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
-import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
+import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
+import { defaultClassifyEnv, groupFor, hiddenCategoryFor, isManagedDialogueRootPath, isOwnEditionDialoguePath, isPeerEditionDialoguePath, type ClassifyEnv } from './classify.js';
 import { peerEditionUserDataDirs } from './peerEditions.js';
 import { scanCandidateDirectories } from './scanCandidateDirectories.js';
 import { SOURCE_ADAPTERS } from './sources/index.js';
@@ -211,10 +212,19 @@ export function mergeScannedSessions(params: {
   const sourceErrors: ImportScanResult['sourceErrors'] = [];
   const wrappers: SourceSession[] = [];
 
+  const classifySession = (scanned: SourceSession) => {
+    const normalizedCwd = normalizeWorkingDirForStorage(scanned.cwd);
+    const peerDialogue = !!normalizedCwd && isPeerEditionDialoguePath(normalizedCwd, env);
+    const cindyDialogue = peerDialogue
+      || (!!normalizedCwd && isOwnEditionDialoguePath(normalizedCwd, env))
+      || (!!normalizedCwd && isManagedDialogueRootPath(normalizedCwd, env));
+    const group = groupFor(normalizedCwd, scanned.dialogue === true || cindyDialogue, env);
+    const session = group.dialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    return { session, peerDialogue, group };
+  };
+
   const registerCandidate = (scanned: SourceSession, key: string) => {
-    const peerDialogue = !!scanned.cwd && isPeerEditionDialoguePath(scanned.cwd, env);
-    const cindyDialogue = peerDialogue || (!!scanned.cwd && isOwnEditionDialoguePath(scanned.cwd, env));
-    const s = cindyDialogue && scanned.dialogue !== true ? { ...scanned, dialogue: true } : scanned;
+    const { session: s, peerDialogue, group } = classifySession(scanned);
     sessions.set(key, s);
     if (imported.has(key)) {
       hiddenCounts.imported += 1;
@@ -225,7 +235,6 @@ export function mergeScannedSessions(params: {
     const ranByThisEdition = s.ranByCindy === true && s.peerEdition !== true && !sharedClaudeDialogue;
     const hidden = ranByThisEdition || isDeletedCindyNative ? 'cindy' : hiddenCategoryFor(s.cwd, env);
     if (hidden) hiddenCounts[hidden] += 1;
-    const group = groupFor(s.cwd, s.dialogue === true, env);
     const candidate: ImportCandidate = {
       key,
       source: s.source,
@@ -272,7 +281,7 @@ export function mergeScannedSessions(params: {
     const key = candidateKey(s.source, s.sourceSessionId);
     const nativeKey = s.underlyingNativeKey!;
     if (imported.has(key) || imported.has(nativeKey)) {
-      sessions.set(key, s);
+      sessions.set(key, classifySession(s).session);
       imported.add(key);
       hiddenCounts.imported += 1;
       continue;

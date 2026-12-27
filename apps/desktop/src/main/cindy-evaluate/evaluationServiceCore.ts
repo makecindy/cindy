@@ -58,6 +58,7 @@ export interface EvaluationServicePorts {
     call(input: EvaluationRemoteCall): Promise<Record<string, unknown>>;
   };
   native?: { run(input: EvaluationNativeCall): Promise<Record<string, unknown>> };
+  systemOne?: { run(input: EvaluationNativeCall): Promise<Record<string, unknown>> };
   unsupportedMessage?: { remote: string; native: string };
   requestUtilityText(prompt: string, options: UtilityTextRequestOptions): Promise<UtilityTextResult>;
   gatewayConnection(): EvaluationGatewayConnection;
@@ -103,8 +104,8 @@ export function createEvaluationService(ports: EvaluationServicePorts) {
 
   function readOwnDecisionModels(): OwnDecisionModel[] {
     try {
-      const models = ports.ownModels.list();
-      return ports.native ? models : models.filter(model => model.execution_mode !== 'native');
+      return ports.ownModels.list().filter(model => model.execution_mode !== 'native'
+        || (model.nativeAuth === 'systemone' ? Boolean(ports.systemOne) : Boolean(ports.native)));
     } catch { return []; }
   }
 
@@ -173,8 +174,9 @@ export function createEvaluationService(ports: EvaluationServicePorts) {
       if (api === 'decisions') {
         assertDecisionInput(request);
         if (own?.execution_mode === 'native') {
-          if (!ports.native) throw unsupported('native');
-          const result = await ports.native.run({
+          const nativeRunner = own.nativeAuth === 'systemone' ? ports.systemOne : ports.native;
+          if (!nativeRunner) throw unsupported('native');
+          const result = await nativeRunner.run({
             model: own, questions: request.questions, state: request.state, context: { ...context, assertCurrent },
           });
           if (result.ok !== true) return result;

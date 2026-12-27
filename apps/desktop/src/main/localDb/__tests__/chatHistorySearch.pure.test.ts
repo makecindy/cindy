@@ -5,7 +5,9 @@ import {
   buildFtsMatch,
   buildMessagesFtsMatch,
   buildMessagesFtsPhrase,
+  buildCloudHistorySegmentedCjkFtsMatch,
   buildExplicitAllTokensMessagesFtsMatch,
+  buildExplicitCloudHistorySegmentedCjkFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
@@ -287,5 +289,46 @@ describe('visibleTextMatchesMessagesFtsQuery', () => {
       'maker:get-session',
       '中文-tag',
     ]);
+  });
+
+  it('显式引号中英混排短语保留外置前缀星号，超长截断时抑制星号并按汉/非汉边界拆分兜底', () => {
+    expect(buildMessagesFtsPhrase('登录err', { prefix: true })).toBe('"登 录 err"*');
+    expect(buildMessagesFtsPhrase('登e', { prefix: true })).toBe('"登 e"*');
+    expect(buildMessagesFtsPhrase('登录12', { prefix: true })).toBe('"登 录 12"*');
+    expect(buildMessagesFtsPhrase('running', { prefix: true })).toBe('"running"');
+    expect(buildMessagesFtsPhrase('登录失败', { prefix: true })).toBe('"登 录 失 败"');
+    expect(buildMessagesFtsPhrase('登录err ', { prefix: true })).toBe('"登 录 err"');
+    const tokenCapTruncated = buildMessagesFtsPhrase(`${'token '.repeat(40)}tail`, { prefix: true })!;
+    expect(tokenCapTruncated.endsWith('*')).toBe(false);
+    const charCapTruncated = buildMessagesFtsPhrase(`${`${'a'.repeat(200)} `.repeat(12)}tail`, {
+      prefix: true,
+    })!;
+    expect(charCapTruncated.length).toBeLessThanOrEqual(2048);
+    expect(charCapTruncated.endsWith('*')).toBe(false);
+
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '登录err' }], 'OR')).toBe(
+      '"登 录" OR "err"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '甲\u0301err' }], 'OR')).toBe(
+      '"甲\u0301" OR "err"',
+    );
+    expect(buildExplicitFallbackMessagesFtsMatch([{ text: '登录失败' }], 'OR')).toBe(
+      '"登 录 失 败"',
+    );
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['登录', 'login'])).toBe('"登" AND "录"');
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['中文_测试'])).toBe('"中" AND "文" AND "测" AND "试"');
+    expect(buildCloudHistorySegmentedCjkFtsMatch(['登登'])).toBe('"登"');
+    expect(buildExplicitCloudHistorySegmentedCjkFtsMatch([{ text: 'err登录err' }], 'OR')).toBe(
+      '"err"* AND "登" AND "录"',
+    );
+    expect(buildExplicitCloudHistorySegmentedCjkFtsMatch([{ text: 'wide' }], 'AND')).toBeNull();
+  });
+
+  it('希腊终结 sigma 在可见校验与分层打分中与 FTS5 折叠一致', () => {
+    expect(visibleTextMatchesMessagesFtsQuery('οσ', 'ΟΣ')).toBe(true);
+    expect(visibleTextMatchesMessagesFtsQuery('ΟΣ', 'οσ')).toBe(true);
+    expect(visibleTextContainsLiteralQuery('ΟΣΑ', 'ΟΣ')).toBe(true);
+    expect(classifyVisibleFtsMatchTier('follow οδος route', 'ΟΔΟΣ')).toBe(3);
+    expect(classifyVisibleFtsMatchTier('follow ΟΔΟΣ route', 'οδοσ')).toBe(3);
   });
 });

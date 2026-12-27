@@ -9,6 +9,7 @@ const auth = vi.hoisted(() => ({
   isAuthenticated: true,
   isInitializing: false,
   canEnterApp: true,
+  ownerBoundaryPending: false,
   dataOwnerId: 'owner-a',
   dataOwnerGeneration: 1,
 }));
@@ -24,6 +25,7 @@ beforeEach(() => {
     isAuthenticated: true,
     isInitializing: false,
     canEnterApp: true,
+    ownerBoundaryPending: false,
     dataOwnerId: 'owner-a',
     dataOwnerGeneration: 1,
   });
@@ -357,5 +359,118 @@ it('backs off exponentially after consecutive CLOUD_SETTINGS_UNAVAILABLE errors 
   instanceAccess.mockResolvedValue({ schemaVersion: 1, allowed: true });
   await act(async () => window.dispatchEvent(new Event('online')));
   expect(instanceAccess).toHaveBeenCalledTimes(5);
+  expect(access()).toBe('allowed');
+});
+
+it('waits for ownerBoundaryPending to clear before querying and queries once the switch commits', async () => {
+  auth.ownerBoundaryPending = true;
+  const view = render(content());
+  expect(access()).toBe('hidden');
+  expect(instanceAccess).not.toHaveBeenCalled();
+
+  auth.ownerBoundaryPending = false;
+  auth.dataOwnerId = 'owner-b';
+  auth.dataOwnerGeneration++;
+  setDataOwnerGeneration(auth.dataOwnerId, auth.dataOwnerGeneration);
+  view.rerender(content());
+  await act(async () => {});
+  expect(instanceAccess).toHaveBeenCalledTimes(1);
+  expect(access()).toBe('allowed');
+});
+
+it('backs off exponentially after repeated CLOUD_SETTINGS_SCOPE_CHANGED errors and recovers on online or account switch', async () => {
+  vi.useFakeTimers();
+  instanceAccess.mockRejectedValue(
+    new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] CLOUD_SETTINGS_SCOPE_CHANGED'),
+  );
+  const view = render(content());
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(access()).toBe('hidden');
+  expect(instanceAccess).toHaveBeenCalledTimes(4);
+
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await act(async () => vi.advanceTimersByTimeAsync(50_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(4);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(5);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(5);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(6);
+
+  instanceAccess.mockResolvedValueOnce({ schemaVersion: 1, allowed: true });
+  await act(async () => window.dispatchEvent(new Event('online')));
+  expect(instanceAccess).toHaveBeenCalledTimes(7);
+  expect(access()).toBe('allowed');
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(access()).toBe('hidden');
+  expect(instanceAccess).toHaveBeenCalledTimes(11);
+
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(11);
+
+  auth.dataOwnerId = 'owner-b';
+  auth.dataOwnerGeneration++;
+  setDataOwnerGeneration(auth.dataOwnerId, auth.dataOwnerGeneration);
+  instanceAccess.mockResolvedValue({ schemaVersion: 1, allowed: true });
+  view.rerender(content());
+  await act(async () => {});
+  expect(instanceAccess).toHaveBeenCalledTimes(12);
+  expect(access()).toBe('allowed');
+});
+
+it('shares exponential backoff up to 5 minutes when SCOPE_CHANGED and UNAVAILABLE alternate', async () => {
+  vi.useFakeTimers();
+  const scopeError = new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] CLOUD_SETTINGS_SCOPE_CHANGED');
+  const unavailableError = new Error('[CLOUD_SETTINGS_UNAVAILABLE] CLOUD_SETTINGS_UNAVAILABLE');
+  instanceAccess
+    .mockRejectedValueOnce(scopeError)
+    .mockRejectedValueOnce(scopeError)
+    .mockRejectedValueOnce(scopeError)
+    .mockRejectedValueOnce(scopeError)
+    .mockRejectedValueOnce(unavailableError)
+    .mockRejectedValueOnce(scopeError)
+    .mockRejectedValueOnce(unavailableError)
+    .mockResolvedValue({ schemaVersion: 1, allowed: true });
+
+  render(content());
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(10_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(4);
+
+  await act(async () => vi.advanceTimersByTimeAsync(110_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(5);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(5);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(6);
+
+  await act(async () => vi.advanceTimersByTimeAsync(180_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(6);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(7);
+
+  await act(async () => vi.advanceTimersByTimeAsync(240_000));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(instanceAccess).toHaveBeenCalledTimes(7);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(instanceAccess).toHaveBeenCalledTimes(8);
   expect(access()).toBe('allowed');
 });

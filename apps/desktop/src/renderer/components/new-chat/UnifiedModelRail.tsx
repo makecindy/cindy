@@ -73,7 +73,9 @@ export function UnifiedModelRail({
   pluginEngineTabs,
   modelGroupDeviceTabs,
   routeUsageMember,
+  blockedNoteOf,
 }: {
+  blockedNoteOf?: (item: UnifiedRailItem) => string | undefined;
   routeUsageMember?: (providerId: string) => { provider: ProviderView; agentDeviceId: string | null } | null;
   pluginEngineTabs?: readonly PluginEngineRailTab[];
   modelGroupDeviceTabs?: readonly DeviceModelGroupsRailTab[];
@@ -177,6 +179,7 @@ export function UnifiedModelRail({
           ? (routeMember.agentDeviceId ? remoteSources?.labelOf(routeMember.agentDeviceId, routeMember.provider.id) : undefined)
             ?? routeMember.provider.name
           : null;
+        const blockedNote = blockedNoteOf?.(item);
         const label =
           item.kind === 'recent'
             ? t('newChat.modelSelector.unified.railRecent')
@@ -276,7 +279,9 @@ export function UnifiedModelRail({
               label={label}
               customProviderName={provider?.customName}
               accountIdentity={isSourceRoute ? undefined : accountIdentity}
-              {...(routeMemberName
+              {...(blockedNote
+                ? { groupNote: blockedNote, blocked: true }
+                : routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
                 : groupNote ? { groupNote } : {})}
               selectedUpload={isActive && !!provider?.customIcon}
@@ -310,6 +315,7 @@ interface RailButtonProps {
   customProviderName?: boolean;
   accountIdentity?: string;
   groupNote?: string;
+  blocked?: boolean;
   selectedUpload: boolean;
   isActive: boolean;
   itemKey: string;
@@ -528,6 +534,7 @@ function RailButtonView({
   customProviderName,
   accountIdentity,
   groupNote,
+  blocked = false,
   isActive,
   itemKey,
   onClick,
@@ -658,12 +665,14 @@ function RailButtonView({
         aria-description={description || undefined}
         aria-pressed={isActive}
         data-rail-item={itemKey}
+        data-blocked={blocked || undefined}
         className={cn(
           'relative flex h-[38px] w-[34px] shrink-0 flex-col items-center justify-center rounded-lg transition-colors',
           isActive
             ? 'bg-[var(--accent-cta-bg)] text-[var(--accent-pure-cta-fg)]'
             : 'text-[var(--text-tertiary)] hover:bg-[var(--model-item-hover)] hover:text-[var(--text-secondary)]',
-          disabled && 'cursor-not-allowed opacity-50',
+          (disabled || blocked) && 'opacity-50',
+          disabled && 'cursor-not-allowed',
         )}
       >
         <span ref={mark} className="flex h-[24px] items-center justify-center">{children}</span>

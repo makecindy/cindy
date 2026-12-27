@@ -39,6 +39,7 @@ export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
 export const DIALOGUE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.dialogueGroupCollapsed';
+export const WORKTREE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.worktreeGroupCollapsed';
 export const PINNED_SECTION_COLLAPSED_KEY = 'cc-agent.sidebar.pinnedSectionCollapsed';
 export const PINNED_SORT_BY_KEY = 'cc-agent.sidebar.pinnedSortBy';
 export type PinnedSortBy = 'manual' | 'recency';
@@ -56,7 +57,7 @@ export const DIALOGUE_FILTER_KEY = 'dialogue';
 export type FilterProjects = 'all' | string[];
 export type FilterVendor = 'all' | string[];
 export const BUILTIN_HARNESS_KEYS = ['cc', 'codex', 'pi'] as const;
-export type FilterGroupBy = 'project' | 'flat';
+export type FilterGroupBy = 'project' | 'worktree' | 'flat';
 export type FilterLastActivity = 'all' | '1d' | '3d' | '7d' | '30d';
 export type FilterSortBy = 'recency' | 'created' | 'priority';
 export type FilterProjectOrder = 'activity' | 'custom';
@@ -395,7 +396,7 @@ export function harnessFilterPredicate(
   };
 }
 
-const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'flat']);
+const GROUP_BY_VALUES: ReadonlySet<string> = new Set<FilterGroupBy>(['project', 'worktree', 'flat']);
 
 export function loadGroupBy(): FilterGroupBy {
   const storage = safeStorage();
@@ -721,6 +722,31 @@ export function persistDialogueGroupCollapsedKeys(keys: ReadonlySet<string>): vo
     storage.setItem(DIALOGUE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist dialogueGroupCollapsed:', err);
+  }
+}
+
+export function loadWorktreeGroupCollapsedKeys(): ReadonlySet<string> {
+  const storage = safeStorage();
+  if (!storage) return new Set();
+  try {
+    const raw = storage.getItem(WORKTREE_GROUP_COLLAPSED_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read worktreeGroupCollapsed:', err);
+    return new Set();
+  }
+}
+
+export function persistWorktreeGroupCollapsedKeys(keys: ReadonlySet<string>): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(WORKTREE_GROUP_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist worktreeGroupCollapsed:', err);
   }
 }
 

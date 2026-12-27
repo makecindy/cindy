@@ -38,7 +38,7 @@ export interface ApplyRuntimeSelectionAxesWithRecoveryInput {
 
 export interface CommitRuntimeAxisAfterPersistenceInput {
   persist: () => Promise<void>;
-  commit: () => void;
+  commit: (() => void) | (() => Promise<void>);
   assertCanCommit?: () => void;
   recoverAfterPersistenceFailure?: () => Promise<void>;
 }
@@ -63,7 +63,7 @@ export async function commitRuntimeAxisAfterPersistence(
     throw persistenceError;
   }
   input.assertCanCommit?.();
-  input.commit();
+  await input.commit();
 }
 
 export async function applyRuntimeSelectionAxesWithRecovery(

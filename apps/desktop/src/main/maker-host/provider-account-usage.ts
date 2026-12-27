@@ -1018,6 +1018,10 @@ function providerUsageCacheKey(
     resolution.endpoint, resolution.agent, credentialId]);
 }
 
+export function supportsMeteredBalance(providerId: string): boolean {
+  return resolveProviderAccountUsage(providerId)?.integrationId === 'deepseek-balance-v1';
+}
+
 export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {
   const resolution = resolveProviderAccountUsage(request.providerId, request.agent);
   if (resolution?.integrationId !== 'deepseek-balance-v1') return null;
