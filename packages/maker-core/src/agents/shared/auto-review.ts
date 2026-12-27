@@ -954,7 +954,18 @@ const ENV_VARS_EXECUTING_THEIR_VALUE = 'LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD
   + '|PROMPT_COMMAND|PS4|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|PYTHONINSPECT|NODE_OPTIONS'
   + '|(?:[A-Z][A-Z0-9_]*)?EDITOR|VISUAL'
   + '|RUBYOPT|PATH';
-const ENV_EXECUTION_ASSIGNMENT = new RegExp(`(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE})=`);
+const ENV_VARS_REDIRECTING_TOOL_SETTINGS = 'GIT_CONFIG_PARAMETERS|GIT_(?:COMMON_)?DIR|GIT_WORK_TREE|GIT_EXEC_PATH'
+  + '|GIT_TEST_FSMONITOR|(?:GIT|SSH)_ASKPASS'
+  + '|HOME|XDG_CONFIG_HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|(?:LOCAL)?APPDATA|(?:Local)?AppData'
+  + '|RIPGREP_CONFIG_PATH|CURL_HOME|GH_CONFIG_DIR|DEVELOPER_DIR|SHELL|ZDOTDIR|GCONV_PATH'
+  + '|LESS(?:OPEN|KEY(?:IN)?(?:_SYSTEM)?|KEY_CONTENT(?:_SYSTEM)?)?|MORE'
+  + '|OPENSSL_(?:CONF(?:_INCLUDE)?|ENGINES|MODULES)'
+  + '|MAGICK_(?:HOME|CONFIGURE_PATH|(?:CODER|FILTER)_MODULE_PATH)'
+  + '|PYTHON(?:HOME|USERBASE|PYCACHEPREFIX|WARNINGS)'
+  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR';
+const ENV_EXECUTION_ASSIGNMENT = new RegExp(
+  `(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE}|${ENV_VARS_REDIRECTING_TOOL_SETTINGS})=`,
+);
 const ENV_EXECUTION_NAME = new RegExp(`^(?:${ENV_VARS_EXECUTING_THEIR_VALUE})$`);
 
 const REVIEW_REQUIRED_PATTERNS: readonly RegExp[] = [
@@ -1365,6 +1376,12 @@ function unwrapCommand(
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
   return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
+}
+
+function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
+  return rawTokens
+    .slice(0, Math.max(0, rawTokens.length - commandTokens.length))
+    .some((token) => ENV_EXECUTION_ASSIGNMENT.test(token));
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -3462,6 +3479,7 @@ function classifyShellSegment(
     || (executableName(tokens[0] ?? '') === 'printenv' && !printenvHasVariable);
   if (dumpsFullEnvironment) return 'prompt-each-time';
   if (tokens.length === 0) return 'prompt';
+  if (assignsReviewedVariable(rawTokens, tokens)) return 'prompt';
   if (unwrapped.writesUnresolved
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
@@ -5199,6 +5217,7 @@ export function isReadOnlyShellInspectionCommand(
     const unwrapped = unwrapCommand(strippedTokens, trackedCwd, trackedCwdUnknown);
     if (unwrapped.wrapperUnresolved || unwrapped.tokens.length === 0) return false;
     const tokens = unwrapped.tokens;
+    if (assignsReviewedVariable(strippedTokens, tokens)) return false;
     if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) {
       return false;
     }
@@ -5264,9 +5283,8 @@ export function classifyShellCommand(
   }
   if (scopedVariants.some((variant) =>
     scopedDestructionNeedsConsent(variant, workspaceRoots, opts, 0, false))) return 'prompt-each-time';
-  for (const re of REVIEW_REQUIRED_PATTERNS) {
-    if (re.test(deEscaped) || re.test(quotesOnly) || re.test(deGlobbed) || re.test(deExpanded) || re.test(deExpandedGlob) || re.test(deSubstituted)) return 'prompt';
-  }
+  const reviewRequired = REVIEW_REQUIRED_PATTERNS.some((re) =>
+    [deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted].some((text) => re.test(text)));
   const segments = splitTopLevelSegments(command);
   if (segments.length === 0) return 'prompt';
   let needsPrompt = false;
@@ -5302,7 +5320,7 @@ export function classifyShellCommand(
     else if (executableName(unwrapWrappers(segTokens)[0] ?? '') === 'git'
       && programRepository(trackedCwd) !== null) needsPrompt = true;
   }
-  return needsPrompt ? 'prompt' : 'auto-approve';
+  return needsPrompt || reviewRequired ? 'prompt' : 'auto-approve';
 }
 
 function toForwardSlashes(p: string): string {
