@@ -8,11 +8,13 @@ import { Spinner } from '@/components/ui/spinner';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isWindowShown } from '@/hooks/useWindowVisible';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
 import { extractIpcError } from '@/utils/ipcError';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { createLogger } from '@/lib/logger';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import type { ComposerBotMention } from '@/lib/fileTypes';
 import type { Message } from '@/lib/ccAgent.types';
@@ -22,6 +24,9 @@ import type { ThreadPanelResize } from './useThreadPanelResize';
 import { BotGroupTimelineItem } from './BotGroupTimelineItem';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { botDmThreadReadKey, markBotRead } from './botReadState';
+import { useCompletedThreadReplyAt } from './botDmThreads';
+
+const log = createLogger('botDmThread');
 
 function useRootMessage(rootSessionId: string, rootClientId: string, visible: boolean, deviceId?: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -106,19 +111,29 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
   const consumeJump = useCallback(() => setConsumed(jump), [jump]);
   const pendingJump = visible && jump !== consumed ? jump : null;
   const readableThreadId = !deviceId && visible && !pendingJump ? threadSessionId : null;
+  const completion = useAgentIslandActivity(readableThreadId ?? '', 'completed');
+  const completionToken = completion?.attention ? completion.completionToken : undefined;
+  const completedReplyAt = useCompletedThreadReplyAt(bot.id, rootSessionId, rootClientId, readableThreadId, completionToken);
   const readOwner = useRef(getDataOwnerGeneration());
-  const activeThread = useRef<string | null>(null);
-
-  useLayoutEffect(() => {
-    activeThread.current = readableThreadId;
-    return () => { activeThread.current = null; };
-  }, [readableThreadId]);
+  const activeRead = useRef<((at: number) => void) | null>(null);
+  const sentCompletion = useRef<string | undefined>(undefined);
 
   const onReadThrough = useCallback((at: number) => {
-    if (!threadSessionId || activeThread.current !== threadSessionId || !isDataOwnerGenerationCurrent(readOwner.current)) return;
+    if (!readableThreadId || activeRead.current !== onReadThrough || !isDataOwnerGenerationCurrent(readOwner.current)) return;
     if (!isWindowShown() || !document.hasFocus()) return;
-    markBotRead(botDmThreadReadKey(threadSessionId), at);
-  }, [threadSessionId]);
+    markBotRead(botDmThreadReadKey(readableThreadId), at);
+    if (!completionToken || at !== completedReplyAt || sentCompletion.current === completionToken) return;
+    sentCompletion.current = completionToken;
+    void window.electronAPI.notificationClearSessionAttention(readableThreadId, 'passive', completionToken).catch(() => {
+      if (sentCompletion.current === completionToken) sentCompletion.current = undefined;
+      log.warn('failed to acknowledge completed topic');
+    });
+  }, [readableThreadId, completionToken, completedReplyAt]);
+
+  useLayoutEffect(() => {
+    activeRead.current = onReadThrough;
+    return () => { activeRead.current = null; };
+  }, [onReadThrough]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

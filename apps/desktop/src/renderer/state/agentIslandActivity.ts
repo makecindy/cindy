@@ -38,6 +38,7 @@ function sameActivityState(a: AgentIslandSessionActivity, b: AgentIslandSessionA
     a.recordStatus === b.recordStatus &&
     a.interactionKind === b.interactionKind &&
     a.attention === b.attention &&
+    a.completionToken === b.completionToken &&
     a.startedAtMs === b.startedAtMs &&
     a.workflow?.key === b.workflow?.key &&
     a.workflow?.label === b.workflow?.label &&
