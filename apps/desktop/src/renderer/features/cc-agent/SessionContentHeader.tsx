@@ -189,7 +189,11 @@ export function SessionContentHeader({
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');
-  const [isEditing, setIsEditing] = useState(false);
+  const titleKey = JSON.stringify([session.deviceLinkDeviceId ?? null, session.id]);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editValue, setEditValue] = useState('');
+  const committedRef = useRef(false);
+  const isEditing = editingKey === titleKey;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
@@ -197,6 +201,9 @@ export function SessionContentHeader({
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   const snoozeAction = useSessionSnooze(session);
   useEffect(() => {
+    setEditingKey(null);
+    setEditValue('');
+    committedRef.current = true;
     setMenuOpen(false);
     setTagEditorOpen(false);
     setSnoozePickerOpen(false);
@@ -218,9 +225,6 @@ export function SessionContentHeader({
       }}
     />
   );
-  const [editValue, setEditValue] = useState(displayTitle);
-  const committedRef = useRef(false);
-
   const showRemoteWriteBlockedToast = useCallback(() => {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
   }, [t]);
@@ -232,8 +236,8 @@ export function SessionContentHeader({
     }
     setEditValue(displayTitle);
     committedRef.current = false;
-    setIsEditing(true);
-  }, [displayTitle, remoteWritesBlocked, showRemoteWriteBlockedToast]);
+    setEditingKey(titleKey);
+  }, [displayTitle, remoteWritesBlocked, showRemoteWriteBlockedToast, titleKey]);
 
   const titleManualDrag = useManualWindowDrag();
 
@@ -242,7 +246,7 @@ export function SessionContentHeader({
       if (committedRef.current) return;
       committedRef.current = true;
       const trimmed = raw.trim();
-      setIsEditing(false);
+      setEditingKey(null);
       const unchanged = !trimmed || trimmed === session.title || trimmed === displayTitle;
       if (remoteWritesBlocked) {
         if (!unchanged) showRemoteWriteBlockedToast();
@@ -264,6 +268,7 @@ export function SessionContentHeader({
       displayTitle,
       remoteWritesBlocked,
       session.id,
+      session.deviceLinkDeviceId,
       session.title,
       patchLocal,
       showRemoteWriteBlockedToast,
@@ -729,7 +734,7 @@ export function SessionContentHeader({
             onCommit={(raw) => void commitTitle(raw)}
             onCancel={() => {
               committedRef.current = true;
-              setIsEditing(false);
+              setEditingKey(null);
             }}
             containerClassName="w-72 max-w-[40vw]"
             inputClassName="h-7 text-sm font-medium text-foreground"
