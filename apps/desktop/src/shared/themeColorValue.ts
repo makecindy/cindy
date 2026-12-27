@@ -48,7 +48,8 @@ const COLOR_ARGUMENTS = whole(`(?:from ${COLOR} )?${COMPONENTS}`);
 const COLOR_SPACE_ARGUMENTS = whole(`(?:from ${COLOR} )?${COLOR_SPACE} ${COMPONENTS}`);
 const MIX_ARGUMENTS = whole(`in ${COLOR_SPACE}(?: (?:shorter|longer|increasing|decreasing) hue)?,${MIX_COLOR},${MIX_COLOR}`);
 const COLOR_PAIR = whole(`${COLOR},${COLOR}`);
-const MATH_ARGUMENTS = whole(`${COMPONENT}(?:(?: [+-] | ?\\* ?|[/,])${COMPONENT})*`);
+const MATH_OPERAND = `(?:${COMPONENT}|pi|e|[+-]?infinity|nan)`;
+const MATH_ARGUMENTS = whole(`(?:(?:nearest|up|down|to-zero),)?${MATH_OPERAND}(?:(?: [+-] | ?\\* ?|[/,])${MATH_OPERAND})*`);
 const EASING_ARGUMENTS = whole(`${NUMBER}(?:,${NUMBER}){3}`);
 const VARIABLE_NAME = /^--[a-z0-9_-]{1,64}$/;
 
@@ -72,7 +73,9 @@ function reduceFunction(name: string, args: string): string | null {
       return MIX_ARGUMENTS.test(args) ? '<color>' : null;
     case 'light-dark':
       return COLOR_PAIR.test(args) ? '<color>' : null;
-    case '': case 'calc': case 'sign': case 'abs': case 'min': case 'max': case 'clamp':
+    case '': case 'calc': case 'min': case 'max': case 'clamp': case 'round': case 'mod': case 'rem':
+    case 'sin': case 'cos': case 'tan': case 'asin': case 'acos': case 'atan': case 'atan2':
+    case 'pow': case 'sqrt': case 'hypot': case 'log': case 'exp': case 'abs': case 'sign':
       return MATH_ARGUMENTS.test(args) ? '<math>' : null;
     case 'cubic-bezier':
       return EASING_ARGUMENTS.test(args) ? '<easing>' : null;
