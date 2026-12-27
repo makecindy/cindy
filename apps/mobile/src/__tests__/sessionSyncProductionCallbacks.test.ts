@@ -1799,46 +1799,16 @@ describe('destructive remote history pushes', () => {
     f.coordinator.setContext(remoteSyncContextKey);
     const load = vi.fn(() => f.coordinator.request({ reason: 'passive-refresh' }));
 
-    let presenceEffectExpr: ts.Expression | undefined;
-    const findPresenceEffect = (node: ts.Node) => {
-      if (
-        ts.isCallExpression(node)
-        && ts.isIdentifier(node.expression)
-        && node.expression.text === 'useEffect'
-        && node.arguments.length > 1
-        && ts.isArrayLiteralExpression(node.arguments[1])
-        && node.arguments[1].elements.map((item) => item.getText(source)).join(',')
-          === 'deviceId,latchOutboxTransportHold,load,status,targetAvailableForDispatch'
-      ) {
-        presenceEffectExpr = node.arguments[0];
-      }
-      ts.forEachChild(node, findPresenceEffect);
-    };
-    findPresenceEffect(source);
-    if (!presenceEffectExpr) throw new Error('Missing production presence recovery effect');
-    const presenceEffectCode = ts.transpileModule(`const callback = ${presenceEffectExpr.getText(source)};`, {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-    }).outputText;
-    const runPresenceEffect = () => new Function(
-      'deviceId',
-      'targetAvailableDeviceRef',
-      'targetAvailableRef',
-      'targetAvailableForDispatch',
-      'status',
-      'latchOutboxTransportHold',
-      'recoveryLoadCommitRef',
-      'load',
-      `${presenceEffectCode}\nreturn callback;`,
-    )(
-      'd1',
+    const runPresenceEffect = () => pageCallback('syncOnTargetAvailabilityRecovered', {
+      deviceId: 'd1',
       targetAvailableDeviceRef,
       targetAvailableRef,
       targetAvailableForDispatch,
-      'online',
+      status: 'online',
       latchOutboxTransportHold,
       recoveryLoadCommitRef,
       load,
-    )();
+    })();
 
     const runReload = () => pageCallback('syncOnPendingReload', {
       deviceId: 'd1',

@@ -5480,7 +5480,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     void load();
   }, [appStateActive, connectionEpoch, deviceId, latchOutboxTransportHold, load, remoteHistoryAvailable, sessionSyncBlocked, status, targetAvailableForDispatch]);
 
-  useEffect(() => {
+  useEffect(function syncOnTargetAvailabilityRecovered() {
     const sameDevice = targetAvailableDeviceRef.current === deviceId;
     const wasAvailable = sameDevice
       ? targetAvailableRef.current
