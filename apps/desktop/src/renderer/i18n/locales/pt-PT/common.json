@@ -15265,6 +15265,7 @@
       "doneCount_other": "{{count}} concluídos",
       "recentTasks": "Tarefas recentes",
       "silentTasks": "Tarefas silenciosas",
+      "channelSessions": "Tarefas de mensagens",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -31056,8 +31057,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controlo remoto para o computador de destino. Reative-o nas definições da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Volte a autorizá-lo nas definições da Cindy neste dispositivo."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente depois de ficar sem memória. As tarefas em curso foram mantidas.",

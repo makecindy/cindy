@@ -5,20 +5,32 @@ import { createInstance } from 'i18next';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import devices from '@/i18n/locales/en/devices.json';
 import { CompanionChannelTasks } from '@/session/CompanionChannelTasks';
-const h = vi.hoisted(() => ({ requests: [] as any[], supported: true, fail: false, rejectCaps: null as unknown }));
+const h = vi.hoisted(() => ({
+  requests: [] as any[],
+  supported: true,
+  fail: false,
+  rejectCaps: null as unknown,
+  connections: [
+    { id: 'connection', botId: 'bot', channel: 'telegram' },
+    { id: 'other', botId: 'other-bot', channel: 'discord' },
+  ] as any[],
+  lanes: [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }] as any[],
+  homeSessions: [] as any[],
+}));
 const invoke = vi.fn(async (device: string, channel: string, args: any[]) => {
   const request = args[0];
   h.requests.push({ device, channel, request });
   const op = request.input.op;
   if (op === 'caps' && h.rejectCaps) throw h.rejectCaps;
   const value = op === 'caps' ? { ops: h.supported ? ['channels.im.list', 'channels.im.listLanes'] : [] }
-    : op === 'channels.im.list' ? { connections: [{ id: 'connection', botId: 'bot', channel: 'telegram' }, { id: 'other', botId: 'other-bot', channel: 'discord' }] }
-      : { lanes: [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }] };
+    : op === 'channels.im.list' ? { connections: h.connections }
+      : { lanes: h.lanes };
   return { result: { ok: !h.fail, value } };
 });
 const link = { invoke, status: 'online', connectionEpoch: 1, getPresenceAvailability: () => true };
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => link, subscribeRemoteBotChanges: () => () => {} }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+vi.mock('@/session/remoteSessionStore', () => ({ useRemoteHomeSessions: () => h.homeSessions }));
 vi.mock('expo-router', () => ({ useFocusEffect: (effect: () => void | (() => void)) => useEffect(effect, [effect]) }));
 vi.mock('react-native', () => ({ View: ({ children }: any) => createElement('div', {}, children), StyleSheet: { create: (s: unknown) => s },
   AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
@@ -38,7 +50,21 @@ const open = vi.fn();
 const deviceName = 'Design & QA';
 const upgradeHint = devices.companionProfile.hostUpgrade.replace('{{deviceName}}', deviceName);
 const render = (online = true) => act(async () => root.render(<CompanionChannelTasks deviceId="studio" deviceName={deviceName} botId="bot" online={online} onOpenTask={open} />));
-afterEach(() => { act(() => root.unmount()); root = createRoot(host); h.requests = []; h.supported = true; h.fail = false; h.rejectCaps = null; vi.clearAllMocks(); });
+afterEach(() => {
+  act(() => root.unmount());
+  root = createRoot(host);
+  h.requests = [];
+  h.supported = true;
+  h.fail = false;
+  h.rejectCaps = null;
+  h.connections = [
+    { id: 'connection', botId: 'bot', channel: 'telegram' },
+    { id: 'other', botId: 'other-bot', channel: 'discord' },
+  ];
+  h.lanes = [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }];
+  h.homeSessions = [];
+  vi.clearAllMocks();
+});
 it('opens the exact channel task and only reads the selected connection on its computer', async () => {
   await render();
   expect(host.querySelectorAll('button')).toHaveLength(1);
@@ -82,4 +108,59 @@ it('keeps a transient rejected read retryable and recovers after retry', async (
   await act(async () => host.querySelector('button')!.click());
   expect(host.textContent).not.toContain(devices.companionProfile.readFailed);
   expect(host.querySelectorAll('button')).toHaveLength(1);
+});
+
+it('shows official Feishu channel sessions when no self-hosted connection exists and opens on tap', async () => {
+  h.connections = [];
+  h.homeSessions = [
+    {
+      id: 'official-feishu-1',
+      title: 'Feishu · Enterprise QA Group',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T08:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+  ];
+  await render();
+  expect(host.textContent).not.toContain(devices.companionProfile.channelsEmpty);
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  expect(host.querySelector('button')!.textContent).toBe('Feishu');
+  await act(async () => host.querySelector('button')!.click());
+  expect(host.querySelectorAll('button')).toHaveLength(2);
+  await act(async () => host.querySelectorAll('button')[1]!.click());
+  expect(open).toHaveBeenCalledWith('official-feishu-1');
+});
+
+it('merges and deduplicates self-hosted lanes with official sessions under the same platform', async () => {
+  h.connections = [{ id: 'conn-feishu', botId: 'bot', channel: 'feishu' }];
+  h.lanes = [{ sessionId: 'self-lane', name: 'Self-hosted QA', chatId: 'oc_1', kind: 'group' }];
+  h.homeSessions = [
+    {
+      id: 'self-lane',
+      title: 'Self-hosted QA',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T07:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+    {
+      id: 'official-lane',
+      title: 'Official QA Group',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'studio',
+      updatedAt: '2026-12-27T08:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+  ];
+  await render();
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  await act(async () => host.querySelector('button')!.click());
+  const labels = [...host.querySelectorAll('button')].slice(1).map(button => button.textContent);
+  expect(labels).toEqual(['Self-hosted QA', 'Official QA Group']);
+  await act(async () => host.querySelectorAll('button')[2]!.click());
+  expect(open).toHaveBeenCalledWith('official-lane');
 });

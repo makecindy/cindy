@@ -15005,6 +15005,7 @@
       "doneCount_other": "완료 {{count}}",
       "recentTasks": "최근 작업",
       "silentTasks": "조용한 작업",
+      "channelSessions": "메시지 플랫폼 작업",
       "activeTasksHint": "결과를 확인해도 작업이 완료되지 않아요.",
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
@@ -30459,8 +30460,7 @@
     "pickUiUnsupported": "원격 플러그인 호출은 대상 컴퓨터에서 파일이나 폴더를 선택할 수 없습니다. 해당 컴퓨터에서 직접 진행하세요.",
     "localControlDisabled": "이 컴퓨터에서 대상 컴퓨터의 원격 제어가 비활성화되어 있습니다. 이 기기의 Cindy 설정에서 다시 켜 주세요.",
     "localRevoked": "이 컴퓨터에서 대상 컴퓨터의 원격 접근 권한이 취소되었습니다. 이 기기의 Cindy 설정에서 다시 승인해 주세요."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "닫기",
     "message": "메모리 부족 후 창이 자동으로 복구되었습니다. 실행 중인 작업은 유지됩니다.",

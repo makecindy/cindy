@@ -502,6 +502,7 @@ export function ConnectionLanes(props: {
   deviceId?: string;
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const inRouter = useInRouterContext();
   return inRouter ? <ConnectionLanesWithRouter {...props} /> : <ConnectionLanesBody {...props} />;
@@ -515,6 +516,7 @@ function ConnectionLanesWithRouter(props: {
   deviceId?: string;
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const navigate = useNavigate();
   return <ConnectionLanesBody {...props} onOpenSession={(route) => navigate(route)} />;
@@ -529,6 +531,7 @@ function ConnectionLanesBody({
   pluginCanonicalSessionId,
   defaultExpanded = false,
   onOpenSession,
+  onLanesSettled,
 }: {
   api: BotImConnectionApi | null;
   connectionId: string;
@@ -538,6 +541,7 @@ function ConnectionLanesBody({
   pluginCanonicalSessionId?: string | null;
   defaultExpanded?: boolean;
   onOpenSession?: (route: string) => void;
+  onLanesSettled?: (connectionId: string, sessionIds: readonly string[]) => void;
 }) {
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
@@ -556,6 +560,8 @@ function ConnectionLanesBody({
   const loadGeneration = useRef(0);
   const apiRef = useRef(api);
   apiRef.current = api;
+  const onLanesSettledRef = useRef(onLanesSettled);
+  onLanesSettledRef.current = onLanesSettled;
 
   useEffect(() => {
     if (!expanded) return;
@@ -568,9 +574,13 @@ function ConnectionLanesBody({
           setLanes(payload.lanes);
           setLoadFailed(false);
           setNow(Date.now());
+          onLanesSettledRef.current?.(connectionId, payload.lanes.map((lane) => lane.sessionId));
         })
         .catch(() => {
-          if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) setLoadFailed(true);
+          if (!cancelled && generation === loadGeneration.current && !mutatingRef.current) {
+            setLoadFailed(true);
+            onLanesSettledRef.current?.(connectionId, []);
+          }
         });
     };
     load();
@@ -641,6 +651,7 @@ function ConnectionLanesBody({
       );
       setLanes(payload.lanes);
       setNow(Date.now());
+      onLanesSettledRef.current?.(connectionId, payload.lanes.map((item) => item.sessionId));
       if (action === 'reset') setNotice({ tone: 'done', text: t('bots.channels.lanes.resetDone', { lane: name }) });
     } catch {
       if (action === 'archive') {

@@ -3,6 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import type { BotImConnectionView, BotImPluginConnectionView } from '../../../../../../shared/botImConnection';
@@ -108,4 +109,148 @@ it('reports a failed read of the other computer’s channels instead of saying n
   expect(await screen.findByText('bots.channels.platform.telegram')).toBeTruthy();
   expect(screen.queryByText('bots.remoteSettings.loadFailed')).toBeNull();
   expect(list).toHaveBeenCalledTimes(2);
+});
+
+it('shows official Feishu channel sessions when no self-hosted connection exists and opens on click', async () => {
+  vi.stubGlobal('electronAPI', {
+    botImConnection: {
+      list: async () => ({ connections: [], pluginConnections: [] }),
+      onChanged: () => () => undefined,
+    },
+    ghosts: {
+      listSync: () => ({ ghosts: [] }),
+      onChanged: () => () => undefined,
+    },
+  });
+  const onSelectTask = vi.fn();
+  const channelTasks = [
+    {
+      session: {
+        id: 'official-feishu-1',
+        title: '飞书 · 企业版测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 8, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+  ] as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <BotPanelChannelsTab
+      botId="bot-1"
+      botName="Cindy"
+      channelTasks={channelTasks}
+      onSelectTask={onSelectTask}
+      onOpenSettings={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText('飞书 · 企业版测试群')).toBeTruthy();
+  expect(screen.queryByText('bots.workspace.channelsEmptyTitle')).toBeNull();
+  expect(screen.getByTestId('bot-glance-channel-group-feishu')).toBeTruthy();
+  fireEvent.click(screen.getByTestId('bot-glance-channel-session'));
+  expect(onSelectTask).toHaveBeenCalledWith('official-feishu-1', null);
+});
+
+it('deduplicates self-hosted connection lanes while keeping official channel sessions visible', async () => {
+  const selfHostedConnection: BotImConnectionView = {
+    id: 'conn-feishu',
+    botId: 'bot-1',
+    channel: 'feishu',
+    service: 'feishu',
+    createdAt: 1,
+    botContextId: 'cli_fixture',
+    status: { kind: 'connected', appId: 'cli_fixture' },
+    identity: { username: null, ownerUserId: 'ou_1' },
+  };
+  vi.stubGlobal('electronAPI', {
+    botImConnection: {
+      list: async () => ({ connections: [selfHostedConnection], pluginConnections: [] }),
+      listLanes: async () => ({
+        connectionId: 'conn-feishu',
+        lanes: [
+          {
+            sessionId: 'self-hosted-lane',
+            kind: 'group',
+            chatId: 'oc_self',
+            threadId: null,
+            name: '自建测试群',
+            state: 'idle',
+            lastActivityAt: Date.UTC(2026, 11, 27, 7, 0),
+            contextMessageCount: 3,
+          },
+        ],
+      }),
+      resetLane: vi.fn(),
+      onChanged: () => () => undefined,
+    },
+    ghosts: {
+      listSync: () => ({ ghosts: [] }),
+      onChanged: () => () => undefined,
+    },
+  });
+  const channelTasks = [
+    {
+      session: {
+        id: 'self-hosted-lane',
+        title: '自建测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 7, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+    {
+      session: {
+        id: 'official-feishu-2',
+        title: '官方企业版测试群',
+        status: 'active',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+      },
+      bucket: null,
+      status: null,
+      inboxSection: null,
+      attention: null,
+      unreadDone: false,
+      isRunning: false,
+      automatic: false,
+      activityAt: Date.UTC(2026, 11, 27, 8, 0),
+      workingPhase: null,
+      compactDetail: null,
+      startedAtMs: null,
+    },
+  ] as unknown as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem[];
+  render(
+    <ConfirmDialogProvider>
+      <BotPanelChannelsTab
+        botId="bot-1"
+        botName="Cindy"
+        channelTasks={channelTasks}
+        onSelectTask={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />
+    </ConfirmDialogProvider>,
+  );
+  expect(await screen.findByText('官方企业版测试群')).toBeTruthy();
+  expect(screen.getAllByTestId('bot-glance-channel-session')).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -29,9 +29,10 @@ import { teammateProjectSchedules, useTeammateAutomationToggle } from '@/feature
 import { botImConnectionApi, botImConnectionLanesSupported, useBotImConnections } from '@/features/bots/botImConnectionClient';
 import { ConnectionLanes } from '@/features/bots/BotChannelsPage';
 import { BotImPluginConnectionStatus } from '@/features/bots/BotImPluginConnectionStatus';
+import { BotRelativeTimestamp } from '@/features/bots/BotRelativeTimestamp';
 import { GhostPluginIcon } from '@/features/plugin/GhostPluginIcon';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
-import type { BotWorkspaceOutputFile } from '@/features/bots/useBotWorkspaceData';
+import type { BotWorkspaceOutputFile, BotWorkspaceTaskItem } from '@/features/bots/useBotWorkspaceData';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
 import type { TaskInboxSectionPreview } from '@/features/cc-agent/sidebar/TaskInboxSectionList';
 import { useSchedules } from '@/features/scheduler/hooks/useSchedules';
@@ -161,6 +162,27 @@ export function BotPanelAutomationsSection({
   );
 }
 
+const KNOWN_CHANNEL_PLATFORM_KEYS = new Set([
+  'telegram',
+  'feishu',
+  'lark',
+  'wecom',
+  'dingtalk',
+  'discord',
+  'imessage',
+]);
+
+function channelNameByKey(channel: string, t: (key: string) => string): string {
+  const normalized = channel.trim().toLowerCase();
+  if (KNOWN_CHANNEL_PLATFORM_KEYS.has(normalized)) {
+    return t(`bots.channels.platform.${normalized}`);
+  }
+  if (normalized === 'slack') return t('settings.imBot.apps.slack');
+  if (normalized === 'wechat') return t('settings.imBot.apps.wechat');
+  if (normalized === 'x') return t('settings.imBot.apps.x');
+  return channel.trim() || t('bots.channels.title');
+}
+
 function channelPlatformName(
   conn: BotImConnectionView,
   t: (key: string) => string,
@@ -175,12 +197,16 @@ export function BotPanelChannelsTab({
   botId,
   botName,
   canonicalSessionId,
+  channelTasks,
+  onSelectTask,
   onOpenSettings,
   target,
 }: {
   botId: string;
   botName: string;
   canonicalSessionId?: string | null;
+  channelTasks?: readonly BotWorkspaceTaskItem[];
+  onSelectTask?: (taskId: string, deviceId: string | null) => void;
   onOpenSettings: () => void;
   target?: BotSettingsTarget;
 }) {
@@ -196,6 +222,60 @@ export function BotPanelChannelsTab({
     () => (payload?.connections ?? []).filter((conn) => conn.botId === botId),
     [payload, botId],
   );
+  const [settledLanes, setSettledLanes] = useState<Record<string, readonly string[]>>({});
+  useEffect(() => {
+    setSettledLanes({});
+  }, [botId, target?.deviceId]);
+  const handleLanesSettled = useCallback((connectionId: string, sessionIds: readonly string[]) => {
+    setSettledLanes((previous) => {
+      const existing = previous[connectionId];
+      if (existing && existing.length === sessionIds.length && existing.every((id, index) => id === sessionIds[index])) {
+        return previous;
+      }
+      return { ...previous, [connectionId]: sessionIds };
+    });
+  }, []);
+
+  const unmappedChannelGroups = useMemo(() => {
+    const tasks = channelTasks ?? [];
+    if (tasks.length === 0) return [];
+    const coveredIds = new Set<string>();
+    for (const ids of Object.values(settledLanes)) {
+      for (const id of ids) coveredIds.add(id);
+    }
+    const pendingPlatforms = new Set<string>();
+    if (lanesSupported) {
+      for (const conn of connections) {
+        if (conn.botContextId && !(conn.id in settledLanes)) {
+          pendingPlatforms.add(conn.channel.toLowerCase());
+        }
+      }
+    }
+    const hasPendingPluginConnections =
+      lanesSupported && pluginConnections.some((conn) => !(conn.id in settledLanes));
+    const grouped = new Map<string, BotWorkspaceTaskItem[]>();
+    for (const item of tasks) {
+      if (coveredIds.has(item.session.id)) continue;
+      const channelKey = (item.session.companion?.channel ?? '').trim().toLowerCase() || 'other';
+      if (pendingPlatforms.has(channelKey)) continue;
+      if (hasPendingPluginConnections && !KNOWN_CHANNEL_PLATFORM_KEYS.has(channelKey)
+        && channelKey !== 'slack' && channelKey !== 'wechat' && channelKey !== 'x') {
+        continue;
+      }
+      const list = grouped.get(channelKey);
+      if (list) list.push(item);
+      else grouped.set(channelKey, [item]);
+    }
+    return [...grouped.entries()]
+      .map(([channel, items]) => ({
+        channel,
+        items: [...items].sort((a, b) => b.activityAt - a.activityAt),
+      }))
+      .sort((a, b) => (b.items[0]?.activityAt ?? 0) - (a.items[0]?.activityAt ?? 0));
+  }, [channelTasks, connections, lanesSupported, pluginConnections, settledLanes]);
+
+  const now = Date.now();
+  const hasAnyChannels = connections.length > 0 || pluginConnections.length > 0 || unmappedChannelGroups.length > 0;
 
   return (
     <div
@@ -227,7 +307,7 @@ export function BotPanelChannelsTab({
         <div className="flex items-center justify-center py-10">
           <Spinner size={16} className="text-[var(--text-tertiary)]" />
         </div>
-      ) : failed ? (
+      ) : failed && unmappedChannelGroups.length === 0 ? (
         <ErrorNotice
           role="alert"
           message={t('bots.remoteSettings.loadFailed')}
@@ -237,7 +317,7 @@ export function BotPanelChannelsTab({
             </Button>
           }
         />
-      ) : connections.length === 0 && pluginConnections.length === 0 ? (
+      ) : !hasAnyChannels ? (
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-5 text-center">
           <Radio size={18} className="mx-auto mb-2 text-[var(--text-tertiary)]" aria-hidden />
           <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -259,6 +339,17 @@ export function BotPanelChannelsTab({
         </div>
       ) : (
         <div className="flex flex-col gap-2">
+          {failed ? (
+            <ErrorNotice
+              role="alert"
+              message={t('bots.remoteSettings.loadFailed')}
+              actions={
+                <Button variant="secondary" size="sm" onClick={retry}>
+                  {t('bots.retry')}
+                </Button>
+              }
+            />
+          ) : null}
           {connections.map((conn) => {
             const connected = conn.status.kind === 'connected';
             const connecting = conn.status.kind === 'connecting';
@@ -308,6 +399,7 @@ export function BotPanelChannelsTab({
                     platform={name}
                     deviceId={target?.deviceId}
                     defaultExpanded
+                    onLanesSettled={handleLanesSettled}
                   />
                 ) : null}
               </div>
@@ -338,8 +430,65 @@ export function BotPanelChannelsTab({
                     platform={name}
                     pluginCanonicalSessionId={canonicalSessionId ?? null}
                     defaultExpanded
+                    onLanesSettled={handleLanesSettled}
                   />
                 ) : null}
+              </div>
+            );
+          })}
+          {unmappedChannelGroups.map((group) => {
+            const platformLabel = channelNameByKey(group.channel, t);
+            const anyRunning = group.items.some((item) => item.isRunning);
+            const anyError = group.items.some((item) => item.status === 'error');
+            return (
+              <div
+                key={`channel-group:${group.channel}`}
+                data-testid={`bot-glance-channel-group-${group.channel}`}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-2.5"
+              >
+                <div className="flex items-center gap-2">
+                  {anyError ? (
+                    <AttentionDot tone="error" />
+                  ) : anyRunning ? (
+                    <Spinner size={12} className="shrink-0 text-[var(--text-tertiary)]" aria-hidden />
+                  ) : null}
+                  <div className="min-w-0 flex-1 truncate text-13 font-medium leading-[1.45] text-[var(--text-primary)]">
+                    {platformLabel}
+                  </div>
+                  <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                    {group.items.length}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-col gap-0.5 border-t border-[var(--border-default)] pt-2">
+                  {group.items.map((item) => {
+                    const title = item.session.title?.trim() || platformLabel;
+                    return (
+                      <button
+                        key={`${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+                        type="button"
+                        data-testid="bot-glance-channel-session"
+                        onClick={() => onSelectTask?.(item.session.id, item.session.deviceLinkDeviceId ?? null)}
+                        className="-mx-2 flex min-h-8 w-[calc(100%+1rem)] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-12 leading-[1.45] text-[var(--text-primary)]" title={title}>
+                          {title}
+                        </span>
+                        {item.isRunning ? (
+                          <Spinner size={12} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+                        ) : item.status === 'error' ? (
+                          <AttentionDot tone="error" />
+                        ) : null}
+                        {item.activityAt > 0 ? (
+                          <BotRelativeTimestamp
+                            timestampAt={item.activityAt}
+                            now={now}
+                            className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]"
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             );
           })}
