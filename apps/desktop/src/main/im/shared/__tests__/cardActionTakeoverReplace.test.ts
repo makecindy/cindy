@@ -4,6 +4,7 @@ import type { ChannelIM, IMCardActionEvent } from '@cindy/im';
 import type { DesktopCcPrefs } from '../../index';
 
 const mocks = vi.hoisted(() => ({
+  isControlProjectRemoved: vi.fn(async (_directory: string) => false),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   bindingGet: vi.fn(),
   bindingAttach: vi.fn(),
@@ -61,6 +62,7 @@ vi.mock('../../../maker-host/model-route-guard-live', () => ({
 }));
 vi.mock('../../index', () => ({ getDesktopCcPrefs: mocks.getDesktopCcPrefs }));
 vi.mock('../controlProjects', () => ({
+  isControlProjectRemoved: mocks.isControlProjectRemoved,
   listProjectsForControl: vi.fn(async () => []),
   listSessionsForWorkspace: vi.fn(async () => []),
   readSessionTitle: vi.fn(async () => null),
@@ -1286,6 +1288,21 @@ describe('control:new 新建会话（非 threadScoped 分支 — feishu 实际�
     );
   });
 
+  it('卡片发出后项目被移除：不新建任务，卡片换成最新的项目列表', async () => {
+    const createSession = setupDesktopPrefs({
+      model: 'm', providerId: null, effort: 'high', permissionMode: 'auto', fastMode: false,
+    });
+    mocks.isControlProjectRemoved.mockResolvedValueOnce(true);
+    const im = makeIm();
+
+    await pressControlNew(im);
+
+    expect(mocks.isControlProjectRemoved).toHaveBeenLastCalledWith('E:/Cindy/cindy');
+    expect(createSession).not.toHaveBeenCalled();
+    expect(im.updateInteractiveCard).toHaveBeenCalledTimes(1);
+    expect(im.updateInteractiveCard).toHaveBeenCalledWith('ctr-new', expect.anything());
+  });
+
   it('feishu 私聊 /ctr：权限档保持 desktop 偏好', async () => {
     const createSession = setupDesktopPrefs({
       model: 'deepseek-v4-pro',
@@ -1382,7 +1399,7 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       },
     } as unknown as IMCardActionEvent);
 
-    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER);
+    expect(mocks.listPluginEngineViewsForAdmission).toHaveBeenCalledWith(PLUGIN_PROVIDER, 'gemini-4-neon');
     expect(mocks.updateModelEffort).not.toHaveBeenCalled();
     expect(live.setModel).not.toHaveBeenCalled();
     expect(mocks.markManualOverride).not.toHaveBeenCalled();

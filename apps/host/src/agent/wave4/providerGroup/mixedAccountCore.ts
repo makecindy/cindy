@@ -12,7 +12,7 @@ import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS } from '../../../../../desktop/src/m
 import { applyRouteWeightStep, fiveHourTightFor, pickRouteMember, routeMembersFull, routeSchedulingCandidates,
   type RouteWeightStep, type SchedulableMember } from '../../../../../desktop/src/main/provider-group/scheduler.js';
 import { providerGroupMemberUsageState } from '../../../../../desktop/src/main/provider-group/usage.js';
-import { apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
+import { apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolDispatchOrder } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { apiKeyEngineModel } from '../../../../../desktop/src/main/subscription-accounts/apiKeyModel.js';
 import type { LegacyCodexAccountRunOptions } from '../../../../../desktop/src/main/subscription-accounts/legacyAccountAccessCore.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, readProviderStrategy, resolveSubscriptionPoolProvider,
@@ -813,8 +813,45 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     return lease(request, selected, pinned, check);
   };
 
+  const canSwitchAccount = async (providerId: string, hostSessionId: string, model: string, check: Check): Promise<boolean> => {
+    try {
+      live();
+      check();
+      const ref = resolveSubscriptionPoolProvider(providerId);
+      if (!ref || ref.kind !== 'openai') return false;
+      const pool = readPool('openai');
+      if (!pool || (pool.disconnected === true && ref.providerId === 'openai')) return false;
+      const key = `task:${hostSessionId}`;
+      const readBound = () => readAccountBinding(key, 'openai')?.accountId ?? pinnedOwnAccount(ref);
+      const boundId = readBound();
+      if (!boundId) return false;
+      const destination = accountProviderId('openai', boundId);
+      if (destination !== ref.providerId) return false;
+      const request = prepare(providerId, model, [key], {
+        includeApiKeys: true,
+        agent: model.startsWith('chatgpt/') ? 'pi' : 'codex',
+        remote: true,
+        ownComputer: false,
+        resuming: false,
+        exclude: new Set([boundId]),
+      });
+      const admits = () => accountProviderId('openai', boundId) === destination
+        && (!apiKeyPoolMembers(destination).length || apiKeyPoolAllowsAutoSwitch(destination))
+        && routeAdmits(request, destination, model) && routeAdmits(request, request.ref.providerId, model);
+      if (!admits()) return false;
+      const facts = await readFacts(request, () => { live(); check(); });
+      live();
+      check();
+      if (readBound() !== boundId || !admits()) return false;
+      return plan(request, facts).pick().selected !== boundId;
+    } catch {
+      return false;
+    }
+  };
+
   return {
     acquire,
+    canSwitchAccount,
     readSubscriptionPoolScheduling: (async (providerId, model, options = {}) => {
       live();
       if (options.capability || resolveSubscriptionPoolProvider(providerId)?.kind !== kind || !readPool(kind)) return null;

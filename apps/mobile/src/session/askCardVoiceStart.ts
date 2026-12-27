@@ -95,8 +95,10 @@ export async function startAskCardDictation(input: {
     input.signal?.removeEventListener('abort', forwardAbort);
   }
 
-  void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
-  await hydrateMobileSpokenLocale();
+  await Promise.all([
+    hydrateMobileVoiceInteractionSounds().catch(() => undefined),
+    hydrateMobileSpokenLocale(),
+  ]);
   const deviceLanguageTag = getLocales()[0]?.languageTag;
   const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({
     appLanguage: i18n.language,

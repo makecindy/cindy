@@ -752,7 +752,7 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
   taskAccount: readDesktopModelGroupTaskAccount,
   pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
-  refreshPluginEngineModels: (providerId) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId),
+  refreshPluginEngineModels: (providerId, model) => pluginEnginesIpc.refreshPluginEngineModelsForAdmission(providerId, model),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);

@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy could not verify the profile folder or background service. Keep the files, check the profile location and send the code below to support.",
     "HOST_OFFLINE": "Cindy could not connect to its background service. Start the service on this computer, then open Cindy.",
     "HOST_BUSY": "The Cindy background service is starting or busy. Try again shortly. If it still does not respond, send the code below to support.",
-    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files."
+    "HANDOVER_PENDING": "Profile handover is incomplete. Start the same or a newer version of the Cindy background service to resume. Do not downgrade or manually delete files.",
+    "ROUTINES_WAITING": "Some Buddies still have older routines that were not converted to automations, so Cindy has not switched to its background service. Your routines and data are unchanged. Reopen Cindy to try again. If this message returns, send the Buddy names below to support."
   },
   "antigravityVerification": {
     "title": "Verify your Google account",
@@ -666,7 +667,17 @@
       "loadFailed": "Could not load model access. Reopen these settings.",
       "saveFailed": "Could not save model access. Try again.",
       "needsUpdate": "Update Cindy on the provider’s computer to manage model access.",
-      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here."
+      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here.",
+      "shareReserve": {
+        "title": "Minimum quota reserve for remote & sharing",
+        "followRouting": "Follow Smart routing",
+        "followRoutingValue": "Follow Smart routing · {{percent}}%",
+        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). Direct local use is unaffected.",
+        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). Direct local use is unaffected.",
+        "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
+        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). Direct local use is unaffected.",
+        "presetsAria": "Share quota reserve presets"
+      }
     },
     "entry": {
       "label": "Remote & Sharing",
@@ -1487,7 +1498,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnecting…",
     "connectionTimeout": "Connection timed out. Check your network and that the computer is online, then reconnect.",
-    "lockScreenServiceRequired": "The Windows computer is locked and Lock screen control is not enabled (it needs to be re-authorized after Cindy updates or restarts). Unlock the computer first, then re-authorize Lock screen control in Cindy under Settings → Remote Connection → Remote desktop and reconnect.",
+    "lockScreenServiceRequired": "Can’t control this Windows computer right now. Try reconnecting. If the computer is locked, unlock it or check the Lock screen control permission in Cindy on that computer under Settings → Remote Connection → Remote desktop.",
     "connectionBusy": "Another device is connected to this remote desktop. Exit remote desktop on that device, then try connecting again.",
     "takeoverConnection": "Take over connection",
     "connectionBusyTakeover": "Another device is connected to this desktop. Taking over will disconnect that device.",
@@ -6593,7 +6604,7 @@
       },
       "tidy": {
         "label": "Memory & skill tidying",
-        "description": "Periodically deduplicates and compacts buddies' memories and skills in the background. Runs only when there is enough new activity, costs nothing when idle, and leaves no lingering session.",
+        "description": "When enough activity builds up, a model tidies buddies’ memories and skills in the background. With a cloud model, recent conversation content may go to the provider. Tidying may use quota even if nothing changes, and charges may apply.",
         "cadenceLabel": "Tidying cadence",
         "cadences": {
           "weekly": "Weekly",
@@ -6606,7 +6617,7 @@
         "toast": {
           "cadenceSaved": "Tidying cadence updated",
           "cadenceFailed": "Failed to update tidying cadence",
-          "updated": "Tidying finished ({{count}} updated)",
+          "updated": "Tidying finished ({{count}} in scope)",
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"
@@ -8010,7 +8021,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projects and models",
-          "workspacesCardDescription": "Shared by every official bot. Projects come from your sidebar — create, rename, or remove them there. Changes made with /model in a chat show up here too.",
+          "workspacesCardDescription": "Shared by every official bot. Projects come from your sidebar — create or rename them there. Removing one here leaves the sidebar unchanged. Changes made with /model in a chat show up here too.",
           "workspacesBoundCount_one": "{{count}} project",
           "workspacesBoundCount_other": "{{count}} projects",
           "aliasPlaceholder": "Alias, e.g. my-server",
@@ -8023,7 +8034,26 @@
           "defaultProjectFullAccessWarning": "The default project “{{name}}” has Full access: an @mention from any group runs with full access inside it.",
           "sharedSettingsPointer": "Projects, models and permissions are shared by all official bots.",
           "sharedSettingsPointerAction": "Open settings",
-          "workspacesCardDescriptionWithPlugins": "Shared by every official bot and IM plugin. Projects come from your sidebar — create, rename, or remove them there. Changes made with /model in a chat show up here too. Models and permissions changed for a single chat in a plugin are not affected."
+          "workspacesCardDescriptionWithPlugins": "Shared by every official bot and IM plugin. Projects come from your sidebar — create or rename them there. Removing one here leaves the sidebar unchanged. Changes made with /model in a chat show up here too. Models and permissions changed for a single chat in a plugin are not affected."
+        },
+        "removeProject": {
+          "confirm": "Remove",
+          "cancel": "Cancel",
+          "aria": "Remove {{name}} from IM",
+          "title": "Remove “{{name}}” from IM?",
+          "description": "You can no longer pick it for new sessions in messaging apps. Its files, sessions and sidebar project all stay, and you can add it back anytime.",
+          "descriptionBuddy": "You can no longer pick it for new sessions in messaging apps. The buddy’s own sessions and automations keep running, its files stay, and you can add it back anytime.",
+          "effectDefault": "This is the default project. After removal, the default becomes “{{chat}}”.",
+          "effectChosen": "Chosen for {{places}}. New sessions there will no longer use it until you add it back.",
+          "effectChosenMore": "Chosen for {{places}} and {{count}} more. New sessions there will no longer use it until you add it back.",
+          "effectTasks_one": "{{count}} official bot session is in this project. It stays, but new messages will not continue it.",
+          "effectTasks_other": "{{count}} official bot sessions are in this project. They stay, but new messages will not continue them.",
+          "effectChats": "Chats that picked it in an official bot or IM plugin need to choose a project again.",
+          "ownBot": "your {{app}} bot",
+          "unnamedChat": "Unnamed chat",
+          "removedTitle": "Removed projects",
+          "restore": "Add back",
+          "restoreAria": "Add {{name}} back"
         },
         "binding": {
           "copyLink": "Copy link",
@@ -8042,7 +8072,8 @@
           "saveFailed": "Failed to save",
           "toggleFailed": "Failed to toggle",
           "actionFailed": "Operation failed",
-          "addProjectFailed": "Failed to add project"
+          "addProjectFailed": "Failed to add project",
+          "removeProjectFailed": "Failed to remove the project"
         },
         "loginRequired": "Sign in to your {{appName}} account first; the connection resumes automatically after login.",
         "standbyHint": "Another Cindy instance on this computer is using the Slack connection. Close it, then turn this switch back on to take over.",
@@ -13411,6 +13442,10 @@
     "completeSignIn": "Complete sign-in",
     "preparing": "Connecting to sign-in",
     "preparingSubtitle": "Loading the methods available for this region",
+    "localBlocked": "Local data unavailable",
+    "stalledInstance": "Another copy of Cindy is using local data and may have stopped responding. Quit that copy before continuing.",
+    "quitOtherInstance": "Quit the other copy of Cindy using this data, then retry.",
+    "localRetry": "Try again shortly to access your local data.",
     "recoveringTitle": "Restoring sign-in",
     "recoveringSubtitle": "Your saved sign-in is kept and will resume automatically once connected",
     "signInAnotherWay": "Use another account",
@@ -15128,6 +15163,7 @@
       "doneCount_other": "{{count}} done",
       "recentTasks": "Recent sessions",
       "silentTasks": "Silent sessions",
+      "channelSessions": "Channel sessions",
       "activeTasksHint": "Viewing results does not complete a session.",
       "unread": "Unread result",
       "outputs": "Outputs",
@@ -15690,6 +15726,7 @@
       "mention": {
         "all": "Everyone",
         "allHint": "People only",
+        "peopleOnlyNotice": "@Everyone only notifies people. Use @All buddies to wake all buddies.",
         "label": "Mention a buddy",
         "allBots": "All buddies",
         "groupBuddyTag": "Group buddy",
@@ -16012,6 +16049,8 @@
         "threadRecent": "Recent messages in the thread",
         "threadNew": "New messages in the thread",
         "replyingTo": "Replying to “{{name}}”: {{text}}",
+        "skippedEmptyFile": "Skipped empty file",
+        "skippedOversizedFile": "Skipped file over the size limit",
         "filesUnavailable": "Some links point to folders, empty files, or files that are no longer there. These items were left out of the attachments.",
         "filesOutsideWorkingDir": "Files outside the working directory were not attached.",
         "modelFallback": "The default model isn't set or can't be used, so Cindy switched to {{model}} on the execution computer.",
@@ -16804,6 +16843,7 @@
       "permissionDenied": "Permission to read or save this item is missing. Fix permissions, then retry.",
       "setupDeferred": "Continue sign-in and verification in the buddy chat.",
       "automationInvalid": "The automation definition could not be converted; it was not created.",
+      "backgroundServiceUnsupported": "Not available yet in background service mode: importing buddies from other apps",
       "itemFailed": "This item is unfinished. Retry or view import details.",
       "chatPartial": "Your buddy is created, but some content was not fully saved. The items below still need attention; other content and chat remain available.",
       "imBotOwnerMissing": "No owner user ID was found. Finish connecting this bot on the buddy’s Messaging platforms page.",
@@ -16905,6 +16945,7 @@
       "switchDescription": "From now on {{name}} runs on “{{device}}”, and the chat history comes along. Working directories, connections and local files stay on the computer they are on.",
       "switchAction": "Move to “{{device}}”",
       "switched": "{{name}} now runs on “{{device}}”",
+      "taskListAfterSwitch": "Changing the main computer doesn’t move sessions in the sidebar. To refresh the previous computer’s session list, you still need to connect to it.",
       "operationResultUnknown": "The result could not be confirmed. Refresh the buddy’s status before trying again.",
       "switchConflict": "{{name}}’s main computer has already changed, so it wasn’t moved",
       "switchOffline": "Couldn’t connect. {{name}}’s main computer hasn’t changed",
@@ -17043,6 +17084,8 @@
       "feishuReply": {
         "reactions": "Emoji reactions",
         "reactionsHint": "Automatically react to incoming messages with an emoji.",
+        "directTopics": "Direct message threads",
+        "directTopicsHint": "Start a separate thread for each new direct message. Reply in a thread to continue that conversation.",
         "progressCard": "Progress card",
         "progressCardHint": "Turn off to hide progress. Replies are usually sent in a new message after the work is finished. Before asking a question or requesting confirmation, some of the reply text may still be sent.",
         "saveFailed": "Couldn’t save. Try again."
@@ -17815,7 +17858,9 @@
           "formDone": "Done",
           "formSubmit": "Send answer",
           "thinking": "Thinking…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image wasn't sent (over the per-message limit, unreadable, or failed to upload/send).",
+          "imagesUndelivered_other": "⚠️ {{count}} images weren't sent (over the per-message limit, unreadable, or failed to upload/send)."
         },
         "common": {
           "cardExpired": "This card has expired",
@@ -20547,6 +20592,7 @@
       "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
+      "codexCompactProxyLimit": "The Codex compaction request ({{observed}} bytes) exceeded the local proxy limit ({{limit}} bytes). When you continue, Cindy will rebuild the context from saved history.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
@@ -20574,6 +20620,9 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
+      "targetModelWindowUnverified": "Cindy couldn’t verify the target model’s context window. Select the previous model or one with a verified context window, then retry sending.",
+      "remoteModelCatalogStale": "The remote model catalog is out of date. Select the previous model or wait for the catalog to refresh, then retry sending.",
+      "remoteModelCatalogUnchecked": "Cindy couldn’t check the remote model catalog. Select the previous model or one with a verified context window, then retry sending.",
       "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "modelToolsUnsupported": "This model can’t call tools. Switch to a model that supports tool calls and try again.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
@@ -25285,6 +25334,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Send feedback to the {{appName}} team. The agent helps clarify the details and files a GitHub issue only after you confirm. Usage: /issue [initial description]",
     "buddyNewHint": "In buddy settings, use “{{restart}}” to rebuild the working context and keep your message history. For a separate discussion, choose “{{startTopic}}” from a message’s actions.",
     "viewSkillDetails": "View skill details",
     "projectSkillNotLoaded": "This Pi session hasn't loaded this project Skill. New sessions will automatically try to load it.",
@@ -26088,6 +26138,8 @@
       "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
+      "scheduleBoundModelOtherDevice": "The model chosen for this automation is on a different device from its linked session. Choose a model on the session’s device",
+      "scheduleBoundModelPluginCompanion": "This buddy runs on a plugin engine, so its automations can only use the buddy’s own model. Clear the model chosen for this automation",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
       "scheduleBoundModelSelectionUnsupported": "This device cannot override the model, provider, or reasoning settings of a scheduled task linked to an existing session yet.",
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
@@ -28672,6 +28724,7 @@
     "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
     "openOnPluginComputer": "Open this page on the computer running this plugin.",
+    "remoteDeviceUnsupported": "Opening this here isn’t supported yet.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
     "pendingApprovals": "{{count}} pending approvals",
@@ -29952,6 +30005,7 @@
       "deleteMergedRouteConfirmDescription": "Sessions already started are not affected.",
       "delete": "Delete",
       "cancel": "Cancel",
+      "saveConflict": "Smart routing changed elsewhere. Your changes weren’t saved. Review the latest settings and try again.",
       "saveFailed": "Could not save. Try again.",
       "exceptions": {
         "title": "Exceptions",
@@ -30765,8 +30819,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",

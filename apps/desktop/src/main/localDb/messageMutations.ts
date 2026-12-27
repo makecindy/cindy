@@ -6,6 +6,7 @@ import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { trackShownCardWrite } from '../git-context/shownCards.js';
 
 export async function writeWindowMessageAgentMeta(
   client: DbClient,
@@ -40,8 +41,21 @@ export async function writeMessageContentRow(
   assertCommit?: () => void,
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
 ): Promise<typeof messages.$inferSelect | undefined> {
-  const db = client.drizzle;
   const serialized = safeStringify(content);
+  return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
+    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor));
+}
+
+async function writeSerializedContentRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  serialized: string,
+  autoReviewAnswer: { text: string; acceptedAt: number; replyClientId?: string } | undefined,
+  assertCommit: (() => void) | undefined,
+  remoteReadCursor: { runId: string; offset: number; projectionIndex?: number } | undefined,
+): Promise<typeof messages.$inferSelect | undefined> {
+  const db = client.drizzle;
   if (remoteReadCursor !== undefined) {
     const update = drizzleForWrite(client, assertCommit).update(messages)
       .set({
