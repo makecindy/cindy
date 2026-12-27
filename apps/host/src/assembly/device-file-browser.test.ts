@@ -1255,3 +1255,110 @@ test('a real phone link reads, is refused while held, receives changes and relea
   resume();
   await until(() => remote.removed.length === 1);
 });
+
+test('dispose during watch startup skips post-dispose visibility scan and opens no directory handle', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { files } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  const origStat = fs.promises.stat;
+  const origRealpath = fs.promises.realpath;
+  const statStarted = Promise.withResolvers<void>();
+  const releaseStat = Promise.withResolvers<void>();
+  const statSettled = Promise.withResolvers<void>();
+  let intercepted = false;
+  let realpathCallsAfterDispose = 0;
+  let disposed = false;
+  fs.promises.stat = (async (...args: Parameters<typeof origStat>) => {
+    if (!intercepted && path.resolve(String(args[0])) === path.resolve(w.repo)) {
+      intercepted = true;
+      statStarted.resolve();
+      await releaseStat.promise;
+      try {
+        return await origStat(...args);
+      } finally {
+        statSettled.resolve();
+      }
+    }
+    return origStat(...args);
+  }) as never;
+  fs.promises.realpath = (async (...args: Parameters<typeof origRealpath>) => {
+    if (disposed && path.resolve(String(args[0])) === path.resolve(w.repo)) {
+      realpathCallsAfterDispose += 1;
+    }
+    return origRealpath(...args);
+  }) as never;
+  syncBuiltinESMExports();
+  try {
+    subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
+    await statStarted.promise;
+    disposed = true;
+    files.dispose();
+    releaseStat.resolve();
+    await statSettled.promise;
+    for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(realpathCallsAfterDispose, 0);
+    assert.equal(watchers.length, 0);
+    assert.equal(files.watching(), 0);
+  } finally {
+    releaseStat.resolve();
+    fs.promises.stat = origStat;
+    fs.promises.realpath = origRealpath;
+    syncBuiltinESMExports();
+  }
+});
+
+test('dispose while a watch batch awaits visibility skips queued follow-up scans and emits nothing', async t => {
+  const w = setup(t);
+  const watchers = fakeWatch(t);
+  const { files, pushes } = routed(t, w);
+  t.after(() => subscriptions.clearAll());
+  subscriptions.subscribe('phone', [fsWatchTopic(w.repo)]);
+  await until(() => watchers.length === 1);
+  let drizzleReads = 0;
+  setCurrentDbClient({
+    get drizzle() {
+      drizzleReads += 1;
+      return w.db.drizzle;
+    },
+  } as never, 'A');
+  watchers[0].change('note.txt');
+  await until(() => pushes.length === 1);
+  const readsPerBatch = drizzleReads;
+  assert.ok(readsPerBatch > 0);
+  drizzleReads = 0;
+  pushes.length = 0;
+
+  const origRealpath = fs.promises.realpath;
+  const firstScanEntered = Promise.withResolvers<void>();
+  const releaseFirstScan = Promise.withResolvers<void>();
+  let pausedOnce = false;
+  fs.promises.realpath = (async (...args: Parameters<typeof origRealpath>) => {
+    if (!pausedOnce && path.resolve(String(args[0])) === path.resolve(w.repo)) {
+      pausedOnce = true;
+      firstScanEntered.resolve();
+      await releaseFirstScan.promise;
+    }
+    return origRealpath(...args);
+  }) as never;
+  syncBuiltinESMExports();
+  try {
+    watchers[0].change('note.txt');
+    await firstScanEntered.promise;
+    watchers[0].change('second.txt');
+    // real-wait: 等待 WorkdirWatchManager 50ms 合并定时器把第二批变更推入 send 队列
+    await new Promise(resolve => setTimeout(resolve, 90));
+    files.dispose();
+    releaseFirstScan.resolve();
+    await until(() => drizzleReads >= readsPerBatch);
+    for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(watchers[0].closed, true);
+    assert.equal(drizzleReads, readsPerBatch);
+    assert.equal(pushes.length, 0);
+  } finally {
+    releaseFirstScan.resolve();
+    setCurrentDbClient(w.db, 'A');
+    fs.promises.realpath = origRealpath;
+    syncBuiltinESMExports();
+  }
+});

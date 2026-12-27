@@ -843,6 +843,42 @@ describe('file-browser device-op', () => {
     }
   });
 
+  it('watch: release while local watch start is in flight immediately stops the manager', async () => {
+    let resolveStart!: () => void;
+    const pendingStart = new Promise<void>((resolve) => {
+      resolveStart = resolve;
+    });
+    const managers: WorkdirWatchManager[] = [];
+    const startSpy = vi.spyOn(WorkdirWatchManager.prototype, 'start').mockImplementation(function (
+      this: WorkdirWatchManager,
+    ) {
+      managers.push(this);
+      return pendingStart;
+    });
+    const stopSpy = vi
+      .spyOn(WorkdirWatchManager.prototype, 'stop')
+      .mockImplementation(() => undefined);
+
+    try {
+      const starting = onFsWatchSubscribed(workdir);
+      await vi.waitFor(() => {
+        expect(startSpy).toHaveBeenCalledTimes(1);
+      });
+
+      onFsWatchReleased(workdir);
+      expect(stopSpy).toHaveBeenCalledWith(workdir);
+      expect(stopSpy.mock.instances).toContain(managers[0]);
+
+      resolveStart();
+      await starting;
+    } finally {
+      resolveStart();
+      onFsWatchReleased(workdir);
+      startSpy.mockRestore();
+      stopSpy.mockRestore();
+    }
+  });
+
   it('watch: owner change during SSH start discards stale owner and rebuilds', async () => {
     const sshWorkdir = '/remote/home/user/owner-race-watch';
     guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
