@@ -198,21 +198,28 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
 
   it('大量文件参数共用一次解析上限，超出后送审', () => {
     for (let index = 0; index < 40; index += 1) link(`r${index + 1}/r${index + 1}`, work, `r${index}`);
-    const started = performance.now();
     expect(command(`cat ${Array(1_000).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
-    const names = Array.from({ length: 3_000 }, (_, index) => `absent-${index}/file.txt`).join(' ');
+    const names = Array.from({ length: 100 }, (_, index) => `r0/${index}`).join(' ');
     expect(command(`cat ${names} memo.txt`)).toHaveLength(1);
     expect(command(`cat memo.txt ${names}`)).toHaveLength(2);
-    expect(performance.now() - started).toBeLessThan(3_000);
   });
 
-  it('花括号展开过多时送审，不报错也不漏掉其他参数', () => {
+  it('花括号展开过多时送审，不漏掉其他参数', () => {
     const wide = `{${Array.from({ length: 70 }, (_, index) => `a${index}`).join(',')},credential.txt}`;
-    for (const operand of [wide, '{a,b}'.repeat(10_000), '{a,'.repeat(10_000)]) {
+    for (const operand of [wide, '{a,b}'.repeat(600), '{a,'.repeat(600)]) {
       expect(command(`cat ${operand}`)).toHaveLength(1);
       expect(command(`cat ${operand} memo.txt`)).toContain(outside);
     }
     expect(command(`jq '{a: ${'{b: .c},'.repeat(20)}}' readme.txt`)).toEqual([]);
+  });
+
+  it('超出静态审核长度的命令不再解析，仍会送审', () => {
+    const long = `echo '${'$('.repeat(25_000)}'; cat memo.txt`;
+    const started = performance.now();
+    expect(command(long)).toEqual([]);
+    expect(command(long, { blockedPath: outside })).toEqual([outside]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(reviewAction({ kind: 'exec', command: long }, [work])).toBe('prompt');
   });
 
   it('有实际位置证据时逐次送审', () => {

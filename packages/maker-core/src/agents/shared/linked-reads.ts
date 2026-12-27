@@ -2,7 +2,13 @@ import { existsSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import nodePath from 'node:path';
 
-import { expandBraceAlternatives, shellCommandReadsCredentials, type LinkedRead, type ReviewableAction } from './auto-review.js';
+import {
+  expandBraceAlternatives,
+  MAX_AUTO_REVIEW_STATIC_TEXT_CHARS,
+  shellCommandReadsCredentials,
+  type LinkedRead,
+  type ReviewableAction,
+} from './auto-review.js';
 import { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
 const MAX_LOCATION_STEPS = 256;
@@ -188,10 +194,11 @@ export function findLinkedReads(action: ReviewableAction, ctx: LinkedReadContext
     const read = hostLinkedRead(requested, lexical, blockedPath ?? locator.locate(lexical) ?? null, roots);
     return read ? [read] : [];
   }
-  const reads = commandLinkedReads(requested, ctx, roots, locator);
+  const inspectable = requested.length <= MAX_AUTO_REVIEW_STATIC_TEXT_CHARS;
+  const reads = inspectable ? commandLinkedReads(requested, ctx, roots, locator) : [];
   if (!blockedPath || reads.some((read) => read.resolvedPath === blockedPath)) return reads;
   return locationNeedsReview(blockedPath, roots.map((root) => root.actual), nodePath)
-    && !commandStatesLocation(requested, blockedPath, ctx, locator)
+    && !(inspectable ? commandStatesLocation(requested, blockedPath, ctx, locator) : requested.includes(blockedPath))
     ? [...reads, { resolvedPath: blockedPath }]
     : reads;
 }
