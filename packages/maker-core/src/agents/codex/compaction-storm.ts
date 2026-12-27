@@ -7,10 +7,27 @@ export const COMPACTION_STORM_MAX_SKIPPED_USAGE = 5;
 export const COMPACTION_STORM_CLEARLY_BELOW_WINDOW_RATIO = 0.8;
 
 const COMPACTION_STORM_PRODUCTIVE_MAX_GROWTH_RATIO = 1.5;
+const BRIEF_COMPACTION_MAX_MS = 1_000;
+const BRIEF_COMPACTION_WINDOW_RATIO = 0.95;
+const BRIEF_COMPACTION_MAX_GROWTH_RATIO = 1.05;
 
 export interface CompactionStormUsageEvidence {
   reportedContextWindow?: number | null;
   outputTokens?: number;
+}
+
+interface CompactionBoundaryEvidence {
+  durationMs?: number;
+  autoCompactLimit?: number;
+  modelSwitch?: { previousWindow: number | null } | null;
+}
+
+function briefCompactionLimit(window: number | null, evidence: CompactionBoundaryEvidence): number {
+  const { durationMs, autoCompactLimit, modelSwitch } = evidence;
+  if (window === null || durationMs === undefined || !Number.isSafeInteger(durationMs)
+    || durationMs <= 0 || durationMs > BRIEF_COMPACTION_MAX_MS) return 0;
+  if (modelSwitch && (modelSwitch.previousWindow === null || modelSwitch.previousWindow === window)) return 0;
+  return Math.min(window * BRIEF_COMPACTION_WINDOW_RATIO, autoCompactLimit ?? Infinity);
 }
 
 function validReportedWindow(value: number | null | undefined): number | null {
@@ -28,17 +45,19 @@ export interface CompactionStormDecision {
 export class CompactionStormTracker {
   private lastUsageTokens: number | null = null;
   private lastUsageWindow: number | null = null;
-  private pendingPre: number | null = null;
-  private pendingPreWindow: number | null = null;
-  private awaitingPost = false;
-  private skippedSinceCompaction = 0;
+  private pending: {
+    pre: number;
+    preWindow: number | null;
+    briefLimit: number;
+    hasNewToolWork: boolean;
+    outputTokens: number;
+    skipped: number;
+  } | null = null;
   private ineffectiveCount = 0;
   private firstIneffectiveAt = 0;
   private segmentToolSignatures = new Set<string>();
   private seenToolSignatures = new Set<string>();
   private segmentOutputTokens = 0;
-  private pendingHasNewToolWork = false;
-  private pendingOutputTokens = 0;
 
   noteToolCompletion(signature: string): void {
     const trimmed = typeof signature === 'string' ? signature.trim() : '';
@@ -46,14 +65,16 @@ export class CompactionStormTracker {
     this.segmentToolSignatures.add(trimmed);
   }
 
-  noteCompaction(): void {
-    this.pendingPre = this.lastUsageTokens;
-    this.pendingPreWindow = this.lastUsageWindow;
-    this.awaitingPost = true;
-    this.skippedSinceCompaction = 0;
-    this.pendingHasNewToolWork = [...this.segmentToolSignatures]
-      .some((signature) => !this.seenToolSignatures.has(signature));
-    this.pendingOutputTokens = this.segmentOutputTokens;
+  noteCompaction(evidence: CompactionBoundaryEvidence = {}): void {
+    this.pending = this.lastUsageTokens === null ? null : {
+      pre: this.lastUsageTokens,
+      preWindow: this.lastUsageWindow,
+      briefLimit: briefCompactionLimit(this.lastUsageWindow, evidence),
+      hasNewToolWork: [...this.segmentToolSignatures]
+        .some((signature) => !this.seenToolSignatures.has(signature)),
+      outputTokens: this.segmentOutputTokens,
+      skipped: 0,
+    };
     for (const signature of this.segmentToolSignatures) {
       this.seenToolSignatures.add(signature);
     }
@@ -68,15 +89,8 @@ export class CompactionStormTracker {
   ): CompactionStormDecision | null {
     const valid = Number.isFinite(contextTokens) && contextTokens > 0;
     if (!valid) {
-      if (this.awaitingPost) {
-        this.skippedSinceCompaction += 1;
-        if (this.skippedSinceCompaction > COMPACTION_STORM_MAX_SKIPPED_USAGE) {
-          this.awaitingPost = false;
-          this.pendingPre = null;
-          this.pendingPreWindow = null;
-          this.pendingHasNewToolWork = false;
-          this.pendingOutputTokens = 0;
-        }
+      if (this.pending && ++this.pending.skipped > COMPACTION_STORM_MAX_SKIPPED_USAGE) {
+        this.pending = null;
       }
       return null;
     }
@@ -87,40 +101,24 @@ export class CompactionStormTracker {
       ? evidence.outputTokens
       : 0;
 
-    if (!this.awaitingPost) {
-      this.lastUsageTokens = contextTokens;
-      this.lastUsageWindow = reportedWindow;
-      this.segmentOutputTokens += outputTokens;
-      return null;
-    }
-
-    this.awaitingPost = false;
-    const pre = this.pendingPre;
-    const preWindow = this.pendingPreWindow;
-    const hasNewToolWork = this.pendingHasNewToolWork;
-    const segmentOutputTokens = this.pendingOutputTokens;
-    this.pendingPre = null;
-    this.pendingPreWindow = null;
-    this.pendingHasNewToolWork = false;
-    this.pendingOutputTokens = 0;
+    const pending = this.pending;
+    this.pending = null;
     this.lastUsageTokens = contextTokens;
     this.lastUsageWindow = reportedWindow;
     this.segmentOutputTokens += outputTokens;
-    if (pre === null || pre <= 0) return null;
+    if (!pending) return null;
+    const { pre, preWindow, briefLimit } = pending;
 
     const effective = contextTokens < pre * COMPACTION_STORM_EFFECTIVE_DROP_RATIO;
-    if (effective) {
-      this.ineffectiveCount = 0;
-      this.firstIneffectiveAt = 0;
-      return null;
-    }
-
     const postWindow = reportedWindow;
     const clearlyBelowWindow = preWindow !== null && postWindow !== null
       && pre <= preWindow * COMPACTION_STORM_CLEARLY_BELOW_WINDOW_RATIO
       && contextTokens <= postWindow * COMPACTION_STORM_CLEARLY_BELOW_WINDOW_RATIO;
-    const slightGrowth = contextTokens <= pre * COMPACTION_STORM_PRODUCTIVE_MAX_GROWTH_RATIO;
-    if (clearlyBelowWindow && slightGrowth && hasNewToolWork && segmentOutputTokens > 0) {
+    const briefWithHeadroom = preWindow === postWindow && pre < briefLimit && contextTokens < briefLimit
+      && contextTokens <= pre * BRIEF_COMPACTION_MAX_GROWTH_RATIO;
+    const normalHeadroom = clearlyBelowWindow && contextTokens <= pre * COMPACTION_STORM_PRODUCTIVE_MAX_GROWTH_RATIO;
+    const productive = pending.hasNewToolWork && pending.outputTokens > 0 && (briefWithHeadroom || normalHeadroom);
+    if (effective || productive) {
       this.ineffectiveCount = 0;
       this.firstIneffectiveAt = 0;
       return null;
@@ -140,17 +138,12 @@ export class CompactionStormTracker {
   reset(): void {
     this.lastUsageTokens = null;
     this.lastUsageWindow = null;
-    this.pendingPre = null;
-    this.pendingPreWindow = null;
-    this.awaitingPost = false;
-    this.skippedSinceCompaction = 0;
+    this.pending = null;
     this.ineffectiveCount = 0;
     this.firstIneffectiveAt = 0;
     this.segmentToolSignatures = new Set<string>();
     this.seenToolSignatures = new Set<string>();
     this.segmentOutputTokens = 0;
-    this.pendingHasNewToolWork = false;
-    this.pendingOutputTokens = 0;
   }
 }
 

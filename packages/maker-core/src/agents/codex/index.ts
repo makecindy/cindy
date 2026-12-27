@@ -1121,12 +1121,14 @@ function codexCompletedToolSignature(item: unknown): string | null {
     typeof value === 'string' && value.trim() ? value : null;
   switch (rec.type) {
     case 'commandExecution': {
+      if (typeof rec.exitCode === 'number' && rec.exitCode !== 0) return null;
       const command = requiredString(rec.command);
       if (!command) return null;
       const cwd = typeof rec.cwd === 'string' ? rec.cwd : '';
       return `commandExecution:${cwd}\n${command}`;
     }
     case 'mcpToolCall': {
+      if (rec.error) return null;
       const tool = requiredString(rec.tool);
       if (!tool) return null;
       const args = stableCodexToolSignatureValue(rec.arguments);
@@ -1135,6 +1137,7 @@ function codexCompletedToolSignature(item: unknown): string | null {
       return `mcpToolCall:${server}:${tool}:${args}`;
     }
     case 'dynamicToolCall': {
+      if (rec.success === false) return null;
       const tool = requiredString(rec.tool);
       if (!tool) return null;
       const args = stableCodexToolSignatureValue(rec.arguments);
@@ -4818,12 +4821,20 @@ assertRouteCurrent();
     const turnRetryTracker = new TurnRetryTracker();
     const compactionStormTracker = new CompactionStormTracker();
     let modelSwitchRecord: { from: string; to: string } | null = null;
+    let pendingWindowSwitch: { model: string; previousWindow: number | null } | null = null;
     let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
-    const handleCompactBoundary = (): void => {
+    const activeAutoCompactLimit = (): number | undefined => activeTurnContextLimit === null
+      ? undefined
+      : Math.floor(activeTurnContextLimit * (activeTurnCompactionPct / 100));
+    const handleCompactBoundary = (durationMs?: number): void => {
       if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
       contextSample = undefined;
       nativeRecovery?.publish('codex', 'contextCompaction', {});
-      compactionStormTracker.noteCompaction();
+      compactionStormTracker.noteCompaction({
+        durationMs: manualCompact ? undefined : durationMs,
+        autoCompactLimit: activeAutoCompactLimit(),
+        modelSwitch: pendingWindowSwitch,
+      });
     };
     const handledCollabTerminalItemIds = new Set<string>();
     const deferredTerminalTurnCompletions = new Map<string, TurnCompletedParams>();
@@ -4952,7 +4963,7 @@ assertRouteCurrent();
       });
     };
     const producedOutputTurnIds = new Set<string>();
-    const compactingTurnIds = new Set<string>();
+    const activeCompactions = new Map<string, { itemId: string; startedAtMs?: number }>();
     const completedSummaryRecoveryTurnIds = new Set<string>();
     const normalModelWorkTurnIds = new Set<string>();
     const noteRecoveryModelWork = (turnId: string, item?: unknown): void => {
@@ -5117,7 +5128,7 @@ assertRouteCurrent();
       clearTimeout(operation.timer);
       if (operation.turnId) {
         completedTurnIds.add(operation.turnId);
-        compactingTurnIds.delete(operation.turnId);
+        activeCompactions.delete(operation.turnId);
         finalizeCodexGenerationTurn(translatorRt, operation.turnId);
       }
       isTurnInFlight = false;
@@ -9573,7 +9584,7 @@ assertRouteCurrent();
         reconnectStallCleanupTurnId !== null ||
         (!isTurnInFlight && !isTurnStartPending) ||
         !turnId ||
-        compactingTurnIds.has(turnId)
+        activeCompactions.has(turnId)
       ) return;
       if (reconnectStallTimer || reconnectStallRemainingMs > 0) {
         if (timeoutMs >= reconnectStallTimeoutBudgetMs) return;
@@ -9606,7 +9617,7 @@ assertRouteCurrent();
     ): void {
       if (closed || reconnectStallCleanupTurnId !== null) return;
       const targetTurnId = opts.turnId || currentTurnId || (isTurnStartPending ? reconnectStallTurnId : null);
-      if (!targetTurnId || (!isTurnInFlight && !isTurnStartPending) || compactingTurnIds.has(targetTurnId)) return;
+      if (!targetTurnId || (!isTurnInFlight && !isTurnStartPending) || activeCompactions.has(targetTurnId)) return;
       if (!opts.turnId && pendingToolItemIds.size > 0) return;
       reconnectStallCapacitySignal = signal;
       if (signal.status === 502 || signal.status === 503 || signal.status === 504) {
@@ -9643,7 +9654,7 @@ assertRouteCurrent();
         !isTurnInFlight ||
         currentTurnId !== turnId ||
         turnStartGeneration !== turnGeneration ||
-        compactingTurnIds.has(turnId)
+        activeCompactions.has(turnId)
       ) return;
       reconnectStallTurnId = turnId;
       reconnectStallTurnGeneration = turnGeneration;
@@ -11639,7 +11650,7 @@ assertRouteCurrent();
       if (!localSummaryProvider || !threadModelProvider || !hostUsesCodexProxy || threadModelProvider === localSummaryProvider) return false;
       if (threadModelProvider !== host.getCindyRemoteCompactionProviderId?.()
         && threadModelProvider !== host.getRemoteCompactionProviderId?.()) return false;
-      if (!compactingTurnIds.has(deadTurnId)) return false;
+      if (!activeCompactions.has(deadTurnId)) return false;
       if (activeYieldContinuationClaim() || cellsForCompletedTurn(deadTurnId).length > 0) return false;
       if (subagentLiveCards.hasRunning) return false;
       const text = `${error?.message ?? ''}\n${typeof error?.additionalDetails === 'string' ? error.additionalDetails : ''}`;
@@ -11880,7 +11891,7 @@ assertRouteCurrent();
       completedTurnIds.add(turn.id);
       asyncQuestionItemsByTurn.delete(turn.id);
       blockedAsyncQuestionItemsByTurn.delete(turn.id);
-      compactingTurnIds.delete(turn.id);
+      activeCompactions.delete(turn.id);
       normalModelWorkTurnIds.delete(turn.id);
       completedSummaryRecoveryTurnIds.delete(turn.id);
       abandonPendingCapabilitySteersForTurn(turn.id);
@@ -11901,6 +11912,11 @@ assertRouteCurrent();
         return;
       }
       if (turn.status === 'completed') {
+        if (pendingWindowSwitch && !suppressTerminalUi && currentTurnId === turn.id
+          && pendingWindowSwitch.model === activeTurnModel && contextSample?.turnId === turn.id
+          && contextSample.contextWindow && contextSample.usedTokens < contextSample.contextWindow) {
+          pendingWindowSwitch = null;
+        }
         detachPendingAskUserForSuccessfulTurn(turn.id);
       } else {
         cancelInteractionContinuation(`turn_${turn.status}`);
@@ -13131,8 +13147,8 @@ assertRouteCurrent();
           discardPendingSpawnLineageIds(reservedChildThreadIds);
           return;
         }
-        if (params.item.type === 'contextCompaction' && !compactingTurnIds.has(params.turnId)) {
-          compactingTurnIds.add(params.turnId);
+        if (params.item.type === 'contextCompaction' && !activeCompactions.has(params.turnId)) {
+          activeCompactions.set(params.turnId, { itemId: params.item.id, startedAtMs: params.startedAtMs });
           if (params.turnId === currentTurnId) {
             clearReconnectStall();
             turnRetryTracker.reset();
@@ -13248,8 +13264,15 @@ assertRouteCurrent();
           && turnOriginByTurnId.get(params.turnId)?.sendGen === overloadRetry.sendGen) {
           overloadRetry.inputAcceptedInNativeHistory = true;
         }
+        let compactionDurationMs: number | undefined;
         if (params.item.type === 'contextCompaction') {
-          compactingTurnIds.delete(params.turnId);
+          const start = activeCompactions.get(params.turnId);
+          activeCompactions.delete(params.turnId);
+          if (start && start.itemId === params.item.id
+            && typeof start.startedAtMs === 'number' && Number.isSafeInteger(start.startedAtMs) && start.startedAtMs > 0
+            && typeof params.completedAtMs === 'number' && Number.isSafeInteger(params.completedAtMs)) {
+            compactionDurationMs = params.completedAtMs - start.startedAtMs;
+          }
           if (ownsManualCompact(params.turnId)) manualCompact!.boundarySeen = true;
           if (threadModelProvider === localSummaryProvider && overloadRetry?.automaticRecoveryAttempted) {
             completedSummaryRecoveryTurnIds.add(params.turnId);
@@ -13283,7 +13306,9 @@ assertRouteCurrent();
           background: isLateCollabTerminal,
           approvalDenialReason,
           compactTrigger: manualCompact?.turnId === params.turnId ? 'manual' : 'auto',
-          onCompactBoundary: handleCompactBoundary,
+          onCompactBoundary: compactionDurationMs === undefined
+            ? handleCompactBoundary
+            : () => handleCompactBoundary(compactionDurationMs),
           resolveCollabTargets: (_tool, receiverThreadIds) =>
             subagentLiveCards.resolveCollabTargets(receiverThreadIds),
         });
@@ -13598,7 +13623,7 @@ assertRouteCurrent();
           const retrySignals = extractNonSecretErrorSignals(rawMessage);
           const isRateLimitBackoff = retrySignals.errorStatus === 429 || retrySignals.usageLimit;
           const isCompactionReconnect =
-            compactingTurnIds.has(params.turnId || currentTurnId || '') &&
+            activeCompactions.has(params.turnId || currentTurnId || '') &&
             parseReconnectAttemptMessage(rawMessage) !== null;
           if (
             !isAuthRelatedErrorMessage(rawMessage)
@@ -14855,7 +14880,7 @@ assertRouteCurrent();
         const model = activeTurnModel ?? mutableModel;
         const reportedWindow = lastNativeContextWindow;
         const contextLimit = activeTurnContextLimit;
-        const compactRatio = activeTurnCompactionPct / 100;
+        const autoCompactLimit = activeAutoCompactLimit();
         try {
           const response = await host.request<{ config?: Record<string, unknown> }>(
             Method.ConfigRead, { includeLayers: false, cwd: opts.workingDir }, { timeoutMs: 5_000 },
@@ -14864,9 +14889,7 @@ assertRouteCurrent();
           const config = { ...response.config };
           if (contextLimit !== null) {
             config.model_context_window = contextLimit;
-            config.model_auto_compact_token_limit = Math.floor(
-              contextLimit * compactRatio,
-            );
+            config.model_auto_compact_token_limit = autoCompactLimit;
           }
           return await this.deps.resolveCodexContextWindowInfo(
             model, config, reportedWindow, ...(accountSessionHost && sessionCodexHome ? [sessionCodexHome] as const : []),
@@ -15025,6 +15048,8 @@ assertRouteCurrent();
         const prevCatalogModel = mutableCatalogModel;
         log.debug('setModel', { from: mutableModel, to: newModel, providerId: mutableProviderId ?? null });
         const prevSwitchRecord = modelSwitchRecord;
+        const prevWindowSwitch = pendingWindowSwitch;
+        pendingWindowSwitch = { model: newModel, previousWindow: lastNativeContextWindow };
         const switchOrigin = modelSwitchRecord?.from ?? prevCatalogModel;
         modelSwitchRecord =
           !switchOrigin || newModel === switchOrigin
@@ -15043,6 +15068,7 @@ assertRouteCurrent();
           mutableModel = prevModel;
           mutableCatalogModel = prevCatalogModel;
           modelSwitchRecord = prevSwitchRecord;
+          pendingWindowSwitch = prevWindowSwitch;
           throw e;
         }
       },

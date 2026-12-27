@@ -40121,6 +40121,135 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it.each([
+    ['连续抽听', false],
+    ['切换模型后沿用原窗口', true],
+    ['压缩开始与结束不配对', true],
+    ['未上报开始时间', true],
+    ['已到自定义压缩线', true],
+  ] as const)('高占用窗口下的短时压缩：%s', async (scenario, shouldInterrupt) => {
+    const agent = new CodexAgent(createDeps({}, {
+      resolveModelContextLimit: () => 436_000,
+      resolveModelCompactionPct: () => scenario === '已到自定义压缩线' ? 80 : 90,
+    }));
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-audio-budget',
+      model: 'model-a',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    try {
+      if (scenario === '切换模型后沿用原窗口') await handle.setModel!('model-b');
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers()!;
+      const route = { threadId: 'start-thread-id', turnId: 'turn-1' };
+      handlers.turnStarted?.({ threadId: route.threadId, turn: { id: route.turnId } } as never);
+      const cycles = [
+        [370_184, 360_118, 87],
+        [367_225, 366_286, 80],
+        [374_621, 376_002, 79],
+      ] as const;
+      for (const [i, [pre, post, duration]] of cycles.entries()) {
+        const item = { type: 'contextCompaction', id: `compact-${i}` };
+        const start = 10_000 + i * 1_000;
+        const usage = { window: 414_200, outputTokens: 180 };
+        pushCompletedCommand(handlers, route.turnId, i, `ffmpeg -ss ${i * 30} -i track.wav`);
+        pushUsageTokens(handlers, route.turnId, pre, usage);
+        handlers.itemStarted?.({
+          ...route,
+          item: scenario === '压缩开始与结束不配对' ? { ...item, id: 'other' } : item,
+          startedAtMs: scenario === '未上报开始时间' ? undefined : start,
+        });
+        pushUsageTokens(handlers, route.turnId, 0, { window: usage.window });
+        handlers.itemCompleted?.({ ...route, item, completedAtMs: start + duration });
+        pushUsageTokens(handlers, route.turnId, post, usage);
+      }
+      await flushEvents();
+      expect(seen.filter(ev => ev.type === 'compact_boundary')).toHaveLength(cycles.length);
+      expect(!!findStormError(seen)).toBe(shouldInterrupt);
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(shouldInterrupt);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    { initialWindow: 258_400, next: '新窗口', interrupt: false },
+    { initialWindow: 414_200, next: '未确认的原窗口', interrupt: true },
+    { initialWindow: 414_200, next: '新模型已正常完成一轮', interrupt: false },
+    { initialWindow: 414_200, next: '切回原模型', interrupt: true },
+  ])('切换模型后连续查看不同图片，$next', async ({ initialWindow, next, interrupt }) => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({ sessionId: 'session-window-change', model: 'model-a', workingDir: '/repo' });
+    const seen = collectEvents(handle);
+    try {
+      const threadId = 'start-thread-id';
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers()!;
+      handlers.turnStarted?.({ threadId, turn: { id: 'turn-1' } } as never);
+      pushUsageTokens(handlers, 'turn-1', 100_000, { window: initialWindow, outputTokens: 20 });
+      handlers.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await flushEvents();
+      await handle.setModel!('model-b');
+      const confirmWindow = next === '新模型已正常完成一轮';
+      if (confirmWindow) {
+        await handle.send({ type: 'user', content: 'check' });
+        handlers.turnStarted?.({ threadId, turn: { id: 'turn-2' } } as never);
+        pushUsageTokens(handlers, 'turn-2', 110_000, { window: initialWindow, outputTokens: 30 });
+        handlers.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+        await flushEvents();
+      }
+      if (next === '切回原模型') await handle.setModel!('model-a');
+      await handle.send({ type: 'user', content: 'continue' });
+      const route = { threadId, turnId: confirmWindow ? 'turn-3' : 'turn-2' };
+      handlers.turnStarted?.({ threadId, turn: { id: route.turnId } } as never);
+      for (let i = 0; i < 3; i++) {
+        handlers.itemCompleted?.({ ...route, item: { id: `image-${i}`, type: 'imageView', path: `frame-${i}.jpg` } });
+        const usage = { window: 414_200, outputTokens: 50 };
+        pushUsageTokens(handlers, route.turnId, 360_000, usage);
+        const item = { type: 'contextCompaction', id: `compact-${i}` };
+        handlers.itemStarted?.({ ...route, item, startedAtMs: 10_000 + i * 1_000 });
+        handlers.itemCompleted?.({ ...route, item, completedAtMs: 10_090 + i * 1_000 });
+        pushUsageTokens(handlers, route.turnId, 360_300, usage);
+      }
+      await flushEvents();
+      expect(!!findStormError(seen)).toBe(interrupt);
+      expect(host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt)).toBe(interrupt);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('工具的完成通知明确带有失败结果时，不作为压缩期间取得进展的证据', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({ sessionId: 'session-tool-errors', model: 'model-a', workingDir: '/repo' });
+    const seen = collectEvents(handle);
+    try {
+      await handle.send({ type: 'user', content: 'go' });
+      const handlers = host.getThreadHandlers()!;
+      const route = { threadId: 'start-thread-id', turnId: 'turn-1' };
+      handlers.turnStarted?.({ threadId: route.threadId, turn: { id: route.turnId } } as never);
+      const failures = [
+        { type: 'commandExecution', command: 'exit 1', exitCode: 1 },
+        { type: 'mcpToolCall', server: 'test', tool: 'read', error: { message: 'failed' } },
+        { type: 'dynamicToolCall', tool: 'read', success: false },
+      ];
+      for (const [i, failure] of failures.entries()) {
+        handlers.itemCompleted?.({ ...route, item: { ...failure, status: 'completed', id: `tool-${i}` } });
+        pushUsageTokens(handlers, route.turnId, 180_000, { outputTokens: 80 });
+        pushCompactionBoundary(handlers, route.turnId, i);
+        pushUsageTokens(handlers, route.turnId, 181_000);
+      }
+      await flushEvents();
+      expect(findStormError(seen)?.data).toMatchObject({ reason: 'codex_compaction_not_converging' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('长轮次分段编辑同一文件不同修改: 窗口内略涨且每次不同 diff 不中断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);

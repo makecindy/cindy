@@ -249,6 +249,70 @@ describe('CompactionStormTracker 产品化长轮次局部压缩', () => {
     expect(decisions.filter((d) => d !== null)).toHaveLength(0);
   });
 
+  it('高占用窗口内连续清理音频，压缩后读数变化不大但仍在处理新片段', () => {
+    const tracker = new CompactionStormTracker();
+    const usage = { reportedContextWindow: 414_200, outputTokens: 140 };
+    for (const [i, [pre, post, durationMs]] of [
+      [372_405, 338_851, 74],
+      [339_832, 339_887, 74],
+      [340_143, 341_151, 80],
+    ].entries()) {
+      tracker.noteToolCompletion(SEGMENT_TOOLS[i]!);
+      tracker.noteUsage(pre!, i * 1_000, usage);
+      tracker.noteCompaction({ durationMs: durationMs! });
+      tracker.noteUsage(0, i * 1_000 + 100);
+      expect(tracker.noteUsage(post!, i * 1_000 + 200, usage)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['未上报耗时', undefined, 368_000, 414_200],
+    ['耗时为零', 0, 368_000, 414_200],
+    ['时间倒退', -1, 368_000, 414_200],
+    ['耗时较长', 30_000, 368_000, 414_200],
+    ['窗口发生变化', 80, 368_000, 436_000],
+    ['窗口接近耗尽', 80, 399_000, 414_200],
+    ['压缩后输入明显增长', 80, 383_000, 414_200],
+  ] as const)('高占用窗口下%s时仍累计无效压缩', (_, durationMs, post, window) => {
+    const tracker = new CompactionStormTracker();
+    for (let i = 0; i < 3; i += 1) {
+      tracker.noteToolCompletion(SEGMENT_TOOLS[i]!);
+      tracker.noteUsage(360_000, i * 1_000, { reportedContextWindow: 414_200, outputTokens: 200 });
+      tracker.noteCompaction({ durationMs });
+      const decision = tracker.noteUsage(post, i * 1_000 + 100, { reportedContextWindow: window });
+      expect(decision?.ineffectiveCount).toBe(i + 1);
+      expect(decision?.escalate).toBe(i === 2);
+    }
+  });
+
+  it.each([
+    [380_000, 390_000, undefined, false],
+    [380_000, 390_000, 390_000, true],
+    [390_000, 380_000, 390_000, true],
+    [390_000, 395_000, undefined, true],
+    [395_000, 390_000, undefined, true],
+  ] as const)('短时压缩前后都需保留余量（%i → %i，配置上限 %s）', (pre, post, autoCompactLimit, blocked) => {
+    const tracker = new CompactionStormTracker();
+    const usage = { reportedContextWindow: 414_200, outputTokens: 140 };
+    tracker.noteToolCompletion('imageView:frame.jpg');
+    tracker.noteUsage(pre, 0, usage);
+    tracker.noteCompaction({ durationMs: 90, autoCompactLimit });
+    expect(tracker.noteUsage(post, 100, usage) !== null).toBe(blocked);
+  });
+
+  it('短时清理也需要新的工具结果和模型输出，重复工作和空转仍会熔断', () => {
+    const tracker = new CompactionStormTracker();
+    const usage = { reportedContextWindow: 414_200, outputTokens: 100 };
+    for (let i = 0; i < 4; i += 1) {
+      tracker.noteToolCompletion(SEGMENT_TOOLS[i === 3 ? 1 : 0]!);
+      tracker.noteUsage(370_000, i * 1_000, { ...usage, outputTokens: i === 3 ? 0 : 100 });
+      tracker.noteCompaction({ durationMs: 90 });
+      const decision = tracker.noteUsage(370_500, i * 1_000 + 100, { ...usage, outputTokens: 0 });
+      expect(decision?.ineffectiveCount ?? 0).toBe(i);
+      expect(!!decision?.escalate).toBe(i === 3);
+    }
+  });
+
   it('重复相似工具调用不豁免: 同一签名每段重复仍熔断', () => {
     const decisions = run(new CompactionStormTracker(), replay({
       tools: SEGMENT_TOOLS.map(() => SEGMENT_TOOLS[0]!),
