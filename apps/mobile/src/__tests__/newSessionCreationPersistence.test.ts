@@ -1972,7 +1972,62 @@ it('cleans up a queued side chat cancellation after retry times out and the acco
   expect(enqueue).not.toHaveBeenCalled();
 });
 
-it.each([['failed', 'failed'], ['failed', 'queued'], ['queued', 'failed'], ['queued', 'queued']] as const)(
+it('cleans up a confirming side chat cancellation after initial cancel timeout and account reactivation', async () => {
+  const accountId = getMobileAuthOwner().accountKey;
+  const item = buildOutboxItem({ clientId: 'timeout-cancel', sessionId: 'child', text: 'hello',
+    permissionModeAtSend: 'ask', readyAttachments: [], claimedUploads: [] });
+  await mobileDurableOutbox.add({
+    version: 1, accountId, deviceId: 'pc', createdAt: 1, item, uploads: [],
+    state: 'confirming', cancelRequested: true, enqueueStarted: true,
+    prepared: { clientId: item.clientId } as QueuedRemoteMessage,
+  });
+  const row = { id: 'child', parentSessionId: 'parent', status: 'active', source: 'side-chat' } as RemoteSession;
+  const missing = new Error('[NOT_FOUND] Session 不存在');
+  const cancel = vi.fn<() => Promise<boolean>>()
+    .mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'));
+  const enqueue = vi.fn(async () => EMPTY_INPUT_PROJECTION);
+  const deliver = (deleted = false) => createDurableOutboxDelivery({
+    store: mobileDurableOutbox, isCurrent: () => true, canRun: () => true,
+    projection: async () => {
+      if (deleted) throw missing;
+      return { ...EMPTY_INPUT_PROJECTION, sessionId: item.sessionId, inputDeliveryVersion: 1 };
+    },
+    session: async () => { throw missing; },
+    prepare: async () => { throw new Error('unexpected prepare'); },
+    upload: async () => { throw new Error('unexpected upload'); },
+    enqueue, cancel, history: async () => false, bindProjection: () => () => {},
+    cleanup: async () => {}, discardUploads: () => {}, retryable: isAutoRecoveringRemoteError,
+    describe: String, confirmationMessage: 'confirm', clearedMessage: 'cleared',
+  }).run();
+  await deliver();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(getCurrentMobileOutboxRecords()[0]).toMatchObject({ state: 'confirming', cancelRequested: true });
+  await expect(closeMobileSideChat({
+    row, parentId: 'parent', shardId: 'pc', maker: { getSession: async () => row },
+    readLocalSession: () => row, invokePatchMeta: async () => {}, confirm: async () => true,
+    isCurrent: () => true, cancelOutbox: cancelSideChatOutboxRecords, discardPending: async () => {},
+    removePendingId: async () => {}, clearDraft: vi.fn(), applyClosedStatus: vi.fn(),
+  })).resolves.toBe('closed');
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'host-owned', cleanupOutcome: 'cancelled' });
+  await deliver(true);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(accountId);
+  expect(getCurrentMobileOutboxRecords()).toEqual([]);
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['failed', 'failed'],
+  ['failed', 'queued'],
+  ['failed', 'confirming'],
+  ['queued', 'failed'],
+  ['queued', 'queued'],
+  ['queued', 'confirming'],
+  ['confirming', 'confirming'],
+  ['confirming', 'failed'],
+  ['confirming', 'queued'],
+] as const)(
   'keeps retrying a %s cancel-requested side chat record across concurrent error updates to %s', async (state, nextState) => {
   const accountId = getMobileAuthOwner().accountKey;
   const item = buildOutboxItem({
@@ -2044,7 +2099,7 @@ it.each([['failed', 'failed'], ['failed', 'queued'], ['queued', 'failed'], ['que
   });
 });
 
-it.each(['queued', 'failed'] as const)(
+it.each(['queued', 'failed', 'confirming'] as const)(
   'does not overwrite a side chat record that concurrently becomes cancelRequested (%s)',
   async nextState => {
     const accountId = getMobileAuthOwner().accountKey;
@@ -2114,6 +2169,124 @@ it.each(['queued', 'failed'] as const)(
     expect(mobileDurableOutbox.getSnapshot()[0].cleanupOutcome).toBeUndefined();
   },
 );
+
+it('does not cancel an uncancelled confirming side chat record on close', async () => {
+  const accountId = getMobileAuthOwner().accountKey;
+  const item = buildOutboxItem({
+    clientId: 'sent-confirming-msg',
+    sessionId: 'child',
+    text: 'hello',
+    permissionModeAtSend: 'ask',
+    readyAttachments: [],
+    claimedUploads: [],
+  });
+  await mobileDurableOutbox.add({
+    version: 1,
+    accountId,
+    deviceId: 'pc',
+    createdAt: 1,
+    state: 'confirming',
+    enqueueStarted: true,
+    prepared: { clientId: item.clientId } as QueuedRemoteMessage,
+    uploads: [],
+    item,
+  });
+  const row = {
+    id: 'child',
+    parentSessionId: 'parent',
+    status: 'active',
+    source: 'side-chat',
+  } as RemoteSession;
+  await expect(closeMobileSideChat({
+    row,
+    parentId: 'parent',
+    shardId: 'pc',
+    maker: { getSession: async () => row },
+    readLocalSession: () => row,
+    invokePatchMeta: async () => {},
+    confirm: async () => true,
+    isCurrent: () => true,
+    cancelOutbox: cancelSideChatOutboxRecords,
+    discardPending: async () => {},
+    removePendingId: async () => {},
+    clearDraft: vi.fn(),
+    applyClosedStatus: vi.fn(),
+  })).resolves.toBe('closed');
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ state: 'confirming' });
+  expect(mobileDurableOutbox.getSnapshot()[0].cancelRequested).toBeUndefined();
+  expect(mobileDurableOutbox.getSnapshot()[0].cleanupOutcome).toBeUndefined();
+});
+
+it.each([
+  { name: 'confirming without cancelRequested', patch: { state: 'confirming' as const, cancelRequested: false } },
+  { name: 'host-owned accepted', patch: { state: 'host-owned' as const, retrySafe: true, cancelRequested: false } },
+  { name: 'historyConfirmed', patch: { state: 'confirming' as const, historyConfirmed: true } },
+  { name: 'sending', patch: { state: 'sending' as const } },
+])('does not overwrite a confirming cancel-requested side chat record that concurrently becomes $name', async ({ patch }) => {
+  const accountId = getMobileAuthOwner().accountKey;
+  const item = buildOutboxItem({
+    clientId: 'confirming-cancel-concurrent-guard',
+    sessionId: 'child',
+    text: 'hello',
+    permissionModeAtSend: 'ask',
+    readyAttachments: [],
+    claimedUploads: [],
+  });
+  await mobileDurableOutbox.add({
+    version: 1,
+    accountId,
+    deviceId: 'pc',
+    createdAt: 1,
+    state: 'confirming',
+    cancelRequested: true,
+    enqueueStarted: true,
+    prepared: { clientId: item.clientId } as QueuedRemoteMessage,
+    error: 'first timeout',
+    uploads: [],
+    item,
+  });
+  const [record] = getCurrentMobileOutboxRecords();
+  const row = {
+    id: 'child',
+    parentSessionId: 'parent',
+    status: 'active',
+    source: 'side-chat',
+  } as RemoteSession;
+  let release!: () => void;
+  let entered!: () => void;
+  const writeEntered = new Promise<void>(resolve => { entered = resolve; });
+  disk.onSetItem = async (_key, value) => {
+    const parsed = JSON.parse(value) as DurableOutboxRecord;
+    if (parsed.error === 'guard-update') {
+      entered();
+      await new Promise<void>(resolve => { release = resolve; });
+    }
+  };
+  const concurrentUpdate = mobileDurableOutbox.update(record, { ...patch, error: 'guard-update' });
+  await writeEntered;
+  disk.onSetItem = undefined;
+  const closing = closeMobileSideChat({
+    row,
+    parentId: 'parent',
+    shardId: 'pc',
+    maker: { getSession: async () => row },
+    readLocalSession: () => row,
+    invokePatchMeta: async () => {},
+    confirm: async () => true,
+    isCurrent: () => true,
+    cancelOutbox: cancelSideChatOutboxRecords,
+    discardPending: async () => {},
+    removePendingId: async () => {},
+    clearDraft: vi.fn(),
+    applyClosedStatus: vi.fn(),
+  });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release();
+  await concurrentUpdate;
+  await expect(closing).resolves.toBe('closed');
+  expect(mobileDurableOutbox.getSnapshot()[0]).toMatchObject({ ...patch, error: 'guard-update' });
+  expect(mobileDurableOutbox.getSnapshot()[0].cleanupOutcome).toBeUndefined();
+});
 
 async function saveUploadingCreationFixture() {
   const original = await saveDraftFixture();
