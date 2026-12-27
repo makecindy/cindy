@@ -506,6 +506,27 @@ describe('a tap that leads nowhere', () => {
     expect(enter).toHaveBeenCalledTimes(opened);
   });
 
+  it('keeps waiting for the tapped row while the open page only fills in its own details', () => {
+    const Shown = ({ params }: { params: object }) => { usePendingOpenArrival(params, true); return null; };
+    const show = (params: object) => act(() => root.render(<Shown params={params} />));
+    const tap = (id: string) => {
+      let accepted = false;
+      act(() => {
+        const request = beginPendingOpen({ kind: 'task', id, deviceId: 'mac' });
+        accepted = !!request;
+        request?.go(() => {});
+      });
+      return accepted;
+    };
+    show({ sessionId: 'a' });
+    expect(tap('b')).toBe(true);
+    settle();
+    show({ sessionId: 'a', deviceId: 'mac', resourceId: 'bot' });
+    expect(tap('c')).toBe(false);
+    show({ sessionId: 'b', deviceId: 'mac' });
+    expect(tap('c')).toBe(true);
+  });
+
   it('does nothing on a list that already lost the screen', () => {
     wide = false;
     render();

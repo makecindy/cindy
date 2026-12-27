@@ -120,7 +120,14 @@ export function usePendingOpenArrival(params: object, focused: boolean, beside =
     const value = (params as Record<string, unknown>)[key];
     return [key, Array.isArray(value) ? value[0] : value];
   })));
-  useLayoutEffect(() => focused ? cancelWaitingOpen : undefined, [focused]);
+  const opened = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!focused) return;
+    return () => {
+      opened.current = undefined;
+      cancelWaitingOpen();
+    };
+  }, [focused]);
   useLayoutEffect(() => {
     if (!focused) return;
     listBeside = beside;
@@ -128,8 +135,10 @@ export function usePendingOpenArrival(params: object, focused: boolean, beside =
   }, [beside, focused, page]);
   useLayoutEffect(() => {
     if (!focused) return;
-    const mine = shownPage = JSON.parse(page);
-    current?.arrive();
+    const mine: Record<string, string> = shownPage = JSON.parse(page);
+    const previous = opened.current;
+    opened.current = mine.sessionId ?? mine.groupId ?? mine.actorId ?? mine.resourceId;
+    if (opened.current !== previous || current && isShown(current.target)) current?.arrive();
     return () => {
       if (shownPage !== mine) return;
       shownPage = null;
