@@ -2084,7 +2084,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (result.status === 'deferred' && internalOptions.modelChoiceCommit) return response;
         const appliedToolModelChoice = result.status === 'applied' && internalOptions.source === 'agent' &&
-          routeExplicit && runtimeAgentKind === 'claude-code' && !runtimeStatus.remoteHostId &&
+          routeExplicit && (runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex') &&
+          !runtimeStatus.remoteHostId &&
           currentProviderId === targetRouteProviderId && runtimeStatus.model !== model &&
           isExplicitAgentSwitchIntent({
             runtimeSource: internalOptions.source,

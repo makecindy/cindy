@@ -1718,6 +1718,7 @@ export function createTurnExecutor(deps) {
       createOpts.planMode = queuedPlan;
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
+      applySessionRuntimeOverrideForStart(createOpts, Boolean(turn.group));
       check();
       if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
       else {
@@ -1734,9 +1735,21 @@ export function createTurnExecutor(deps) {
       if (session) {
         if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
         setSendToSessionLockStage(sessionId, 'host-apply-queued-settings');
-        await applyQueuedSessionSettings(session, createOpts, stored);
+        const settingsOutcome = await applyQueuedSessionSettings(session, createOpts, stored, {
+          allowRebuild: session.isTurnRunning?.() !== true,
+        });
         check();
-        bindTurnSession(sessionId, session);
+        if (settingsOutcome === 'rebuild-required') {
+          if (deps.getMaker().getSession(sessionId) === session && session.isTurnRunning?.() !== true) {
+            await closeRuntime(sessionId);
+            check();
+            session = null;
+          } else if (deps.getMaker().getSession(sessionId) === session) {
+            bindTurnSession(sessionId, session);
+          }
+        } else {
+          bindTurnSession(sessionId, session);
+        }
       }
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();
