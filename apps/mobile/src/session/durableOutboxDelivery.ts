@@ -1,4 +1,5 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
+import { mobileDebugLog } from "../debug/mobileDebugLog";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
@@ -144,20 +145,20 @@ function hasRemoteCode(error: unknown, code: string): boolean {
   return !!error && typeof error === 'object' && 'code' in error && error.code === code;
 }
 
-const ANCHOR_FAILURE_TRACE_INTERVAL_MS = 60_000;
-const ANCHOR_FAILURE_CODES = [
+const FAILURE_TRACE_INTERVAL_MS = 60_000;
+const OUTBOX_FAILURE_CODES = [
   'INVOKE_TIMEOUT', 'PEER_RESET', 'LINK_NOT_OPEN', 'NOT_CONNECTED', 'BACKPRESSURE', 'DEVICE_OFFLINE',
   'ACCESS_REVOKED', 'REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED', 'PAYLOAD_TOO_LARGE', 'RATE_LIMITED',
   'VERSION_MISMATCH', 'PERMISSION_DENIED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL', 'IPC_ERROR',
 ] as const;
 
-function anchorFailureCode(error: unknown): string {
+function outboxFailureCode(error: unknown): string {
   try {
     const { code, message } = Object(error) as { code?: unknown; message?: unknown };
     const inner = typeof message === 'string'
       ? /^(?:\[IPC_ERROR\]\s*)?\[([A-Z_]+)\]/.exec(message.slice(0, 80))?.[1]
       : undefined;
-    const listed = (value: unknown) => ANCHOR_FAILURE_CODES.find(known => known === value);
+    const listed = (value: unknown) => OUTBOX_FAILURE_CODES.find(known => known === value);
     const outer = listed(code);
     const known = outer && outer !== 'IPC_ERROR' ? outer : listed(inner) ?? outer;
     return known ? `SYNC_${known}` : 'UNKNOWN';
@@ -182,7 +183,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const anchorReads = new Set<string>();
   const blockedReads = new Set<string>();
   const anchorWakes = new Map<string, { timedOut: boolean }>();
-  const anchorFailureTracedAt = new Map<string, number>();
+  const failureTracedAt = new Map<string, number>();
   const peerWakes = new Map<string, number>();
   const legacyConfirmedLinks = new Map<string, string>();
   const peerLink = (deviceId: string) => `${deps.connectionEpoch?.(deviceId)}:${peerWakes.get(deviceId) ?? 0}`;
@@ -205,14 +206,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
     } catch {
     }
   };
-  const traceAnchorFailure = (error: unknown) => {
-    const code = anchorFailureCode(error);
+  const traceFailure = (phase: 'history-anchor' | 'cancel', code: string) => {
+    const key = `${phase}:${code}`;
     const now = Date.now();
-    const elapsed = now - (anchorFailureTracedAt.get(code) ?? -Infinity);
-    if (elapsed >= 0 && elapsed < ANCHOR_FAILURE_TRACE_INTERVAL_MS) return;
-    anchorFailureTracedAt.set(code, now);
-    trace('history anchor read failed', { phase: 'history-anchor', code });
+    const elapsed = now - (failureTracedAt.get(key) ?? -Infinity);
+    if (elapsed >= 0 && elapsed < FAILURE_TRACE_INTERVAL_MS) return;
+    failureTracedAt.set(key, now);
+    if (phase === 'cancel') mobileDebugLog('warn', 'device-link', 'outbox cancel failed', { phase, code });
+    else trace('history anchor read failed', { phase, code });
   };
+  const traceAnchorFailure = (error: unknown) => traceFailure('history-anchor', outboxFailureCode(error));
   const readHistory = async (
     record: DurableOutboxRecord,
     fresh?: boolean,
@@ -337,9 +340,10 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       }
       if (current(record)) await finish();
     };
-    const settleAfterTimeout = async () => {
+    const settleAfterTimeout = async (onConfirmed?: () => void) => {
       const observed = deps.observedHistory?.(record);
       if (observed) {
+        onConfirmed?.();
         await finishHistory(false, isDurableHistoryAnchor(observed) ? observed : undefined);
         return true;
       }
@@ -350,6 +354,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       });
       if (history?.kind === 'found' && current(record) && deps.canRun(record)
         && deps.connectionEpoch?.(record.deviceId) === epoch) {
+        onConfirmed?.();
         await finishHistory(false, history.anchor);
         return true;
       }
@@ -880,11 +885,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             cancelled = await deps.cancel(record);
           } catch (error) {
             if (!current(record)) return;
+            const code = outboxFailureCode(error);
             if ((state === 'accepted' || state === 'unknown' || state === 'removed') && cancellingSent(record)
-              && (deps.retryable(error) || anchorFailureCode(error) === 'SYNC_PERMISSION_DENIED')
+              && (deps.retryable(error) || code === 'SYNC_PERMISSION_DENIED')
               && deps.canRun(record)) {
-              if (state === 'removed') return await finish();
-              if (await settleAfterTimeout()) return;
+              const report = () => traceFailure('cancel', code);
+              if (state === 'removed') {
+                report();
+                return await finish();
+              }
+              if (await settleAfterTimeout(report)) return;
             }
             throw error;
           }

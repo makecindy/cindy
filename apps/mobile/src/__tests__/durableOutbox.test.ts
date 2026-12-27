@@ -4,6 +4,7 @@ import path from 'node:path';
 import { editedMaintenanceDraft, isMaintenanceDraft, maintenanceDraftText } from '../session/maintenanceOutboxDraft';
 import { authorizeSharedTaskOperation, DeviceLinkError, type SharedTaskSnapshot } from '@cindy/device-link';
 import { localNetworkStore } from '@/device-link/localNetworkStatus';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { describe, expect, it, vi } from "vitest";
 import {
   classifyOutboxCreationFailure,
@@ -3260,6 +3261,40 @@ describe("app-owned delivery and reconciliation", () => {
     guests: [{ memberId: 'guest-1', accountId: 'acct-guest', version: 1, deviceIds: ['phone-1'] }],
   };
   const guest = { accountId: 'acct-guest', deviceId: 'phone-1' };
+  it.each(['removed', 'accepted', 'unknown'] as const)('limits safe cancellation diagnostics when settling %s', async state => {
+    const { store, deps } = await setup();
+    const sink = vi.fn();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    setMobileDebugSink(sink);
+    try {
+      const delivery = createDurableOutboxDelivery({ ...deps, retryable: isAutoRecoveringRemoteError });
+      deps.history.mockResolvedValue(true);
+      const settle = async (clientId: string, error: Error) => {
+        await store.add({ ...message(clientId), state: 'confirming', cancelRequested: true, enqueueStarted: true });
+        deps.projection.mockResolvedValue(projection(clientId, state));
+        deps.cancel.mockRejectedValueOnce(error);
+        delivery.wake();
+        await delivery.run();
+        expect(store.getSnapshot()).toEqual([]);
+      };
+      const denied = new Error('[IPC_ERROR] [PERMISSION_DENIED] private response for alice@example.test');
+      const warning = (code: string) => ['warn', 'device-link', ['outbox cancel failed', { phase: 'cancel', code }]];
+      await settle('id-1', denied);
+      clock.mockReturnValue(1_059_999);
+      await settle('id-2', denied);
+      expect(sink.mock.calls).toEqual([warning('SYNC_PERMISSION_DENIED')]);
+      await settle('id-3', new DeviceLinkError('INVOKE_TIMEOUT', 'private response'));
+      clock.mockReturnValue(1_060_000);
+      await settle('id-4', denied);
+      expect(sink.mock.calls).toEqual([
+        warning('SYNC_PERMISSION_DENIED'), warning('SYNC_INVOKE_TIMEOUT'), warning('SYNC_PERMISSION_DENIED'),
+      ]);
+      expect(deps.cleanup).toHaveBeenCalledTimes(4);
+    } finally {
+      setMobileDebugSink(undefined);
+      clock.mockRestore();
+    }
+  });
   it.each(['removed', 'pending'] as const)('rechecks a guest withdrawal after a lost response and a %s receipt', async state => {
     const { store, deps } = await setup();
     await store.add({ ...message(), state: 'confirming', cancelRequested: true, enqueueStarted: true,
