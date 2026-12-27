@@ -523,11 +523,14 @@ export type DeviceLinkDropCause =
   | 'ack-timeout'
   | 'all-peers-stalled'
   | 'network-probe'
+  | 'send-queue-stalled'
   | 'system-suspend'
   | 'local-restart'
   | 'peer-recovery'
   | 'replaced'
   | 'service-restart'
+  | 'network-moved'
+  | 'remote-heartbeat-timeout'
   | 'congestion'
   | 'too-many-connections'
   | 'auth-failed'
@@ -576,7 +579,9 @@ export function classifyRemoteDrop(
   if (code !== undefined && isReplacedByAnotherConnection(code, reason)) return 'replaced';
   const issue = classifyConnectionIssue(code, reason, socketErrorMessage);
   if (issue && issue !== 'unstable') return issue;
-  if (code === RELAY_RESTART_CLOSE_CODE) return 'service-restart';
+  if (code === RELAY_RESTART_CLOSE_CODE && reason === 'network moved') return 'network-moved';
+  if (code === RELAY_RESTART_CLOSE_CODE && (reason === 'service restart' || reason === 'replica leaving')) return 'service-restart';
+  if (code === 1001 && reason === 'heartbeat timeout') return 'remote-heartbeat-timeout';
   if (code === RELAY_TRY_AGAIN_LATER_CLOSE_CODE) return 'congestion';
   if (encrypted && code === 1006 && reason === PEER_RECOVERY_CLOSE_REASON) return 'peer-recovery';
   if (socketErrorMessage) return 'socket-error';

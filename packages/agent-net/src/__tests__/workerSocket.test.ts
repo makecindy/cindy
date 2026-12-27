@@ -100,9 +100,29 @@ it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only
   server.close(4410, reason);
   const category = reason === 'access unavailable' ? reason : 'other';
   expect(await closed).toEqual([4410, category]);
-  expect(await dropped).toEqual([{ closeCode: 4410, unanswered: false, onlineForMs: expect.any(Number) }]);
+  expect(await dropped).toEqual([{ closeCode: 4410, localReason: null, serverReason: null, onlineForMs: expect.any(Number) }]);
   expect(infos).toContain(`agent-net relay connection closed code=4410 reason=${category}`);
   expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
+});
+
+it.each([
+  [1012, 'network moved', 'network moved'],
+  [1012, 'replica leaving', 'replica leaving'],
+  [1012, 'service restart', 'service restart'],
+  [1001, 'heartbeat timeout', 'heartbeat timeout'],
+  [1012, 'PRIVATE_TOKEN user@example.test', null],
+])('reports a relay-side drop with a fixed server reason: %d %s', async (code, reason, serverReason) => {
+  const { server, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
+  const dropped = once(socket, 'relay-dropped');
+  server.close(code, reason);
+  expect(await dropped).toEqual([{ closeCode: code, localReason: null, serverReason, onlineForMs: expect.any(Number) }]);
+});
+
+it('keeps an abrupt remote disconnect apart from drops this device started', async () => {
+  const { server, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
+  const dropped = once(socket, 'relay-dropped');
+  server.terminate();
+  expect(await dropped).toMatchObject([{ closeCode: 1006, localReason: null, serverReason: null }]);
 });
 
 it('reports an initial relay refusal through the callback before the worker becomes ready', async () => {
@@ -178,7 +198,7 @@ it('drops a relay connection whose pings are never answered, so the worker recon
   const dropped = once(socket, 'relay-dropped');
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });
   expect(warnings).toEqual([expect.stringMatching(/^agent-net relay connection is not answering \(no pong for \d+ms, \d+ bytes waiting to be sent\); reconnecting$/)]);
-  expect(await dropped).toMatchObject([{ unanswered: true }]);
+  expect(await dropped).toMatchObject([{ closeCode: null, localReason: 'heartbeat-lost' }]);
 });
 
 it('logs only a local relay close reason received from the worker', async () => {
@@ -325,10 +345,12 @@ parentPort.on('message', (message) => {
 it.each(['networkChanged', 'relayStalled'] as const)('probes a silent relay after %s before the keepalive would', async trigger => {
   const { server, warnings, socket } = await openAgainstRelay({ autoPong: false, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 }, networkChangeProbeMs: 30 });
   const closed = new Promise<void>((resolve) => { server.on('close', () => resolve()); });
+  const dropped = once(socket, 'relay-dropped');
   await new Promise<void>((resolve) => { setTimeout(resolve, 20); });
   socket[trigger]();
   socket[trigger]();
   await closed;
+  expect(await dropped).toMatchObject([{ closeCode: null, localReason: 'network-probe', serverReason: null }]);
   expect(warnings).toEqual([expect.stringContaining('relay connection did not answer')]);
 });
 
@@ -595,6 +617,48 @@ parentPort.on('message', (m) => {
   socket.terminate();
   expect(sockets[2].close).toHaveBeenCalledWith(1000, 'client_close');
   expect(sockets[2].terminate).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a worker restart', 'worker', { closeCode: null, localReason: 'local-restart' }],
+  ['an unanswered probe followed by a worker restart', 'probe', { closeCode: null, localReason: 'network-probe' }],
+  ['a relay close followed by a worker restart', 'relay', { closeCode: 4409, localReason: null }],
+] as const)('keeps the first cause of a drop: %s', async (_name, first, expected) => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ready' });
+  }
+  if (m.type === 'frame') parentPort.postMessage(JSON.parse(m.frame));
+});
+`));
+  const uplink = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN as number, bufferedAmount: 0, ping: vi.fn(), send: vi.fn(),
+    terminate: vi.fn(() => { uplink.readyState = WebSocket.CLOSING; }),
+  });
+  const client = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { setImmediate(() => uplink.emit('open')); return uplink as unknown as WebSocket; } },
+  } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile, client, userId: 'unit-user', networkChangeProbeMs: 10,
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  const dropped = once(socket, 'relay-dropped');
+  if (first === 'probe') {
+    socket.networkChanged();
+    await vi.waitFor(() => expect(uplink.terminate).toHaveBeenCalledTimes(1));
+  }
+  if (first === 'relay') uplink.readyState = WebSocket.CLOSING;
+  socket.send(JSON.stringify({ type: 'ws-close', id: 1 }));
+  await vi.waitFor(() => expect(uplink.terminate).toHaveBeenCalledTimes(first === 'probe' ? 2 : 1));
+  uplink.emit('close', first === 'relay' ? 4409 : 1006, Buffer.alloc(0));
+  expect(await dropped).toMatchObject([expected]);
 });
 
 it('reports itself as closing from the close request on, before its relay connection is counted down', async () => {
@@ -1133,6 +1197,8 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
   } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
   cleanup.push(() => socket.terminate());
   await connected;
+  const drops: unknown[] = [];
+  socket.on('relay-dropped', (event: unknown) => { drops.push(event); });
 
   let now = 5_000;
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
@@ -1157,6 +1223,7 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
     expect(terminated).toBe(true);
   }, { timeout: 2_000 });
   expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
+  expect(drops).toEqual([{ closeCode: null, localReason: 'send-queue-stalled', serverReason: null, onlineForMs: expect.any(Number) }]);
   expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
 });
 

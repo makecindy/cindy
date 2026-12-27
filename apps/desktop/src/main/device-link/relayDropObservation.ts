@@ -1,3 +1,4 @@
+import type { RelayDropped } from '@cindy/agent-net';
 import { classifyRemoteDrop, type DeviceLinkDrop } from '@cindy/device-link';
 
 export interface RelayLayer {
@@ -13,31 +14,27 @@ export type RelayDropObservation =
   | { state: 'never-online' }
   | { state: 'dropped'; layer: 'session' | 'uplink'; drop: DeviceLinkDrop };
 
-export interface AgentNetUplinkDrop {
-  closeCode: number | null;
-  unanswered: boolean;
-  onlineForMs: number;
-}
-
 const RECENT_RELAY_DROP_MS = 30_000;
 
-export function uplinkDrop(event: AgentNetUplinkDrop): Omit<DeviceLinkDrop, 'agoMs'> {
-  const local = event.unanswered ? 'heartbeat-lost' as const : event.closeCode === null ? 'local-restart' as const : null;
+export function uplinkDrop(event: RelayDropped): Omit<DeviceLinkDrop, 'agoMs'> {
   return {
-    cause: local ?? classifyRemoteDrop(event.closeCode ?? undefined),
-    closeCode: local ? null : event.closeCode,
+    cause: event.localReason ?? classifyRemoteDrop(event.closeCode ?? undefined, event.serverReason ?? undefined),
+    closeCode: event.closeCode,
     onlineForMs: event.onlineForMs,
     encrypted: true,
   };
 }
 
-function explains(layer: RelayLayer): boolean {
-  return !!layer.drop && (!layer.online || layer.drop.agoMs <= RECENT_RELAY_DROP_MS);
+function dropped(layer: 'session' | 'uplink', drop: DeviceLinkDrop): RelayDropObservation {
+  return { state: 'dropped', layer, drop };
 }
 
 export function selectRelayDrop(session: RelayLayer, uplink: RelayLayer | null): RelayDropObservation {
-  if (session.drop && explains(session)) return { state: 'dropped', layer: 'session', drop: session.drop };
-  if (!session.online) return { state: 'never-online' };
-  if (uplink?.drop && explains(uplink)) return { state: 'dropped', layer: 'uplink', drop: uplink.drop };
+  if (!session.online) return session.drop ? dropped('session', session.drop) : { state: 'never-online' };
+  if (uplink && !uplink.online && uplink.drop) return dropped('uplink', uplink.drop);
+  const recentSession = session.drop && session.drop.agoMs <= RECENT_RELAY_DROP_MS ? session.drop : null;
+  const recentUplink = uplink?.drop && uplink.drop.agoMs <= RECENT_RELAY_DROP_MS ? uplink.drop : null;
+  if (recentUplink && (!recentSession || recentUplink.agoMs < recentSession.agoMs)) return dropped('uplink', recentUplink);
+  if (recentSession) return dropped('session', recentSession);
   return { state: uplink && !uplink.online ? 'never-online' : 'online' };
 }

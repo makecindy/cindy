@@ -60,6 +60,14 @@ export const AGENT_NET_SEND_QUEUE_STALL_RECONNECT_MS = 6_000;
 export const PATH_MOVE_LOG_INTERVAL_MS = 30_000;
 export const AGENT_NET_RELAY_STUCK_MS = 90_000;
 const DELEGATION_CLOCK_SKEW_MS = 30_000;
+const RELAY_SERVER_REASONS = ['network moved', 'service restart', 'replica leaving', 'heartbeat timeout'] as const;
+export type RelayLocalReason = 'heartbeat-lost' | 'network-probe' | 'send-queue-stalled' | 'local-restart';
+export interface RelayDropped {
+  closeCode: number | null;
+  localReason: RelayLocalReason | null;
+  serverReason: (typeof RELAY_SERVER_REASONS)[number] | null;
+  onlineForMs: number;
+}
 
 function freezeDelegationSnapshot(delegation: Delegation): Delegation {
   Object.freeze(delegation.issuerCertificate);
@@ -401,6 +409,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.probing.delete(ws); ws.off('pong', pong);
       if (answered || this.closed || ws.readyState !== WebSocket.OPEN) return;
       this.options.log?.warn(`agent-net relay connection did not answer after ${reason}; reconnecting`);
+      this.noteLocalRelayEnd(ws, 'network-probe');
       ws.terminate();
     }, this.options.networkChangeProbeMs ?? AGENT_NET_NETWORK_CHANGE_PROBE_MS);
     (timer as { unref?: () => void }).unref?.();
@@ -720,8 +729,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
             this.emit('relay-closed', code, category);
           }
           if (opened && !this.closed && this.relayOpen === 0) {
-            this.emit('relay-dropped', { closeCode: current ? code : null,
-              unanswered: this.unansweredRelays.has(ws), onlineForMs: Math.round(performance.now() - openedAt) });
+            const localReason = this.relayLocalEnds.get(ws) ?? null;
+            this.emit('relay-dropped', {
+              closeCode: localReason ? null : code, localReason,
+              serverReason: localReason ? null : RELAY_SERVER_REASONS.find(known => known === reason.toString()) ?? null,
+              onlineForMs: Math.round(performance.now() - openedAt),
+            } satisfies RelayDropped);
           }
           relay('close', code);
         });
@@ -736,6 +749,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'ws-close') {
       this.network.delete(message.id);
       if (ws) {
+        this.noteLocalRelayEnd(ws, 'local-restart');
         const validCode = typeof message.code === 'number' && Number.isInteger(message.code)
           && (message.code === 1000 || (message.code >= 3000 && message.code <= 4999));
         if (validCode) {
@@ -771,6 +785,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.options.log?.warn(
         `agent-net relay send queue remained stalled for ${Math.round(stallReconnectMs)}ms (${ws.bufferedAmount} bytes waiting); reconnecting`,
       );
+      this.noteLocalRelayEnd(ws, 'send-queue-stalled');
       ws.terminate();
     }, stallReconnectMs);
     (timer as { unref?: () => void }).unref?.();
@@ -804,7 +819,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (typeof data === 'string') queue.sendControl(data);
     else queue.sendDatagram(Buffer.from(data));
   }
-  private readonly unansweredRelays = new WeakSet<WebSocket>();
+  private readonly relayLocalEnds = new WeakMap<WebSocket, RelayLocalReason>();
+  private noteLocalRelayEnd(ws: WebSocket, reason: RelayLocalReason): void {
+    if (ws.readyState === WebSocket.OPEN && !this.relayLocalEnds.has(ws)) this.relayLocalEnds.set(ws, reason);
+  }
   private watchRelayConnection(ws: WebSocket): void {
     if (typeof ws.ping !== 'function') return;
     const { intervalMs, timeoutMs } = this.options.uplinkKeepalive ?? AGENT_NET_UPLINK_KEEPALIVE;
@@ -825,7 +843,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         clearInterval(timer);
         this.options.log?.warn(`agent-net relay connection is not answering (no pong for ${Math.round(silentMs)}ms,`
           + ` ${ws.bufferedAmount} bytes waiting to be sent); reconnecting`);
-        this.unansweredRelays.add(ws);
+        this.noteLocalRelayEnd(ws, 'heartbeat-lost');
         ws.terminate();
         return;
       }

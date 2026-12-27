@@ -4,8 +4,8 @@ import { createPrivateKey, randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import { currentLinkTraffic } from './linkTraffic.desktop.js';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
-import { uplinkDrop, type AgentNetUplinkDrop, type RelayLayer } from './relayDropObservation.js';
-import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
+import { uplinkDrop, type RelayLayer } from './relayDropObservation.js';
+import { AgentNetWorkerSocket, type AgentNetAppSocket, type AgentNetSocketOptions, type PathPreference, type RelayDropped, type RelayRoute, type SessionConfig, type SessionHandle } from '@cindy/agent-net';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer, normalizeAgentNetReportedName } from '@cindy/device-link';
 import { approveJoin, identityFromSeed, issueCertificate, publicBytes, signTenantJoinRequest, verifyCertificate, type Bootstrap, type Identity, type JoinRequest, type DeviceCertificate, type TenantJoinRequest } from '@cindy/agent-net-relay';
 import { AgentNetClient, createDelegationApprover, createTransportModeProof } from '@cindy/agent-net-relay/client';
@@ -1070,7 +1070,7 @@ export async function createAgentNetAppSocket(identityConflict?: AgentNetIdentit
   if (identityConflict?.cooldownActive()) socket.setDuplicateIdentityCooldown(true);
   socket.on('relay', () => { if (current === socket) relayChanged(); });
   socket.on('relay-route', () => { if (current === socket) relayChanged(); });
-  socket.on('relay-dropped', (event: AgentNetUplinkDrop) => {
+  socket.on('relay-dropped', (event: RelayDropped) => {
     if (current === socket) lastUplinkDrop = { socket, drop: uplinkDrop(event), at: performance.now() };
   });
   socket.on('peer-routes-changed', () => { if (current === socket) pathChanged(); });

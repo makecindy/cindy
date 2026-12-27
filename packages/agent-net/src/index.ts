@@ -1,5 +1,5 @@
 export { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
-export { AgentNetWorkerSocket, type AgentNetAppSocket } from './workerSocket.js';
+export { AgentNetWorkerSocket, type AgentNetAppSocket, type RelayDropped } from './workerSocket.js';
 export type { PeerDialReport, PeerRule } from './socketPorts.js';
 export { startRelayGateway } from './gateway.js';
 export { createCoreTransport, decideAutoPreferRelay } from './transport.js';
