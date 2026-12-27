@@ -4661,3 +4661,18 @@ describe('Provider Agent-Net peer redial window', () => {
     }
   });
 });
+
+
+it('invalidates local plugin catalogues when peer presence recovers', async () => {
+  const { clearPluginEngineCache, hasSettledPluginEngineCatalogue, setCachedPluginEngines } =
+    await import('../session/pluginEngines');
+  setCachedPluginEngines('host', [], true);
+  expect(hasSettledPluginEngineCatalogue('host')).toBe(true);
+  const online = { deviceId: 'host', deviceName: 'Host', platform: 'darwin', appVersion: 'test',
+    online: true, remoteControlEnabled: true, busy: false, lastSeenAt: 1 } as const;
+  const client = transport.clients[0];
+  await act(async () => { client.presenceChanged({ ...online, online: false, remoteControlEnabled: false }); });
+  await act(async () => { client.presenceChanged(online); });
+  expect(hasSettledPluginEngineCatalogue('host')).toBe(false);
+  clearPluginEngineCache();
+});

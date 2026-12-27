@@ -2424,6 +2424,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           });
         }
         resetControlledPluginEnginesBackoff(snap.deviceId);
+        invalidatePluginEnginesCache(snap.deviceId);
         if (!getCachedDeviceProviders(snap.deviceId)
           && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
           catalogRefresh.notify(snap.deviceId);
