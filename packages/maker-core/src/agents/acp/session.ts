@@ -1126,6 +1126,7 @@ export class AcpSession {
   private sendChain: Promise<void> = Promise.resolve();
   private pendingSends = 0;
   private hostOperationsInFlight = 0;
+  private readonly hostOperationSettledListeners = new Set<() => void>();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
   private waitingForInteractionAnswer = 0;
@@ -1296,6 +1297,7 @@ export class AcpSession {
     if (this.reviewMode) this.applyPermissionMode('ask');
     else if (init.options.permissionMode) this.applyPermissionMode(init.options.permissionMode);
     this.connection.onClose((info) => this.handleConnectionClosed(info));
+    this.connection.onRequestsIdle(() => this.notifyHostOperationSettled());
     this.detachTransportClose = init.options.transport.onClose((info) => {
       if (info.reason !== 'protocol-error') this.endEvents();
     });
@@ -1385,12 +1387,30 @@ export class AcpSession {
     return this.hostOperationsInFlight > 0 || this.connection.hasPendingRequests;
   }
 
+  onHostOperationSettled(listener: () => void): () => void {
+    if (this.ended) return () => {};
+    this.hostOperationSettledListeners.add(listener);
+    return () => this.hostOperationSettledListeners.delete(listener);
+  }
+
+  private notifyHostOperationSettled(): void {
+    if (this.ended || this.hasPendingHostOperation()) return;
+    for (const listener of [...this.hostOperationSettledListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        this.logger?.error('acp: host operation settled listener failed', { error: String(error) });
+      }
+    }
+  }
+
   private async withHostOperation<T>(operation: () => Promise<T>): Promise<T> {
     this.hostOperationsInFlight += 1;
     try {
       return await operation();
     } finally {
       this.hostOperationsInFlight -= 1;
+      this.notifyHostOperationSettled();
     }
   }
 
@@ -1551,6 +1571,7 @@ export class AcpSession {
       this.pump();
     }).finally(() => {
       this.pendingSends -= 1;
+      if (!this.isTurnRunning()) this.notifyHostOperationSettled();
     });
     this.sendChain = accepted.catch(() => {});
     return accepted;
@@ -4445,6 +4466,7 @@ export class AcpSession {
     this.invalidateReviewContext();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
+    this.hostOperationSettledListeners.clear();
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();
     this.clearOpenToolCap();

@@ -32,6 +32,7 @@ function harness(initial: Runtime | undefined = runtime()) {
   return { order, slot, ports, live: initial, run: () => rebuildIdleAcpSession(ports) };
 }
 
+const running = { code: 'PRECONDITION_FAILED', message: expect.stringContaining('Cannot compact while a turn is running') };
 const busy = { code: 'PRECONDITION_FAILED', message: expect.stringContaining('The task is busy') };
 const changed = { code: 'PRECONDITION_FAILED', message: expect.stringContaining('The active task changed') };
 const notClosed = { code: 'PRECONDITION_FAILED', message: expect.stringContaining('Could not close the original task') };
@@ -226,10 +227,10 @@ describe('plugin engine summary rebuild with a real runtime', () => {
       await task.session.send('second');
       await vi.waitFor(() => expect(task.refresh.calls).toBe(3));
       expect(task.prompts).toHaveLength(1);
-      expect(task.session.isTurnRunning()).toBe(false);
+      expect(task.session.isTurnRunning()).toBe(true);
       await expect(task.session.hasLiveBackgroundWork()).resolves.toBe(false);
 
-      await expect(task.run()).rejects.toMatchObject(notClosed);
+      await expect(task.run()).rejects.toMatchObject(running);
       expect(task.maker.getSession('task')).toBe(task.session);
       expect(task.session.hasStartedClosing()).toBe(false);
       expect(task.isClosed()).toBe(false);
@@ -347,7 +348,7 @@ describe('plugin engine summary rebuild after a failed close', () => {
     try {
       await task.session.send('second');
       await vi.waitFor(() => expect(task.refresh.calls).toBe(3));
-      await expect(task.run({ retryFailedClose: true })).rejects.toMatchObject(notClosed);
+      await expect(task.run({ retryFailedClose: true })).rejects.toMatchObject(running);
       expect(task.closing.calls).toBe(0);
       expect(task.callbacks.commit).not.toHaveBeenCalled();
       task.refresh.finish('Refreshed briefing');

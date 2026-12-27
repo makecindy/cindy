@@ -35,7 +35,7 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
-import { asRecord, type AcpRecord } from './protocol.js';
+import { ACP_SET_MCP_SERVERS_METHOD, asRecord, type AcpMcpServer, type AcpRecord } from './protocol.js';
 import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
@@ -3513,6 +3513,136 @@ describe('AcpSession model and effort', () => {
       permission.resolve({ kind: 'permission', behavior: 'deny' });
       await reply?.catch(() => {});
       for (const prompt of agent.prompts) prompt.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+    }
+  });
+
+  it('wakes deferred MCP sync once in-flight ACP model and effort operations settle', async () => {
+    const modelChoice = deferred<AcpRecord>();
+    const effortChoice = deferred<AcpRecord>();
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const commit = vi.fn();
+    const agent = createFakeAgent({
+      configOptions,
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+          _meta: { mcpHotReload: { supported: true } },
+        }),
+        'session/set_config_option': (params) =>
+          params.configId === 'model' ? modelChoice.promise : effortChoice.promise,
+        [ACP_SET_MCP_SERVERS_METHOD]: () => ({ ok: true }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit,
+        discard: vi.fn(),
+      }),
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    const changing = session.setModel('v4-pro', { effort: 'low' });
+    try {
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      modelChoice.resolve({});
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === 'session/set_config_option')).toHaveLength(2));
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      effortChoice.resolve({});
+      await changing;
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(1));
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    } finally {
+      modelChoice.resolve({});
+      effortChoice.resolve({});
+      await changing.catch(() => {});
+      await session.close();
+    }
+  });
+
+  it('wakes deferred MCP sync once an incoming out-of-turn ACP permission request settles', async () => {
+    const permission = deferred<InteractionDecision>();
+    const helperServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_helper',
+      url: 'http://127.0.0.1:4100/mcp/cindy_helper',
+      headers: [],
+    };
+    const slackServer: AcpMcpServer = {
+      type: 'http',
+      name: 'cindy_slack',
+      url: 'http://127.0.0.1:4100/mcp/cindy_slack',
+      headers: [],
+    };
+    const commit = vi.fn();
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true, sse: true } },
+          authMethods: [],
+          _meta: { mcpHotReload: { supported: true } },
+        }),
+        [ACP_SET_MCP_SERVERS_METHOD]: () => ({ ok: true }),
+      },
+    });
+    const handle = await openAcpSession({
+      transport: agent.transport,
+      cwd: '/w',
+      clientInfo: { name: 'c', version: '1' },
+      mcpServers: [helperServer],
+      resolveMcpServers: async () => ({
+        servers: [helperServer, slackServer],
+        commit,
+        discard: vi.fn(),
+      }),
+    });
+    const session = new Session({
+      id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger,
+    });
+    session.setInteractionListener(() => permission.promise);
+    let reply: Promise<AcpRecord> | undefined;
+    try {
+      reply = agent.requestPermission({
+        toolCall: { toolCallId: 'bg-perm-mcp', title: 'write file', kind: 'edit' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      });
+      await vi.waitFor(() => expect(session.hasPendingHostOperation()).toBe(true));
+      await expect(session.syncMcpServers(1, { autoRecycle: true })).resolves.toEqual({ status: 'deferred' });
+      expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(0);
+
+      permission.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(reply).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow' } });
+      await vi.waitFor(() => expect(agent.sent.filter((msg) => msg.method === ACP_SET_MCP_SERVERS_METHOD)).toHaveLength(1));
+      await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+    } finally {
+      permission.resolve({ kind: 'permission', behavior: 'deny' });
+      await reply?.catch(() => {});
       await session.close();
     }
   });
