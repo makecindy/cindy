@@ -11,6 +11,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { SessionTaskMenu } from '../SessionTaskMenu';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { excludeClosedOwnedShares, subscribeOwnedShareClosure } from '@/features/device-link/sharedTaskVisibility';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -900,5 +901,86 @@ it('hides markAsUnread when an active local task is waiting for user interaction
     expect(screen.queryByRole('menuitem', { name: 'markAsUnread' })).toBeNull();
     expect(hasSessionAttention(session.id)).toBe(false);
     cleanup();
+  }
+});
+
+it.each([false, true])('keeps a share cancelled from the task menu out of stale owned lists (remote=%s)', async remote => {
+  const share = {
+    sharedTaskId: remote ? 'remote-share-menu' : 'local-share-menu',
+    sessionId: session.id,
+    ownerAccountId: 'owner',
+    hostDeviceId: remote ? 'own-computer' : 'local-pc',
+    title: 'Task',
+    revision: 1,
+    status: 'active' as const,
+    guests: [],
+    memberLabels: [],
+    local: !remote,
+  };
+  const target = remote ? { ...session, deviceLinkDeviceId: 'own-computer' } : session;
+  state.host.mockResolvedValue({ available: true, detail: share });
+  state.invoke.mockImplementation(async (_device, _channel, [command]) =>
+    command.action === 'close' ? { ok: true } : { available: true, detail: share });
+  state.account.mockImplementation(async ({ action, sharedTaskId }) =>
+    action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
+  const notified = vi.fn();
+  const off = subscribeOwnedShareClosure(notified);
+  try {
+    render(<Harness target={target} />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(notified).toHaveBeenCalledTimes(1);
+    expect(excludeClosedOwnedShares([share])).toEqual([]);
+    expect(excludeClosedOwnedShares([{ ...share, sharedTaskId: 'reopened' }])).toHaveLength(1);
+  } finally {
+    off();
+  }
+});
+
+it('does not record a cancelled share from the task menu when close fails or the snapshot identity mismatches', async () => {
+  const share = {
+    sharedTaskId: 'share-guard',
+    sessionId: session.id,
+    ownerAccountId: 'owner',
+    hostDeviceId: 'local-pc',
+    title: 'Task',
+    revision: 1,
+    status: 'active' as const,
+    guests: [],
+    memberLabels: [],
+    local: true,
+  };
+  state.host.mockResolvedValue({ available: true, detail: share });
+  state.account.mockResolvedValue({ closed: [], failed: [{ sharedTaskId: share.sharedTaskId }] });
+  const notified = vi.fn();
+  const off = subscribeOwnedShareClosure(notified);
+  try {
+    render(<Harness />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('closeFailedToast'));
+    expect(notified).not.toHaveBeenCalled();
+    expect(excludeClosedOwnedShares([share])).toEqual([share]);
+    cleanup();
+
+    const mismatched = { ...share, sharedTaskId: 'share-mismatch', sessionId: 'other-session' };
+    state.host.mockResolvedValue({ available: true, detail: mismatched });
+    state.account.mockImplementation(async ({ action, sharedTaskId }) =>
+      action === 'close' ? { closed: [sharedTaskId], failed: [] } : []);
+    render(<Harness />);
+    openMenu();
+    await openSharingSubmenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cancelSharing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cancelSharing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(notified).not.toHaveBeenCalled();
+    expect(excludeClosedOwnedShares([mismatched])).toEqual([mismatched]);
+  } finally {
+    off();
   }
 });

@@ -4494,7 +4494,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
             : routingBaseline.agentDeviceId;
           const refreshedEffort = runtimeOverride?.effort ?? (meta ? meta.effort : routingBaseline.effort);
           const refreshedFastMode = runtimeOverride?.fastMode
-            ?? ((hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode));
+            ?? (schedule.modelAgentKind ? schedule.fastMode : (schedule.fastMode || undefined))
+            ?? (meta ? meta.fastMode : routingBaseline.fastMode);
           const nextProviderId = runtimeOverride ? runtimeOverride.providerId : refreshedProviderId;
           const refreshedModel = refreshedAgentKind === 'acp'
             ? queuedPluginModel({

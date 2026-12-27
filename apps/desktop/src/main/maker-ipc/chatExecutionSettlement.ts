@@ -452,9 +452,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
               ...(ports.singleSpeaker || run.execution.mask_owner_id ? {} : { continueDiscussion: !run.plan && !noReplyText }) };
           const blocks = pending.payload.content;
           if (!pending.cancelled && run.replyQuote && Array.isArray(blocks) && !readBotGroupQuote(blocks)) {
-            const { messageId, members, multiple, accepts } = run.replyQuote;
+            const { messageId, members, ownerMembers, multiple, accepts } = run.replyQuote;
             const quote = await quoteSnapshot(run.execution.conversation_id, messageId, Promise.resolve(members),
-              false, undefined, accepts).catch(() => undefined);
+              false, undefined, accepts, ownerMembers ? Promise.resolve(ownerMembers) : undefined).catch(() => undefined);
             if (quote) {
               if (multiple) {
                 const body = blocks.find(block => block.type === 'text');

@@ -62,6 +62,21 @@ describe('expandHome', () => {
     expect(expandHome('~\\\\projects', winOpts)).toBe('C:\\Users\\alice\\projects');
   });
 
+  it('保留目录名末尾空格，忽略前导空格，空白输入仍回到主目录', () => {
+    const options = { homeDir: '/Users/alice', pathApi: path.posix };
+    expect(expandHome('/srv/proj ', options)).toBe('/srv/proj ');
+    expect(expandHome('~/proj ', options)).toBe('/Users/alice/proj ');
+    expect(expandHome('proj ', options)).toBe('/Users/alice/proj ');
+    expect(expandHome('  /srv/proj', options)).toBe('/srv/proj');
+    for (const input of ['   ', ' ~ ', '~/ ']) expect(expandHome(input, options)).toBe('/Users/alice');
+  });
+
+  it('Windows 目录名不能以空格结尾，仍去掉路径末尾空格', () => {
+    const options = { homeDir: 'C:\\Users\\alice', pathApi: path.win32 };
+    expect(expandHome('D:\\proj ', options)).toBe('D:\\proj');
+    expect(expandHome('~\\proj ', options)).toBe('C:\\Users\\alice\\proj');
+  });
+
   it('无法展开的前导 ~ 路径（含控制字符或空 homeDir）→ throwIpcError(INVALID_PARAMS) 且不触及 fs', async () => {
     expect(() => expandHome('~/foo\nbar')).toThrow('[INVALID_PARAMS]');
     expect(() => expandHome('~/foo\0bar')).toThrow('[INVALID_PARAMS]');
