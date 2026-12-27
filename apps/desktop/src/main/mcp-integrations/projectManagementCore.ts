@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -315,7 +315,13 @@ async function nearestVisibleProject(
       if (!hidden.has(identity(candidate))) {
         const checked = await validateExistingLocalProjectDirectory(candidate).catch(() => null);
         context.assertCurrent();
-        if (checked?.ok) return candidate;
+        if (checked?.ok) {
+          if (match || directory === requested) return candidate;
+          const expected = path.join(checked.workingDir, path.relative(directory, requested));
+          const actual = await realpath(requested).catch(() => null);
+          context.assertCurrent();
+          if (workingDirEquals(actual, expected)) return candidate;
+        }
       }
     }
     const parent = path.dirname(directory);
