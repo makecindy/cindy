@@ -3496,7 +3496,9 @@
         "downloadingTooltip": "A transferir em segundo plano — reinicie a partir da janela principal quando terminar",
         "downloadingTooltipVersion": "A transferir {{version}} em segundo plano — reinicie a partir da janela principal quando terminar",
         "readyTooltip": "Atualização pronta — reinicie a partir da janela principal para aplicar",
-        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar"
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie a partir da janela principal para aplicar",
+        "downloadingProgressLabel": "Transferência da atualização",
+        "downloadingProgressLabelVersion": "A transferir a versão {{version}}"
       },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gere as atualizações dos motores. Esta versão não permite atualizar pelo cliente de computador.",
@@ -3707,6 +3709,7 @@
         "legacyImagesClearConfirmButton": "Limpar cache de imagens",
         "legacyImagesCleared": "Cache de imagens limpa",
         "legacyImagesClearFailed": "Não foi possível limpar a cache de imagens. Tente novamente.",
+        "legacyImagesClearUnavailable": "A limpeza da cache de imagens está temporariamente indisponível.",
         "chatAttachmentsLabel": "Pasta da cache de anexos de mensagens",
         "chatAttachmentsDescription": "Alguns anexos que envia são armazenados aqui. O Cindy não analisa nem limpa esta pasta automaticamente. Eliminar ficheiros pode tornar indisponíveis os anexos no histórico de mensagens.",
         "chatAttachmentsOpenButton": "Abrir diretório",
@@ -15035,7 +15038,13 @@
       "confirmAria": "Reiniciar e aplicar a atualização; as conversas elegíveis serão retomadas automaticamente, enquanto o trabalho em segundo plano será terminado",
       "cancelAria": "Cancelar atualização",
       "dismiss": "Mais tarde",
-      "dismissAria": "Fechar a faixa de atualização por agora"
+      "dismissAria": "Fechar a faixa de atualização por agora",
+      "downloadingTitle": "A transferir a versão {{version}}",
+      "downloadingTitleNoVersion": "A transferir atualização",
+      "downloadingSubtitle": "Reinicie para atualizar quando a transferência terminar",
+      "downloadingLabel": "Progresso da transferência",
+      "downloadingTooltip": "A transferir atualização",
+      "downloadingTooltipVersion": "A transferir atualização {{version}}"
     },
     "notice": {
       "title": "Novidades",
@@ -15178,6 +15187,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Ver notas de lançamento",
       "reopenUpdateBanner": "Atualização pronta — clique para rever",
+      "reopenDownloadingBanner": "A transferir atualização — clique para rever",
       "downloadMobile": "Transferir Cindy Mobile"
     },
     "accountSwitcher": {
@@ -26528,6 +26538,8 @@
       "firstMessageSent": "A primeira mensagem foi enviada ao Lead.",
       "recheckTeam": "Reveja as definições da equipa antes de enviar pelo novo computador.",
       "recheckMember": "Verifique as definições deste membro no novo computador.",
+      "recheckLeadProject": "O projeto mudou. Reveja as definições de worktree da equipa antes de enviar.",
+      "recheckLeadProjectMember": "O projeto do Lead mudou. Verifique as definições de worktree deste membro.",
       "teamCount_one": "Equipa · {{count}} membro",
       "teamCount_many": "Equipa · {{count}} membros",
       "teamCount_other": "Equipa · {{count}} membros"

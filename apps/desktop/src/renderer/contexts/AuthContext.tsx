@@ -51,6 +51,7 @@ import {
 import { sessionsStore } from '@/lib/sessionsStore';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import { setLastWorkingDir } from '@/state/lastWorkingDir';
 import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
 import { setRecentModelsOwner } from '@/state/recentModels';
@@ -345,6 +346,7 @@ export function AuthProvider({
         pendingOwnerProjectionRef.current = false;
         sessionsStore.reset();
         clearWorkersCache();
+        setLastWorkingDir(null);
       }
       if (ownerRollbackProjection) void reconcileSessionsAfterDataOwnerRollback();
       if (!pendingSignedOutProjection) {

@@ -3445,7 +3445,9 @@
         "downloadingTooltip": "Mengunduh di latar belakang — mulai ulang dari jendela utama setelah selesai",
         "downloadingTooltipVersion": "Mengunduh {{version}} di latar belakang — mulai ulang dari jendela utama setelah selesai",
         "readyTooltip": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan",
-        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan"
+        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan",
+        "downloadingProgressLabel": "Unduhan pembaruan",
+        "downloadingProgressLabelVersion": "Mengunduh versi {{version}}"
       },
       "hostVersionLabel": "Versi {{name}} di layanan latar belakang",
       "hostHarnessUpdateUnavailable": "Layanan latar belakang Cindy mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
@@ -3656,6 +3658,7 @@
         "legacyImagesClearConfirmButton": "Bersihkan cache gambar",
         "legacyImagesCleared": "Cache gambar sudah dibersihkan",
         "legacyImagesClearFailed": "Tidak dapat membersihkan cache gambar. Coba lagi.",
+        "legacyImagesClearUnavailable": "Pembersihan cache gambar untuk sementara tidak tersedia.",
         "chatAttachmentsLabel": "Direktori cache lampiran pesan",
         "chatAttachmentsDescription": "Sebagian lampiran yang dikirim disimpan di sini. Cindy tidak memindai atau membersihkan direktori ini secara otomatis; setelah berkas dihapus, lampiran di riwayat pesan mungkin tidak bisa dibuka.",
         "chatAttachmentsOpenButton": "Buka direktori",
@@ -14832,7 +14835,13 @@
       "confirmAria": "Mulai ulang dan terapkan pembaruan; tugas percakapan yang memenuhi syarat akan berlanjut otomatis, sedangkan pekerjaan latar belakang akan dihentikan",
       "cancelAria": "Batalkan pembaruan",
       "dismiss": "Nanti saja",
-      "dismissAria": "Tutup pemberitahuan pembaruan untuk sekarang"
+      "dismissAria": "Tutup pemberitahuan pembaruan untuk sekarang",
+      "downloadingTitle": "Mengunduh versi {{version}}",
+      "downloadingTitleNoVersion": "Mengunduh pembaruan",
+      "downloadingSubtitle": "Mulai ulang untuk memperbarui setelah unduhan selesai",
+      "downloadingLabel": "Kemajuan unduhan",
+      "downloadingTooltip": "Mengunduh pembaruan",
+      "downloadingTooltipVersion": "Mengunduh pembaruan {{version}}"
     },
     "notice": {
       "title": "Yang baru",
@@ -14973,6 +14982,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Lihat catatan rilis",
       "reopenUpdateBanner": "Ada pembaruan yang perlu mulai ulang; klik untuk melihat",
+      "reopenDownloadingBanner": "Pembaruan sedang diunduh; klik untuk melihat",
       "downloadMobile": "Unduh Cindy Mobile"
     },
     "accountSwitcher": {
@@ -26131,6 +26141,8 @@
       "createTogether": "Pesan pertama membuat tugas dan tim sekaligus",
       "recheckTeam": "Periksa pengaturan tim sebelum mengirim dari komputer baru.",
       "recheckMember": "Periksa pengaturan anggota ini untuk komputer baru.",
+      "recheckLeadProject": "Proyek telah berubah. Periksa pengaturan worktree tim sebelum mengirim.",
+      "recheckLeadProjectMember": "Proyek Lead telah berubah. Periksa pengaturan worktree anggota ini.",
       "teamCount_other": "Tim · {{count}} anggota",
       "members": "Anggota tim: {{names}}",
       "sendAndEnable": "Kirim dan mulai kolaborasi",

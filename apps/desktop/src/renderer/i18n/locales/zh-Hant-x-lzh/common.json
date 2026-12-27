@@ -3410,7 +3410,9 @@
         "downloadingTooltip": "新版方於背景取之，畢後可於主介面重啟更新",
         "downloadingTooltipVersion": "新版 {{version}} 方於背景取之，畢後可於主介面重啟更新",
         "readyTooltip": "新版已就，可於主介面重啟以竟更新",
-        "readyTooltipVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新"
+        "readyTooltipVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新",
+        "downloadingProgressLabel": "更新取進",
+        "downloadingProgressLabelVersion": "方取新版 {{version}}"
       },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版暫不能經視窗更新。",
@@ -3621,6 +3623,7 @@
         "legacyImagesClearConfirmButton": "清圖快取",
         "legacyImagesCleared": "圖快取已清",
         "legacyImagesClearFailed": "未能清圖快取，請再試",
+        "legacyImagesClearUnavailable": "清圖快取，暫不可用",
         "chatAttachmentsLabel": "訊附件快取目錄",
         "chatAttachmentsDescription": "所遣附件，部分存於此。Cindy 不自掃描或清理此目錄；刪卷之後，歷史訊中之附件或不能啟。",
         "chatAttachmentsOpenButton": "啟目錄",
@@ -14781,7 +14784,13 @@
       "confirmAria": "重啟並施更新；合條件之對話事務將於重啟後自續，幕後之務則止",
       "cancelAria": "罷更新",
       "dismiss": "容後再議",
-      "dismissAria": "闔更新之告，容後再定"
+      "dismissAria": "闔更新之告，容後再定",
+      "downloadingTitle": "方取新版 {{version}}",
+      "downloadingTitleNoVersion": "方取新版",
+      "downloadingSubtitle": "取畢可重啟更新",
+      "downloadingLabel": "取進",
+      "downloadingTooltip": "方取更新",
+      "downloadingTooltipVersion": "方取更新 {{version}}"
     },
     "notice": {
       "title": "新版之告",
@@ -14922,6 +14931,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "覽版本日誌",
       "reopenUpdateBanner": "有更新待重啟，點之以覽",
+      "reopenDownloadingBanner": "方取更新，點之以覽",
       "downloadMobile": "取 Cindy 手機端"
     },
     "accountSwitcher": {
@@ -26030,6 +26040,8 @@
       "createTogether": "首言既發，差事與團隊同建",
       "recheckTeam": "差事之機已更，先核團隊成員之設。",
       "recheckMember": "請核此成員在差事之機上的設定。",
+      "recheckLeadProject": "差事之項目已更，先核團隊成員之 worktree 設定。",
+      "recheckLeadProjectMember": "主事之項目已更，請核此成員之 worktree 設定。",
       "teamCount_other": "團隊 · {{count}} 人",
       "members": "已備成員：{{names}}",
       "sendAndEnable": "發言並啟協同",

@@ -154,7 +154,7 @@ export interface WechatSettingsApi {
   setCompanion(botId: string | null): Promise<unknown>;
   setSyncDesktopReplies(enabled: boolean): Promise<unknown>;
   unbind(): Promise<unknown>;
-  cancelAuthorization(): void;
+  cancelAuthorization(): Promise<unknown>;
 }
 let wechatSettingsApi: WechatSettingsApi | null = null;
 export function getWechatSettingsApi(): WechatSettingsApi | null {
@@ -350,10 +350,14 @@ export function startImOrchestrators(): void {
     regionalClientGate.run(channel, () => runWechatLocal(channel, ...args));
   const runWechatLocal = (channel: WechatChannel, ...args: unknown[]) => {
     const openUrl = (url: string) => openManagementAuthorization(url, target => shell.openExternal(target));
-    if (channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion') {
+    const snapshot = channel === 'wechatBot:get-state';
+    const requestedGeneration = captureImAccountGeneration();
+    if (
+      channel === 'wechatBot:authorize' || channel === 'wechatBot:unbind' || channel === 'wechatBot:set-companion'
+      || (!snapshot && requestedGeneration === null)
+    ) {
       const requestedOwner = activeOwnerScopeKey();
       const requestedSignal = desktopWechatLifetime.signal;
-      const requestedGeneration = captureImAccountGeneration();
       return connectionLifecycle.runWhileStarted(() => {
         if (!requestedOwner) throw new Error('[PRECONDITION_FAILED] Domestic IM identity unavailable');
         if (
@@ -372,7 +376,7 @@ export function startImOrchestrators(): void {
     }
     return runDomesticImOperation(
       ports,
-      captureDesktopWechatScope(channel === 'wechatBot:get-state'),
+      captureDesktopWechatScope(snapshot),
       channel,
       args,
       openUrl,
@@ -395,9 +399,7 @@ export function startImOrchestrators(): void {
     setCompanion: setWechatCompanion,
     setSyncDesktopReplies: enabled => runWechat('wechatBot:set-sync-desktop-replies', enabled),
     unbind: () => runWechat('wechatBot:unbind'),
-    cancelAuthorization: () => {
-      regionalClientGate.run('wechat', () => { wechatIm.cancelAuthorization(captureDesktopWechatScope()); });
-    },
+    cancelAuthorization: () => regionalClientGate.run('wechat', () => runWechatLocal('wechatBot:cancel-authorization')),
   };
 
   ipcMain.handle('wechatBot:get-state', (event) => {

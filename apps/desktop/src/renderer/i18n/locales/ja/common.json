@@ -3410,7 +3410,9 @@
         "downloadingTooltip": "新しいバージョンをバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
         "downloadingTooltipVersion": "新しいバージョン {{version}} をバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
         "readyTooltip": "更新の準備ができました。メイン画面から再起動して適用できます",
-        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます"
+        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます",
+        "downloadingProgressLabel": "更新のダウンロード",
+        "downloadingProgressLabelVersion": "バージョン {{version}} をダウンロード中"
       },
       "hostVersionLabel": "バックグラウンドサービスの {{name}} バージョン",
       "hostHarnessUpdateUnavailable": "エンジンは Cindy バックグラウンドサービスが更新します。このバージョンではデスクトップから更新できません。",
@@ -3621,6 +3623,7 @@
         "legacyImagesClearConfirmButton": "画像キャッシュを削除",
         "legacyImagesCleared": "画像キャッシュをクリーンアップしました",
         "legacyImagesClearFailed": "画像キャッシュをクリーンアップできませんでした。もう一度お試しください。",
+        "legacyImagesClearUnavailable": "画像キャッシュのクリーンアップは現在ご利用いただけません。",
         "chatAttachmentsLabel": "メッセージ添付ファイルのキャッシュディレクトリ",
         "chatAttachmentsDescription": "送信する一部の添付ファイルはここに保存されます。Cindy はこのディレクトリを自動でスキャンまたはクリーンアップしません。ファイルを削除すると履歴内の添付ファイルを開けなくなる場合があります。",
         "chatAttachmentsOpenButton": "ディレクトリを開く",
@@ -14781,7 +14784,13 @@
       "confirmAria": "再起動して更新を適用します。再開条件を満たす会話タスクは自動再開されますが、バックグラウンド処理は停止されます",
       "cancelAria": "更新をキャンセル",
       "dismiss": "後で",
-      "dismissAria": "更新通知を一時的に閉じる"
+      "dismissAria": "更新通知を一時的に閉じる",
+      "downloadingTitle": "バージョン {{version}} をダウンロード中",
+      "downloadingTitleNoVersion": "更新をダウンロード中",
+      "downloadingSubtitle": "ダウンロード完了後に再起動して更新できます",
+      "downloadingLabel": "ダウンロードの進行状況",
+      "downloadingTooltip": "更新をダウンロード中",
+      "downloadingTooltipVersion": "更新 {{version}} をダウンロード中"
     },
     "notice": {
       "title": "更新情報",
@@ -14922,6 +14931,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "リリースノートを表示",
       "reopenUpdateBanner": "更新の準備完了 — クリックして確認",
+      "reopenDownloadingBanner": "更新をダウンロード中 — クリックして確認",
       "downloadMobile": "Cindy モバイル版をダウンロード"
     },
     "accountSwitcher": {
@@ -26030,6 +26040,8 @@
       "createTogether": "最初のメッセージを送信すると、タスクとチームが同時に作成されます",
       "recheckTeam": "別のコンピューターで送信する前に、チームの設定を確認してください。",
       "recheckMember": "新しいコンピューターでこのメンバーの設定を確認してください。",
+      "recheckLeadProject": "プロジェクトが変更されました。送信前にチームの worktree 設定を確認してください。",
+      "recheckLeadProjectMember": "Lead のプロジェクトが変更されました。このメンバーの worktree 設定を確認してください。",
       "teamCount_other": "チーム · {{count}} 人",
       "members": "チームメンバー：{{names}}",
       "sendAndEnable": "送信してコラボレーションを開始",
