@@ -57,6 +57,7 @@ describe('ACP user messages from another client', () => {
 
   it.each([
     { name: 'text that only differs in spacing', prompt: 'foo bar', remote: [user('foobar')], shown: ['foobar'] },
+    { name: 'text that only differs in indentation', prompt: '    npm test', remote: [user('npm test')], shown: ['npm test'] },
     { name: 'an identified message right after an echo without an id', prompt: 'one', remote: [user('one'), user('two', 'u2')], shown: ['two'] },
   ])('still shows $name', ({ prompt, remote, shown }) => {
     const translator = create();
@@ -68,7 +69,7 @@ describe('ACP user messages from another client', () => {
   it('shows matching text again once the steered message was refused', () => {
     const translator = create();
     translator.beginPrompt(null, [text('question')]);
-    translator.noteSteer([text('also this')])();
+    translator.noteSteer([text('also this')]).turnsLeft = 0;
     translator.handleUpdate(user('also this'));
     expect(userTexts(translator.flushPending())).toEqual(['also this']);
   });
@@ -85,13 +86,23 @@ describe('ACP user messages from another client', () => {
     ]);
   });
 
-  it('hides a steered message echoed after the turn that queued it', () => {
+  it('waits one more turn for the echo of a queued steer, then shows matching text again', () => {
     const translator = create();
-    translator.beginPrompt(null, [text('question')]);
-    translator.noteSteer([text('also this')]);
-    translator.finish({ stopReason: 'end_turn' });
+    const echoAfterNextPrompt = () => {
+      translator.beginPrompt(null, [text('question')]);
+      translator.noteSteer([text('also this')]);
+      translator.finish({ stopReason: 'end_turn' });
+      translator.beginPrompt(null, [text('next')]);
+    };
+    echoAfterNextPrompt();
     translator.handleUpdate(user('also this'));
     expect(userTexts(translator.flushPending())).toEqual([]);
+    translator.finish({ stopReason: 'end_turn' });
+
+    echoAfterNextPrompt();
+    translator.finish({ stopReason: 'end_turn' });
+    translator.handleUpdate(user('also this'));
+    expect(userTexts(translator.flushPending())).toEqual(['also this']);
   });
 
   it('ignores user chunks when no source plugin is known', () => {

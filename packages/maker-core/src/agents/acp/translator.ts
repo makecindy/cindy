@@ -100,13 +100,19 @@ function userBlockText(value: unknown): string {
   return contentBlockText(block) || contentBlockMediaPlaceholder(block);
 }
 
+interface PendingEcho {
+  blocks: string[];
+  turnsLeft: number;
+}
+
 function takeEchoedBlocks(pending: string[], text: string): boolean {
   for (let start = 0; start < pending.length; start += 1) {
-    let rest = text.trim();
+    let rest = text;
     for (let end = start; end < pending.length; end += 1) {
-      const block = pending[end]!.trim();
+      const block = pending[end]!;
+      if (end > start && !rest.startsWith(block)) rest = rest.replace(/^\n+/, '');
       if (!rest.startsWith(block)) break;
-      rest = rest.slice(block.length).trimStart();
+      rest = rest.slice(block.length);
       if (rest) continue;
       pending.splice(start, end - start + 1);
       return true;
@@ -214,8 +220,7 @@ export class AcpUpdateTranslator {
   private readonly recentPermissionRejections = new Set<string>();
   private readonly settledToolCalls = new Set<string>();
   private userMessage: { id?: string; text: string } | null = null;
-  private promptEcho: string[] = [];
-  private steerEchoes: string[][] = [];
+  private pendingEchoes: PendingEcho[] = [];
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -224,8 +229,7 @@ export class AcpUpdateTranslator {
   }
 
   beginPrompt(providerId?: string | null, prompt: readonly unknown[] = []): void {
-    this.promptEcho = prompt.map(userBlockText);
-    this.steerEchoes = [];
+    this.pendingEchoes.push({ blocks: prompt.map(userBlockText), turnsLeft: 1 });
     this.flushedAnswerSegments = 0;
     const antigravity = isAntigravityProviderId(providerId);
     this.checkingServiceNotice = antigravity;
@@ -233,10 +237,10 @@ export class AcpUpdateTranslator {
     this.taskNotices = antigravity ? new AntigravityTaskNoticeFilter() : undefined;
   }
 
-  noteSteer(prompt: readonly unknown[]): () => void {
-    const echo = prompt.map(userBlockText);
-    this.steerEchoes.push(echo);
-    return () => { echo.length = 0; };
+  noteSteer(prompt: readonly unknown[]): PendingEcho {
+    const echo = { blocks: prompt.map(userBlockText), turnsLeft: 2 };
+    this.pendingEchoes.push(echo);
+    return echo;
   }
 
   watchReleasedReply(): void {
@@ -438,7 +442,8 @@ export class AcpUpdateTranslator {
     timing?: AcpTurnTiming,
   ): AgentEvent[] {
     const events = this.flushPending();
-    this.promptEcho = [];
+    for (const echo of this.pendingEchoes) echo.turnsLeft -= 1;
+    this.pendingEchoes = this.pendingEchoes.filter((echo) => echo.turnsLeft > 0);
     this.checkingServiceNotice = false;
     const planOwner = this.planTurnId ? { acpPlanTurnId: this.planTurnId } : {};
     this.planTurnId = undefined;
@@ -658,7 +663,7 @@ export class AcpUpdateTranslator {
     const text = this.userMessage?.text ?? '';
     this.userMessage = null;
     const sourcePlugin = this.options.userMessageSource;
-    if (!text.trim() || !sourcePlugin || [this.promptEcho, ...this.steerEchoes].some((echo) => takeEchoedBlocks(echo, text))) return;
+    if (!text.trim() || !sourcePlugin || this.pendingEchoes.some((echo) => echo.turnsLeft > 0 && takeEchoedBlocks(echo.blocks, text))) return;
     this.flushText(events, true);
     this.closeThinking(events);
     events.push({ type: 'user_message', data: { text: clip(text), sourcePlugin } satisfies UserMessageEventData });

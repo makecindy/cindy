@@ -1582,9 +1582,9 @@ export class AcpSession {
       isAutoReviewNewUserInput(opts),
     );
     const appliedIntent = this.currentAutoReviewIntent;
-    const forgetSteerEcho = this.translator.noteSteer(prompt);
+    const steerEcho = this.translator.noteSteer(prompt);
     const rollbackSteerIntent = (): void => {
-      forgetSteerEcho();
+      steerEcho.turnsLeft = 0;
       if (this.currentAutoReviewIntent !== appliedIntent) return;
       this.currentAutoReviewIntent = prevIntent;
       this.autoReviewIntentInitialized = prevInitialized;
@@ -1596,6 +1596,7 @@ export class AcpSession {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
+            steerEcho.turnsLeft = 1;
             this.clearInTurnTextIdleClose();
             const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
@@ -2295,8 +2296,13 @@ export class AcpSession {
     this.backgroundSegmentTimer = null;
   }
 
-  private armUserMessageFlush(): void {
+  private clearUserMessageFlush(): void {
     if (this.userMessageTimer) clearTimeout(this.userMessageTimer);
+    this.userMessageTimer = null;
+  }
+
+  private armUserMessageFlush(): void {
+    this.clearUserMessageFlush();
     this.userMessageTimer = setTimeout(() => {
       this.userMessageTimer = null;
       if (!this.ended) this.emit(this.translator.flushPendingUserMessage());
@@ -2767,6 +2773,7 @@ export class AcpSession {
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
     this.clearInTurnTextIdleClose();
+    this.clearUserMessageFlush();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
