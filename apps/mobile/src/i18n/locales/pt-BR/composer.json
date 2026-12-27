@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Não foi possível concluir o recebimento do conteúdo compartilhado. Reabra esta tela para tentar novamente.",
+    "shareReceiveBusy": "O conteúdo compartilhado está temporariamente ocupado. Aguarde um momento e reabra esta tela para tentar novamente.",
+    "shareReceiveDataLost": "O conteúdo compartilhado está corrompido ou não está mais disponível. Compartilhe novamente pelo aplicativo de origem.",
+    "shareReceiveSystemCancelled": "O sistema cancelou o recebimento do conteúdo compartilhado. Reabra esta tela para tentar novamente.",
     "emptyFile": "Este arquivo está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O arquivo excede {{limit}}, por isso só pode ser enviado por uma conexão direta com o computador, que não está disponível no momento. Verifique se o Cindy do computador está atualizado, mantenha este aplicativo aberto e tente novamente.",
     "cancelled": "Envio do anexo cancelado.",
@@ -130,18 +133,18 @@
     "retry": "Não foi possível carregar tudo. Toque para tentar novamente.",
     "noMatches": "Nenhum destino correspondente",
     "clearSearch": "Limpar pesquisa",
-    "loadingDevices": "Carregando computadores…"
+    "loadingDevices": "Carregando computadores…",
+    "openFailedTitle": "Não foi possível receber o compartilhamento",
+    "openFailedMessage": "Tente compartilhar novamente a partir do aplicativo de origem."
   },
   "holdToTalk": {
     "releaseToSend": "Solte para enviar",
     "releaseToCancel": "Solte para cancelar",
     "releaseToEdit": "Solte para editar",
-    "secondsLeft": "Faltam {{seconds}} s",
     "tapToSend": "Quando terminar, toque em “Enviar”",
     "minimize": "Recolher",
     "expand": "Expandir",
     "listeningInComposer": "Ouvindo…",
-    "tapLimitReached": "Limite de {{seconds}} s atingido. Toque em “Enviar”",
     "cancel": "Cancelar",
     "edit": "Editar",
     "send": "Enviar",

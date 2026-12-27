@@ -21,6 +21,15 @@ export const GITHUB_READ_ONLY_QUERIES: ReadonlySet<string> = new Set([
   'list_workflow_run_artifacts', 'list_check_runs_for_ref', 'list_notifications',
 ]);
 
+export const GITHUB_QUERY_UNAVAILABLE_TEXT = 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.';
+
+export function isGithubProjectQuery(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const operation = (input as Record<string, unknown>).operation;
+  return typeof operation === 'string' && (GITHUB_READ_ONLY_QUERIES.has(operation)
+    || operation === 'github_info' || operation === 'github_list_tools');
+}
+
 export function isReadOnlyGithubQueryArgs(input: unknown): boolean {
   return queryArgs(input, githubFields);
 }
@@ -43,7 +52,12 @@ const publicRootGhosts = new Set(['cindy-github', 'cindy-contacts', 'feishu', 'c
 export interface ProjectQueryPolicyOptions {
   allowGroupHistory?: boolean;
   imLazyWorktree?: boolean;
+  customMcpServerNames?: ReadonlySet<string>;
 }
+
+const BUILTIN_PROJECT_QUERY_HOSTS = new Set([
+  'cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project',
+]);
 
 const gitlabQueries = new Set([
   'get_merge_request', 'list_merge_requests', 'list_merge_request_changes', 'list_merge_request_commits',
@@ -158,6 +172,21 @@ export function permitsProjectQuery(
       const agentParams = record(input);
       return !!agentParams && agentParams.subagent_type === 'web-fetch' && agentParams.run_in_background !== true;
     }
+    if (options.customMcpServerNames?.size && name.startsWith('mcp__')) {
+      for (const serverName of options.customMcpServerNames) {
+        if (!serverName || BUILTIN_PROJECT_QUERY_HOSTS.has(serverName) || !hosts.has(serverName)) continue;
+        const prefix = `mcp__${serverName}__`;
+        if (name.startsWith(prefix) && name.length > prefix.length) {
+          const shadowedByOtherHost = [...hosts].some(
+            host => host !== serverName && !options.customMcpServerNames!.has(host) && name.startsWith(`mcp__${host}__`),
+          );
+          if (shadowedByOtherHost) return false;
+          if (input === undefined) return true;
+          const customParams = record(input);
+          return !!customParams && plainJsonValue(customParams) && !hasForbiddenLocalFsKey(customParams);
+        }
+      }
+    }
   }
   const parts = /^mcp__([a-z_]+?)__([a-z_]+)$/.exec(name);
   if (!parts || !hosts.has(parts[1])) return false;
@@ -254,11 +283,13 @@ export const PROJECT_QUERY_TOOL = {
   },
 };
 
-const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search'];
+const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search', 'snapshot_log', 'snapshot_show', 'snapshot_branches'];
 export const SNAPSHOT_QUERY_TOOL = {
   ...PROJECT_QUERY_TOOL,
   description: 'Inspect the pinned project commit. Pass arguments_json as a JSON object encoded as text. ' +
     'snapshot_list: optional path. snapshot_read: relative file path in path. snapshot_search: literal query, optional path. ' +
+    'snapshot_log lists commits, snapshot_show lists changed files against the first parent, snapshot_branches lists containing local branches. ' +
+    'Only these three accept optional sha (full lowercase hash of the pinned commit or an ancestor, defaults to pinned). ' +
     'Paginate with offset (nextOffset) and limit. snapshot_document creates a task attachment with explicit approval ' +
     '(format: docx, md or txt, content: plain text or Markdown without links or images, title optional). Return its markdown link. ' +
     businessDescription + ' ' + PROJECT_QUERY_TOOL.description.replace('Read only. ', '').replace('No downloads, writes or sending messages.', 'No repository writes or downloads.'),

@@ -27,6 +27,14 @@ export function projectSessionBatch(
   );
 }
 
+export async function readProjectedSession(
+  db: DbClient['drizzle'],
+  id: string,
+  resolveContextWindow?: (session: ContextWindowSession) => number | null,
+) {
+  return projectSessionBatch(await readSessionBatch(db, [id]), resolveContextWindow)[0] ?? null;
+}
+
 export async function resolveSessionReferences(
   db: DbClient['drizzle'], sessionIds: readonly string[],
 ): Promise<SessionReference[]> {

@@ -160,17 +160,17 @@ describe('feishu ImChannelAdapter characterization', () => {
     expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:g:oc_group')).toBeUndefined();
   });
 
-  it('keeps private topics separate and restores only the original owner topic', () => {
-    const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
-    const scope = 'feishu-topic:om_root:omt_private:oc_private';
-    expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
-    expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
-    expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
-    expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
-    expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
+  it.each(['feishu-topic:om_root:omt_private:oc_private', 'feishu-root:om_root:oc_private'])(
+    'keeps private topics separate and restores only the original owner topic %s', (scope) => {
+      const cold = buildFeishuAdapter(fakeIm, CONFIG, { companionBotId: 'buddy' });
+      expect(cold.companionLane?.('ou_owner', scope)).toEqual({ kind: 'direct-topic', userId: 'ou_owner', scopeKey: scope });
+      expect(cold.companionLane?.('ou_owner')).toEqual({ kind: 'owner-dm' });
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_owner:' + scope)).toBe(scope);
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_abc:p:ou_other:' + scope)).toBeUndefined();
+      expect(cold.connectedChatForLane?.('buddy', 'im:feishu:cli_wrong:p:ou_owner:' + scope)).toBeUndefined();
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toBe(cold.sessions.sessionIdFor('cli_abc', 'ou_owner'));
+      expect(cold.sessions.sessionIdFor('cli_abc', 'ou_owner', scope)).not.toContain(':');
+      expect(cold.sessions.extraInsertColumns('cli_abc', 'ou_owner', scope)).toMatchObject({ feishuOpenId: scope });
   });
 
   it('channel / source 恒为 feishu', () => {
@@ -655,6 +655,23 @@ describe('feishu group lane adapter hooks', () => {
     expect(result?.contextAttachments).toEqual([image]);
     expect(result?.replyContext?.attachmentCount).toBe(1);
     expect(downloadMessageAttachments).toHaveBeenCalledWith('om_child', [{ kind: 'image', imageKey: 'img_child', messageId: 'om_child' }]);
+  });
+
+  it('delivers the quoted attachment but leaves other history attachments for on-demand reading', async () => {
+    downloadMessageAttachments.mockClear();
+    const quoted = { kind: 'file' as const, absPath: '/test/quoted.wav', originalName: 'quoted.wav', mimeType: 'audio/wav' };
+    downloadMessageAttachments.mockResolvedValueOnce({ attachments: [quoted], unsupported: [] });
+    fetchChatHistoryPage.mockResolvedValueOnce(historyPage([historyEntry({
+      messageId: 'om_old', text: '旧素材', attachments: [{ kind: 'file', fileKey: 'fk_old', fileName: 'old.wav' }],
+    })]));
+    const result = await adapter.prepareAgentTurnText?.(groupEvent({
+      text: '按这个音色来',
+      replyContext: { author: 'Alice', text: '[文件: quoted.wav]' },
+      feishuReplyAttachments: [{ kind: 'file', fileKey: 'fk_q', fileName: 'quoted.wav', messageId: 'om_quoted' }],
+    }));
+    expect(result?.contextAttachments).toEqual([quoted]);
+    expect(downloadMessageAttachments).toHaveBeenCalledOnce();
+    expect(result?.agentText).toContain('历史消息 om_old：文件 old.wav 未自动附上');
   });
 
   it('treats a merged forward sent without text as the request being handed over', async () => {

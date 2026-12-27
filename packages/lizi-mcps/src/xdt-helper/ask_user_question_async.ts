@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT } from '@cindy/maker-shared/session-identity';
 import type { Session } from '@cindy/maker-core';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '../types.js';
@@ -34,7 +35,17 @@ export function registerManageUserQuestionsTool(
     handler: async ({ action, request_ids, reason }) => {
       const context = getContext();
       if (!context?.sessionId || !context.sessionInstanceId) return errorPayload('NO_SESSION_CONTEXT', 'No current task instance.');
+      if (isOrcaWorkerVendorOptions(context.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       const surface = await getSurface();
+      const current = getContext();
+      if (current?.sessionId !== context.sessionId || current?.sessionInstanceId !== context.sessionInstanceId) {
+        return errorPayload('NO_SESSION_CONTEXT', 'The current task instance is no longer active.');
+      }
+      if (isOrcaWorkerVendorOptions(current.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (!['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '') || (surface && !surface.has('cindy'))) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Question management is unavailable in this task.');
       }
@@ -85,10 +96,20 @@ export function registerAsyncQuestionTool(
       if (!context?.sessionId || !context.sessionInstanceId) {
         return errorPayload('NO_SESSION_CONTEXT', 'No current task instance for this question.');
       }
+      if (isOrcaWorkerVendorOptions(context.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (!supportsAsyncQuestionTool(context)) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Use your native question tool.');
       }
       const surface = await getSurface();
+      const current = getContext();
+      if (current?.sessionId !== context.sessionId || current?.sessionInstanceId !== context.sessionInstanceId) {
+        return errorPayload('NO_SESSION_CONTEXT', 'The current task instance is no longer active.');
+      }
+      if (isOrcaWorkerVendorOptions(current.vendorOptions)) {
+        return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+      }
       if (surface && !surface.has('cindy')) {
         return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Async questions are not available in this task.');
       }

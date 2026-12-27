@@ -13,7 +13,7 @@ import type { LocalPluginEngineAccountSource } from '../../plugin-engine-account
 import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver, toModelGroupWindows } from '../desktopResolver.js';
 import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
@@ -452,6 +452,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
   ];
   host.coolingAccounts.add('openai:default');
+  host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': Date.now() + 3 * 3_600_000 });
   host.route = {
     ...route,
     id: 'flat-cooling-test',
@@ -464,8 +465,14 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
-  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'limited' });
+  expect(flatResolved.trace[0]).toHaveProperty('limitedUntilMs');
 
+  host.coolingAccountScopes.set('openai:default', { '': Date.now() + 2 * 60_000 });
+  const failureResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(failureResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  host.coolingAccountScopes.delete('openai:default');
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
@@ -1922,4 +1929,18 @@ it.each([
     expect(exhausted).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
     expect(exhausted.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
   } finally { reader.setOpen(false); }
+});
+
+it('preserves short session classification when windowMinutes is 0 while keeping period windows long in toModelGroupWindows', () => {
+  const now = Date.UTC(2026, 11, 25, 10, 0, 0);
+  const windows = toModelGroupWindows([
+    { kind: 'session', label: 'Gemini Models · 5h', usedPercent: 100, resetsAtMs: now + 3_600_000, windowMinutes: 0 },
+    { kind: 'week', label: 'Gemini Models · weekly', usedPercent: 20, resetsAtMs: now + 3 * 86_400_000, windowMinutes: 0 },
+    { kind: 'period', label: 'monthly', usedPercent: 100, resetsAtMs: now + 16 * 3_600_000, windowMinutes: 0 },
+  ]);
+  expect(windows.map((w) => [w.label, w.windowMs])).toEqual([
+    ['Gemini Models · 5h', 5 * 3_600_000],
+    ['Gemini Models · weekly', 0],
+    ['monthly', 0],
+  ]);
 });

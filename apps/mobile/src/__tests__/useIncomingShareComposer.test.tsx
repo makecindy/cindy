@@ -118,6 +118,29 @@ it('offers an explicit discard action after repeated receive failure', () => {
   expect(discardNative).toHaveBeenCalledOnce();
   expect(ack).toHaveBeenCalledTimes(2);
 });
+it.each([
+  [new Error('INCOMING_SHARE_BUSY'), 'composer.upload.shareReceiveBusy'],
+  [new Error('INCOMING_SHARE_DATA_LOST'), 'composer.upload.shareReceiveDataLost'],
+  [new Error('INCOMING_SHARE_SYSTEM_CANCELLED'), 'composer.upload.shareReceiveSystemCancelled'],
+  [Object.assign(new Error('raw native text'), { code: 'EWOULDBLOCK' }), 'composer.upload.shareReceiveBusy'],
+])('reports the identifiable receive failure reason separately and keeps discard working', (failure, expectedKey) => {
+  const ack = vi.fn()
+    .mockImplementationOnce(() => { throw failure; })
+    .mockImplementationOnce(() => { throw failure; });
+  const discardNative = vi.fn();
+  const batch = stageIncomingShareBatch([link, file], ack, undefined, discardNative)!;
+  selectIncomingShareDestination(batch.id, 'chosen');
+  act(() => root.render(<Composer />));
+  expect(appendText).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledWith(expectedKey);
+  const alertCall = vi.mocked(Alert.alert).mock.calls[0];
+  expect(alertCall?.[0]).toBe(expectedKey);
+  expect(alertCall?.[2]).toMatchObject([{ style: 'cancel' }, { style: 'destructive' }]);
+  act(() => alertCall?.[2]?.[1]?.onPress?.());
+  expect(currentIncomingShareBatch()).toBeNull();
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(discardNative).toHaveBeenCalledOnce();
+});
 it('never hands a previous account share to the current composer', () => {
   share(); setMobileAuthOwner('b');
   act(() => root.render(<Composer />));

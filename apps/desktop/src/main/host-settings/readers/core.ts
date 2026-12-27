@@ -40,7 +40,7 @@ export interface CoreSettingsStores {
 
 export const CORE_SETTINGS_FIELD_IDS = [
   'collaboration.workerSoftLimit', 'collaboration.workerHardLimit', 'collaboration.workerIdleReleaseMinutes',
-  'agentResource.maxConcurrentCommands', 'agentResource.processPriority', 'agentResource.capToolchainThreads',
+  'agentResource.maxConcurrentCommands', 'agentResource.processPriority', 'agentResource.capToolchainThreads', 'agentResource.maxDelegationDepth',
   'gitSafety.mode', 'gitSafety.autoInitProjectGit', 'gitSafety.autoSnapshotEnabled', 'memory.maker', 'memory.claudeCode', 'memory.codex', 'memory.pi',
   'compaction.claudeCodeAutoCompactPct', 'compaction.piAutoCompactPct', 'contacts.enabled', 'contacts.deviceSyncEnabled',
   'silentEncryptedRetry.enabled', 'chatEmbedding.enabled', 'lsp.enabled',
@@ -102,7 +102,7 @@ export function readCoreSettings(deps: {
   }
   const s = deps.stores;
   read('collaboration', ['workerSoftLimit', 'workerHardLimit', 'workerIdleReleaseMinutes'], () => s.collaboration());
-  read('agentResource', ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads'], () => s.agentResource());
+  read('agentResource', ['maxConcurrentCommands', 'processPriority', 'capToolchainThreads', 'maxDelegationDepth'], () => s.agentResource());
   read('gitSafety', ['mode', 'autoSnapshotEnabled', 'autoInitProjectGit'], () => s.gitSafety());
   read('memory', ['maker', 'claudeCode', 'codex'], () => s.memory(context.ownerRoot));
   fields['memory.pi'] = { status: 'unsupported' };
@@ -132,7 +132,8 @@ export function readCoreSettings(deps: {
   fields['windowBehavior.linuxCloseBehavior'] = { status: 'unsupported' };
   if (context.platform === 'win32') read('windowBehavior', ['windowsCloseBehavior'], () => s.windowBehavior());
   if (context.platform === 'linux') read('windowBehavior', ['linuxCloseBehavior'], () => s.windowBehavior());
-  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake', 'keepAwakeOnBattery'], () => s.deviceLink());
+  read('deviceLink', ['remoteDesktopEnabled', 'remoteControlEnabled', 'keepAwake', 'keepAwakeOnBattery'], () =>
+    s.deviceLink(context.mode === 'cloud' ? (context.isAuthenticated ? context.dataOwnerId : false) : null));
   if (supportsBetaUpdateChannel(context.platform, context.arch)) read('updateChannel', ['enableBeta'], () => s.updateChannel());
   else fields['updateChannel.enableBeta'] = { status: 'unsupported' };
   read('autoUpdate', ['autoRelaunchOnIdle'], () => s.autoUpdate());

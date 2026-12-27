@@ -7,6 +7,9 @@ import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
 import { openRemotePluginSettings, closeRemotePluginSettings, answerRemotePluginSettingsDirectory, answerRemotePluginSettingsModelPicker } from '../cindy-brain/remotePluginSettingsController.js';
 import { REMOTE_PLUGIN_SETTINGS_OPEN, REMOTE_PLUGIN_SETTINGS_CLOSE, REMOTE_PLUGIN_SETTINGS_DIRECTORY_ANSWER, REMOTE_PLUGIN_SETTINGS_MODEL_ANSWER } from '../../shared/remotePluginSettings.js';
+import { WebGatewayError } from '../loopback-tunnel/webGateway.js';
+import { createDesktopWebGateways } from '../loopback-tunnel/webGateway.desktop.js';
+import { REMOTE_WEB_PAGE_OPEN } from '../../shared/remoteWebPage.js';
 import { closeRemotePluginPreview, openRemotePluginPreview } from '../cindy-brain/remotePluginPreview.js';
 import { REMOTE_PLUGIN_PREVIEW_CLOSE, REMOTE_PLUGIN_PREVIEW_OPEN } from '../../shared/remotePluginPreview.js';
 import {
@@ -20,7 +23,9 @@ import {
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   isProviderSharePeer,
+  WEB_TUNNEL_CHANNEL,
 } from '@cindy/device-link';
+import { extractIpcError } from '../../shared/ipcError.js';
 import { confirmRemoteSkillMutation, isRemoteSkillApproval } from './remoteSkillConfirmation';
 import { t } from '../i18n.desktop';
 import { confirmInWindow } from '../mainConfirmation.js';
@@ -121,6 +126,7 @@ import {
   setWolTrustedProxyDevice,
   getSelfDeviceId,
   getRemoteLinkCloseEpoch,
+  onRemoteLinkClosed,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -129,6 +135,7 @@ import {
   remoteSubscribe,
   remoteUnsubscribe,
   disconnectAllControllers,
+  disconnectOneController,
   revokeController,
   restoreController,
   broadcast,
@@ -148,10 +155,11 @@ import {
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
 import { confirmReviewArtifacts } from '../reviewer/confirmReviewArtifacts.js';
-import { tryUploadPeerAttachment } from './filePeer';
+import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from './filePeer';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { withSourceFileAccessRecovery, releaseSourceFileAccessUploads } from './sourceFileAccessRecovery';
 import { resolveSendScopeReason, sendScopeReasonI18nKey } from './sendScopeGuard';
@@ -263,12 +271,14 @@ export interface DeviceLinkIpcDeps {
     scheduling: unknown,
   ): OptionalReadProbeAdmission;
   replaceDeviceIdentity?(): { restarting: true };
-  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void }): Promise<InvokeResultPayload>;
+  invoke(deviceId: string, channel: string, args: unknown[], options?: { background?: boolean; diagnosticSource?: 'renderer'; preSend?: () => void; noResultCache?: boolean }): Promise<InvokeResultPayload>;
+  onLinkClosed?(deviceId: string, listener: () => void): () => void;
   captureRemoteControlTargetAccess?(target: string): () => void;
   invokeProviderShareHost?(target: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
   subscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   unsubscribe(deviceId: string, topics: string[]): Promise<InvokeResultPayload>;
   disconnectAll(): void;
+  disconnectOne(deviceId: string): void;
   revoke(deviceId: string): Promise<void | string>;
   restore(deviceId: string): Promise<void | string>;
   setDeviceControlEnabled(deviceId: string, enabled: boolean): Promise<string[]>;
@@ -294,7 +304,8 @@ export interface DeviceLinkIpcDeps {
     deviceId: string,
     requestEpoch: number,
   ): { changedAfterRequest: boolean; authoritativeName: string | null };
-  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>): Promise<unknown[]>;
+  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>, signal?: AbortSignal): Promise<unknown[]>;
+  onPeerAttachmentUploaded?(deviceId: string, ref: string): void;
   rewriteOutboundSessionReferences?(
     channel: string,
     args: unknown[],
@@ -357,6 +368,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     openLink: (deviceId: string) => openRemoteLink(deviceId, { explicit: true }),
     closeLink: closeRemoteLink,
     getCloseEpoch: getRemoteLinkCloseEpoch,
+    onLinkClosed: onRemoteLinkClosed,
     replaceDeviceIdentity: () => replaceDeviceIdentityAndRestart(),
     invoke: (...args) => {
       requireDeviceLinkCapability();
@@ -366,6 +378,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
     subscribe: remoteSubscribe,
     unsubscribe: remoteUnsubscribe,
     disconnectAll: disconnectAllControllers,
+    disconnectOne: disconnectOneController,
     revoke: revokeController,
     restore: restoreController,
     setDeviceControlEnabled,
@@ -401,6 +414,18 @@ const DEVICE_LINK_CODE_MAP: Record<string, IpcErrorCode> = {
   PEER_RESET: 'DEVICE_LINK_NOT_CONNECTED',
   BACKPRESSURE: 'DEVICE_LINK_BUSY',
 };
+
+function remoteWebPageErrorCode(error: unknown): IpcErrorCode {
+  if (error instanceof DeviceLinkError) return DEVICE_LINK_CODE_MAP[error.code] ?? 'INTERNAL';
+  if (!(error instanceof WebGatewayError)) return extractIpcError(error)?.code ?? 'INTERNAL';
+  switch (error.code) {
+    case 'CHANNEL_NOT_ALLOWED': return 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
+    case 'INVALID_TARGET':
+    case 'WEB_TUNNEL_INVALID': return 'INVALID_PARAMS';
+    case 'LINK_FAILED': return DEVICE_LINK_CODE_MAP[error.message] ?? 'DEVICE_LINK_UNAVAILABLE';
+    default: return error.code;
+  }
+}
 
 function rethrowDeviceLinkError(err: unknown): never {
   if (err instanceof DeviceLinkError) {
@@ -1133,6 +1158,14 @@ export function handleDisconnectAll(deps: DeviceLinkIpcDeps): { ok: true } {
   return { ok: true };
 }
 
+export function handleDisconnectOne(deps: DeviceLinkIpcDeps, deviceId: unknown): { ok: true } {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'deviceId is required');
+  }
+  deps.disconnectOne(deviceId.trim());
+  return { ok: true };
+}
+
 export async function handleRevoke(
   deps: DeviceLinkIpcDeps,
   deviceId: unknown,
@@ -1297,7 +1330,12 @@ export async function handleInvoke(
       if (projectionUnavailable) {
         throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Queued content editing is not supported by the target device');
       }
-      callArgs = await withPeerAttachmentUpload((source, mime, signal) => peer ? Promise.resolve(null) : tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal), () =>
+      callArgs = await withPeerAttachmentUpload(async (source, mime, signal) => {
+        if (peer) return null;
+        const ref = await tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal);
+        if (ref) deps.onPeerAttachmentUploaded?.(normalizedDeviceId, ref);
+        return ref;
+      }, () =>
         withAgentNetMediaTarget(normalizedDeviceId, () => withSharedTaskMedia(peer?.role === 'host' ? peer.sharedTaskId : undefined,
           () => existing ? deps.rewriteOutboundMedia!(channel, callArgs, existing) : deps.rewriteOutboundMedia!(channel, callArgs))),
         createSentImageRetainer(normalizedDeviceId));
@@ -2389,6 +2427,27 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       throwIpcError('PRECONDITION_FAILED', 'Remote plugin preview unavailable');
     }
   });
+  const webGateways = createDesktopWebGateways({
+    owner: () => (isAppSessionBoundaryPending() || !getAppCapabilities().canUseDeviceLink ? null : activeOwnerScopeKey()),
+    assertTarget: deviceId => {
+      if (isScopedPeer(deviceId) || deviceId === getDeviceId()) throwIpcError('INVALID_PARAMS', 'Expected a same-account target computer');
+      assertControlTargetEnabled(deps, deviceId);
+    },
+    invoke: (deviceId, request) => deps.invoke(deviceId, WEB_TUNNEL_CHANNEL, [request], { noResultCache: true }),
+    onLinkClosed: (deviceId, listener) => deps.onLinkClosed?.(deviceId, listener) ?? (() => undefined),
+    page: kind => ({ title: t(`chat.remoteWebPage.${kind}Title`), body: t(`chat.remoteWebPage.${kind}Body`) }),
+  });
+  ipcMain.handle(REMOTE_WEB_PAGE_OPEN, async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    requireDeviceLinkCapability();
+    try {
+      return await webGateways.open(raw);
+    } catch (error) {
+      const code = remoteWebPageErrorCode(error);
+      log.warn('remote web page could not open', { code });
+      throwIpcError(code, 'Remote web page unavailable');
+    }
+  });
   ipcMain.handle(REMOTE_PLUGIN_PREVIEW_CLOSE, (event, url: unknown) => {
     assertTrustedAppRendererEvent(event);
     return closeRemotePluginPreview(requireString(url, 'url'));
@@ -2469,6 +2528,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, async (event, previous: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.restoredModel(previous);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2574,6 +2637,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       },
     };
   };
+  const draftAttachmentUploads = createDraftAttachmentUploads();
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
@@ -2681,7 +2745,54 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
         dispose();
       });
     }
-    return handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args, p.scheduling);
+    const forward = (scoped = invokeDepsForWindow(e.sender)) =>
+      handleInvoke(scoped, p.deviceId, p.channel, p.args, p.scheduling);
+    const draftAttachment = readDraftAttachmentRequest(p.channel, p.args);
+    if (!draftAttachment || typeof p.deviceId !== 'string') return forward();
+    const owner = activeOwnerScopeKey();
+    const uploadKey = JSON.stringify([
+      e.sender.id, owner, p.deviceId.trim(), draftAttachment.sessionKey, draftAttachment.attachmentId,
+    ]);
+    if (draftAttachment.op === 'removeAttachment') {
+      return draftAttachmentUploads.remove(uploadKey, (isSuperseded, waited) => {
+        if (waited && (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending())) {
+          throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Draft account changed');
+        }
+        const scoped = invokeDepsForWindow(e.sender);
+        return forward({
+          ...scoped,
+          invoke: async (...args) => args[1] === p.channel && isSuperseded()
+            ? { ok: true, result: { applied: false, draft: null, revision: 0 } }
+            : scoped.invoke(...args),
+        });
+      });
+    }
+    const unsent: Array<() => void> = [];
+    return draftAttachmentUploads.run(uploadKey, (signal) => {
+      const scoped = invokeDepsForWindow(e.sender);
+      return forward({
+        ...scoped,
+        ...(scoped.rewriteOutboundMedia ? {
+          rewriteOutboundMedia: (channel: string, args: unknown[], existing?: ReadonlySet<string>) =>
+            scoped.rewriteOutboundMedia!(channel, args, existing, signal),
+        } : {}),
+        onPeerAttachmentUploaded: (deviceId, ref) => {
+          unsent.push(() => { void releaseUploadedPeerAttachment(deviceId, ref); });
+        },
+        invoke: (...args) => {
+          if (args[1] === p.channel) {
+            signal.throwIfAborted();
+            unsent.length = 0;
+            draftAttachmentUploads.markAddSent(uploadKey);
+            return scoped.invoke(...args).catch(reportInterruptedAdd);
+          }
+          return scoped.invoke(...args);
+        },
+      }).finally(() => {
+        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) return;
+        for (const release of unsent) release();
+      });
+    });
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SUBSCRIBE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
@@ -2696,9 +2807,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       diagnostics.forWindow(deps, e.sender.id), p.deviceId, p.topics, e.sender.id,
     );
   });
-  ipcMain.handle(DEVICE_LINK_INVOKE.DISCONNECT_ALL, (e) => {
+  ipcMain.handle(DEVICE_LINK_INVOKE.DISCONNECT_ALL, (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
+    if (payload !== undefined) return handleDisconnectOne(deps, (payload as { deviceId?: unknown } | null)?.deviceId);
     resetSubscriptionRefcount();
     return handleDisconnectAll(deps);
   });

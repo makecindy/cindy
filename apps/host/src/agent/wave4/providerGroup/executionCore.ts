@@ -1,27 +1,42 @@
 import { realpathSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { isProviderSharePeer, isScopedPeer } from '@cindy/device-link';
+import { formatUnavailableModelGroup } from '@cindy/maker-shared/error-redaction';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { getDeviceLinkInvokeContext } from '../../../../../desktop/src/main/device-link/invoke-context.js';
 import { readTurnUsageResetAt } from '../../../../../desktop/src/main/goal-host/usageLimit.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
-import { readModelGroupReserveForDispatch } from '../../../../../desktop/src/main/model-groups/sessionBindings.js';
+import type { InterruptedTurnErrorSignals } from '../../../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.js';
+import { readModelGroupReservePolicyForDispatch } from '../../../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { createProviderGroupBindings } from '../../../../../desktop/src/main/provider-group/bindings.js';
 import type { ProviderGroupRuntime, ProviderGroupRuntimePorts } from '../../../../../desktop/src/main/provider-group/runtimeCore.js';
-import { decideProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError } from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
+import {
+  ProviderGroupMemberBlockedError, decideProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError,
+  type ProviderGroupFailureDecision,
+} from '../../../../../desktop/src/main/provider-group/failurePolicy.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_FAILURE_COOLDOWN_MS } from '../../../../../desktop/src/main/provider-group/router.js';
 import {
-  localGroupMemberKey, readProviderGroupSessionRow, type ProviderGroupMemberLocator, type ProviderGroupSessionRow,
+  PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS, type ProviderGroupEligibilityContext, type ProviderGroupTurnErrorHooks,
+} from '../../../../../desktop/src/main/provider-group/service.js';
+import {
+  localGroupMemberKey, readProviderGroupSessionRow, withTimeout, type ProviderGroupMemberLocator, type ProviderGroupSessionRow,
 } from '../../../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import type { createProviderGroupStore } from '../../../../../desktop/src/main/provider-group/storeCore.js';
 import { apiKeyPoolAllowsAutoSwitch } from '../../../../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import { getUserDataDir } from '../../../../../desktop/src/main/userDataPath.js';
-import { providerGroupBindingMatchesLocation } from '../../../../../desktop/src/shared/providerGroup.js';
+import { isPluginGroupProviderId } from '../../../../../desktop/src/shared/pluginGroupIdentity.js';
+import { providerGroupBindingMatchesLocation, type ProviderGroupConfig, type ProviderGroupMember } from '../../../../../desktop/src/shared/providerGroup.js';
+import { isProviderShareAgentDeviceId } from '../../../../../desktop/src/shared/providerShare.js';
+import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from '../../../assembly/domain-admission.js';
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
+import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
+import type { ProviderGroupShareAdmission, ProviderGroupShareHandoff } from './shareHandoffCore.js';
+import { isSharedTaskAuthorizationDenied } from '../../../../../desktop/src/main/remote-agent/controller/poller.js';
+import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
-import { moveForRebalance, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
+import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
 
 type Check = () => void;
 type Lease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
@@ -71,15 +86,33 @@ export type ExecutionRuntime = ProviderGroupRuntime & {
   supportsExecution(storage: ExecutionStorage, scheduling: Scheduling): boolean;
 };
 
+export interface ProviderGroupRecoveryLease {
+  leaseRecovery(sessionId: string, token: number): object | null;
+  isLeaseCurrent(sessionId: string, lease: object): boolean;
+  rearmContinue(sessionId: string, lease: object, resumeAt: number | null): number | null;
+  cancelContinue(sessionId: string, token: number): void;
+}
+
+export interface ProviderGroupTurnExecutor {
+  mayHandleTurnError(sessionId: string, signals: InterruptedTurnErrorSignals): boolean;
+  onTurnError(sessionId: string, signals: InterruptedTurnErrorSignals, token: number, hooks: ProviderGroupTurnErrorHooks): Promise<void>;
+}
+
 export interface ProviderExecutionSources {
   assertDeviceAuthorized(peer: string, channel: string, sessionId: string, source: NonNullable<ExecutionTurn['source']>): void;
   acquireAccount: AcquireMixedAccount;
   reserveTarget(turn: ExecutionTurn, route: Readonly<ExecutionRoute>, check: Check, confirmed: ExecutionRouteRow): Promise<ExecutionTarget | null>;
   isMakerTurnRunning(sessionId: string): boolean;
   relocate?(sessionId: string, route: ProviderGroupRelocation, check: Check): Promise<void>;
+  sleep?: ProviderGroupSleep;
+  readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
+    nativeSessionId?: string | null): Promise<boolean | undefined>;
+  recoveryLease?: ProviderGroupRecoveryLease;
+  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release' | 'leave'>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
+  isEligible(sessionId: string, context: ProviderGroupHostEligibilityContext): Promise<boolean>;
   profileDir: string;
   admission(): Lease | null;
   held(): boolean;
@@ -93,16 +126,31 @@ export interface ProviderExecutionPorts extends ProviderExecutionSources {
   rebalance: Pick<ProviderGroupHostRebalance, 'plan' | 'failed'>;
 }
 
-export interface ProviderExecutionCore {
+export interface ProviderExecutionCore extends ProviderGroupTurnExecutor {
   readonly runtime: ExecutionRuntime;
   execute<T>(input: ExecutionTurn, dispatch: Dispatch<T>): Promise<T>;
   isRunning(sessionId: string): boolean;
   close(): Promise<void>;
 }
 
+interface Caller {
+  readonly sessionId: string;
+  readonly signal: AbortSignal;
+  readonly source: ReturnType<typeof getDeviceLinkInvokeContext>;
+  assertCallerCurrent(): void;
+  assertSessionCurrent(): void;
+}
+
 type Settlement<T> = { kind: 'completed'; result: T } | { kind: 'not-started'; error: unknown };
+type Switching = ProviderGroupFailureDecision & { action: 'switch' };
+type Recovery = { route: ExecutionRoute & { memberKey: string }; decision: Switching; signals: InterruptedTurnErrorSignals; error: unknown };
+type Router = ReturnType<ExecutionRuntime['ownerScope']>['router'];
+type Binding = ReturnType<ExecutionStorage['bindings']['readProviderGroupBinding']>;
+type Settled = { kind: 'declined' } | { kind: 'continue' } | { kind: 'hand-back'; token: number; accountsExhausted: boolean };
 export type Dispatch<T> = (route: Readonly<ExecutionRoute>, beforeSend: Check) => Promise<Settlement<T>>;
 
+const sharedKeys = (config: ProviderGroupConfig): ReadonlySet<string> =>
+  new Set(config.members.flatMap(member => member.kind === 'share' ? [member.key] : []));
 const routeRow = (route: ExecutionRouteRow): ExecutionRouteRow =>
   Object.freeze({ providerId: route.providerId, agentDeviceId: route.agentDeviceId });
 
@@ -121,6 +169,11 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const profile = realpathSync.native(ports.profileDir), lease = ports.admission() ?? refused();
   const inFlight = new Set<string>(), running = new Set<string>();
   const beforeSend = new Set<Promise<void>>();
+  const stopping = new AbortController();
+  const continuity = createProviderGroupContinuity(ports.sleep);
+  const unreachable = (sessionId: string, config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
+    ports.shareHandoff?.unreachable(config, { sessionId, agentKind, model })
+    ?? sharedKeys(config);
   let closed = false;
   function track() {
     let settle!: () => void;
@@ -135,10 +188,88 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     || !scheduling.onSubscriptionAccountsChanged || !scheduling.prepareGroup || !scheduling.writeCooling
     || !ports.acquireAccount || !ports.reserveTarget || !runtime.supportsExecution(ports.storage, scheduling)) refused();
 
+  function checkpoints(caller: Caller) {
+    const { sessionId: id, signal, source } = caller;
+    const peer = source?.controllerDeviceId, channel = source?.channel;
+    const generation = ports.holdGeneration();
+    const admission = captureDomainAdmission(profile, lease);
+    const scope = runtime.ownerScope();
+    const sourceCurrent = peer ? runtime.captureRemoteAccess(peer) : undefined;
+    const state = { active: true, destination: undefined as (() => boolean) | undefined };
+    function delivery() {
+      signal.throwIfAborted();
+      caller.assertCallerCurrent();
+      if (ports.admission() !== lease || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
+        || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
+        || realpathSync.native(getUserDataDir()) !== profile
+        || (sourceCurrent && !sourceCurrent()) || (state.destination && !state.destination())) refused();
+      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
+      (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
+    }
+    function receipt() {
+      delivery();
+      caller.assertSessionCurrent();
+      ports.assertExclusiveWriter();
+    }
+    function write() {
+      delivery();
+      if (!state.active || closed || !ports.live() || !scope.isCurrent() || ports.held() || ports.holdGeneration() !== generation
+        || getDeviceLinkInvokeContext() !== source) refused();
+      admission();
+      caller.assertSessionCurrent();
+      ports.assertExclusiveWriter();
+    }
+    return { state, scope, generation, receipt, write };
+  }
+
+  function grouped(write: Check, id: string, providerId: string, config: ReturnType<typeof groups.readProviderGroup>,
+    mixed: () => boolean, expected: () => Binding) {
+    function stable() {
+      write();
+      if ((config && bindings.isProviderGroupReleased(id, { providerId })) || (!config && !mixed())
+        || !isDeepStrictEqual(groups.readProviderGroup(providerId), config)) refused();
+    }
+    function current() {
+      stable();
+      if (!isDeepStrictEqual(bindings.readProviderGroupBinding(id), expected())) refused();
+    }
+    return { stable, current };
+  }
+
+  function cooling(router: Router, providerId: string, model: string) {
+    return (memberKey: string, decision: Switching, signals: InterruptedTurnErrorSignals) => {
+      const now = Date.now(), limit = decision.cause === 'usage-limit';
+      const resetAt = limit ? readTurnUsageResetAt(signals, now) : null;
+      const until = resetAt && resetAt > now
+        ? resetAt : now + (limit ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
+      router.markCooling(providerId, memberKey, until, decision.cause === 'auth' ? undefined : model);
+    };
+  }
+
+  function mover(id: string, providerId: string, row: { agentKind: ProviderGroupSessionRow['agentKind']; model: string }, stable: Check,
+    relocate: NonNullable<ProviderExecutionSources['relocate']>, stayed: (binding: Binding) => void) {
+    return (from: string, restorable: (key: string) => boolean) => async (target: ProviderGroupMember) => {
+      const move: ProviderGroupMemberMove = await moveToMember({
+        check: stable,
+        readBinding: () => bindings.readProviderGroupBinding(id),
+        writeBinding: (binding, check, previous, at = Date.now()) => bindings.writeProviderGroupBinding(id, binding, at, check, previous),
+        readRow: () => readProviderGroupSessionRow(db.client.drizzle, id),
+        relocate: (route, check) => relocate(id, route, check),
+      }, { providerId, from, to: target, row, locate: next => localGroupMemberKey(ports.locator, providerId, next), restorable });
+      if (move.moved) return { moved: true as const, value: move };
+      const binding = bindings.readProviderGroupBinding(id);
+      stayed(binding);
+      stable();
+      if (!move.current || binding?.providerId !== providerId || binding.memberKey !== from || binding.groupDeviceId) refused();
+      return { moved: false as const, error: move.error };
+    };
+  }
+
   async function execute<T>(input: ExecutionTurn, dispatch: Dispatch<T>): Promise<T> {
     const { sessionId: id, phase, signal } = input;
     let row = { ...input.row };
-    const { agentKind, model } = row;
+    const { agentKind } = row;
+    const model = row.model ?? refused();
     let nativeId = row.sdkSessionId;
     const source = getDeviceLinkInvokeContext();
     const peer = source?.controllerDeviceId, channel = source?.channel;
@@ -147,35 +278,8 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || !['first', 'continue', 'retry'].includes(phase) || !model || !row.providerId || row.remoteHostId || inFlight.has(id) || ports.isMakerTurnRunning(id)
       || (phase === 'first' && nativeId) || (source && (!peer?.trim() || !channel || source.sharedTask
         || isScopedPeer(peer) || isProviderSharePeer(peer)))) refused();
-    const generation = ports.holdGeneration();
-    const admission = captureDomainAdmission(profile, lease);
-    const scope = runtime.ownerScope();
-    const sourceCurrent = peer ? runtime.captureRemoteAccess(peer) : undefined;
-    let destination: (() => boolean) | undefined;
-    let active = true;
-    function delivery() {
-      signal.throwIfAborted();
-      input.assertCallerCurrent();
-      if (ports.admission() !== lease || isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
-        || db.userId !== getActiveDataOwnerPushStamp().dataOwnerId || getCurrentDbClientSnapshot() !== db
-        || realpathSync.native(getUserDataDir()) !== profile
-        || (sourceCurrent && !sourceCurrent()) || (destination && !destination())) refused();
-      if (source && peer && channel) ports.assertDeviceAuthorized(peer, channel, id, source);
-      (lease.assertDeliveryCurrent ?? lease.assertCurrent).call(lease);
-    }
-    function receipt() {
-      delivery();
-      input.assertSessionCurrent();
-      ports.assertExclusiveWriter();
-    }
-    function write() {
-      delivery();
-      if (!active || closed || !ports.live() || !scope.isCurrent() || ports.held() || ports.holdGeneration() !== generation
-        || getDeviceLinkInvokeContext() !== source) refused();
-      admission();
-      input.assertSessionCurrent();
-      ports.assertExclusiveWriter();
-    }
+    const guard = checkpoints(input);
+    const { scope, generation, receipt, write } = guard;
     write();
     inFlight.add(id);
     let handOff: (() => void) | null = track();
@@ -216,21 +320,91 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         member.kind === 'device' && member.agentDeviceId ? [[member.agentDeviceId, runtime.captureRemoteAccess(member.agentDeviceId)] as const] : []));
       if ((original && !config) || (config && (config.localAccountIds?.length || bindings.isProviderGroupReleased(id, { providerId })))
         || (!config && !mixed)) refused();
-      const reservePercent = await readModelGroupReserveForDispatch(id, providerId, model);
+      const reserve = await readModelGroupReservePolicyForDispatch(id, providerId, model);
+      const reservePercent = reserve?.percent;
       const excluded = new Set<string>(), accounts = new Set<string>();
       let expected = original;
-      function stable() {
-        write();
-        if ((config && bindings.isProviderGroupReleased(id, { providerId })) || (!config && !isMixedOpenAiPoolRoute(id, providerId, nativeId))
-          || !isDeepStrictEqual(groups.readProviderGroup(providerId), config)) refused();
-      }
-      function current() {
-        stable();
-        if (!isDeepStrictEqual(bindings.readProviderGroupBinding(id), expected)) refused();
-      }
+      const { stable, current } = grouped(write, id, providerId, config, () => isMixedOpenAiPoolRoute(id, providerId, nativeId), () => expected);
+      current();
       const { router } = scope;
       router.resetTurn(id);
       const relocate = ports.relocate;
+      const scoped = peer ? { ownComputer: true as const } : { localTask: true as const };
+      const context: ProviderGroupEligibilityContext = {
+        kind: 'before-send', ...(input.clientId ? { clientId: input.clientId } : {}), ...(input.scheduled ? { scheduled: true } : {}),
+      };
+      const cool = cooling(router, providerId, model);
+      async function settleMove(move: ProviderGroupRebalanceMove) {
+        const fresh = await readProviderGroupSessionRow(db.client.drizzle, id) ?? refused();
+        write();
+        if (fresh.agentKind !== agentKind || fresh.model !== model || fresh.remoteHostId
+          || (move.moved && (fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId))) refused();
+        const before = expected;
+        row = { ...fresh };
+        nativeId = row.sdkSessionId;
+        original = expected = bindings.readProviderGroupBinding(id);
+        if (move.moved ? !isDeepStrictEqual(original, move.binding)
+          : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
+        located();
+        if (!move.moved) return;
+        confirmed = routeRow(fresh);
+        ports.shareHandoff?.leave(id);
+      }
+      const turn = config && relocate ? continuity.open({
+        sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
+        router, directory: runtime.directory, signal: AbortSignal.any([signal, stopping.signal]), check: current, cool,
+        returned: device => connections.set(device, runtime.captureRemoteAccess(device)),
+        unreachable: () => sharedKeys(config),
+      }) : null;
+      const member = (key: string) => config?.members.some(entry => entry.key === key) === true;
+      const moveTo = mover(id, providerId, { agentKind, model }, stable, (...args) => relocate!(...args), binding => { expected = binding; });
+      const belowReserve = (): never => throwIpcError('MODEL_SELECTION_UNAVAILABLE', formatUnavailableModelGroup('', ['belowReserve']));
+      const failure = (signals: InterruptedTurnErrorSignals): ProviderGroupHostEligibilityContext =>
+        ({ kind: 'failure', ...(signals.reason ? { reason: signals.reason } : {}) });
+      let cleared = null as { binding: typeof expected; access: () => boolean } | null;
+      async function moveAway(bound: ProviderGroupMember, eligible: boolean) {
+        if (!turn || (!eligible && !reserve)) return;
+        let below: boolean | undefined;
+        const device = bound.agentDeviceId, local = ports.readBoundSubscriptionBelowReserve;
+        const access = device ? runtime.captureRemoteAccess(device) : () => true;
+        if (reserve && (device ? !isProviderShareAgentDeviceId(device) : local && !row.agentDeviceId)) {
+          below = await withTimeout(device ? runtime.remoteClient().boundReserve(device, bound.providerId, id, model, reserve.percent)
+            : local!(row.providerId!, id, model, reserve.percent, nativeId), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+          current();
+          if (below === false) cleared = { binding: expected, access };
+        }
+        const away = below ? { reason: 'below-reserve' } : await turn.moveAwayReason(bound.key, below === false ? undefined : reserve?.percent);
+        if (away === null) return;
+        const reserveBlocked = away !== false && away.reason === 'below-reserve';
+        if (reserveBlocked && (!eligible || reserve?.autoSwitch === false)) belowReserve();
+        if (!eligible || away === false) return;
+        let reason = away.reason;
+        const fresh = !!bound.agentDeviceId && (reason === 'offline' || reason === 'unavailable');
+        if (fresh) {
+          const probed = await turn.probe(bound);
+          if (probed === 'ok') return;
+          reason = probed;
+        }
+        if (reason === 'offline' && await turn.awaitReturn(bound, { knownOffline: fresh, knownDown: true }) !== 'gone') return;
+        const outcome = await turn.switchAway(bound.key, moveTo(bound.key, member));
+        if (outcome.moved) return settleMove(outcome.value);
+        if (outcome.failed) await settleMove({ moved: false });
+        if (reserveBlocked) belowReserve();
+      }
+      async function recover({ route: failed, decision, signals, error }: Recovery) {
+        const target = { key: failed.memberKey, providerId: failed.providerId, agentDeviceId: failed.agentDeviceId };
+        const eligible = await ports.isEligible(id, failure(signals));
+        current();
+        if (!turn || !eligible) throw error;
+        if (decision.connection && target.agentDeviceId
+          && await turn.awaitReturn(target, { connectionLost: decision.connection === 'lost', knownDown: true }) === 'back') return;
+        if (decision.cool) cool(target.key, decision, signals);
+        runtime.directory.invalidate(target.agentDeviceId ?? '', { providerIds: [target.providerId] });
+        const outcome = await turn.switchAway(target.key, moveTo(target.key, member));
+        if (!outcome.moved) throw error;
+        await settleMove(outcome.value);
+      }
+      let rebalanced = false;
       if (config && original && relocate && !input.scheduled && input.clientId) {
         const plan = await ports.rebalance.plan(id, input.clientId, sessionId => ports.isMakerTurnRunning(sessionId));
         current();
@@ -238,56 +412,79 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           && plan.row.agentKind === agentKind && plan.row.model === model) {
           const move = await moveForRebalance({
             sessionId: id, router, check: stable,
-            pick: { reservePercent, ...(peer ? { ownComputer: true } : { localTask: true }) },
+            pick: { reservePercent, ...scoped },
             readBinding: () => bindings.readProviderGroupBinding(id),
-            writeBinding: (binding, check, previous) => bindings.writeProviderGroupBinding(id, binding, Date.now(), check, previous),
+            writeBinding: (binding, check, previous, at = Date.now()) => bindings.writeProviderGroupBinding(id, binding, at, check, previous),
             readRow: () => readProviderGroupSessionRow(db.client.drizzle, id),
             relocate: (route, check) => relocate(id, route, check),
             failed: (group, memberKey) => ports.rebalance.failed(group, memberKey),
           }, plan);
-          const fresh = await readProviderGroupSessionRow(db.client.drizzle, id) ?? refused();
-          write();
-          if (fresh.agentKind !== agentKind || fresh.model !== model || fresh.remoteHostId
-            || (move.moved && (fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId))) refused();
-          const before = expected;
-          row = { ...fresh };
-          nativeId = row.sdkSessionId;
-          original = expected = bindings.readProviderGroupBinding(id);
-          if (move.moved ? !isDeepStrictEqual(original, move.binding)
-            : !isDeepStrictEqual(routeRow(fresh), confirmed) || !sameMember(original, before)) refused();
-          located();
-          if (move.moved) confirmed = routeRow(fresh);
+          rebalanced = move.moved;
+          await settleMove(move);
+        }
+      }
+      if (config && original && turn && !rebalanced) {
+        const bound = original;
+        const assigned = config.members.find(entry => entry.key === bound.memberKey);
+        const blocked = !assigned ? (bound.memberKey === 'local' ? null : 'removed' as const)
+          : assigned.paused && assigned.key !== 'local' ? 'paused' as const : null;
+        if (assigned || blocked) {
+          const eligible = config.autoSwitch && await ports.isEligible(id, context);
+          current();
+          if (blocked) {
+            if (!eligible) throw new ProviderGroupMemberBlockedError(blocked);
+            const keep = blocked === 'removed' ? bound.memberKey : null;
+            const outcome = await turn.switchAway(bound.memberKey, moveTo(bound.memberKey, key => member(key) || key === keep));
+            if (!outcome.moved) throw new ProviderGroupMemberBlockedError(blocked);
+            await settleMove(outcome.value);
+          } else if (assigned) await moveAway(assigned, eligible);
         }
       }
       const resuming = !!nativeId || phase === 'continue';
+      let recovery: Recovery | null = null;
       for (;;) {
         handOff ??= track();
         current();
+        if (recovery) {
+          const failed: Recovery = recovery;
+          recovery = null;
+          await recover(failed);
+        }
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
+        let admission: Extract<ProviderGroupShareAdmission, { kind: 'share' }> | null = null;
         if (config) {
           const exclude = new Set(excluded);
+          for (const key of unreachable(id, config, agentKind, model)) exclude.add(key);
           if (accounts.size && !excluded.has('local') && !config.autoSwitch) {
             for (const member of config.members) if (member.kind !== 'local') exclude.add(member.key);
           }
           if (resuming || (original && !excluded.size)) {
             for (const member of config.members) if (member.key !== (original?.memberKey ?? 'local')) exclude.add(member.key);
           }
-          const pick = await router.pick({ providerId, model, agentKind, reservePercent, exclude,
+          const release = cleared !== null && isDeepStrictEqual(bindings.readProviderGroupBinding(id), cleared.binding) && cleared.access();
+          cleared = null;
+          const pick = await router.pick({ providerId, model, agentKind, reservePercent: release ? undefined : reservePercent, exclude,
             ...(peer ? { ownComputer: true } : { localTask: true }), fresh: true, reserveFor: id });
           current();
           if (pick.kind === 'unavailable') throw providerGroupUnavailableError(pick);
-          if (pick.kind !== 'member' || pick.member.kind === 'share' || exclude.has(pick.member.key)
+          if (pick.kind === 'member' && pick.member.kind === 'share') {
+            const admitted = ports.shareHandoff?.admit(pick, { sessionId: id, controller: peer ?? null, exclude, agentKind, model });
+            if (admitted?.kind !== 'share') refused();
+            admission = admitted;
+          }
+          if (pick.kind !== 'member' || exclude.has(pick.member.key)
             || pick.resolved.find(r => r.member.key === pick.member.key)?.providerContinuity?.stale) refused();
           route.memberKey = pick.member.key;
           route.providerId = pick.member.providerId;
           route.agentDeviceId = pick.member.agentDeviceId;
         }
-        destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
+        guard.state.destination = route.agentDeviceId && !admission ? connections.get(route.agentDeviceId) ?? refused() : undefined;
         current();
         const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
         const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
         let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
-        let live = true, failed = false;
+        let live = true, failed = false, leased = false, kept = false;
+        const denied = (error: unknown) => !!admission && isSharedTaskAuthorizationDenied(error);
         function selected() {
           if (!live || (!route.agentDeviceId && needsAccount !== isMixedOpenAiPoolRoute(id, route.providerId, nativeId))) refused();
           current();
@@ -311,94 +508,247 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             route.apiConnectionId = account.apiConnectionId;
           }
           selected();
-          if (route.memberKey && expected?.memberKey !== route.memberKey) {
-            const memberKey = route.memberKey;
-            await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
-              write();
-              target.assertCurrent();
-              if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
-                || bindings.isProviderGroupReleased(id, { providerId })) refused();
-            }, expected);
-            expected = bindings.readProviderGroupBinding(id);
-            if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+          const permitted = () => { if (admission) ports.shareHandoff!.authorized(id, admission); };
+          const check = () => { selected(); account?.dispatch(); permitted(); };
+          let sent = false, lost: { kind: 'not-started'; error: unknown } | null = null;
+          if (admission) {
+            try {
+              leased = await ports.shareHandoff!.handoff(id, admission, selected, AbortSignal.any([signal, stopping.signal]));
+            } catch (error) {
+              lost = { kind: 'not-started', error };
+            }
           }
-          selected();
-          await target.persistRoute(selected);
-          await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
-          confirmed = routeRow(route);
-          const check = () => { selected(); account?.dispatch(); };
-          check();
-          running.add(id);
-          router.releaseReservation?.(id);
-          let sent = false;
-          handOff();
-          handOff = null;
-          const result = await dispatch(Object.freeze(route), () => {
+          if (!lost) {
+            if (route.memberKey && expected?.memberKey !== route.memberKey) {
+              const memberKey = route.memberKey;
+              await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
+                write();
+                target.assertCurrent();
+                permitted();
+                if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
+                  || bindings.isProviderGroupReleased(id, { providerId })) refused();
+              }, expected);
+              expected = bindings.readProviderGroupBinding(id);
+              if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+            }
+            selected();
+            await target.persistRoute(() => { selected(); permitted(); });
+            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            confirmed = routeRow(route);
+            check();
+            running.add(id);
+            router.releaseReservation?.(id);
+            handOff();
+            handOff = null;
+          }
+          const result = lost ?? await dispatch(Object.freeze(route), () => {
             if (sent) refused();
             check();
             sent = true;
           });
           if (result.kind === 'completed') {
             if (!sent) refused();
+            kept = true;
             receipt();
+            continuity.settled(id);
             input.registerReplyCheck(() => { try { receipt(); return true; } catch { return false; } });
             if (account && !ports.held() && ports.holdGeneration() === generation) account.success();
             receipt();
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
+          leased ||= denied(result.error);
+          if (sent) {
+            try { account?.failure(result.error); } catch {}
+            throw result.error;
+          }
           if (route.agentDeviceId) {
-            if (destination?.()) check();
+            if (guard.state.destination?.()) check();
             live = false;
-            destination = undefined;
+            guard.state.destination = undefined;
             current();
-            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            await verifyRoute({ ...row, ...confirmed });
             current();
           } else check();
           const signals = providerGroupFailureSignals(result.error);
           const decision = decideProviderGroupFailure(signals, 'start');
           const retryAccount = account?.failure(result.error);
-          if (decision.action !== 'switch' || resuming) throw result.error;
+          if (decision.action !== 'switch') throw result.error;
+          if (resuming) {
+            if (!turn || !config?.autoSwitch || !route.memberKey) throw result.error;
+            recovery = { route: { ...route, memberKey: route.memberKey }, decision, signals, error: result.error };
+            continue;
+          }
           if (account && retryAccount && apiKeyPoolAllowsAutoSwitch(route.providerId)) {
             accounts.add(account.accountId);
             continue;
           }
           if (!config?.autoSwitch || !route.memberKey) throw result.error;
+          const eligible = await ports.isEligible(id, failure(signals));
+          current();
+          if (!eligible) throw result.error;
+          leased ||= !!admission && !lost;
           excluded.add(route.memberKey);
           router.markTried(id, route.memberKey);
-          if (decision.cool) {
-            const now = Date.now(), limit = decision.cause === 'usage-limit';
-            const resetAt = limit ? readTurnUsageResetAt(signals, now) : null;
-            const until = resetAt && resetAt > now
-              ? resetAt : now + (limit ? PROVIDER_GROUP_DEFAULT_COOLDOWN_MS : PROVIDER_GROUP_FAILURE_COOLDOWN_MS);
-            router.markCooling(providerId, route.memberKey, until, decision.cause === 'auth' ? undefined : model);
-          }
+          if (decision.cool) cool(route.memberKey, decision, signals);
           runtime.directory.invalidate(route.agentDeviceId ?? '', { providerIds: [route.providerId] });
         } catch (error) {
           failed = true;
+          leased ||= denied(error);
           throw error;
         } finally {
           live = false;
           running.delete(id);
           try {
-            try { account?.release(); } finally { target.release(); }
+            try { account?.release(); } finally {
+              try { target.release(); } finally { if (admission && leased && !kept) await ports.shareHandoff!.release(id, admission); }
+            }
           } catch (error) {
             if (!failed) throw error;
           }
         }
       }
     } finally {
-      active = false;
+      guard.state.active = false;
       inFlight.delete(id);
       scope.router.releaseReservation?.(id);
       scope.router.resetTurn(id);
       handOff?.();
     }
   }
+  const leases = ports.recoveryLease;
+
+  function mayHandleTurnError(sessionId: string, signals: InterruptedTurnErrorSignals): boolean {
+    try {
+      if (closed || !leases || !ports.relocate || !ports.live() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db
+        || isAppSessionBoundaryPending() || ports.held() || ports.admission() !== lease || signals.reason === 'remote_agent_restarted'
+        || decideProviderGroupFailure(signals, 'run').action !== 'switch') return false;
+      const binding = bindings.readProviderGroupBinding(sessionId);
+      if (!binding || binding.groupDeviceId || isPluginGroupProviderId(binding.providerId)) return false;
+      const config = groups.readProviderGroup(binding.providerId);
+      return !!config?.autoSwitch && !config.localAccountIds?.length && config.members.some(m => m.key === binding.memberKey)
+        && config.members.some(m => m.key !== binding.memberKey);
+    } catch {
+      return false;
+    }
+  }
+
+  async function recoverFailedTurn(id: string, signals: InterruptedTurnErrorSignals, token: number,
+    hooks: ProviderGroupTurnErrorHooks): Promise<Settled> {
+    const declined = { kind: 'declined' } as const;
+    const decision = decideProviderGroupFailure(signals, 'run');
+    const relocate = ports.relocate, recovery = leases?.leaseRecovery(id, token) ?? null;
+    const source = getDeviceLinkInvokeContext();
+    const peer = source?.controllerDeviceId, channel = source?.channel;
+    if (!leases || !relocate || !recovery || decision.action !== 'switch' || signals.reason === 'remote_agent_restarted'
+      || !/^[a-zA-Z0-9_-]{1,128}$/.test(id) || inFlight.has(id) || (source && (!peer?.trim() || !channel || source.sharedTask
+        || isScopedPeer(peer) || isProviderSharePeer(peer)))) return declined;
+    const { scope, write } = checkpoints({
+      sessionId: id, signal: stopping.signal, source,
+      assertCallerCurrent() { if (!leases.isLeaseCurrent(id, recovery)) refused(); },
+      assertSessionCurrent() { if (inFlight.has(id)) refused(); },
+    });
+    write();
+    const binding = bindings.readProviderGroupBinding(id);
+    if (!binding || binding.groupDeviceId || isPluginGroupProviderId(binding.providerId)) return declined;
+    const { providerId } = binding;
+    const config: ProviderGroupConfig | null = groups.readProviderGroup(providerId);
+    const bound = config?.members.find(member => member.key === binding.memberKey);
+    if (!config?.autoSwitch || config.localAccountIds?.length || !bound || bindings.isProviderGroupReleased(id, { providerId })) return declined;
+    const eligible = await withTimeout(ports.isEligible(id, {
+      kind: 'failure', token, lease: recovery, ...(signals.reason ? { reason: signals.reason } : {}),
+    }), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+    write();
+    const row = await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+    let expected: Binding = binding;
+    const { stable, current } = grouped(write, id, providerId, config, () => false, () => expected);
+    current();
+    if (eligible !== true || !row?.model || row.remoteHostId || !providerGroupBindingMatchesLocation(binding, row)) return declined;
+    const agentKind = row.agentKind, model = row.model;
+    const handBack = (accountsExhausted = false): Settled => {
+      const next = closed ? null : leases.leaseRecovery(id, token) ? token : leases.rearmContinue(id, recovery, null);
+      return { kind: 'hand-back', token: next ?? token, accountsExhausted };
+    };
+    const proceed = (): Settled => {
+      current();
+      const continued = leases.rearmContinue(id, recovery, Date.now());
+      if (continued === null) return handBack();
+      try {
+        current();
+      } catch {
+        leases.cancelContinue(id, continued);
+        return handBack();
+      }
+      return { kind: 'continue' };
+    };
+    try {
+      const { router } = scope, cool = cooling(router, providerId, model);
+      const turn = continuity.open({
+        sessionId: id, providerId, config, agentKind, model, pick: peer ? { ownComputer: true } : { localTask: true },
+        router, directory: runtime.directory, signal: stopping.signal, check: current, cool, returned() {},
+        unreachable: () => sharedKeys(config),
+      });
+      if (decision.connection) {
+        let waited = false;
+        const outcome = await turn.awaitReturn(bound, { connectionLost: decision.connection === 'lost', knownDown: true }, attempt => {
+          waited = true;
+          hooks.reconnecting?.(attempt, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS);
+        });
+        if (outcome === 'back') return proceed();
+        if (waited) hooks.switching?.();
+      }
+      if (decision.cool) cool(bound.key, decision, signals);
+      runtime.directory.invalidate(bound.agentDeviceId ?? '', { providerIds: [bound.providerId] });
+      const moveTo = mover(id, providerId, { agentKind, model }, stable, relocate, stayed => { expected = stayed; });
+      const outcome = await turn.switchAway(bound.key, moveTo(bound.key, key => config.members.some(member => member.key === key)),
+        () => hooks.switching?.());
+      if (!outcome.moved) {
+        const exhausted = decision.cause === 'usage-limit' && outcome.exhausted === true;
+        const now = exhausted ? await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS) : null;
+        current();
+        return handBack(exhausted && !!now && now.agentKind === row.agentKind && now.model === row.model
+          && now.providerId === row.providerId && now.agentDeviceId === row.agentDeviceId);
+      }
+      const move = outcome.value;
+      const fresh = await withTimeout(readProviderGroupSessionRow(db.client.drizzle, id), PROVIDER_GROUP_BEFORE_SEND_TIMEOUT_MS);
+      write();
+      if (!move.moved || fresh?.agentKind !== agentKind || fresh.model !== model || fresh.remoteHostId
+        || fresh.providerId !== move.route.providerId || fresh.agentDeviceId !== move.route.agentDeviceId) refused();
+      expected = bindings.readProviderGroupBinding(id);
+      if (!isDeepStrictEqual(expected, move.binding)) refused();
+      ports.shareHandoff?.leave(id);
+      return proceed();
+    } catch {
+      return handBack();
+    }
+  }
+
+  async function onTurnError(sessionId: string, signals: InterruptedTurnErrorSignals, token: number,
+    hooks: ProviderGroupTurnErrorHooks): Promise<void> {
+    const handOff = track();
+    let settled: Settled = { kind: 'declined' };
+    try {
+      settled = await recoverFailedTurn(sessionId, signals, token, hooks);
+    } catch {
+      settled = { kind: 'declined' };
+    } finally {
+      handOff();
+    }
+    if (settled.kind === 'continue') {
+      hooks.continuing?.();
+      return;
+    }
+    const next = settled.kind === 'hand-back' ? settled.token : token;
+    if (settled.kind === 'hand-back' ? settled.accountsExhausted && hooks.accountsExhausted?.(next) : hooks.notHandled?.(next)) return;
+    hooks.beforeFallback?.();
+    hooks.fallback?.(next);
+  }
+
   return {
-    runtime, execute, isRunning: sessionId => running.has(sessionId),
+    runtime, execute, isRunning: sessionId => running.has(sessionId), mayHandleTurnError, onTurnError,
     close() {
       closed = true;
+      stopping.abort();
       return drained();
     },
   };

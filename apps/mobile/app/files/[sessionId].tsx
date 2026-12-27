@@ -172,6 +172,7 @@ function RemoteFileBrowserContent() {
   );
   const [session, setSession] = useState<RemoteSession | null>(knownSession);
   const workdir = session?.workingDir ?? '';
+  const directoryConfirmationKey = JSON.stringify([auth.accountGeneration, maker.fileBrowser.cacheScope, deviceId, workdir, relPath]);
 
   const [items, setItems] = useState<FileBrowserGridItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -225,6 +226,7 @@ function RemoteFileBrowserContent() {
   const loadSeqRef = useRef(0);
   const lastLoadStartedAtRef = useRef(0);
   const hasLoadedRef = useRef(false);
+  const confirmedListingKeyRef = useRef<string | null>(null);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -306,19 +308,23 @@ function RemoteFileBrowserContent() {
       });
       if (seq !== loadSeqRef.current) return;
       hasLoadedRef.current = true;
+      confirmedListingKeyRef.current = directoryConfirmationKey;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
       setLastSyncedAt(Date.now());
     } catch (err) {
-      if (seq === loadSeqRef.current) setError(formatRemoteError(err));
+      if (seq === loadSeqRef.current) {
+        confirmedListingKeyRef.current = null;
+        setError(formatRemoteError(err));
+      }
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [deviceId, maker, openLink, relPath, workdir]);
+  }, [deviceId, directoryConfirmationKey, maker, openLink, relPath, workdir]);
 
   useEffect(() => {
     sortModeRef.current = sortMode;
@@ -779,7 +785,13 @@ function RemoteFileBrowserContent() {
     [relPath, workdir],
   );
   const title = pathLevels.find((level) => level.current)?.label ?? t('files.browser.titleFallback');
-  const summary = summarizeFileBrowserGrid(items);
+  const emptyListingConfirmed = hasLoadedRef.current
+    && confirmedListingKeyRef.current === directoryConfirmationKey
+    && error === null && !loading;
+  const directoryEmptyState = loading || emptyListingConfirmed
+    ? <FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />
+    : undefined;
+  const summary = items.length > 0 || emptyListingConfirmed ? summarizeFileBrowserGrid(items) : null;
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
@@ -993,7 +1005,7 @@ function RemoteFileBrowserContent() {
             contentContainerStyle={styles.gridContent}
             data={items}
             directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
-            ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
+            ListEmptyComponent={directoryEmptyState}
             numColumns={gridColumns}
             refreshControl={
               <RefreshControl
@@ -1012,7 +1024,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={<FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />}
+          ListEmptyComponent={directoryEmptyState}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}
@@ -1032,7 +1044,7 @@ function RemoteFileBrowserContent() {
 
       {!searchOpen || exporting ? (
         <View style={styles.footer}>
-          {!searchOpen ? (
+          {!searchOpen && summary !== null ? (
             <Text style={styles.footerStrong} testID="files.summary">{summary}</Text>
           ) : null}
           {exporting ? (

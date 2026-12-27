@@ -125,7 +125,7 @@ export default function VoiceSettingsScreen() {
   const { invoke, openLink } = useDeviceLinkActions();
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
-  const { desktopDevices } = useSettingsDeviceDirectory();
+  const { desktopDevices, loadFailure, retry } = useSettingsDeviceDirectory();
   const speakerFilter = useSyncExternalStore(
     subscribeMobileSpeakerFilter,
     getMobileSpeakerFilterSnapshot,
@@ -220,6 +220,7 @@ export default function VoiceSettingsScreen() {
     }
   }, [activeDevice, selectedDeviceId]);
 
+  const directoryFailure = activeDevice ? null : loadFailure;
   const deviceId = activeDevice?.deviceId;
   const data = loadedSettings?.deviceId === deviceId ? loadedSettings?.data : undefined;
   const draftSpeechSelection = speechDraft?.deviceId === deviceId ? speechDraft?.selection : undefined;
@@ -1356,7 +1357,7 @@ export default function VoiceSettingsScreen() {
         </SettingsGroup>
       ) : null}
 
-      {errorKind === 'offline' ? (
+      {errorKind === 'offline' && !directoryFailure ? (
         <View style={styles.banner}>
           <Text style={styles.bannerText}>
             {activeDevice
@@ -1372,13 +1373,14 @@ export default function VoiceSettingsScreen() {
             })}
           </Text>
         </View>
-      ) : errorKind === 'failed' ? (
+      ) : errorKind === 'failed' || directoryFailure ? (
         <View style={styles.banner} accessibilityRole="alert">
           <Text style={styles.errorText}>{t('message.voiceCall.settings.loadFailed')}</Text>
           <Pressable
             accessibilityRole="button"
-            onPress={() => void loadSettings()}
-            style={({ pressed }) => [styles.retryButton, pressed && styles.pressed]}
+            disabled={directoryFailure?.retrying}
+            onPress={directoryFailure ? retry : () => void loadSettings()}
+            style={({ pressed }) => [styles.retryButton, (pressed || directoryFailure?.retrying) && styles.pressed]}
           >
             <Text style={styles.retryButtonLabel}>
               {t('message.voiceCall.settings.retry')}

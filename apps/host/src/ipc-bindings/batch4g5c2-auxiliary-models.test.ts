@@ -1043,7 +1043,7 @@ test('Host session reads and binding updates both project the live account for a
   assert.equal(h.groups.projectBinding(sessionId, resumed)?.currentAccountId, recorded);
 
   assert.ok(route.parent);
-  const pausedConfig = h.groups.handlers.set({
+  const pausedConfig = await h.groups.handlers.set({
     autoSwitchOff: [route.parent.id],
     autoSources: { [route.parent.id]: [{ providerId: 'openai', off: true }] },
   });

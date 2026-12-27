@@ -299,7 +299,7 @@ describe('sidebar display settings menu', () => {
     rerender(<Preview filter={{ ...filter, groupPlugin: false }} remote={false} />);
     expect(within(submenu).getAllByRole('menuitemcheckbox').map(row => [
       row.querySelector('span.truncate')?.textContent, row.getAttribute('aria-checked'),
-    ])).toEqual([['项目', 'true'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
+    ])).toEqual([['项目', 'true'], ['worktree', 'false'], ['对话', 'true'], ['自动化', 'true'], ['插件', 'false']]);
   });
 
   it('lists plugin harnesses beside the built-in ones and keeps hiding apart from filtering', async () => {
@@ -401,10 +401,34 @@ describe('sidebar display settings menu', () => {
     render(<Preview filter={filter} remote={false} />);
     expect(within(screen.getByRole('menuitem', { name: /^分组/ })).getByLabelText('对话')).not.toBeNull();
     const group = await openSubmenu(/^分组/);
-    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', '对话', '自动化', '插件']);
+    expect(within(group).getAllByRole('menuitemcheckbox').map((row) => row.querySelector('span.truncate')?.textContent)).toEqual(['项目', 'worktree', '对话', '自动化', '插件']);
     expect(filter.groupDevice).toBe(true);
     const sort = await openSubmenu(/^排序/);
     expect(within(sort).queryByRole('menuitem', { name: /^跟随任务/ })).toBeNull();
+  });
+  it('offers an explicit worktree grouping mode and switches between project, worktree and flat', async () => {
+    const setGroupBy = vi.fn();
+    const filter = makeFilter({ groupBy: 'flat', setGroupBy });
+    const { rerender } = render(<Preview filter={filter} />);
+    let group = await openSubmenu(/^分组/);
+    const worktree = within(group).getByRole('menuitemcheckbox', { name: /^worktree/ });
+    expect(worktree.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(worktree);
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'worktree' }} />);
+    group = await openSubmenu(/^分组/);
+    expect(within(group).getByRole('menuitemcheckbox', { name: '项目' }).getAttribute('aria-checked')).toBe('true');
+    expect(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('project');
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: '项目' }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('flat');
+
+    rerender(<Preview filter={{ ...filter, groupBy: 'project' }} />);
+    group = await openSubmenu(/^分组/);
+    fireEvent.click(within(group).getByRole('menuitemcheckbox', { name: /^worktree/ }));
+    expect(setGroupBy).toHaveBeenLastCalledWith('worktree');
   });
 });
 

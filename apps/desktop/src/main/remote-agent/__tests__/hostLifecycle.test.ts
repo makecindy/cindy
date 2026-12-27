@@ -1209,6 +1209,122 @@ it.each([false, true])('drains image preparation and forwards the controller rec
   } finally { release(); host.dispose(); }
 });
 
+it('strips local path and marks pathOrigin on codex generated image events when prepareImageEvent is absent', async () => {
+  const host = createRemoteAgentHost({
+    isAgentAvailable: () => true, isControllerAuthorized: () => true,
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+    startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: { kind: 'generation', blockId: 'native', path: '/owner/private/generated.png' },
+        } as AgentEvent;
+        yield { type: 'done', source: 'codex', data: {} } as AgentEvent;
+      },
+    }) }),
+  });
+  try {
+    await host.handle('controller', {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'codex',
+      payload: { json: { ...openPayload('task-1'), imageDeliveryEpoch: 321 } },
+    });
+    const rows = await vi.waitFor(async () => {
+      const result = await host.handle('controller', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 0,
+      }) as { runs: Array<{ data?: string }> };
+      const parsed = (result.runs[0].data ? Buffer.from(result.runs[0].data, 'base64').toString().trim().split('\n') : [])
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(parsed.some((row) => row.t === 'event' && row.event.type === 'done')).toBe(true);
+      return parsed;
+    });
+    const image = rows.find((row) => row.t === 'event' && row.event.type === 'image');
+    expect(image).toBeDefined();
+    expect(image.event.data).not.toHaveProperty('path');
+    expect(image.event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'native',
+      deliveryEpoch: 321,
+      pathOrigin: 'remote-agent',
+    });
+  } finally { host.dispose(); }
+});
+
+it('preserves inline image data and external url while stripping local path when prepareImageEvent is absent', async () => {
+  const host = createRemoteAgentHost({
+    isAgentAvailable: () => true, isControllerAuthorized: () => true,
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot,
+    startHosted: async (input) => ({ ...idleHandle(input), events: () => ({
+      async *[Symbol.asyncIterator]() {
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'inline-img',
+            path: '/owner/private/inline.png',
+            data: 'iVBORw0KGgo=',
+          },
+        } as AgentEvent;
+        yield {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'external-img',
+            path: '/owner/private/external.png',
+            url: 'https://cdn.example.test/generated.png',
+          },
+        } as AgentEvent;
+        yield { type: 'done', source: 'codex', data: {} } as AgentEvent;
+      },
+    }) }),
+  });
+  try {
+    await host.handle('controller', {
+      op: 'open',
+      runId: RUN_1,
+      agentKind: 'codex',
+      payload: { json: { ...openPayload('task-1'), imageDeliveryEpoch: 654 } },
+    });
+    const rows = await vi.waitFor(async () => {
+      const result = await host.handle('controller', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 0,
+      }) as { runs: Array<{ data?: string }> };
+      const parsed = (result.runs[0].data ? Buffer.from(result.runs[0].data, 'base64').toString().trim().split('\n') : [])
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+      expect(parsed.some((row) => row.t === 'event' && row.event.type === 'done')).toBe(true);
+      return parsed;
+    });
+    const images = rows.filter((row) => row.t === 'event' && row.event.type === 'image');
+    expect(images).toHaveLength(2);
+    expect(images[0].event.data).not.toHaveProperty('path');
+    expect(images[0].event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'inline-img',
+      data: 'iVBORw0KGgo=',
+      deliveryEpoch: 654,
+      pathOrigin: 'remote-agent',
+    });
+    expect(images[1].event.data).not.toHaveProperty('path');
+    expect(images[1].event.data).toMatchObject({
+      kind: 'generation',
+      blockId: 'external-img',
+      url: 'https://cdn.example.test/generated.png',
+      deliveryEpoch: 654,
+      pathOrigin: 'remote-agent',
+    });
+  } finally { host.dispose(); }
+});
+
 it.each(['authorization', 'owner'])('scopes image recovery to the caller and rejects %s changes during a read', async (boundary) => {
   let allowed = true;
   let ownerCurrent = true;
@@ -1303,8 +1419,10 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     const cursors = new Map<string, number>();
     const rowsByRun = new Map<string, Array<Record<string, unknown>>>();
     const runIds: string[] = [];
+    const info = vi.fn();
     let idleMinutes = options.idleMinutes ?? 30;
     const host = createRemoteAgentHost({
+      log: { info, warn: vi.fn() },
       readLimits: () => ({ perDevice: options.perDevice ?? 64, total: options.total ?? 256, idleMinutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
@@ -1384,6 +1502,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
 
     return {
       host,
+      info,
       openRun,
       pollAll,
       advanceAndSweep,
@@ -1977,6 +2096,39 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     expect(parseDarwinMemoryPressureLevel('oops')).toBeUndefined();
   });
 
+  it('distinguishes code pressure, simultaneous system signals and hysteresis in reclaim logs', async () => {
+    const mib = 2 ** 20;
+    const snapshot: HostMemorySnapshot = {
+      totalBytes: 32 * GIB, availableBytes: 20 * GIB,
+      v8HeapUsedBytes: 605 * mib, v8HeapLimitBytes: 4 * GIB,
+      v8CodeCommittedBytes: 205 * mib, v8CodeLimitBytes: 256 * mib,
+    };
+    const h = await createHarness({ readMemory: () => snapshot, policy: { memoryPressureEvictBatch: 1 } });
+    const message = 'remote agent: gently reclaiming cold idle run';
+    try {
+      for (let n = 1; n <= 3; n++) await h.openRun(n);
+      await h.advanceAndSweep(6 * 60_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        trigger: 'memory-pressure', pressureSources: ['v8-code'], v8CodeCommittedBytes: 205 * mib, v8HeapUsedBytes: 605 * mib,
+      }));
+      snapshot.v8CodeCommittedBytes = 120 * mib;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['hysteresis'], v8CodeCommittedBytes: 120 * mib,
+      }));
+      snapshot.pressureLevel = 'warn';
+      snapshot.compressedBytes = 9 * GIB;
+      snapshot.availableBytes = GIB;
+      snapshot.v8HeapUsedBytes = 3 * GIB;
+      await h.advanceAndSweep(15_000);
+      expect(h.info).toHaveBeenCalledWith(message, expect.objectContaining({
+        pressureSources: ['available', 'system', 'compressed', 'v8-heap'],
+      }));
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
   it('reclaims cold runs on darwin compressor/pressure signals with full hysteresis while sparing active runs', async () => {
     let snapshot: HostMemorySnapshot = {
       totalBytes: 16 * GIB,
@@ -2521,6 +2673,162 @@ describe('hosted MCP session teardown during run close', () => {
       endEvents?.();
       releaseClose.resolve();
       await closeCall?.catch(() => undefined);
+      await host.dispose();
+    }
+  });
+
+  it('answers configured MCP GET stream and OAuth discovery probes locally without crossing device-link', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-local-mcp-get-short-circuit'),
+            mcpServers: ['cindy_helper'],
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const [helperGet, execGet, oauthGet, rootOauthGet, suffixedOauthGet] = await Promise.all([
+        fetch(`${tunnel!.url}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_helper/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource/t/${encodeURIComponent(tunnel!.token)}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+      ]);
+
+      expect(helperGet.status).toBe(405);
+      expect(helperGet.headers.get('allow')).toBe('POST, DELETE');
+      expect(execGet.status).toBe(405);
+      expect(execGet.headers.get('allow')).toBe('POST');
+      expect(oauthGet.status).toBe(404);
+      expect(rootOauthGet.status).toBe(404);
+      expect(suffixedOauthGet.status).toBe(404);
+
+      const polledBeforePost = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 50,
+      }) as { runs: Array<{ data?: string; cursor: number }> };
+      const rowsBeforePost = Buffer.from(polledBeforePost.runs[0]?.data ?? '', 'base64')
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { t?: string; request?: { method?: string; path?: string } });
+      expect(rowsBeforePost.filter((row) => row.t === 'request')).toEqual([]);
+
+      const unknownGetPromise = fetch(`${tunnel!.url}/mcp/unlisted_server`, { headers: auth });
+      const [unknownReq] = await readRequestsUntil(host, RUN_1, 1, polledBeforePost.runs[0]!.cursor);
+      expect(unknownReq?.request.path).toBe('/mcp/unlisted_server');
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: unknownReq!.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 404,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND' } })).toString('base64'),
+          },
+        },
+      });
+      const unknownGet = await unknownGetPromise;
+      expect(unknownGet.status).toBe(404);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+
+  it('preserves controller 403 enforcement for hostToolsOnly built-in runs on cindy_exec and .well-known GET probes', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-host-tools-only-get'),
+            mcpServers: ['app_tools'],
+            options: {
+              model: 'default',
+              localApplication: {
+                mcpName: 'app_tools',
+                storageKey: 'a'.repeat(64),
+                hostToolsOnly: true,
+              },
+            },
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const appGet = await fetch(`${tunnel!.url}/mcp/app_tools`, { headers: auth, signal: AbortSignal.timeout(500) });
+      expect(appGet.status).toBe(405);
+      expect(appGet.headers.get('allow')).toBe('POST, DELETE');
+
+      const execGetPromise = fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth });
+      const wellKnownPromise = fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth });
+      const forwarded = await readRequestsUntil(host, RUN_1, 2);
+      expect(forwarded.map((item) => item.request.path).sort()).toEqual([
+        '/.well-known/oauth-protected-resource',
+        '/mcp/cindy_exec',
+      ]);
+      for (const item of forwarded) {
+        await host.handle('controller-1', {
+          op: 'reply',
+          runId: RUN_1,
+          requestId: item.requestId,
+          payload: {
+            json: {
+              type: 'http',
+              status: 403,
+              headers: [['content-type', 'application/json']],
+              body: Buffer.from(JSON.stringify({ error: { code: 'EACCES' } })).toString('base64'),
+            },
+          },
+        });
+      }
+      expect((await execGetPromise).status).toBe(403);
+      expect((await wellKnownPromise).status).toBe(403);
+    } finally {
+      endEvents?.();
       await host.dispose();
     }
   });

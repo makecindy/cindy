@@ -25,6 +25,7 @@ export interface HistoryPageShape {
 }
 
 export interface HistoryPageOptions {
+  retryPending?: boolean;
   workLines?: boolean;
   onShape?: (shape: HistoryPageShape) => void;
   onLiveRows?: (ids: readonly string[]) => void;
@@ -54,6 +55,21 @@ function fingerprint(value: unknown): string {
   return createHash('sha1').update(JSON.stringify(value)).digest('base64');
 }
 
+function stampContentRevisions<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[], rows: readonly T[], scope: string,
+): void {
+  const indexes = new Map(rows.map((row, index) => [row.id, index]));
+  const settled = historyViewLeaves(items).filter((item) => !isRunningLeafWork(item));
+  for (const summary of historyWorkSummaries(settled)) {
+    const start = indexes.get(summary.firstMessageId);
+    const end = indexes.get(summary.lastMessageId);
+    if (summary.liveMessageIds?.length || start === undefined || end === undefined) continue;
+    const uncounted = !summary.parentToolUseId && end - start + 1 !== summary.messageCount
+      ? rows.slice(start, end + 1) : [];
+    summary.contentRevision = fingerprint([scope, summary.revision, uncounted]);
+  }
+}
+
 function hasVolatileItem<T extends HistoryMessageSource>(
   items: readonly HistoryViewItem<T>[],
   isVolatile: ((id: string) => boolean) | undefined,
@@ -75,6 +91,7 @@ export interface HistoryViewReaderDependencies<T extends HistoryMessageSource> {
   outline?(sessionId: string, opts: ReadOptions, skipImport: boolean): Promise<T[]>;
   hydrate?(sessionId: string, ids: string[]): Promise<T[]>;
   revision?(sessionId: string): Promise<string>;
+  hiddenEditRevision?(revision: string): string | undefined;
   validate?(sessionId: string, ids: string[]): Promise<void>;
   anchor(sessionId: string, id: string, outline?: boolean): Promise<T>;
   running(sessionId: string): boolean;
@@ -186,7 +203,9 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const batchSize = outlined ? 1000 : 100;
       const rowBudget = outlined ? MAX_HISTORY_OUTLINE_SCAN_ROWS : MAX_HISTORY_SCAN_ROWS;
       const read = outlined ? deps.outline! : deps.list;
-      const outlineRevision = outlined ? `${readerEpoch}:${knownRevision ?? await deps.revision?.(sessionId) ?? ++readRevision}` : undefined;
+      const sourceRevision = outlined ? knownRevision ?? await deps.revision?.(sessionId) : undefined;
+      const outlineRevision = outlined ? `${readerEpoch}:${sourceRevision ?? ++readRevision}` : undefined;
+      const hiddenEdits = sourceRevision === undefined ? undefined : deps.hiddenEditRevision?.(sourceRevision);
       const beforeAnchor = before ? await deps.anchor(sessionId, before, outlined) : undefined;
       let cursor = beforeAnchor?.id.startsWith('history-live:') ? undefined : beforeAnchor?.id;
       const chunks: T[][] = [];
@@ -194,7 +213,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let exhausted = false;
       let items: HistoryViewItem<T>[] = [];
       let live: T[] = [];
-      let scannedRows = 0;
+      const rowBytes: number[] = [];
       let scannedBytes = 0;
       const project = (live: T[], split = false) => {
         const rows = [...raw, ...live];
@@ -222,14 +241,14 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       const liveRows = (stored: readonly T[]) => {
         const ids = new Set(stored.map((row) => row.clientId));
         const live: T[] = [];
-        let bytes = scannedBytes;
+        let bytes = 0;
         for (const row of !before ? (deps.live?.(sessionId) ?? []) : []) {
           if (ids.has(row.clientId)) continue;
           bytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
           if (live.length >= MAX_HISTORY_SCAN_ROWS || bytes > MAX_HISTORY_SCAN_BYTES) unavailable();
           live.push(row);
         }
-        return live;
+        return { rows: live, bytes };
       };
       let cut = false;
       let boundaryRows = 0;
@@ -237,18 +256,33 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       let stale = true;
       const projectAll = () => {
         raw = chunks.slice().reverse().flat();
-        live = liveRows(raw);
+        const current = liveRows(raw);
+        live = current.rows;
+        if (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) {
+          while (scannedBytes + current.bytes > MAX_HISTORY_SCAN_BYTES) scannedBytes -= rowBytes.pop()!;
+          raw = raw.slice(raw.length - rowBytes.length);
+          exhausted = false;
+          cut = true;
+        }
         options.onLiveRows?.(live.map((row) => row.id));
         items = measureTraceOperation('local-db:messages:project', () => project(live));
         stale = false;
       };
-      for (let scan = 0; ; scan++) {
-        if (scannedRows >= rowBudget) { cut = true; break; }
+      for (let scan = 0; !cut; scan++) {
+        if (rowBytes.length >= rowBudget) { cut = true; break; }
         const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
-        for (const row of rows) {
-          scannedRows++;
-          scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
+        for (let index = 0; index < rows.length; index++) {
+          const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
+          if (rowBytes.length >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
+            if (index > 0) {
+              chunks.push(rows.slice(0, index).reverse());
+              stale = true;
+            }
+            cut = true;
+            break;
+          }
+          rowBytes.push(bytes);
+          scannedBytes += bytes;
         }
         if (cut) break;
         if (rows.length === 0) {
@@ -374,6 +408,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           }
         }
       }
+      if (hiddenEdits !== undefined) stampContentRevisions(items, [...raw, ...live], `${readerEpoch}:${hiddenEdits}`);
       const fingerprints = options.onShape && !before ? new Map(items.map((item) => [item,
         isRunningLeafWork(item) ? `running:${item.summary.firstMessageId}` : fingerprint(item)])) : undefined;
       if (outlined) {
@@ -616,7 +651,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           return settled.page;
         }
       }
-      let shared = pendingPages.get(key);
+      let shared = before && options.retryPending ? undefined : pendingPages.get(key);
       if (!shared) {
         let shape: HistoryPageShape | undefined;
         let liveIds: readonly string[] = [];
@@ -627,7 +662,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }, revision).then(async (page) => {
           const liveIdSet = new Set(liveIds);
           const volatile = hasVolatileItem(page.items, deps.isVolatileItemId, liveIdSet);
-          if (!volatile && !deps.running(sessionId)) {
+          if (pendingPages.get(key) === promise && !volatile && !deps.running(sessionId)) {
             const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
             if (bytes <= SETTLED_PAGE_MAX_BYTES) {
               settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });

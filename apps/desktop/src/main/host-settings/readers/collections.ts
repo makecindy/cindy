@@ -1,6 +1,6 @@
 import { inspectModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { inspectProviderPresentations } from '../../maker-host/provider-presentation-store.js';
-import { inspectModelContextLimits } from '../../maker-host/model-context-limit-store.js';
+import { inspectModelContextLimits, isRemoteModelContextLimitKey } from '../../maker-host/model-context-limit-store.js';
 import { inspectModelPriceOverrides } from '../../usage/modelPriceOverrideStore.js';
 import { inspectWorkspacePrefs, isWorkspacePrefsEntryDirty } from '../../hook-control/workspacePrefsStore.js';
 import { inspectTelegramBehavior } from '../../im/telegram/behaviorStore.js';
@@ -54,7 +54,7 @@ export function inspectDynamicSettingsCollections(options: CollectionInspectionO
   });
   run(['modelContextBudget'], () => {
     const state = inspectModelContextLimits(options.ownerRoot);
-    collections.modelContextBudget = state.status === 'ready' ? complete(Object.entries(state.value.limits).map(([key, contextLimit]) => entry(key, { contextLimit }))) : state;
+    collections.modelContextBudget = state.status === 'ready' ? complete(Object.entries(state.value.limits).filter(([key]) => !isRemoteModelContextLimitKey(key)).map(([key, contextLimit]) => entry(key, { contextLimit }))) : state;
   });
   run(['modelPrices'], () => {
     const state = inspectModelPriceOverrides(options.ownerRoot);

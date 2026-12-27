@@ -19,6 +19,7 @@ const addSource = object({
   source: { ...name, maxLength: 512 }, ref: { ...name, optional: true, nullable: true, maxLength: 128 },
   sparsePaths: { type: 'array', maxItems: 32, items: { ...name, maxLength: 256 }, optional: true, nullable: true },
 });
+const pickedSource = object({ path: { ...name, maxLength: 4096 }, dev: { ...name, maxLength: 40 }, ino: { ...name, maxLength: 40 } });
 const summary = object({
   name: text, addedAt: text, lastSyncedAt: { ...text, nullable: true }, lastRevision: { ...text, nullable: true },
   source: { type: 'oneOf', variants: [
@@ -38,6 +39,7 @@ export const PLUGINS_MOUNT_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'ghosts:retry-legacy-recovery', params: [], result: recovery },
   { ...write, channel: 'ghosts:uninstall', params: [name, confirmation], result: ok },
   { ...write, channel: 'plugin-market:add-source', params: [addSource], result: summary },
+  { ...write, channel: 'plugin-market:pick-local-source', params: [pickedSource], result: summary },
   { ...write, channel: 'plugin-market:refresh-source', params: [name], result: summary },
   { ...write, channel: 'plugin-market:remove-source', params: [name], result: ok },
   { ...write, channel: 'plugin-market:uninstall', params: [name, confirmation], result: ok },

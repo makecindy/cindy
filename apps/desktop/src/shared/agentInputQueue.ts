@@ -1,3 +1,4 @@
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-shared/tool-loop-error';
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
@@ -35,28 +36,12 @@ import {
 
 export type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 
-export type AgentInputToolLoopKind = 'consecutive' | 'pingpong' | 'rotation' | 'contract';
+export type AgentInputToolLoopKind = ToolLoopErrorDetails['kind'];
 
-export interface AgentInputToolLoopDetails {
-  kind: AgentInputToolLoopKind;
-  count: number;
-}
+export type AgentInputToolLoopDetails = ToolLoopErrorDetails;
 
 export function parseAgentInputToolLoopDetails(value: unknown): AgentInputToolLoopDetails | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const raw = value as { kind?: unknown; count?: unknown };
-  if (
-    raw.kind !== 'consecutive' &&
-    raw.kind !== 'pingpong' &&
-    raw.kind !== 'rotation' &&
-    raw.kind !== 'contract'
-  ) {
-    return null;
-  }
-  if (!Number.isSafeInteger(raw.count) || typeof raw.count !== 'number' || raw.count < 1 || raw.count > 100_000) {
-    return null;
-  }
-  return { kind: raw.kind, count: raw.count };
+  return parseToolLoopErrorDetails(value) ?? null;
 }
 
 export type AgentInputFileCategory = 'image' | 'pdf' | 'text' | 'office' | 'file';
@@ -78,6 +63,8 @@ export interface AgentInputSerializedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -320,6 +307,7 @@ export interface AgentInputQueuedMessage {
         senderSessionTitle?: string;
         replyUnavailable?: true;
         groupReplyUnavailable?: true;
+        groupTaskReturnUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -361,6 +349,12 @@ export type AgentInputRecovery =
 
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
@@ -630,6 +624,13 @@ export function updateQueuedMessageText(
   delete updated.agentReferences;
   updateManualMergeSections(entry, updated);
   return updated;
+}
+
+export function rewriteQueuedMessageText(entry: AgentInputQueuedMessage, newText: string): AgentInputQueuedMessage {
+  const rewritten = updateQueuedMessageText({ ...entry, manualMergeSections: undefined }, newText);
+  const sections = resolveManualQueueEdit(entry, rewritten);
+  rewritten.manualMergeSections = Array.isArray(sections) ? sections : undefined;
+  return rewritten;
 }
 
 export function updateQueuedMessageContent(

@@ -13,9 +13,9 @@ import { checkReservation, forgetReservationRef, releaseCheckout } from '../chec
 import { requestWorktreeRecycle } from '../managedRecycle';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout } from '../projectCheckoutCore';
-import { listWorktreeRecycleStatus } from '../recycleControlsCore';
+import { controlWorktreeRecycle, listWorktreeRecycleStatus } from '../recycleControlsCore';
 import { notifyWorktreeRecycleOpportunity } from '../recycleEvents';
-import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
+import { newRecycleRecord, readRecycleRecord, writeRecycleRecord, type WorktreeRecycleRecord } from '../recycleJournal';
 import { WorktreeRecycleMaintenance } from '../recycleMaintenance';
 import { physicalWorktreeKey } from '../resourceLock';
 import { recycleWorktreeForRemovedSession } from '../sessionRemovalRecycle';
@@ -56,7 +56,7 @@ afterAll(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
 });
 
-async function reserve() {
+async function createCheckout(onDemand = true) {
   const id = randomUUID();
   const repo = path.join(root, 'repo-' + id);
   await fs.mkdir(repo);
@@ -70,18 +70,18 @@ async function reserve() {
   const head = git(repo, 'rev-parse', 'HEAD');
   const response = await createWorktree({
     sessionId: id, baseRepo: repo, name: 'eager-archimedes', sourceBranch: 'main',
-    onDemand: true, agentKind: 'codex', recoveryKey: randomUUID(),
+    onDemand, agentKind: 'codex', recoveryKey: randomUUID(),
   }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard });
   if (!response.ok) throw new Error(response.error.message);
   const { meta } = response;
-  expect(meta.pendingCommit).toBe(head);
+  expect(meta.pendingCommit).toBe(onDemand ? head : undefined);
   expect(getForRead(id)).toEqual(meta);
   await prepareProjectCheckout(id, { workingDir: meta.path, agentKind: 'codex' } as CreateSessionOptions, guard);
   return { id, repo, meta, head };
 }
 
-async function startReservationRecycle() {
-  const { id, repo, meta, head } = await reserve();
+async function startRecycle({ onDemand = true } = {}) {
+  const { id, repo, meta, head } = await createCheckout(onDemand);
   const row = {
     id, status: 'archived', source: 'desktop', currentDatabase: true, workingDir: meta.path, worktreePath: meta.path,
   };
@@ -106,8 +106,51 @@ async function startReservationRecycle() {
   return { id, repo, meta, head, row, recycle, completed, maintenance, wake, stop };
 }
 
+it('keeps a paused checkout visible and retryable across a temporary repository rename', async () => {
+  const { id, repo, meta, row, recycle, completed, maintenance, wake, stop } = await startRecycle({ onDemand: false });
+  try {
+    row.status = 'deleted';
+    await del(id, meta);
+    const pending = await readRecycleRecord(meta.path);
+    expect(pending).toMatchObject({ phase: 'pending', generation: meta.generation });
+    const paused: WorktreeRecycleRecord = {
+      ...pending!, attempts: 3, reason: 'recycle-failed',
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true, largeListingRetry: true,
+    };
+    await writeRecycleRecord(paused);
+    const status = async () => (await listWorktreeRecycleStatus(record => maintenance.isRetrySuspended(record)))
+      .find(item => item.id === paused.id);
+    const file = path.join(meta.path, 'project.txt');
+    await fs.writeFile(file, 'local changes');
+    await fs.rename(repo, repo + '-offline');
+
+    await maintenance.start();
+
+    expect(await readRecycleRecord(meta.path)).toEqual(paused);
+    expect(await status()).toMatchObject({ state: 'paused', reason: 'failed', failures: 3 });
+    expect(completed).not.toHaveBeenCalled();
+    expect(recycle).not.toHaveBeenCalled();
+    await fs.rename(repo + '-offline', repo);
+    expect(await status()).toMatchObject({ state: 'paused', generation: paused.generation });
+    await controlWorktreeRecycle({ id: paused.id, generation: paused.generation, action: 'retry' });
+    await maintenance.run();
+    expect(recycle).toHaveBeenCalledWith(id, 'deleted');
+    expect(await status()).toMatchObject({ state: 'retrying' });
+    expect(await fs.readFile(file, 'utf8')).toBe('local changes');
+
+    await fs.rename(meta.path, meta.path + '-moved');
+    await wake();
+    expect(await readRecycleRecord(meta.path)).toMatchObject({ phase: 'removed', generation: paused.generation });
+    expect(await status()).toBeUndefined();
+    expect(await fs.readFile(path.join(meta.path + '-moved', 'project.txt'), 'utf8')).toBe('local changes');
+  } finally {
+    stop();
+  }
+}, 30_000);
+
 it('finishes the archived reservation recycle request when the session is deleted', async () => {
-  const { id, repo, meta, head, row, recycle, maintenance, wake, stop } = await startReservationRecycle();
+  const { id, repo, meta, head, row, recycle, maintenance, wake, stop } = await startRecycle();
   try {
     await maintenance.start();
     expect(recycle).not.toHaveBeenCalled();
@@ -133,7 +176,7 @@ it('finishes the archived reservation recycle request when the session is delete
 }, 30_000);
 
 it('reconciles an older deleted reservation only after both the placeholder and the ref are gone', async () => {
-  const { id, repo, meta, head, row, recycle, completed, maintenance, wake, stop } = await startReservationRecycle();
+  const { id, repo, meta, head, row, recycle, completed, maintenance, wake, stop } = await startRecycle();
   try {
     row.status = 'deleted';
     await del(id, meta);
@@ -160,8 +203,68 @@ it('reconciles an older deleted reservation only after both the placeholder and 
   }
 }, 30_000);
 
+it('clears a paused pending reservation after the task is deleted and both the placeholder and ref are gone', async () => {
+  const { id, meta, row, recycle, completed, maintenance, stop } = await startRecycle();
+  try {
+    const pending = await readRecycleRecord(meta.path);
+    expect(pending).toMatchObject({ phase: 'pending', generation: meta.generation });
+    await writeRecycleRecord({
+      ...pending!,
+      attempts: 3,
+      reason: 'recycle-failed',
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true,
+      largeListingRetry: true,
+    });
+    row.status = 'deleted';
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    await forgetReservationRef(meta, guard);
+
+    await maintenance.start();
+
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    const statuses = await listWorktreeRecycleStatus(record => maintenance.isRetrySuspended(record));
+    expect(statuses.filter(status => status.path === meta.path)).toEqual([]);
+    expect(recycle).not.toHaveBeenCalled();
+    expect(completed).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+  }
+}, 30_000);
+
+it('keeps a paused pending reservation with a mismatched recorded generation while the Git ref remains', async () => {
+  const { id, meta, repo, head, row, recycle, maintenance, stop } = await startRecycle();
+  try {
+    const pending = await readRecycleRecord(meta.path);
+    expect(pending).toMatchObject({ phase: 'pending', generation: meta.generation });
+    await writeRecycleRecord({
+      ...pending!,
+      generation: 'different',
+      attempts: 3,
+      reason: 'recycle-failed',
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true,
+      largeListingRetry: true,
+    });
+    row.status = 'deleted';
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    expect(git(repo, 'rev-parse', 'refs/cindy/pending/' + meta.generation)).toBe(head);
+
+    await maintenance.start();
+
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('pending');
+    const statuses = await listWorktreeRecycleStatus(record => maintenance.isRetrySuspended(record));
+    expect(statuses.some(status => status.path === meta.path)).toBe(true);
+    expect(recycle).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+}, 30_000);
+
 it('keeps the pending record and registration if a missing reservation has a changed Git ref', async () => {
-  const { id, meta, repo, head } = await reserve();
+  const { id, meta, repo, head } = await createCheckout();
   await requestWorktreeRecycle(id);
   await releaseCheckout(meta, guard);
   const ref = 'refs/cindy/pending/' + meta.generation;
@@ -181,7 +284,7 @@ it('keeps the pending record and registration if a missing reservation has a cha
 }, 30_000);
 
 it('does not retire a recycle request from another generation at the same path', async () => {
-  const { id, meta } = await reserve();
+  const { id, meta } = await createCheckout();
   const unrelated = await newRecycleRecord({ ...meta, generation: randomUUID() });
   await writeRecycleRecord(unrelated);
   await removeWorktreeForSession(id, { canRemove: async () => true });

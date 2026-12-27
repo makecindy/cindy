@@ -86,23 +86,37 @@ describe('Cindy native provider refresh bridge', () => {
     code: 'item_not_found', message: "Item with id 'rs_fixture' not found.",
   } }, { status: 404 });
 
-  async function responsesTransport(fetch: typeof globalThis.fetch, alias = false) {
-    let requestOptions: { fetch: typeof globalThis.fetch } | undefined;
+  async function responsesTransport(fetch: typeof globalThis.fetch, alias = false, local = true) {
+    let requestOptions: { fetch?: typeof globalThis.fetch } | undefined;
     const stream = (_model: unknown, _context: unknown, options: unknown) => {
       requestOptions = options as typeof requestOptions;
       return (async function* () {})();
     };
     const aliases = alias ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [];
-    const h = loadAdapter(aliases, { stream, fetch, local: true });
+    const h = loadAdapter(aliases, { stream, fetch, local });
     h.setModels([responsesModel]);
     const controller = await h.adapter.registerCindyNativeProviderAdapters(h.pi);
     await controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set());
     const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(responsesModel, {});
     const events = await prepared.provider.streamSimple(responsesModel, { messages: [] }, {});
     for await (const _event of events as AsyncIterable<unknown>) { }
-    return { ...h, fetch: requestOptions!.fetch,
+    return { ...h, fetch: requestOptions!.fetch!,
       refreshRoute: () => controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set()) };
   }
+
+  it.each([false, true])('recovers the missing stateless reasoning item in device-hosted sessions (alias=%s)', async alias => {
+    const wireFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(missingReasoning())
+      .mockResolvedValueOnce(new Response('ok'));
+    const transport = await responsesTransport(wireFetch, alias, false);
+    expect(transport.fetch).toEqual(expect.any(Function));
+    const retained = [{ type: 'message', role: 'user', content: 'Continue' }];
+    await expect(transport.fetch(responsesUrl, { method: 'POST',
+      body: JSON.stringify({ store: false, model: 'old', input: [staleReasoning, ...retained] }),
+      signal: new AbortController().signal })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body))).toEqual({ store: false, model: 'old', input: retained });
+  });
 
   it.each([
     [false, missingReasoning],
@@ -131,6 +145,95 @@ describe('Cindy native provider refresh bridge', () => {
     expect(wireFetch.mock.calls[1]?.[0]).toBe(responsesUrl);
     expect(new Headers(wireFetch.mock.calls[1]?.[1]?.headers).get('x-fixture-route')).toBe('fixed');
     expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body))).toEqual({ store: false, model: 'old', input: retained });
+  });
+
+  it('recovers multiple stateless reasoning items the provider rejects one at a time', async () => {
+    const missing = (id: string, withCode = true) => Response.json({ error: {
+      ...(withCode ? { code: 'item_not_found' } : {}),
+      message: `Item with id '${id}' not found.` + (withCode ? '' : ' Items are not persisted when `store` is set to false.'),
+    } }, { status: 404 });
+    const wireFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(missing('rs_first'))
+      .mockResolvedValueOnce(missing('rs_second', false))
+      .mockResolvedValueOnce(new Response('ok'));
+    const transport = await responsesTransport(wireFetch);
+    const first = { type: 'reasoning', id: 'rs_first' };
+    const second = { type: 'reasoning', id: 'rs_second', summary: [{ type: 'summary_text', text: 'older plan' }] };
+    const sealed = { type: 'reasoning', id: 'rs_sealed', encrypted_content: 'fixture-ciphertext' };
+    const retained = [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Earlier reply' }] },
+      { type: 'function_call', id: 'fc_completed', call_id: 'call_completed', name: 'lookup', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_completed', output: 'fixture result' },
+      { type: 'message', role: 'user', content: 'Continue with the collaboration report' },
+    ];
+    const input = [first, retained[0], second, sealed, ...retained.slice(1)];
+    const expected = (removed: Set<unknown>) => input.filter(item => !removed.has(item));
+    await expect(transport.fetch(responsesUrl, { method: 'POST',
+      body: JSON.stringify({ store: false, model: 'old', input }), signal: new AbortController().signal,
+      headers: { 'x-fixture-route': 'fixed' } })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body)).input).toEqual(expected(new Set([first])));
+    expect(JSON.parse(String(wireFetch.mock.calls[2]?.[1]?.body)).input).toEqual(expected(new Set([first, second])));
+    expect(new Headers(wireFetch.mock.calls[2]?.[1]?.headers).get('x-fixture-route')).toBe('fixed');
+  });
+
+  it('bounds recovery of a long stateless history to two retries regardless of stale reasoning count', async () => {
+    const stale = Array.from({ length: 24 }, (_, index) => ({
+      type: 'reasoning', id: 'rs_stale_' + index, summary: [{ type: 'summary_text', text: 'old reasoning' }],
+    }));
+    const sealed = { type: 'reasoning', id: 'rs_sealed', encrypted_content: 'fixture-ciphertext' };
+    const history: Array<Record<string, unknown>> = [];
+    for (const [index, reasoning] of stale.entries()) {
+      history.push(reasoning,
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'reply ' + index }] },
+        { type: 'message', role: 'user', content: 'follow up ' + index });
+    }
+    const sealedCall = { type: 'function_call', id: 'fc_sealed', call_id: 'call_sealed', name: 'lookup', arguments: '{}' };
+    const sealedOutput = { type: 'function_call_output', call_id: 'call_sealed', output: 'ok' };
+    history.push(sealed, sealedCall, sealedOutput, { type: 'message', role: 'user', content: 'latest request' });
+    const rejectFirstStale = (body: string) => {
+      const input = JSON.parse(body).input as Array<{ type?: string; id?: string }>;
+      const missing = input.find(item => item?.type === 'reasoning' && item.id?.startsWith('rs_stale_'));
+      return missing
+        ? Response.json({ error: { code: 'item_not_found',
+          message: `Item with id '${missing.id}' not found. Items are not persisted when \`store\` is set to false.` } }, { status: 404 })
+        : new Response('ok');
+    };
+    const wireFetch = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => rejectFirstStale(String(init?.body)));
+    const transport = await responsesTransport(wireFetch);
+    await expect(transport.fetch(responsesUrl, { method: 'POST',
+      body: JSON.stringify({ store: false, model: 'old', input: history }),
+      signal: new AbortController().signal })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(3);
+    const finalInput = JSON.parse(String(wireFetch.mock.calls[2]?.[1]?.body)).input as Array<Record<string, unknown>>;
+    expect(finalInput.filter(item => item?.type === 'reasoning')).toEqual([sealed]);
+    expect(finalInput.filter(item => item?.type !== 'reasoning')).toEqual(
+      history.filter(item => item.type !== 'reasoning'));
+  });
+
+  it('preserves tool-call ids and other protocol fields when removing stateless reasoning', async () => {
+    const input = [
+      { type: 'message', role: 'user', content: 'older request' },
+      { type: 'reasoning', id: 'rs_paired' },
+      { type: 'function_call', id: 'fc_paired', call_id: 'call_paired', name: 'lookup', arguments: '{"q":"x"}' },
+      { type: 'function_call_output', call_id: 'call_paired', output: 'fixture result' },
+      { type: 'message', role: 'user', content: 'continue after worker report' },
+    ];
+    const wireFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'item_not_found',
+        message: "Item with id 'rs_paired' not found. Items are not persisted when `store` is set to false." } }, { status: 404 }))
+      .mockResolvedValueOnce(new Response('ok'));
+    const transport = await responsesTransport(wireFetch);
+    await expect(transport.fetch(responsesUrl, { method: 'POST',
+      body: JSON.stringify({ store: false, model: 'old', input }),
+      signal: new AbortController().signal })).resolves.toMatchObject({ status: 200 });
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body)).input).toEqual([
+      input[0],
+      input[2],
+      input[3],
+      input[4],
+    ]);
   });
 
   it.each([
@@ -349,7 +452,7 @@ describe('Cindy native provider refresh bridge', () => {
     await prepared.provider.streamSimple(prepared.model, { messages: [] }, prepared.options);
     expect(wrap).toHaveBeenCalledWith(model, options, expect.any(Function), 'managed');
     expect(stream).toHaveBeenCalledWith(model, { messages: [] }, {
-      ...options, onProviderStreamEvent: expect.any(Function),
+      ...options, fetch: expect.any(Function), onProviderStreamEvent: expect.any(Function),
     });
   });
   it.each(['original', 'newer', 'removed'])('preserves extension provider ownership across catalog refresh: %s', async owner => {
@@ -428,6 +531,7 @@ describe('Cindy native provider refresh bridge', () => {
     { spelling: 'the adapter JSON body', raw: limitError('opencode-go'), saved: limitError('saved-go'), retry: true },
     { spelling: 'the adapter text body', raw: 'opencode-go API error (400): 400 ' + itemLimit, saved: 'saved-go API error (400): 400 ' + itemLimit, retry: true },
     { spelling: 'the fixed OpenAI prefix', raw: limitError('OpenAI'), retry: true },
+    { spelling: 'the API Error prefix', raw: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', retry: true },
     { spelling: 'another provider', raw: limitError('Other'), retry: false },
     { spelling: 'a longer provider name', raw: limitError('opencode-go-2'), retry: false },
     { spelling: 'a shorter provider name', raw: limitError('opencode'), retry: false },

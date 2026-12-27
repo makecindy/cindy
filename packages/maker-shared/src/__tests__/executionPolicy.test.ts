@@ -401,6 +401,28 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     }
   });
 
+  it('denies task actions in the shared-task context without attributing the refusal to automatic turns', () => {
+    const permission = {
+      permissionMode: 'bypassPermissions',
+      planModeEnabled: false,
+      isCurrent: () => true,
+    };
+    const sharedGuest = adaptSharedTaskToExecutionSubject({ isSharedGuestTurn: true });
+    const sharedVerdict = evaluateTaskActionPolicy(sharedGuest, { permission });
+    expect(sharedVerdict.verdict).toBe('deny');
+    if (sharedVerdict.verdict !== 'deny') throw new Error('expected shared-task denial');
+    expect(sharedVerdict.reason).not.toMatch(/automatic/i);
+    expect(sharedVerdict.reason).toMatch(/shared-task context/);
+    expect(sharedVerdict.reason).toMatch(/owner/);
+    expect(sharedVerdict.reason).toMatch(/personal task/);
+
+    const otherGuest = adaptPeerInboxToExecutionSubject({});
+    expect(evaluateTaskActionPolicy(otherGuest, { permission })).toEqual({
+      verdict: 'deny',
+      reason: 'External surface "peer-inbox" is not allowed to perform task actions.',
+    });
+  });
+
   it('enforces fail-closed botLinkRole and botRouteKey attestation in resolveHostExecutionSubject', () => {
     const pluginHash = 'b'.repeat(64);
     expect(

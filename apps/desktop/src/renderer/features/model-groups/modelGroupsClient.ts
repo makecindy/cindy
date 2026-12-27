@@ -19,6 +19,7 @@ import { useProviderShareAgentDevices } from '@/features/provider-share/useProvi
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePickerPluginEngines } from '@/hooks/usePickerPluginEngines';
 import { deviceDisplayName } from '@/lib/deviceName';
+import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
@@ -241,7 +242,14 @@ export function saveModelGroups(change: (latest: ModelGroupsConfig) => ModelGrou
     const previous = cached.config;
     const next = change(previous);
     if (next === previous) return previous;
-    const saved = await window.electronAPI.modelGroups.set({ ...next, sourceRouteEdits: sourceRouteEdits(previous, next, rowEdit) });
+    const saved = await window.electronAPI.modelGroups.set({
+      ...next, localRevision: previous.localRevision, sourceRouteEdits: sourceRouteEdits(previous, next, rowEdit),
+    }).catch(async error => {
+      if (extractIpcError(error)?.code === 'REVISION_CONFLICT' && isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation })) {
+        publish(owner, generation, await window.electronAPI.modelGroups.get());
+      }
+      throw error;
+    });
     publish(owner, generation, saved);
     return saved;
   });

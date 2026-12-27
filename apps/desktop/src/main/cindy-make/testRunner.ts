@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { defaultPtySpawn, type PtySpawnFn } from '../terminal/ptyFactory.js';
+import { spawnCommandPty, type CommandPtySpawn } from '../terminal/ptyFactory.js';
 import { snapshotContent } from './sourceContent.js';
 import { runSourceGit } from './sourceGit.js';
 import { createMakeTestTempDirectory } from './testTempDirectory.js';
@@ -213,7 +213,7 @@ export async function launchMakeTest(
   environment: NodeJS.ProcessEnv,
   region: 'cn' | 'global',
   signal: AbortSignal,
-  spawn: PtySpawnFn = defaultPtySpawn,
+  spawn: CommandPtySpawn = spawnCommandPty,
   onStep?: (step: CindyMakeTestStep) => void,
   onDiagnostic?: (diagnostic: MakeTestDiagnostic) => void,
 ): Promise<MakeTestProcess> {
@@ -235,7 +235,7 @@ export async function launchMakeTest(
       diagnostic({ event: 'failed', reason: 'cleanupFailed' });
     }
   };
-  let child: ReturnType<PtySpawnFn>;
+  let child: ReturnType<CommandPtySpawn>;
   try {
     signal.throwIfAborted();
     child = spawn(

@@ -32,6 +32,7 @@ export const MODEL_ACCESS_MEDIA_CAPABILITIES = [
   "image.edit",
   "video.generate",
   "video.image_to_video",
+  "video.draft_to_video",
   "audio.generate",
 ] as const;
 export type MediaCapability = (typeof MODEL_ACCESS_MEDIA_CAPABILITIES)[number];
@@ -66,6 +67,7 @@ export const MODEL_NATIVE_APIS = [
   "openai-audio-transcriptions",
   "openai-realtime",
   "openai-embeddings",
+  "typesafe-system-one",
 ] as const;
 export type ModelNativeApi = (typeof MODEL_NATIVE_APIS)[number];
 export const MODEL_REGISTRY_STATUSES = [

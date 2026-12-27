@@ -22,27 +22,30 @@ const EPERM_PATTERN_SOURCE = 'operation not permitted|eperm';
 
 const EPERM_PROXIMITY_CHARS = 200;
 
-function findEpermPhraseIndices(text: string): number[] {
-  const pattern = new RegExp(EPERM_PATTERN_SOURCE, 'gi');
-  const indices: number[] = [];
-  for (const match of text.matchAll(pattern)) {
-    if (match.index !== undefined) indices.push(match.index);
-  }
-  return indices;
+interface TextSpan {
+  start: number;
+  end: number;
 }
+
+function findEpermPhraseSpans(text: string): TextSpan[] {
+  const pattern = new RegExp(EPERM_PATTERN_SOURCE, 'gi');
+  const spans: TextSpan[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (match.index !== undefined) {
+      spans.push({ start: match.index, end: match.index + match[0].length });
+    }
+  }
+  return spans;
+}
+
+const PATH_END = /[/\\'"`:,;)\]}\r\n\t]/;
 
 function findPathOrDescendantIndices(text: string, folderPath: string): number[] {
   const indices: number[] = [];
   let index = text.indexOf(folderPath);
   while (index !== -1) {
     const nextCharacter = text[index + folderPath.length];
-    if (
-      nextCharacter === undefined ||
-      nextCharacter === '/' ||
-      nextCharacter === '\\' ||
-      nextCharacter === "'" ||
-      nextCharacter === '"'
-    ) {
+    if (nextCharacter === undefined || PATH_END.test(nextCharacter)) {
       indices.push(index);
     }
     index = text.indexOf(folderPath, index + folderPath.length);
@@ -50,30 +53,94 @@ function findPathOrDescendantIndices(text: string, folderPath: string): number[]
   return indices;
 }
 
-function hasNearbyIndex(ascendingA: number[], ascendingB: number[], maxDistance: number): boolean {
-  let a = 0;
-  let b = 0;
-  while (a < ascendingA.length && b < ascendingB.length) {
-    const delta = ascendingA[a]! - ascendingB[b]!;
-    if (Math.abs(delta) <= maxDistance) return true;
-    if (delta < 0) a += 1;
-    else b += 1;
+function hasLineBreakBetween(text: string, a: number, b: number): boolean {
+  const start = Math.min(a, b);
+  const end = Math.max(a, b);
+  for (let i = start; i < end; i += 1) {
+    const ch = text.charCodeAt(i);
+    if (ch === 10 || ch === 13) return true;
   }
   return false;
+}
+
+function spanGap(a: TextSpan, b: TextSpan): number {
+  return Math.max(0, a.start - b.end, b.start - a.end);
+}
+
+interface CandidateRank {
+  sameLine: boolean;
+  gap: number;
+  firstIndex: number;
+}
+
+function isBetterCandidateRank(next: CandidateRank, current: CandidateRank): boolean {
+  if (next.sameLine !== current.sameLine) return next.sameLine;
+  if (next.gap !== current.gap) return next.gap < current.gap;
+  return next.firstIndex < current.firstIndex;
+}
+
+export function detectProtectedFolderEperms(
+  text: string,
+  platform: NodeJS.Platform = process.platform,
+): ProtectedFolderKind[] {
+  if (platform !== 'darwin') return [];
+  const phrases = findEpermPhraseSpans(text);
+  if (phrases.length === 0) return [];
+  const lowerText = text.toLowerCase();
+  const pathSpans: Array<{ kind: ProtectedFolderKind; start: number; end: number }> = [];
+  for (const [kind, folderPath] of Object.entries(PROTECTED_PATHS) as [ProtectedFolderKind, string][]) {
+    const lowerFolder = folderPath.toLowerCase();
+    for (const start of findPathOrDescendantIndices(lowerText, lowerFolder)) {
+      pathSpans.push({ kind, start, end: start + lowerFolder.length });
+    }
+  }
+  if (pathSpans.length === 0) return [];
+  pathSpans.sort((a, b) => a.start - b.start);
+
+  const bestByKind = new Map<ProtectedFolderKind, CandidateRank>();
+  let windowStart = 0;
+  for (const phrase of phrases) {
+    while (
+      windowStart < pathSpans.length &&
+      pathSpans[windowStart]!.start < phrase.start - EPERM_PROXIMITY_CHARS
+    ) {
+      windowStart += 1;
+    }
+    let windowEnd = windowStart;
+    while (
+      windowEnd < pathSpans.length &&
+      pathSpans[windowEnd]!.start <= phrase.start + EPERM_PROXIMITY_CHARS
+    ) {
+      windowEnd += 1;
+    }
+    for (let i = windowStart; i < windowEnd; i += 1) {
+      const span = pathSpans[i]!;
+      const rank: CandidateRank = {
+        sameLine: !hasLineBreakBetween(lowerText, phrase.start, span.start),
+        gap: spanGap(phrase, span),
+        firstIndex: span.start,
+      };
+      const prev = bestByKind.get(span.kind);
+      if (!prev || isBetterCandidateRank(rank, prev)) {
+        bestByKind.set(span.kind, rank);
+      }
+    }
+  }
+
+  return [...bestByKind.entries()]
+    .sort(([, a], [, b]) => {
+      if (a.sameLine !== b.sameLine) return a.sameLine ? -1 : 1;
+      if (a.gap !== b.gap) return a.gap - b.gap;
+      return a.firstIndex - b.firstIndex;
+    })
+    .map(([kind]) => kind);
 }
 
 export function detectProtectedFolderEperm(
   text: string,
   platform: NodeJS.Platform = process.platform,
 ): ProtectedFolderKind | null {
-  if (platform !== 'darwin') return null;
-  const phraseIndices = findEpermPhraseIndices(text);
-  if (phraseIndices.length === 0) return null;
-  for (const [kind, folderPath] of Object.entries(PROTECTED_PATHS) as [ProtectedFolderKind, string][]) {
-    const pathIndices = findPathOrDescendantIndices(text, folderPath);
-    if (hasNearbyIndex(phraseIndices, pathIndices, EPERM_PROXIMITY_CHARS)) return kind;
-  }
-  return null;
+  return detectProtectedFolderEperms(text, platform)[0] ?? null;
 }
 
 export type ProtectedFolderAccess = 'granted' | 'denied' | 'unknown';

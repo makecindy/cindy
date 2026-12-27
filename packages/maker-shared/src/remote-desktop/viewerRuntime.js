@@ -2392,6 +2392,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       }
       if (document.activeElement !== desktopFocusTarget()) return;
       if (desktopUsesTextInput() && (e.isComposing || composing)) return;
+      if (desktopUsesTextInput() && e.code === "CapsLock") return;
     }
     if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
     const rawCode = normalizedKey(e.code);
@@ -2448,7 +2449,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       code === "CapsLock" &&
       control &&
       isAllowedKey(code) &&
-      (!config.desktop || document.activeElement === desktopFocusTarget())
+      (!config.desktop || (!desktopUsesTextInput() && document.activeElement === desktopFocusTarget()))
     ) {
       e.preventDefault();
       queue({ kind: "key", code, down: true });

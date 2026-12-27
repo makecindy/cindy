@@ -11,7 +11,7 @@ import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../sh
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
 import fs from 'node:fs/promises';
-import { chooseAvatarSource } from '../../profileEdit.js';
+import { chooseAvatarSource, COMPANION_AVATAR_FILE_EXTENSIONS } from '../../profileEdit.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -39,6 +39,7 @@ import { createBotChannelLanes } from './botChannelLaneCore.js';
 import { isBotVisibleRemotely } from './botRemoteVisibility.js';
 import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './botRemoteSessionAccess.js';
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
+import { writeImportedBotInvitation } from './botImportedInvitationCore.js';
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import {
   botInboxSnooze, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
@@ -790,25 +791,9 @@ export async function createBotProfile(...args: Parameters<typeof profileWriter.
 export async function prepareImportedBotInvitation(botId: string, requestId: string, locale?: string,
   opening?: BotPackageOpening): Promise<void> {
   const owner = captureBotOperationOwner();
-  const client = getDbClient();
-  const [profile] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-  owner.assertCurrent();
-  if (!profile || profile.status === 'deleting' || profile.status === 'archived') throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const [version] = await client.drizzle.select().from(botProfileVersions).where(and(
-    eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion),
-  )).limit(1);
-  owner.assertCurrent();
-  if (!version) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const config = parseJson(version.capabilitiesJson);
-  if (config.invitation) return;
-  await client.tx('bots.updateProfile', { id: botId, expectedCurrentVersion: profile.currentVersion,
-    identitySource: version.identitySource,
-    capabilitiesJson: JSON.stringify({ ...config, invitation: { id: `import-welcome:${requestId}`,
-      stage: 'welcome', locale: readBotInvitationLocale(locale), avatarRequested: false,
-      ...(opening ? { opening } : {}) } }),
-    profileContentChanged: true, now: Date.now(),
-  });
-  owner.assertCurrent();
+  const prepared = await writeImportedBotInvitation({ client: getDbClient(), assertCurrent: () => owner.assertCurrent() },
+    { botId, requestId, locale: readBotInvitationLocale(locale), opening });
+  if (!prepared) return;
   broadcastBotProfileChanged({ botId, change: 'updated' });
   queueBotInvitation(botId);
 }
@@ -975,7 +960,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       showAvatarOpenDialog: async () => {
         const options: OpenDialogOptions = {
           properties: ['openFile'],
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+          filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
         };
         const selection = owner
           ? await dialog.showOpenDialog(owner, options)
@@ -984,7 +969,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       },
       readFile: (filePath) => fs.readFile(filePath),
       toSdrAvatar: toSdrAvatarImage,
-    });
+    }, undefined, { allowGif: true });
     boundary.assertCurrent();
     return source;
   });
@@ -1012,7 +997,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options: OpenDialogOptions = {
         properties: ['openFile'],
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+        filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
       };
       const selection = owner
         ? await dialog.showOpenDialog(owner, options)

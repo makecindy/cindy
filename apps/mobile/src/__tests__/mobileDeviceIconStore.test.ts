@@ -147,6 +147,7 @@ describe('mobileDeviceIconStore', () => {
     expect(resolveMobileDeviceSfSymbol({ deviceId: 'mac-studio-1' })).toBe('macstudio');
     expect(resolveMobileDeviceSfSymbol({ deviceId: 'ubuntu-1' })).toBe('terminal');
     expect(resolveMobileDeviceSfSymbol({ deviceId: 'cloud-host-1', isCloudHost: true })).toBe('cloud');
+    expect(resolveMobileDeviceSfSymbol({ deviceId: 'harmony-phone-1', platform: 'harmonyos' })).toBe('iphone');
 
     await setMobileDeviceCustomIcon('mac-studio-1', 'rocket');
     expect(resolveMobileDeviceSfSymbol({ deviceId: 'mac-studio-1' })).toBe('paperplane');

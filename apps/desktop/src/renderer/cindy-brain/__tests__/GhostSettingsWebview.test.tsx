@@ -399,7 +399,7 @@ describe('GhostSettingsWebview layout ownership', () => {
       'cindy-ghost-example-settings-layout',
     );
   });
-  it('keeps account status visible and the plugin form collapsed without a duplicate title', () => {
+  it('keeps account status and plugin settings directly visible without a duplicate title or disclosure wrapper', () => {
     const { ghost, view } = renderSettings();
     view.rerender(
       <GhostSettingsWebview
@@ -410,10 +410,42 @@ describe('GhostSettingsWebview layout ownership', () => {
     );
     expect(view.queryByText('Duplicate title')).toBeNull();
     expect(view.getByText('Connected account')).toBeTruthy();
-    const disclosure = view.container.querySelector('details');
-    expect(disclosure).toBeTruthy();
-    expect(disclosure?.open).toBe(false);
-    expect(disclosure?.querySelector('webview')).toBeTruthy();
+    expect(view.container.querySelector('details')).toBeNull();
+    expect(view.container.querySelector('webview')).toBeTruthy();
+  });
+
+  it('hides duplicate legacy account controls in cindy-github without forcing #other-methods open', async () => {
+    const { executeJavaScript, ghost, view } = renderSettings();
+    executeJavaScript.mockClear();
+    const githubGhost = {
+      ...ghost,
+      manifest: { ...ghost.manifest, id: 'cindy-github', name: 'GitHub' },
+    } as InstalledGhost;
+    view.rerender(
+      <GhostSettingsWebview
+        ghost={githubGhost}
+        account={<span>Connected account</span>}
+      />,
+    );
+    const webview = view.container.querySelector('webview');
+    expect(webview).not.toBeNull();
+    webview?.dispatchEvent(new Event('dom-ready'));
+
+    await waitFor(() =>
+      expect(
+        executeJavaScript.mock.calls.some(([script]) =>
+          String(script).includes('__xdt_host_account'),
+        ),
+      ).toBe(true),
+    );
+    const hostAccountScript = executeJavaScript.mock.calls
+      .map(([script]) => String(script))
+      .find((script) => script.includes('__xdt_host_account'));
+    expect(hostAccountScript).toContain('#legacy-account');
+    expect(hostAccountScript).toContain('#host-account');
+    expect(hostAccountScript).toContain('#test');
+    expect(hostAccountScript).not.toContain('#other-methods');
+    expect(hostAccountScript).not.toContain('methods.open');
   });
   it('does not inject responsive width rules into fixed-height guests', async () => {
     const { executeJavaScript, host } = renderSettings(360);
@@ -425,7 +457,7 @@ describe('GhostSettingsWebview layout ownership', () => {
     expect(host.classList.contains('overflow-hidden')).toBe(false);
   });
 
-  it('keeps exactly one account row across owner changes and repeated refreshes', () => {
+  it('keeps exactly one account row and settings guest across owner changes and repeated refreshes', () => {
     const { ghost, view } = renderSettings();
     for (const owner of ['owner-a', 'owner-b', 'owner-a', 'owner-c']) {
       authState.dataOwnerId = owner;
@@ -438,7 +470,8 @@ describe('GhostSettingsWebview layout ownership', () => {
           />,
         );
         expect(view.getAllByText('Connected account')).toHaveLength(1);
-        expect(view.container.querySelectorAll('details')).toHaveLength(1);
+        expect(view.container.querySelector('details')).toBeNull();
+        expect(view.container.querySelectorAll('webview')).toHaveLength(1);
       }
     }
   });

@@ -18,6 +18,23 @@ parentPort.on('message', (m) => {
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); });
 
+it('sends static routes without the local hasRoute callback when opening a worker', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+import assert from 'node:assert/strict';
+parentPort.once('message', ({ options }) => {
+  assert.deepEqual(options.routes, ['100.64.0.0/10']);
+  assert.equal('hasRoute' in options, false);
+  parentPort.postMessage({ type: 'ready' });
+});
+`));
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const options = { workerFile, client, userId: 'unit-user', routes: ['100.64.0.0/10'], hasRoute: () => true };
+  // @ts-expect-error Only in-process sockets accept hasRoute, but untyped callers can still pass it.
+  const socket = await AgentNetWorkerSocket.open(options);
+  socket.terminate();
+});
+
 it('discards a still-CONNECTING network socket without an uncaught error when closed mid-open (#10270)', async () => {
   const held: net.Socket[] = [];
   const server = net.createServer((socket) => { held.push(socket); });
@@ -537,6 +554,19 @@ parentPort.on('message', (m) => {
   expect(sockets[2].terminate).not.toHaveBeenCalled();
 });
 
+it('reports itself as closing from the close request on, before its relay connection is counted down', async () => {
+  const { socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 } });
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  expect(socket.closing()).toBe(false);
+  const closed = once(socket, 'close');
+  socket.close();
+  expect(socket.relayConnected()).toBe(true);
+  expect(socket.closing()).toBe(true);
+  socket.terminate();
+  await closed;
+  expect(socket.closing()).toBe(true);
+});
+
 it('caches and freezes verified delegations in scopedPeerTarget across guest and host branches while enforcing expiry, clock rollback, replaceClient, and revocation', async () => {
   const { createDelegation, generateIdentity, issueCertificate, signature } = await import('@cindy/agent-net-relay');
   const { delegationPayload } = await import('@cindy/agent-net-protocol');
@@ -1014,4 +1044,75 @@ parentPort.on('message', (message) => {
     expect(infoObservedDate).toBe(serverDate);
   });
   expect(syncedDates).toEqual([serverDate, serverDate]);
+});
+
+it('probes and terminates a wedged relay send queue after the bounded stall timeout instead of hanging', async () => {
+  let terminated = false;
+  let pings = 0;
+  const pending: Array<() => void> = [];
+  const uplink = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN as number,
+    bufferedAmount: 0,
+    ping() { pings += 1; },
+    send(data: Uint8Array, _options: unknown, done: () => void) {
+      const packet = Buffer.from(data);
+      this.bufferedAmount += packet.length;
+      pending.push(() => {
+        this.bufferedAmount -= packet.length;
+        done();
+      });
+    },
+    terminate() {
+      terminated = true;
+      this.readyState = WebSocket.CLOSED;
+      uplink.emit('close', 1006, Buffer.alloc(0));
+    },
+  });
+  const connected = once(uplink, 'open');
+  const client = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' },
+    certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { setImmediate(() => uplink.emit('open')); return uplink; } },
+  } as unknown as AgentNetClient;
+  const warnings: string[] = [];
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile: datagramWorker,
+    client,
+    userId: 'unit-user',
+    uplinkMaxQueueDelayMs: 20,
+    uplinkStallReconnectMs: 80,
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+    log: { info: () => undefined, warn: (line: string) => { warnings.push(line); } },
+  } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
+  cleanup.push(() => socket.terminate());
+  await connected;
+
+  let now = 5_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  cleanup.push(() => clock.mockRestore());
+
+  socket.send(JSON.stringify({ tag: 1, count: 1, size: 16 * 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  expect(pending).toHaveLength(1);
+  now += 25;
+  socket.send(JSON.stringify({ tag: 2, count: 2, size: 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  expect(pings).toBeGreaterThan(0);
+  pending.splice(0).forEach(flush => flush());
+
+  socket.send(JSON.stringify({ tag: 3, count: 1, size: 16 * 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  now += 25;
+  socket.send(JSON.stringify({ tag: 4, count: 2, size: 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+
+  await vi.waitFor(() => {
+    expect(terminated).toBe(true);
+  }, { timeout: 2_000 });
+  expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
+  expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
 });

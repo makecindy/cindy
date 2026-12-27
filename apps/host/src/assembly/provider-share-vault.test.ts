@@ -6,8 +6,15 @@ import test, { type TestContext } from 'node:test';
 import { generateIdentity } from '@cindy/agent-net-relay';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { providerShareGuestPeer } from '@cindy/device-link';
+import { providerShareGuestPeer, type ProviderShareApi } from '@cindy/device-link';
+import { createProviderShareAliasApi } from '../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
+import { createProviderShareAvailabilityGate } from '../agent/wave4/providerShareAvailabilityGateCore.js';
 import { LINKED_SHARES_LIMITS, type LinkedSharesVault } from '../../../desktop/src/main/device-link/agentNetLinkedSharesVaultCore.js';
+import type { ShareOwnerHandle } from '../agent/wave4/providerShareLifecycleCore.js';
+import { hostProviderShareOwnerRuntime } from '../agent/wave4/providerShareOwnerWriteHostCore.js';
+import { createProviderShareOwnerWriteLocal } from '../agent/wave4/providerShareOwnerWriteLocalCore.js';
+import type { DocumentRegistration } from './request-document.js';
 import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.js';
 import type { ShareVaultEpoch } from '../agent/wave4/providerShareVaultCore.js';
 import type { ShareVaultRoster } from '../agent/wave4/providerShareVaultLinkedCore.js';
@@ -110,8 +117,13 @@ function fixture(t: TestContext, account = owner, existing?: string) {
   roster(owned(member, 'member-b'));
   const sources: HostShareVaultSources = {
     linkedSharesFile,
+    profileAdmission: () => admission,
     writer, profile, current: () => current.epoch,
     routes: {
+      captureRead() {
+        const policy = state.policy;
+        return () => { if (policy !== state.policy || !state.authenticated) throw new Error('boundary'); };
+      },
       network: {
         service: () => null, encryptedActive: () => false, allowLegacy: () => false, member: () => null,
         realm: 'global', serverRoot: base, app: 'cindy', displayName: () => null,
@@ -674,4 +686,654 @@ test('losing active status at delivery hides an already committed registration',
   await assert.rejects(f.link());
   assert.equal(f.saved().hosted[0].guests.length, 1);
   assert.equal(await f.admit(), false);
+});
+
+function routeFixture(t: TestContext) {
+  const f = fixture(t);
+  const { routeView } = f.vault;
+  const network = f.sources.routes.network;
+  network.allowLegacy = () => true;
+  const gate = createProviderShareAvailabilityGate({
+    routes: () => routeView, listSource: () => 'legacy', executorProof: () => 'legacy',
+  });
+  const file = (v: 2 | 3) => ownerScopedPath(f.profile, owner, 'device-link-relay', 'agent-net', 'sharing-v' + v + '.enc');
+  const route = (v: 2 | 3, resourceId = share) => ({
+    v, resourceId, kind: 'provider-share' as const, server: base, networkId: v === 2 ? 'public:test' : 'private:test',
+    rootPublicKey: root.signingKey, hostDeviceId: device, region: 'global' as const,
+  });
+  const save = (v: 2 | 3, id: string, alias: string) => {
+    const row = { ...route(v, id), aliases: { members: [alias] } };
+    fs.mkdirSync(path.dirname(file(v)), { recursive: true });
+    fs.writeFileSync(file(v), f.epoch.codec.encrypt(JSON.stringify({ version: v, seed: 'A'.repeat(43), routes: [row] })));
+  };
+  return { f, routeView, gate, file, network, route, save };
+}
+
+for (const version of [2, 3] as const) {
+  test('the availability gate sees a fresh keyless marker inside both write lanes for v' + version, async t => {
+    const { f, routeView, gate, network, route, file } = routeFixture(t);
+    assert.equal(routeView.route(share), null);
+    assert.equal(gate.blocked(share), null);
+    assert.ok(!fs.existsSync(file(2)) && !fs.existsSync(file(3)));
+    network.allowLegacy = () => false;
+    assert.equal(gate.blocked(share), 'route');
+    network.allowLegacy = () => true;
+    await f.vault.withRoutes(check, async ports => {
+      const aliases = ports.guest.routes(check).providerShareAliasPorts({} as ProviderShareApi, f.sources.routes.extras);
+      const keys = aliases.rememberGuest(route(version), member);
+      assert.ok(keys.seed);
+      assert.equal(f.writer.state().lanes, 2);
+      const before = f.state.cipherWrites;
+      assert.equal(routeView.route(share), true);
+      assert.equal(routeView.route('other'), null);
+      assert.equal(gate.blocked(share), 'route');
+      assert.equal(gate.blocked('other'), null);
+      assert.equal(f.state.cipherWrites, before);
+    });
+    assert.equal(f.writer.state().lanes, 0);
+    assert.equal(routeView.route(share), true);
+  });
+
+  test('a concurrent replacement of v' + version + ' during the two reads aborts the decision', t => {
+    const { f, routeView, save } = routeFixture(t);
+    save(2, 'other', 'm');
+    const decrypt = f.epoch.codec.decrypt;
+    f.epoch.codec.decrypt = cipher => {
+      f.epoch.codec.decrypt = decrypt;
+      save(version, share, 'n');
+      return decrypt(cipher);
+    };
+    assert.throws(() => routeView.route(share));
+    assert.equal(routeView.route(share), true);
+  });
+}
+
+for (const reason of ['hold', 'retired', 'aborted', 'handover', 'logout', 'account', 'ABA', 'device', 'codec', 'signal'] as const) {
+  test('the retained route view closes for ' + reason, async t => {
+    const { f, routeView, gate } = routeFixture(t);
+    assert.equal(gate.blocked(share), null);
+    if (reason === 'hold') f.state.held = true;
+    if (reason === 'retired') f.vault.retire();
+    if (reason === 'aborted') f.life.abort();
+    if (reason === 'handover') await f.writer.handover({ confirmRetired: () => true });
+    if (reason === 'logout') f.state.authenticated = false;
+    if (reason === 'account') f.current.epoch = { ...f.epoch, owner: 'other' };
+    if (reason === 'ABA') {
+      f.current.epoch = { ...f.epoch, owner: 'other' };
+      f.current.epoch = { ...f.epoch };
+    }
+    if (reason === 'device') f.epoch.device = 'other-device';
+    if (reason === 'codec') f.epoch.codec = { ...f.epoch.codec };
+    if (reason === 'signal') f.epoch.signal = new AbortController().signal;
+    assert.throws(() => routeView.allowsLegacy());
+    assert.throws(() => routeView.route(share));
+    assert.equal(gate.blocked(share), 'route');
+  });
+}
+
+for (const reason of ['cipher', 'key', 'route', 'alias'] as const) {
+  test('both synchronous methods reject a bad ' + reason + ' even for an unrelated share', t => {
+    const { f, routeView, gate, file, save } = routeFixture(t);
+    save(2, 'other', 'm');
+    save(3, reason === 'route' ? 'other' : 'another', reason === 'alias' ? 'm' : 'n');
+    if (reason === 'cipher') fs.writeFileSync(file(3), 'broken');
+    if (reason === 'key') f.state.key = 'wrong';
+    assert.throws(() => routeView.route(share), /UNREADABLE|CONFLICT/);
+    assert.throws(() => routeView.allowsLegacy(), /UNREADABLE|CONFLICT/);
+    assert.equal(gate.blocked(share), 'route');
+  });
+}
+
+test('legacy policy cannot return a stale permission after new ciphertext or hold', t => {
+  const { f, routeView, network, save } = routeFixture(t);
+  assert.equal(routeView.allowsLegacy(), true);
+  network.allowLegacy = () => { save(2, share, 'm'); return true; };
+  assert.throws(() => routeView.allowsLegacy());
+  network.allowLegacy = () => { f.state.held = true; return true; };
+  assert.throws(() => routeView.allowsLegacy());
+});
+
+for (const reason of ['expired', 'absent', 'foreign', 'replaced'] as const) {
+  test('the route view requires the same live profile admission: ' + reason, t => {
+    const { f, routeView, network, gate } = routeFixture(t);
+    assert.equal(gate.blocked(share), null);
+    if (reason === 'expired') f.state.admission = false;
+    if (reason === 'absent') f.sources.profileAdmission = () => null;
+    if (reason === 'foreign') f.sources.profileAdmission = () => ({ profile: 'foreign', assertCurrent: check });
+    if (reason === 'replaced') {
+      const next = { profile: f.profile, assertCurrent: check };
+      network.allowLegacy = () => { f.sources.profileAdmission = () => next; return true; };
+      assert.throws(() => routeView.allowsLegacy());
+      assert.equal(routeView.allowsLegacy(), true);
+      return;
+    }
+    assert.throws(() => routeView.route(share));
+    assert.throws(() => routeView.allowsLegacy());
+    assert.equal(gate.blocked(share), 'route');
+  });
+}
+
+const ownerPosts = ['revoke', 'approve', 'reject', 'member', 'create-link'] as const;
+type OwnerPost = typeof ownerPosts[number];
+
+function ownerRequest(t: TestContext, action: OwnerPost) {
+  const { f, network, route, file } = routeFixture(t);
+  const target = route(3);
+  const linkId = 'a'.repeat(64);
+  const invitation = 'i'.repeat(43);
+  const events: string[] = [], notifications: string[] = [];
+  const hooks = { signing: async () => {}, response: async () => {} };
+  const result = {
+    revoke: { linkId, status: 'withdrawn' }, approve: { shareId: share, memberId: 'approved' }, reject: {},
+    member: { memberId: member, status: 'paused' },
+    'create-link': { shareId: 'new-share', invitation, expiresAt: '2027-01-01T00:00:00.000Z' },
+  }[action];
+  const client = {
+    base, rootPublicKey: root.signingKey, certificate: { networkId: target.networkId },
+    header: async () => { await hooks.signing(); return 'synthetic'; },
+  } as unknown as AgentNetClient;
+  network.service = () => target;
+  network.member = () => client;
+  network.fetch = async (_url, options) => {
+    assert.equal(options?.method, 'POST');
+    events.push('POST');
+    await hooks.response();
+    return new Response(JSON.stringify(result));
+  };
+  f.sources.routes.legacy = () => ({} as ProviderShareApi);
+  f.sources.routes.extras.captureMemberCommit = () => status => {
+    events.push('commit:' + status);
+    return { isCurrent: () => true, allowsResume: () => false };
+  };
+  const seed = () => f.vault.withRoutes(check, async ports => {
+    const aliases = ports.link.aliasPorts(check);
+    aliases.rememberAliases(target, { members: [member], requests: ['req'], invitations: [linkId] });
+  });
+  const run = () => f.vault.withRoutes(check, async ports => {
+    const api = createProviderShareAliasApi(ports.link.aliasPorts(check, error => notifications.push(error.action)));
+    if (action === 'member') {
+      const reply = await api.setMember(member, 'remove');
+      assert.equal(reply.status, 'paused');
+      assert.equal(reply.authorityCommit.isCurrent(), true);
+      assert.equal(reply.authorityCommit.allowsResume(), false);
+    }
+    if (action === 'reject') await api.reject('req');
+    if (action === 'approve') assert.deepEqual(await api.approve('req'), result);
+    if (action === 'revoke') assert.deepEqual(await api.revokeLink(linkId), result);
+    if (action === 'create-link') await api.createLink({ providerId: 'provider', providerLabel: 'label', deviceName: 'host' });
+    events.push('settled');
+  });
+  const cipher = () => fs.readFileSync(file(3), 'utf8');
+  return { f, network, file, target, seed, run, events, hooks, cipher, notifications };
+}
+
+for (const action of ownerPosts) {
+  test('owner POST without handover settles ' + action, async t => {
+    const { seed, run, events, f } = ownerRequest(t, action);
+    await seed();
+    await run();
+    assert.deepEqual(events, action === 'member' ? ['POST', 'commit:paused', 'settled'] : ['POST', 'settled']);
+    await f.vault.withRoutes(check, async ports => {
+      if (action === 'approve') assert.equal(ports.agentNet.alias('members', 'approved')?.resourceId, share);
+      if (action === 'create-link') assert.equal(ports.agentNet.route('new-share')?.aliases?.invitations?.length, 1);
+    });
+  });
+
+  for (const timing of ['signing', 'response'] as const) {
+    test('owner POST handover during ' + timing + ' for ' + action, async t => {
+      const { seed, run, events, hooks, f, cipher, notifications } = ownerRequest(t, action);
+      const entered = gate(), resume = gate();
+      await seed();
+      hooks[timing] = async () => { entered.resume(); await resume.ready; };
+      const pending = run();
+      await Promise.race([entered.ready, pending.then(() => assert.fail('missing boundary'))]);
+      const before = cipher();
+      const takeover = f.writer.handover({ stopOld: f.vault.retire, confirmRetired: () => true });
+      resume.resume();
+      const local = action === 'create-link' || action === 'approve';
+      if (timing === 'response' && local) {
+        await assert.rejects(pending, { code: 'SHARE_VAULT_ALIAS_PENDING', serverApplied: true, retryable: false, action });
+      } else await assert.rejects(pending);
+      assert.equal(await takeover, 'handed');
+      assert.equal(cipher(), before);
+      assert.deepEqual(notifications, timing === 'response' && local ? [action] : []);
+      assert.deepEqual(events, timing === 'signing' ? [] : local ? ['POST']
+        : action === 'member' ? ['POST', 'commit:paused', 'settled'] : ['POST', 'settled']);
+    });
+  }
+}
+
+for (const reason of ['owner', 'device', 'profile', 'stamp', 'route', 'service', 'realm'] as const) {
+  test('owner POST refuses a changed ' + reason + ' before settlement', async t => {
+    const { seed, run, events, hooks, f, file, network, target } = ownerRequest(t, reason === 'service' ? 'create-link' : 'member');
+    await seed();
+    hooks.response = async () => {
+      if (reason === 'owner') f.current.epoch = { ...f.epoch, owner: 'other' };
+      if (reason === 'device') f.epoch.device = 'other';
+      if (reason === 'profile') f.state.admission = false;
+      if (reason === 'stamp') f.state.ownerGeneration++;
+      if (reason === 'route') fs.writeFileSync(file(3), 'changed');
+      if (reason === 'realm') network.realm = 'cn';
+      if (reason === 'service') network.service = () => ({ ...target, networkId: 'private:other' });
+    };
+    await assert.rejects(run(), error => !(error instanceof Error && 'serverApplied' in error));
+    assert.deepEqual(events, ['POST']);
+  });
+}
+
+for (const action of ['create-link', 'approve'] as const) {
+  test('owner POST reports a failed local alias save for ' + action, async t => {
+    const { seed, run, events, hooks, f, notifications } = ownerRequest(t, action);
+    await seed();
+    hooks.response = async () => { f.state.fail = 1; };
+    await assert.rejects(run(), { code: 'SHARE_VAULT_ALIAS_PENDING', serverApplied: true, retryable: false, action });
+    assert.deepEqual(events, ['POST']);
+    assert.deepEqual(notifications, [action]);
+  });
+}
+
+test('owner POST never gives a later dispatch or escaped proof settlement authority', async t => {
+  const { f, seed, events } = ownerRequest(t, 'member');
+  await seed();
+  const proof = await f.vault.withRoutes(check, async ports => {
+    const api = createProviderShareAliasApi(ports.link.aliasPorts(check));
+    const reply = await api.setMember(member, 'remove');
+    await assert.rejects(api.reject('req'));
+    return reply.authorityCommit;
+  });
+  assert.equal(proof.isCurrent(), false);
+  assert.deepEqual(events, ['POST', 'commit:paused']);
+});
+
+test('a successor cannot admit from the previous complete owner list before refresh and reconciliation', async t => {
+  const f = fixture(t);
+  assert.ok('route' in await f.link());
+  assert.equal(await f.admit(), true);
+  assert.equal(await f.writer.handover({ stopOld: f.vault.retire, confirmRetired: () => true }), 'handed');
+  f.restart();
+  assert.equal(await f.admit(), false);
+  await assert.rejects(f.link(controller, second));
+  await assert.rejects(f.vault.refreshAfterHandover(async () => f.current.roster!, check));
+  await f.vault.reconcileLinked(f.owned(member, 'member-b'), check);
+  assert.equal(await f.admit(), false);
+  const fresh = async () => { f.roster(f.owned(member)); return f.current.roster!; };
+  f.state.complete = false;
+  await assert.rejects(f.vault.refreshAfterHandover(fresh, check));
+  assert.equal(await f.admit(), false);
+  f.state.complete = true;
+  const entered = gate(), resume = gate();
+  const pending = f.vault.refreshAfterHandover(async () => {
+    const snapshot = await fresh();
+    entered.resume();
+    await resume.ready;
+    return snapshot;
+  }, check);
+  await Promise.race([entered.ready, pending.then(() => assert.fail('missing refresh'))]);
+  assert.equal(f.writer.state().lanes, 0);
+  assert.equal(await f.admit(), false);
+  resume.resume();
+  await pending;
+  assert.equal(await f.admit(), true);
+});
+
+type LocalOwner = ReturnType<typeof createProviderShareOwnerWriteLocal>;
+type OwnerBinding = (writer: ReturnType<typeof createHostShareWriter>, document: DocumentRegistration, live: ShareOwnerHandle) => {
+  view: ReturnType<ReturnType<typeof createHostShareWriter>['openView']>;
+  local(inner: LocalOwner): LocalOwner;
+  owner(): ShareOwnerHandle | null;
+  approvalWindows: { clearRequestQuiet(providerId: string): Promise<void> };
+};
+
+const commands = {
+  revoke: { action: 'revoke-link', linkId: 'a'.repeat(64) },
+  member: { action: 'set-member', memberId: member, status: 'remove' },
+  approve: { action: 'approve', requestId: 'req' },
+  reject: { action: 'reject', requestId: 'req' },
+  'create-link': { action: 'create-link', providerId: 'provider' },
+};
+
+async function ownerContract(t: TestContext, action: OwnerPost, attach: OwnerBinding) {
+  const fixture = ownerRequest(t, action);
+  const { f, notifications, seed, events } = fixture;
+  await seed();
+  const lifetime = new AbortController();
+  const registration = {
+    connection: Symbol('vault'), document: 'vault', signal: lifetime.signal,
+    owner: { dataOwnerId: owner, ownerGeneration: f.state.ownerGeneration },
+  };
+  const live: ShareOwnerHandle = {
+    usage: () => null,
+    running: () => true,
+    complete: () => [],
+    refresh: async () => {},
+    captureMemberWrite: () => check,
+    captureMemberCommit: () => status => {
+      events.push('authority:' + status);
+      return { isCurrent: () => true, allowsResume: () => false };
+    },
+    applyMemberChange(id, status, proof) {
+      assert.equal(id, member);
+      assert.equal(proof?.isCurrent(), true);
+      assert.equal(proof?.allowsResume(), false);
+      events.push('member:' + status);
+    },
+    applyLinkRevocation: id => { assert.equal(id, commands.revoke.linkId); events.push('revoke'); },
+    applyRequestDecision: id => { assert.equal(id, 'req'); events.push(action); },
+    markActive: () => { events.push('create-link'); },
+  };
+  const binding = attach(f.writer, registration, live);
+  t.after(() => lifetime.abort());
+  const unused = async (): Promise<never> => { throw new Error('unexpected legacy write'); };
+  const scopes: Array<() => void> = [];
+  const command = commands[action];
+  const perform = () => f.vault.withRoutes(check, async ports => {
+    for (const expired of scopes) expired();
+    const inner = createProviderShareOwnerWriteLocal({
+      owner() {
+        const handle = binding.owner();
+        return handle && hostProviderShareOwnerRuntime(handle);
+      },
+      api: { revokeLink: unused, approve: unused, reject: unused, setMember: unused },
+      link: {
+        remoteControlEnabled: () => true, remoteInvocationAllowed: () => true, pluginEngineOffered: () => false,
+        pluginEngineView: () => undefined, deviceId: () => device, linkFor: () => assert.fail('legacy link'),
+        listProviders: async () => [{
+          id: 'provider', name: 'Provider', connected: true, agents: ['codex'], source: 'builtin',
+          auth: { method: 'oauth' }, models: {}, routing: {},
+        }],
+      },
+      agentNet: ports.agentNet,
+      ownerLinks: {
+        aliasPorts(before) {
+          const aliases = ports.link.aliasPorts(before, error => notifications.push(error.action));
+          const scope = aliases.captureScope();
+          scopes.push(() => {
+            assert.throws(ports.check);
+            assert.throws(() => ports.agentNet.route(share));
+            assert.throws(() => aliases.alias('members', member));
+            assert.equal(scope.isCurrent(), false);
+          });
+          return aliases;
+        },
+        linkFor: ports.link.linkFor,
+      },
+      approvalWindows: binding.approvalWindows, captureOwner: () => check, assertCurrent: check,
+    });
+    const local = binding.local(inner)(registration, command.action);
+    assert.ok(local);
+    const prepared = await local.prepare(command, { registration, signal: registration.signal, assertCurrent: check });
+    assert.ok('commit' in prepared);
+    return prepared.commit(check);
+  }, binding.view);
+  function expired(count: number) {
+    assert.equal(scopes.length, count);
+    for (const stale of scopes) stale();
+    assert.equal(f.writer.state().lanes, 0);
+  }
+  return { ...fixture, perform, expired, lifetime };
+}
+
+export function vaultOwnerContract(name: string, attach: OwnerBinding) {
+  test(name + ' opens fresh ports per call and invalidates them on exit', async t => {
+    const { perform, expired, events } = await ownerContract(t, 'member', attach);
+    await perform();
+    expired(1);
+    await perform();
+    expired(2);
+    assert.deepEqual(events, Array(2).fill(['POST', 'authority:paused', 'member:paused']).flat());
+  });
+
+  test(name + ' refuses the stale active guest after settlement until the new writer reconciles', async t => {
+    const { f, perform, hooks, expired, events } = await ownerContract(t, 'member', attach);
+    await f.link();
+    assert.equal(await f.admit(), true);
+    const entered = gate(), resume = gate();
+    hooks.response = async () => { entered.resume(); await resume.ready; };
+    const pending = perform();
+    await Promise.race([entered.ready, pending.then(() => assert.fail('missing POST'))]);
+    const handover = f.writer.handover({ stopOld: f.vault.retire, confirmRetired: () => true });
+    resume.resume();
+    await assert.rejects(pending);
+    assert.equal(await handover, 'handed');
+    assert.deepEqual(events, ['POST', 'authority:paused', 'member:paused']);
+    expired(1);
+    f.restart();
+    assert.equal(await f.admit(), false);
+    await assert.rejects(f.vault.refreshAfterHandover(async () => { throw new Error('offline'); }, check), /offline/);
+    assert.equal(await f.admit(), false);
+    await f.vault.refreshAfterHandover(async () => {
+      f.state.paused = true;
+      f.roster(f.owned(member));
+      return f.current.roster!;
+    }, check);
+    assert.equal(await f.admit(), false);
+    f.state.paused = false;
+    f.roster(f.owned(member));
+    assert.equal(await f.admit(), true);
+  });
+
+  test(name + ' loses the document during signing without sending', async t => {
+    const { perform, expired, hooks, events, lifetime } = await ownerContract(t, 'member', attach);
+    hooks.signing = async () => lifetime.abort();
+    await assert.rejects(perform());
+    expired(1);
+    assert.deepEqual(events, []);
+  });
+
+  for (const action of ownerPosts) {
+    for (const stage of ['signing', 'response'] as const) {
+      test(name + ' handover during ' + stage + ' for ' + action, async t => {
+        const { f, perform, expired, hooks, events, notifications, cipher } = await ownerContract(t, action, attach);
+        const entered = gate(), resume = gate();
+        hooks[stage] = async () => { entered.resume(); await resume.ready; };
+        const pending = perform();
+        await Promise.race([entered.ready, pending.then(() => assert.fail('missing dispatch boundary'))]);
+        const disk = cipher();
+        const takeover = f.writer.handover({ stopOld: f.vault.retire, confirmRetired: () => true });
+        resume.resume();
+        await assert.rejects(pending);
+        assert.equal(await takeover, 'handed');
+        expired(1);
+        assert.equal(cipher(), disk);
+        const local = action === 'create-link' || action === 'approve';
+        assert.deepEqual(notifications, stage === 'response' && local ? [action] : []);
+        assert.deepEqual(events, stage === 'signing' ? [] : local ? ['POST']
+          : action === 'member' ? ['POST', 'authority:paused', 'member:paused'] : ['POST', action]);
+      });
+    }
+  }
+}
+
+vaultOwnerContract('vault owner local', (writer, registration, live) => {
+  const view = writer.openView();
+  registration.signal.addEventListener('abort', () => view.release(), { once: true });
+  return { view, owner: () => live, local: inner => inner, approvalWindows: { clearRequestQuiet: async () => {} } };
+});
+
+function listFixture(t: TestContext) {
+  const fixture = routeFixture(t);
+  const { f, network, route } = fixture;
+  const target = route(3);
+  const hooks = { requests: 0, async response() {}, shares: [] as unknown[] };
+  const client = {
+    base, rootPublicKey: root.signingKey, certificate: { networkId: target.networkId },
+    header: async () => 'synthetic',
+  } as unknown as AgentNetClient;
+  network.member = () => client;
+  network.service = () => target;
+  network.fetch = async (_url, init) => {
+    assert.equal(init?.method, 'GET');
+    hooks.requests++;
+    await hooks.response();
+    return Response.json({ shares: hooks.shares });
+  };
+  const access = f.vault.access;
+  const query = () => access.open(check).request(target, '/api/device-link/provider-shares', { method: 'GET' });
+  return { ...fixture, access, target, hooks, query };
+}
+
+test('opening and requesting without a seed never writes or sends, even on the executor route', async t => {
+  const { f, access, file, hooks, query, target } = listFixture(t);
+  const read = access.open(check);
+  assert.deepEqual(read.known(), []);
+  assert.equal(read.device(), device);
+  assert.equal(read.selected()?.networkId, target.networkId);
+  assert.ok(read.hosts(target));
+  assert.equal(read.active(), false);
+  assert.equal(read.allowsLegacy(), true);
+  assert.deepEqual(read.services(), []);
+  await assert.rejects(query(), /SEED/);
+  assert.equal(hooks.requests, 0);
+  assert.equal(f.state.cipherWrites, 0);
+  for (const v of [2, 3] as const) assert.equal(fs.existsSync(file(v)), false);
+});
+
+test('read request leaves the two files unlocked and tolerates an intervening alias commit', async t => {
+  const { f, access, file, hooks, target, query } = listFixture(t);
+  await access.commit(check, ports => { ports.persistSeed(2); ports.persistSeed(3); });
+  const old = fs.readFileSync(file(2));
+  hooks.response = async () => {
+    assert.equal(f.writer.state().writers, 0);
+    await access.commit(check, ports => {
+      ports.rememberHost(share, target);
+      ports.rememberAliases(target, () => ({ invitations: ['late'] }));
+    });
+  };
+  assert.deepEqual(await query(), { shares: [] });
+  assert.equal(hooks.requests, 1);
+  await access.commit(check, ports => {
+    assert.equal(ports.known()[0]?.resourceId, share);
+    ports.rememberAliases(target, latest => ({ invitations: [...latest.aliases?.invitations ?? [], 'next'] }));
+  });
+  assert.deepEqual(access.open(check).known()[0]?.aliases?.invitations, ['late', 'next']);
+  assert.deepEqual(fs.readFileSync(file(2)), old);
+});
+
+for (const reason of ['account', 'profile', 'handover', 'policy', 'signal'] as const) {
+  test('read response is refused after ' + reason + ' changed while outside the locks', async t => {
+    const { f, access, query, hooks } = listFixture(t);
+    await access.commit(check, ports => ports.persistSeed(3));
+    const opened = access.open(check);
+    hooks.response = async () => {
+      if (reason === 'account') f.current.epoch = { ...f.epoch, owner: 'another' };
+      if (reason === 'profile') f.sources.profileAdmission = () => ({ profile: f.profile, assertCurrent: check });
+      if (reason === 'handover') await f.writer.handover({ confirmRetired: () => true });
+      if (reason === 'policy') f.state.policy++;
+      if (reason === 'signal') f.life.abort();
+    };
+    await assert.rejects(query());
+    assert.equal(hooks.requests, 1);
+    assert.throws(opened.known);
+  });
+}
+
+test('concurrent list commits recheck origin and aliases under both locks and expose no usable port afterward', async t => {
+  const { f, access, target, route } = listFixture(t);
+  const entered: Array<() => unknown> = [];
+  const results = await Promise.allSettled([target, route(2)].map(source => access.commit(check, ports => {
+    assert.equal(f.writer.state().writers, 2);
+    entered.push(ports.known);
+    const host = ports.rememberHost(share, source);
+    ports.rememberAliases(host, () => ({ members: [member] }));
+  })));
+  assert.equal(entered.length, 2);
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+  assert.match(String(results.find(item => item.status === 'rejected')?.reason), /CONFLICT/);
+  for (const old of entered) assert.throws(old);
+  const [saved] = access.open(check).known();
+  assert.ok(saved);
+  assert.deepEqual(saved.aliases?.members, [member]);
+  const other = route(2, 'second');
+  const guest = await access.commit(check, ports => ports.rememberGuest(other, 'guest'));
+  await assert.rejects(access.commit(check, ports => ports.rememberAliases(guest, () => ({ members: [member] }))), /CONFLICT/);
+  await access.commit(check, ports => ports.retireGuest('second'));
+  assert.equal(access.open(check).known().find(row => row.resourceId === 'second')?.retired, true);
+});
+
+test('a late list response cannot write aliases or retire a newly admitted guest', async t => {
+  const { access, route } = listFixture(t);
+  const source = route(2);
+  const old = await access.commit(check, ports => ports.rememberGuest(source, 'former'));
+  await access.commit(check, ports => ports.rememberGuest(source, 'current'));
+  await assert.rejects(access.commit(check, ports => ports.rememberAliases(old, () => ({ requests: ['late'] }))), /CONFLICT/);
+  await assert.rejects(access.commit(check, ports => ports.retireGuest(share, old)), /CONFLICT/);
+  const [latest] = access.open(check).known();
+  assert.equal(latest.memberId, 'current');
+  assert.equal(latest.retired, false);
+  assert.equal(latest.aliases, undefined);
+});
+
+test('a guest request borrows just one locked port and a list change cannot await a network call', async t => {
+  const { access, f } = listFixture(t);
+  let retained!: () => unknown;
+  await access.withRoutes(check, async routes => {
+    assert.equal(f.writer.state().writers, 2);
+    retained = () => routes.invitationRoute('bad', 'provider-share');
+    await assert.rejects(access.commit(check, tx => tx.known()), /already open/);
+  });
+  assert.throws(retained);
+  await assert.rejects(access.commit(check, async tx => tx.persistSeed(3)), /SYNCHRONOUS/);
+  assert.equal(f.state.cipherWrites, 0);
+  await assert.rejects(access.commit(check, () => Promise.resolve()), /SYNCHRONOUS/);
+  assert.equal(f.writer.state().writers, 0);
+});
+
+test('list reads survive hold while write and availability ports stay fenced', async t => {
+  const { f, access, query, hooks } = listFixture(t);
+  await access.commit(check, ports => ports.persistSeed(3));
+  const writes = f.state.cipherWrites;
+  hooks.response = async () => { f.state.held = true; };
+  await query();
+  assert.ok(access.open(check).seedPersisted(3));
+  await query();
+  await assert.rejects(access.commit(check, tx => tx.persistSeed(2)));
+  await assert.rejects(access.withRoutes(check, async () => {}));
+  assert.throws(f.vault.routeView.allowsLegacy);
+  assert.equal(f.state.cipherWrites, writes);
+});
+
+test('corrupt ciphertext leaves metadata available for fallback but exposes no stored routes', async t => {
+  const { f, access, file, save, hooks, target } = listFixture(t);
+  save(2, 'other', 'a');
+  save(3, share, 'b');
+  fs.writeFileSync(file(3), 'broken');
+  const files = () => [fs.readFileSync(file(2)), fs.readFileSync(file(3))];
+  const before = files();
+  const writes = f.state.cipherWrites;
+  const view = access.open(check);
+  assert.equal(view.device(), device);
+  assert.equal(view.selected()?.networkId, target.networkId);
+  assert.equal(view.active(), false);
+  assert.equal(view.allowsLegacy(), true);
+  assert.throws(view.known, /UNREADABLE/);
+  assert.throws(() => view.seedPersisted(2), /UNREADABLE/);
+  assert.throws(f.vault.routeView.allowsLegacy);
+  assert.equal(hooks.requests, 0);
+  assert.equal(f.state.cipherWrites, writes);
+  assert.deepEqual(files(), before);
+});
+
+test('hold leaves a missing seed absent until a writable short transaction persists it', async t => {
+  const { f, file, hooks, access, query } = listFixture(t);
+  await access.commit(check, ports => ports.persistSeed(2));
+  const before = fs.readFileSync(file(2));
+  f.state.held = true;
+  assert.equal(access.open(check).seedPersisted(3), false);
+  await assert.rejects(access.commit(check, ports => ports.persistSeed(3)));
+  await assert.rejects(query(), /SEED/);
+  assert.equal(fs.existsSync(file(3)), false);
+  assert.equal(hooks.requests, 0);
+  f.state.held = false;
+  await access.commit(check, ports => ports.persistSeed(3));
+  assert.equal(access.open(check).seedPersisted(3), true);
+  assert.deepEqual(fs.readFileSync(file(2)), before);
+  const files = () => [fs.readFileSync(file(2)), fs.readFileSync(file(3))];
+  const pinned = files();
+  const writes = f.state.cipherWrites;
+  hooks.response = async () => { f.state.held = true; };
+  await query();
+  await query();
+  assert.equal(hooks.requests, 2);
+  assert.equal(f.state.cipherWrites, writes);
+  assert.deepEqual(files(), pinned);
 });

@@ -48,6 +48,7 @@ export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports
   return {
     store: {
       ...store,
+      activateRemoteControlAccount: refuseDesktopOwnedSetting,
       updateDeviceLinkSetting: refuseDesktopOwnedSetting,
       writeDeviceLinkSetting: refuseDesktopOwnedSetting,
       writeLastKnownDeviceNames: refuseDesktopOwnedSetting,

@@ -70,6 +70,8 @@ export function ChatSoundEffectCard({ track, sessionId }: ChatSoundEffectCardPro
     el.addEventListener('play', onPlay);
     el.addEventListener('pause', onPause);
     el.addEventListener('ended', onEnded);
+    setPlaying(!el.paused && !el.ended);
+    if (el.ended) setCurrentTime(0);
     return (): void => {
       el.removeEventListener('timeupdate', onTime);
       el.removeEventListener('loadedmetadata', onMeta);

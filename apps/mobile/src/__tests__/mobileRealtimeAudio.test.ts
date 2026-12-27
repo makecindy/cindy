@@ -1,6 +1,8 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
+import { startMobileRealtimeAudio } from '@/session/mobileRealtimeAudio';
+import { createMobileVoiceControllerSession } from '@/session/mobileVoiceController';
 import { logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 
 vi.mock('@/session/mobileVoiceDiagnostics', async importOriginal => ({
@@ -55,7 +57,6 @@ describe('mobileRealtimeAudio', () => {
       stopAndDrain: vi.fn(async () => [packet]),
     };
     vi.mocked(requireNativeModule).mockReturnValue(native);
-    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
     const onChunk = vi.fn((chunk: { drained?: boolean }) => chunk.drained === true);
     const opening = startMobileRealtimeAudio({ onChunk });
     await vi.waitFor(() => expect(finishStart).toBeTypeOf('function'));
@@ -230,7 +231,6 @@ describe('mobileRealtimeAudio', () => {
       stop: vi.fn(async () => undefined),
     };
     vi.mocked(requireNativeModule).mockReturnValue(native);
-    const { createMobileVoiceControllerSession } = await import('@/session/mobileVoiceController');
     let emit!: Parameters<import('@cindy/voice-input-core').AsrProvider['onEvent']>[0];
     const appendAudio = vi.fn();
     const session = createMobileVoiceControllerSession({
@@ -290,6 +290,54 @@ describe('mobileRealtimeAudio', () => {
       .toEqual([['debug', 'capture route changed', fields]]);
     await stop();
     expect(removeRouteListener).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothHFP', timing: 'after start', plays: true },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'after start', plays: false },
+    { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'during start', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'CarAudio', timing: 'stale', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothHFP', timing: 'queued', plays: false },
+    { initial: 'BluetoothHFP', next: 'MicrophoneBuiltIn', timing: 'legacy queued', plays: true },
+    { initial: 'MicrophoneBuiltIn', next: 'BluetoothLE', timing: 'no notification', plays: true },
+  ])('uses the current input before the first frame ($initial to $next, $timing)', async ({
+    initial, next, timing, plays,
+  }) => {
+    let captureId = '';
+    const listeners = new Map<string, (event: unknown) => void>();
+    const changeRoute = () => listeners.get('onCaptureRouteChange')!({
+      captureId: timing === 'stale' ? 'previous' : captureId, reason: 4,
+      routeInputPortTypes: [next], routeOutputPortTypes: ['BluetoothHFP'],
+    });
+    const playDictationStartCue = vi.fn(async () => true);
+    vi.mocked(requireNativeModule).mockReturnValue({
+      supportsRouteDiagnostics: () => true,
+      playDictationStartCue,
+      addListener(name: string, listener: (event: unknown) => void) {
+        listeners.set(name, listener);
+        return { remove: vi.fn() };
+      },
+      async start(options: { captureId: string }) {
+        captureId = options.captureId;
+        if (timing === 'during start') changeRoute();
+        return { inputPortTypes: [initial] };
+      },
+      stop: vi.fn(async () => undefined),
+    });
+    const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+    const onChunk = vi.fn<(chunk: import('@/session/mobileRealtimeAudio').MobileRealtimeAudioChunk) => void>();
+    const stop = await startMobileRealtimeAudio({ enableStartCue: true, onChunk });
+    if (timing !== 'during start' && timing !== 'no notification') changeRoute();
+    listeners.get('onAudioChunk')!({
+      ...(timing === 'legacy queued' ? {} : {
+        startCueInputPortTypes: [timing === 'queued' || timing === 'stale' ? initial : next],
+      }),
+      captureId, chunkIndex: 0, base64Pcm16: '6APoAw==', capturedAt: 10, durationMs: .125, sampleRate: 16000,
+    });
+    await onChunk.mock.calls[0][0].playStartCue?.();
+    await stop();
+    expect(playDictationStartCue).toHaveBeenCalledTimes(plays ? 1 : 0);
   });
 
   it.each([

@@ -406,6 +406,39 @@ it('settles a completed remote turn after peer-reset history recovery', async ()
   expect(mocks.reconcile).toHaveBeenCalledWith('session', { force: true });
 });
 
+it('blocks subscribe and presence recovery while peer is revoked and skips busy-only presence when ready', async () => {
+  vi.useFakeTimers();
+  const events = recoveryEvents();
+  const hook = renderHook(() => useRemoteSessionSync('session', 'host'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(hook.result.current.contentState).toBe('ready');
+  const callsAfterReady = events.subscribe.mock.calls.length;
+
+  await act(async () => {
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.markRevoked('host');
+    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    events.status.emit({ status: 'online' });
+    hook.result.current.resync();
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(hook.result.current.contentState).toBe('syncing');
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady);
+
+  await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(events.subscribe).toHaveBeenCalledTimes(callsAfterReady + 1);
+  expect(hook.result.current.contentState).toBe('ready');
+  hook.unmount();
+});
+
 it('keeps halted state when mount queryTurnRunning hits terminal error before in-flight subscribe or reconcile resolves and silences watchdog', async () => {
   vi.useFakeTimers();
   const events = recoveryEvents();
@@ -456,7 +489,7 @@ it.each(['subscribe', 'reconcile', 'reconcileForce', 'queryTurnRunning'] as cons
     if (source === 'subscribe') {
       events.subscribe.mockReturnValueOnce(staleSubscribe.promise).mockResolvedValue(undefined);
       await act(async () => {
-        events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+        hook.result.current.resync();
         await vi.advanceTimersByTimeAsync(0);
       });
     } else if (source === 'reconcile') {
@@ -574,7 +607,6 @@ it('recovers automatically after remote access revocation and restore when devic
   expect(hook.result.current.syncHalted).toBe(false);
 
   act(() => {
-    revokedDevicesStore.markRevoked('host');
     mocks.setDevices(['neighbor']);
   });
   expect(hook.result.current.contentState).toBe('syncing');
@@ -587,8 +619,10 @@ it('recovers automatically after remote access revocation and restore when devic
   expect(hook.result.current.contentState).toBe('syncing');
   expect(hook.result.current.syncHalted).toBe(true);
   expect(hook.result.current.suspectStall).toBe(false);
+  act(() => revokedDevicesStore.markRevoked('host'));
 
   await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
     mocks.setDevices(['host', 'neighbor']);
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -606,7 +640,6 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
   expect(hook.result.current.contentState).toBe('ready');
 
   act(() => {
-    revokedDevicesStore.markRevoked('host');
     mocks.setDevices(['neighbor']);
   });
   const preRestoreSubscribe = Promise.withResolvers<void>();
@@ -616,7 +649,9 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  act(() => revokedDevicesStore.markRevoked('host'));
   await act(async () => {
+    revokedDevicesStore.clearRevoked('host');
     mocks.setDevices(['host', 'neighbor']);
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -630,9 +665,11 @@ it('fences an in-flight pre-restore revocation rejection on store reappearance a
 
   events.subscribe.mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] revoked again'));
   await act(async () => {
-    events.presence.emit({ deviceId: 'host', online: true, remoteControlEnabled: true });
+    hook.result.current.resync();
     await vi.advanceTimersByTimeAsync(0);
   });
+  expect(hook.result.current.syncHalted).toBe(true);
+  act(() => revokedDevicesStore.markRevoked('host'));
   expect(hook.result.current.syncHalted).toBe(true);
 
   await act(async () => {

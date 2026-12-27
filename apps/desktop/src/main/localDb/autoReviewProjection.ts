@@ -5,7 +5,7 @@ import {
   type AutoReviewUserIntent,
 } from '@cindy/maker-shared/auto-review-intent';
 
-export const AUTO_REVIEW_PROJECTION_VERSION = 6;
+export const AUTO_REVIEW_PROJECTION_VERSION = 7;
 
 export interface StoredAutoReviewProjection {
   revision: number;
@@ -23,7 +23,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
-  const projectionVersion = 6;
+  const projectionVersion = 7;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'

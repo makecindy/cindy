@@ -14,7 +14,6 @@ export const EMPTY_VOICE_OVERLAY_UPDATE: OverlayUpdate = {
 
 export interface MinimizedVoiceOverlay extends Transcript {
   startedAtMs: number;
-  limitSeconds: number;
   expandable?: boolean;
   expand(): void;
   cancel(): void;
@@ -29,7 +28,6 @@ export function useMinimizedVoiceOverlay() {
   const [keepCardOpen, setKeepCardOpen] = useState(false);
   const current = useRef<MinimizedVoiceOverlay | null>(null);
   const latest = useRef(EMPTY_VOICE_OVERLAY_UPDATE);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const active = minimized !== null;
   useEffect(() => {
     if (!active) return;
@@ -49,21 +47,15 @@ export function useMinimizedVoiceOverlay() {
   }, [active]);
 
   const leave = useCallback(() => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
     current.current = null;
     setMinimized(null);
   }, []);
 
-  const enter = useCallback((
-    actions: Omit<MinimizedVoiceOverlay, keyof Transcript | 'limitSeconds'>,
-    limitSeconds: number,
-  ) => {
+  const enter = useCallback((actions: Omit<MinimizedVoiceOverlay, keyof Transcript>) => {
     if (current.current) return;
     const { settled, pending } = latest.current;
-    current.current = { ...actions, limitSeconds, settled, pending };
+    current.current = { ...actions, settled, pending };
     setMinimized(current.current);
-    timer.current = setTimeout(actions.stop, Math.max(0, actions.startedAtMs + limitSeconds * 1000 - Date.now()));
   }, []);
 
   const update = useCallback((input: OverlayUpdate) => {

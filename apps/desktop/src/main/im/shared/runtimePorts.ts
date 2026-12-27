@@ -101,6 +101,10 @@ export function readImRuntimePorts(): ImRuntimePorts {
   return current;
 }
 
+export function peekImRuntimePorts(): ImRuntimePorts | null {
+  return current;
+}
+
 export const getImMaker = () => readImRuntimePorts().maker();
 export const listImProviders = (allowSideEffects = true) => readImRuntimePorts().listProviders(allowSideEffects);
 export const readImDefaults = (channel?: ImDefaultSettingsChannel) => readImRuntimePorts().readDefaults(channel);

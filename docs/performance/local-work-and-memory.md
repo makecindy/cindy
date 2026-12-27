@@ -8,6 +8,13 @@
 - 完整检出成功后，符合条件的仓库可以在后台刷新已有的 Git 多包索引。同一进程对同一仓库最多每 15 分钟检查一次。仅当索引文件数量比索引头中记录的包数至少多 128 时才考虑重建。遇到维护锁、位图、增量索引或显式禁用时跳过。操作不回收对象，也不改仓库配置。
 - 在桌面包目录运行 `pnpm db:validate` 验证历史迁移。每份基线用 `git ls-tree -rz` 列出对象，再用 `git cat-file --batch` 批量读取。核对输出中的冻结文件数量和摘要校验结果。
 
+## 工作树大小统计的开销
+
+- 列表只做 Git 检查，不测大小。每批最多检查 6 个新条目，结果缓存 20 分钟。
+- 大小在空间面板打开时逐个补测，与 Git 检查共用一条串行队列，任何时刻最多一个统计进程。关闭面板、重新列表或开始清理时立即中止。单次打开累计最多 5 分钟，结果缓存 6 小时。
+- 面板关闭时，只有当前可见任务自己的工作树会测一次。Windows 上最多 15 秒，超时或被打断后重试间隔逐次加倍。
+- Windows 用 `robocopy /L` 只列不拷，不要改回逐个文件读取。以 31 万个文件的目录为例，文件信息已在系统缓存时为 3–8 秒，冷启动并且磁盘争用时可能超过 1 分钟。
+
 ## 多个任务同时测试和编译
 
 同一用户、同一临时目录下，接入调度的本机 Vitest、TS7、桌面打包、Host 构建和重型 Git 操作共享并发额度。上限取可用逻辑核数减一、每 2 GiB 内存一个额度和 14 三者的最小值，至少为一。高负载或低可用内存时，新申请按减半后的上限分配。额度大于一时为前台 Git 保留一个。已有任务继续执行，等待中的任务可在获得部分额度后启动。
@@ -37,4 +44,30 @@ node --test scripts/__tests__/run-ts7-typecheck.test.mjs scripts/__tests__/vites
 
 RSS 已包含同一进程内的工作线程。各字段有重叠，不能相加后再从 RSS 中扣除。数据库初始化日志中的 `sqliteCacheTargetKiB` 和 `sqliteMmapLimitBytes` 是配置值。若上表中各项稳定而进程私有内存持续增长，需要结合系统分配器和内存映射工具继续定位。
 
+对照本地 `released idle runtime` 和远程 `gently reclaiming cold idle run` 日志时，查看 `trigger=memory-pressure` 的记录。`pressureSources` 列出决策样本中达到触发条件的所有信号，可同时包含可用内存不足（`available`）、系统告警（`system`）、压缩内存（`compressed`）、V8 堆（`v8-heap`）和机器码（`v8-code`）。单独出现 `hysteresis` 表示本次没有信号达到进入阈值，但尚未退出压力状态。样本中有读数时，日志还记录 `v8HeapUsedBytes`、`v8HeapLimitBytes`、`v8CodeCommittedBytes` 和 `v8CodeLimitBytes`。这些是回收决策使用的数值，判断回收效果还要看后续的 `memory-usage`。
+
 ARM64 主进程沿用 V8 启动时的正则编译策略。Electron 加载业务入口时已经初始化 V8，此时再用 `v8.setFlagsFromString` 切换到 `--regexp-interpret-all`，在 macOS arm64 的 Electron 42.11.16 上可触发 `SIGTRAP`，导致主窗口无法创建。无需再设置 `XDT_REGEXP_NATIVE`。排查长时间运行后的机器码压力时，继续观察上表的 `mainCodeSpaceCommittedBytes` 和空闲会话回收情况；V8 堆代码统计只用于区分代码类别变化，不参与回收判断。
+
+V8 默认只回收长时间没有执行的字节码。仍被引用的函数一旦有了基线编译（Sparkplug）代码，机器码和字节码会继续保留，即使之后不再执行。主进程的模块函数大多一直可达，关闭会话不会让这部分变小，占用会随用过的功能增多而累积。ARM64 主进程因此在 `startDesktop()` 开头请求 `--flush-baseline-code`，减少这一个累积来源。它不处理其他机器码来源，目前也没有证据证明它能消除机器码保留区耗尽导致的闪退。
+
+函数约经过 6 次符合条件的主 GC 都没有执行，基线代码才成为回收候选，再次执行时按需重新编译。正在执行或 V8 要求保留的函数不会释放。空闲本身不保证占用回落：V8 在一个空闲周期里默认最多主动发起 2 次主 GC，没有新分配时可能一直达不到回收条件。JIT 各层编译保持开启。
+
+启动时带了任何 `--js-flags`，或 `--enable-features`、`--disable-features` 里有 V8 开头的特性，应用就不再自动请求，V8 完全按启动参数运行。应用不解析这些参数的内容，所以与回收无关的 V8 参数也会让自动请求跳过。需要对照时，用 `--js-flags=--no-flush-baseline-code` 启动。
+
+在当前的 Electron 42.11.16 上，这个标志可以在 V8 初始化后、启动 Worker 之前设置。它对同一进程的 Worker 也生效，只设置一次，不在运行中反复切换。升级 Electron 或新增其他运行时 V8 开关时，需在真实 Electron 中重新验证。
+
+V8 编译缓存会校验标志。改变标志后，Electron 内置的 Node 模块编译缓存不再匹配，每次启动后才加载的内置模块和新建的 Worker 都要重新编译这部分代码。应用自己的主进程编译缓存在标志设置之后启用，旧缓存失效后会重新生成；打包的 macOS 应用不启用这份缓存。
+
+手动调用 `gc()`、`HeapProfiler.collectGarbage` 或生成堆快照触发的 GC 不会增加函数的闲置次数，不能用来验证这项回收。验证时需要持续分配来触发主 GC，或在测试进程中临时使用 `--gc-global`。这两种方式都会加快回收，不代表实际空闲时的回落速度。
+
+需要判断机器码空间里主要是哪些正则时，在日志目录的 `log-config.json` 中设置 `"mainRegexpDiagnostics": true`，重启后每 30 分钟在 `regexp-diagnostics` 日志类别输出一次来源汇总；该开关默认关闭，未开启时不启动堆快照解析。每条记录包含 `regexpTotalObjects`、`regexpTotalGroups`、`regexpTotalBytes`、`codeSpaceUsedBytes`、`codeSpaceCommittedBytes`、`heapUsedBytes`、`heapTotalBytes`、`heapSizeLimitBytes`、`mcpBridgeSessions`，以及按数量排序的前 20 组 `regexpGroups`。每组只包含 `hash` 前缀、`flags`、数量、脱敏截断并转义的 `summary` 和对象总字节数 `totalBytes`：`summary` 最多取原文长度减一的前缀并追加省略号，反斜杠和控制字符转义，其余字符逐个用 `*` 遮蔽，不输出完整正则原文、文件路径、会话正文或原始堆快照，也不把堆快照写入磁盘。输出组数、摘要长度和总字节数都有上限；读取或解析失败时只记录警告并省略对应字段，不按 0 记录。
+
+## 远程工作区恢复后机器码持续增长
+
+先用与崩溃报告中 Electron Framework 标识和架构匹配的符号还原主线程。若调用链包含 `CompileIrregexpFromBytecode`、`RegExpMacroAssemblerARM64::GetCode`、`CodeBuilder::BuildInternal` 和 `FatalProcessOutOfMemory`，可以确认最后失败的分配来自正则编译。仅凭这条栈无法判断此前哪些正则占用了空间。
+
+在隔离的同版本 Electron 进程中只使用合成路径。每轮创建 10 个带独立标识的 Windows 虚拟工作区，各含工作目录、主目录和 24 层祖先别名。重新构造其中一半，释放其中两个。分别用 ASCII 和中文文件名重复执行命令映射、输入和输出投影。连续六轮记录上表两项机器码指标，再释放全部引用并触发回收。比较时保持工作区数量、路径深度和采样时机一致。
+
+单独跑一次归因实验。按 V8 代码创建记录中正则源的哈希汇总生成字节，与同轮回收后堆快照中的存活指令块交叉核对。生成量可能包括已释放的代码，大小相同的指令块也可能来自不同来源，需单列未归因部分。代码记录和快照可能包含原文，只在隔离环境分析，公开结果仅保留汇总数字。
+
+旧版 `aliasPrefixes` 把所有路径拼成一个正则，还为每条路径构造独立正则。不同工作区的路径会产生不同的机器码，释放工作区也不能保证 V8 同步释放机器码。当前实现只用固定模式找候选位置，按原有优先级逐条比较路径。排查时应同时覆盖命中和未命中的输入。

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 
 export function useVoiceSendPreview() {
   const [pendingSend, setPendingSend] = useState<string | null>(null);
+  const [finishingEdit, setFinishingEdit] = useState(false);
   const snapshot = useRef('');
   const released = useRef(false);
   const capture = useCallback(({ settled, pending }: { settled: string; pending: string }) => {
@@ -13,10 +14,12 @@ export function useVoiceSendPreview() {
     released.current = true;
     setPendingSend(snapshot.current);
   }, []);
+  const finishEdit = useCallback(() => setFinishingEdit(true), []);
   const clear = useCallback(() => {
+    setFinishingEdit(false);
     released.current = false;
     snapshot.current = '';
     setPendingSend(null);
   }, []);
-  return { pendingSend, capture, release, clear, released };
+  return { pendingSend, finishingEdit, capture, release, finishEdit, clear, released };
 }

@@ -75,6 +75,28 @@ export function isDurableHistoryAnchor(value: unknown): value is DurableHistoryA
     && Number.isFinite(anchor.rowid);
 }
 
+export function historySnapshotAgedOutAnchor(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  anchor?: Pick<RemoteMessage, 'createdAt' | 'rowid'>,
+): boolean {
+  if (!snapshot.ready || !anchor) return false;
+  const sentAt = Date.parse(anchor.createdAt);
+  if (!Number.isFinite(sentAt) || !Number.isFinite(anchor.rowid)) return false;
+  const leaves = historyViewLeaves(snapshot.items);
+  const first = leaves.find(item => item.type === 'messages' && item.messages.length > 0);
+  const oldest = first?.type === 'messages' ? first.messages[0] : undefined;
+  if (oldest) {
+    if (!Number.isFinite(oldest.rowid)) return false;
+    const oldestAt = Date.parse(oldest.createdAt);
+    return Number.isFinite(oldestAt)
+      && (sentAt < oldestAt || (sentAt === oldestAt && anchor.rowid! < oldest.rowid!));
+  }
+  const firstWork = leaves.find(
+    item => item.type === 'work' && Number.isFinite(item.summary.startedAtMs) && item.summary.startedAtMs > 0,
+  );
+  return firstWork?.type === 'work' && sentAt < firstWork.summary.startedAtMs;
+}
+
 const MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE = 16;
 const MAX_LOADABLE_TIMELINE_ANCHOR_CLIENT_IDS = MAX_TIMELINE_ANCHOR_IDS_PER_SOURCE * 2;
 
@@ -281,6 +303,7 @@ export interface DurableOutboxRecord {
     quote?: import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView;
     after: number;
     afterServerSequence?: string;
+    slowmodeScope?: import('@cindy/maker-shared/botGroupChat').BotGroupSlowmodeScope;
   };
   resourceRef?: import('@cindy/device-link').RemoteResourceRef;
   thread?: { rootSessionId: string; rootClientId: string };
@@ -313,6 +336,7 @@ export interface DurableOutboxRecord {
     needsHostCreation?: true;
     hostCreated?: true;
     hostCreateStarted?: true;
+    atomicEnqueueStarted?: true;
     originalWorkingDir?: string;
     cancelled?: true;
     editReady?: true;
@@ -414,6 +438,10 @@ export function isDurableOutboxHandedOff(record: Pick<DurableOutboxRecord, 'stat
 export function isDurableOutboxUnsent(record: DurableOutboxRecord): boolean {
   return record.enqueueStarted === false || (record.enqueueStarted === undefined
     && !record.prepared && record.sendAtMs === undefined);
+}
+
+export function canRefineDurableOutboxText(record: DurableOutboxRecord): boolean {
+  return isDurableOutboxUnsent(record) && !record.creation?.atomicEnqueueStarted;
 }
 
 export function needsHostCreation(record: DurableOutboxRecord): boolean {
@@ -749,6 +777,7 @@ function validChatDestination(row: DurableOutboxRecord): boolean {
     || (share.body && (!chat.messageId || share.body.threadRootId || share.body.operationId !== `thread-share:${chat.messageId}`
       || !Array.isArray(share.body.content) || !Array.isArray(share.body.mentions))))) return false;
   if (chat?.afterServerSequence !== undefined && !/^[1-9][0-9]{0,18}$/.test(chat.afterServerSequence)) return false;
+  if (chat?.slowmodeScope !== undefined && chat.slowmodeScope !== 'topic_post' && chat.slowmodeScope !== 'message') return false;
   return !!chat && row.deviceId === '' && typeof chat.roomId === 'string' && !!chat.roomId
     && row.item?.sessionId === chat.roomId && chat.input?.clientId === row.item.clientId
     && typeof chat.input.text === 'string' && typeof chat.input.mentions?.all === 'boolean'

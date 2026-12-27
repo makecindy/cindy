@@ -68,6 +68,7 @@ import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupP
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
+import { CINDY_EXEC_MCP_SERVER } from '../executor/ccMcp';
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
@@ -145,6 +146,9 @@ import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
   evaluateMemoryPressure,
+  evaluateV8HeapPressure,
+  pressureLogFields,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type IdleResidentReclaimPolicy,
@@ -177,11 +181,45 @@ const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 5_000;
 const STATE_INTERVAL_MS = 2_000;
 const MAX_REMEMBERED_CALLS = 256;
-const MCP_SESSION_PATH_RE = /^\/mcp\/[A-Za-z0-9_-]{1,64}$/;
+const MCP_SESSION_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})$/;
+const MCP_WELL_KNOWN_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})\/\.well-known\/.+/;
 
 function isMcpSessionDeleteRequest(request: TunnelHttpRequest): boolean {
   if (request.method.toUpperCase() !== 'DELETE') return false;
   return MCP_SESSION_PATH_RE.test(request.path.split('?')[0]);
+}
+
+function localMcpGetResponse(
+  request: TunnelHttpRequest,
+  configuredServers: ReadonlySet<string>,
+  hostToolsOnly: boolean,
+): TunnelHttpResponse | null {
+  if (request.method.toUpperCase() !== 'GET') return null;
+  const pathname = request.path.split('?')[0];
+  const sessionMatch = MCP_SESSION_PATH_RE.exec(pathname);
+  if (sessionMatch) {
+    const serverName = sessionMatch[1];
+    if (serverName === CINDY_EXEC_MCP_SERVER) {
+      return hostToolsOnly ? null : { status: 405, headers: [['allow', 'POST']] };
+    }
+    if (configuredServers.has(serverName)) {
+      return { status: 405, headers: [['allow', 'POST, DELETE']] };
+    }
+    return null;
+  }
+  if (hostToolsOnly) return null;
+  const wellKnownMatch = MCP_WELL_KNOWN_PATH_RE.exec(pathname);
+  if (
+    pathname.startsWith('/.well-known/')
+    || (wellKnownMatch && (wellKnownMatch[1] === CINDY_EXEC_MCP_SERVER || configuredServers.has(wellKnownMatch[1])))
+  ) {
+    return {
+      status: 404,
+      headers: [['content-type', 'application/json']],
+      body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'unknown path' } })),
+    };
+  }
+  return null;
 }
 
 function isClosingRun(run: Pick<Run, 'closing' | 'closedAt'>): boolean {
@@ -390,7 +428,8 @@ function groupUnavailableAfterStartup(
 ): Error {
   if (plan.cooling && failure instanceof Error) {
     const { code } = remoteAgentErrorInfo(failure);
-    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') return failure;
+    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED'
+      || code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED') return failure;
   }
   const error = providerGroupUnavailableError(plan);
   return failure instanceof Error && (failure.name === 'AgentStartupStoppedError' || failure.name === 'AgentNotAuthenticatedError')
@@ -825,6 +864,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
+  let processV8PressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
@@ -1174,9 +1214,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return guestIndexStaleTmpCleanup;
   }
 
-  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>): Promise<void> {
+  async function writeGuestIndexSnapshot(snapshot: Map<string, GuestSessionRecord>, guard?: () => void): Promise<void> {
     await writeAtomicJsonFile(guestIndexFile, JSON.stringify(Object.fromEntries(snapshot)), {
       activeTmpFiles: activeGuestIndexTmpFiles,
+      ...(guard ? { assertWritable: guard } : {}),
     });
     void ensureGuestIndexStaleTmpCleaned();
   }
@@ -1218,8 +1259,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   function persistGuestIndex(map: Map<string, GuestSessionRecord>, strict = false,
     updates?: ReadonlyMap<string, GuestSessionRecord | undefined>
-      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>)): Promise<void> {
-    if (!strict && updates === undefined) {
+      | ((current: Map<string, GuestSessionRecord>) => ReadonlyMap<string, GuestSessionRecord | undefined>),
+    guard?: () => void): Promise<void> {
+    if (!strict && !guard && updates === undefined) {
       if (pendingNonStrictGuestWrite?.map === map) return pendingNonStrictGuestWrite.promise;
       const batch = createDeferredNonStrictGuestWrite(map);
       pendingNonStrictGuestWrite = batch;
@@ -1227,26 +1269,53 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       return batch.promise;
     }
 
+    let guardRejected = false;
+    const guarded = guard
+      ? () => {
+        try {
+          guard();
+        } catch (error) {
+          guardRejected = true;
+          throw error;
+        }
+      }
+      : undefined;
+
     const commit = guestIndexWrite.then(async () => {
-      const pending = typeof updates === 'function' ? updates(map) : updates;
-      if (pending?.size === 0) return;
       const absorbed = pendingNonStrictGuestWrite?.map === map ? pendingNonStrictGuestWrite : null;
       if (absorbed) pendingNonStrictGuestWrite = null;
-      const next = pending ? new Map(map) : map;
-      if (pending) applyGuestIndexUpdates(next, pending);
       try {
-        await writeGuestIndexSnapshot(next);
+        guarded?.();
+        const pending = typeof updates === 'function' ? updates(map) : updates;
+        if (pending?.size === 0) {
+          if (absorbed) requeueNonStrictGuestWrite(absorbed);
+          return;
+        }
+        const next = pending ? new Map(map) : map;
+        if (pending) applyGuestIndexUpdates(next, pending);
+        await writeGuestIndexSnapshot(next, guarded);
         if (pending) applyGuestIndexUpdates(map, pending);
         absorbed?.resolve();
       } catch (error) {
-        if (absorbed) requeueNonStrictGuestWrite(absorbed);
+        if (guardRejected) {
+          absorbed?.resolve();
+          if (pendingNonStrictGuestWrite?.map === map) {
+            const deferred = pendingNonStrictGuestWrite;
+            pendingNonStrictGuestWrite = null;
+            deferred.resolve();
+          }
+        } else if (absorbed) {
+          requeueNonStrictGuestWrite(absorbed);
+        }
         throw error;
       }
     });
     guestIndexWrite = commit.catch((error) => {
       deps.log?.warn('remote agent guest session index write failed', { error: String(error) });
     });
-    return strict ? commit : guestIndexWrite;
+    if (strict) return commit;
+    if (guard) return commit.catch((error) => { if (guardRejected) throw error; });
+    return guestIndexWrite;
   }
 
   async function recordDirectGuestOwner(ownerDeviceId: string,
@@ -1397,6 +1466,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (runs.size === 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
+      processV8PressureActive = false;
       memoryReclaimInFlight.clear();
     }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
@@ -1552,7 +1622,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (reclaimMs <= 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
-    } else if (idleLocalCount > 0 || memoryPressureActive) {
+      processV8PressureActive = false;
+    } else if (idleLocalCount > 0 || memoryPressureActive || processV8PressureActive) {
       earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
       const evicted = new Set<Run>();
 
@@ -1588,44 +1659,62 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
         const cooldownElapsed = memoryReclaimInFlight.size === 0
           && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
-        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
+        const usesProcessV8Fallback = () => !deps.readMemory && process.platform === 'darwin';
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive || processV8PressureActive)) {
           const snapshot = memorySampler.sample(t);
+          let active = false;
+          let meta: Record<string, unknown> = {};
           if (snapshot) {
             const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
             memoryPressureActive = evaluation.active;
-            if (memoryPressureActive && pressureEligible.length > 0) {
-              let taken = 0;
-              for (const run of pressureEligible) {
-                if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
-                memoryReclaimInFlight.add(run);
-                if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
-                  availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
-                  totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
-                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
-                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
-                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
-                  ...(snapshot.compressedBytes !== undefined
-                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
-                    : {}),
-                }, (reclaimed) => {
-                  memoryReclaimInFlight.delete(run);
-                  if (reclaimed) {
-                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
-                    memorySampler.invalidate();
-                  }
-                })) {
-                  memoryReclaimInFlight.delete(run);
-                  continue;
+            if (usesProcessV8Fallback()) {
+              processV8PressureActive = memoryPressureActive
+                && evaluateV8HeapPressure(snapshot, processV8PressureActive, idleReclaimPolicy);
+            }
+            active = memoryPressureActive;
+            meta = {
+              ...(active ? pressureLogFields(snapshot, idleReclaimPolicy, evaluation.systemSources) : {}),
+              availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
+              totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
+              enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+              exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+              ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+              ...(snapshot.compressedBytes !== undefined
+                ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                : {}),
+            };
+          } else if (usesProcessV8Fallback()) {
+            const v8Sample = readValidProcessV8Pressure();
+            processV8PressureActive = v8Sample
+              ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
+              : false;
+            active = processV8PressureActive;
+            if (active && v8Sample) meta = pressureLogFields(v8Sample, idleReclaimPolicy);
+          }
+          if (active && pressureEligible.length > 0) {
+            let taken = 0;
+            for (const run of pressureEligible) {
+              if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+              memoryReclaimInFlight.add(run);
+              if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, meta, (reclaimed) => {
+                memoryReclaimInFlight.delete(run);
+                if (reclaimed) {
+                  lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                  memorySampler.invalidate();
                 }
-                evicted.add(run);
-                idleLocalCount -= 1;
-                taken += 1;
+              })) {
+                memoryReclaimInFlight.delete(run);
+                continue;
               }
+              evicted.add(run);
+              idleLocalCount -= 1;
+              taken += 1;
             }
           }
         }
       } else {
         memoryPressureActive = false;
+        processV8PressureActive = false;
       }
     }
     stopSweepIfIdle();
@@ -1660,17 +1749,29 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   const imagePreparation = new WeakMap<Run, Promise<void>>();
 
+  function stripRemoteImagePath(stream: { t?: string; event?: AgentEvent }): { t?: string; event?: AgentEvent } {
+    const data = stream.event?.data as Record<string, unknown> | null;
+    if (data?.kind !== 'generation') return stream;
+    const metadata = { ...data };
+    delete metadata.path;
+    return { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
+  }
+
   function append(run: Run, item: unknown, upstream?: GeneratedImageUpstream): void {
     let stream = item as { t?: string; event?: AgentEvent };
-    if (stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex') {
-      const data = stream.event.data as Record<string, unknown> | null;
+    const isCodexImage = stream.t === 'event' && stream.event?.type === 'image' && stream.event.source === 'codex';
+    if (isCodexImage) {
+      const data = stream.event!.data as Record<string, unknown> | null;
       if (data?.kind === 'generation') {
-        stream = { ...stream, event: { ...stream.event, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
+        stream = { ...stream, event: { ...stream.event!, data: { ...data, deliveryEpoch: run.imageDeliveryEpoch } } };
         item = stream;
       }
     }
-    const prepare = stream.t === 'event' && stream.event?.type === 'image'
-      && stream.event.source === 'codex' && deps.prepareImageEvent && run.hostSessionId;
+    const prepare = isCodexImage && Boolean(deps.prepareImageEvent && run.hostSessionId);
+    if (isCodexImage && !prepare) {
+      stream = stripRemoteImagePath(stream);
+      item = stream;
+    }
     const previous = imagePreparation.get(run);
     if (prepare || previous) {
       const pending = (previous ?? Promise.resolve()).then(async () => {
@@ -1679,12 +1780,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           try {
             next = { ...stream, event: await deps.prepareImageEvent!(run.hostSessionId!, stream.event!, upstream, run.acceptsImageDeliveryReceipts === true) };
           } catch {
-            const data = stream.event!.data as Record<string, unknown> | null;
-            if (data?.kind === 'generation') {
-              const metadata = { ...data };
-              delete metadata.path;
-              next = { ...stream, event: { ...stream.event!, data: { ...metadata, pathOrigin: 'remote-agent' } } };
-            }
+            next = stripRemoteImagePath(stream);
           }
         }
         if (deps.isOwnerCurrent(run.owner) && deps.isControllerAuthorized(run.controller)) appendPrepared(run, next);
@@ -1872,14 +1968,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let virtualParent = shadowDir;
     const mappedAncestors: string[] = [];
     const taskAncestors: string[] = [payload.workspace.workingDir];
+    const workspaceRoot = path.join(mirrorRoot, 'workspace');
+    const resolvedWorkspaceRoot = path.resolve(workspaceRoot);
     const mappedLevels = payload.virtualWorkspace ? workspaceSegments.length : MAX_ANCESTOR_LEVELS;
     for (let up = 1; up <= mappedLevels; up += 1) {
       const nextReal = foreignPath.dirname(realParent);
       if (nextReal === realParent) break;
       realParent = nextReal;
-      virtualParent = path.dirname(virtualParent);
-      mappedAncestors[up] = virtualParent;
       taskAncestors[up] = realParent;
+      const nextVirtual = path.dirname(virtualParent);
+      if (payload.virtualWorkspace && path.resolve(nextVirtual) === resolvedWorkspaceRoot) continue;
+      virtualParent = nextVirtual;
+      mappedAncestors[up] = virtualParent;
       pathAliases.push({ from: realParent, to: virtualParent });
     }
     const twinDir = payload.virtualWorkspace ? twinWorkspaceDir(shadowDir, mirrorRoot) : null;
@@ -1891,13 +1991,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       for (;;) {
         const nextTwin = path.dirname(twinParent);
         const nextReal = foreignPath.dirname(twinReal);
-        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
+        if (nextTwin === twinParent || nextTwin === resolvedMirrorRoot || nextTwin === resolvedWorkspaceRoot
+          || nextReal === twinReal || foreignPath.dirname(nextReal) === nextReal) break;
         twinParent = nextTwin;
         twinReal = nextReal;
       }
       twinMappedRoot = twinParent;
     }
-    const workspaceRoot = path.join(mirrorRoot, 'workspace');
     const twinTopSegment = twinDir ? path.relative(workspaceRoot, path.resolve(twinDir)).split(path.sep)[0] : '';
     const ancestorAbsence = payload.virtualWorkspace && payload.ancestorMarkers
       ? payload.ancestorMarkers.levels.flatMap(({ up, present }) => {
@@ -1948,6 +2048,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
       if (!inside(dir, mirrorRoot)) continue;
       await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
     }
@@ -1985,7 +2086,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const base = file.base === 'workspace' ? shadowDir : sessionRoot;
       const target = path.resolve(base, ...file.path.split('/'));
       const allowed = file.base === 'workspace'
-        ? inside(target, mirrorRoot)
+        ? payload.virtualWorkspace ? inside(target, virtualParent) : inside(target, mirrorRoot)
         : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
@@ -2135,11 +2236,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         forkWorkspacesFor(guestScopeOf(run.controller, run.relayKey), payload.options.resumeSessionId),
       );
       const workspaceScope = controllerDir(guestScopeOf(run.controller, run.relayKey));
-      const workspaceSegments = payload.options.resumeSessionId
+      const preferredSegments = payload.options.resumeSessionId
         ? await workspaceLayouts.read(workspaceScope, payload.options.resumeSessionId)
         : payload.acceptsWorkspaceNames
           ? newWorkspaceSegments(controllerDir(run.controller), payload.workspace.workingDir, payload.workspace.platform)
           : LEGACY_WORKSPACE_SEGMENTS;
+      const needsDeeperLayout = payload.virtualWorkspace && payload.options.resumeSessionId && run.kind === 'claude-code'
+        && payload.ancestorFiles.some((file) => (file.name === 'CLAUDE.md' || file.name === 'CLAUDE.local.md')
+          && file.up >= preferredSegments.length && file.up < LEGACY_WORKSPACE_SEGMENTS.length);
+      const workspaceSegments = needsDeeperLayout ? LEGACY_WORKSPACE_SEGMENTS : preferredSegments;
       run.workspaceSegments = payload.virtualWorkspace ? workspaceSegments : undefined;
       const previousMirrorRoots = run.forkWorkspaceIds.map((id) => path.join(shadowSessionRoot(run.controller, id), 'fs'));
       let guestHome: string | undefined;
@@ -2207,6 +2312,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      const configuredMcpServers = new Set(payload.mcpServers);
+      const hostToolsOnly = payload.options.localApplication?.hostToolsOnly === true;
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -2244,6 +2351,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, !startupComplete);
             if (replayed) return replayed;
+            if (!isClosingRun(run) && !signal.aborted) {
+              const localGet = localMcpGetResponse(request, configuredMcpServers, hostToolsOnly);
+              if (localGet) return localGet;
+            }
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
@@ -2485,6 +2596,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       run.terminalOwnership = new RemoteTurnTerminalOwnership();
+      if (needsDeeperLayout && payload.options.resumeSessionId) {
+        await workspaceLayouts.expand(workspaceScope, payload.options.resumeSessionId);
+      }
       const layoutSaved = run.workspaceSegments
         && workspaceLayouts.record(workspaceScope, [handle.id, handle.requestSessionId], run.workspaceSegments);
       if (run.trust === 'guest' || run.forkWorkspaceIds.length) {
@@ -3905,7 +4019,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const rawArgs = Array.isArray(raw) ? raw : [];
       const args = method === 'send' ? rawArgs : takeGroupNewRound(run, callId, method, rawArgs);
       const target = (handle as unknown as Record<string, unknown>)[method];
-      if (typeof target !== 'function') fail('REMOTE_AGENT_UNSUPPORTED', `${method} is not supported by this agent`);
+      if (typeof target !== 'function') {
+        fail(method === 'compactSession' ? 'UNSUPPORTED_CAPABILITY' : 'REMOTE_AGENT_UNSUPPORTED',
+          `${method} is not supported by this agent`);
+      }
       let callArgs: unknown[] = args;
       if (run.trust === 'guest') {
         if (method === 'setVendorOptions') callArgs = [sanitizeGuestVendorOptions(args[0])];
@@ -3926,7 +4043,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel')) {
+      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel' || method === 'compactSession')) {
         const opts = method === 'setModel' ? args[1] : undefined;
         const requested = opts && typeof opts === 'object' && !Array.isArray(opts) && 'providerId' in opts
           ? (opts as { providerId?: unknown }).providerId : run.providerId;
@@ -4085,6 +4202,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             applied = snapshotAppliedSelection(handle);
           }
           value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else if (method === 'compactSession' && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+          const assertCurrent = () => {
+            if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+              fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+            }
+            if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          };
+          const beforeDispatch = Object.assign(async () => assertCurrent(), { assertCurrent });
+          assertCurrent();
+          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch);
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
@@ -4239,10 +4366,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     directForgetId?: string,
     directCleanupEpoch?: number,
     requireComplete = false,
+    guard?: () => void,
   ): Promise<void> {
     const strict = requireComplete || directForgetId !== undefined;
+    guard?.();
     const owned = [...runs.values()].filter(runMatch);
     await Promise.all(owned.map((run) => finishRun(run, 'access-revoked', 'navigation')));
+    guard?.();
     await Promise.all(owned.map((run) => disposeRun(run)));
     const map = await loadGuestIndex();
     const records = [...map.entries()].filter(([, record]) => recordMatch(record));
@@ -4287,22 +4417,30 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       ...[...scopes].map((scope) => guestHomeFor(scope)),
       ...[...scopes].map((scope) => workspaceLayouts.forget(controllerDir(scope))),
     ];
-    await Promise.all(targets.map((target) => {
+    guard?.();
+    const removals = targets.map((target) => {
       const removal = fsp.rm(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       return strict ? removal : removal.catch(() => undefined);
-    }));
+    });
+    if (guard) {
+      const failed = (await Promise.allSettled(removals)).find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    } else {
+      await Promise.all(removals);
+    }
+    guard?.();
     if (!records.length) return;
-    let forgets = false;
-    for (const [, record] of records) {
+    const forgetDevices = new Map<string, string[]>();
+    for (const [digest, record] of records) {
       const devices = new Set([
         ...Object.values(record.members ?? {}).map((member) => member.agentDeviceId),
         ...(record.relayDevices ?? []),
         ...(record.forgetPending ?? []),
       ]);
       if (!devices.size || !deps.groupRelay) continue;
-      record.forgetPending = [...devices];
-      forgets = true;
+      forgetDevices.set(digest, [...devices]);
     }
+    const forgets = forgetDevices.size > 0;
     if (strict && !deps.purgeHostedTranscripts) {
       fail('REMOTE_AGENT_INVALID', 'direct guest transcript cleanup is unavailable');
     }
@@ -4314,21 +4452,36 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     } catch (error) {
       deps.log?.warn('remote agent transcript purge failed', { error: String(error) });
       if (strict) throw error;
+      guard?.();
       if (forgets) {
-        await persistGuestIndex(map);
+        if (guard) {
+          const forgetUpdates = new Map<string, GuestSessionRecord>();
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) forgetUpdates.set(digest, { ...record, forgetPending: devices });
+          }
+          await persistGuestIndex(map, false, forgetUpdates, guard);
+        } else {
+          for (const [digest, record] of records) {
+            const devices = forgetDevices.get(digest);
+            if (devices) record.forgetPending = devices;
+          }
+          await persistGuestIndex(map);
+        }
         void retryPendingForgets();
       }
       return;
     }
     const updates = new Map<string, GuestSessionRecord | undefined>();
     for (const [digest, record] of records) {
-      if (record.forgetPending?.length) {
+      const pendingDevices = forgetDevices.get(digest);
+      if (pendingDevices?.length) {
         updates.set(digest, {
           controller: record.controller,
           ...(record.relay ? { relay: record.relay } : {}),
           hostSessionIds: [],
           nativeIds: [],
-          forgetPending: record.forgetPending,
+          forgetPending: pendingDevices,
         });
       } else if (directForgetId && record.directOwnerDeviceId && !record.relay) {
         updates.set(digest, { controller: record.controller, hostSessionIds: [], nativeIds: [],
@@ -4340,8 +4493,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         updates.set(digest, undefined);
       }
     }
-    if (!strict) applyGuestIndexUpdates(map, updates);
-    await persistGuestIndex(map, strict, strict ? updates : undefined);
+    guard?.();
+    const useCopy = strict || Boolean(guard);
+    if (!useCopy) applyGuestIndexUpdates(map, updates);
+    await persistGuestIndex(map, strict, useCopy ? updates : undefined, guard);
     if (requireComplete && forgets) {
       void retryPendingForgets();
       throw new Error('Provider share relay cleanup is still pending');
@@ -5781,9 +5936,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         .filter((run) => run.reshareKey === reshareKey && match(run.controller))
         .map((run) => finishRun(run, 'access-revoked', 'navigation')));
     },
-    async purgeControllers(match: (controller: string) => boolean, requireComplete = false): Promise<void> {
+    async purgeControllers(match: (controller: string) => boolean, requireComplete = false, guard?: () => void): Promise<void> {
       await purgeGuests((run) => match(run.controller), (record) => match(record.controller), true,
-        undefined, undefined, requireComplete);
+        undefined, undefined, requireComplete, guard);
     },
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);

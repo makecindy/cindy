@@ -318,7 +318,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const senderBotId = plugin ? undefined : optionalBoundedId(sender.botId, 128);
   const senderBotName = senderBotId ? sanitizeSourceName(sender.botName) : undefined;
   const senderGroupId = plugin || senderBotId ? undefined : optionalBoundedId(sender.groupId, 128);
-  const senderGroupName = senderGroupId ? sanitizeSourceName(sender.groupName) : undefined;
+  const senderGroupName = senderGroupId || senderBotId ? sanitizeSourceName(sender.groupName) : undefined;
   return {
     plugin,
     senderPluginId,
@@ -879,6 +879,7 @@ async function handleRemoteSessionControlAction(
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
           ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           ...(parsed.senderReplyUnavailable ? { replyUnavailable: true } : {}),
+          ...(parsed.senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {

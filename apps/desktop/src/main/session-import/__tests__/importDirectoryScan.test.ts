@@ -150,7 +150,7 @@ it('retries timed-out Windows directories when a forced scan joins an in-flight 
   expect((await scanImportSources(true)).candidates.map(c => c.missingDir)).toEqual([false]);
 });
 
-it('keeps late Windows probes unconfirmed until a rescan verifies the directory', async () => {
+it('caches unconfirmed Windows directories until a rescan verifies them despite late replies', async () => {
   vi.useFakeTimers();
   const slow = 'Z:\\projects\\slow';
   const gone = 'Z:\\projects\\gone';
@@ -172,9 +172,14 @@ it('keeps late Windows probes unconfirmed until a rescan verifies the directory'
     await vi.runAllTimersAsync();
     return (await pending).candidates.map(c => [c.id, c.missingDir]);
   };
-  expect(await scan(false)).toEqual([[slow, null], [gone, true]]);
+  const initial = await scan(false);
+  expect(initial).toEqual([[slow, null], [gone, true]]);
+  expect(await scan(false)).toEqual(initial);
+  expect(delays).toHaveLength(2);
   expect(await scan(true)).toEqual([[slow, null], [gone, true]]);
-  expect(await scan(true)).toEqual([[slow, false], [gone, true]]);
+  const recovered = await scan(true);
+  expect(recovered).toEqual([[slow, false], [gone, true]]);
+  expect(await scan(false)).toEqual(recovered);
 });
 
 it('retains confirmed existence when Git lookup stalls and gives an unresolved forced probe a bounded second deadline', async () => {

@@ -8,6 +8,7 @@ import {
   type ProviderShareInvitationIntent,
 } from '@cindy/device-link';
 import {
+  createProviderShareGuestRemoteStatuses,
   createProviderShareGuestRequests,
   isProviderShareGuestRequestAction,
   parseProviderShareGuestRequestCommand,
@@ -40,6 +41,37 @@ export interface ProviderShareGuestLocalPort {
 }
 
 export type ProviderShareGuestLocal = (registration: DocumentRegistration, action: string) => ProviderShareGuestLocalPort | undefined;
+
+export type ProviderShareGuestReceiveLocal = (controller: string) => ProviderShareGuestLocal;
+
+export type ProviderShareGuestLocalPorts = ProviderShareGuestLocal & { readonly receive: ProviderShareGuestReceiveLocal };
+
+export const PROVIDER_SHARE_GUEST_RECEIVE_LOCAL_NOTES = {
+  shared: '远端邀请状态表每个来宾本地工厂一份，按来宾会话的 pending 表分开；本机来宾命令和远端接收的每次调用都用它，所以按请求新建的申请 Core 之间不丢状态，后台轮询结清、本机撤回都写回同一张表；换号或重启后 pending 表换了，旧状态自然查不到。',
+  perCall: '每次远端接收各自组装一份请求来源，guard 只用本次调用的检查；后台轮询照旧只用后台检查和当时在用的网络，不沿用任何一次调用的写权、文档或租约。',
+  operations: 'status、不写入的 preview 是只读，直接回结果；accept 和会写保险库的 preview 走一次性 commit，同一份准备只能提交一次。',
+  errors: '输入校验与桌面一致报 INVALID_PARAMS；本机缺来宾运行时、分享服务或申请更新时一律裁剪为 SHARE_UNAVAILABLE，不透出本机缺什么；其余错误按桌面 receiveRemote 映射。',
+} as const;
+
+type ReceiveInput =
+  | { readonly operation: 'status'; readonly requestId: string }
+  | { readonly operation: 'preview' | 'accept'; readonly link: string };
+
+function receiveInput(raw: Readonly<Record<string, unknown>>): ReceiveInput {
+  const { operation, link, requestId } = raw;
+  if (operation === 'status') {
+    if (typeof requestId !== 'string' || !requestId || requestId.length > 128) throwIpcError('INVALID_PARAMS', 'Invalid share request');
+    return { operation, requestId };
+  }
+  if ((operation !== 'preview' && operation !== 'accept') || typeof link !== 'string' || !link.trim() || link.length > 8192) {
+    throwIpcError('INVALID_PARAMS', 'Invalid share invitation');
+  }
+  return { operation, link };
+}
+
+function receiveUnavailable(): never {
+  throwIpcError('SHARE_UNAVAILABLE', 'Could not receive provider share');
+}
 
 export interface ProviderShareGuestLocalNetwork {
   endpoint(): string;
@@ -156,7 +188,9 @@ function notCrossRegion(): never {
   unsupported('Provider shares from another Cindy region are not available on this computer yet');
 }
 
-export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSources): ProviderShareGuestLocal {
+export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSources): ProviderShareGuestLocalPorts {
+  const remoteStatuses = createProviderShareGuestRemoteStatuses();
+
   function requirements(command: ProviderShareGuestRequestCommand) {
     const received = sources.receivedShares() ?? unavailable('Received provider shares are unavailable on this computer');
     const requests = received.requests();
@@ -391,12 +425,56 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       },
       findReceivedShare: shareId => { runtime(); return requests.find(shareId); },
       directoryRegion: share => requests.directoryRegion(share),
+      remoteStatuses,
       ...(sources.pollMs !== undefined ? { pollMs: sources.pollMs } : {}),
       ...(sources.warn ? { warn: sources.warn } : {}),
     };
   }
 
-  return (registration, action) => {
+  function receiveRequirements(input: ReceiveInput) {
+    try {
+      if (input.operation !== 'status') return requirements({ action: input.operation === 'accept' ? 'send-request' : 'preview', link: input.link });
+      const received = sources.receivedShares() ?? receiveUnavailable();
+      return { received, requests: received.requests(), network: null, agentNet: null, prefs: null, cross: null };
+    } catch {
+      return receiveUnavailable();
+    }
+  }
+
+  const receive: ProviderShareGuestReceiveLocal = controller => (registration, action) => {
+    if (action !== 'receive-share') return undefined;
+    return {
+      registration,
+      assertCurrent: () => sources.assertCurrent(),
+      async prepare(raw, scope): Promise<Prepared> {
+        if (raw.action !== 'receive-share') throwIpcError('INVALID_PARAMS', 'Unknown command');
+        scope.assertCurrent();
+        const input = receiveInput(raw);
+        const { received, requests, network, agentNet, prefs, cross } = receiveRequirements(input);
+        const run = (guard: () => void) => createProviderShareGuestRequests(
+          guestSources(received, requests, network, agentNet, prefs, cross, guard),
+        ).receiveRemote(input, controller, guard);
+        const writes = input.operation === 'accept' || (input.operation === 'preview' && !!network && previewWrites(input.link, network));
+        if (!writes) {
+          const read = () => scope.assertCurrent();
+          const result = await run(read);
+          scope.assertCurrent();
+          return { result };
+        }
+        let consumed = false;
+        return {
+          async commit(check) {
+            if (consumed) throwIpcError('PRECONDITION_FAILED', 'Share request already used');
+            consumed = true;
+            check();
+            return run(check);
+          },
+        };
+      },
+    };
+  };
+
+  const local: ProviderShareGuestLocal = (registration, action) => {
     if (!isProviderShareGuestRequestAction(action)) return undefined;
     return {
       registration,
@@ -422,4 +500,6 @@ export function createProviderShareGuestLocal(sources: ProviderShareGuestLocalSo
       },
     };
   };
+
+  return Object.assign(local, { receive });
 }

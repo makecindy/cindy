@@ -47,14 +47,21 @@ export interface ProjectToolPorts {
     sessionId: string | undefined,
     operation: (assertCurrent: () => Promise<void>, assertCurrentSync: () => void) => Promise<T>,
   ): Promise<T>;
-  invokeRemote(
+  invokeRemote?: (
     deviceId: string,
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void },
-  ): Promise<InvokeResultPayload>;
+  ) => Promise<InvokeResultPayload>;
   local?: Partial<typeof defaultLocal>;
 }
+
+const initiatorUnsupported = () => ({
+  ok: false as const,
+  errorCode: 'REMOTE_UNSUPPORTED',
+  message:
+    '当前宿主尚不支持作为发起端操作其它电脑上的项目（目标电脑在线也一样）；重连或升级目标电脑均无效。',
+});
 
 export function createProjectToolCallbacks(
   deps: ProjectToolPorts,
@@ -72,7 +79,7 @@ export function createProjectToolCallbacks(
   const guardedRemote = (assertCurrent: () => Promise<void>, preSend: () => void) =>
     async (device: string, channel: string, args: unknown[]) => {
       await assertCurrent();
-      return deps.invokeRemote(device, channel, args, { preSend });
+      return deps.invokeRemote!(device, channel, args, { preSend });
     };
   const withProjectWriteAccess = <T>(
     sessionId: string | undefined,
@@ -108,6 +115,7 @@ export function createProjectToolCallbacks(
             await assertCurrent();
             return result;
           }
+          if (!deps.invokeRemote) return initiatorUnsupported();
           const read = await guardedRemote(assertCurrent, assertCurrentSync)(device, 'sidebar-settings:get-project-aliases', []);
           if (!read.ok)
             return { ok: false as const, errorCode: read.error.code, message: read.error.message };
@@ -167,6 +175,7 @@ export function createProjectToolCallbacks(
       });
     },
     projectManagement: {
+      ...(deps.invokeRemote ? {} : { crossDeviceAvailable: false }),
       readInfo: async ({ callerSessionId, device, projectKey }) => {
         if (callerSessionId && isSessionSharedTaskActive(callerSessionId))
           return {
@@ -175,8 +184,10 @@ export function createProjectToolCallbacks(
             message: 'Not available in a shared task',
           };
         return deps.withAccountDataAccess(callerSessionId, async (assertCurrent, assertCurrentSync) => {
+          const local = !device || device === 'local' || device === getDeviceId();
+          if (!local && !deps.invokeRemote) return initiatorUnsupported();
           const response =
-            !device || device === 'local' || device === getDeviceId()
+            local
               ? await readProjectInfo()
               : await guardedRemote(assertCurrent, assertCurrentSync)(device, 'sidebar-settings:get-project-aliases', [])
                   .then((result) => {
@@ -233,6 +244,7 @@ export function createProjectToolCallbacks(
             await assertCurrent();
             return { ok: true as const, icon };
           }
+          if (!deps.invokeRemote) return initiatorUnsupported();
           const response = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
             'sidebar-settings:get-project-auto-icon',
@@ -269,6 +281,7 @@ export function createProjectToolCallbacks(
               },
             );
           } else {
+            if (!deps.invokeRemote) return initiatorUnsupported();
             const response = await guardedRemote(assertCurrent, assertCurrentSync)(
               device,
               'sidebar-settings:get-project-aliases',
@@ -367,6 +380,7 @@ export function createProjectToolCallbacks(
             message: 'Not available in a shared task',
           };
         return deps.withAccountDataAccess(options.callerSessionId, async (assertCurrent, assertCurrentSync) => {
+          if (!deps.invokeRemote) return initiatorUnsupported();
           const support = await guardedRemote(assertCurrent, assertCurrentSync)(
             device,
             'maker:session:handoff',

@@ -659,7 +659,11 @@ export async function persistSubagentTaskUpdate(
       mergeUnique(aliases, providerRunIds, MAX_INDEXED_ALIAS_COUNT),
       now,
     );
-    await db.update(subagentRuns).set(values).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
+    await db.update(subagentRuns).set({
+      ...values,
+      startedAt: undefined,
+      parentToolUseId: parentToolUseId === existing.parentToolUseId ? undefined : parentToolUseId,
+    }).where(and(eq(subagentRuns.id, existing.id), isNull(subagentRuns.deletedAt)));
     if (update.provider === 'acp' || update.provider === 'codex') await persistSubagentTranscript(existing.id, (data as Record<string, unknown>).subagentTranscript, providerRunIds);
     return { runId: existing.id, created: false, firstForSession: false };
   }

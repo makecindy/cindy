@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { extractUsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
-import { ErrorBanner, type ErrorRecoverySwitchOffer } from './ErrorBanner';
+import { ErrorBanner, type ErrorRecoverySwitchOffer, type PendingModelSwitch } from './ErrorBanner';
 import { errorReasonI18nKey, isInputLimitGuidance } from './errorReasonI18n';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -69,6 +69,8 @@ export function InterruptedTurnBanner({
 export const ERROR_TAIL_RETRY_TOKEN = '__xdt_error_tail_continue__';
 
 export function ErrorTailErrorBanner({
+  failureId,
+  pendingModelSwitch,
   onReselectFailedModel,
   onSwitchModelAndRetry,
   modelSwitchedSinceRefusal,
@@ -109,6 +111,8 @@ export function ErrorTailErrorBanner({
   style,
 }: {
   errorText: string;
+  failureId?: string;
+  pendingModelSwitch?: PendingModelSwitch | null;
   onReselectFailedModel?: () => void;
   onSwitchModelAndRetry?: () => void;
   modelSwitchedSinceRefusal?: boolean;
@@ -147,6 +151,7 @@ export function ErrorTailErrorBanner({
   className?: string;
   style?: React.CSSProperties;
 }) {
+  const errorKey = errorReasonI18nKey(errorReason, errorText);
   const usageLimitRecovery = useMemo(() => {
     const parsedCreatedAt =
       typeof errorCreatedAt === 'number'
@@ -174,6 +179,8 @@ export function ErrorTailErrorBanner({
       modelGroupSwitch={modelGroupSwitch}
       providerGroupSwitch={providerGroupSwitch}
       error={errorText}
+      failureId={failureId}
+      pendingModelSwitch={pendingModelSwitch}
       savedInterruptedReply={savedInterruptedReply}
       retryAsContinuation
       errorReason={errorReason}
@@ -181,7 +188,8 @@ export function ErrorTailErrorBanner({
       toolLoop={toolLoop}
       outputLimit={outputLimit}
       actionRequired={actionRequired}
-      retryText={isInputLimitGuidance(errorReasonI18nKey(errorReason, errorText)) ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      retryText={isInputLimitGuidance(errorKey) ? undefined : ERROR_TAIL_RETRY_TOKEN}
+      onContinueAfterError={errorKey === 'chat.errorBanner.acpInlineMediaLimit' ? async () => onContinue() : undefined}
       onRetry={() => void onContinue()}
       onCompactAndRecover={onCompactAndRecover}
       onCancel={onDismiss}

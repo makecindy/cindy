@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useSyncExternalStore } from 'react';
+import { Activity, useSyncExternalStore } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { GhostCardPreview, GhostToolCard, MailCardEditor } from '../GhostToolCard';
@@ -26,6 +26,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: labels.t, i18n: { language: 'zh-CN' } }),
 }));
 vi.mock('@/cindy-brain/useGhostCardThemeVars', () => ({ useGhostCardThemeVars: () => themeVarsState.value }));
+vi.mock('@/lib/mediaPlaybackBus', () => ({ registerMedia: () => () => undefined }));
+vi.mock('@/components/ui/media-scrubber', () => ({ MediaScrubber: () => null }));
 vi.mock('@/cindy-brain/useInstalledGhosts', () => ({
   useInstalledGhosts: () => [{
     instanceKey: 'xd-sites',
@@ -751,6 +753,52 @@ it.each(['done', 'rejected', 'unconfirmed', 'disabled-after-refusal'] as const)(
   expect(button('save').hasAttribute('aria-disabled')).toBe(false);
 });
 
+it.each(['send', 'now'] as const)('restores a pending mail %s when another view clicks it', async action => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const error = vi.spyOn(toast, 'error').mockReturnValue('');
+  const callId = 'shared-mail-card';
+  const info = { ghostId: 'xd-sites', sessionId: 'shared-mail-task' };
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key: '70000000-0000-0000-0000-000000000000',
+    from: 'sender@example.test',
+    fields: ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name === 'body' ? 'Hello' : '' })),
+    attachments: [], state: action === 'now' ? 'sending' : 'draft', status: 'Synced to Gmail', sendLabel: 'Send', sendingLabel: 'Sending…', deleteLabel: 'Delete draft', fromLabel: 'From',
+    ...(action === 'now' ? { pendingSend: { deadline: Date.now() + 60_000, label: '{seconds} 秒后发送', cancelLabel: '撤销', sendNowLabel: 'Send now' } } : {}),
+  };
+  const html = renderMailCard(mail);
+  const sendToGhost = vi.fn();
+  const pending = new CardActionPendingTracker({
+    now: Date.now, newClickId: () => 'mailclick1',
+    setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    onChange: () => {},
+  });
+  const dispatcher = new GhostCardActionDispatcher({
+    resolveLiveInfo: () => info, resolvePersistedCard: async () => ({ ...info, html }),
+    reopenForAction: vi.fn(), getGhost: () => ({ enabled: true, manifest: { card: {}, mail: true } } as InstalledGhost),
+    isRunning: () => true, wake: async () => {}, sendToGhost, pending,
+  });
+  const dispatchCardAction = vi.fn(async (id: string, actionId: string, prompt?: string, fields?: Record<string, string>) =>
+    localCardActionReply(await dispatcher.dispatch(id, actionId, prompt, undefined, fields)));
+  vi.stubGlobal('electronAPI', { ghosts: { ...hostReports, dispatchCardAction, getCardPendingSnapshot: async () => pending.snapshot() } });
+  onTestFinished(() => { pending.clear(); error.mockRestore(); vi.useRealTimers(); });
+  const mailAction = action === 'send' ? `mail:send:${mail.key}` : `mail:now:${mail.key}`;
+  const fields = Object.fromEntries(mail.fields.map(f => [f.name, f.value]));
+  expect(await dispatcher.dispatch(callId, mailAction, undefined, undefined, fields)).toEqual({ ok: true });
+  render(<GhostToolCard {...info} callId={callId} toolName="demo" toolInput={{}} height={120} running={false} html={html} />);
+  const frame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  const doc = frame.contentDocument!;
+  doc.open(); doc.write(frame.srcdoc); doc.close();
+  fireEvent.load(frame);
+  const button = () => doc.querySelector<HTMLButtonElement>(`[data-ghost-action="${mailAction}"]`)!;
+  await act(async () => { fireEvent.click(button()); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
+  expect(button().textContent).toBe('Sending…');
+  expect(button().getAttribute('aria-disabled')).toBe('true');
+});
+
 it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate from a %s action in another window', async phase => {
   const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
   const draft = '  details to keep  ';
@@ -788,6 +836,58 @@ it.each(['pending', 'slow', 'idle'] as const)('keeps an unsent prompt separate f
   expect(dispatchCardAction).toHaveBeenCalledTimes(2);
   expect(sendToGhost).toHaveBeenCalledTimes(locked ? 2 : 1);
   expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it('keeps an unsent prompt while an enabled plugin has another action pending', async () => {
+  const { host, info, callId, pending, dispatcher, dispatchCardAction, sendToGhost, button, error } = renderSharedCard(false, true);
+  const draft = '  details to keep  ';
+  const input = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Details');
+  const submit = () => screen.getByRole<HTMLButtonElement>('button', { name: 'chat.mivoAction.promptSend' });
+  fireEvent.click(button('other'));
+  fireEvent.change(input(), { target: { value: draft } });
+  host.publish = true;
+  await act(async () => { expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true }); });
+  expect(pending.view(callId)).toMatchObject({ clickId: 'sharedclick1', phase: 'pending' });
+  await act(async () => { fireEvent.click(submit()); });
+  expect(error).not.toHaveBeenCalled();
+  expect(dispatchCardAction).toHaveBeenCalledTimes(1);
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(input().value).toBe(draft);
+  expect(submit().disabled).toBe(true);
+  expect(button('save').textContent).toBe('Saving…');
+  expect(button('other').textContent).toBe('Start');
+  act(() => { pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' }); });
+  expect(submit().disabled).toBe(false);
+  await act(async () => { fireEvent.click(submit()); });
+  expect(dispatchCardAction).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: draft.trim() }));
+  expect(screen.queryByPlaceholderText('Details')).toBeNull();
+});
+
+it.each(['done', 'snapshot failure', 'delivery failure'] as const)('keeps a refused local prompt without a visible lock after %s', async scenario => {
+  const { info, callId, pending, dispatcher, getCardPendingSnapshot, button, error, sendToGhost } = renderSharedCard(false, true);
+  fireEvent.click(button('other'));
+  const input = screen.getByPlaceholderText('Details');
+  fireEvent.change(input, { target: { value: 'keep me' } });
+  if (scenario === 'delivery failure') {
+    sendToGhost.mockImplementationOnce(() => { throw new Error('delivery failed'); });
+  } else {
+    expect(await dispatcher.dispatch(callId, 'save')).toEqual({ ok: true });
+    getCardPendingSnapshot.mockImplementationOnce(async () => {
+      pending.acknowledge(info.ghostId, { clickId: 'sharedclick1', status: 'done' });
+      if (scenario === 'snapshot failure') throw new Error('snapshot unavailable');
+      return pending.snapshot();
+    });
+  }
+  await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+  expect(error).toHaveBeenCalledExactlyOnceWith('chat.ghostCall.actionNotSent');
+  expect(sendToGhost).toHaveBeenCalledTimes(1);
+  expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Details').value).toBe('keep me');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'chat.mivoAction.promptSend' })); });
+  expect(sendToGhost).toHaveBeenCalledTimes(2);
+  expect(sendToGhost).toHaveBeenLastCalledWith(info.ghostId, expect.objectContaining({ actionId: 'other', prompt: 'keep me' }));
   expect(screen.queryByPlaceholderText('Details')).toBeNull();
 });
 
@@ -1442,6 +1542,21 @@ it.each((['same', 'next', 'unmounted', 'round trip'] as const).flatMap(boundary 
   expect(card.error.mock.calls.flat()).toEqual(same && outcome === 'refused' ? ['chat.ghostCall.attachmentNotAdded'] : []);
 });
 
+it('keeps a cancelled remote attachment during a renewal successful and unblocked', async () => {
+  const upload = Promise.withResolvers<{ ok: boolean; attachment: { url: string; name: string } | null }>();
+  const card = renderWaitingCard('mail', true, () => upload.promise);
+  card.saving.resolve(true);
+  const { rendered } = await card.open();
+  await clickAttach();
+  expect(card.actions).toEqual([['pick', undefined]]);
+  act(() => setDataOwnerGeneration('first'));
+  await settle(() => upload.resolve({ ok: true, attachment: null }));
+  expect(rendered.getByLabelText('body')).toBeTruthy();
+  expect(card.actions).toEqual([['pick', undefined]]);
+  expect(card.error).not.toHaveBeenCalled();
+  expect(pendingGhostCardFormDelivery(card.sessionId)).toBeUndefined();
+});
+
 it.each((['same', 'next', 'unmounted', 'round trip'] as const))('reports a refused attachment only to the owner who asked: %s', async boundary => {
   const card = renderWaitingCard('mail', false, async () => pickedAttachment);
   const { rendered } = await card.open();
@@ -1620,4 +1735,88 @@ it.each(['next', 'first'] as const)('counts another form\'s failed edit only for
   await settle(() => {});
   expect(card.actions.slice(1)).toEqual([[card.editAction, 'Mine'], ...(account === 'next' ? [[card.submitAction, 'Mine']] : [])]);
   expect(card.error.mock.calls.flat()).toEqual(account === 'next' ? [] : ['chat.ghostCall.actionNotSent']);
+});
+
+it('rebinds iframe audio after a retained GhostToolCard returns from a non-retained session', async () => {
+  const url = 'cindy-media://fixture/retained-audio.wav';
+  const created: Array<{ src: string; play: ReturnType<typeof vi.fn> }> = [];
+  class FakeAudio extends EventTarget {
+    src = '';
+    paused = true;
+    currentTime = 0;
+    duration = 0;
+    preload = '';
+    play = vi.fn(() => {
+      this.paused = false;
+      this.dispatchEvent(new Event('play'));
+      return Promise.resolve();
+    });
+    pause = vi.fn(() => {
+      this.paused = true;
+      this.dispatchEvent(new Event('pause'));
+    });
+    load = vi.fn();
+    removeAttribute = vi.fn((name: string) => {
+      if (name === 'src') this.src = '';
+    });
+
+    constructor() {
+      super();
+      created.push(this);
+    }
+  }
+  vi.stubGlobal('Audio', FakeAudio);
+
+  const props = {
+    callId: 'retained-audio-card',
+    sessionId: 'session-a',
+    ghostId: 'xd-sites',
+    toolName: 'demo',
+    toolInput: {},
+    height: 80,
+    running: false,
+    html: `<div data-ghost-audio="${url}"></div><div data-ghost-audio="${url}"></div>`,
+  };
+  const view = render(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  const frame = view.container.querySelector('iframe')!;
+  const doc = frame.contentDocument!;
+  await measureCard(frame, () => 80);
+  await act(async () => { fireEvent.load(frame); });
+  expect(created).toHaveLength(1);
+  expect(created[0].src).toBe(url);
+
+  await act(async () => {
+    view.rerender(
+      <>
+        <Activity mode="hidden"><GhostToolCard {...props} /></Activity>
+        <Activity mode="visible"><div data-testid="remote-session" /></Activity>
+      </>,
+    );
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  expect(frame.isConnected).toBe(true);
+  expect(created[0].src).toBe('');
+  expect([...doc.querySelectorAll<HTMLElement>('[data-ghost-audio]')]
+    .map((slot) => slot.dataset.xdtAudioBridged)).toEqual([undefined, undefined]);
+
+  view.rerender(
+    <>
+      <Activity mode="visible"><GhostToolCard {...props} /></Activity>
+      <Activity mode="hidden"><div data-testid="remote-session" /></Activity>
+    </>,
+  );
+  expect(view.container.querySelector('iframe')).toBe(frame);
+  expect(frame.contentDocument).toBe(doc);
+  expect(created).toHaveLength(2);
+  expect(created[1].src).toBe(url);
+  const play = doc.querySelector<HTMLButtonElement>('[data-x-play]');
+  expect(play).not.toBeNull();
+  await act(async () => { play!.click(); });
+  expect(created).toHaveLength(2);
+  expect(created[1].play).toHaveBeenCalledTimes(1);
 });

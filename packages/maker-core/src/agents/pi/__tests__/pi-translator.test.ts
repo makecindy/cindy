@@ -895,6 +895,67 @@ describe('pi translator', () => {
     },
   );
 
+  it.each([
+    ['chat', '400: ', true],
+    ['messages', '400 ', true],
+    ['responses', 'opencode-go API error (400): ', true],
+    ['nested responses', 'opencode-go API error (400): ', true],
+    ['pending', 'opencode-go API error (400): ', true],
+    ['wrong provider', 'other API error (400): ', false],
+    ['wrong provider status', 'opencode-go API error (403): ', false],
+    ['wrong status', '403: ', false],
+    ['wrong error type', '400: ', false],
+    ['wrong message', '400: ', false],
+    ['malformed', '400: ', false],
+  ] as const)(
+    'keeps native progress and exposes only confirmed OpenCode Go guidance (%s)',
+    (shape, prefix, confirmed) => {
+      const ctx = createPiTranslateContext(noopLogger);
+      const { queue, events } = makeQueue();
+      const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+      const error = {
+        type: shape === 'wrong error type' ? 'permission_error' : 'invalid_request_error',
+        message: shape === 'wrong message' ? 'Upstream request failed: some other 400' :
+          'Upstream request failed: ' + guidance + ' Authorization: Bearer synthetic-fixture-marker',
+      };
+      const body = shape === 'messages' || shape === 'nested responses' ? { type: 'error', error } : error;
+      const errorMessage = prefix + (shape === 'malformed' ? '{' : JSON.stringify(body));
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      if (shape === 'pending') {
+        translatePiEvent(ev({
+          type: 'message_end',
+          message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: prefix + JSON.stringify({
+            type: 'invalid_request_error', message: 'Upstream request failed: ' + guidance,
+          }) },
+        }), queue, ctx);
+      }
+      for (const attempt of [1, 2]) {
+        translatePiEvent(ev({
+          type: 'auto_retry_start', attempt, maxAttempts: 6,
+          ...(shape === 'pending' ? {} : { errorMessage }),
+        }), queue, ctx);
+        const progress = events.filter(event => event.type === 'error');
+        expect(progress).toHaveLength(attempt);
+        const data = progress.at(-1)?.data;
+        expect(data).toMatchObject({ isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6 });
+        if (confirmed) {
+          expect(data).toEqual({
+            message: JSON.stringify({ message: guidance }), errorStatus: 400,
+            isTerminal: false, willRetry: true, retryAttempt: attempt, maxRetries: 6,
+          });
+        } else {
+          expect(data).not.toHaveProperty('message', JSON.stringify({ message: guidance }));
+        }
+      }
+      expect(events.some(event => event.type === 'done')).toBe(false);
+      translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      expect(events.filter(event => event.type === 'done')).toEqual([
+        expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) }),
+      ]);
+    },
+  );
+
   it('drops a pending provider error when Pi auto-retry succeeds', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1486,6 +1547,25 @@ describe('pi translator', () => {
       .not.toHaveProperty('silentStop');
   });
 
+  it.each([false, true])('reports local window rejection once unless the user stopped (stop: %s)', stopped => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.requestWindowExceeded = true;
+    if (stopped) markPiHostAbortRequested(ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'Request aborted' },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(stopped ? 0 : 1);
+    if (!stopped) expect(errors[0]?.data).toMatchObject({ reason: 'context-overflow', isTerminal: true });
+    expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: stopped ? 'cancelled' : 'failed' });
+    expect(ctx.requestWindowExceeded).toBe(false);
+  });
+
   it('tags a terminal xAI prompt-length error as context-overflow', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1822,6 +1902,19 @@ describe('pi translator', () => {
         segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
       },
     });
+  });
+
+  it('marks a valid zero from idle manual compaction as authoritative', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      ctx.contextTokens = 180_000;
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'manual' }), queue, ctx);
+      translatePiEvent(ev({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: 0 } }), queue, ctx);
+      expect(events.filter(event => event.type === 'status').at(-1)).toMatchObject({
+        turnScope: 'background', data: { isRunning: false, status: 'Done', contextTokens: 0, contextSnapshotAuthoritative: true },
+      });
+    } finally { disposePiTranslateContext(ctx); }
   });
 
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
@@ -4223,6 +4316,148 @@ describe('Pi request dispatch timestamps', () => {
       expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
     } finally {
       disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('carries structured and Chinese retry reset times on auto_retry_start', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', retryAfter: 90,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 2, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', resets_at: 1769253600,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，明天北京时间 18:58 后可重试',
+      }), queue, ctx);
+      const retries = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(retries).toEqual([
+        expect.objectContaining({
+          isTerminal: false, willRetry: true, errorStatus: 429,
+          usageResetAt: Date.parse('2026-01-24T10:01:30.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T11:20:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-25T10:58:00.000Z'),
+        }),
+      ]);
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 429: 请求过于频繁，18:58 前不再请求', {}],
+    ['HTTP 429: 请求过于频繁，明天（北京时间）：18:58 后可重试（UTC）', {}],
+    ['HTTP 429: 请求过于频繁，18:58 后可重试（CST）', {}],
+    ['HTTP 429: 请求过于频繁，今天北京时间 17:58 后可重试', {}],
+    ['HTTP 429 Too Many Requests', { resetAt: '2026-01-24T18:58:00' }],
+    ['HTTP 529 overloaded_error', { retryAfter: 90 }],
+    ['HTTP 503 service unavailable', { retryAfter: 90 }],
+    ['HTTP 429: 请求过于频繁，18:58 后可参加会议（Asia/Shanghai）', {}],
+  ])('does not attach a reset time for %s', (message, fields) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: message, ...fields,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message, ...fields,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) expect(error.data).not.toHaveProperty('usageResetAt');
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 503 service unavailable', 503],
+    ['HTTP 429 Too Many Requests from another provider', 429],
+  ])('does not reuse a pending reset for a different error: %s', (message, status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'message_end',
+        message: {
+          role: 'assistant', stopReason: 'error', content: [], usage: { input: 0, output: 0 },
+          errorMessage: 'HTTP 429 Too Many Requests {"retryAfter":90}',
+        },
+      }), queue, ctx);
+      expect(ctx.pendingAssistantError?.usageResetAt).toBe(Date.parse('2026-01-24T10:01:30Z'));
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2, errorMessage: message,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) {
+        expect(error.data).toMatchObject({ errorStatus: status });
+        expect(error.data).not.toHaveProperty('usageResetAt');
+      }
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it('carries a retry reset time into the exhausted terminal error and omits untrusted times', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429 Too Many Requests',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false,
+        finalError: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+      expect(errors[0]).not.toHaveProperty('usageResetAt');
+      expect(errors[2]).toMatchObject({
+        isTerminal: true,
+        usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
     }
   });
 });

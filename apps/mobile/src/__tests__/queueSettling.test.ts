@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeVanishedQueueItems, mergeSettlingItems } from '@/session/queueSettling';
+import { computeVanishedQueueItems, mergeSettlingItems, settleEnqueueResult } from '@/session/queueSettling';
 
 const NO_IDS: ReadonlySet<string> = new Set();
 
@@ -20,6 +20,31 @@ function build(overrides: Partial<Parameters<typeof computeVanishedQueueItems>[0
 }
 
 describe('computeVanishedQueueItems', () => {
+  const paused = { clientId: 'p', held: true as const };
+  const sent = item('sent');
+
+  it('settles an accepted send that dispatched behind a paused head before acknowledgement', () => {
+    const input = { ...build(), previous: [paused, sent], current: [paused], queueHoldPerMessage: true };
+    expect(settleEnqueueResult([], sent, true, input)).toEqual([sent]);
+  });
+
+  it('skips paused rows until the first remaining sendable row', () => {
+    const middle = { ...paused, clientId: 'middle' };
+    const input = {
+      ...build(),
+      previous: [paused, sent, middle, item('second'), item('waiting'), item('removed')],
+      current: [paused, middle, item('waiting')],
+      queueHoldPerMessage: true,
+    };
+    expect(computeVanishedQueueItems(input)).toEqual([sent, item('second')]);
+    expect(computeVanishedQueueItems({
+      ...input,
+      hiddenClientIds: new Set(['sent']),
+      locallyRemovedClientIds: new Set(['second']),
+    })).toEqual([]);
+    expect(computeVanishedQueueItems(build({ previous: input.previous, current: input.current }))).toEqual([]);
+  });
+
   it('treats the vanished head prefix as settling (drain 恒从队首连续消费)', () => {
     const vanished = computeVanishedQueueItems(build({
       previous: [item('a'), item('b'), item('c')],

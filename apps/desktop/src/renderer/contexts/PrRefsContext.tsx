@@ -413,7 +413,7 @@ function createPrCacheStore(): PrCacheStore {
 const INERT_STORE = createPrCacheStore();
 const PrStoreContext = createContext<PrCacheStore>(INERT_STORE);
 
-export type PrStatusSource = Pick<PrCacheStore, 'getSuccessfulStatusesForSession' | 'subscribe'>;
+export type PrStatusSource = Pick<PrCacheStore, 'getRawRefs' | 'getSuccessfulStatusesForSession' | 'subscribe'>;
 
 interface PrActionsContextValue {
   statusSource: PrStatusSource;

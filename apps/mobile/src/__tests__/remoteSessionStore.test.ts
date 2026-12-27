@@ -15,6 +15,8 @@ import { setJankMetricsEnabled, takeJankMetrics } from '@/debug/jankMetrics';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { readRemoteCollectionCache, writeRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
 
+vi.mock('@/platform/appForegroundState', () => ({ getEffectiveAppState: () => 'active', subscribeAppForegroundState: vi.fn() }));
+
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
     id,
@@ -3159,6 +3161,24 @@ describe('remoteSessionStore', () => {
     }
   });
 
+  it('clears Compacting status when the first accepted foreground output is a final text event', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'Final reply', isFinal: true },
+    }, 'final-only-reply');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      status: 'Generating...',
+      isRunning: true,
+    });
+    expect(remoteSessionStore.getMessages('s1')).toContainEqual(expect.objectContaining({
+      content: 'Final reply',
+    }));
+  });
+
   it('increments message version when searchable message windows change', () => {
     const initialVersion = remoteSessionStore.getMessageVersion();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
@@ -4099,6 +4119,109 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({
       attempt: 2,
       maxAttempts: 5,
+    });
+  });
+
+  it.each([
+    { type: 'done', data: { status: 'completed' } },
+    { type: 'error', data: { isTerminal: true, message: 'Provider refused' } },
+    { type: 'text', data: { text: 'Recovered', isFinal: true } },
+  ])('shows Pi region guidance with retry progress until $type', endEvent => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const push = (type: string, data: Record<string, unknown>) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', { sessionId: 's1', event: { source: 'pi', type, data } });
+    push('status', { isRunning: true });
+    push('error', {
+      message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+      willRetry: true, retryAttempt: 1, maxRetries: 6,
+    });
+    push('status', { isRunning: true });
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true, reconnectAttempt: { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance },
+    });
+    push(endEvent.type, endEvent.data);
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    expect(remoteSessionStore.isSessionRunning('s1')).toBe(endEvent.type === 'text');
+  });
+
+  it('preserves Pi region guidance across active-session snapshot hydration and clears it on new turn, interaction, end, or device switch', () => {
+    const guidance = "This Go model requires Global regions. Select Global in your workspace's Privacy settings to use it.";
+    const expected = { kind: 'retry', attempt: 1, maxAttempts: 6, providerGuidance: guidance };
+    const push = (type: string, data: Record<string, unknown>, seq: number) =>
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1',
+        event: { source: 'pi', type, data, hostTurn: { runtime: 'pi-1', seq } },
+      });
+    const armGuidance = (seq: number) => {
+      push('status', { isRunning: true }, seq);
+      push('error', {
+        message: JSON.stringify({ message: guidance }), errorStatus: 400, isTerminal: false,
+        willRetry: true, retryAttempt: 1, maxRetries: 6,
+      }, seq);
+    };
+
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1'), session('s2')]);
+    armGuidance(1);
+
+    const hydrationEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      {
+        format: 'active-sessions-v2',
+        sessions: [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'running', activityAttention: false }],
+      },
+      hydrationEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: expected,
+    });
+    expect(remoteSessionStore.getSessionRunStatus('s2').reconnectAttempt).toBeNull();
+
+    push('status', { isRunning: true }, 2);
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: true,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(3);
+    const interactionEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: true, activityPhase: 'needs-interaction', activityAttention: true }],
+      interactionEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+
+    armGuidance(4);
+    const endedEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      [{ sessionId: 's1', isTurnRunning: false }],
+      endedEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(5);
+    const missingEpoch = remoteSessionStore.captureActiveSessionSnapshotEpoch();
+    remoteSessionStore.setActiveSessionSnapshots(
+      'dev-1',
+      { format: 'active-sessions-v2', sessions: [] },
+      missingEpoch,
+    );
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
+    });
+
+    armGuidance(6);
+    remoteSessionStore.removeDevice('dev-1');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      isRunning: false,
+      reconnectAttempt: null,
     });
   });
 

@@ -20,6 +20,7 @@ export type AgentSwitchRowPatch = {
     effort?: string;
     fastMode?: boolean | 'ultrafast';
     contextWindow?: number | null;
+    contextTokens?: number;
     agentDeviceId?: string | null;
     permissionMode?: string;
   };
@@ -69,11 +70,12 @@ function buildAgentSwitchRowUpdate(
 ) {
   const db = getDbClient().drizzle;
   const nextSdkSessionId = patch.sdkSessionId ?? null;
+  const contextTokens = nextSdkSessionId === null ? 0 : patch.contextTokens;
   const setObj: Partial<typeof sessions.$inferInsert> = {
     agentKind: patch.agentKind,
     model: patch.model,
     sdkSessionId: nextSdkSessionId,
-    ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     updatedAt: Date.now(),
   };
   if (patch.providerId !== undefined) setObj.providerId = patch.providerId;
@@ -100,7 +102,7 @@ function buildAgentSwitchRowUpdate(
   const update = db.update(sessions).set({ ...setObj, ...agentDeviceRouteFields(patch.agentDeviceId) })
     .where(modelChoiceCommit ? sessionChoiceCommitPredicate(sessionId, modelChoiceCommit) : eq(sessions.id, sessionId));
   const readCommitted = () => db.select(returningShape).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-  return { update, returningShape, readCommitted, nextSdkSessionId, persistableEffort };
+  return { update, returningShape, readCommitted, nextSdkSessionId, contextTokens, persistableEffort };
 }
 
 type CommittedAgentSwitchRow = Awaited<ReturnType<ReturnType<typeof buildAgentSwitchRowUpdate>['readCommitted']>>[number];
@@ -108,6 +110,7 @@ type CommittedAgentSwitchRow = Awaited<ReturnType<ReturnType<typeof buildAgentSw
 function agentSwitchPatchedFields(
   patch: AgentSwitchRowPatch,
   nextSdkSessionId: string | null,
+  contextTokens: number | undefined,
   persistableEffort: ReturnType<typeof persistableSessionEffort> | '',
   committed: CommittedAgentSwitchRow,
 ): Record<string, unknown> {
@@ -115,7 +118,7 @@ function agentSwitchPatchedFields(
     agentKind: patch.agentKind,
     model: patch.model,
     sdkSessionId: nextSdkSessionId,
-    ...(nextSdkSessionId === null ? { contextTokens: 0 } : {}),
+    ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(patch.providerId !== undefined ? { providerId: patch.providerId } : {}),
     ...(patch.agentDeviceId !== undefined ? { agentDeviceId: patch.agentDeviceId } : {}),
     ...(persistableEffort !== undefined ? { effort: persistableEffort } : {}),
@@ -140,7 +143,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
 ): Promise<void> {
   const ownerScope = captureOwnerScope();
   const client = getDbClient();
-  const { update, returningShape, readCommitted, nextSdkSessionId, persistableEffort } =
+  const { update, returningShape, readCommitted, nextSdkSessionId, contextTokens, persistableEffort } =
     buildAgentSwitchRowUpdate(sessionId, patch, modelChoiceCommit);
   const assertDelivery = () => (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   let committed: CommittedAgentSwitchRow | undefined;
@@ -159,7 +162,7 @@ export async function applyAgentSwitchToSessionRowWithPorts<OwnerScope>(
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return;
   broadcastSessionPatched(
     sessionId,
-    agentSwitchPatchedFields(patch, nextSdkSessionId, persistableEffort, committed),
+    agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed),
     ownerScope,
   );
 }
@@ -183,7 +186,7 @@ export async function applyAgentSwitchWithBoundaryAtomicallyWithPorts<OwnerScope
   } catch {
     throwIpcError('INVALID_PARAMS', 'agent switch boundary content must be JSON serializable');
   }
-  const { update, readCommitted, nextSdkSessionId, persistableEffort } = buildAgentSwitchRowUpdate(sessionId, patch);
+  const { update, readCommitted, nextSdkSessionId, contextTokens, persistableEffort } = buildAgentSwitchRowUpdate(sessionId, patch);
   const row = update.toSQL();
   const boundaryClientId = `agent-switch:${createId()}`;
   const txArgs = {
@@ -199,7 +202,7 @@ export async function applyAgentSwitchWithBoundaryAtomicallyWithPorts<OwnerScope
   (admission?.assertDeliveryCurrent ?? admission?.assertCurrent)?.();
   const [committed] = await readCommitted();
   if (!committed || !isOwnerScopeCurrent(ownerScope)) return boundaryClientId;
-  broadcastSessionPatched(sessionId, agentSwitchPatchedFields(patch, nextSdkSessionId, persistableEffort, committed), ownerScope);
+  broadcastSessionPatched(sessionId, agentSwitchPatchedFields(patch, nextSdkSessionId, contextTokens, persistableEffort, committed), ownerScope);
   await rebroadcastAgentSwitchBoundary(sessionId, boundaryClientId, ownerScope).catch((err) => {
     log.warn('agent-switch boundary broadcast failed after atomic commit', {
       sessionId,
