@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
+import { resolveUserImageTileGeometry } from '@cindy/maker-shared/user-image-strip';
 import sharp from 'sharp';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
@@ -30,9 +31,9 @@ afterEach(() => {
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
 
-async function fixture(width = 960) {
+async function fixture(width = 960, height = width / 2) {
   const buffer = await sharp({
-    create: { width, height: width / 2, channels: 4, background: { r: 240, g: 80, b: 40, alpha: 0.5 } },
+    create: { width, height, channels: 4, background: { r: 240, g: 80, b: 40, alpha: 0.5 } },
   }).png().toBuffer();
   const { url, hash } = await store.writeBlob({ buffer, mimeType: 'image/png' });
   return { buffer, url, hash, preview: composerImagePreviewUrl(url) };
@@ -52,6 +53,22 @@ it('serves a bounded transparent composer preview and keeps the original bytes a
   expect(original.headers.get('Content-Type')).toBe('image/png');
   expect(Buffer.from(await original.arrayBuffer()).equals(buffer)).toBe(true);
   expect((await handler(new Request(preview + '&extra=1'))).status).toBe(403);
+});
+
+it.each([
+  [2000, 500, 176],
+  [2400, 400, 132],
+  [1080, 8000, 176],
+])('preserves the attachment crop and resolution for a %ix%i preview at height %i', async (width, height, tileHeight) => {
+  const { preview } = await fixture(width, height);
+  const response = await handler(new Request(preview));
+  expect(response.headers.get('Content-Type')).toBe('image/webp');
+  const size = await sharp(Buffer.from(await response.arrayBuffer())).metadata();
+  const tile = resolveUserImageTileGeometry({ width, height }, tileHeight);
+  expect(resolveUserImageTileGeometry(size, tileHeight)).toEqual(tile);
+  expect(size.width).toBeGreaterThanOrEqual(tile.width * 2);
+  expect(size.height).toBeGreaterThanOrEqual(tile.height * 2);
+  expect(size.width * size.height).toBeLessThan(width * height);
 });
 
 it('serves an SVG original without scripts or network access', async () => {

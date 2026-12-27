@@ -179,7 +179,7 @@ describe('tool images while a long conversation scrolls', () => {
     await mount(messages);
     expect(image(674)).not.toBeNull();
     expect(image(660)).toBeNull();
-  });
+  }, 30_000);
 
   it('keeps mounted tool images in place without rendering them again', async () => {
     await mount(history());

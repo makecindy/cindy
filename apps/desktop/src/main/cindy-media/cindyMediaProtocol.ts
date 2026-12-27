@@ -1,4 +1,6 @@
 import { protocol, type CustomScheme } from 'electron';
+import { planUploadImageResize } from '@cindy/maker-shared/upload-image-resize';
+import { USER_IMAGE_TILE_HEIGHTS, USER_IMAGE_TILE_MAX_RATIO } from '@cindy/maker-shared/user-image-strip';
 
 import { composerImagePreviewSource } from '../../shared/composerImagePreview';
 import { probeImageSize } from '../cindy-brain/imageProbe';
@@ -37,8 +39,20 @@ async function readComposerPreview(
   const size = probeImageSize(buffer);
   if (!size || Math.max(size.width, size.height) <= COMPOSER_PREVIEW_EDGE) return original;
   if (mimeType === 'image/png' && readPngHdrChunks(buffer).animated) return original;
+  let maxEdge = COMPOSER_PREVIEW_EDGE;
+  // 横幅和长截图按短边铺满附图格，固定长边会让裁切后的预览像素不足。
+  if (Math.max(size.width, size.height) > Math.min(size.width, size.height) * USER_IMAGE_TILE_MAX_RATIO) {
+    const target = planUploadImageResize(size.width, size.height, {
+      maxLongEdge: COMPOSER_PREVIEW_EDGE,
+      minShortEdge: USER_IMAGE_TILE_HEIGHTS.one * 2,
+      maxPixels: 1024 * 1024,
+      hardMaxLongEdge: 8192,
+    });
+    if (!target) return original;
+    maxEdge = target.longEdge;
+  }
   try {
-    const preview = await render(buffer, { maxEdge: COMPOSER_PREVIEW_EDGE, mimeType });
+    const preview = await render(buffer, { maxEdge, mimeType });
     if (stale()) return null;
     if (preview) {
       cache.set(cacheKey, preview);
