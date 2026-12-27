@@ -4,6 +4,7 @@ import { PI_REASONING_EFFORTS, discoveredVideoModelMaxOutput, resolvePiModelRout
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
 import type { Catalog, ModelCost, PiModelApi, PiReasoningEffort, ProviderWireProtocol } from '@cindy/model-providers';
 import { matchesManagedOllamaFingerprint } from '../../shared/localModelRuntime.js';
+import { reasoningCapability } from '../../shared/modelReasoningOverride.js';
 import { applyQwen38NativeOverlay, shouldApplyQwen38Overlay } from '../local-model-runtime/qwenProfile.js';
 import { hostCredentialEndpointAllowed } from './pi-provider-transport.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
@@ -687,7 +688,9 @@ export function buildPiNativeProvidersFromConfigs(
         const budget = resolvedProvider?.source === 'user' && resolved?.userModelConfig
           ? patches?.[encodeURIComponent(resolvedProvider.id) + ':' + m.id]?.perAgent?.pi?.thinkingTokenBudget
           : undefined;
-        if (budget !== undefined && modelApi === 'openai-completions' && spec.reasoning) {
+        // A server can reason by default even when Pi sends no reasoning_effort.
+        if (budget !== undefined && modelApi === 'openai-completions' && resolved &&
+            resolved.userModelConfig?.reasoning !== false && reasoningCapability(resolved) !== 'unsupported') {
           spec.samplingParams = { ...spec.samplingParams, thinking_token_budget: budget };
         } else if (
           savedRuntime.catalogPresetId === 'vllm' &&

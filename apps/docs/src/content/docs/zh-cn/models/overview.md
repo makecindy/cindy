@@ -58,7 +58,7 @@ verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 
 ## 限制自建 vLLM 模型的思考长度
 
-如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义推理模型。
+如果模型用完输出额度却没有返回正文，先确认服务支持 `thinking_token_budget`。不支持时，服务可能拒绝请求。此设置适用于 Pi 通过 Chat Completions 使用的自定义模型。即使模型没有声明推理档位，或你把推理强度设为「不指定」，Pi 也会发送你设置的预算。明确不支持推理的模型除外。
 
 退出 Cindy，在当前账号数据目录的 `model-catalog-overrides.json` 中找到 `patches` 下的 `供应商 ID:模型 ID`。在该条目的 `perAgent.pi` 中加入 `"thinkingTokenBudget": 8192`，保留其他设置。供应商 ID 使用连接的内部 ID，需要 URL 编码。模型 ID 保留原文。新文件示例如下。
 

@@ -58,7 +58,7 @@ To see the latest models from another computer signed in to your account, select
 
 ## Limit thinking on a self-hosted vLLM model
 
-If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. This setting applies to custom reasoning models using Chat Completions in Pi.
+If the model exhausts its output allowance before returning an answer, first check that the service accepts `thinking_token_budget`. Services without support may reject the request. For custom Chat Completions models, Pi sends your budget even if the model lists no reasoning levels or you select **Unspecified**. Pi skips the budget for models explicitly marked as unable to reason.
 
 Quit Cindy and open `model-catalog-overrides.json` in the current account's data directory. Under `patches`, find the `provider ID:model ID` entry and add `"thinkingTokenBudget": 8192` to `perAgent.pi`, keeping other settings intact. URL-encode the connection's internal provider ID and keep the model ID unchanged. A new file can look like this.
 
