@@ -67,6 +67,17 @@ export const WORKTREE_LIFECYCLE_RESULT_FIELDS = {
 
 const PROGRESS_INTERVAL_MS = 500;
 
+export function matchesPhysicalProjectSuffix(
+  repoRoot: string,
+  requestedPath: string,
+  physicalPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const normalize = (value: string) => (platform === 'win32' ? value.toLowerCase() : value);
+  return normalize(pathApi.relative(repoRoot, requestedPath)) === normalize(pathApi.relative(repoRoot, physicalPath));
+}
+
 export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWritePorts }): Record<string, HostIpcBinding> {
   const write = async <T,>(ctx: HostIpcHandlerContext, committed: (result: T) => boolean, run: (
     ports: HostWorktreeWritePorts,
@@ -119,7 +130,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         profileHoldGeneration: () => ports.profileHoldGeneration(),
       });
       return withRepository(args, ctx, async (repo, input) => {
-        if (path.relative(repo.root, request.baseRepo) !== path.relative(repo.root, repo.physical)) {
+        if (!matchesPhysicalProjectSuffix(repo.root, request.baseRepo, repo.physical)) {
           throwIpcError('PERMISSION_DENIED', 'Select the physical project directory to create a worktree');
         }
         if (repo.gitDir !== repo.commonDir || !(await hasReadableGitHead(repo.root, async dir =>

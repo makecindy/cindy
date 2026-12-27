@@ -1821,7 +1821,10 @@ async function createWorktreeInner(
       if (existing && (replacedResidue === null || existing.generation !== replacedResidue)) {
         const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
-        const sameRepo = sameKey && existing.projectSubdir === projectSubdir && (await sameNormalizedPath(existing.baseRepo, baseRepo));
+        const sameProjectSubdir = process.platform === 'win32'
+          ? existing.projectSubdir?.toLowerCase() === projectSubdir?.toLowerCase()
+          : existing.projectSubdir === projectSubdir;
+        const sameRepo = sameKey && sameProjectSubdir && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
           && (existing.sourceBranch === sourceBranch
             || (resolveOriginAlias && existing.sourceBranch === `refs/heads/${sourceBranch}`));

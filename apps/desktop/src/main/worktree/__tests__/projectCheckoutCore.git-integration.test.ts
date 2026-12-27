@@ -32,7 +32,7 @@ import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { checkReservation } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
-import { prepareProjectCheckout } from '../projectCheckoutCore';
+import { prepareProjectCheckout, sameProjectWorkingDir } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
 import { GitExecError } from '../gitExec';
 import { configureWorktreeManagerPorts } from '../WorktreeManagerPorts';
@@ -1735,3 +1735,36 @@ it('hydrates promised trees for immediate subproject checkout while keeping defe
   expect(git(workingDir, 'rev-parse', 'HEAD')).toBe(featureCommit);
   expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('feature entry');
 }, 30_000);
+
+it('matches subproject working directories case-insensitively on Windows only', () => {
+  expect(sameProjectWorkingDir(
+    'C:\\Repo\\.cindy-worktrees\\task\\group\\app',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(true);
+  expect(sameProjectWorkingDir(
+    'c:/repo/.cindy-worktrees/task/group/app/',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(true);
+  expect(sameProjectWorkingDir(
+    'C:\\Repo\\.cindy-worktrees\\task\\other',
+    'C:\\Repo\\.cindy-worktrees\\task',
+    'Group/App',
+    'win32',
+  )).toBe(false);
+  expect(sameProjectWorkingDir(
+    '/repo/.cindy-worktrees/task/group/app',
+    '/repo/.cindy-worktrees/task',
+    'Group/App',
+    'linux',
+  )).toBe(false);
+  expect(sameProjectWorkingDir(
+    '/repo/.cindy-worktrees/task/Group/App',
+    '/repo/.cindy-worktrees/task',
+    'Group/App',
+    'linux',
+  )).toBe(true);
+});

@@ -38,6 +38,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
+import { matchesPhysicalProjectSuffix } from './worktree-lifecycle.ts';
 import { parseReleasedRemoteWorktreeCreateResult } from '../../../desktop/src/renderer/features/cc-agent/__tests__/releasedRemoteWorktreeCreateParser.ts';
 import { parseReleasedMobileWorktreeCreateResult } from '../../../mobile/src/__tests__/releasedMobileWorktreeCreateParser.ts';
 
@@ -339,20 +340,37 @@ test('Host refuses a project alias before creating a worktree', { timeout: 30_00
   }
 });
 
+test('matchesPhysicalProjectSuffix normalizes Windows casing while rejecting symlink aliases', () => {
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:/Repo/group/app', 'C:\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'c:\\repo\\group\\app\\', 'C:\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:/Repo', 'C:\\Repo', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('\\\\server\\share\\Repo', '\\\\SERVER\\share\\repo\\group\\app', '\\\\server\\share\\Repo\\Group\\App', 'win32'), true);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:\\Repo\\alias', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'C:\\Other\\link', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('C:\\Repo', 'D:\\Link', 'C:\\Repo\\Group\\App', 'win32'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/group/app', 'linux'), true);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/Group/App', 'linux'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/group/app', '/repo/Group/App', 'darwin'), false);
+  assert.equal(matchesPhysicalProjectSuffix('/repo', '/repo/alias', '/repo/group/app', 'linux'), false);
+});
+
 test('Host preserves the selected subproject in a reservation without extending the wire result', { timeout: 30_000 }, async context => {
   const fixtureData = await fixture(context);
-  const project = path.join(fixtureData.repo, 'group', 'app');
+  const project = path.join(fixtureData.repo, 'Group', 'App');
   fs.mkdirSync(project, { recursive: true });
   fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
   const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
-  git('add', 'group/app');
+  git('add', 'Group/App');
   git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
-  const request = { ...creation(project), agentKind: 'codex', onDemand: true };
+  const requested = process.platform === 'win32'
+    ? project.replace(/Group[\\/]App$/, 'group/app').replaceAll('\\', '/')
+    : project;
+  const request = { ...creation(requested), agentKind: 'codex', onDemand: true };
   const created = await fixtureData.read('create', request);
   assert.equal(created.ok, true);
   assert.equal(created.meta.baseRepo, fixtureData.repo);
   assert.equal('projectSubdir' in created.meta, false);
-  assert.deepEqual(fs.readdirSync(path.join(created.meta.path, 'group', 'app')), []);
+  assert.deepEqual(fs.readdirSync(path.join(created.meta.path, 'Group', 'App')), []);
   assert.deepEqual(await fixtureData.read('create', request), created);
 });
 
