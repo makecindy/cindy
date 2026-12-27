@@ -3258,10 +3258,11 @@ describe('app update forward-only policy', () => {
       }
     });
 
-    it('allows peer idle install immediately when an interrupted patch is ready and the manifest moves to a newer target version', async () => {
+    it.each(['fresh', 'status', 'poll', 'repeat'])('allows peer idle install immediately when an interrupted patch is ready and the manifest moves to a newer target version (%s)', async (entry) => {
       const { service, readInfo } = await prepareColdStart('cached', 'idle');
       const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
       const { createPeerAppUpdateHandler, peerIdleWait, PEER_APP_UPDATE_APPLY_DELAY_MS } = await import('../device-link/peerAppUpdate');
+      if (entry !== 'fresh') readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
       service.initUpdateService();
       const handler = createPeerAppUpdateHandler({
         platform: 'darwin',
@@ -3284,16 +3285,39 @@ describe('app update forward-only policy', () => {
         await vi.waitFor(() => expect(service.getUpdateStatus()).toBe('ready'));
         expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
 
+        if (entry !== 'fresh') {
+          await expect(handler.handle({ action: 'install', expectedVersion: stagedVersion, whenIdle: true }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ idleInstall: { targetVersion: stagedVersion, waitingFor: 'unknown' } });
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(spawnProcess).not.toHaveBeenCalled();
+          expect(readInfo()).toMatchObject({ version: stagedVersion, applyAttempts });
+        }
+
         const payload = 'update archive';
         const sha256 = createHash('sha256').update(payload).digest('hex');
         const newerManifest = updateManifest('0.0.66');
         newerManifest.app.hotfix = { ...newerManifest.app.hotfix, sha256, size: payload.length };
         fetchManifest.mockResolvedValue(newerManifest);
+        if (entry === 'status' || entry === 'repeat') {
+          const request = entry === 'status'
+            ? { action: 'status', forceRefresh: true }
+            : { action: 'install', expectedVersion: '0.0.66', whenIdle: true };
+          await expect(handler.handle(request, 'studio', 'Studio Mac')).resolves.toMatchObject({
+            targetVersion: '0.0.66', idleInstall: { targetVersion: '0.0.66', waitingFor: 'person' },
+          });
+          expect(spawnProcess).not.toHaveBeenCalled();
+        }
         powerMonitorGetSystemIdleState.mockReturnValue('idle');
         powerMonitorGetSystemIdleTime.mockReturnValue(3600);
 
-        await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
-          .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        if (entry === 'fresh') {
+          await expect(handler.handle({ action: 'install', expectedVersion: '0.0.66', whenIdle: true }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        } else {
+          await vi.advanceTimersByTimeAsync(30_000);
+          await expect(handler.handle({ action: 'status' }, 'studio', 'Studio Mac'))
+            .resolves.toMatchObject({ state: 'downloading', targetVersion: '0.0.66' });
+        }
 
         await vi.advanceTimersByTimeAsync(PEER_APP_UPDATE_APPLY_DELAY_MS);
         await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
