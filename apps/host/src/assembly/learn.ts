@@ -99,7 +99,7 @@ export const learnAssembly = {
         error: 'optional', errorReason: 'optional', toolLoop: 'optional', assistantText: 'optional',
         redactionWarnings: 'optional', createdAt: 'required', updatedAt: 'required',
       } satisfies ResultFields<LearnRunPublic>,
-      'result.runs[].toolLoop': { kind: 'required', count: 'required' } satisfies ResultFields<ToolLoopErrorDetails>,
+      'result.runs[].toolLoop': { kind: 'required', count: 'required' } satisfies ResultFields<Pick<ToolLoopErrorDetails, 'kind' | 'count'>>,
     },
     'learn:get-proposal-diff': {
       result: {
@@ -121,7 +121,13 @@ export const learnAssembly = {
     const runId = (input: unknown) => input as { runId: string };
     return {
       'learn:start': ([input], call) => learn().operations(call).start(input as LearnStartRequest),
-      'learn:list-runs': (_, call) => learn().operations(call).listRuns(),
+      'learn:list-runs': async (_, call) => {
+        const result = await learn().operations(call).listRuns();
+        const runs = result.runs.map(run => run.toolLoop
+          ? { ...run, toolLoop: { kind: run.toolLoop.kind, count: run.toolLoop.count } }
+          : run);
+        return { ...result, runs };
+      },
       'learn:get-proposal-diff': ([input], call) => learn().operations(call).getProposalDiff(runId(input)),
       'learn:apply': ([input], call) => learn().operations(call).apply(runId(input)),
       'learn:discard': ([input], call) => learn().operations(call).discard(runId(input)),

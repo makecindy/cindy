@@ -285,6 +285,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     async publicViewsReadOnly(gatewayConnected = false) {
       return api.publicViews(gatewayConnected, { readOnly: true });
     },
+    currentViews: () => api.publicViews(options.gatewayConnected?.() ?? false),
     async close() {
       closed = true;
       await cancelLogins();
@@ -383,6 +384,6 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     if (!isXaiSubscriptionProviderId(id)) return null;
     const value = await readXaiToken(request, id); check(); return value;
   });
-  setProviderViewsReader(() => api.publicViews(options.gatewayConnected?.() ?? false));
+  setProviderViewsReader(api.currentViews);
   return api;
 }

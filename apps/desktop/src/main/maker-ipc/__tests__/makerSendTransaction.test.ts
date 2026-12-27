@@ -186,7 +186,7 @@ describe('local application task takeover', () => {
     const control = createRuntimePluginControl({ readSettings: () => undefined,
       captureOwner: vi.fn(), screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => undefined,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => undefined,
       readRoute, routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     const pending: unknown[] = [];
     deps.prepareRuntimeTurn = (id, message) => {
@@ -231,6 +231,7 @@ describe('local application task takeover', () => {
     const observed = vi.fn();
     const readCompanionPayloadTargets = vi.fn(async () => []);
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true, readCompanionPayloadTargets,
       readRoute: vi.fn(), routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn(),
@@ -252,6 +253,7 @@ describe('local application task takeover', () => {
   ] as const)('prepares scoped Pi payload for $label only in the canonical session', async ({ origin }) => {
     const screen = vi.fn(async () => ({ action: 'allow' as const }));
     const service = createTaskRuntimePlugins({
+      diagnose: vi.fn(),
       control: createRuntimePluginControl({ readSettings: () => undefined, captureOwner: () => () => true, screen }),
       readSettings: () => undefined, hasCompanionPayloadPlugins: () => true,
       readCompanionPayloadTargets: async id => id === 'main' ? [{
@@ -296,7 +298,7 @@ describe('local application task takeover', () => {
     const screen = vi.fn(async (_point: string, _data: unknown) => ({ action: 'allow' as const }));
     const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
     const providers = createRuntimeContextProviders(control);
-    const service = createTaskRuntimePlugins({ control, readSettings: () => settings,
+    const service = createTaskRuntimePlugins({ diagnose: vi.fn(), control, readSettings: () => settings,
       readRoute: async () => ({ agentKind: 'codex', providerId: 'p', model: 'm' }),
       routeAvailable: vi.fn(), applyRoute: vi.fn(), changed: vi.fn() });
     deps.prepareRuntimeTurn = (id, message, signal) => service.prepare(id, message, signal)?.then(options => ({ options }));

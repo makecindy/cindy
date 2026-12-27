@@ -5,8 +5,9 @@ import path from 'node:path';
 
 import type { IpcMainEvent } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
+import { HOST_IPC_ENTRIES } from '@cindy/maker-shared/host-ipc-registry';
 
-import type { HostClient } from '../host-delegation.js';
+import { PROXIED_CHANNELS, type HostClient } from '../host-delegation.js';
 import { deliverHostPluginPush } from '../hostPluginPushDelivery.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
@@ -473,6 +474,22 @@ describe('host ghost sync mirrors', () => {
       .not.toContainEqual({ channel: 'ghosts:unread' });
     expect(selectHostGhostMirrors(everything.filter((channel) => channel !== 'ghosts:list')))
       .not.toContainEqual({ channel: 'ghosts:recommendations' });
+  });
+
+  it('enables unread and builtin-status Host mirrors from the live Host channel registries once GitHub release channels are registered', () => {
+    const routed = HOST_IPC_ENTRIES.map((entry) => entry.channel);
+    expect(routed).toContain('ghosts:install-github-release');
+    expect(routed).toContain('ghosts:github-release');
+    const hostChannels = [...PROXIED_CHANNELS.map((entry) => entry.channel), ...routed];
+    const selected = selectHostGhostMirrors(hostChannels);
+    expect(selected).toContainEqual({ channel: 'ghosts:unread' });
+    expect(selected).toContainEqual({ channel: 'ghosts:builtin-status' });
+    expect(selected).toEqual(ALL_MIRRORS);
+    for (const removed of ['ghosts:install-github-release', 'ghosts:github-release']) {
+      const without = selectHostGhostMirrors(hostChannels.filter((channel) => channel !== removed));
+      expect(without, removed).not.toContainEqual({ channel: 'ghosts:unread' });
+      expect(without, removed).not.toContainEqual({ channel: 'ghosts:builtin-status' });
+    }
   });
 
   it('does not resurrect a locally cleared badge when a renderer boots after an old Host snapshot', async () => {

@@ -149,6 +149,7 @@ export async function readAcpSessionRuntimeProfiles(
   const control = getSessionRuntimeControlSnapshot(sessionId);
   const projected = projectAcpRuntimeProfiles({ ...row, model: row.model }, getLive(sessionId));
   const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, projected.effective.agentDeviceId)
+    ?? userStagedSelectionProjection(pendingIntent, control.generation, projected.effective.agentDeviceId)
     ?? control.pending;
   return { ...projected, control, pendingMutation };
 }

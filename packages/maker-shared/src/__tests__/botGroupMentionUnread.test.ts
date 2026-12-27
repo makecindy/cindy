@@ -65,6 +65,14 @@ describe('personal group mentions', () => {
     expect(listener).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ['@Alex 检查 `__init__` 和 **签名**', '@Alex 检查 __init__ 和 签名'],
+    ['@Alex 比较 `2 ** 3` 和 `2 * 3`', '@Alex 比较 2 ** 3 和 2 * 3'],
+    ['@Alex `items[0](x)` 见 [说明](https://example.org)', '@Alex items[0](x) 见 说明'],
+  ])('preserves literal inline code in mention previews: %s', (text, expected) => {
+    expect(formatBotGroupMentionPreview(text)).toBe(expected);
+  });
+
   it('strips markdown noise and bounds mention preview length while preserving plain text', () => {
     expect(formatBotGroupMentionPreview('Please confirm')).toBe('Please confirm');
     expect(formatBotGroupMentionPreview('check `group_mention_list` with _emphasis_')).toBe('check group_mention_list with emphasis');
