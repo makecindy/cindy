@@ -169,6 +169,7 @@ export function PeerFileTransport() {
   const streams = useRef(new Map<string, { device: string; remote: string; path?: string | null }>());
   const epoch = useRef(0);
   const cooldown = useRef(createPeerTransferCooldown());
+  const slowDownloadCooldown = useRef(createPeerTransferCooldown());
   const cacheOwner = JSON.stringify([getActiveMobileSessionRealm(), auth.user?.id]);
   const fileCache = useMemo(() => createPeerFileCache(cacheOwner).catch(() => null), [cacheOwner]);
   const account = `${auth.user?.id ?? ""}:${getActiveMobileSessionRealm()}:${auth.isAuthenticated}:${auth.accountGeneration}`;
@@ -371,6 +372,7 @@ export function PeerFileTransport() {
     () => () => {
       clearPeerMedia();
       cooldown.current.clear();
+      slowDownloadCooldown.current.clear();
     },
     [account],
   );
@@ -397,7 +399,6 @@ export function PeerFileTransport() {
       available.current;
     let busy = false;
     const imageProbeCooldown = createPeerTransferCooldown();
-    const slowDownloadCooldown = createPeerTransferCooldown();
     const deviceGenerations = new Map<string, object>();
     const captureDevice = (device: string) => {
       const generation = deviceGenerations.get(device);
@@ -558,7 +559,7 @@ export function PeerFileTransport() {
       const current = captureDevice(device);
       if (!current() || signal?.aborted) throw new Error("FILE_PEER_CANCELLED");
       const trace = readTrace || nextFileTrace();
-      const downloadCooldown = url !== null && !range && !preview ? slowDownloadCooldown : undefined;
+      const downloadCooldown = url !== null && !range && !preview ? slowDownloadCooldown.current : undefined;
       const remaining = cooldown.current.remaining(device) ||
         downloadCooldown?.remaining(device) ||
         (image && connection?.device !== device ? imageProbeCooldown.remaining(device) : 0);

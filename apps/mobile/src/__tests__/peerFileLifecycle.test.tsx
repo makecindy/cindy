@@ -701,7 +701,7 @@ it.each(["unknown", "timeout", "route-change", "debug-enabled"])("samples paths 
   }
 });
 
-it("skips a second slow PDF transfer on the same device across project files and chat", async () => {
+it.each(["foreground", "background", "reconnect"])("skips a second slow PDF transfer on the same device across project files and chat (%s)", async mode => {
   state.holdReceive = true;
   const pdf = Buffer.alloc(14 * 1024 * 1024, 32);
   pdf.write("%PDF-1.7\n");
@@ -728,6 +728,27 @@ it("skips a second slow PDF transfer on the same device across project files and
     await vi.advanceTimersByTimeAsync(1000);
   }
   await expect(first).resolves.toMatchObject({ ossKey: "cloud/one" });
+  if (mode === "background") {
+    act(() => {
+      state.app = "background";
+      state.change("background");
+      vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
+    });
+    expect(state.download).toBeUndefined();
+    act(() => {
+      state.app = "active";
+      state.change("active");
+    });
+  } else if (mode === "reconnect") {
+    state.status = "reconnecting";
+    act(() => root.render(createElement(PeerFileTransport)));
+    expect(state.download).toBeUndefined();
+    state.status = "online";
+    state.connectionEpoch++;
+    act(() => root.render(createElement(PeerFileTransport)));
+  }
+  if (mode !== "foreground") act(() => message({ type: "ready" }));
+  expect(state.download).toBeDefined();
   const second = maker.fetchRemoteMedia("xdt-file://open?path=C:/project/two.pdf", { stream: false, signal: abort.signal });
   try {
     await vi.advanceTimersByTimeAsync(0);
