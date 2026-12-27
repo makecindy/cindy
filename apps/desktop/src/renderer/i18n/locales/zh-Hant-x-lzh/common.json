@@ -17698,7 +17698,8 @@
           "formDone": "已理",
           "formSubmit": "呈",
           "thinking": "思索中…",
-          "uploadedImageAlt": "圖"
+          "uploadedImageAlt": "圖",
+          "imagesUndelivered_other": "⚠️ 有 {{count}} 幅圖未遣（逾單次上限、圖不可讀，或上傳/遣送未成）。"
         },
         "common": {
           "cardExpired": "此卡已逾期",

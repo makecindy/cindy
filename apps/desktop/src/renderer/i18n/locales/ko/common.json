@@ -17698,7 +17698,8 @@
           "formDone": "처리됨",
           "formSubmit": "답변 보내기",
           "thinking": "생각 중…",
-          "uploadedImageAlt": "이미지"
+          "uploadedImageAlt": "이미지",
+          "imagesUndelivered_other": "⚠️ 이미지 {{count}}장을 보내지 못했습니다(메시지당 한도 초과, 이미지를 읽을 수 없음 또는 업로드/전송 실패)."
         },
         "common": {
           "cardExpired": "만료된 카드입니다",

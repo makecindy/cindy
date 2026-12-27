@@ -18006,7 +18006,10 @@
           "formDone": "Concluído",
           "formSubmit": "Enviar resposta",
           "thinking": "A pensar…",
-          "uploadedImageAlt": "Imagem"
+          "uploadedImageAlt": "Imagem",
+          "imagesUndelivered_one": "⚠️ Ficou por enviar {{count}} imagem (acima do limite por mensagem, ilegível ou falha no envio).",
+          "imagesUndelivered_other": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio).",
+          "imagesUndelivered_many": "⚠️ Ficaram por enviar {{count}} imagens (acima do limite por mensagem, ilegíveis ou falha no envio)."
         },
         "common": {
           "cardExpired": "Este cartão expirou",

@@ -18006,7 +18006,10 @@
           "formDone": "Traité",
           "formSubmit": "Envoyer la réponse",
           "thinking": "Réflexion…",
-          "uploadedImageAlt": "Image"
+          "uploadedImageAlt": "Image",
+          "imagesUndelivered_one": "⚠️ {{count}} image n'a pas été envoyée (dépassement de la limite par message, illisible ou échec de l'envoi).",
+          "imagesUndelivered_other": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi).",
+          "imagesUndelivered_many": "⚠️ {{count}} images n'ont pas été envoyées (dépassement de la limite par message, illisibles ou échec de l'envoi)."
         },
         "common": {
           "cardExpired": "Cette carte a expiré",

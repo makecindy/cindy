@@ -17816,7 +17816,9 @@
           "formDone": "Erledigt",
           "formSubmit": "Antwort senden",
           "thinking": "Denke nach…",
-          "uploadedImageAlt": "Bild"
+          "uploadedImageAlt": "Bild",
+          "imagesUndelivered_one": "⚠️ {{count}} Bild wurde nicht gesendet (über dem Limit pro Nachricht, nicht lesbar oder Hochladen/Versenden fehlgeschlagen).",
+          "imagesUndelivered_other": "⚠️ {{count}} Bilder wurden nicht gesendet (über dem Limit pro Nachricht, nicht lesbar oder Hochladen/Versenden fehlgeschlagen)."
         },
         "common": {
           "cardExpired": "Diese Karte ist abgelaufen",

@@ -17698,7 +17698,8 @@
           "formDone": "処理済み",
           "formSubmit": "回答を送信",
           "thinking": "考え中…",
-          "uploadedImageAlt": "画像"
+          "uploadedImageAlt": "画像",
+          "imagesUndelivered_other": "⚠️ {{count}} 枚の画像を送信していません（1 回の上限超過、画像を読み込めない、またはアップロード/送信に失敗しました）。"
         },
         "common": {
           "cardExpired": "このカードは期限切れです",

@@ -17698,7 +17698,8 @@
           "formDone": "已處理",
           "formSubmit": "送出",
           "thinking": "思考中…",
-          "uploadedImageAlt": "圖片"
+          "uploadedImageAlt": "圖片",
+          "imagesUndelivered_other": "⚠️ 有 {{count}} 張圖片未傳送（超出單次上限、圖片無法讀取，或上傳/傳送失敗）。"
         },
         "common": {
           "cardExpired": "卡片已過期",
