@@ -772,6 +772,8 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     ['400: ' + JSON.stringify({ code: 'InvalidParameter', message: limit }), true],
     ['400 InvalidParameter: ' + limit, true],
     [limit, true],
+    ['request body too large: >73166403 bytes exceeds proxy limit of 33554432 bytes', true],
+    ['upload failed: request body too large: 73166403 bytes exceeds proxy limit of 33554432 bytes', false],
     ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['API Error: 400 Invalid input: maximum of 256 items allowed in input.', true],

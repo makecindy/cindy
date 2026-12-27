@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
+import { stream } from '@earendil-works/pi-ai/api/openai-codex-responses';
 import { describe, expect, it, vi } from 'vitest';
 import {
   COMPACT_RECOVERY_FAILED_MARKER,
@@ -63,6 +66,35 @@ function makeHarness(overrides: Partial<CompanionRequestTooLargeRecoveryDeps> = 
 }
 
 describe('compactOversizedCompanionSession', () => {
+  it('recognizes a local proxy rejection after Pi Codex extracts only its message', async () => {
+    const proxy = await createAnthropicCompatProxy({ upstream: null, transformRequest: [], maxRequestBodyBytes: 4096 });
+    try {
+      const account = btoa(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } }));
+      const statuses: number[] = [];
+      const message = await stream({
+        id: 'gpt-6.3-astra', name: 'Fixture', provider: 'openai-codex', api: 'openai-codex-responses',
+        baseUrl: proxy.url, reasoning: true, input: ['text', 'image'], contextWindow: 436000, maxTokens: 4096,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      }, { messages: [{ role: 'user', content: randomBytes(9000).toString('hex'), timestamp: 1 }] }, {
+        apiKey: `test.${account}.test`, transport: 'sse', maxRetries: 0,
+        onResponse: response => { statuses.push(response.status); },
+      }).result();
+      expect(statuses).toEqual([413]);
+      expect(message.stopReason).toBe('error');
+      const history: OverflowSourceMessage[] = [
+        { role: 'error', clientId: 'failed', content: { sdkError: message.errorMessage }, createdAt: 200 },
+      ];
+      const latestError = readPiRequestBodyRejectionError(history, undefined, 'openai', true);
+      expect(latestError?.sdkError).toBe(message.errorMessage);
+      const h = makeHarness({ history, latestError });
+      await compactOversizedCompanionSession(h.deps);
+      expect(h.deps.onCompactRecovered).toHaveBeenCalledExactlyOnceWith(h.deps.sessionId);
+      expect(h.sent).toEqual(['Continue after compaction']);
+    } finally {
+      await proxy.dispose();
+    }
+  });
+
   it('compacts a live companion session, clears the error once, and dispatches queued work once', async () => {
     const h = makeHarness();
     const result = await compactOversizedCompanionSession(h.deps);
@@ -204,6 +236,7 @@ describe('compactOversizedCompanionSession', () => {
   it.each([
     '413 {"error":{"type":"request_too_large","message":"Request text exceeds the local 32 MiB request budget after image recovery."}}',
     recoveredBodyTooLarge,
+    'request body too large: >73170665 bytes exceeds proxy limit of 33554432 bytes',
   ])('blocks repeated recovery immediately after a prior rebuild: %s', async sdkError => {
     const history: OverflowSourceMessage[] = [
       { role: 'user', clientId: 'request-a', content: 'First request', createdAt: 200, rowid: 20 },

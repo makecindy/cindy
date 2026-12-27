@@ -105,6 +105,7 @@ describe('pi session tree adapter', () => {
   });
 
   it.each([
+    { spelling: 'a below-limit proxy message', errorMessage: 'request body too large: 10 bytes exceeds proxy limit of 100 bytes', requestTooLarge: false },
     { spelling: 'the BadRequest.TooLarge error type', errorMessage: '400 {"error":{"message":"Bad Request","type":"BadRequest.TooLarge"}}', requestTooLarge: true },
     { spelling: 'the max-bytes request-body wording', errorMessage: '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216"}}', requestTooLarge: true },
     { spelling: 'the decoded body exceeds bytes wording', errorMessage: '400 {"error":{"message":"[invalid_request_error] decoded body exceeds 50331648 bytes"}}', requestTooLarge: true },

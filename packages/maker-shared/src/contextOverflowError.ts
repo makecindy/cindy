@@ -135,6 +135,10 @@ export function codexCompactProxyLimit(message: string, compacting = false): { o
     return { observed: `>${limit}`, limit };
   }
   if (error && (error.type !== 'proxy_error' || !REQUEST_BODY_TOO_LARGE_PROXY_REASONS.has(error.reason ?? ''))) return;
+  return proxyRequestBodyLimit(detail);
+}
+
+export function proxyRequestBodyLimit(detail: string): { observed: string; limit: string } | undefined {
   const match = /^request body too large:\s*(>?\d+) bytes exceeds proxy limit of (\d+) bytes$/i.exec(detail);
   if (!match) return;
   const bytes = Number(match[1].replace(/^>/, ''));
@@ -152,12 +156,15 @@ function isRequestBodyTooLargeEnvelope(body: string): boolean {
 }
 
 export function isRecoveredRequestBodyTooLargeErrorMessage(message: string): boolean {
+  if (proxyRequestBodyLimit(message.trim())) return true;
   const error = readRequestBodyError(unwrapUpstreamErrorBody(message));
   return error?.type === 'proxy_error' && error.reason === 'recovered_body_too_large';
 }
 
 export function isRequestBodyTooLargeRejection(raw: string): boolean {
-  const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(raw.trim())?.[1];
+  const text = raw.trim();
+  if (proxyRequestBodyLimit(text)) return true;
+  const body = REQUEST_BODY_TOO_LARGE_STATUS_RE.exec(text)?.[1];
   if (!body) return false;
   if (/^request_too_large\b/i.test(body) || REQUEST_BODY_TOO_LARGE_PHRASE_RE.test(body)) {
     return true;
