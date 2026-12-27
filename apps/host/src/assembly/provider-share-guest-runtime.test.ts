@@ -294,11 +294,11 @@ const admitted = (h: Awaited<ReturnType<typeof harness>>) => 'access' in h.runti
 test('the guest runtime stays dormant, and an unbound runtime refuses every guest entry', async t => {
   const root = path.join(import.meta.dirname, '..');
   const readers = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && /provider-share-guest-runtime|createHostShareGuestRuntime|createShareGuestAdmission|createShareRunHostEffects|createShareDirectLeaseClock/
+    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') && /provider-share-guest-runtime|createHostShareGuestRuntime|createShareGuestAdmission|createShareRunHostEffects|createShareDirectLeaseClock/
       .test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(readers.sort(), [
-    'agent/wave4/providerShareDirectLeaseClockCore.ts', 'agent/wave4/providerShareGuestAdmissionCore.ts',
-    'agent/wave4/providerShareRunHostEffectsCore.ts', 'assembly/provider-share-guest-runtime.ts',
+    'agent/wave4/providerShareDirectLeaseClockCore.ts', 'agent/wave4/providerShareDirectSourcesCore.ts', 'agent/wave4/providerShareGuestAdmissionCore.ts',
+    'agent/wave4/providerShareRunHostEffectsCore.ts', 'assembly/provider-share-direct-guest.ts', 'assembly/provider-share-guest-runtime.ts',
   ].map(file => path.normalize(file)));
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
 

@@ -165,6 +165,73 @@ describe('linear managed-media parser', () => {
   });
 });
 
+describe('裸链接地址按括号配对收尾', () => {
+  const fileUrls = (text: string) => collectXdtFileRefs(text).map((ref) => ref.url);
+
+  it.each(['报告(1).pdf', 'a(b(c)).pdf', '(a)(b).pdf', '报告 (1) 终稿.pdf'])('完整保留文件名 %s', (name) => {
+    const url = `xdt-file:///out/${name}`;
+    const link = `[${name}](${url})`;
+    const text = `详见 ${link} 收工`;
+    expect(collectXdtFileRefs(text)).toEqual([{ alt: name, url, start: 3, end: 3 + link.length }]);
+    expect(stripXdtFileLinks(text)).toBe('详见  收工');
+  });
+
+  it.each([
+    ['（见 ', '）'],
+    ['(see ', ')'],
+  ])('外层括号 %s…%s 不并入地址', (before, after) => {
+    for (const url of ['xdt-file:///a.pdf', 'xdt-file:///a(1).pdf']) {
+      const text = `${before}[a](${url})${after}`;
+      expect(fileUrls(text)).toEqual([url]);
+      expect(stripXdtFileLinks(text)).toBe(`${before}${after}`);
+    }
+  });
+
+  it('同一段里的多个附件和图片各自收尾', () => {
+    const text = '[a](xdt-file:///a(1).pdf)、![图](xdt-image://x(1).png)、[b](xdt-file:///b(c(2)).pdf)、[c](xdt-file:///c.pdf)';
+    expect(fileUrls(text)).toEqual(['xdt-file:///a(1).pdf', 'xdt-file:///b(c(2)).pdf', 'xdt-file:///c.pdf']);
+    expect(collectXdtImageUrls(text)).toEqual(['xdt-image://x(1).png']);
+    expect(stripXdtFileLinks(stripXdtImageLinks(text))).toBe('、、、');
+  });
+
+  it.each(['xdt-image://图(1).png', 'cindy-media://blobs/a(b(c)).png'])('图片链接 %s 同样完整保留', (url) => {
+    const text = `看图 ![alt](${url}) 完`;
+    expect(collectXdtImageUrls(text)).toEqual([url]);
+    expect(stripXdtImageLinks(text)).toBe('看图  完');
+  });
+
+  it.each([
+    ['缺右括号', '[a](xdt-file:///a(1.pdf) 收工', 'xdt-file:///a(1.pdf', ' 收工'],
+    ['多右括号', '[a](xdt-file:///a1).pdf) 收工', 'xdt-file:///a1', '.pdf) 收工'],
+    ['多层缺一个', '[a](xdt-file:///a(b(c).pdf) 收工', 'xdt-file:///a(b(c', '.pdf) 收工'],
+    ['下一行另有右括号', '[a](xdt-file:///a(1.pdf)\n1) 收工', 'xdt-file:///a(1.pdf', '\n1) 收工'],
+    ['换行后才出现右括号', '[a](xdt-file:///a\n(1).pdf) 收工', 'xdt-file:///a\n(1', '.pdf) 收工'],
+  ])('括号不配对时在首个右括号收尾, 且不影响后续链接: %s', (_case, broken, url, rest) => {
+    expect(fileUrls(broken)).toEqual([url]);
+    expect(stripXdtFileLinks(broken)).toBe(rest);
+    const next = 'xdt-file:///b(2).pdf';
+    const text = `${broken} [b](${next})`;
+    expect(fileUrls(text)).toEqual([url, next]);
+    expect(stripXdtFileLinks(text)).toBe(`${rest} `);
+  });
+
+  it('尖括号写法不参与括号配对, 可与裸链接混用', () => {
+    const angled = ['xdt-file:///a (1).pdf', 'xdt-file:///a(1.pdf', 'xdt-file:///a1).pdf'];
+    const bare = 'xdt-file:///b(1).pdf';
+    const text = `${angled.map((url) => `[a](<${url}>)`).join('')}[b](${bare})`;
+    expect(fileUrls(text)).toEqual([...angled, bare]);
+    expect(stripXdtFileLinks(text)).toBe('');
+  });
+
+  it('大量括号与重复的不配对链接保持线性', () => {
+    const nested = `xdt-file:///${'('.repeat(200_000)}${')'.repeat(200_000)}.pdf`;
+    expect(fileUrls(`[a](${nested})`)).toEqual([nested]);
+    expect(fileUrls(`[a](xdt-file:///${'('.repeat(400_000)}`)).toEqual([]);
+    expect(fileUrls('[a](xdt-file:///x(1)'.repeat(100_000))).toHaveLength(100_000);
+    expect(fileUrls('[a](xdt-file:///x(1)[n]\n'.repeat(100_000))).toHaveLength(100_000);
+  }, 2_000);
+});
+
 describe('collectXdtFileRefs(hook 出站收敛,#1855)', () => {
   it('按源顺序返回未解码 URL,不去重(URL 维度记账由调用方做)', () => {
     const file = 'xdt-file:///tmp/a%20b.txt';

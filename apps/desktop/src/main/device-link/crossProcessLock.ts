@@ -12,7 +12,7 @@ import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
 const log = createLogger('device-link:cross-process-lock');
 
-const LOCK_STALE_MS = 10_000;
+export const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
 const LOCK_RETRY_MS = 40;
 const MAX_TAKEOVERS = 3;
@@ -1242,6 +1242,18 @@ async function pathMatchesStaleCandidate(
   } catch {
     return false;
   }
+}
+
+export async function verifiedLockHolder(lockPath: string) {
+  const record = await readLockRecord(lockPath, true);
+  if (typeof record === 'string' || record.state !== 'held' || record.pid === process.pid ||
+    !record.processStartIdentity) return null;
+  const probe = await (processIdentityProbeOverride ?? probeProcessIdentity)(record.pid);
+  if (probe.status !== 'found' || probe.identity.startedAtMs === null ||
+    !processIdentitiesMatch(record.processStartIdentity, probe.identity)) return null;
+  const current = await readLockRecord(lockPath, true);
+  if (typeof current === 'string' || !sameRecord(record, current)) return null;
+  return { pid: record.pid, startedAtMs: probe.identity.startedAtMs, acquiredAtMs: record.startedAt };
 }
 
 async function isRecordOwnerActive(

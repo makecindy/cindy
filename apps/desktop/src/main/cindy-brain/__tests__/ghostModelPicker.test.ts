@@ -350,7 +350,7 @@ it('checks local and remote plugin-engine (acp) card and picker routes against o
   expect(isPluginModelPickerRouteAvailable({ ...acpRoute, model: 'missing' }, [], [], [localEngine])).toBe(false);
   expect(isPluginModelPickerRouteAvailable(acpRoute, [], [], [{ ...localEngine, suspended: true }])).toBe(false);
   expect(await isGhostCardModelRouteAvailable(acpRoute, sources)).toBe(true);
-  expect(sources.localPluginEngines).toHaveBeenCalledWith(acpRoute.providerId);
+  expect(sources.localPluginEngines).toHaveBeenCalledWith(acpRoute.providerId, acpRoute.model);
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-remote', agentDeviceId: 'mac-mini' }, sources)).toBe(true);
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-4-neon', agentDeviceId: 'mac-mini' }, sources)).toBe(false);
   expect(await isGhostCardModelRouteAvailable({ ...acpRoute, model: 'gemini-remote', agentDeviceId: 'offline-mac' }, sources)).toBe(false);

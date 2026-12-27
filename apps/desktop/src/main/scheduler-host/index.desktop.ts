@@ -223,7 +223,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         if (deviceId) {
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        let engines = await listPluginEngineViewsForAdmission(target.providerId);
+        let engines = await listPluginEngineViewsForAdmission(target.providerId, target.model);
         const engine = engines.find(item => item.providerId === route.providerId);
         if (engine?.defaultModelAllowed === false && !engine.suspended && engine.availability.state === 'available'
           && route.model.trim() && route.model !== PLUGIN_ENGINE_DEFAULT_MODEL
@@ -232,7 +232,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
           const assertOwner = captureScheduledOwnerGuard();
           await warmPluginEnginePoolAccounts(engine.providerId);
           assertOwner();
-          engines = await listPluginEngineViewsForAdmission(target.providerId);
+          engines = await listPluginEngineViewsForAdmission(target.providerId, target.model);
         }
         return admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides(),
           pluginEngineSettingsOf);

@@ -681,11 +681,12 @@ test('ordinary card action, model-select route check, pending snapshot reuse and
   assert.equal(f.host.cardEvents.length, count);
 });
 
-test('a legacy action succeeds on its validated result card without minting an ACK receipt', async t => {
+for (const label of ['', 'Working']) test('a validated result card confirms an action without an ACK receipt: ' + (label || 'legacy'), async t => {
   const f = await createFixture(t);
   const win = await f.host.openWindow('main');
   const callId = randomUUID();
-  await f.saveCard(callId, f.host.ghostKey, '<button data-ghost-action="show">Show</button>');
+  const attr = label ? ` data-ghost-pending-label="${label}"` : '';
+  await f.saveCard(callId, f.host.ghostKey, `<button data-ghost-action="show"${attr}>Show</button>`);
   f.state.autoAck = false;
   const action = win.invokeActionThroughAdapter(callId, 'show');
   const { event } = await f.host.waitNextCardEvent(0);

@@ -373,6 +373,7 @@ import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '@/../shared/imageSourcePolicy';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
@@ -1232,8 +1233,10 @@ export function collectSessionImageSrcs(
   isSessionStreaming = false,
   precomputedGhostCardSpawnIndex?: GhostCardSpawnIndex,
 ): GalleryImage[] {
-  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void =>
-    void out.push({ src: rewriteToRemoteMediaOrigin(url, mediaOrigin), ...meta });
+  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void => {
+    const src = rewriteToRemoteMediaOrigin(url, mediaOrigin);
+    if (isLoadableImageSource(src)) out.push({ src, ...meta });
+  };
   const out: GalleryImage[] = [];
   let ghostCardSpawnIndex = precomputedGhostCardSpawnIndex;
   const ensureGhostCardSpawnIndex = (): GhostCardSpawnIndex => {

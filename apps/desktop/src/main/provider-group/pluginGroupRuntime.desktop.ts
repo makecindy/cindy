@@ -6,7 +6,7 @@ import type { PluginGroupLocalPorts } from './pluginGroupRuntime.js';
 
 export function desktopPluginGroupPorts(): PluginGroupLocalPorts {
   return {
-    listEngines: () => listPluginEngineViewsForAdmission(),
+    listEngines: listPluginEngineViewsForAdmission,
     async readQuota(engine) {
       if (engine.accounts?.methods.length) {
         const pool = await readPluginEnginePoolView(engine.providerId);

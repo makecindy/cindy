@@ -21,6 +21,7 @@ export interface OsProcessRow {
   ppid: number;
   state: string | null;
   cmdLineLower: string;
+  executablePath?: string | null;
   memoryKb: number;
   cpuPercent: number | null;
   cpuTimeMs: number | null;
@@ -234,7 +235,7 @@ export function parseWindowsProcessTable(stdout: string): OsProcessRow[] {
     const line = raw.trim();
     if (!line) continue;
     const parts = line.split('|');
-    if (parts.length < 6) continue;
+    if (parts.length < 7) continue;
     const pid = Number.parseInt(parts[0]?.trim() ?? '', 10);
     const ppid = Number.parseInt(parts[1]?.trim() ?? '', 10);
     const workingSetBytes = Number.parseInt(parts[2]?.trim() ?? '', 10);
@@ -244,7 +245,8 @@ export function parseWindowsProcessTable(stdout: string): OsProcessRow[] {
       pid,
       ppid,
       state: null,
-      cmdLineLower: parts.slice(5).join('|').toLowerCase(),
+      executablePath: parts[5] || null,
+      cmdLineLower: parts.slice(6).join('|').toLowerCase(),
       memoryKb: Number.isFinite(workingSetBytes) ? Math.round(workingSetBytes / 1024) : 0,
       cpuPercent: null,
       cpuTimeMs: Number.isFinite(cpuTime100ns) ? cpuTime100ns / 10_000 : null,
@@ -339,6 +341,7 @@ export function win32NativeRowsToOsProcessRows(
     pid: row.pid,
     ppid: row.ppid,
     state: null,
+    executablePath: row.executablePath,
     cmdLineLower: (row.commandLine || row.executablePath || row.executableName || '')
       .replace(/\r|\n/g, ' ')
       .toLowerCase(),
@@ -363,7 +366,7 @@ export function createWindowsSyncProcessScanner(
       listWin32ProcessesNative({
         includeMemory: true,
         includeCommandLine: true,
-        includeExecutablePath: false,
+        includeExecutablePath: true,
       }));
   const runPowerShellSync =
     options.runPowerShellSync ??

@@ -33,8 +33,8 @@ function requireBaseRepo(value: unknown): string {
   if (typeof value !== 'string') {
     throwIpcError('INVALID_PARAMS', 'baseRepo must be string');
   }
-  const baseRepo = value.trim();
-  if (!baseRepo || baseRepo.length > MAX_BASE_REPO_LENGTH || baseRepo.includes('\0')) {
+  const baseRepo = value.startsWith('/') ? value : value.trim();
+  if (!baseRepo.trim() || baseRepo.length > MAX_BASE_REPO_LENGTH || baseRepo.includes('\0')) {
     throwIpcError('INVALID_PARAMS', 'baseRepo is invalid');
   }
   if (!path.isAbsolute(baseRepo)) {
