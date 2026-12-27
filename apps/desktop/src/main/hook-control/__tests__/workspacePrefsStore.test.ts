@@ -13,6 +13,7 @@ vi.mock('../../appSessionState.js', async (importOriginal) => ({
 
 import {
   applyIncomingServerWorkspacePrefs,
+  clearWorkspacePrefsFor,
   getWorkspacePref,
   importWorkspacePrefsIfNeeded,
   isWorkspacePrefsMirrorCandidateCurrent,
@@ -848,5 +849,33 @@ describe('server 快照改模型时清理配对来源(issue #5912)', () => {
 
     expect(getWorkspacePref('x', null, 'chat').model).toBe('gpt-test');
     expect(getWorkspaceProviderSource('x', null, 'chat')).toBe('openai');
+  });
+
+  it('桌面路径读取失败时拒绝覆盖其余项目偏好，恢复后正常写入', () => {
+    setWorkspacePref('slack', null, 'chat', { model: 'model-chat' });
+    setWorkspacePref('telegram', null, 'repo', { model: 'model-repo' });
+    const target = path.join(tmp.dir, 'hook-workspace-prefs.json');
+    const beforeBytes = fs.readFileSync(target);
+    const orig = fs.readFileSync.bind(fs);
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (p === target) {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    try {
+      expect(listWorkspacePrefs('slack')).toEqual([]);
+      expect(() => setWorkspacePref('slack', null, 'chat', { model: 'changed' })).toThrow(/EMFILE/);
+      expect(() => moveWorkspacePrefsToRenamed([{ from: 'repo', to: 'repo2' }])).toThrow(/EMFILE/);
+      expect(() => clearWorkspacePrefsFor(['repo'])).toThrow(/EMFILE/);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    setWorkspacePref('slack', null, 'chat', { model: 'updated-chat' });
+    expect(getWorkspacePref('slack', null, 'chat').model).toBe('updated-chat');
+    expect(getWorkspacePref('telegram', null, 'repo').model).toBe('model-repo');
   });
 });

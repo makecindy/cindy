@@ -1194,13 +1194,23 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     );
   }
 
+  function disableSlackPersisted(context: string): void {
+    try {
+      store.setEnabled(false);
+    } catch (err) {
+      log.warn(
+        `persist slack auto-disable (${context}) failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   function stopSlackIfUnlinked(): void {
     if (
       hasRetainedSlackConnection() || autoBindIntent || pendingSlackUnlinks.size > 0 ||
       pendingBind?.state === 'pending' ||
       (pendingBind?.state === 'failed' && pendingBind.reason === HOOK_BIND_REASON_NOT_INSTALLED)
     ) return;
-    store.setEnabled(false);
+    disableSlackPersisted('unlinked');
     openAuthorizeOnNextPending = false;
     notifySlackToolProviderEnabledIfChanged();
     stopSlack();
@@ -2138,7 +2148,13 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       && !(multiAppReady(lane) && (lane.applications.length > 0 || view.state === 'none' || view.reason === 'app_changed'))
       && !(storeMultiBindReady(lane) && (lane.confirmedBindings.length > 0 || lane.awaitingStateSnapshot))
     ) {
-      lane.config.setEnabled(false);
+      try {
+        lane.config.setEnabled(false);
+      } catch (err) {
+        log.warn(
+          `persist ${label} auto-disable (${view.state}) failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
       stopLane(lane);
     }
     notifyStatus(toView());
@@ -2148,7 +2164,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearInstallWatchdog();
     installWatchdog = setTimeout(() => {
       installWatchdog = null;
-      if (!store.get().enabled) return;
+      if (transport === null && !store.get().enabled) return;
       if (multiTeamKnown()) {
         if (
           pendingBind?.state !== 'failed' ||
@@ -2166,7 +2182,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           notifyStatus(toView());
           log.info('multi-team add-binding install wait timed out, pending cleared');
         } else {
-          store.setEnabled(false);
+          disableSlackPersisted('install-timeout-multi');
           stopSlack();
           notifyStatus(toView());
           log.info('slack hook auto-disabled: app install not completed in time (multi-team)');
@@ -2176,7 +2192,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (binding?.state !== 'failed' || binding.reason !== HOOK_BIND_REASON_NOT_INSTALLED) return;
       autoBindIntent = false;
       openAuthorizeOnNextPending = false;
-      store.setEnabled(false);
+      disableSlackPersisted('install-timeout');
       stopSlack();
       notifyStatus(toView());
       log.info('slack hook auto-disabled: app install not completed in time');
@@ -2188,7 +2204,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     clearBindWatchdog();
     bindWatchdog = setTimeout(() => {
       bindWatchdog = null;
-      if (!store.get().enabled) return;
+      if (transport === null && !store.get().enabled) return;
       if (multiTeamKnown()) {
         if (pendingBind?.state !== 'pending') return;
         autoBindIntent = false;
@@ -2211,7 +2227,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           log.info('multi-team add-binding authorize timed out, pending cleared');
         } else {
           pendingBind = { ...pendingBind, state: 'expired', authorizeUrl: null };
-          store.setEnabled(false);
+          disableSlackPersisted('bind-timeout-multi');
           stopSlack();
           notifyStatus(toView());
           log.info('slack hook auto-disabled: first authorize timed out (multi-team)');
@@ -2231,7 +2247,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         installUrl: null,
         teamName: null,
       };
-      store.setEnabled(false);
+      disableSlackPersisted('bind-timeout');
       stopSlack();
       notifyStatus(toView());
       log.info('slack hook auto-disabled: authorize timed out (browser closed or idle)');
@@ -2449,8 +2465,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     if (terminal) {
       autoBindIntent = false;
       clearAutoBindDefer();
-      if (!hasRetainedSlackConnection() && store.get().enabled) {
-        store.setEnabled(false);
+      if (!hasRetainedSlackConnection() && (transport !== null || store.get().enabled)) {
+        disableSlackPersisted(`first-bind-${state}`);
         stopSlack();
         log.info(`slack hook auto-disabled on first-bind ${state} (multi-team)`);
       }
@@ -2872,9 +2888,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         msg.payload.state === 'expired' ||
         msg.payload.state === 'none' ||
         (msg.payload.state === 'failed' && !awaitingInstall);
-      if (autoDisable && store.get().enabled) {
+      if (autoDisable && (transport !== null || store.get().enabled)) {
         autoBindIntent = false;
-        store.setEnabled(false);
+        disableSlackPersisted(`bind-update-${msg.payload.state}`);
         stopSlack();
         log.info(`slack hook auto-disabled on bind.update=${msg.payload.state}`);
       }

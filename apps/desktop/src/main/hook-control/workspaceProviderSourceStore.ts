@@ -7,6 +7,7 @@ import {
 } from '../../shared/hookControlIpc.js';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createOverrideSettingsFile, type OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
+import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 export type HookProviderChannel = HookWorkspaceProviderSourceEntry['channel'];
 export type WorkspaceProviderSourceEntry = HookWorkspaceProviderSourceEntry & { adoptionProof?: string };
@@ -59,9 +60,17 @@ function isEntry(raw: unknown): raw is WorkspaceProviderSourceEntry {
   );
 }
 
-function readStoreFile(fp: string): StoreFile {
+function readStoreFile(fp: string, forWrite = false): StoreFile {
+  let rawText: string | null;
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+    rawText = readAtomicFileSync(fp, { repair: false });
+  } catch (err) {
+    if (forWrite) throw err;
+    return { entries: [] };
+  }
+  if (rawText === null) return { entries: [] };
+  try {
+    const raw: unknown = JSON.parse(rawText);
     if (!raw || typeof raw !== 'object') return { entries: [] };
     const doc = raw as Record<string, unknown>;
     const entries = Array.isArray(doc.entries) ? doc.entries.filter(isEntry) : [];
@@ -174,7 +183,7 @@ export function setWorkspaceProviderSource(
   modelGroup?: string | null,
 ): WorkspaceProviderSourceEntry[] {
   const fp = filePath();
-  const store = readStoreFile(fp);
+  const store = readStoreFile(fp, true);
   const next = applyWorkspaceProviderSourceEntry(
     store.entries,
     channel,
@@ -212,7 +221,7 @@ export function clearWorkspaceProviderSourcesForRemoteModelChanges(
   const changed = (e: WorkspaceProviderSourceEntry): boolean =>
     (routeBefore.get(keyOf(e)) ?? empty) !== (routeAfter.get(keyOf(e)) ?? empty);
   const fp = filePath();
-  const store = readStoreFile(fp);
+  const store = readStoreFile(fp, true);
   const entries = store.entries;
   const next = entries.filter((e) => e.channel !== channel || !changed(e));
   if (next.length === entries.length) return null;
@@ -231,7 +240,7 @@ export function moveWorkspaceProviderSourcesToRenamed(
 ): WorkspaceProviderSourceEntry[] | null {
   if (renames.length === 0) return null;
   const fp = filePath();
-  const store = readStoreFile(fp);
+  const store = readStoreFile(fp, true);
   let entries = store.entries;
   const editedProofs = store.editedProofs ? { ...store.editedProofs } : undefined;
   let changed = false;
@@ -261,7 +270,7 @@ export function clearWorkspaceProviderSourcesFor(
 ): WorkspaceProviderSourceEntry[] | null {
   if (names.length === 0) return null;
   const fp = filePath();
-  const store = readStoreFile(fp);
+  const store = readStoreFile(fp, true);
   const entries = store.entries;
   const released = new Set(names);
   const kept = entries.filter((entry) => !released.has(entry.workspace));

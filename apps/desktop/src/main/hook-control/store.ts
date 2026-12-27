@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { inspectSettingsJson, isSettingsRecord, type SettingsJsonInspection } from '../maker-host/inspect-settings-json.js';
 import { validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
+import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 import { HOOK_CHAT_WORKSPACE_ALIAS, HOOK_WORKSPACE_ALIAS_RE } from '../../shared/hookControlIpc.js';
 
@@ -148,6 +149,7 @@ export interface SlackHookStore {
   withWriteAdmission?<T>(admit: () => void, action: () => T, onProjectPublication?: ProjectPublication): T;
   commitPreferences?(patch: Partial<Pick<SlackHookConfigState, 'lifecycleAnnouncementOverride' | 'telegramDefaultWorkspace' | 'xDefaultWorkspace'>>): SlackHookConfigState;
   get(): SlackHookConfigState;
+  getStrict?(): SlackHookConfigState;
   effectiveUrl(): string;
   observeFeishuGroup?(appId: string, openId: string, context: FeishuGroupContext, name?: string | null): void;
   removeFeishuMentionedGroups?(
@@ -295,10 +297,23 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     }
   }
 
-  function migrateLegacy(): SlackHookConfigState | null {
-    if (!legacyFilePath || !fs.existsSync(legacyFilePath)) return null;
+  function migrateLegacy(
+    forWrite = false,
+  ): { state: SlackHookConfigState; legacyIds: string[]; rowCount: number } | null {
+    if (!legacyFilePath) return null;
+    let rawText: string | null;
     try {
-      const raw = JSON.parse(fs.readFileSync(legacyFilePath, 'utf-8')) as unknown;
+      rawText = readAtomicFileSync(legacyFilePath, { repair: false });
+    } catch (err) {
+      log.warn(
+        `legacy hook-connections migration failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      if (forWrite) throw err;
+      return null;
+    }
+    if (rawText === null) return null;
+    try {
+      const raw = JSON.parse(rawText) as unknown;
       if (!Array.isArray(raw)) return null;
       const rows = raw
         .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object')
@@ -331,16 +346,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
         dingtalkDefaultWorkspace: null,
       };
       const legacyIds = rows.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean);
-      try {
-        fs.unlinkSync(legacyFilePath);
-      } catch {
-      }
-      try {
-        cleanupLegacySecrets?.(legacyIds);
-      } catch {
-      }
-      log.info(`migrated legacy hook-connections (${rows.length} rows) to slack-hook.json`);
-      return migrated;
+      return { state: migrated, legacyIds, rowCount: rows.length };
     } catch (err) {
       log.warn(
         `legacy hook-connections migration failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -543,98 +549,147 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     };
   }
 
-  function readDocument(): StoredDocument {
+  function readDocument(forWrite = false): StoredDocument {
+    const empty = (): StoredDocument => ({
+      version: 2,
+      urlOverride: null,
+      workspaces: {},
+      accounts: EMPTY_ACCOUNTS(),
+    });
+    let text: string | null;
     try {
-      const missing = requestAdmission
-        ? fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false }) === undefined
-        : !fs.existsSync(filePath);
-      if (missing) {
-        if (requestAdmission && legacyFilePath && fs.lstatSync(legacyFilePath, { bigint: true, throwIfNoEntry: false })) {
-          throw new Error('Official settings migration required');
-        }
-        const migrated = requestAdmission ? null : migrateLegacy();
-        if (migrated) {
-          const document = fromLegacyState(migrated);
-          writeDocument(document);
-          return document;
-        }
-        return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
-      }
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
-      if (requestAdmission && (!isSettingsRecord(raw) || raw.version !== 2 || !isSettingsRecord(raw.accounts)
-        || raw.legacyAccount !== undefined)) throw new Error('Invalid or unmigrated official settings');
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
-      }
-      const row = raw as Record<string, unknown>;
-      const urlOverride =
-        typeof row.urlOverride === 'string' && /^wss?:\/\/.+/.test(row.urlOverride)
-          ? row.urlOverride
-          : null;
-      const workspaces = parseWorkspaces(row.workspaces);
-      if (row.version === 2) {
-        const accounts = EMPTY_ACCOUNTS();
-        if (row.accounts && typeof row.accounts === 'object' && !Array.isArray(row.accounts)) {
-          for (const [fingerprint, account] of Object.entries(
-            row.accounts as Record<string, unknown>,
-          )) {
-            if (parseAccountFingerprint(fingerprint) !== null)
-              accounts[fingerprint] = parseAccount(account);
+      if (requestAdmission) {
+        const missing = fs.lstatSync(filePath, { bigint: true, throwIfNoEntry: false }) === undefined;
+        if (missing) {
+          if (legacyFilePath && fs.lstatSync(legacyFilePath, { bigint: true, throwIfNoEntry: false })) {
+            throw new Error('Official settings migration required');
           }
+          return empty();
         }
-        const retiredAliases = parseWorkspaces(row.retiredAliases, MAX_RETIRED_WORKSPACES);
-        return {
-          version: 2,
-          urlOverride,
-          workspaces,
-          ...(Object.keys(retiredAliases).length > 0 ? { retiredAliases } : {}),
-          ...(row.projectCatalogMigrated === true ? { projectCatalogMigrated: true } : {}),
-          accounts,
-          ...(row.legacyAccount !== undefined
-            ? { legacyAccount: parseAccount(row.legacyAccount) }
-            : {}),
-        };
+        text = fs.readFileSync(filePath, 'utf-8');
+      } else {
+        text = readAtomicFileSync(filePath, { repair: false });
+        if (text === null) {
+          const migrated = migrateLegacy(forWrite);
+          if (migrated) {
+            const document = fromLegacyState(migrated.state);
+            writeDocument(document);
+            if (legacyFilePath) {
+              try {
+                fs.unlinkSync(legacyFilePath);
+              } catch {
+              }
+            }
+            try {
+              cleanupLegacySecrets?.(migrated.legacyIds);
+            } catch {
+            }
+            log.info(`migrated legacy hook-connections (${migrated.rowCount} rows) to slack-hook.json`);
+            return document;
+          }
+          return empty();
+        }
       }
-      return fromLegacyState({
-        enabled: row.enabled === true,
-        telegramEnabled: false,
-        xEnabled: false,
-        feishuEnabled: false,
-        discordEnabled: false,
-        wecomEnabled: false,
-        dingtalkEnabled: false,
-        urlOverride,
-        workspaces,
-        bindingsCache: parseBindingsCache(row.bindingsCache),
-        lifecycleAnnouncementOverride: null,
-        telegramBindingCache: null,
-        xBindingCache: null,
-        feishuBindingCache: null,
-        discordBindingCache: null,
-        wecomBindingCache: null,
-        dingtalkBindingCache: null,
-        xDefaultWorkspace: null,
-        telegramDefaultWorkspace: null,
-        feishuDefaultWorkspace: null,
-        discordDefaultWorkspace: null,
-        wecomDefaultWorkspace: null,
-        dingtalkDefaultWorkspace: null,
-      });
     } catch (err) {
       if (requestAdmission) throw new Error('Unable to read official settings', { cause: err });
       log.warn(
         `read slack-hook config failed: ${err instanceof Error ? err.message : String(err)}`,
       );
-      return { version: 2, urlOverride: null, workspaces: {}, accounts: EMPTY_ACCOUNTS() };
+      if (forWrite) throw err;
+      return empty();
     }
+
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text) as unknown;
+    } catch (err) {
+      if (requestAdmission) throw new Error('Unable to read official settings', { cause: err });
+      log.warn(
+        `read slack-hook config failed (corrupt JSON): ${err instanceof Error ? err.message : String(err)}`,
+      );
+      if (forWrite) {
+        throw new Error('slack-hook config file is corrupt; refusing to overwrite it', {
+          cause: err,
+        });
+      }
+      return empty();
+    }
+
+    if (requestAdmission && (!isSettingsRecord(raw) || raw.version !== 2 || !isSettingsRecord(raw.accounts)
+      || raw.legacyAccount !== undefined)) {
+      throw new Error('Unable to read official settings', {
+        cause: new Error('Invalid or unmigrated official settings'),
+      });
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      log.warn('read slack-hook config failed (corrupt JSON): root must be an object');
+      if (forWrite) {
+        throw new Error('slack-hook config file is corrupt; refusing to overwrite it');
+      }
+      return empty();
+    }
+    const row = raw as Record<string, unknown>;
+    const urlOverride =
+      typeof row.urlOverride === 'string' && /^wss?:\/\/.+/.test(row.urlOverride)
+        ? row.urlOverride
+        : null;
+    const workspaces = parseWorkspaces(row.workspaces);
+    if (row.version === 2) {
+      const accounts = EMPTY_ACCOUNTS();
+      if (row.accounts && typeof row.accounts === 'object' && !Array.isArray(row.accounts)) {
+        for (const [fingerprint, account] of Object.entries(
+          row.accounts as Record<string, unknown>,
+        )) {
+          if (parseAccountFingerprint(fingerprint) !== null)
+            accounts[fingerprint] = parseAccount(account);
+        }
+      }
+      const retiredAliases = parseWorkspaces(row.retiredAliases, MAX_RETIRED_WORKSPACES);
+      return {
+        version: 2,
+        urlOverride,
+        workspaces,
+        ...(Object.keys(retiredAliases).length > 0 ? { retiredAliases } : {}),
+        ...(row.projectCatalogMigrated === true ? { projectCatalogMigrated: true } : {}),
+        accounts,
+        ...(row.legacyAccount !== undefined
+          ? { legacyAccount: parseAccount(row.legacyAccount) }
+          : {}),
+      };
+    }
+    return fromLegacyState({
+      enabled: row.enabled === true,
+      telegramEnabled: false,
+      xEnabled: false,
+      feishuEnabled: false,
+      discordEnabled: false,
+      wecomEnabled: false,
+      dingtalkEnabled: false,
+      urlOverride,
+      workspaces,
+      bindingsCache: parseBindingsCache(row.bindingsCache),
+      lifecycleAnnouncementOverride: null,
+      telegramBindingCache: null,
+      xBindingCache: null,
+      feishuBindingCache: null,
+      discordBindingCache: null,
+      wecomBindingCache: null,
+      dingtalkBindingCache: null,
+      xDefaultWorkspace: null,
+      telegramDefaultWorkspace: null,
+      feishuDefaultWorkspace: null,
+      discordDefaultWorkspace: null,
+      wecomDefaultWorkspace: null,
+      dingtalkDefaultWorkspace: null,
+    });
   }
 
-  function currentDocument(): {
+  function currentDocument(forWrite = false): {
     document: StoredDocument;
     fingerprint: string | null;
     changed: boolean;
   } {
-    const document = readDocument();
+    const document = readDocument(forWrite);
     const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.() ?? null);
     let changed = false;
     if (fingerprint && document.legacyAccount) {
@@ -740,12 +795,13 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
   }
 
   function mutateAccount(mutator: (account: AccountState) => void): SlackHookConfigState {
-    const current = currentDocument();
-    if (!current.fingerprint) return viewOf(current.document, null);
-    const account = (current.document.accounts[current.fingerprint] ??= EMPTY_ACCOUNT());
+    const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.() ?? null);
+    if (!fingerprint) return viewOf(readDocument(false), null);
+    const current = currentDocument(true);
+    const account = (current.document.accounts[fingerprint] ??= EMPTY_ACCOUNT());
     mutator(account);
     writeDocument(current.document);
-    return viewOf(current.document, current.fingerprint);
+    return viewOf(current.document, fingerprint);
   }
   function setCompanionBotId(provider: OfficialCompanionProvider, botId: string | null): SlackHookConfigState {
     if (!(OFFICIAL_COMPANION_PROVIDERS as readonly string[]).includes(provider)) {
@@ -835,6 +891,11 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       } };
     },
     get: () => read(),
+    getStrict() {
+      const current = currentDocument(true);
+      if (current.changed) writeDocument(current.document);
+      return viewOf(current.document, current.fingerprint);
+    },
     effectiveUrl() {
       return read().urlOverride ?? deps.defaultUrl();
     },
@@ -856,14 +917,14 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       );
     },
     setWorkspaces(workspaces) {
-      const current = currentDocument();
+      const current = currentDocument(true);
       current.document.workspaces = validateWorkspaces(workspaces);
       pruneStaleDefaultWorkspaces(current.document);
       writeDocument(current.document);
       return viewOf(current.document, current.fingerprint);
     },
     applyProjectWorkspaces(plan) {
-      const current = currentDocument();
+      const current = currentDocument(true);
       const workspaces = validateWorkspaces(plan.workspaces);
       const renamed = new Map(plan.renames.map((rename) => [rename.from, rename.to] as const));
       for (const account of [...Object.values(current.document.accounts), current.document.legacyAccount]) {
@@ -885,7 +946,7 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
       return viewOf(current.document, current.fingerprint);
     },
     markProjectCatalogMigrated() {
-      const current = currentDocument();
+      const current = currentDocument(true);
       if (current.document.projectCatalogMigrated !== true) {
         current.document.projectCatalogMigrated = true;
         writeDocument(current.document);
@@ -905,42 +966,48 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     observeFeishuGroup(appId, openId, context, channelName) {
       const { chatId, chatMode, mentioned } = context;
       if (!isFeishuGroupChatId(chatId) || chatMode === null) return;
+      const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.() ?? null);
+      if (!fingerprint) return;
       const key = feishuGroupListKey(appId, openId);
-      const groups = read().feishuMentionedGroups?.[key] ?? [];
+      const current = currentDocument(true);
+      const account = (current.document.accounts[fingerprint] ??= EMPTY_ACCOUNT());
+      const groups = account.feishu.mentionedGroups?.[key] ?? [];
       const previous = groups.find(group => group.chatId === chatId);
       const name = channelName?.trim() || previous?.name || chatId;
       if (chatMode === 'group' ? (!mentioned && !previous) || previous?.name === name : !previous) return;
       const others = groups.filter(group => group.chatId !== chatId);
       const next = chatMode === 'group' ? [{ chatId, name }, ...others].slice(0, 500) : others;
-      mutateAccount(account => {
-        account.feishu.mentionedGroups = { ...account.feishu.mentionedGroups, [key]: next };
-      });
+      account.feishu.mentionedGroups = { ...account.feishu.mentionedGroups, [key]: next };
+      writeDocument(current.document);
     },
     removeFeishuMentionedGroups(appId, openId, chatIds, activePrincipalIds) {
+      const fingerprint = parseAccountFingerprint(deps.getAccountFingerprint?.() ?? null);
+      if (!fingerprint) return false;
       const key = feishuGroupListKey(appId, openId);
-      const state = read();
-      const groups = state.feishuMentionedGroups?.[key] ?? [];
+      const current = currentDocument(true);
+      const account = current.document.accounts[fingerprint];
+      if (!account) return false;
+      const groups = account.feishu.mentionedGroups?.[key] ?? [];
       const removed = new Set(groups.filter(group => chatIds.includes(group.chatId)).map(group => group.chatId));
       if (removed.size === 0) return false;
       const stillObserved = new Set<string>();
       for (const principalId of activePrincipalIds ?? []) {
         if (principalId === openId) continue;
-        for (const group of state.feishuMentionedGroups?.[feishuGroupListKey(appId, principalId)] ?? []) {
+        for (const group of account.feishu.mentionedGroups?.[feishuGroupListKey(appId, principalId)] ?? []) {
           stillObserved.add(group.chatId);
         }
       }
-      const settings = state.feishuGroupSettings?.[appId];
+      const settings = account.feishu.groupSettings?.[appId];
       const overrides = Object.entries(settings?.overrides ?? {});
       const kept = overrides.filter(([id]) => !removed.has(id) || stillObserved.has(id));
       const changed = overrides.length !== kept.length;
-      mutateAccount(account => {
-        account.feishu.mentionedGroups = {
-          ...account.feishu.mentionedGroups, [key]: groups.filter(group => !removed.has(group.chatId)),
-        };
-        if (settings && changed) account.feishu.groupSettings = {
-          ...account.feishu.groupSettings, [appId]: { ...settings, overrides: Object.fromEntries(kept) },
-        };
-      });
+      account.feishu.mentionedGroups = {
+        ...account.feishu.mentionedGroups, [key]: groups.filter(group => !removed.has(group.chatId)),
+      };
+      if (settings && changed) account.feishu.groupSettings = {
+        ...account.feishu.groupSettings, [appId]: { ...settings, overrides: Object.fromEntries(kept) },
+      };
+      writeDocument(current.document);
       return changed;
     },
     setFeishuGroupSettings(appId, settings) {
@@ -962,23 +1029,23 @@ export function createSlackHookStore(deps: SlackHookStoreDeps): SlackHookStore &
     },
     setProviderDefaultWorkspace(provider, alias) {
       const normalized = alias === null || alias === HOOK_CHAT_WORKSPACE_ALIAS ? null : alias;
-      if (normalized !== null) {
-        const current = read();
-        if (!Object.prototype.hasOwnProperty.call(current.workspaces, normalized)) {
-          throw new HookConnectionValidationError(
-            `workspace alias "${normalized}" is not configured`,
-          );
-        }
+      const current = currentDocument(true);
+      if (normalized !== null && !Object.prototype.hasOwnProperty.call(current.document.workspaces, normalized)) {
+        throw new HookConnectionValidationError(
+          `workspace alias "${normalized}" is not configured`,
+        );
       }
       void provider;
-      return mutateAccount((account) => {
-        account.feishu.defaultWorkspace = normalized;
-        account.telegram.defaultWorkspace = normalized;
-        account.x.defaultWorkspace = normalized;
-        account.discord.defaultWorkspace = normalized;
-        account.wecom.defaultWorkspace = normalized;
-        account.dingtalk.defaultWorkspace = normalized;
-      });
+      if (!current.fingerprint) return viewOf(current.document, null);
+      const account = (current.document.accounts[current.fingerprint] ??= EMPTY_ACCOUNT());
+      account.feishu.defaultWorkspace = normalized;
+      account.telegram.defaultWorkspace = normalized;
+      account.x.defaultWorkspace = normalized;
+      account.discord.defaultWorkspace = normalized;
+      account.wecom.defaultWorkspace = normalized;
+      account.dingtalk.defaultWorkspace = normalized;
+      writeDocument(current.document);
+      return viewOf(current.document, current.fingerprint);
     },
     setXCompanionBotId(botId) {
       return setCompanionBotId('x', botId);

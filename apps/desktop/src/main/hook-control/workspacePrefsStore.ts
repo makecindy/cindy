@@ -12,6 +12,7 @@ import {
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../appSessionState.js';
 import { createLogger } from '../logger.js';
 import { clearWorkspaceProviderSourcesForRemoteModelChanges } from './workspaceProviderSourceStore.js';
+import { readAtomicFileSync } from '../utils/atomicWriteFile.js';
 
 const log = createLogger('hook-control');
 
@@ -147,9 +148,17 @@ function emptyStore(): StoreFile {
   return { version: 1, migrated: {}, entries: [] };
 }
 
-function readStore(fp: string): StoreFile {
+function readStore(fp: string, forWrite = false): StoreFile {
+  let rawText: string | null;
   try {
-    const raw: unknown = JSON.parse(fs.readFileSync(fp, 'utf-8'));
+    rawText = readAtomicFileSync(fp, { repair: false });
+  } catch (err) {
+    if (forWrite) throw err;
+    return emptyStore();
+  }
+  if (rawText === null) return emptyStore();
+  try {
+    const raw: unknown = JSON.parse(rawText);
     if (!raw || typeof raw !== 'object') return emptyStore();
     const r = raw as Record<string, unknown>;
     const migrated: StoreFile['migrated'] = {};
@@ -303,7 +312,7 @@ export function isWorkspacePrefsMigrated(channel: HookPrefsChannel): boolean {
 
 export function markWorkspacePrefsMigrated(channel: HookPrefsChannel): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   if (store.migrated[channel] === true) return;
   writeStore(fp, { ...store, migrated: { ...store.migrated, [channel]: true } });
 }
@@ -314,14 +323,14 @@ export function getSharedPrefOrigin(workspace: string): SharedPrefOrigin | null 
 
 export function setSharedPrefOrigin(workspace: string, origin: SharedPrefOrigin | null): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   if ((store.sharedOrigin?.[workspace] ?? null) === origin) return;
   writeStore(fp, withSharedOrigin(store, workspace, origin));
 }
 
 export function noteSharedPrefEdited(workspace: string): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const origin = editedOrigin(store);
   if ((store.sharedOrigin?.[workspace] ?? null) === origin) return;
   writeStore(fp, withSharedOrigin(store, workspace, origin));
@@ -346,7 +355,7 @@ export function isLegacyGlobalDefaultsCleared(): boolean {
 
 export function markLegacyGlobalDefaultsCleared(): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   if (store.legacyGlobalDefaultsCleared === true) return;
   writeStore(fp, { ...store, legacyGlobalDefaultsCleared: true });
 }
@@ -357,7 +366,7 @@ export function isSharedPrefsAdopted(channel: HookPrefsChannel): boolean {
 
 export function markSharedPrefsAdopted(channel: HookPrefsChannel): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   if (store.sharedAdopted?.[channel] === true) return;
   const next: StoreFile = { ...store, sharedAdopted: { ...store.sharedAdopted, [channel]: true } };
   if (!adoptionPending(next)) delete next.releasedNames;
@@ -492,7 +501,7 @@ export function setWorkspacePref(
   patch: HookPrefsPatch,
 ): { prefs: HookWorkspacePrefs[]; row: HookWorkspacePrefs; rev: number } {
   const fp = filePath();
-  const { store, ...result } = applyWorkspacePrefPatch(readStore(fp), channel, teamId, workspace, patch);
+  const { store, ...result } = applyWorkspacePrefPatch(readStore(fp, true), channel, teamId, workspace, patch);
   writeStore(fp, store);
   return result;
 }
@@ -533,7 +542,7 @@ export function setWorkspacePrefsBatch(
 ): boolean {
   if (updates.length === 0) return false;
   const fp = filePath();
-  const { store, changed } = applyWorkspacePrefsBatchInStore(readStore(fp), channel, updates);
+  const { store, changed } = applyWorkspacePrefsBatchInStore(readStore(fp, true), channel, updates);
   if (changed) writeStore(fp, store);
   return changed;
 }
@@ -576,7 +585,7 @@ export function markWorkspacePrefMirrored(
   expectedRev: number,
 ): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const current = store.entries.find((e) => sameKey(e, channel, teamId, workspace));
   if (!current || rowRev(current) !== expectedRev) return;
   if (isBlankRow(current)) {
@@ -612,7 +621,7 @@ export function replaceChannelWorkspacePrefs(
   prefs: HookWorkspacePrefs[],
 ): HookWorkspacePrefs[] {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const incoming: WorkspacePrefsEntry[] = [];
   for (const pref of prefs) {
     if (!HOOK_WORKSPACE_ALIAS_RE.test(pref.workspace)) continue;
@@ -676,9 +685,9 @@ export function importWorkspacePrefsIfNeeded(
   channel: HookPrefsChannel,
   serverPrefs: HookWorkspacePrefs[],
 ): void {
-  if (isWorkspacePrefsMigrated(channel)) return;
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
+  if (store.migrated[channel] === true) return;
   const localKeys = new Set(
     store.entries.filter((e) => e.channel === channel).map((e) => prefKey(e.teamId, e.workspace)),
   );
@@ -715,7 +724,7 @@ export function applyIncomingServerWorkspacePrefs(
   serverPrefs: HookWorkspacePrefs[],
 ): HookWorkspacePrefs[] {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const local = store.entries.filter((e) => e.channel === channel);
   const other = store.entries.filter((e) => e.channel !== channel);
   const serverByKey = new Map<string, WorkspacePrefsEntry>();
@@ -774,7 +783,7 @@ export function pinWorkspacePrefForMirrorRetry(
   workspace: string,
 ): void {
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const current = store.entries.find((row) => sameKey(row, channel, teamId, workspace));
   if (!current || !isDirtyRow(current) || current.dirtyPatch === undefined) return;
   const pinned = { ...current };
@@ -791,12 +800,12 @@ export function reconcileWorkspacePrefsForMirror(
   channel: HookPrefsChannel,
   serverPrefs: HookWorkspacePrefs[],
 ): WorkspacePrefsMirrorCandidate[] {
-  if (isWorkspacePrefsMigrated(channel)) {
+  if (readStore(filePath(), true).migrated[channel] === true) {
     applyIncomingServerWorkspacePrefs(channel, serverPrefs);
   } else {
     importWorkspacePrefsIfNeeded(channel, serverPrefs);
   }
-  const channelRows = readStore(filePath()).entries.filter((row) => row.channel === channel);
+  const channelRows = readStore(filePath(), true).entries.filter((row) => row.channel === channel);
   return channelRows
     .filter(shouldMirrorRow)
     .map((row) => ({ prefs: toHookPrefs(row), rev: rowRev(row) }));
@@ -851,7 +860,7 @@ export function moveWorkspacePrefsToRenamed(
 ): HookPrefsChannel[] {
   if (renames.length === 0) return [];
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   let entries = store.entries;
   const touched = new Set<HookPrefsChannel>();
   let movedAny = false;
@@ -918,7 +927,7 @@ export function moveWorkspacePrefsToRenamed(
 export function clearWorkspacePrefsFor(names: readonly string[]): HookPrefsChannel[] {
   if (names.length === 0) return [];
   const fp = filePath();
-  const store = readStore(fp);
+  const store = readStore(fp, true);
   const released = new Set(names);
   const touched = new Set<HookPrefsChannel>();
   let changed = false;
