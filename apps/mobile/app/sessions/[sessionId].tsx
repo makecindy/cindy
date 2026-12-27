@@ -1989,6 +1989,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (outboxSessionAliveRef.current !== sessionId) return;
     const projection = remoteSessionStore.getInputProjection(sessionId);
     const completed = settleEnqueueResult([], queued, accepted, {
+      queueHoldPerMessage: projection.queueHoldPerMessage,
       previous: [...before.pendingQueue, queued],
       current: projection.pendingQueue,
       previousSteeringClientIds: new Set(before.steeringQueueClientIds),
@@ -5586,6 +5587,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     const vanished = computeVanishedQueueItems({
       previous,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: previousSteering,
       currentSteeringClientIds: currentSteering,
@@ -5604,6 +5606,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return [...kept, ...added];
     });
   }, [
+    inputProjection.queueHoldPerMessage,
     inputProjection.pendingQueue,
     inputProjection.steeringQueueClientIds,
     inputsThatDidNotDispatch,
@@ -5629,6 +5632,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const derivedSettlingItems = useMemo(
     () => computeVanishedQueueItems({
       previous: settlingBaseline.queue,
+      queueHoldPerMessage: inputProjection.queueHoldPerMessage,
       current: inputProjection.pendingQueue,
       previousSteeringClientIds: settlingBaseline.steeringClientIds,
       currentSteeringClientIds: new Set(inputProjection.steeringQueueClientIds),
@@ -5636,6 +5640,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       locallyRemovedClientIds: inputsThatDidNotDispatch,
     }),
     [
+      inputProjection.queueHoldPerMessage,
       inputProjection.pendingQueue,
       inputProjection.steeringQueueClientIds,
       inputsThatDidNotDispatch,
