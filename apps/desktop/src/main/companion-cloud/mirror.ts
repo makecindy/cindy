@@ -251,10 +251,14 @@ export function createCompanionMirror(deps: {
       && (clearedAt === null || row.createdAt > clearedAt);
 
   function keepRecent(botId: string, actorId: string, sessionId: string, keep: Set<string>): void {
+    const known = deps.state.bot(botId);
+    if (!known || known.actorId !== actorId || known.mirror?.sessionId !== sessionId || !known.mirror.recent) return;
+    const ids = known.mirror.recent;
+    const recent = [...ids.filter(id => !keep.has(id)), ...ids.filter(id => keep.has(id))];
+    if (recent.length === ids.length && recent.every((id, index) => id === ids[index])) return;
     deps.state.update(botId, actorId, entry => {
       if (entry.mirror?.sessionId !== sessionId || !entry.mirror.recent) return;
-      const ids = entry.mirror.recent;
-      entry.mirror = { ...entry.mirror, recent: [...ids.filter(id => !keep.has(id)), ...ids.filter(id => keep.has(id))] };
+      entry.mirror = { ...entry.mirror, recent };
     });
   }
 
@@ -391,8 +395,11 @@ export function createCompanionMirror(deps: {
     }
     const recent = new Set(cursor.recent ?? []);
     const behind = (row: CompanionMirrorRow) => row.createdAt < cursor.createdAt || (row.createdAt === cursor.createdAt && row.id <= cursor.id);
+    const since = deps.syncSince?.(botId);
+    const clearedAt = deps.sessionClearedAt ? await deps.sessionClearedAt(sessionId) : null;
+    await guard();
     const late = (await deps.rowsAfter(sessionId, { createdAt: cursor.createdAt - RESCAN_WINDOW_MS, id: '' }, RESCAN_LIMIT))
-      .filter(row => behind(row) && mirrorMessageText(row));
+      .filter(row => behind(row) && uploadable(row, since, clearedAt));
     const missed = late.filter(row => !recent.has(row.id));
     if (missed.length) {
       keepRecent(botId, actorId, sessionId, new Set(late.map(row => row.id)));

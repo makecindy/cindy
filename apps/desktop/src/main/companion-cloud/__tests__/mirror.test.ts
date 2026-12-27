@@ -100,7 +100,8 @@ describe('mirrorUploadTextPieces', () => {
 });
 
 function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolean, uploadMedia?: Parameters<typeof createCompanionMirror>[0]['uploadMedia'],
-  replyAttachments?: Parameters<typeof createCompanionMirror>[0]['replyAttachments']) {
+  replyAttachments?: Parameters<typeof createCompanionMirror>[0]['replyAttachments'],
+  options: Pick<Parameters<typeof createCompanionMirror>[0], 'syncSince' | 'sessionClearedAt'> = {}) {
   let imports = 0;
   const { api, calls } = fakeApi((route, method) => {
     if (route === '/conversations' && method === 'POST') return { id: ROOM };
@@ -122,6 +123,7 @@ function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolea
     latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
     ...(uploadMedia ? { uploadMedia } : {}),
     ...(replyAttachments ? { replyAttachments } : {}),
+    ...options,
   });
   const imported = () => calls.filter(call => call.route.endsWith('/import'))
     .map(call => (call.data as { messages: Array<{ sourceId: string; authorId: string; content: Array<{ type?: string; text: string; mediaId?: string }> }> }).messages);
@@ -462,6 +464,61 @@ describe('companion conversation mirror', () => {
     await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
     await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
     expect(await t.mirror.hasUnsent('bot', 'actor')).toBe(false);
+  });
+
+  it('does not write state when the lookback window holds only unuploadable rows', async () => {
+    const rows = [user('first'), reply('answer')];
+    let since: number | undefined;
+    const t = setup(rows, undefined, undefined, undefined, { syncSince: () => since });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    const updates = vi.spyOn(t.state, 'update');
+    const cursor = t.state.bot('bot')!.mirror!;
+    since = cursor.createdAt;
+    rows.push(
+      reply('restored copy', { id: 'row-restored', clientId: 'restored:old-session:row-restored:cloud-history:c1', createdAt: cursor.createdAt - 2 }),
+      user('while sync was off', { createdAt: cursor.createdAt - 1 }),
+    );
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(t.imported()).toHaveLength(1);
+    expect(updates).not.toHaveBeenCalled();
+    expect(t.state.bot('bot')?.mirror).toEqual(cursor);
+  });
+
+  it('uploads an uploadable lookback row once while unuploadable rows share the window', async () => {
+    const rows = [user('first'), reply('answer')];
+    let since: number | undefined;
+    const t = setup(rows, undefined, undefined, undefined, { syncSince: () => since });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    const updates = vi.spyOn(t.state, 'update');
+    const cursor = t.state.bot('bot')!.mirror!;
+    since = cursor.createdAt - 5;
+    const late = user('late but uploadable', { createdAt: cursor.createdAt - 3 });
+    rows.push(
+      reply('restored copy', { id: 'row-restored', clientId: 'restored:old-session:row-restored:cloud-history:c1', createdAt: cursor.createdAt - 7 }),
+      user('while sync was off', { createdAt: cursor.createdAt - 6 }),
+      late,
+    );
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(t.imported()[1]?.map(message => message.content[0]!.text)).toEqual(['late but uploadable']);
+    expect(updates).toHaveBeenCalledTimes(1);
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(updates).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not write state when a lookback pass leaves the recent order unchanged', async () => {
+    const rows = [user('first'), reply('answer')];
+    let fail = false;
+    const t = setup(rows, call => fail && call === 2);
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    const updates = vi.spyOn(t.state, 'update');
+    const cursor = t.state.bot('bot')!.mirror!;
+    rows.push(user('late but unreachable', { createdAt: cursor.createdAt - 1 }));
+    fail = true;
+    await expect(t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true })).rejects.toThrow('UNAVAILABLE');
+    expect(updates).not.toHaveBeenCalled();
   });
 
   it('splits a long reply into parts with stable source ids', async () => {
