@@ -21,7 +21,7 @@ import { makeAdapter } from '../src/adapters/factory.js';
 import { runRefresh } from '../src/commands/refresh.js';
 import { loadConfig, resolvePaths } from '../src/config.js';
 import { getDiff, getDiffText } from '../src/git.js';
-import { makeFrontmatter, writeKnowledgeFile } from '../src/knowledge.js';
+import { makeFrontmatter, readKnowledgeFile, writeKnowledgeFile } from '../src/knowledge.js';
 import { rebuildManifestFromDisk, writeManifest } from '../src/manifest.js';
 
 const commands = ['update', 'refresh'] as const;
@@ -241,6 +241,42 @@ for (const command of commands) {
     assert.match(readFileSync(path.join(paths.modulesDir, 'math.md'), 'utf8'), /# Updated Math/);
     assert.equal(existsSync(paths.lockPath), false);
   });
+}
+
+const earlyExits = [
+  { code: 3, reason: /claude-code adapter: exit 3/ },
+  { code: 0, reason: /claude-code adapter: exited before reading the full prompt/ },
+];
+for (const command of commands) {
+  for (const { code, reason } of earlyExits) {
+    test(`${command} keeps the knowledge when claude-code exits ${code} before reading a large prompt`, (t) => {
+      const { cwd, paths, run } = setupKnowledgeRepo(t);
+      const stub = 'claude-stub.cjs';
+      writeFileSync(
+        path.join(cwd, stub),
+        `#!/usr/bin/env node\nrequire('node:fs').writeSync(2, 'Not logged in');\nprocess.exit(${code});\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        paths.configPath,
+        `agent: claude-code\nagent_options:\n  command: ${process.platform === 'win32' ? `node ${stub}` : `./${stub}`}\n`,
+      );
+      const file = path.join(paths.modulesDir, 'math.md');
+      writeFileSync(file, `${readFileSync(file, 'utf8')}\n${'x'.repeat(4 * 1024 * 1024)}\n`);
+      const { body } = readKnowledgeFile(file);
+
+      const result = run(command);
+
+      assert.ifError(result.error);
+      assert.match(result.stdout, command === 'update' ? /staled: 1/ : /failed: 1/, result.stderr);
+      assert.match(result.stdout + result.stderr, reason);
+      if (command === 'update' && code !== 0) assert.match(result.stderr, /Not logged in/);
+      const knowledge = readKnowledgeFile(file);
+      assert.match(knowledge.frontmatter.stale_reason ?? '', reason);
+      assert.ok(knowledge.body === body, 'knowledge body changed');
+      assert.equal(existsSync(paths.lockPath), false);
+    });
+  }
 }
 
 test('refresh releases its lock when initial logging throws', async (t) => {

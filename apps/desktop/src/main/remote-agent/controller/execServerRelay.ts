@@ -598,6 +598,12 @@ export class ExecServerRelay {
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
     });
+    child.stdin.on('error', (error) => {
+      if (!connection.closed) {
+        this.deps.log?.warn('remote agent: exec-server stdin error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
+      }
+      child.kill();
+    });
     child.on('error', (error) => {
       if (this.connections.get(connId) !== connection) return;
       this.deps.log?.warn('remote agent: exec-server process error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
