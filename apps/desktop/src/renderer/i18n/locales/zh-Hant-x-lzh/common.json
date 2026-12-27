@@ -15777,9 +15777,9 @@
         "allowMemberInvites": "許諸成員邀友",
         "allowMemberInvitesHint": "啟之，已入群者皆可邀友。唯群主與管理員可改。",
         "allowMemberMentionAll": "許諸眾 @所有人",
-        "allowMemberMentionAllHint": "啟之，諸眾皆可 @所有人；閉則惟群主與管理員可用。唯群主與管理員可改。",
+        "allowMemberMentionAllHint": "@諸人 惟告人，不及同伴。啟之，諸眾皆可 @諸人；閉則惟群主與管理員可用。唯群主與管理員可改。",
         "allowMentionAllBots": "許 @諸同伴",
-        "allowMentionAllBotsHint": "唯群主可改。諸同伴或皆回覆，大群宜慎啟之。此開關不涉 AI 代答。"
+        "allowMentionAllBotsHint": "啟之，可於輸入框 @ 選單另選「諸同伴」。唯群主可改。諸同伴或皆回覆，大群宜慎啟之。此開關不涉 AI 代答。"
       },
       "errors": {
         "memberLimit": "群議須 2–6 位同伴",

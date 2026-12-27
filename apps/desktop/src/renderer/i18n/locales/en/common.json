@@ -15879,9 +15879,9 @@
         "allowMemberInvites": "Let all members invite friends",
         "allowMemberInvitesHint": "When on, all joined members can invite friends. Only the group owner and admins can change this.",
         "allowMemberMentionAll": "Allow all members to @everyone",
-        "allowMemberMentionAllHint": "When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
+        "allowMemberMentionAllHint": "@Everyone only mentions human members. When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
         "allowMentionAllBots": "Allow @all buddies",
-        "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent."
+        "allowMentionAllBotsHint": "Once enabled, choose “All buddies” separately from the @ menu in the message box. Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent."
       },
       "errors": {
         "memberLimit": "A group chat needs 2–6 buddies",

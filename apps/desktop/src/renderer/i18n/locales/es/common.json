@@ -16045,9 +16045,9 @@
         "allowMemberInvites": "Permitir que todos inviten amigos",
         "allowMemberInvitesHint": "Al activarlo, todos los miembros del grupo pueden invitar amigos. Solo el dueño del grupo y los administradores pueden cambiarlo.",
         "allowMemberMentionAll": "Permitir que todos los miembros usen @todos",
-        "allowMemberMentionAllHint": "Al activarlo, todos los miembros pueden usar @todos; si está desactivado, solo el dueño del grupo y los administradores. Solo el dueño del grupo y los administradores pueden cambiarlo.",
+        "allowMemberMentionAllHint": "@Todos solo menciona a los miembros humanos. Al activarlo, todos los miembros pueden usar @todos; si está desactivado, solo el dueño del grupo y los administradores. Solo el dueño del grupo y los administradores pueden cambiarlo.",
         "allowMentionAllBots": "Permitir @todos los amigos",
-        "allowMentionAllBotsHint": "Solo el dueño del grupo puede cambiarlo. Todos los amigos podrían responder; cuidado en grupos grandes. No afecta a la IA que responde por ti."
+        "allowMentionAllBotsHint": "Al activar esta opción, puedes elegir «Todos los amigos» por separado en el menú @ del campo de mensaje. Solo el dueño del grupo puede cambiarlo. Todos los amigos podrían responder; cuidado en grupos grandes. No afecta a la IA que responde por ti."
       },
       "errors": {
         "memberLimit": "Un chat grupal necesita de 2 a 6 amigos",
