@@ -536,7 +536,7 @@ export class PrFollowWatch {
     this.scheduleRetryTimer();
   }
 
-  private async trigger(url: string, changes: readonly WatchChange[], isCurrent: () => boolean = () => true, onlyScheduleId?: string, mergedAt?: number, mrRecovery?: MrRecovery, handled?: ReadonlyMap<string, unknown>): Promise<void> {
+  private async trigger(url: string, changes: readonly WatchChange[], isCurrent: () => boolean = () => true, onlyScheduleId?: string, mergedAt?: number, mrRecovery?: MrRecovery, handled?: ReadonlyMap<string, { key: string }>): Promise<void> {
     if (!url || !isCurrent() || !this.deps.autoRunAllowed()) return;
     const ref = parseSessionPrUrl(url);
     const signature = mrRecovery?.signature ?? (ref ? this.observedSignature(ref) : undefined);
@@ -551,7 +551,7 @@ export class PrFollowWatch {
       } else if (!mrRecovery.actionable) return;
     }
     const schedules = (await this.deps.listActive()).filter((schedule) =>
-      (!onlyScheduleId || schedule.id === onlyScheduleId) && !handled?.has(schedule.id) && watchesChange(schedule, url, changes));
+      (!onlyScheduleId || schedule.id === onlyScheduleId) && !(ref && handled?.get(schedule.id)?.key === prStatusKey(ref)) && watchesChange(schedule, url, changes));
     const now = this.now();
     const knownMerge =
       mergedAt !== undefined

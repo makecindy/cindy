@@ -514,6 +514,46 @@ test('an event that arrives after the start comparison already ran is not run ag
   await until(() => f.waiting().has(review.id), 'the newer review to be queued');
 });
 
+for (const [place, repository, number] of [['another pull request', 'fixture/repo', 8], ['the same number in another repository', 'fixture/other', 7]] as const) {
+  test(`an automation moved to ${place} after its start comparison runs for reviews there`, deadline, async t => {
+    const f = await fixture(t);
+    const review = await f.existing({ prTrigger: { url: PR, change: 'review' } });
+    f.status.unresolved = 2;
+    f.start();
+    await f.healthy();
+    await until(() => f.fires.length === 1, 'the start comparison');
+    const url = `https://github.com/${repository}/pull/${number}`;
+    await f.account().scheduler.update(review.id, { prTrigger: { url, change: 'review' } });
+    await f.follow.refreshSchedulePr(url);
+    await quiet();
+    assert.deepEqual([f.fires.length, f.waiting().size], [1, 0]);
+    f.cloud.push(WATCH, 'moved', [{ deliveryId: 'r1', event: 'pull_request_review', repository, number }]);
+    await until(() => f.waiting().has(review.id), 'the review there to be queued');
+  });
+}
+
+test('an automation moved away and back is not run again for what it already caught up on, but a newer review is', deadline, async t => {
+  const f = await fixture(t);
+  const review = await f.existing({ prTrigger: { url: PR, change: 'review' } });
+  f.status.unresolved = 2;
+  f.start();
+  await f.healthy();
+  await until(() => f.fires.length === 1, 'the start comparison');
+  const away = 'https://github.com/fixture/repo/pull/8';
+  for (const url of [away, PR]) {
+    await f.account().scheduler.update(review.id, { prTrigger: { url, change: 'review' } });
+    await f.follow.refreshSchedulePr(url);
+    await quiet();
+  }
+  f.cloud.push(WATCH, 'late', [{ deliveryId: 'r1', event: 'pull_request_review', repository: 'fixture/repo', number: 7, receivedAt: Date.now() - 60_000 }]);
+  await until(() => f.cloud.acked.includes('late'), 'the late event');
+  await quiet();
+  assert.deepEqual([f.fires.length, f.waiting().size], [1, 0]);
+  f.status.updated = 'commented';
+  f.cloud.push(WATCH, 'newer', [{ deliveryId: 'r2', event: 'pull_request_review', repository: 'fixture/repo', number: 7 }]);
+  await until(() => f.waiting().has(review.id), 'the newer review to be queued');
+});
+
 test('an automation made on the desktop while the Host was held is compared once the Host resumes', deadline, async t => {
   const f = await fixture(t);
   await f.create({ webhookTrigger: {} });
