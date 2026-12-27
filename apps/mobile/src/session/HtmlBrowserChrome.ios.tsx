@@ -133,6 +133,15 @@ function WebsitePreviewChrome(p: HtmlBrowserChromeProps) {
               testID="filePreview.browser.source"
             />
         ) : null}
+            {p.onSave ? (
+          <Button
+              label={t("files.preview.saveToPhone")}
+              systemImage="arrow.down.to.line"
+              onPress={p.onSave}
+              testID="filePreview.save"
+              modifiers={[disabled(p.busy)]}
+            />
+        ) : null}
             <Divider />
             <Button
               label={t(website ? "files.preview.browserCopyAddress" : "files.preview.copyPath")}

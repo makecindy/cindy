@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Platform, StyleSheet, View } from 'react-native';
 import { Text } from '@/components/AppText';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronUp, Share } from 'lucide-react-native';
+import { ChevronDown, ChevronUp, Download, Share } from 'lucide-react-native';
 import { DELIVERY_VISIBLE_LIMIT, deliveryFileDetail } from '@cindy/maker-shared';
 import { attachmentPreviewKind } from '@cindy/maker-shared/attachment-preview';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
@@ -12,6 +12,8 @@ import { MessageContentOpenButton } from './MessageContentOpenButton';
 import { useMessageHistoryActive } from './messageHistoryActivity';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { nativeFileShare } from './nativeFileShare';
+import { nativeFileSave } from './nativeFileSave';
+import type { StagedDeliveredFile } from './shareDeliveredFiles';
 
 const THUMBNAIL_SIZE = 36;
 
@@ -28,9 +30,12 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
+  const [savingName, setSavingName] = useState<string | null>(null);
   const [failed, setFailed] = useState('');
+  const [saveFailed, setSaveFailed] = useState('');
   const retryFiles = useRef<PayloadToolFile[]>([]);
   const [expanded, setExpanded] = useState(false);
+  const saveAvailable = !!nativeFileSave();
   useEffect(() => () => request.current?.abort(), []);
   const share = async (selection: PayloadToolFile[]) => {
     if (request.current || !resolve) return;
@@ -58,7 +63,39 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       request.current = null;
     }
   };
+  const save = async (file: PayloadToolFile) => {
+    const saveMethod = nativeFileSave();
+    if (request.current || !resolve || !saveMethod) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const name = file.name || file.title;
+    setFailed('');
+    setSaveFailed('');
+    setSavingName(name);
+    let staged: StagedDeliveredFile | undefined;
+    try {
+      const { stageDeliveredFileForSave } = await import('./shareDeliveredFiles');
+      staged = await stageDeliveredFileForSave(file, resolve, controller.signal, (loaded, total) => {
+        if (request.current !== controller || controller.signal.aborted) return;
+        setProgress('1/1' + (total > 0 ? ' · ' + Math.round(100 * Math.min(1, loaded / total)) + '%' : ''));
+      });
+      if (controller.signal.aborted) return;
+      setProgress(null);
+      await saveMethod(staged.uri, staged.name, staged.mimeType);
+    } catch (error) {
+      const cancelled = error instanceof Error && (error.message === 'SHARE_CANCELLED' || error.message === 'DOWNLOAD_CANCELLED');
+      if (!controller.signal.aborted && !cancelled) setSaveFailed(name);
+    } finally {
+      staged?.discard();
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) {
+        setProgress(null);
+        setSavingName(null);
+      }
+    }
+  };
   const failureText = failed ? failed + ' · ' + t('files.browser.shareFailed') : '';
+  const saveFailureText = saveFailed ? saveFailed + ' · ' + t('files.browser.saveFailed') : '';
   const lastFailure = useRef('');
   useEffect(() => {
     if (lastFailure.current === failureText) return;
@@ -91,11 +128,16 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
           </View>
         </MessageContentOpenButton>
         {resolve && <MessageContentOpenButton accessibilityLabel={t('files.browser.exportShare') + ' ' + name}
-          disabled={progress !== null} busy={progress !== null} style={styles.share} onPress={() => void share([file])}>
+          disabled={progress !== null || savingName !== null} busy={progress !== null || savingName !== null} style={styles.share} onPress={() => void share([file])}>
           <Share color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+        </MessageContentOpenButton>}
+        {resolve && saveAvailable && <MessageContentOpenButton accessibilityLabel={t('files.browser.saveToPhone') + ' ' + name}
+          disabled={progress !== null || savingName !== null} busy={savingName === name} style={styles.share} testID="message.delivery.save" onPress={() => void save(file)}>
+          <Download color={colors.textSecondary} size={iconSize.lg} strokeWidth={iconStroke.regular} />
         </MessageContentOpenButton>}
       </View>;
     })}
+    {!!saveFailureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{saveFailureText}</Text>}
     {!!failureText && <View style={styles.row}>
       <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.caption, { color: colors.errorText }]}>{failureText}</Text>
       <MessageContentOpenButton accessibilityLabel={t('files.preview.retry')} style={styles.action}

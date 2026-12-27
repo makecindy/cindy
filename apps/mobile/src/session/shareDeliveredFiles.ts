@@ -64,6 +64,32 @@ async function zipFiles(files: File[], directory: Directory, check: () => void) 
   return output;
 }
 
+export interface StagedDeliveredFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+  discard(): void;
+}
+
+function stagingRoot() {
+  const root = new Directory(Paths.cache, 'remote-media-share');
+  root.create({ intermediates: true, idempotent: true });
+  return root;
+}
+
+function createStagingDirectory(prefix: 'delivery' | 'save') {
+  const root = stagingRoot();
+  const now = Date.now();
+  for (const item of root.list()) {
+    if (item instanceof Directory && /^(?:delivery|save)-\d+-/.test(item.name) && now - Number(item.name.split('-')[1]) > 86_400_000) {
+      try { item.delete(); } catch { continue; }
+    }
+  }
+  const directory = new Directory(root, prefix + '-' + now + '-' + Math.random().toString(36).slice(2));
+  directory.create();
+  return directory;
+}
+
 export async function shareDeliveredFiles(
   files: readonly PayloadToolFile[], resolve: ResolveRemoteMediaFn,
   signal: AbortSignal, progress: (index: number, fraction?: number) => void,
@@ -75,16 +101,7 @@ export async function shareDeliveredFiles(
   };
   check();
   const names = distinctShareNames(files);
-  const root = new Directory(Paths.cache, 'remote-media-share');
-  root.create({ intermediates: true, idempotent: true });
-  const now = Date.now();
-  for (const item of root.list()) {
-    if (item instanceof Directory && /^delivery-\d+-/.test(item.name) && now - Number(item.name.split('-')[1]) > 86_400_000) {
-      try { item.delete(); } catch { continue; }
-    }
-  }
-  const directory = new Directory(root, 'delivery-' + now + '-' + Math.random().toString(36).slice(2));
-  directory.create();
+  const directory = createStagingDirectory('delivery');
   let handedOff = false;
   try {
     const staged: File[] = [];
@@ -127,5 +144,45 @@ export async function shareDeliveredFiles(
     if (!handedOff) {
       try { directory.delete(); } catch { }
     }
+  }
+}
+
+export async function stageDeliveredFileForSave(
+  file: Pick<PayloadToolFile, 'title' | 'name' | 'url'>,
+  resolve: ResolveRemoteMediaFn,
+  signal: AbortSignal,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<StagedDeliveredFile> {
+  const owner = getMobileAuthOwner();
+  const check = () => {
+    if (signal.aborted || owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('SHARE_CANCELLED');
+  };
+  check();
+  const [name] = distinctShareNames([{ title: file.title, name: file.name, url: file.url }]);
+  const directory = createStagingDirectory('save');
+  let release: (() => void) | undefined;
+  let discard = () => {
+    try { directory.delete(); } catch { }
+  };
+  try {
+    check();
+    const resolved = await resolve({ kind: 'file', url: file.url, previewable: false }, { signal, front: true, onProgress });
+    try {
+      check();
+      release = resolved.protectLocalFile?.();
+      const target = await copyRemoteFile(resolved.url, new File(directory, name!), signal, undefined, onProgress);
+      check();
+      const stagedSize = target.size;
+      if (!target.exists || !Number.isSafeInteger(stagedSize) || stagedSize < 0 || stagedSize !== resolved.size) throw new Error('FILE_TRUNCATED');
+      const uri = target.uri;
+      const mimeType = resolved.mimeType?.trim() || 'application/octet-stream';
+      return { uri, name: name!, mimeType, discard };
+    } finally {
+      release?.();
+      if (resolved.url.startsWith('file://')) releasePeerMedia(resolved.url);
+    }
+  } catch (error) {
+    discard();
+    throw error;
   }
 }

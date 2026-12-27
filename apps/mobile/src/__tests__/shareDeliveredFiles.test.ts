@@ -1,6 +1,6 @@
 import { unzipSync } from 'fflate';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { distinctShareNames, shareDeliveredFiles } from '@/session/shareDeliveredFiles';
+import { distinctShareNames, shareDeliveredFiles, stageDeliveredFileForSave } from '@/session/shareDeliveredFiles';
 
 const mock = vi.hoisted(() => ({
   native: vi.fn(), single: vi.fn(), remove: vi.fn(), release: vi.fn(), ready: true,
@@ -157,4 +157,68 @@ it('produces an archive whose entries are all empty', async () => {
   expect(Object.keys(zip)).toEqual(['empty.txt', 'empty (2).txt']);
   expect(zip['empty.txt']).toEqual(new Uint8Array(0));
   expect(zip['empty (2).txt']).toEqual(new Uint8Array(0));
+});
+
+it('stages a delivered original for saving through the same download and validation path', async () => {
+  const signal = new AbortController().signal;
+  const progress = vi.fn();
+  const resolver = vi.fn(async () => ({
+    url: 'file://source/c',
+    size: 1,
+    mimeType: 'application/octet-stream',
+    ossKey: '',
+    expiresAt: '',
+    previewable: false,
+  }));
+  const staged = await stageDeliveredFileForSave(
+    { title: 'release.crx', name: 'release.crx', url: 'cindy-media://crx' },
+    resolver,
+    signal,
+    progress,
+  );
+  expect(resolver).toHaveBeenCalledExactlyOnceWith(
+    { kind: 'file', url: 'cindy-media://crx', previewable: false },
+    expect.objectContaining({ signal, front: true, onProgress: expect.any(Function) }),
+  );
+  expect(staged.name).toBe('release.crx');
+  expect(staged.mimeType).toBe('application/octet-stream');
+  expect(staged.uri).toMatch(/\/save-\d+-.+\/release\.crx$/);
+  expect(mock.files.get(staged.uri)).toEqual(new TextEncoder().encode('c'));
+  staged.discard();
+  expect(mock.remove).toHaveBeenCalledOnce();
+});
+
+it('refuses a truncated save staging copy and cleans up the save directory', async () => {
+  await expect(stageDeliveredFileForSave(
+    { title: 'release.crx', name: 'release.crx', url: '1' },
+    async () => ({
+      url: 'file://source/1',
+      size: 2,
+      mimeType: 'application/octet-stream',
+      ossKey: '',
+      expiresAt: '',
+      previewable: false,
+    }),
+    new AbortController().signal,
+  )).rejects.toThrow('FILE_TRUNCATED');
+  expect(mock.remove).toHaveBeenCalledOnce();
+});
+
+it('enforces the account boundary while staging a save copy', async () => {
+  await expect(stageDeliveredFileForSave(
+    { title: 'release.crx', name: 'release.crx', url: '1' },
+    async () => {
+      mock.ready = false;
+      return {
+        url: 'file://source/1',
+        size: 1,
+        mimeType: 'application/octet-stream',
+        ossKey: '',
+        expiresAt: '',
+        previewable: false,
+      };
+    },
+    new AbortController().signal,
+  )).rejects.toThrow('SHARE_CANCELLED');
+  expect(mock.remove).toHaveBeenCalledOnce();
 });

@@ -173,6 +173,7 @@ export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalle
     mimeType?: string,
     sizeBytes?: number,
   ) => void | Promise<void>;
+  onSaveFile?: () => void;
   extraActions?: readonly ImageLightboxAction[];
   showFileHeader?: boolean;
   annotation?: ImageLightboxAnnotationConfig;
@@ -190,6 +191,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
   onShareImage,
+  onSaveFile,
   extraActions,
   annotation: imageAnnotation,
   autoAnnotate = false,
@@ -692,6 +694,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   const shareVisible = !!onShareImage && !!activeImage && !activeIsVideo
     && (!activeUri || canShareLightboxImage(activeUri));
   const shareEnabled = shareVisible && activeActionsReady;
+  const saveFileVisible = !!onSaveFile && !!activeImage && !activeIsVideo && !isAnnotating;
 
   const handleShare = useCallback(() => {
     if (!activeImage || !activeUri || !activeActionsReady || !onShareImage || sharingRef.current || submittingRef.current) return;
@@ -1050,6 +1053,12 @@ export const ImageLightbox = memo(function ImageLightbox({
                 onPress: handleSave,
                 disabled: !saveEnabled,
               }] : []),
+              ...(saveFileVisible ? [{
+                key: "saveToPhone",
+                label: t("files.preview.saveToPhone"),
+                onPress: () => onSaveFile?.(),
+                disabled: sharing,
+              }] : []),
               ...(shareVisible
                 ? [
                     {
@@ -1139,6 +1148,17 @@ export const ImageLightbox = memo(function ImageLightbox({
                     systemImage="arrow.down.to.line"
                     onPress={handleSave}
                     disabled={!saveEnabled}
+                  />
+                ) : null}
+                {saveFileVisible ? (
+                  <PreviewIconButton
+                    testID="message.imageLightboxSaveFile"
+                    label={t("files.preview.saveToPhone")}
+                    title={t("files.preview.saveToPhone")}
+                    icon={Download}
+                    systemImage="arrow.down.to.line"
+                    onPress={() => onSaveFile?.()}
+                    disabled={sharing}
                   />
                 ) : null}
                 {annotateVisible ? (
