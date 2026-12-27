@@ -25,7 +25,6 @@ export interface TurnNotificationDeps extends TurnNotificationCallbacks {
   getSessionContext: () => LiziMcpSessionContext;
 }
 
-// 控制目录只展示前 180 个字符，先说明静默时机和如何撤回。
 const SILENCE_DESCRIPTION =
   '静默整轮，正常完成时不通知、不进「待处理」。仅在本轮即将结束且已确认整轮结果无需用户关注时调用，作为本轮最后一步。' +
   '协同模式下，Lead 不要仅因 Worker 回报无需提醒就提前静默。' +
