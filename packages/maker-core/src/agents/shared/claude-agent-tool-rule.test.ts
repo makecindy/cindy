@@ -52,7 +52,7 @@ describe('parseClaudeAgentToolRule', () => {
   });
 
   it('keeps commas, spaces and nested parentheses inside a command scope', () => {
-    expect(ruleOf(agent('tools: Read, Bash(git diff:*), Bash(echo (a, b))', 'disallowedTools:', '  - Bash(git push, x)', '  - mcp__my-server__*')))
+    expect(ruleOf(agent('tools:', '  - Read, Bash(git diff:*)', '  - Bash(echo (a, b))', 'disallowedTools:', '  - Bash(git push, x)', '  - mcp__my-server__*')))
       .toEqual({ tools: ['Read', 'Bash(git diff:*)', 'Bash(echo (a, b))'], disallowedTools: ['Bash(git push, x)', 'mcp__my-server__*'] });
   });
 
@@ -63,7 +63,7 @@ describe('parseClaudeAgentToolRule', () => {
     ['Write, "Bash(git push, x)"', ['Write', 'Bash(git push, x)']],
     ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
     ["Bash(printf 'Write, Read, Edit')", ["Bash(printf 'Write, Read, Edit')"]],
-    ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write']],
+    ['Read Write Bash(echo $(git log, x) done)', ['Read', 'Write', 'Bash(echo $(git log, x) done)']],
     ['Bash(python -c "print(1) or print(2)")', ['Bash(python -c "print(1) or print(2)")']],
   ])('separates entries around parentheses in %s', (value, entries) => {
     for (const field of ['tools', 'disallowedTools']) {
@@ -87,7 +87,7 @@ describe('parseClaudeAgentToolRule', () => {
         const [value, ...items] = lines;
         expect(ruleOf(agent(`disallowedTools:${value}`, ...items))).toEqual({ disallowedTools: entries });
         const allowed = ruleOf(agent(`tools:${value}`, ...items));
-        if (entries.every((text) => /^[^"']*$/.test(text))) expect(allowed).toEqual({ tools: entries });
+        if (items[0]?.startsWith('  - ') || !entries.some((text) => text.includes(','))) expect(allowed).toEqual({ tools: entries });
         else expect(entries).toEqual(expect.arrayContaining(allowed?.tools ?? []));
       }
     }));
@@ -95,14 +95,16 @@ describe('parseClaudeAgentToolRule', () => {
 
   it.each<[string, string[], string[]]>([
     ['Bash(printf "\\") Bash Read(\\"")', ['Bash', 'Bash(printf "\\") Bash Read(\\"")'], []],
+    ['Bash(echo hello # ) Bash Read()', ['Bash', 'Bash(echo hello # ) Bash Read()'], []],
+    ['Bash(git status) Read', ['Bash(git status)', 'Read'], []],
+    ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write'], ['Write']],
     ['Bash(printf "a, b"), Write', ['Bash(printf "a, b")', 'Write'], ['Write']],
     ["Bash(printf 'Write, Read, Edit'), Glob", ["Bash(printf 'Write, Read, Edit')", 'Glob'], ['Glob']],
     ['Bash(printf ") Bash, Edit(")', ['Bash'], ['Edit(")']],
     ['Bash(python -c ") or Write print(")', ['Write', 'Bash(python -c ") or Write print(")'], []],
-    ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"], []],
-    ["Bash(printf '('), Write, Bash(git push, ')')", ["Bash(printf '(')", 'Write'], []],
+    ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"], ["Bash(printf '('), Write(')')"]],
     ['Read, Bash(printf ") Bash, 5(")', ['Read', 'Bash'], ['Read']],
-  ])('denies under either reading and allows only under both in %s', (value, denied, allowed) => {
+  ])('denies under either reading and allows only what is certain in %s', (value, denied, allowed) => {
     const lists = [[`  - ${JSON.stringify(value)}`], ['  - >-', `    ${value}`]];
     for (const lines of lists) {
       expect(ruleOf(agent('disallowedTools:', ...lines))?.disallowedTools).toEqual(expect.arrayContaining(denied));
@@ -110,17 +112,24 @@ describe('parseClaudeAgentToolRule', () => {
     }
   });
 
-  it('never allows a tool that only appears inside quoted command text', () => {
-    const piece = fc.constantFrom('Bash', 'Read', 'Write', ' ', ' ', ')', '(', 'f(', '"', "'", '\\');
-    fc.assert(fc.property(fc.array(piece, { maxLength: 10 }), fc.constantFrom('', 'Glob '), (pieces, before) => {
-      const value = `${before}Bash(printf ${JSON.stringify(pieces.join(''))})`;
+  it('allows a tool after a scope only when commas separate it', () => {
+    const piece = fc.constantFrom(' Read ', ' Write ', ') ', '), ', ')', ' f(', 'Bash(', 'x', '# ', '"', "'", '\\');
+    fc.assert(fc.property(fc.array(piece, { maxLength: 8 }), fc.boolean(), (pieces, closed) => {
+      const value = `Bash(${pieces.join('')}${closed ? ')' : ''}`;
       const tools = ruleOf(agent('tools:', `  - ${JSON.stringify(value)}`))?.tools ?? [];
-      expect(tools.filter((tool) => ['Bash', 'Read', 'Write'].includes(tool))).toEqual([]);
+      const beforeScopes = value.split('(')[0]!.split(/[\s,]/);
+      const certain = [...beforeScopes, ...value.split(',')].map((text) => text.trim().replace(/^["']|["']$/g, ''));
+      expect(certain).toEqual(expect.arrayContaining(tools.filter((tool) => !tool.includes('('))));
     }), { numRuns: 1_000 });
   });
 
+  it('denies the entries around a scope that could end in more than one place', () => {
+    const { disallowedTools } = ruleOf(agent("disallowedTools: Bash(printf '('), Write, Bash(git push, ')')")) ?? {};
+    expect(disallowedTools).toEqual(expect.arrayContaining(["Bash(printf '(')", 'Write']));
+  });
+
   it('allows the only complete reading without its fragments', () => {
-    for (const value of ["Bash(printf ') Bash (')", 'Bash(printf \\) Bash f\\()']) {
+    for (const value of ["Bash(printf ') Bash (')", 'Bash(printf \\) Bash f\\()', "Bash(printf '('), Write, Bash(git push, ')')"]) {
       expect(ruleOf(agent('tools:', `  - ${JSON.stringify(value)}`))).toEqual({ tools: [value] });
     }
   });

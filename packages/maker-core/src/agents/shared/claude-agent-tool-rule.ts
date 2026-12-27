@@ -8,7 +8,6 @@ const HEADER_SCHEMA = CORE_SCHEMA.extend({
 const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as const;
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
 const SCOPE_MAY_END = /\)[\s,]/;
-const QUOTING = /["'\\]/;
 const UNREADABLE = {};
 
 type HeaderFields = Partial<Record<(typeof RULE_FIELDS)[number], unknown>>;
@@ -93,9 +92,10 @@ function splitOutsideScopes(text: string): ToolEntries {
 function allowedEntries(value: string): ToolEntries {
   const scoped = splitOutsideScopes(value);
   const separated = validateEntries(value.split(','));
-  const mayEndElsewhere = scoped.entries.slice(0, -1).some((entry) => entry.includes('('))
-    || scoped.entries.some((entry) => SCOPE_MAY_END.test(entry));
-  if (scoped.readable && !(mayEndElsewhere && QUOTING.test(value))) return scoped;
+  const endsWithOnlyScope = scoped.readable && !scoped.entries.slice(0, -1).some((entry) => entry.includes('('));
+  if (endsWithOnlyScope) {
+    return { entries: scoped.entries, readable: !separated.readable || separated.entries.length === scoped.entries.length };
+  }
   if (separated.readable && !scoped.readable) return separated;
   const entries = scoped.entries.filter((entry) => separated.entries.includes(entry));
   return { entries, readable: separated.readable && entries.length === separated.entries.length };
