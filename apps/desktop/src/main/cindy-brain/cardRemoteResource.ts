@@ -1,4 +1,5 @@
 import { decodeText, stripStyleAndScript, readAttr, readTaskArchiveButton } from './cardHtmlRead.js';
+import { parsePluginChatMessageLink } from '../../shared/pluginChatMessageLink.js';
 export { readTaskArchiveButton } from './cardHtmlRead.js';
 import { cardPrSlotKey as prSlotKey, cardPrLinkKey as githubPrKey } from '@cindy/maker-shared';
 import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, isGhostCardModelSelection, isGhostCardStatus, parseGhostCardProgress, type GhostCardIconName, type GhostCardModelSelection, type GhostCardStatus } from '../../shared/ghost.js';
@@ -58,7 +59,7 @@ function projectCardText(html: string, tagText: (tag: string) => string): string
 }
 
 function isProjectableCardLink(url: string, remoteSessionLinks: boolean): boolean {
-  if (!isGhostCardLinkAllowed(url)) return false;
+  if (!isGhostCardLinkAllowed(url) || parsePluginChatMessageLink(url)) return false;
   const session = parseGhostCardSessionLink(url);
   return !session?.deviceId || remoteSessionLinks;
 }
@@ -67,7 +68,11 @@ function cardText(html: string, inlineLinks: boolean, remoteSessionLinks = false
   return projectCardText(html, (tag) => {
     const link = / data-ghost-link="([^"]*)"/.exec(tag)?.[1];
     const alt = /^<img\b/i.test(tag) ? / alt="([^"]*)"/.exec(tag)?.[1] : undefined;
-    if (link) return inlineLinks && isProjectableCardLink(decodeText(link), remoteSessionLinks) ? '' : ` ${link} `;
+    if (link) {
+      const url = decodeText(link);
+      if (parsePluginChatMessageLink(url)) return alt ?? '';
+      return inlineLinks && isProjectableCardLink(url, remoteSessionLinks) ? '' : ` ${link} `;
+    }
     if (alt) return ` ${alt} `;
     return /^(?:<br\b|<hr\b|<\/(?:p|div|h[1-4]|li|tr|section|header|footer|blockquote|pre)\b)/i.test(tag) ? '\n' : /^<\/(?:td|th)\b/i.test(tag) ? '\t' : '';
   }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();

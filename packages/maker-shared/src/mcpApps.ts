@@ -84,6 +84,7 @@ export function collectMcpAppFileTokens(value: unknown, viewId: string): Set<str
 }
 
 export const MCP_APP_CINDY_LINKS = 'cindy/open-link';
+export const MCP_APP_CINDY_CHAT_MESSAGE_LINKS = 'cindy/open-chat-message-link';
 export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
 export type McpAppComposerAttachment = {
   sessionId: string;

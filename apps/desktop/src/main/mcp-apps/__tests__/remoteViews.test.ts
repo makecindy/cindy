@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import type { McpAppDocument, McpAppSandboxView } from '../../../shared/mcpApps.js';
-import { MCP_APP_CINDY_LINKS } from '../../../shared/mcpApps.js';
+import { MCP_APP_CINDY_CHAT_MESSAGE_LINKS, MCP_APP_CINDY_LINKS } from '../../../shared/mcpApps.js';
+import { parseMcpAppCindyLink } from '../cindyLinks.js';
+import { handleMcpAppOperation } from '../operations.js';
+import type { McpAppsHost } from '../host.js';
 import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
 const state = vi.hoisted(() => ({
   next: 0,
@@ -688,4 +691,83 @@ it('retires an unresolved SDK reference before a single source fallback and bind
     .mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('connection lost'));
   await expect(f.open()).rejects.toThrow('connection lost');
   expect(f.released).toHaveBeenCalledExactlyOnceWith(expect.any(Object), 'renderer:1', undefined, 'pending');
+});
+
+describe('remote chat-message link negotiation and mixed versions', () => {
+  const [groupId, messageId, threadRootId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678903${n}`);
+  const chatUrl = `cindy://chat-message/${groupId}/${messageId}?threadRootId=${threadRootId}`;
+  const sessionUrl = 'cindy://session/target';
+
+  it('advertises chat-message link support only for same-account capable viewers and opens authorized links', async () => {
+    const open = vi.fn();
+    const f = fixture({ open, parse: parseMcpAppCindyLink, chatMessage: true });
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open' || input.op === 'open-session') return document;
+      return {};
+    });
+
+    const local = await f.control({
+      op: 'open',
+      clientId: 'card',
+      openId: 'same-account',
+      context: { [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true },
+    }, 'renderer:1', 'device-a') as McpAppSandboxView;
+    expect(f.invoke.mock.lastCall?.[2].context).toMatchObject({
+      [MCP_APP_CINDY_LINKS]: true,
+      [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true,
+    });
+
+    const frame = state.mounts.get(local.viewId)!.frame;
+    f.invoke.mockResolvedValueOnce([{ seq: 1, openLink: { id: 'msg-link', url: chatUrl } }]);
+    await frame({ op: 'poll' });
+    f.invoke.mockResolvedValueOnce({ authorized: true, validForMs: 30_000 });
+    await frame({ op: 'open-link', linkId: 'msg-link', url: chatUrl });
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      { target: { type: 'chat-message', groupId, messageId, threadRootId }, url: chatUrl },
+      'device-a',
+    );
+    expect(f.openLink).not.toHaveBeenCalled();
+
+    const sharedPeer = sharedTaskHostPeer('sharedTask', 'host');
+    await f.control({
+      op: 'open-session',
+      openId: 'shared-guest',
+      context: { [MCP_APP_CINDY_LINKS]: true, [MCP_APP_CINDY_CHAT_MESSAGE_LINKS]: true },
+    }, 'renderer:1', sharedPeer);
+    const sharedContext = f.invoke.mock.lastCall?.[2].context as Record<string, unknown>;
+    expect(sharedContext[MCP_APP_CINDY_LINKS]).toBeUndefined();
+    expect(sharedContext[MCP_APP_CINDY_CHAT_MESSAGE_LINKS]).toBeUndefined();
+  });
+
+  it('prevents a new execution host from sending chat-message links to an older viewer without chat-message capability', async () => {
+    const open = vi.fn();
+    let registeredParser: ((url: string) => string | undefined) | undefined;
+    const execHost = {
+      open: vi.fn(async () => document),
+      allowCindyLinks: vi.fn((_caller, _session, _viewId, parser: (url: string) => string | undefined) => {
+        registeredParser = parser;
+      }),
+    } as unknown as McpAppsHost;
+    const oldViewer = fixture({ open, parse: parseMcpAppCindyLink, chatMessage: false });
+    oldViewer.invoke.mockImplementation(async (_device, sessionId, input, preSend) => {
+      preSend();
+      if (input.op === 'open') {
+        return handleMcpAppOperation(execHost, 'device:old-viewer', sessionId, input, undefined, undefined, parseMcpAppCindyLink, true);
+      }
+      return {};
+    });
+
+    const local = await oldViewer.open();
+    const sentContext = oldViewer.invoke.mock.calls[0][2].context as Record<string, unknown>;
+    expect(sentContext[MCP_APP_CINDY_LINKS]).toBe(true);
+    expect(sentContext[MCP_APP_CINDY_CHAT_MESSAGE_LINKS]).toBeUndefined();
+    expect(registeredParser).toBeTypeOf('function');
+    expect(registeredParser!(chatUrl)).toBeUndefined();
+    expect(registeredParser!(sessionUrl)).toBe(sessionUrl);
+
+    const frame = state.mounts.get(local.viewId)!.frame;
+    oldViewer.invoke.mockResolvedValueOnce([{ seq: 1, openLink: { id: 'bad-link', url: chatUrl } }]);
+    await expect(frame({ op: 'poll' })).rejects.toThrow('MCP_APP_INVALID_LINK');
+  });
 });

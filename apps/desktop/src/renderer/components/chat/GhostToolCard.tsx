@@ -1,4 +1,9 @@
 import { qualifiedCardPrKey } from '@cindy/maker-shared';
+import { isScopedPeer } from '@cindy/device-link';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
+import { useStableCallback } from '@/hooks/useStableCallback';
+import { chatMessageRoute } from '@/lib/deepLink';
+import { parsePluginChatMessageLink } from '../../../shared/pluginChatMessageLink';
 import { DownloadImageMenuItem } from '@/components/chat/DownloadImageMenuItem';
 import { GhostCardSessionLink } from './GhostCardSessionLink';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
@@ -188,6 +193,21 @@ interface FormOwner { generation: ReturnType<typeof getDataOwnerGeneration>; sta
 const captureFormOwner = (): FormOwner => ({ generation: getDataOwnerGeneration(), stay: accountStay });
 const isFormOwnerCurrent = (owner: FormOwner) => isDataOwnerGenerationCurrent(owner.generation);
 const isFormAccountPresent = (owner: FormOwner) => isFormOwnerCurrent(owner) || owner.stay === accountStay;
+
+function GhostCardRouterNavigator({
+  navigateRef,
+}: {
+  navigateRef: RefObject<((route: string) => void) | null>;
+}) {
+  const navigate = useNavigate();
+  useLayoutEffect(() => {
+    navigateRef.current = navigate;
+    return () => {
+      if (navigateRef.current === navigate) navigateRef.current = null;
+    };
+  }, [navigate, navigateRef]);
+  return null;
+}
 
 function GhostCardCanvas({
   callId,
@@ -439,6 +459,20 @@ function GhostCardCanvas({
   } | null>(null);
   const promptSourceElRef = useRef<HTMLElement | null>(null);
   const [sessionLinks, setSessionLinks] = useState<Array<{ element: HTMLElement; href: string }>>([]);
+  const inRouter = useInRouterContext();
+  const navigateRef = useRef<((route: string) => void) | null>(null);
+  const openChatMessage = useStableCallback((route: string) => {
+    if (navigateRef.current) {
+      navigateRef.current(route);
+      return;
+    }
+    const openInNewWindow = window.electronAPI?.maker?.openSessionInNewWindow;
+    if (typeof openInNewWindow === 'function') {
+      void openInNewWindow(route).catch(() => toast.error(t('chat.ghostCall.linkOpenFailed')));
+      return;
+    }
+    toast.error(t('chat.ghostCall.linkOpenFailed'));
+  });
   const openCardLink = (url: string): void => {
     void window.electronAPI.openExternal(url).then((res) => {
       if (!res.success) toast.error(t('chat.ghostCall.linkOpenFailed'));
@@ -927,19 +961,31 @@ function GhostCardCanvas({
       el.setAttribute('role', 'link');
       if (el.dataset.xdtLinkBridged === '1') return;
       el.dataset.xdtLinkBridged = '1';
-      const activateLink = (): void => {
+      const message = parsePluginChatMessageLink(url);
+      const owner = message && getDataOwnerGeneration();
+      const activateLink = (event: Event): void => {
+        if (message) {
+          event.preventDefault();
+          const source = remoteRef.current;
+          if (!event.isTrusted || !allowExternalLinksRef.current || !owner || !isDataOwnerGenerationCurrent(owner)
+            || (source && isScopedPeer(source.deviceId)) || (el as HTMLButtonElement).disabled
+            || el.getAttribute('aria-disabled') === 'true') return;
+          iframeRef.current?.blur();
+          void openChatMessage(chatMessageRoute(message));
+          return;
+        }
         iframeRef.current?.blur();
         openCardLink(url);
       };
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        activateLink();
+        activateLink(e);
       });
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           e.stopPropagation();
-          activateLink();
+          activateLink(e);
         }
       });
     });
@@ -948,7 +994,7 @@ function GhostCardCanvas({
       ? previous
       : taskLinks);
     measureHeight();
-  }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
+  }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick, openChatMessage]);
   attachClickBridgeRef.current = attachClickBridge;
 
   const initialDocumentRef = useRef(cardSrcDoc);
@@ -1151,6 +1197,7 @@ function GhostCardCanvas({
               : t('chat.ghostCall.actionUnconfirmed')}
         </div>
       ) : null}
+      {inRouter ? <GhostCardRouterNavigator navigateRef={navigateRef} /> : null}
       {sessionLinks.map(({ element, href }, index) => (
         <GhostCardSessionLink key={index} element={element} href={href} defaultDeviceId={remote?.deviceId} />
       ))}
