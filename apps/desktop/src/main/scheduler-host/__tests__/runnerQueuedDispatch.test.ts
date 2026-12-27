@@ -7878,7 +7878,7 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
     expect(applyQueuedModelSelection).not.toHaveBeenCalled();
   });
 
-  type BoundTaskStep = 'follow' | 'switch' | 'finish' | 'message' | 'pick' | 'pick for later' | 'fallback';
+  type BoundTaskStep = 'follow' | 'switch' | 'finish' | 'message' | 'pick' | 'pick for later' | 'fallback' | 'nothing saved' | 'companion change';
   it.each<[string, BoundTaskStep[], number, 'sent' | 'stopped']>([
     ['nothing else happens', [], 0, 'sent'],
     ['another automation takes the task back to its own model first', ['follow'], 1, 'sent'],
@@ -7890,6 +7890,8 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
     ['the person picks another model with another automation in line', ['follow', 'pick'], 0, 'stopped'],
     ['another automation switches the task the person moved to another model', ['pick', 'switch'], 0, 'stopped'],
     ['the person picks a model for later while another automation has the task', ['switch', 'pick for later'], 1, 'sent'],
+    ['no original model had to be saved', ['nothing saved'], 0, 'sent'],
+    ['a companion model change is still pending with another automation in line', ['follow', 'companion change'], 0, 'stopped'],
   ])('a one-off that already switched the task keeps its model until dispatch when %s', async (_event, steps, reapplied, result) => {
     const own = { agentKind: 'claude-code' as const, model: 'claude-opus-4-6', providerId: null };
     const chosen = { agentKind: 'claude-code' as const, model: 'claude-sonnet-chosen', providerId: 'chosen-source' };
@@ -7923,7 +7925,8 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       acquirePendingAgentSwitch: async (_id, _signal, selection) => {
         held++;
         const release = () => { held--; };
-        if (selection) lend(selection);
+        if (selection && steps.includes('nothing saved')) moveTo(selection, null);
+        else if (selection) lend(selection);
         else if (saved) moveTo(JSON.parse(saved), null);
         return selection ? { release, selection } : release;
       },
@@ -7960,6 +7963,8 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
       }
       if (step === 'message') moveTo(own, null);
       if (step === 'pick') moveTo(picked, null);
+      if (step === 'companion change') moveTo(picked, JSON.stringify({
+        ...own, pendingBotProfileVersion: 2, scopeId: 'scope-companion', agentDeviceId: null, effort: null, fastMode: false }));
       if (step === 'pick for later') moveTo({ model: session.model, providerId: 'other-source' }, JSON.stringify({ ...JSON.parse(saved!), ...picked }));
       if (step === 'fallback') moveTo(chosen, JSON.stringify({ ...own, scopeId: 'scope-fallback', agentDeviceId: null, effort: null, fastMode: false }));
     }
