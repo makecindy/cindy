@@ -1256,11 +1256,17 @@ export class AcpSession {
     this.onContextWatermarkChange = this.reviewMode ? undefined : init.options.onContextWatermarkChange;
     if (!this.reviewMode && init.resumeOutcome !== 'new' && init.options.initialContextWatermark) {
       const restored = init.options.initialContextWatermark;
-      if (Number.isFinite(restored.peakContextTokens) && restored.peakContextTokens > 0) {
-        this.peakContextTokens = Math.floor(restored.peakContextTokens);
+      const restoredPeak = Number.isFinite(restored.peakContextTokens) && restored.peakContextTokens > 0
+        ? Math.floor(restored.peakContextTokens) : 0;
+      const restoredWindow = Number.isFinite(restored.contextWindow) && restored.contextWindow > 0
+        ? Math.floor(restored.contextWindow) : 0;
+      if (restoredPeak > 0) {
+        this.peakContextTokens = restoredPeak;
+        if (this.usage.contextTokens <= 0) this.usage = { ...this.usage, contextTokens: restoredPeak };
       }
-      if (Number.isFinite(restored.contextWindow) && restored.contextWindow > 0) {
-        this.watermarkWindow = Math.floor(restored.contextWindow);
+      if (restoredWindow > 0) {
+        this.watermarkWindow = restoredWindow;
+        if (this.usage.contextWindow <= 0) this.usage = { ...this.usage, contextWindow: restoredWindow };
       }
       if (restored.briefingRefreshPending) this.scheduleCompactionBriefing();
     }
@@ -2026,6 +2032,9 @@ export class AcpSession {
     if (tokensAfter !== undefined) {
       this.usage = { ...this.usage, contextTokens: tokensAfter };
       this.latestCompactedContext = tokensAfter;
+    }
+    if (this.usage.contextWindow <= 0 && this.watermarkWindow > 0) {
+      this.usage = { ...this.usage, contextWindow: this.watermarkWindow };
     }
     this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
     this.pushCompactionEvent({
