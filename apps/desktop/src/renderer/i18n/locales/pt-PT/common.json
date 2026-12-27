@@ -20983,6 +20983,10 @@
       "dismissTitle": "Fechar aviso de falha anterior"
     },
     "worktreeCheckoutPending": "Checkout pendente. O ramo reservado {{branch}} será criado quando for feito o checkout do espaço de trabalho da tarefa. Até lá, as chamadas a extensões e o acesso externo são limitados. A ausência de uma ferramenta neste estado não permite diagnosticar a instalação da extensão, a autorização ou o estado do gateway.",
+    "worktreeCheckoutRecovery": "Para consultas externas com SSH ou outras ferramentas, peça uma cópia isolada nesta tarefa e confirme a extração. As permissões da tarefa continuam em vigor.",
+    "worktreeCheckoutInsert": "Inserir pedido de extração",
+    "worktreeCheckoutRequest": "Peça uma cópia isolada e prossiga com a minha consulta externa com as ferramentas indicadas.",
+    "worktreeCheckoutInsertFailed": "Não foi possível inserir o pedido. Tente novamente quando o campo de introdução estiver disponível.",
     "worktreeRestoreBanner": {
       "text": "O worktree «{{name}}» desta tarefa foi limpo (diretório em falta).",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree «{{name}}» ao enviar a mensagem: {{message}}.",
