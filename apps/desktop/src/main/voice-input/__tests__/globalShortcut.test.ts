@@ -3651,5 +3651,207 @@ describe('voice input global shortcut registration', () => {
         vi.unstubAllEnvs();
       }
     });
+
+    it('preserves the original clipboard across consecutive Hyprland auto-pastes within the restore window', async () => {
+      vi.useFakeTimers();
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-1');
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('HYPRLAND_INSTANCE_SIGNATURE', 'sig123');
+      setPlatform('linux');
+      mocks.hyprlandPasteVerified.mockReset();
+      mocks.waylandClipboardWriteAndVerify.mockReset();
+      mocks.waylandClipboardCaptureSnapshot.mockReset();
+      mocks.waylandClipboardRestoreSnapshot.mockReset();
+      try {
+        const { registerGlobalVoiceInputIpc } = await import('../global.js');
+        registerGlobalVoiceInputIpc(mocks.ipcDeps);
+        const pasteHandler = mocks.handlers.get('voice-input:global-paste');
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第一句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(400);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第一句' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第二句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP' } },
+          '第二句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-2' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第三句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第三句' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: false,
+          outcome: 'target_changed',
+          reason: 'hyprland_target_changed',
+          commandIssued: false,
+        });
+        expect(await pasteHandler?.({}, { text: '第四句' })).toMatchObject({
+          ok: false,
+          errorCode: 'unavailable',
+        });
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'OLD-CLIP-2' } },
+          '第四句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-3' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第五句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'USER-NEW-CLIP' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第六句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: 'USER-NEW-CLIP' } },
+          '第六句',
+        );
+
+        mocks.waylandClipboardRestoreSnapshot.mockReset();
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: 'OLD-CLIP-4' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第七句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(300);
+
+        mocks.waylandClipboardCaptureSnapshot.mockResolvedValueOnce({
+          kind: 'native',
+          content: { text: '第七句', html: '<b>第七句</b>' },
+        });
+        mocks.waylandClipboardWriteAndVerify.mockResolvedValueOnce({
+          ok: true,
+          verified: true,
+          backend: 'data-control',
+        });
+        mocks.hyprlandPasteVerified.mockResolvedValueOnce({
+          ok: true,
+          outcome: 'command_issued',
+          commandIssued: true,
+          shortcut: 'ctrl+v',
+          currentProcessName: 'kwrite',
+        });
+        expect(await pasteHandler?.({}, { text: '第八句' })).toEqual({ ok: true });
+
+        await vi.advanceTimersByTimeAsync(1_300);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledTimes(1);
+        expect(mocks.waylandClipboardRestoreSnapshot).toHaveBeenCalledWith(
+          { kind: 'native', content: { text: '第七句', html: '<b>第七句</b>' } },
+          '第八句',
+        );
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

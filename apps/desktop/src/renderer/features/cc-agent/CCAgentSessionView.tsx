@@ -403,6 +403,7 @@ import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedb
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
+  createRecoveredRemoteOptimisticFailureHandler,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -508,6 +509,7 @@ import {
 import {
   clearDraftAndNotify as clearComposerDraftAndNotify,
   discardDraft as discardComposerDraft,
+  flushDraft as flushComposerDraft,
   getDraft as getComposerDraft,
   saveDraft as saveComposerDraft,
   getDraftPresence as getComposerDraftPresence,
@@ -6292,12 +6294,19 @@ function CCAgentSessionContent({
       const holdComposer = !!(pending.remoteCollab || newTaskTeam);
       const releaseLocalTeamHandoff = localTeamHandoff ? worktreeCreationStore.holdFirstInputHandoff(sessionId) : undefined;
       if (holdComposer) setRemoteHandoffPreparing(true);
-      const restoreBuiltInHandoff = async () => {
-        if (!pending.builtInSkillIntent || !isDataOwnerGenerationCurrent(handoffOwner)) return;
+      const restorePendingHandoff = async (requireBuiltInSkillIntent: boolean) => {
+        if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
+        if (requireBuiltInSkillIntent && !pending.builtInSkillIntent) return;
+        const hasText = pending.text.trim().length > 0;
+        const hasFiles = (pending.files?.length ?? 0) > 0;
+        if (!pending.builtInSkillIntent && !hasText && !hasFiles) return;
+        flushComposerDraft(sessionId);
         restoreRemoteOptimisticDraft(sessionId, {
-          clientId: `pending-built-in:${pending.createdAt}`,
-          text: plainTextToTiptapDoc(pending.text),
-          builtInSkillIntent: pending.builtInSkillIntent,
+          clientId: pending.builtInSkillIntent
+            ? `pending-built-in:${pending.createdAt}`
+            : `pending-handoff:${pending.createdAt}`,
+          text: pending.builtInSkillIntent || hasText ? plainTextToTiptapDoc(pending.text) : null,
+          ...(pending.builtInSkillIntent ? { builtInSkillIntent: pending.builtInSkillIntent } : {}),
           attachments: pending.files ?? [],
           browserComments: [],
         });
@@ -6397,6 +6406,32 @@ function CCAgentSessionContent({
         const rejectTeamLeadInput = newTaskTeam
           ? orcaTeamEnableRuns.captureLeadInputRejection(sessionId)
           : undefined;
+        const dispatchRemoteDeferredUiAssignment =
+          !newTaskTeam && remoteDeviceId && deferredUiAssignment
+            ? () => {
+                if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
+                void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
+                  log.error('deferred Worker assignment after first message failed', err);
+                  toast.error(t('newChat.collaboration.assignmentFailed'));
+                });
+              }
+            : undefined;
+        const onRemoteAccepted =
+          remoteDeviceId ? (acceptTeamLeadInput ?? dispatchRemoteDeferredUiAssignment) : undefined;
+        const onRemoteFirstMessageFailure = remoteDeviceId
+          ? createRecoveredRemoteOptimisticFailureHandler(
+              sessionId,
+              pending.text,
+              pending.files,
+              () => {
+                remoteProjectsStore.clearPendingTitlePreview(sessionId);
+                remoteProjectsStore.clearPendingFirstSend(sessionId);
+              },
+              pending.builtInSkillIntent
+                ? { builtInSkillIntent: pending.builtInSkillIntent }
+                : undefined,
+            )
+          : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -6406,16 +6441,17 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (acceptTeamLeadInput && remoteDeviceId) || rejectTeamLeadInput || firstMessageIdentity || pending.vendorOptions ||
+            onRemoteAccepted || rejectTeamLeadInput || onRemoteFirstMessageFailure || firstMessageIdentity || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
               pendingPastedTextRanges?.length ||
               pendingSlashCommandRanges !== undefined
               ? {
-                  ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
+                  ...(onRemoteAccepted ? { onRemoteAccepted } : {}),
                   ...(rejectTeamLeadInput && localTeamHandoff ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
                   ...(rejectTeamLeadInput && remoteDeviceId ? { onRemoteInputRejected: rejectTeamLeadInput } : {}),
+                  ...(onRemoteFirstMessageFailure ? { onRemoteOptimisticFailure: onRemoteFirstMessageFailure } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -6438,16 +6474,18 @@ function CCAgentSessionContent({
         if (delivered) {
           if (newTaskTeam) {
             if (!remoteDeviceId) acceptTeamLeadInput?.();
-          } else void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
-            log.error('deferred Worker assignment after first message failed', err);
-            toast.error(t('newChat.collaboration.assignmentFailed'));
-          });
+          } else if (!dispatchRemoteDeferredUiAssignment) {
+            void dispatchDeferredUiAssignment(sessionId, deferredUiAssignment).catch((err) => {
+              log.error('deferred Worker assignment after first message failed', err);
+              toast.error(t('newChat.collaboration.assignmentFailed'));
+            });
+          }
         } else {
-          await restoreBuiltInHandoff();
+          await restorePendingHandoff(false);
           if (deferredUiAssignment) toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } catch (err) {
-        await restoreBuiltInHandoff();
+        await restorePendingHandoff(true);
         throw err;
       } finally {
         if (holdComposer) setRemoteHandoffPreparing(false);

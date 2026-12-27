@@ -6,6 +6,7 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
 import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
@@ -88,8 +89,12 @@ const mocks = vi.hoisted(() => ({
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
 }));
+const broadcastHints: Record<string, string> = {
+  'bots.groupChat.settings.allowMemberMentionAllHint': zhCN.bots.groupChat.settings.allowMemberMentionAllHint,
+  'bots.groupChat.settings.allowMentionAllBotsHint': zhCN.bots.groupChat.settings.allowMentionAllBotsHint,
+};
 const translate = (key: string, options?: { name?: string }) =>
-  typeof options?.name === 'string' ? `${key}:${options.name}` : key;
+  typeof options?.name === 'string' ? `${key}:${options.name}` : broadcastHints[key] ?? key;
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -441,6 +446,16 @@ it('hides member invitation controls from ordinary members and on older servers'
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
   view.update({ ...group(true), supportsMemberInvites: false });
   expect(screen.queryByRole('switch', { name: 'bots.groupChat.settings.allowMemberInvites' })).toBeNull();
+});
+
+it('shows owners who @everyone reaches and how to mention all buddies separately', () => {
+  renderAt({ ...group(), supportsMemberMentionAll: true, allowMemberMentionAll: true,
+    supportsMentionAudiences: true, allowMentionAllBots: true,
+    members: group().members.map(member => ({ ...member, role: member.isSelf ? 'owner' : 'member' })),
+  }, 'manage');
+  const { all, allBots } = zhCN.bots.groupChat.mention;
+  expect(screen.getByText(new RegExp(`@${all} 只提醒人类成员`))).toBeTruthy();
+  expect(screen.getByText(new RegExp(`开启后，可在输入框的 @ 菜单中单独选择「${allBots}」`))).toBeTruthy();
 });
 
 it.each(['owner', 'admin'] as const)('lets a %s toggle member @everyone permission from default off', async role => {

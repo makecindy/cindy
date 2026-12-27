@@ -487,7 +487,7 @@ import {
 } from './controlledLeadAgentMirror';
 import { recallAgentDeviceSelection, rememberAgentDeviceSelection } from './agentDeviceDraftMemory';
 import { makeMirrorAccessors, replaceScope, clearScope } from '@/state/deviceLinkModelMirror';
-import type { ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
+import { resolveRemoteModelListStatus, type ModelMemoryAccessors } from '@/components/new-chat/ModelSelector';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import {
   resolveNewMakerDraftRightSidebar,
@@ -2350,13 +2350,20 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   ]);
   const unifiedModelPanelEnabled = !catalogDeviceId || !deviceProvidersUnsupported;
   const unifiedModelPanelActive = unifiedModelPanelEnabled;
-  const remoteModelListStatus = !usesDeviceCatalog
-    ? 'idle'
-    : capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)
-      ? 'error'
-      : capabilitiesLoading || deviceProvidersLoading || !capabilities
-        ? 'loading'
-        : 'ready';
+  const draftCapabilityState = { capabilities, loading: capabilitiesLoading, error: capabilitiesError };
+  const remoteModelListStatus = resolveRemoteModelListStatus({
+    deviceId: catalogDeviceId ?? undefined,
+    agentKind: capabilityAgentKind,
+    cc: draftCapabilityState,
+    codex: draftCapabilityState,
+    pi: draftCapabilityState,
+    providers: {
+      providers: deviceProviders,
+      loading: deviceProvidersLoading,
+      error: deviceProvidersError,
+      unsupported: deviceProvidersUnsupported,
+    },
+  });
 
   const calibrationProviders = useMemo(() => {
     const base = filterChatBridgedCodexProviders(
@@ -2554,6 +2561,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     skipDefaultsRefetchRef,
     remoteDraftRevisionRef,
   } = remoteDefaults;
+  const remoteDraftDefaultsGate = isDeviceLinkDraft ? {
+    status: remoteDraftState.status === 'idle' ? 'loading' as const : remoteDraftState.status,
+    error: remoteDraftState.error,
+    reload: () => setRemoteDraftRetryEpoch((value) => value + 1),
+  } : undefined;
   const editDlSelection = useCallback((update: Parameters<typeof setDlSel>[0]) => {
     markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, { generation: dataOwnerGeneration, deviceId: catalogDeviceId });
     setDlSel(update);
@@ -10516,6 +10528,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     catalogHostDeviceId={controlledModelRoute.catalogHostDeviceId}
                     modelMemoryOverride={deviceLinkDraftMemory}
                     draftModelPending={draftModelPending}
+                    remoteDraftDefaults={remoteDraftDefaultsGate}
                     modelChangeCue={modelChangeCue}
                     initialModel={draftInitialModel}
                     initialEffort={draftInitialEffort}

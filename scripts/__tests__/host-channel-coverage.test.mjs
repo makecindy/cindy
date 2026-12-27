@@ -237,9 +237,10 @@ test('completed companion, review and draft device invokes require a bound provi
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
   const review = 'git-review:remote-op';
+  const files = 'file-browser:remote-op';
   const live = 'maker:companion-live:read';
-  const rows = [live, ...companion, draft, review].map(channel => {
-    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
+  const rows = [live, ...companion, draft, review, files].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : channel === files ? 'file-browser/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
     assert.equal(isDebt(classification), false);
@@ -270,6 +271,14 @@ test('completed companion, review and draft device invokes require a bound provi
     ['agent/deviceReviewTransportCore.ts', 'receipt.valid()', 'true', [review]],
     ['agent/deviceReviewTransportCore.ts', '{ isAuthorized, revokedPayload: denied }', 'guard', [review]],
     ['assembly/git-review-commands-stage5.ts', 'isGitReviewReadOp(args?.op)', 'true', [review]],
+    ['device-link.ts', 'deviceFiles.transport(client)', 'client', [files]],
+    ['device-link.ts', 'assertWritable: refuseWhileHeld', 'assertWritable() {}', [files]],
+    ['device-link.ts', 'deviceFiles.dispose()', 'noop()', [files]],
+    ['assembly/wiring/worktrees.ts', 'wireDeviceFileSource(ports)', 'wireDeviceFileSource(other)', [files]],
+    ['assembly/device-file-browser.ts', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, files.invoke)', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, other)', [files]],
+    ['assembly/device-file-browser.ts', 'setTopicsReleasedListener(files.released)', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'arrival.assertWritable()', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'await assertReachable(ports.profileDir, arrival.ownerId, workdir', 'await noop(ports.profileDir, arrival.ownerId, workdir', [files]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {

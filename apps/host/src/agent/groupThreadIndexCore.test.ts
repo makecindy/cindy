@@ -236,3 +236,28 @@ test('an edit marks its root dirty and a recalled root leaves the saved index, o
   assert.equal(r.saves.length, saves, 'a change after the scope ended is ignored');
   assert.equal(r.caches.at(-1)!.disposed, true);
 });
+
+test('passes active owner members without disabled group assistant to lastMention and responders views', async () => {
+  const r = rig();
+  const root = message(399, { id: 'm399', replyCount: 1 });
+  const assistant = { id: 'assistant-1', kind: 'bot', assistant: true, name: 'Cindy', state: 'joined' };
+  const companion = { id: 'companion-1', kind: 'bot', name: 'Cindy', state: 'joined', ownerActorId: self, ownerName: 'Owner' };
+  const reply = message(400, { id: 'r399a', threadRootId: 'm399', authorId: 'companion-1', author: { kind: 'bot', name: 'Cindy' }, mentions: [self] });
+  const seenOwnerMembers: Array<readonly unknown[] | undefined> = [];
+  const state = await r.read({
+    s: { room: { id: room, assistant: false }, members: [assistant, companion], messages: [root, reply], cursor: '400', reads: [] } as unknown as Snapshot,
+    page: [root],
+    rawSnapshot: [root, reply],
+    rawPage: [root],
+    isAssistant: member => (member as { assistant?: boolean }).assistant === true,
+    view: (row, ownerMembers) => {
+      if (row.id === 'r399a') seenOwnerMembers.push(ownerMembers);
+      const hasAssistant = ownerMembers?.some(member => (member as { assistant?: boolean }).assistant === true) ?? true;
+      return { authorName: hasAssistant ? 'Cindy (Owner)' : 'Cindy', authorBotId: row.authorId, createdAt: Date.parse(row.createdAt) } as BotGroupMessageView;
+    },
+  });
+  const summary = state.threads.find(item => item.rootId === 'm399');
+  assert.equal(summary?.lastMention?.authorName, 'Cindy');
+  assert.deepEqual(summary?.responders?.map(item => item.authorName), ['Cindy']);
+  assert.ok(seenOwnerMembers.length >= 2 && seenOwnerMembers.every(list => list && list.length === 1));
+});

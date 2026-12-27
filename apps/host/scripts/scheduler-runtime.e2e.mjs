@@ -147,9 +147,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   assert.equal((await secondHost.getScheduleStorage().listRuns(sharedPeriodic.id, 10)).length, 1);
   await secondHost.resetScheduler();
   secondHost = null;
-  const unsupportedNotice = await host.getScheduleStorage().insert({ ...schedule,
-    id: 'unsupported-notice-once', recurring: false, manual: false, intervalMs: 150, nextFireAt: Date.now() - 1_000,
-    notify: { desktop: false, feishu: true },
+  const unsupportedOnce = await host.getScheduleStorage().insert({ ...schedule,
+    id: 'unsupported-once', recurring: false, manual: false, intervalMs: 150, status: 'paused', nextFireAt: undefined,
+    persistentSession: true, modelAgentKind: 'claude-code',
   });
   console.log('PASS shared scheduler: real script process, capability denial, SQLite run history, stop and restart without replay');
   await host.resetScheduler();
@@ -924,8 +924,7 @@ setInterval(() => {}, 1000);
   hold = null;
   assert.equal((await invoke('resume', timer.id)).status, 'active');
   providerReads = 0;
-  assert.equal((await invoke('pause', unsupportedNotice.id)).status, 'paused');
-  assert.equal((await invoke('resume', unsupportedNotice.id)).status, 'active');
+  assert.equal((await invoke('resume', unsupportedOnce.id)).status, 'active');
 
   let run;
   for (let remaining = 150; remaining > 0; remaining -= 1) {
@@ -940,9 +939,9 @@ setInterval(() => {}, 1000);
   assert.match(run.resultText, /scheduled result/);
   assert.equal(sent.length, 1);
   assert.deepEqual(bootstrapped, [{ model: 'chosen-model', providerId: 'chosen-source' }]);
-  assert.deepEqual(await invoke('list-runs', unsupportedNotice.id, 10), []);
-  const persistedUnsupported = await invoke('get', unsupportedNotice.id);
-  assert.equal(persistedUnsupported.status, 'active', 'unsupported saved plan can be resumed without execution');
+  const refused = await invoke('list-runs', unsupportedOnce.id, 10);
+  assert.deepEqual(refused.map(row => [row.status, row.sessionId || null]), [['failed', null]],
+    'an unsupported saved plan can be resumed, runs nothing and says so once');
   assert.deepEqual(opened.db.prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at, rowid')
     .all(run.sessionId), [
     { role: 'user', content: 'fixture prompt' },

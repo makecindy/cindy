@@ -120,6 +120,62 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     if (stop) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
   });
 
+  it('includes a sanitized INVALID_ARGS summary in cindy_helper.call_tool loop interrupts', async () => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(agentKind, false, reviewer);
+    const pi = createPiTranslateContext(t.logger);
+    const codex = { rt: newCodexRuntimeState(), log: t.logger };
+    const input = { name: 'send_to_session' };
+    const text = JSON.stringify({
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      data: {
+        tool: 'send_to_session',
+        received: ['args_level'],
+        validation_errors: [{ code: 'invalid_type', path: ['args'], message: 'Required' }],
+        missing: ['args', 'bad\nkey', 'x'.repeat(50), '<script>'],
+        hint: 'PRIVATE_HINT_BODY',
+        schema: { type: 'object', secret: 'PRIVATE_SCHEMA' },
+        sessionId: 'PRIVATE_SESSION_ID',
+      },
+    });
+    const result = { content: [{ type: 'text', text }] };
+    await t.session.send('Send the update.');
+    for (let i = 1; i <= 4; i++) {
+      const id = String(i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      if (agentKind === 'pi') {
+        const call = { toolCallId: id, toolName: 'cindy_mcp_call_tool' };
+        translatePiEvent({ type: 'tool_execution_start', ...call,
+          args: { server: 'cindy_helper', tool: 'call_tool', args: input } }, t.queue, pi);
+        translatePiEvent({ type: 'tool_execution_end', ...call, result, isError: true }, t.queue, pi);
+      } else {
+        const call = { type: 'mcpToolCall', id, server: 'cindy_helper', tool: 'call_tool', arguments: input };
+        translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: { ...call, status: 'inProgress' } }, t.queue, codex);
+        translateItemNotification('completed', { threadId: 'parent', turnId: 'turn',
+          item: { ...call, status: 'failed', result, error: null } }, t.queue, codex);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(t.handle.abort).toHaveBeenCalledOnce();
+    expect(t.errors()).toHaveLength(1);
+    expect(t.errors()[0]).toMatchObject({ data: {
+      reason: 'tool_use_loop_detected',
+      isTerminal: true,
+      toolLoop: {
+        kind: 'consecutive',
+        count: 4,
+        invalidArgs: {
+          toolName: 'mcp:cindy_helper:call_tool',
+          errorCode: 'INVALID_ARGS',
+          missing: ['args'],
+        },
+      },
+    } });
+    expect(JSON.stringify(t.errors()[0])).not.toContain('PRIVATE_');
+    expect(JSON.stringify(t.errors()[0])).not.toContain('args_level');
+  });
+
   it('does not interpret one parallel batch of distinct contract failures as retries', async () => {
     const t = setup(agentKind);
     await t.session.send('investigate');

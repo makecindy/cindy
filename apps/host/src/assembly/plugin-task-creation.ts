@@ -16,7 +16,7 @@ import { buildLocalProviderRoutingContext } from '../../../desktop/src/main/make
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 
 type PluginTaskRuntime = Partial<Pick<Awaited<ReturnType<typeof createHostPluginRuntime>>,
-  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts'>>;
+  'profileDir' | 'getGhostReadOnly' | 'bindTaskExecutionPorts' | 'taskEvents'>>;
 
 interface TaskCreationServices extends Partial<Pick<SharedWiringServices,
   'profileDir' | 'admission' | 'agentGraph' | 'targetedConfirmations' | 'eventHub' | 'listProviders' | 'currentGateway' | 'runtime'>>,
@@ -160,7 +160,10 @@ export function bindPluginTaskCreation(
         }
       };
     },
-    sessionCreated: id => input.sessionCreated(id),
+    sessionCreated(id, hidden) {
+      runtime.taskEvents?.sessionCreated({ sessionId: id });
+      if (!hidden) input.sessionCreated(id);
+    },
     ...(eventHub ? {
       sessionPatched: (sessionId: string, patch: Record<string, unknown>) => eventHub.publish({
         type: 'session_changed', action: 'update', sessionId, patch,
