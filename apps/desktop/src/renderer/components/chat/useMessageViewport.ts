@@ -27,7 +27,6 @@ type Options = {
 const ESTIMATE = 240;
 const OVERSCAN = 600;
 const UNMOUNT_HYSTERESIS = 64;
-// Keep nearby image rows warm across short reversals without retaining the whole history.
 const NEARBY_ROWS = 20;
 const MAX_SYNC_RECONCILE_PASSES = 8;
 const MAX_CACHED_HEIGHT_SESSIONS = 12;
