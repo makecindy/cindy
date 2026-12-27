@@ -7960,7 +7960,7 @@
         },
         "form": {
           "workspacesCardTitle": "プロジェクトとモデル",
-          "workspacesCardDescription": "すべての公式ボットで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更・削除はサイドバーで行います。チャットで /model から変更した内容もここに反映されます。",
+          "workspacesCardDescription": "すべての公式ボットで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更はサイドバーで行います。ここで削除してもサイドバーには影響しません。チャットで /model から変更した内容もここに反映されます。",
           "workspacesBoundCount_one": "プロジェクト {{count}} 件",
           "workspacesBoundCount_other": "プロジェクト {{count}} 件",
           "aliasPlaceholder": "エイリアス(例: my-server)",
@@ -7973,7 +7973,26 @@
           "defaultProjectFullAccessWarning": "既定のプロジェクト「{{name}}」の権限はフルアクセスです。どのグループから @ で呼ばれても、この中でフルアクセスで実行されます。",
           "sharedSettingsPointer": "プロジェクト・モデル・権限はすべての公式ボットで共通です。",
           "sharedSettingsPointerAction": "設定を開く",
-          "workspacesCardDescriptionWithPlugins": "すべての公式ボットと IM プラグインで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更・削除はサイドバーで行います。チャットで /model から変更した内容もここに反映されます。プラグインでチャットごとに変更したモデルと権限は影響を受けません。"
+          "workspacesCardDescriptionWithPlugins": "すべての公式ボットと IM プラグインで共通の設定です。プロジェクトはサイドバーのものと同じで、作成・名前変更はサイドバーで行います。ここで削除してもサイドバーには影響しません。チャットで /model から変更した内容もここに反映されます。プラグインでチャットごとに変更したモデルと権限は影響を受けません。"
+        },
+        "removeProject": {
+          "confirm": "削除",
+          "cancel": "キャンセル",
+          "aria": "IM から「{{name}}」を削除",
+          "title": "IM から「{{name}}」を削除しますか？",
+          "description": "削除すると、メッセージアプリで新しいタスクの場所として選べなくなります。ファイル、タスク、サイドバーのプロジェクトは残り、いつでも戻せます。",
+          "descriptionBuddy": "削除すると、メッセージアプリで新しいタスクの場所として選べなくなります。仲間自身のタスクと自動化はそのまま動き、ファイルも残ります。いつでも戻せます。",
+          "effectDefault": "現在の既定プロジェクトです。削除すると、既定は「{{chat}}」になります。",
+          "effectChosen": "{{places}}がこのプロジェクトを選んでいます。戻すまで、新しいタスクはここに入りません。",
+          "effectChosenMore": "{{places}}とほか {{count}} 件がこのプロジェクトを選んでいます。戻すまで、新しいタスクはここに入りません。",
+          "effectTasks_one": "公式ボットのタスクが {{count}} 件あります。タスクは残りますが、以後のメッセージはそこに続きません。",
+          "effectTasks_other": "公式ボットのタスクが {{count}} 件あります。タスクは残りますが、以後のメッセージはそこに続きません。",
+          "effectChats": "公式ボットや IM プラグインで個別に選んでいたチャットは、プロジェクトを選び直す必要があります。",
+          "ownBot": "自分の {{app}} ボット",
+          "unnamedChat": "名前のないチャット",
+          "removedTitle": "削除したプロジェクト",
+          "restore": "戻す",
+          "restoreAria": "「{{name}}」を戻す"
         },
         "binding": {
           "copyLink": "リンクをコピー",
@@ -7992,7 +8011,8 @@
           "saveFailed": "保存に失敗しました",
           "toggleFailed": "切り替えに失敗しました",
           "actionFailed": "操作に失敗しました",
-          "addProjectFailed": "プロジェクトを追加できませんでした"
+          "addProjectFailed": "プロジェクトを追加できませんでした",
+          "removeProjectFailed": "プロジェクトを削除できませんでした"
         },
         "loginRequired": "先に {{appName}} アカウントにログインしてください。ログイン後、接続は自動的に復旧します。",
         "standbyHint": "このコンピューター上の別の Cindy インスタンスが Slack 接続を使用しています。それを閉じてから、このスイッチをもう一度オンにすると引き継げます。",
@@ -16718,6 +16738,7 @@
       "permissionDenied": "読み取りまたは保存の権限がありません。権限を修正して再試行してください。",
       "setupDeferred": "仲間とのチャットでログインと確認を続けられます。",
       "automationInvalid": "自動化の定義を変換できず、作成されていません。",
+      "backgroundServiceUnsupported": "バックグラウンドサービスモードでは、他のアプリからの仲間のインポートはまだ使えません",
       "itemFailed": "この項目は未完了です。再試行するか詳細を確認してください。",
       "chatPartial": "仲間は作成されましたが、一部の情報は完全に保存されていません。以下の項目は対応が必要です。他の情報とチャットは利用できます。",
       "imBotOwnerMissing": "オーナーのユーザー ID が見つかりませんでした。仲間の「メッセージプラットフォーム」ページでこのボットを接続してください。",
