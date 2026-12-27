@@ -1,7 +1,14 @@
 import { FORWARDED_REQUEST_RECEIPT, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, MAIN_OWNED_SEND_CONTEXT, ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, defusePluginEngineWireEnvelope } from '@cindy/maker-core';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent } from './autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_COMPOSER_QUOTES,
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  delegatedReceiptRejected,
+  restoreAutoReviewSteerIntent,
+  type AutoReviewHistory,
+} from './autoReviewUserIntent.js';
+import { withAutoReviewUserReferences, type AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 import { TurnDispatchRejectedError, type MainOwnedSendContext } from '@cindy/maker-core';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isUndispatchedRemoteInput } from '../remote-agent/controller/runClient.js';
@@ -98,6 +105,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
       readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
       readonly [AUTO_REVIEW_USER_INTENT]?: string;
+      readonly [AUTO_REVIEW_COMPOSER_QUOTES]?: readonly AutoReviewQuotedMessage[];
       readonly [MCP_APP_MESSAGE_GUARD]?: McpAppMessageGuard;
       readonly [REPLY_QUOTE_SOURCE_CONTENT]?: string;
     };
@@ -162,15 +170,29 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     sess = readCurrentSteerSession();
     const authorizationSession = sess;
     const authorizationTurn = sess.getTurnGeneration();
-    const restoredSteerIntent = await restoreAutoReviewSteerIntent(
+    let continuationHistory: AutoReviewHistory | undefined;
+    let restoredSteerIntent = await restoreAutoReviewSteerIntent(
       typeof normalized === 'string' ? normalized : normalized.content,
       so,
-      () => readAutoReviewHistory(sessionId),
+      async () => {
+        const history = await readAutoReviewHistory(sessionId);
+        continuationHistory = history;
+        return history;
+      },
       sessionId,
     );
+    const rejectTaskReceiptContinuation = so[AUTO_REVIEW_DELEGATED_CONTINUATION] === true
+      && continuationHistory !== undefined
+      && delegatedReceiptRejected(continuationHistory, so[FORWARDED_REQUEST_RECEIPT], sessionId);
     sess = readCurrentSteerSession();
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
       throw new Error(`[STALE_TURN] Session ${sessionId} changed turns while restoring authorization`);
+    }
+    const composerQuotes = so[AUTO_REVIEW_COMPOSER_QUOTES];
+    if (restoredSteerIntent !== undefined && composerQuotes?.length && !rejectTaskReceiptContinuation) {
+      restoredSteerIntent = withAutoReviewUserReferences(restoredSteerIntent, {
+        quotedMessages: composerQuotes,
+      });
     }
     const hasSteerSource = Boolean(
       so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
@@ -320,7 +342,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
         [SUPERSEDE_ASYNC_QUESTIONS]: so[SUPERSEDE_ASYNC_QUESTIONS],
         [AUTO_REVIEW_SOURCE_CONTENT]: so[AUTO_REVIEW_SOURCE_CONTENT],
-        [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
+        ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !rejectTaskReceiptContinuation && restoredSteerIntent !== ''
+          ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION] }
+          : {}),
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
       awaitingSteerAck = false;

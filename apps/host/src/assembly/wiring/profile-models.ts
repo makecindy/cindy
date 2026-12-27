@@ -3,7 +3,9 @@ import type { createProviderGroupBindings } from '../../../../desktop/src/main/p
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
+import type { HostByokSurface } from '../../agent/byok-runtime.js';
 import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
+import { bindHostPriceProviders } from '../../agent/modelPriceOverridesCore.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
@@ -19,9 +21,9 @@ import type { SharedWiringServices } from './services.js';
 
 export interface ProfileModelsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
-  | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
+  | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
-  readonly byokProjection: ReturnType<typeof createByokProjection> | null;
+  readonly byokProjection: ReturnType<typeof createByokProjection> | HostByokSurface | null;
   readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
   readonly currentSessionToken: string | null;
   readonly hostAuxiliaryModels: ReturnType<typeof createHostAuxiliaryModels>;
@@ -74,10 +76,22 @@ export function wireProfileModels(ports: ProfileModelsServices) {
   installHostByokMediaRuntime({
     directory: () => {
       ports.refreshByokOwner();
-      return ports.byokProjection?.readMedia() ?? null;
+      return ports.byokProjection?.peekMedia() ?? null;
+    },
+    waitForDirectory: async () => {
+      ports.refreshByokOwner();
+      const projection = ports.byokProjection;
+      if (!projection) return;
+      const unsubscribe = ports.ownerBoundary.onStop(() => projection.setOwner(null, null, null, 0));
+      try {
+        await projection.readMedia();
+      } finally {
+        unsubscribe();
+      }
     },
     refresh: async () => { await ports.byokProjection?.refreshMedia(); },
   });
+  bindHostPriceProviders(() => ports.agentGraph?.modelContext.getSelectableCatalog().providers);
   return {
     billing: {
       request: ports.serverApi, token: () => ports.currentSessionToken,

@@ -1,9 +1,22 @@
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  collaborationSettingsDefaults,
+  notifyBotRotationIntervalChanged,
+  readHostCollaborationSettings,
+} from '../../../maker-host/collaborationSettingsCore.js';
+import { defaultBotRotation } from '../../../../shared/botRotationSettings.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../client/current.js';
+import { contextSnapshotForEvent } from '../../../maker-ipc/sessionContextSnapshot.js';
+import { rememberRotationContext } from '../../../maker-ipc/botRotationContext.js';
 import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../../scheduler-host/replyOrigin.js';
 import * as grants from '../../../scheduler-host/feishuDeliveryStore.js';
 import { scheduleReplyOrigins } from '../../../scheduler-host/replyOriginFilesCore.js';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { readAgentHandoffHistoryPage } from '../../agentHandoffHistory.js';
 import type { DbClient } from '../../client/DbClient.js';
 import { currentDbRpcAdmissionClass } from '../../client/rpcAdmission.js';
 import type { DbTxName } from '../../client/tx/types.js';
@@ -402,6 +415,67 @@ describe('rotateOversizedBotCanonicalSessions', () => {
     } finally {
       sqlite.close();
     }
+  });
+
+  it('rotates only idle current native contexts, preserving history and links', async () => {
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'b', sessionId: 's', createdAt: 1000, lastActivityAt: 5000,
+      messageCount: 2, contextTokens: 82_000 });
+    sqlite.exec(`INSERT INTO schedules VALUES ('job', 'active', 's', 1);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+      INSERT INTO im_bindings VALUES ('s');`);
+    let now = 5999;
+    let draft = false;
+    let running = false;
+    configureBotCanonicalReplacementCoordinator(async (_, operation) => {
+      if (running) throwIpcError('SESSION_RUNNING', 'Running');
+      return operation();
+    });
+    const closeSession = vi.fn(async () => {});
+    setCurrentDbClient(client, 'owner');
+    onTestFinished(() => clearCurrentDbClient(client));
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const session = { id: 's', sdkSessionId: 'old', instanceId: 'i', agentKind: 'pi' as const, getTurnGeneration: () => 1 };
+    const record = (data: Record<string, number>) => {
+      const event = { type: 'status' as const, data: { status: 'Done', isRunning: false, ...data } };
+      const snapshot = contextSnapshotForEvent(session, event);
+      if (snapshot) rememberRotationContext(session, event, snapshot.contextTokens);
+    };
+    const scan = () => rotateOversizedBotCanonicalSessions({
+      client, pendingHandoff: createPendingHandoff(), assertCurrent() {}, now: () => now,
+      policy: { ...policy, contextTokens: 80_000 }, closeSession, hasDraft: () => draft,
+    });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    record({ contextTokens: 82_000 });
+    await expect(scan()).resolves.toEqual([]);
+    session.sdkSessionId = 'sdk-s';
+    record({ totalTokens: 100_000, cacheReadTokens: 90_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now--;
+    record({ contextTokens: 82_000, cacheReadTokens: 70_000 });
+    await expect(scan()).resolves.toEqual([]);
+    now++;
+    running = true;
+    await expect(scan()).resolves.toEqual([]);
+    running = false;
+    draft = true;
+    await expect(scan()).resolves.toEqual([]);
+    draft = false;
+    sqlite.exec("INSERT INTO bot_delegations (id, parent_session_id, status) VALUES ('d', 's', 'running')");
+    await expect(scan()).resolves.toEqual([]);
+    sqlite.exec("UPDATE bot_delegations SET status = 'completed'");
+    expect(closeSession).not.toHaveBeenCalled();
+    await expect(scan()).resolves.toMatchObject([{ sessionId: 's', reason: 'context-tokens' }]);
+    expect(sqlite.prepare('SELECT canonical_session_id FROM bot_profiles').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM schedules').pluck().get()).toBe('s');
+    expect(sqlite.prepare('SELECT target_session_id FROM im_bindings').pluck().get()).toBe('s');
+    expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 's'").pluck().get()).toBe(3);
+    expect(sqlite.prepare('SELECT sdk_session_id FROM sessions').pluck().get()).toBeNull();
+    sqlite.exec("UPDATE sessions SET sdk_session_id = 'sdk-s', context_tokens = 82000");
+    now += 5000;
+    await expect(scan()).resolves.toEqual([]);
   });
 
   it('leaves a session alone during clear and abandons a rotation cleared while closing', async () => {
@@ -1437,6 +1511,137 @@ describe('restoreRotatedBotCanonicalSessions', () => {
 });
 
 describe('startBotCanonicalRotationMaintenance', () => {
+  it.each(['canonical', 'group', 'context'])('stops database reads when shutdown interrupts the %s draft check', async mode => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, {
+      botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: mode === 'group' ? Date.now() : 1000,
+      messageCount: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+    });
+    if (mode === 'group') {
+      sqlite.exec(`
+        UPDATE bot_session_links SET role = 'group', route_key = 'room';
+        ALTER TABLE sessions ADD COLUMN active_turn_started_at INTEGER;
+        ALTER TABLE sessions ADD COLUMN last_turn_ended_at INTEGER;
+      `);
+    }
+    if (mode === 'context') {
+      setCurrentDbClient(client, 'owner');
+      onTestFinished(() => clearCurrentDbClient(client));
+      rememberRotationContext(
+        { id: 'session', sdkSessionId: 'sdk-session', instanceId: 'i', getTurnGeneration: () => 1 },
+        { type: 'status', data: { status: 'Done', isRunning: false } },
+        42_000,
+      );
+    }
+    const select = vi.spyOn(client.drizzle, 'select');
+    const stats = vi.spyOn(client, 'queryOne');
+    const closeSession = vi.fn(async () => {});
+    let checks = 0;
+    const interruptAt = mode === 'context' ? 2 : 1;
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, assertCurrent() {},
+      async hasDraft() {
+        if (++checks === interruptAt) {
+          stop();
+          select.mockClear();
+          stats.mockClear();
+        }
+        return false;
+      },
+    }), { readSettings: async () => ({ ...defaultBotRotation, contextTokens: 40_000 }) });
+    onTestFinished(stop);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    if (mode === 'group') {
+      expect(checks).toBe(0);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+    }
+    expect(checks).toBe(interruptAt);
+    expect(select).not.toHaveBeenCalled();
+    expect(stats).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['soft', 'provider_id', 1],
+    ['hard', 'provider_id', 1],
+    ['group', 'provider_id', 1],
+    ['restore', 'WHERE bot_id = ?', 1],
+    ['restore', 'provider_id', 1],
+    ['restore', 'provider_id', 2],
+    ['soft', '"archived_at" from "sessions"', 1],
+    ['restore', '"archived_at" from "bot_session_links"', 1],
+    ['soft', 'select "cleared_at", "source"', 1],
+    ['restore', 'from "messages"', 1],
+    ['soft', 'from "messages"', 1],
+    ['soft', 'SELECT s.source AS source', 1],
+    ['soft', 'SELECT l.session_id AS sessionId', 1],
+  ] as const)('stops reading during %s maintenance at %s (match %i)', async (mode, fragment, occurrence) => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, {
+      botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2,
+      messageCount: mode === 'hard' ? BOT_CANONICAL_ROTATE_HARD_MESSAGES : BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+    });
+    if (mode === 'group') {
+      sqlite.exec("UPDATE bot_session_links SET role = 'group', route_key = 'room'");
+    }
+    if (mode === 'restore') {
+      sqlite.exec(`
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('old', 'archived', 1, 2);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('history', 'bot', 'old', 'history', 1);
+        INSERT INTO bot_lifecycle_events VALUES ('event', 'bot', 'session', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2);
+      `);
+    }
+    const closeSession = vi.fn(async () => {});
+    const hasDraft = vi.fn(async () => false);
+    const warn = vi.fn();
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, hasDraft, log: { warn }, assertCurrent() {},
+    }));
+    onTestFinished(stop);
+    const prepare = sqlite.prepare.bind(sqlite);
+    const afterStop: string[] = [];
+    let matches = 0;
+    vi.spyOn(sqlite, 'prepare').mockImplementation(sql => {
+      if (matches === occurrence) afterStop.push(sql);
+      else if (sql.includes(fragment) && ++matches === occurrence) {
+        stop();
+        hasDraft.mockClear();
+      }
+      return prepare(sql);
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(warn).not.toHaveBeenCalledWith('Skipped restore carry-over handoff after read error', expect.anything());
+    expect(matches).toBe(occurrence);
+    expect(afterStop).toEqual([]);
+    expect(hasDraft).not.toHaveBeenCalled();
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it('stops reading and closing further sessions when stopped during restore close', async () => {
+    vi.useFakeTimers();
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2, messageCount: 1 });
+    sqlite.exec(`
+      INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('old', 'archived', 1, 2);
+      INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('history', 'bot', 'old', 'history', 1);
+      INSERT INTO bot_lifecycle_events VALUES ('event', 'bot', 'session', 'canonical-rotated', '{"previousCanonicalSessionId":"old"}', 2);
+    `);
+    const closeSession = vi.fn(async () => { stop(); });
+    const stop = startBotCanonicalRotationMaintenance(() => ({
+      ...idleRestorePorts(), client, closeSession, assertCurrent() {},
+    }));
+    onTestFinished(stop);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(closeSession).toHaveBeenCalledTimes(1);
+  });
+
   function createRestoreMaintenanceHarness(options: {
     count: number;
     historyDelayMs?: number;
@@ -1509,6 +1714,109 @@ describe('startBotCanonicalRotationMaintenance', () => {
       },
     };
   }
+
+  it('reschedules a pending check when rotation settings change', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    const botRotation = { ...defaultBotRotation, intervalMinutes: 1 };
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => botRotation,
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    notifyBotRotationIntervalChanged({ ...collaborationSettingsDefaults, botRotation });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.rotateCandidateCalls).toHaveLength(2);
+    stop();
+    notifyBotRotationIntervalChanged(collaborationSettingsDefaults);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('falls back to default rotation policy and logs error code when settings file cannot be read', async () => {
+    vi.useFakeTimers();
+    const profileDir = await mkdtemp(path.join(os.tmpdir(), 'bot-rotation-eisdir-'));
+    const { sqlite, client } = createFixtureDb();
+    let stop: (() => void) | undefined;
+    try {
+      await mkdir(path.join(profileDir, 'collaboration-settings.json'));
+      const now = 10_000_000;
+      seedCompanion(sqlite, {
+        botId: 'bot-eisdir',
+        sessionId: 'sess-eisdir',
+        createdAt: now - 2 * 60 * 60_000,
+        lastActivityAt: now - 60 * 60_000,
+        messageCount: BOT_CANONICAL_ROTATE_SOFT_MESSAGES,
+      });
+      const log = { warn: vi.fn() };
+      let markReadSettled!: () => void;
+      const readSettled = new Promise<void>(resolve => { markReadSettled = resolve; });
+      let readAttempts = 0;
+      stop = startBotCanonicalRotationMaintenance(() => ({
+        ...idleRestorePorts(),
+        client,
+        assertCurrent: () => {},
+        closeSession: vi.fn(async () => {}),
+        hasDraft: async () => false,
+        now: () => now,
+        log,
+      }), {
+        initialDelayMs: 10,
+        restoreInitialDelayMs: 10,
+        log,
+        readSettings: async () => {
+          readAttempts += 1;
+          try {
+            return (await readHostCollaborationSettings(profileDir)).botRotation;
+          } finally {
+            markReadSettled();
+          }
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(10);
+      await readSettled;
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(readAttempts).toBe(1);
+      expect(log.warn).toHaveBeenCalledWith(
+        'Companion canonical rotation settings unavailable, using defaults',
+        { error: 'EISDIR' },
+      );
+      expect(JSON.stringify(log.warn.mock.calls)).not.toContain(profileDir);
+      expect(sqlite.prepare("SELECT sdk_session_id FROM sessions WHERE id = 'sess-eisdir'").pluck().get()).toBeNull();
+      expect(sqlite.prepare("SELECT COUNT(*) FROM messages WHERE session_id = 'sess-eisdir' AND role = 'context_rebuild'").pluck().get())
+        .toBe(1);
+    } finally {
+      stop?.();
+      sqlite.close();
+      await rm(profileDir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the latest interval after each sweep and returns to hourly checks on reset', async () => {
+    vi.useFakeTimers();
+    const harness = createRestoreMaintenanceHarness({ count: 0 });
+    let intervalMinutes: number | undefined = 2;
+    const stop = startBotCanonicalRotationMaintenance(harness.read, {
+      initialDelayMs: 10, restoreInitialDelayMs: 10,
+      readSettings: async () => intervalMinutes ? {
+        intervalMinutes, idleMinutes: 30, softMessages: 800, hardMessages: 2000,
+        softBytes: 8388608, hardBytes: 16777216,
+      } : undefined,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      intervalMinutes = undefined;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(3599999);
+      expect(harness.rotateCandidateCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.rotateCandidateCalls).toHaveLength(3);
+    } finally {
+      stop();
+    }
+  });
 
   it('runs quick restore, periodic scans, and stops cleanly when disposed', async () => {
     vi.useFakeTimers();
@@ -1796,6 +2104,65 @@ describe('startBotCanonicalRotationMaintenance', () => {
 });
 
 describe('buildBotNativeRotationHandoff & syncPostCanonicalRotationRuntime', () => {
+  it.each([
+    ['recall', 'SELECT l.session_id AS sessionId', 1],
+    ['recall', 'SELECT child_session_id AS sessionId', 1],
+    ['replay', 'from "messages"', 1],
+    ['replay', 'from "messages"', 2],
+    ['authorization', 'from "sessions"', 2],
+  ] as const)('propagates cancellation during %s at %s (%i)', async (role, fragment, occurrence) => {
+    const { sqlite, client } = createFixtureDb();
+    onTestFinished(() => { sqlite.close(); });
+    seedCompanion(sqlite, { botId: 'bot', sessionId: 'session', createdAt: 1, lastActivityAt: 2, messageCount: 4 });
+    if (role === 'authorization') {
+      sqlite.exec(`
+        CREATE TABLE orca_workers (session_id TEXT, team_id TEXT);
+        CREATE TABLE orca_teams (id TEXT, lead_session_id TEXT, status TEXT);
+        INSERT INTO orca_workers VALUES ('session', 'team');
+        INSERT INTO orca_teams VALUES ('team', 'lead', 'active');
+        INSERT INTO sessions (id, status, created_at, updated_at) VALUES ('lead', 'active', 1, 2);
+      `);
+    }
+    let matches = 0;
+    const afterStop: string[] = [];
+    const prepare = sqlite.prepare.bind(sqlite);
+    vi.spyOn(sqlite, 'prepare').mockImplementation(sql => {
+      if (matches === occurrence) afterStop.push(sql);
+      else if (sql.includes(fragment)) matches++;
+      return prepare(sql);
+    });
+    const assertCurrent = () => {
+      if (matches === occurrence) throw new Error('stopped');
+    };
+    const result = role === 'recall'
+      ? buildBotNativeRotationHandoff({ client, sessionId: 'session', assertCurrent })
+      : readAgentHandoffHistoryPage('session', { client, limit: 1, role, detectTruncation: true, assertCurrent });
+    await expect(result).rejects.toThrow('stopped');
+    expect(afterStop).toEqual([]);
+  });
+
+  it.each(['binding', 'grant'] as const)('propagates cancellation during %s retargeting', async stage => {
+    let stopped = false;
+    const warn = vi.fn();
+    const binding = vi.spyOn(bindingStore, 'retargetSession').mockImplementation(async () => {
+      stopped = stage === 'binding';
+      return true;
+    });
+    const grant = vi.spyOn(grants, 'retargetScheduleGrants').mockImplementation(async () => {
+      stopped = true;
+      throw new Error('stopped');
+    });
+    await expect(syncPostCanonicalRotationRuntime({
+      botId: 'bot', previousSessionIds: ['one', 'two'], nextSessionId: 'next',
+      retargetedScheduleIds: ['schedule'], retargetedImBindings: 1, retargetedDelegations: 0,
+      assertCurrent() { if (stopped) throw new Error('stopped'); },
+      warn,
+    })).rejects.toThrow('stopped');
+    expect(binding).toHaveBeenCalledTimes(1);
+    expect(grant).toHaveBeenCalledTimes(stage === 'binding' ? 0 : 1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('builds a compact canonical-rotation carry-over handoff with companion history recall scope', async () => {
     const { sqlite, client } = createFixtureDb();
     try {

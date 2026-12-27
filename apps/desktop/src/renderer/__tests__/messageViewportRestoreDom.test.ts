@@ -31,7 +31,7 @@ import { requestChatTaskFocus } from '../features/right-sidebar/plugins/backgrou
 import * as transport from '../lib/makerTransport';
 import * as makerChatModule from '../lib/makerChatStore';
 import { HistoryViewController, projectHistoryView, resolveHistoryReadingTail } from '@cindy/maker-shared/message-window';
-import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
+import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll, shouldRestoreSessionScrollSnapshot } from '../lib/sessionScrollStore';
 import { remoteProjectsStore } from '../features/device-link/remoteProjectsStore';
 import { dispatchInputDeviceAction } from '../lib/inputDeviceActions';
 import { PAGE_TEXT_NAVIGATION_EVENT } from '../lib/pageTextAccess';
@@ -53,6 +53,13 @@ const code = ts.transpileModule([query, ...statements].map(node => node.getText(
   '\nreturn {capture:measureViewportTop,restore:scrollMessageToViewportTop,restoreSnapshot:applyRestore};', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const activityRestore = component.body!.statements.find(node => ts.isExpressionStatement(node)
+  && ts.isCallExpression(node.expression) && node.expression.expression.getText(source) === 'useLayoutEffect'
+  && node.expression.arguments[0]?.getText(source).includes('if (activityDeactivatedRef.current)')) as ts.ExpressionStatement;
+const activityRestoreCode = ts.transpileModule(
+  `return (${(activityRestore.expression as ts.CallExpression).arguments[0].getText(source)});`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+).outputText;
 
 type ViewportSnapshot = Parameters<typeof resolveViewportRestoreMessage>[1];
 
@@ -93,6 +100,39 @@ function setup(renderItems: RenderItem[] = []) {
 }
 
 describe('message viewport capture and restore across remount', () => {
+  it('restores retained DOM before its unchanged reading tail finishes revalidation', () => {
+    const sessionId = 'pending-retained-reading-tail';
+    const view = setup([{ type: 'message', key: 'msg-target', message: {
+      clientId: 'target', role: 'user', content: 'Latest question',
+    } }]);
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-target', messageClientId: 'target',
+      offset: 20, messageOffset: 20, isNearBottom: false,
+    });
+    const pendingValidation = { current: false };
+    const bindings = {
+      activityDeactivatedRef: { current: true }, scrollRef: { current: view.container },
+      readFollowLatestRequestKey: () => 0, prevFollowLatestRequestKeyRef: { current: 0 },
+      sessionId, scrollKey: sessionId, readSessionScroll, shouldRestoreSessionScrollSnapshot,
+      readingTailRef: { current: undefined }, restoreSnapshotRef: view.snapshotRef,
+      firstVisibleItemKeyRef: { current: null }, isNearBottomRef: { current: false },
+      focusMessageClientId: undefined, bookmarkInvalidatedRef: { current: false },
+      entryTailReady: false, activityTailValidationPendingRef: pendingValidation,
+      restoringRef: { current: false }, restoreCancelledRef: { current: false },
+      restoreLoadRef: { current: 'idle' }, applyRestoreRef: { current: view.restoreSnapshot },
+      reconcileMessageViewport: () => {},
+    };
+    try {
+      view.container.scrollTop = 0;
+      new Function(...Object.keys(bindings), activityRestoreCode)(...Object.values(bindings))();
+      expect(pendingValidation.current).toBe(true);
+      expect(view.container.scrollTop).toBe(100);
+      expect(view.row.getBoundingClientRect().top).toBe(20);
+    } finally {
+      clearSessionScroll(sessionId);
+    }
+  });
+
   it('captures an exact message on the render-item root and restores after a 40px group prefix', () => {
     const view = setup();
     const saved = view.capture();
@@ -1129,6 +1169,32 @@ describe('MessageStream follow-latest lifecycle', () => {
 
       expect(view.viewport.querySelector('[data-message-client-id="message-100"]:not([data-message-placeholder])')).not.toBeNull();
       expect(view.viewport.querySelector('[data-message-client-id="message-219"]:not([data-message-placeholder])')).toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('restores the retained reading position while the unchanged tail is being revalidated', () => {
+    const sessionId = 'retained-hidden-unchanged-pending-tail';
+    const messages = [older, recent];
+    const view = mountStream(sessionId, undefined, 'raw', messages, {}, true);
+    try {
+      fireEvent.wheel(view.viewport, { deltaY: -20 });
+      view.viewport.scrollTop = 100;
+      fireEvent.scroll(view.viewport);
+      act(() => {
+        view.setActivityMode('hidden');
+        view.renderStream(messages, 'raw');
+      });
+      expect(readSessionScroll(sessionId)).toMatchObject({ viewportTopKey: 'msg-older', offset: 20, isNearBottom: false });
+      view.viewport.scrollTop = 0;
+      act(() => {
+        view.setActivityMode('visible');
+        view.renderStream(messages, 'outline');
+      });
+      expect(view.viewport.scrollTop).toBe(100);
+      act(() => view.renderStream(messages, 'raw'));
+      expect(view.viewport.scrollTop).toBe(100);
     } finally {
       view.dispose();
     }

@@ -47,8 +47,8 @@ interface Ports {
   profileDir: string;
   admission: HostTaskWriteAdmissionDeps;
   lease(): Lease | null;
-  plugins(): Pick<Plugins, 'ownerId' | 'profileDir' | 'current' | 'identity' | 'availableGhosts'
-    | 'readPublishedModels' | 'isAvailableForSessionReadOnly'> | null;
+  plugins(): (Pick<Plugins, 'ownerId' | 'profileDir' | 'current' | 'identity' | 'availableGhosts'
+    | 'readPublishedModels' | 'isAvailableForSessionReadOnly'> & Partial<Pick<Plugins, 'reportRecordedUsage'>>) | null;
   gateway(): Pick<GhostSubscriptionGateway, 'screenControlPoint'> | null;
   catalog(): TaskRouteCatalog | null;
   pluginBaseUrl(): string;
@@ -142,6 +142,7 @@ export function createPluginTaskRouteRuntime(ports: Ports) {
         write();
         return saved.subjectId;
       }).immediate());
+      runtime.reportRecordedUsage?.({ pluginId: instanceId, identity: usage, subjectId, kind: 'control-point', source: 'user' });
       current();
       ports.onUsageRecorded({ instanceId, subjectId, eventId });
     }

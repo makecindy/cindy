@@ -361,7 +361,11 @@ export function mergeIncomingAttachments(
   const existingById = new Map(existing.map((item) => [item.id, item]));
   const mergedIncoming = incoming.map((item) => {
     const prev = existingById.get(item.id);
-    if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
+    if (!prev) return item;
+    const preserveStagedShared =
+      prev.stagedPathShared === true && !item.stagedPathShared && prev.path === item.path;
+    const baseItem = preserveStagedShared ? { ...item, stagedPathShared: true } : item;
+    if (prev.category !== 'image' || item.category !== 'image') return baseItem;
     const spill = spills?.get(prev.id);
     if (spill?.url && prev.url === spill.url) {
       if (item.url !== spill.url) return prev;
@@ -370,12 +374,18 @@ export function mergeIncomingAttachments(
     const keepLocalInlineImage = !targetDeviceId && prev.base64 && !prev.url && !item.base64 && !item.url && sameStagedImage(prev, item);
     const keepClipboardPath = !targetDeviceId && prev.path.startsWith('clipboard://') &&
       isValidComposerDraftBlobUrl(prev.url) && prev.url === item.url && item.path === item.url;
-    const merged = keepLocalInlineImage ? { ...item, base64: prev.base64 }
-      : keepClipboardPath ? { ...item, path: prev.path } : item;
     const sameUnderlying =
       (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
       (Boolean(prev.url) && prev.url === item.url) ||
       (Boolean(prev.annotationSourceUrl) && prev.annotationSourceUrl === item.url);
+    const preserveCacheShared =
+      prev.cacheUrlShared === true && !baseItem.cacheUrlShared && sameUnderlying;
+    const merged = {
+      ...baseItem,
+      ...(keepLocalInlineImage ? { base64: prev.base64 } : {}),
+      ...(keepClipboardPath ? { path: prev.path } : {}),
+      ...(preserveCacheShared ? { cacheUrlShared: true } : {}),
+    };
     if (
       prev.annotated &&
       prev.url &&

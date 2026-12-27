@@ -182,6 +182,7 @@ const host: IMHost = {
 };
 
 export const feishuIm: FeishuIM = createFeishuIM(host, {
+  directTopics: () => personalFeishuReply()?.directTopics === true,
   resultOnlyReplies: () => personalFeishuReply()?.progressCard === false,
   reactionsEnabled: () => personalFeishuReply()?.reactions !== false,
   shouldAnnounceLifecycle: shouldAnnounceFeishuLifecycle,

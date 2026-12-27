@@ -92,7 +92,6 @@ export interface TaskInboxRow {
   createdAt: number;
   updatedAt?: number | null;
   createdBySession?: string | null;
-  orcaRole?: string | null;
   companionBotId?: string | null;
   companionRole: string | null;
   companionName: string | null;
@@ -517,7 +516,6 @@ export async function queryVisibleTaskInboxRows(
       createdAt: sessions.createdAt,
       updatedAt: sessions.updatedAt,
       createdBySession: sessions.createdBySession,
-      orcaRole: sessions.orcaRole,
       companionBotId: companionBotIdSql,
       companionRole: companionRoleSql,
       companionName: includeContent ? companionNameSql : sql<null>`NULL`,
@@ -684,8 +682,6 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
           : taskInboxSection(
               {
                 status: row.status,
-                orcaRole: row.orcaRole,
-                createdAt: toIso(row.createdAt),
                 pinnedAt: toIso(row.pinnedAt),
                 snoozedUntil: toIso(row.snoozedUntil),
                 snoozedAt: toIso(row.snoozedAt),
@@ -702,7 +698,6 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
                 unread,
                 following,
                 quietRun,
-                autoRunStartedAtMs: activity?.autoRunStartedAtMs,
                 teammate: teammateFiltered ? false : isTeammateTask,
                 projectMuted,
                 autoRuns: row.terminalErrorAt == null ? deps.autoRunTimings?.get(row.id) : undefined,
@@ -745,13 +740,14 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
         : (row.summary || (isSilentGroupRun(row.scheduledPreviewRun) ? '' : row.listPreview) || '').trim().slice(0, 120) || undefined;
       const inProcessedSection = section === 'archived';
       const sortAt = inProcessedSection
-        ? Math.max(
-            (isArchived ? row.archivedAt : row.inboxHandledAt) ?? 0,
-            row.lastActivityAt ?? 0,
-            row.userSendAt ?? 0,
-            isArchived ? row.updatedAt ?? 0 : 0,
-            row.createdAt ?? 0,
-          )
+        ? isArchived
+          ? row.archivedAt ?? row.lastActivityAt ?? row.userSendAt ?? row.updatedAt ?? row.createdAt ?? 0
+          : Math.max(
+              row.inboxHandledAt ?? 0,
+              row.lastActivityAt ?? 0,
+              row.userSendAt ?? 0,
+              row.createdAt ?? 0,
+            )
         : Math.max(
             activity?.lastActivityAtMs ?? 0,
             row.lastActivityAt ?? 0,

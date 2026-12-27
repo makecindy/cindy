@@ -1,3 +1,4 @@
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { createLogger } from '@/lib/logger';
 import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
@@ -361,6 +362,9 @@ export async function scanAtResources(
 ): Promise<ScanResult> {
   const includeLocalContext = context?.includeLocalContext === true;
   const includeTaskHistory = context?.includeTaskHistory === true;
+  if (deviceId && isSharedTaskPeer(deviceId)) {
+    return { success: true, items: [], truncated: false };
+  }
   if (!workingDir && !includeLocalContext && !includeTaskHistory) {
     return { success: false, error: 'workingDir not bound', items: [], truncated: false };
   }

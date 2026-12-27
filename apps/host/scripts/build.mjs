@@ -206,6 +206,7 @@ try {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
   });
   await fs.cp(path.join(desktop, 'resources', 'system-skills'), path.join(resources, 'system-skills'), { recursive: true, dereference: true });
+  await fs.cp(path.join(desktop, 'resources', 'bot-packages'), path.join(resources, 'bot-packages'), { recursive: true, dereference: true });
   await stageHostBuiltinGhostSeeds(desktop, resources);
   await fs.mkdir(path.join(resources, 'config'));
   for (const input of HOST_PACKAGE_ENDPOINTS) {

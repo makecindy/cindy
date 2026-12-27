@@ -5,7 +5,7 @@ import {
   BOT_GROUP_MAX_MEMBERS, BOT_GROUP_NAME_MAX_CHARS,
   BOT_GROUP_SLOWMODE_MAX_SECONDS, botGroupPictureUrl,
   botGroupMessageHeadline, botGroupMessageSummaryText, botGroupOwnWords, canDeleteBotGroupMessage, canLockBotGroupTopic,
-  chatGroupNotificationPreference,
+  canRenameBotGroupTopic, chatGroupNotificationPreference,
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden,
   normalizeBotGroupJoinNote, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice, readBotGroupChatModeChangeEvent,
@@ -213,6 +213,7 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsDissolveHide: caps?.groupDissolveHide === 1,
     supportsSlowmode: caps?.groupSlowmode === 1,
     supportsTopicLock: caps?.groupTopicLock === 1,
+    supportsTopicRename: caps?.groupTopicRename === 1,
     supportsJoinControl: caps?.groupJoinControl === 1,
   };
 }
@@ -249,6 +250,7 @@ interface GroupCapabilities {
   supportsMessageDelete?: boolean;
   supportsSlowmode?: boolean;
   supportsTopicLock?: boolean;
+  supportsTopicRename?: boolean;
   supportsJoinControl?: boolean;
 }
 
@@ -259,6 +261,7 @@ export function createChatGroupProjection(ports: {
   canChooseAssistantComputer(): boolean;
   supportsMessageDelete?(): boolean;
   supportsTopicLock?(): boolean;
+  supportsTopicRename?(): boolean;
   roomChatMode?(roomId: string): BotGroupChatMode | undefined;
   localBot(actorId: string): Pick<BotGroupMemberView, 'avatar' | 'avatarColor' | 'status'> | undefined;
   botId(actorId: string): string | undefined;
@@ -304,6 +307,7 @@ export function createChatGroupProjection(ports: {
     supportsMessageDelete = ports.supportsMessageDelete?.() === true,
     supportsTopicLock = ports.supportsTopicLock?.() === true,
     roomChatMode?: BotGroupChatMode,
+    supportsTopicRename = ports.supportsTopicRename?.() === true,
   ): BotGroupMessageView {
     const selfId = ports.selfId();
     const selfDeviceId = ports.selfDeviceId();
@@ -395,7 +399,22 @@ export function createChatGroupProjection(ports: {
       deleted: m.deleted,
       locked,
     });
-    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), ...(locked ? { locked: true, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}), ...(canLock ? { canLock: true } : {}), ...(entryMode ? { entryMode } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
+    const isSpecialCard = Boolean(planCard || readBotGroupThreadShareCard(m));
+    const canRenameTopic = canRenameBotGroupTopic({
+      supportsTopicRename,
+      chatMode: roomChatMode,
+      viewerActorId: selfId,
+      viewerRole: selfMember?.role ?? null,
+      threadRootId: m.threadRootId,
+      messageAuthorId: m.authorId,
+      messageAuthorKind: m.author.kind === 'human' || m.author.kind === 'bot' || m.author.kind === 'integration' ? m.author.kind : null,
+      messageOrigin: m.origin ?? null,
+      deleted: m.deleted,
+      title: topicTitle,
+      entryMode,
+      isSpecialCard,
+    });
+    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), ...(locked ? { locked: true, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}), ...(canLock ? { canLock: true } : {}), ...(canRenameTopic ? { canRenameTopic: true } : {}), ...(entryMode ? { entryMode } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
@@ -417,9 +436,10 @@ export function createChatGroupProjection(ports: {
 
   function messageViews(roomId: string, messages: Message[], members: Member[], ownerMembers: readonly Member[] = members,
     assistantDeviceId?: string | null, attachment = ports.attachment, supportsMessageDelete = ports.supportsMessageDelete?.() === true,
-    supportsTopicLock = ports.supportsTopicLock?.() === true, roomChatMode = ports.roomChatMode?.(roomId)): BotGroupMessageView[] {
+    supportsTopicLock = ports.supportsTopicLock?.() === true, roomChatMode = ports.roomChatMode?.(roomId),
+    supportsTopicRename = ports.supportsTopicRename?.() === true): BotGroupMessageView[] {
     return messages.map(message => {
-      const view = messageView(message, members, ownerMembers, assistantDeviceId, supportsMessageDelete, supportsTopicLock, roomChatMode);
+      const view = messageView(message, members, ownerMembers, assistantDeviceId, supportsMessageDelete, supportsTopicLock, roomChatMode, supportsTopicRename);
       for (const block of message.content) if (!message.deleted && block.type === 'media' && block.mediaId) {
         const name = ports.attachmentName(block);
         const parsed = chatId.safeParse(block.mediaId);
@@ -441,6 +461,7 @@ export function createChatGroupProjection(ports: {
     const supportsMessageDelete = !direct && capabilities.supportsMessageDelete === true;
     const supportsSlowmode = !direct && capabilities.supportsSlowmode === true;
     const supportsTopicLock = !direct && capabilities.supportsTopicLock === true;
+    const supportsTopicRename = !direct && capabilities.supportsTopicRename === true;
     const supportsJoinControl = !direct && capabilities.supportsJoinControl === true;
     const supportsGroupAvatar = !direct && capabilities.supportsGroupAvatar === true;
     const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
@@ -514,6 +535,7 @@ export function createChatGroupProjection(ports: {
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(s.room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsTopicRename ? { supportsTopicRename: true } : {}),
       ...(supportsJoinControl ? {
         supportsJoinControl: true,
         joinScope,
@@ -633,6 +655,7 @@ export const groupActionInput = z.discriminatedUnion('type', [
     assistant: z.boolean().optional(), expectedRevision: z.number().int().positive() }).strict(),
   z.object({ type: z.literal('deleteMessage'), messageId: chatId }).strict(),
   z.object({ type: z.literal('lockTopic'), messageId: chatId, locked: z.boolean() }).strict(),
+  z.object({ type: z.literal('renameTopic'), messageId: chatId, title: z.string().max(400) }).strict(),
   z.object({
     type: z.literal('listJoinRequests'),
     status: z.literal('pending').optional(),
@@ -672,7 +695,7 @@ type GroupAction = Exclude<z.infer<typeof groupActionInput>,
 type GroupUpdate = z.infer<typeof groupUpdateInput>;
 type ManageCapabilities = Pick<GroupCapabilities, 'supportsDissolve' | 'supportsOwnerTransferLeave' | 'supportsDissolveHide' |
   'supportsNotificationSettings' | 'supportsMemberInvites' | 'supportsMemberMentionAll' | 'supportsMentionAudiences' |
-  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete' | 'supportsSlowmode' | 'supportsTopicLock' |
+  'groupAssistant' | 'supportsBotReplyInThread' | 'supportsTopicMode' | 'supportsMessageDelete' | 'supportsSlowmode' | 'supportsTopicLock' | 'supportsTopicRename' |
   'supportsJoinControl'>;
 
 function checkSettings(settings: Pick<GroupUpdate, 'allowMemberInvites' | 'allowMemberMentionAll' | 'allowMentionAllBots' | 'botReplyInThread' | 'chatMode' | 'topicPostPermission' | 'slowmodeSeconds' | 'topicPostSlowmodeSeconds' | 'joinScope' | 'joinVerification' | 'memberInvitePermission' | 'botInvitePermission' | 'disablePublicAddress'>,
@@ -916,6 +939,42 @@ export function createChatGroupManagement(ports: {
           operationId: randomUUID(),
           locked: action.locked,
         }, manager(s));
+        return;
+      }
+      if (action.type === 'renameTopic') {
+        if (!capabilities.supportsTopicRename) throw new Error('CHAT_UNAVAILABLE');
+        const nextTitle = normalizeBotGroupTopicTitle(action.title);
+        if (!nextTitle) throw new Error('TOPIC_TITLE_REQUIRED');
+        const s = await ports.recentSnapshot(room);
+        const targetMessage = s.messages.find(message => message.id === action.messageId)
+          ?? await request<Message>(`${route}/messages/${action.messageId}`);
+        const self = ports.selfId();
+        const selfMember = s.members.find(member => member.id === self);
+        const rawEntryMode = targetMessage.entryMode ?? targetMessage.entry_mode;
+        const entryMode = targetMessage.threadRootId === null && (rawEntryMode === 'standard' || rawEntryMode === 'topic') ? rawEntryMode : undefined;
+        const isSpecialCard = Boolean(
+          targetMessage.content.find(block => block.namespace === 'cindy.plan')
+          || readBotGroupThreadShareCard(targetMessage),
+        );
+        if (!canRenameBotGroupTopic({
+          supportsTopicRename: true,
+          chatMode: s.room.chat_mode ?? 'standard',
+          viewerActorId: self,
+          viewerRole: selfMember?.role ?? null,
+          threadRootId: targetMessage.threadRootId,
+          messageAuthorId: targetMessage.authorId,
+          messageAuthorKind: targetMessage.author.kind === 'human' || targetMessage.author.kind === 'bot' || targetMessage.author.kind === 'integration' ? targetMessage.author.kind : null,
+          messageOrigin: targetMessage.origin ?? null,
+          deleted: targetMessage.deleted,
+          title: targetMessage.title,
+          entryMode,
+          isSpecialCard,
+        })) throw new Error('TOPIC_RENAME_FORBIDDEN');
+        const actorId = targetMessage.authorId === self ? undefined : manager(s);
+        await request(`${route}/messages/${action.messageId}/title`, 'PATCH', {
+          operationId: randomUUID(),
+          title: nextTitle,
+        }, actorId);
         return;
       }
       if (action.type === 'listJoinRequests') {
