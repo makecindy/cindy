@@ -74,7 +74,6 @@ function freezeDelegationSnapshot(delegation: Delegation): Delegation {
 
 const RELAY_SEND_BUFFER_CAP_BYTES = 1024 * 1024;
 export type AgentNetWorkerSocketOptions = Omit<AgentNetSocketOptions, 'hasRoute'> & {
-  /** Route callbacks cannot cross the worker boundary. Supply static routes instead. */
   hasRoute?: never;
   observeUdpTraffic?(read: () => { sent: number; received: number }): () => void;
   log?: AgentNetSocketLog;
