@@ -3,7 +3,7 @@ import fc from 'fast-check';
 import { hasVisibleHistoryResult, isHistoryDetailTool, projectHistoryView, resolveHistoryToolName } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
 import { withToolProcessMedia } from '../toolProcessMedia.js';
-import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type DeferredHistoryWork, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -269,6 +269,35 @@ describe('history reading projection', () => {
       expect(shown).not.toEqual(expect.arrayContaining(['2']));
       expect(shown).not.toEqual(expect.arrayContaining(['5']));
     }
+  });
+
+  describe('command images on folded work', () => {
+    const media = (...letters: string[]) => letters.map((letter) => (
+      { kind: 'image' as const, url: `cindy-media://blobs/${letter.repeat(64)}.png`, source: 'command' as const }));
+    const call = (id: number, toolUseId: string) => row(id, 'tool_use', { toolName: 'Bash', toolUseId, input: {} });
+    const result = (id: number, toolUseId: string, content: unknown) => ({ ...row(id, 'tool_result', content), toolUseId });
+    const drew = (...letters: string[]) => withToolProcessMedia('ok', media(...letters));
+    const summaries = (...rows: HistoryMessageSource[]) => historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), ...rows,
+      { ...row(9, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true));
+
+    it('keeps the newest four and leaves screenshots a tool returned in their step', () => {
+      const [summary, ...rest] = summaries(call(1, 't'), result(2, 't', drew('a', 'b', 'c')),
+        call(3, 'u'), result(4, 'u', withToolProcessMedia('Captured', [{ kind: 'image', url: media('d')[0]!.url }])),
+        call(5, 'v'), result(6, 'v', { text: 'ok', cindy_process_media: media('a', 'e', 'f') }));
+      expect(rest).toEqual([]);
+      expect(summary).toMatchObject({ toolCount: 3, images: media('c', 'a', 'e', 'f') });
+      expect(summaries(call(1, 't'), result(2, 't', 'ok'))[0]).not.toHaveProperty('images');
+    });
+
+    it('follows the order of the calls, and changes the revision when a late result brings images', () => {
+      expect(summaries(call(1, 't'), call(2, 'u'), result(3, 'u', drew('b')), result(4, 't', drew('a')))[0]!.images)
+        .toEqual(media('a', 'b'));
+      const late = (content: string) => summaries(call(1, 't'), row(2, 'assistant', 'Still drawing'), result(3, 't', content))
+        .find((summary) => summary.toolCount === 1 && summary.messageCount === 1)!;
+      expect(late(drew('a')).images).toEqual(media('a'));
+      expect(late(drew('a')).revision).not.toBe(late('ok').revision);
+      expect(late(drew('a')).revision).not.toBe(late(drew('b')).revision);
+    });
   });
 
   it('preserves escaped visible results and content/order-sensitive work revisions', () => {
@@ -976,6 +1005,32 @@ describe('shared history view lifecycle', () => {
     else expect(rendered).toEqual(['first', 'last']);
     expect(view.getSnapshot().items).toEqual(items);
     expect([...snapshot.expanded]).toEqual([key]);
+    view.setActive(false);
+  });
+
+  it('tells which loaded calls the summary images already cover', async () => {
+    const images = [{ kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, source: 'command' as const }];
+    const stored = [row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't', input: {} }),
+      { ...row(2, 'tool_result', withToolProcessMedia('ok', images)), toolUseId: 't' }];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(stored, false, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages: stored, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    view.setExpanded(historyWorkSummaries(view.getSnapshot().items)[0]!.key, true);
+    await new Promise(done => setTimeout(done, 0));
+    type Item = { id: string; children?: Item[]; deferred?: DeferredHistoryWork };
+    const [work] = renderHistoryView<HistoryMessageSource, Item>({
+      view, snapshot: view.getSnapshot(), streaming: false, isLive: () => true,
+      liveMessages: [row(3, 'tool_use', { toolName: 'Bash', toolUseId: 'u', input: {} })],
+      build: (rows) => [{ id: 'work', children: rows.map((item) => ({ id: item.clientId })) }],
+      structure: { placeholder: (summary) => row(1, 'thinking', summary.key), children: (item) => item.children,
+        sourceIds: (item) => [item.id], rebuild: (item, children, deferred) => ({ ...item, children, deferred }) },
+    });
+    expect(work!.children!.map((item) => item.id)).toEqual(['c1', 'c2', 'c3']);
+    expect(work!.deferred).toMatchObject({ images });
+    expect([...work!.deferred!.imageCallIds!]).toEqual(['c1', 'c2']);
     view.setActive(false);
   });
 

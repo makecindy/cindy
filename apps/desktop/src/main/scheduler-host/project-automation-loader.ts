@@ -328,7 +328,7 @@ export class ProjectAutomationLoader {
     }
     const read = await this.readProjectAutomationsFromDisk(workingDir);
     if (options.keepUnreadable && read.kind !== 'loaded' && read.kind !== 'missing') {
-      const err = new Error(`project automations unreadable (${read.kind}); left as it is`);
+      const err = new Error(`Project schedules could not be read (${read.kind}). This change was not saved, and the existing file was left unchanged.`);
       (err as { code?: string }).code = 'PRECONDITION_FAILED';
       throw err;
     }

@@ -161,5 +161,8 @@ export function createProviderCatalog({ readProviders, fetchModels, applyModels,
     applyModels([], HELD_MODELS[hold]);
     applyPricedModels?.([], undefined);
   };
+  listProviders.invalidateModelsCache = () => {
+    if (cached) cached = { ...cached, at: -Infinity };
+  };
   return listProviders;
 }

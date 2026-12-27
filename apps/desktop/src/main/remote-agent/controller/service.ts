@@ -31,7 +31,7 @@ import {
   resolveMemoryScopeKey,
   snapshotManagedSkillGrants,
 } from '@cindy/maker-core';
-import { isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import { isLegacyRemoteChannelDenial, isProviderSharePeer, isScopedPeer, parseProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import type { RelaySwitchTrace } from '../relaySwitchLogging';
 import { createLogger } from '../../logger.js';
 import { isLocalSleepExecution, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
@@ -1647,6 +1647,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       });
       return await Promise.race([startup, cancelled]);
     } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'CHANNEL_NOT_ALLOWED'
+        && !isLegacyRemoteChannelDenial(error.code, error.message)) {
+        error.message = error.message.replace(/^\[REMOTE_AGENT_UNAVAILABLE\]/, '[REMOTE_AGENT_ACCESS_DENIED]');
+      }
       if (confirmedStoppedStartup(error) || error instanceof ProviderGroupUsageLimitError) {
         throw new AgentStartupStoppedError(error);
       }

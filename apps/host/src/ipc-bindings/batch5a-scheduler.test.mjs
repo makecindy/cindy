@@ -19,6 +19,8 @@ import {
   HOST_IPC_FAMILIES,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_TEMPLATES, Scheduler } from '@cindy/maker-scheduler';
+import { scheduleUnsupportedDetail } from '@cindy/maker-shared/schedule-errors';
+import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
 import { createScheduleOperations, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.ts';
 import { captureScheduledOwnerGuard } from '../../../desktop/src/main/maker-ipc/scheduledSessionBootstrap.ts';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.ts';
@@ -251,6 +253,7 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
   let holdOnWriteArmed = 0;
   const preparedSql = [];
   const publishedEvents = [];
+  const eventWaiters = new Set();
   const observedSqlite = new Proxy(sqlite, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -354,7 +357,11 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     quietArchive: { getLiveSession: () => undefined, lastUserActionAt: () => null, isBusy: () => false, hasPendingInput: () => false, publish: unusable },
     schedulerQueue: () => ({ isSessionBusy: () => false, hasQueuedPrompt: () => false, enqueuePrompt: unusable }),
     logger: {},
-    publish: event => { publishedEvents.push(event); },
+    scriptBroker: {},
+    publish: event => {
+      publishedEvents.push(event);
+      for (const notify of eventWaiters) notify(event);
+    },
     onSessionCreated: () => {},
     broadcastSessionPatched: () => {},
     createMessage: unusable,
@@ -400,6 +407,14 @@ async function createProductionSchedulerHarness(t, groupPorts = {}) {
     preparedSql: () => [...preparedSql],
     clearPreparedSql: () => { preparedSql.length = 0; },
     events: () => [...publishedEvents],
+    nextEvent: matches => new Promise(resolve => {
+      const notify = event => {
+        if (!matches(event)) return;
+        eventWaiters.delete(notify);
+        resolve(event);
+      };
+      eventWaiters.add(notify);
+    }),
     clearEvents: () => { publishedEvents.length = 0; },
     armHoldOnNextSelect: () => { holdOnSelect = false; selectArmed = true; holdCalls = 0; holdFrom = Number.POSITIVE_INFINITY; },
     armHoldOnNextWrite: () => {
@@ -801,6 +816,127 @@ test('Feishu status refuses an authorized HTTP reply after only its local grant 
   }
 });
 
+test('maker-schedule: a saved automation with desktop alerts keeps its schedule, runs once per due time and keeps that choice', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const script = path.join(production.profileDir, 'complete.mjs');
+  fs.writeFileSync(script, `console.log('{"protocol":"cindy-script/1","type":"complete","resultText":"done"}');`);
+  const due = Math.floor(Date.now() / 60_000) * 60_000;
+  const dueAt = new Date(due);
+  const saved = await createGuardSchedule(production, { name: 'Saved on Desktop', prompt: '', manual: false,
+    cronExpr: `${dueAt.getUTCMinutes()} ${dueAt.getUTCHours()} * * *`, executionMode: 'script', scriptConfig: { command: `"${process.execPath}" "${script}"`, capabilities: [] } });
+  await production.runtime.stop();
+  production.sqlite.prepare('UPDATE schedules SET next_fire_at = ?, notify_desktop = 1 WHERE id = ?').run(due, saved.id);
+  const runs = () => production.sqlite.prepare('SELECT status FROM schedule_runs WHERE schedule_id = ?').all(saved.id).map(run => run.status);
+  const settled = () => production.nextEvent(event => ['completed', 'failed'].includes(event.type) && event.scheduleId === saved.id);
+  const onTime = settled();
+  await production.restart();
+  await onTime;
+  assert.deepEqual(runs(), ['success']);
+  await production.restart();
+  const manual = settled();
+  await production.runtime.localWriteOperations['maker:schedule:run-now'](saved.id);
+  await manual;
+  assert.deepEqual(runs(), ['success', 'success']);
+  await production.runtime.localWriteOperations['maker:schedule:update'](saved.id, { name: 'Renamed' });
+  const row = production.sqlite.prepare('SELECT name, notify_desktop, next_fire_at FROM schedules WHERE id = ?').get(saved.id);
+  assert.deepEqual([row.name, row.notify_desktop, row.next_fire_at > Date.now()], ['Renamed', 1, true]);
+  await assert.rejects(production.runtime.operations['maker:schedule:create']({ ...CREATE_INPUT, workingDir: production.profileDir }),
+    /SCHEDULE_UNSUPPORTED:desktop-notifications/);
+});
+
+async function runSavedWhenDue(t, cases, ports) {
+  const production = await createProductionSchedulerHarness(t, ports);
+  const script = path.join(production.profileDir, 'complete.mjs');
+  fs.writeFileSync(script, `console.log('{"protocol":"cindy-script/1","type":"complete","resultText":"done"}');`);
+  const due = Math.floor(Date.now() / 60_000) * 60_000, at = new Date(due);
+  const saved = {};
+  for (const name of Object.keys(cases)) {
+    saved[name] = (await createGuardSchedule(production, { name, prompt: '', manual: false, executionMode: 'script',
+      cronExpr: `${at.getUTCMinutes()} ${at.getUTCHours()} * * *`, scriptConfig: { command: `"${process.execPath}" "${script}"`, capabilities: [] } })).id;
+  }
+  await production.runtime.stop();
+  for (const [name, columns] of Object.entries(cases)) {
+    const values = { ...columns, next_fire_at: due };
+    production.sqlite.prepare(`UPDATE schedules SET ${Object.keys(values).map(key => key + ' = ?').join(', ')} WHERE id = ?`)
+      .run(...Object.values(values), saved[name]);
+  }
+  const settled = Promise.all(Object.values(saved).map(id => production.nextEvent(event =>
+    ['completed', 'failed', 'skipped'].includes(event.type) && event.scheduleId === id)));
+  await production.restart();
+  await settled;
+  await production.restart();
+  const runs = () => Object.fromEntries(Object.entries(saved).map(([name, id]) => [name, production.sqlite
+    .prepare('SELECT status, error_msg AS error, result_text AS result FROM schedule_runs WHERE schedule_id = ?').all(id)
+    .map(run => [run.status, run.error ?? run.result])]));
+  return { production, saved, runs };
+}
+
+test('maker-schedule: saved automations whose chat message or event trigger Host lacks still run once when due', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { production, saved, runs } = await runSavedWhenDue(t, {
+    feishu: { notify_feishu: 1 }, wecom: { notify_wecom_group: 1 },
+    webhook: { webhook_trigger: JSON.stringify({ endpointId: 'endpoint', events: ['issues'] }) },
+    'pr checked by its hook': { pr_trigger: JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change: 'any' }),
+      pre_run_hook_command: `"${process.execPath}" -e "process.exit(0)"` },
+  });
+  assert.deepEqual(runs(), Object.fromEntries(Object.keys(saved).map(name => [name, [['success', 'done']]])));
+  const kept = production.sqlite.prepare('SELECT notify_feishu, notify_wecom_group FROM schedules WHERE id IN (?, ?) ORDER BY notify_feishu').all(saved.feishu, saved.wecom);
+  assert.deepEqual(kept, [{ notify_feishu: 0, notify_wecom_group: 1 }, { notify_feishu: 1, notify_wecom_group: 0 }]);
+});
+
+test('maker-schedule: an automation Host cannot run leaves one failed run with the reason, and running it by hand says the same', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const pr = change => JSON.stringify({ url: 'https://github.com/fixture/repo/pull/1', change });
+  const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const reasons = {
+    'another device': [{ agent_device_id: 'other-device', model: 'model' }, 'scheduleRemoteAgentLocationUnsupported'],
+    'a plugin engine': [{ agent_kind: 'acp' }, 'schedulePluginEngineUnsupported'],
+    'a dispatching script': [{ script_config: JSON.stringify({ command: 'node', capabilities: ['sessions.dispatch'] }) }, 'scheduleScriptCapabilityUnsupported'],
+    'a plugin account': [{ primary_host_key: 'account' }, 'schedulePluginAccountUnsupported'],
+    'a pull request change': [{ pr_trigger: pr('merged') }, 'scheduleEventTriggerUnsupported'],
+    'a pull request without a hook': [{ pr_trigger: pr('any') }, 'scheduleEventTriggerUnsupported'],
+  };
+  const { production, saved, runs } = await runSavedWhenDue(t, Object.fromEntries(Object.entries(reasons).map(([name, [columns]]) => [name, columns])));
+  const expected = Object.fromEntries(Object.entries(reasons).map(([name, [, key]]) => [name, [['failed', text('logic.errors.' + key)]]]));
+  assert.deepEqual(runs(), expected);
+  for (const [name, id] of Object.entries(saved)) {
+    await assert.rejects(production.runtime.localWriteOperations['maker:schedule:run-now'](id), error =>
+      error.code === 'INVALID_PARAMS' && scheduleUnsupportedDetail(error.message.replace('[INVALID_PARAMS] ', '')) === expected[name][0][1], name);
+  }
+  assert.deepEqual(runs(), expected);
+});
+
+test('maker-schedule: an automation asks its check plugin only once that plugin is ready, and never runs unchecked', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const { t: text } = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const notReady = text('logic.errors.schedulePluginNotReady');
+  const plugin = (id, onFailure) => ({ pre_run_plugin_id: id, pre_run_plugin_on_failure: onFailure });
+  const asked = {}, polls = {};
+  const answers = { skip: { action: 'skip', ghostId: 'skip', ghostName: 'Check', reason: 'nothing new' },
+    block: { action: 'block', ghostId: 'block', ghostName: 'Check', reason: 'not today' } };
+  const { runs } = await runSavedWhenDue(t, {
+    passes: plugin('pass', 'block'), skipped: plugin('skip', 'allow'), blocked: plugin('block', 'allow'),
+    'starts late': plugin('late', 'block'), 'interrupted once': plugin('interrupted', 'allow'),
+    'never ready': plugin('never', 'allow'), 'never ready, set to skip': plugin('never', 'skip'),
+  }, { pluginCheck: {
+    waitMs: 300, pollMs: 10, resolve: id => id,
+    readiness(id) {
+      polls[id] = (polls[id] ?? 0) + 1;
+      if (id === 'never' || (id === 'late' && polls[id] < 3)) return null;
+      return { isCurrent: () => id !== 'interrupted' || asked[id] > 1 };
+    },
+    async screen(_point, _data, target) {
+      asked[target.pluginId] = (asked[target.pluginId] ?? 0) + 1;
+      return answers[target.pluginId] ?? { action: 'allow' };
+    },
+  } });
+  assert.deepEqual(runs(), {
+    passes: [['success', 'done']],
+    skipped: [['skipped', 'Stopped by plugin "Check": nothing new']],
+    blocked: [['failed', 'Stopped by plugin "Check": not today']],
+    'starts late': [['success', 'done']], 'interrupted once': [['success', 'done']],
+    'never ready': [['failed', notReady]], 'never ready, set to skip': [['skipped', notReady]],
+  });
+  assert.deepEqual(asked, { pass: 1, skip: 1, block: 1, late: 1, interrupted: 2 });
+});
+
 test('maker-schedule: production localWriteOperations stops a delete that crosses a profileHold', { timeout: TEST_TIMEOUT_MS }, async t => {
   const production = await createProductionSchedulerHarness(t);
   const created = await production.runtime.localWriteOperations['maker:schedule:create']({
@@ -1199,11 +1335,15 @@ test('maker-schedule: the Host saves plugin event triggers and still refuses oth
   const capped = await update(created.id, { webhookTrigger: { maxRuns: 5 } });
   assert.equal(capped.webhookTrigger.maxRuns, 5);
   assert.deepEqual(capped.webhookTrigger.source, source);
-  await assert.rejects(create({ ...base, name: 'Generic webhook', webhookTrigger: {} }), /event triggers/);
+  for (const manual of [true, false])
+    await assert.rejects(create({ ...base, name: 'Generic webhook', manual, webhookTrigger: {} }), /SCHEDULE_UNSUPPORTED:event-trigger/);
   await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
-    /event triggers/);
+    /SCHEDULE_UNSUPPORTED:event-trigger/);
+  await update(created.id, { manual: false });
+  await assert.rejects(update(created.id, { webhookTrigger: { source: { preset: 'github-app', repositories: ['acme/app'] } } }),
+    /SCHEDULE_UNSUPPORTED:event-trigger/);
   await assert.rejects(create({ ...base, name: 'PR follow-up', manual: false,
-    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /event triggers/);
+    prTrigger: { url: 'https://github.com/acme/app/pull/1', change: 'any' } }), /SCHEDULE_UNSUPPORTED:event-trigger/);
   assert.equal(production.countSchedules(), 1);
   assert.equal(production.runtime.capabilities().supportsSchedulePluginEventTrigger, true);
   assert.equal(production.runtime.capabilities().supportsScheduleWebhookMaxRuns, true);
@@ -1582,7 +1722,7 @@ test('maker-schedule: a usage.read script is saved, updated and run on the Host 
   };
   const script = capabilities => ({ scriptConfig: { command: 'node --version', capabilities } });
   for (const capabilities of [['settings.read'], ['sessions.dispatch'], ['usage.read', 'settings.read'], ['github.read', 'sessions.dispatch']]) {
-    await assert.rejects(create({ ...base, name: capabilities.join('+'), ...script(capabilities) }), /Desktop-only script capabilities/);
+    await assert.rejects(create({ ...base, name: capabilities.join('+'), ...script(capabilities) }), /SCHEDULE_UNSUPPORTED:script-capability/);
   }
   assert.equal(production.countSchedules(), 0);
   const created = await create({ ...base, ...script(['usage.read', 'github.read']) });
@@ -1590,7 +1730,7 @@ test('maker-schedule: a usage.read script is saved, updated and run on the Host 
   const plain = await create({ ...base, name: 'Plain script', ...script([]) });
   const widened = await update(plain.id, script(['usage.read']));
   assert.deepEqual(widened.scriptConfig.capabilities, ['usage.read']);
-  await assert.rejects(update(plain.id, script(['usage.read', 'settings.read'])), /Desktop-only script capabilities/);
+  await assert.rejects(update(plain.id, script(['usage.read', 'settings.read'])), /SCHEDULE_UNSUPPORTED:script-capability/);
   const stored = production.sqlite.prepare('SELECT script_config AS config FROM schedules WHERE id = ?').get(plain.id);
   assert.deepEqual(JSON.parse(stored.config).capabilities, ['usage.read']);
   await production.runtime.localWriteOperations['maker:schedule:run-now'](created.id);

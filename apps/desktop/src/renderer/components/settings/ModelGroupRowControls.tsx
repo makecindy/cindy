@@ -8,6 +8,7 @@ import { Select } from '@/components/ui/select';
 import { SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { Slider } from '@/components/ui/slider';
 import { Tip } from '@/components/ui/tooltip';
+import { remainingPercentLabel } from '@/lib/quotaHeadline';
 import { cn } from '@/lib/utils';
 import { sourceCreditsAmountText } from '@/features/model-groups/creditsBackup';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
@@ -53,7 +54,7 @@ export function SourceQuotaBalance({ left, credits, usingCredits, creditsDisable
   const { t, i18n } = useTranslation();
   return (
     <span data-source-quota-balance className={cn('tabular-nums', className)}>
-      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{left}%</span>}
+      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{remainingPercentLabel(left)}%</span>}
       {credits && <>
         {left !== null && ' · '}
         <span data-source-credits-balance className={usingCredits ? QUOTA_TEXT_COLOR_CLASSES.warn : 'text-[var(--text-secondary)]'}>
@@ -334,16 +335,17 @@ export function RouteNoteRow({ value, label, hint, placeholder, onCommit }: {
   placeholder: string;
   onCommit(next: string | undefined): Promise<boolean>;
 }) {
-  const [draft, setDraft] = useState(value);
+  const [draft, setDraft] = useState<string | null>(null);
   const sent = useRef<string | null>(null);
   useEffect(() => {
-    setDraft(value);
-    sent.current = null;
+    if (sent.current !== null) return;
+    setDraft(null);
   }, [value]);
   const commit = () => {
+    if (draft === null) return;
     const next = sanitizeModelGroupNote(draft);
     const nextValue = next ?? '';
-    setDraft(nextValue);
+    setDraft(nextValue === value ? null : nextValue);
     if (nextValue === value) {
       sent.current = null;
       return;
@@ -351,7 +353,9 @@ export function RouteNoteRow({ value, label, hint, placeholder, onCommit }: {
     if (nextValue === sent.current) return;
     sent.current = nextValue;
     void onCommit(next).then((ok) => {
-      if (!ok && sent.current === nextValue) sent.current = null;
+      if (sent.current !== nextValue) return;
+      sent.current = null;
+      if (ok) setDraft(current => current === nextValue ? null : current);
     });
   };
   return (
@@ -368,7 +372,7 @@ export function RouteNoteRow({ value, label, hint, placeholder, onCommit }: {
             rows={2}
             maxLength={MODEL_GROUP_LIMITS.note}
             placeholder={placeholder}
-            value={draft}
+            value={draft ?? value}
             onChange={setDraft}
             onBlur={commit}
             onKeyDown={(event) => {
@@ -408,23 +412,28 @@ export function RowIconButton({ label, onClick, disabled, children }: {
 }
 
 export function WeightInput({ value, label, onCommit }: { value: number; label: string; onCommit(next: number): Promise<boolean> }) {
-  const [draft, setDraft] = useState(String(value));
+  const [draft, setDraft] = useState<string | null>(null);
   const sent = useRef<number | null>(null);
   const commit = () => {
+    if (draft === null) return;
     const parsed = Number(draft.trim());
-    if (!draft.trim() || !Number.isFinite(parsed)) { setDraft(String(value)); return; }
+    if (!draft.trim() || !Number.isFinite(parsed)) { setDraft(null); return; }
     const next = modelGroupWeight(parsed);
-    setDraft(String(next));
+    setDraft(next === value ? null : String(next));
     if (next === value || next === sent.current) return;
     sent.current = next;
-    void onCommit(next).then((saved) => { if (!saved) { sent.current = null; setDraft(String(value)); } });
+    void onCommit(next).then((saved) => {
+      if (sent.current !== next) return;
+      sent.current = null;
+      if (saved) setDraft(current => current === String(next) ? null : current);
+    });
   };
   return (
     <SettingsTextInput
       aria-label={label}
       data-settings-search-action="Sets how many new tasks one source gets when a route picks by weight"
       data-model-group-weight
-      value={draft}
+      value={draft ?? String(value)}
       size="sm"
       inputMode="numeric"
       maxLength={4}
@@ -508,7 +517,7 @@ export function ReservePercentRow({ value, onChange }: {
   const stepperBase = outOfRange ? MAX_MODEL_GROUP_RESERVE_PERCENT : displayPercent;
   const isCustom = displayPercent > 0 && !RESERVE_PRESETS.includes(displayPercent);
 
-  const commitPercent = (next: number) => {
+  const commitPercent = (next: number, typed = false) => {
     const clamped = clampReservePercent(next);
     dragPointerIdRef.current = null;
     dragStartValueRef.current = null;
@@ -526,6 +535,7 @@ export function ReservePercentRow({ value, onChange }: {
         if (saveSeqRef.current !== seq) return;
         pendingRef.current = null;
         setPending(null);
+        if (!saved && typed) draftDirtyRef.current = true;
         if (!saved && !draftDirtyRef.current && dragPointerIdRef.current === null) setDraft(String(committedRef.current));
       }, () => {
         if (saveSeqRef.current !== seq) return;
@@ -540,18 +550,13 @@ export function ReservePercentRow({ value, onChange }: {
   };
 
   const commitDraft = () => {
-    const trimmed = draft.trim();
-    if (!trimmed) {
-      commitPercent(0);
-      return;
-    }
-    const parsed = Number(trimmed);
+    const parsed = parsedDraft ?? 0;
     if (!Number.isFinite(parsed)) {
       draftDirtyRef.current = false;
       setDraft(String(effectiveCommitted));
       return;
     }
-    commitPercent(parsed);
+    commitPercent(parsed, true);
   };
 
   const handleInputChange = (raw: string) => {

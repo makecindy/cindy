@@ -36,8 +36,17 @@ vi.mock('../worktree/runtimeLeases', () => ({
 }));
 const includeMock = vi.hoisted(() => vi.fn(async () => []));
 
+vi.mock('../worktree/checkoutIndexCore', () => ({
+  withCheckoutIndex: async (_cwd: string, options: unknown, guard: () => void, run: (options: unknown) => Promise<void>) => {
+    guard();
+    await run(options);
+  },
+}));
+
 vi.mock('../worktree/gitExec', () => ({
-  gitExec: (...args: unknown[]) => gitExecMock(...args),
+  gitExec: (args: string[], ...rest: unknown[]) => gitExecMock(
+    args[0] === '-c' && args[1] === 'core.hooksPath=.git' ? args.slice(2) : args, ...rest,
+  ),
   GitExecError: class GitExecError extends Error {
     readonly cleanupUnconfirmed: boolean;
     constructor(opts?: { cleanupUnconfirmed?: boolean; stderr?: string } | string) {
@@ -418,6 +427,7 @@ describe('createWorktree naming authority', () => {
       await vi.advanceTimersByTimeAsync(300_000);
       await expect(next).resolves.toMatchObject({ ok: true });
       await expect(manager.ensureBackgroundCheckoutReady('after-timeout')).resolves.toBeUndefined();
+      expect(checkoutLease.release).toHaveBeenCalledTimes(4);
       await expect(manager.ensureBackgroundCheckoutReady('stalled-one')).rejects.toMatchObject({
         message: expect.stringContaining('checkout timed out'),
         timedOut: true,
@@ -433,7 +443,7 @@ describe('createWorktree naming authority', () => {
       expect(checkoutTimeouts.get('after-timeout')).toEqual({ selective: 120_000, full: 300_000 });
       expect(probeTimeouts.length).toBeGreaterThan(0);
       expect(probeTimeouts.every((timeout) => timeout === 120_000)).toBe(true);
-      expect(checkoutLease.release).toHaveBeenCalledTimes(4);
+      expect(checkoutLease.release).toHaveBeenCalledTimes(6);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

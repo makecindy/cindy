@@ -48,6 +48,7 @@ export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
+const OUTLINE_QUERY_CHUNK = 200;
 const UNAVAILABLE_LOG_INTERVAL_MS = 60_000;
 const UNAVAILABLE_LOG_MAX_KEYS = 64;
 
@@ -143,7 +144,8 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(batchLimit);
     const rows: Awaited<ReturnType<typeof read>> = [];
     let delivery: ReturnType<typeof readGroupRunDeliveries> | undefined;
-    let batchLimit = limit;
+    const queryLimit = outline ? OUTLINE_QUERY_CHUNK : MAX_LIMIT;
+    let batchLimit = Math.min(limit, queryLimit);
     while (rows.length < limit) {
       const batch = await measureTraceOperation('local-db:messages:query', async () => read(batchLimit));
       for (const row of batch) {
@@ -161,7 +163,7 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       }
       if (batch.length < batchLimit || rows.length === limit) break;
       const last = batch[batch.length - 1];
-      batchLimit = Math.max(limit - rows.length, DEFAULT_LIMIT);
+      batchLimit = Math.min(queryLimit, Math.max(limit - rows.length, DEFAULT_LIMIT));
       if (afterCursor) clearBound = undefined;
       position = afterCursor
         ? sql`(${messages.createdAt}, ${messageRowid}) > (${last.createdAt}, ${last.rowid})`

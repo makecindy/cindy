@@ -25,6 +25,7 @@ import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../..
 import { createRequestDocumentRegistry } from '../../../assembly/request-document.js';
 import { createHostDocumentRegistry, getHostDocumentLifetime } from '../../../ipc/document-lifetime.js';
 import { createHostGhostManager } from '../../../plugins-installed.js';
+import type { HostPluginInvocationRuntimeCarrier, HostPluginRecordedUsage } from '../../../plugins/pluginInvocationLedgerCore.js';
 import { createHostPluginRuntime } from '../../../plugins/runtime.js';
 import { resolveHostRegion } from '../../../profile-path.mjs';
 import { hostRuntimeLayout } from '../../../runtime-layout.mjs';
@@ -82,6 +83,12 @@ async function fixture(t: TestContext) {
   const client = createDbClientForHandle({ db: raw, drizzle: db.drizzle });
   setCurrentDbClient(client, ownerId);
   cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); raw.close(); });
+  const reports: HostPluginRecordedUsage[] = [];
+  const pluginInvocations: HostPluginInvocationRuntimeCarrier = {
+    prepareInvocation: () => assert.fail('prepareInvocation'), acceptInvocation: () => assert.fail('acceptInvocation'),
+    prepareTool: () => null, runtimeState() {}, dispose() {}, async close() {},
+    reportRecorded: usage => { reports.push(usage); },
+  };
   const runtime = await createHostPluginRuntime({
     profileDir, ownerId, manager, log,
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
@@ -92,6 +99,7 @@ async function fixture(t: TestContext) {
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }), publish() {},
   });
   cleanup.after(() => runtime.close());
+  assert.equal(runtime.bindInvocations(pluginInvocations), true);
   const archive = (version: string) => writeTestCindyPackage(path.join(root, version + '.cindy'), {
     schemaVersion: 3, minCindyVersion: '0.1.122-beta', id: manifestId, name: 'Router', kind: 'chip', version, entry: 'main.js',
     subscribe: { hooks: ['will-start-task'] }, models: { types: ['route'] },
@@ -190,7 +198,7 @@ async function fixture(t: TestContext) {
   function hold() { state.held = true; state.holdGeneration++; }
   return {
     raw, client, deps, runtime, manager, install, upgrade, state, lease, first, second, route, id, sends, control, cleanup,
-    harness, remote, catalogCalls, usages, events, hold, answer,
+    harness, remote, catalogCalls, usages, events, hold, answer, reports,
     call: (caller: HostIpcHandlerContext, data: unknown = input, plugin: string = id) => route(caller, plugin, data),
   };
 }
@@ -209,6 +217,8 @@ test('a published local route is screened once, routed with effort, delivered an
   assert.deepEqual(f.events(), [{ entry_kind: 'control-point', tool_name: 'control-point', ghost_id: f.id }]);
   assert.equal(f.usages.length, 1);
   assert.equal(f.usages[0]!.instanceId, f.id);
+  assert.deepEqual(f.reports.map(({ pluginId, identity, subjectId, kind, source }) => ({ pluginId, ghostId: identity.ghostId, subjectId, kind, source })),
+    [{ pluginId: f.id, ghostId: f.id, subjectId: f.usages[0]!.subjectId, kind: 'control-point', source: 'user' }]);
   assert.equal(request.deliver(), true);
 });
 
@@ -283,6 +293,7 @@ for (const change of ['disable', 'upgrade', 'uninstall'] as const) {
     assert.equal(outcome.outcome, 'kept');
     assert.deepEqual(f.events(), []);
     assert.deepEqual(f.usages, []);
+    assert.deepEqual(f.reports, []);
   });
 }
 
@@ -303,6 +314,7 @@ test('a hold after dispatch still delivers the read-only route but records no us
   assert.equal(result.outcome, 'routed');
   assert.deepEqual(f.events(), []);
   assert.deepEqual(f.usages, []);
+  assert.deepEqual(f.reports, []);
   assert.equal(request.deliver(), true);
 });
 
@@ -330,6 +342,7 @@ for (const key of ['account', 'switching', 'database', 'lease', 'retirement', 'a
     assert.equal(f.sends.length, 1);
     assert.deepEqual(f.events(), []);
     assert.deepEqual(f.usages, []);
+    assert.deepEqual(f.reports, []);
     assert.equal(request.deliver(), false);
   });
 }
@@ -345,6 +358,7 @@ for (const key of ['hold', 'account', 'database', 'lease', 'retirement', 'abort'
     assert.equal(observed, 1);
     assert.deepEqual(f.events(), []);
     assert.deepEqual(f.usages, []);
+    assert.deepEqual(f.reports, []);
   });
 }
 
@@ -365,6 +379,7 @@ test('after the usage commit a hold alone still delivers and records exactly onc
   assert.equal((await f.call(request.caller)).outcome, 'routed');
   assert.equal(f.events().length, 1);
   assert.equal(f.usages.length, 1);
+  assert.equal(f.reports.length, 1);
   assert.equal(request.deliver(), true);
   f.first.retire();
   assert.equal(request.deliver(), false);
@@ -378,6 +393,7 @@ for (const key of ['account', 'switching', 'database', 'lease', 'retirement', 'd
     await assert.rejects(f.call(request.caller), refusal(key));
     assert.equal(f.events().length, 1);
     assert.deepEqual(f.usages, []);
+    assert.equal(f.reports.length, key === 'account' || key === 'switching' || key === 'close' ? 0 : 1, key);
     assert.equal(request.deliver(), false);
   });
 }
@@ -396,6 +412,7 @@ test('retiring the window during a catalog read aborts the read and records noth
   assert.equal(aborted, true);
   assert.deepEqual(f.events(), []);
   assert.deepEqual(f.usages, []);
+  assert.deepEqual(f.reports, []);
   assert.equal(request.deliver(), false);
 });
 
@@ -428,4 +445,5 @@ test('untrusted callers, other accounts, device links and invalid input never re
   await assert.rejects(f.call(revoked.caller));
   assert.deepEqual(f.sends, []);
   assert.deepEqual(f.events(), []);
+  assert.deepEqual(f.reports, []);
 });

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
-import { historyViewLeaves, projectHistoryView, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { historyViewLeaves, projectHistoryView, historyWorkSummaries, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
@@ -120,6 +120,18 @@ describe('SQLite history outline', () => {
       .flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []);
     expect(shown).toEqual(expect.arrayContaining(['5', '8']));
     expect(shown).not.toContain('2');
+  });
+
+  it('lists the images a command wrote on the reopened folded work', () => {
+    const row = (id: number, role: string, content: unknown): HistoryMessageSource => ({
+      id: String(id), clientId: `c${id}`, role, content, createdAt: new Date(1_700_000_000_000 + id * 1000).toISOString(),
+    });
+    const images = [{ kind: 'image' as const, url: `cindy-media://blobs/${'a'.repeat(64)}.png`, source: 'command' as const }];
+    const rows = [row(0, 'user', 'Draw'),
+      row(1, 'tool_use', outline('tool_use', { toolName: 'Bash', toolUseId: 't', input: { command: 'python draw.py' } })),
+      { ...row(2, 'tool_result', outline('tool_result', withToolProcessMedia('ok', images))), toolUseId: 't' },
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }].map(withHistoryArtifacts);
+    expect(historyWorkSummaries(projectHistoryView(rows, false, true)).map((summary) => summary.images)).toEqual([images]);
   });
 
   it('folds plain-text tool output while keeping artifact candidates and failures', () => {

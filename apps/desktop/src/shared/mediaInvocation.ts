@@ -17,6 +17,7 @@ export const MEDIA_GUIDE_FEATURES = [
   'encoding.hex',
   'encoding.base64url',
   'localMedia.base64',
+  'pollQuery',
 ] as const;
 export type MediaGuideFeature = (typeof MEDIA_GUIDE_FEATURES)[number];
 
@@ -31,6 +32,13 @@ export interface MediaResultFilter {
   startsWith?: string;
 }
 
+export interface MediaResultItemField {
+  name: string;
+  at?: number;
+  field?: string;
+  source?: 'taskId';
+}
+
 export interface MediaResultExtractor {
   path: string[];
   encoding: MediaResultEncoding;
@@ -38,6 +46,7 @@ export interface MediaResultExtractor {
   mediaType?: string;
   allowedUrlHosts?: string[];
   filters?: MediaResultFilter[];
+  itemFields?: MediaResultItemField[];
 }
 
 export type MediaErrorRuleValue = string | number | boolean;
@@ -203,8 +212,11 @@ const POLL_FIELDS = [
   'method', 'path', 'contentPath', 'headers', 'bodyTaskIdPath', 'statusPath', 'successValues',
   'failureValues', 'errorPath', 'recommendedIntervalMs', 'timeoutMs', 'maxResponseBytes', 'media', 'usageTokensPath',
 ] as const;
-const EXTRACTOR_FIELDS = ['path', 'encoding', 'kind', 'mediaType', 'allowedUrlHosts', 'filters'] as const;
+const EXTRACTOR_FIELDS = ['path', 'encoding', 'kind', 'mediaType', 'allowedUrlHosts', 'filters', 'itemFields'] as const;
 const FILTER_FIELDS = ['at', 'field', 'equals', 'startsWith'] as const;
+const ITEM_FIELD_FIELDS = ['name', 'at', 'field', 'source'] as const;
+const ITEM_FIELD_NAME = /^(?!xdt_)[a-z][a-z0-9_]{0,31}$/;
+const RESERVED_ITEM_FIELD_NAMES = ['url', 'kind'];
 const ERROR_RULE_FIELDS = ['status', 'path', 'equals', 'notEquals', 'missing', 'messagePath'] as const;
 const LOCAL_MEDIA_FIELDS = ['path', 'encoding', 'mimeTypeField'] as const;
 const MULTIPART_FILE_FIELDS = ['bodyField', 'formField', 'kind', 'maxItems'] as const;
@@ -369,7 +381,58 @@ function resultFilters(value: unknown, extractorPath: string[], path: string, ct
   });
 }
 
-function resultExtractor(value: unknown, path: string, ctx: ParseContext): MediaResultExtractor {
+function resultItemFields(
+  value: unknown,
+  extractorPath: string[],
+  path: string,
+  ctx: ParseContext,
+  allowTaskId: boolean,
+): MediaResultItemField[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8) {
+    invalid(`${path} must contain 1 to 8 entries`);
+  }
+  const names = new Set<string>();
+  return value.map((item, index) => {
+    const itemPath = `${path}[${index}]`;
+    const entry = requireObject(item, itemPath);
+    checkFields(entry, ITEM_FIELD_FIELDS, itemPath, ctx);
+    const { name, at, field, source } = entry;
+    if (typeof name !== 'string' || !ITEM_FIELD_NAME.test(name) || RESERVED_ITEM_FIELD_NAMES.includes(name)) {
+      invalid(`${itemPath}.name must be an allowed result field name`);
+    }
+    if (names.has(name)) invalid(`${path} must not repeat name`);
+    names.add(name);
+    if (source !== undefined) {
+      if (source !== 'taskId' || at !== undefined || field !== undefined) {
+        invalid(`${itemPath} must declare either at with field, or source taskId`);
+      }
+      if (!allowTaskId) invalid(`${itemPath}.source taskId is only valid for poll results`);
+      return { name, source: 'taskId' as const };
+    }
+    if (!Number.isInteger(at) || (at as number) < 0 || extractorPath[at as number] !== '*') {
+      invalid(`${itemPath}.at must point at a wildcard segment`);
+    }
+    return { name, at: at as number, field: objectPath([field], `${itemPath}.field`, false)[0]! };
+  });
+}
+
+function optionalItemFields(
+  value: unknown,
+  extractorPath: string[],
+  path: string,
+  ctx: ParseContext,
+  allowTaskId: boolean,
+): MediaResultItemField[] | undefined {
+  if (value === undefined) return undefined;
+  if (ctx.strict) return resultItemFields(value, extractorPath, path, ctx, allowTaskId);
+  try {
+    return resultItemFields(value, extractorPath, path, ctx, allowTaskId);
+  } catch {
+    return undefined;
+  }
+}
+
+function resultExtractor(value: unknown, path: string, ctx: ParseContext, allowTaskId: boolean): MediaResultExtractor {
   const extractor = requireObject(value, path);
   checkFields(extractor, EXTRACTOR_FIELDS, path, ctx);
   const extractorPath = objectPath(extractor.path, `${path}.path`);
@@ -391,6 +454,7 @@ function resultExtractor(value: unknown, path: string, ctx: ParseContext): Media
   const filters = extractor.filters === undefined
     ? undefined
     : resultFilters(extractor.filters, extractorPath, `${path}.filters`, ctx);
+  const itemFields = optionalItemFields(extractor.itemFields, extractorPath, `${path}.itemFields`, ctx, allowTaskId);
   return {
     path: extractorPath,
     encoding: extractor.encoding as MediaResultEncoding,
@@ -398,14 +462,15 @@ function resultExtractor(value: unknown, path: string, ctx: ParseContext): Media
     ...(extractor.mediaType !== undefined ? { mediaType: extractor.mediaType as string } : {}),
     ...(allowedUrlHosts ? { allowedUrlHosts } : {}),
     ...(filters ? { filters } : {}),
+    ...(itemFields ? { itemFields } : {}),
   };
 }
 
-function resultExtractors(value: unknown, path: string, ctx: ParseContext): MediaResultExtractor[] {
+function resultExtractors(value: unknown, path: string, ctx: ParseContext, allowTaskId: boolean): MediaResultExtractor[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 16) {
     invalid(`${path} must be a non-empty array with at most 16 entries`);
   }
-  return value.map((extractor, index) => resultExtractor(extractor, `${path}[${index}]`, ctx));
+  return value.map((extractor, index) => resultExtractor(extractor, `${path}[${index}]`, ctx, allowTaskId));
 }
 
 function errorRuleValue(value: unknown): value is MediaErrorRuleValue {
@@ -579,7 +644,7 @@ function asyncPoll(value: unknown, path: string, ctx: ParseContext): MediaAsyncP
   const recommendedIntervalMs = positiveInteger(poll.recommendedIntervalMs, `${path}.recommendedIntervalMs`, 1, 300_000);
   const timeoutMs = positiveInteger(poll.timeoutMs, `${path}.timeoutMs`, 1, 600_000);
   const maxResponseBytes = positiveInteger(poll.maxResponseBytes, `${path}.maxResponseBytes`, 1, 268_435_456);
-  const media = resultExtractors(poll.media, `${path}.media`, ctx);
+  const media = resultExtractors(poll.media, `${path}.media`, ctx, true);
   const usage = usageTokensPath(poll.usageTokensPath, `${path}.usageTokensPath`, ctx);
   return {
     method: poll.method,
@@ -603,7 +668,7 @@ function responseGuide(value: unknown, path: string, ctx: ParseContext): MediaSy
   const response = requireObject(value, path);
   if (response.mode === 'sync') {
     checkFields(response, ['mode', 'media', 'errorPath', 'usageTokensPath'], path, ctx);
-    const media = resultExtractors(response.media, `${path}.media`, ctx);
+    const media = resultExtractors(response.media, `${path}.media`, ctx, false);
     const rule = response.errorPath === undefined ? undefined : errorRule(response.errorPath, `${path}.errorPath`, ctx);
     const usage = usageTokensPath(response.usageTokensPath, `${path}.usageTokensPath`, ctx);
     return { mode: 'sync', media, ...(rule ? { errorPath: rule } : {}), ...(usage ? { usageTokensPath: usage } : {}) };

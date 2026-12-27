@@ -14,10 +14,36 @@ export const USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS = 2_000;
 
 export type UsageLimitContinueOutcome = 'resumed' | 'superseded' | 'no-progress' | 'capacity-wait';
 
+export interface UsageLimitWaitRouteRow {
+  status?: string | null;
+  agentKind?: string | null;
+  providerId?: string | null;
+  model?: string | null;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
+  clearedAt?: number | null;
+  userSendAt?: number | null;
+}
+
+export interface UsageLimitWaitGuard {
+  route: string;
+  savedAt: number;
+}
+
+export function usageLimitSavedRoute(row: UsageLimitWaitRouteRow | null): string {
+  return JSON.stringify([row?.agentKind, row?.providerId, row?.model, row?.agentDeviceId, row?.remoteHostId]);
+}
+
+export function isUsageLimitWaitRowCurrent(row: UsageLimitWaitRouteRow | null, guard: UsageLimitWaitGuard): boolean {
+  return Boolean(row && row.status === 'active' && (row.clearedAt ?? 0) < guard.savedAt &&
+    (row.userSendAt ?? 0) <= guard.savedAt && usageLimitSavedRoute(row) === guard.route);
+}
+
 export interface UsageLimitRecoveryOptions {
   accountSwitchChecked?: true;
   groupResetAtMs?: number;
   liveAcpResetAt?: number;
+  liveAcpGuard?: UsageLimitWaitGuard;
 }
 
 export interface UsageLimitAutoResumeDeps {
@@ -30,6 +56,7 @@ export interface UsageLimitAutoResumeDeps {
   canSwitchAccount?(sessionId: string): Promise<boolean>;
   arm(sessionId: string, token: number, resumeAt: number): boolean;
   isCurrent(sessionId: string, token: number): boolean;
+  isLiveAcpWaitValid?(sessionId: string, guard: UsageLimitWaitGuard): Promise<boolean>;
   saveWait?(sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean,
     accountSwitch?: boolean): Promise<boolean>;
   cancel(sessionId: string, token: number): void;
@@ -54,6 +81,7 @@ export class UsageLimitAutoResume {
     minuteLimit: boolean;
     liveOnly?: true;
     accountSwitch?: true;
+    liveAcpGuard?: UsageLimitWaitGuard;
   }>();
   private readonly consecutive = new Map<string, number>();
   private readonly generations = new Map<string, number>();
@@ -153,8 +181,12 @@ export class UsageLimitAutoResume {
     const handle = this.deps.setTimer(() => {
       void this.fire(sessionId, token);
     }, Math.max(0, resumeAt - this.deps.now()));
-    this.timers.set(sessionId, { token, handle, groupQuota, minuteLimit: retryAt !== null,
-      ...(liveOnly ? { liveOnly: true } : {}), ...(switchAccount ? { accountSwitch: true } : {}) });
+    this.timers.set(sessionId, {
+      token, handle, groupQuota, minuteLimit: retryAt !== null,
+      ...(liveOnly ? { liveOnly: true } : {}),
+      ...(liveOnly && options.liveAcpGuard ? { liveAcpGuard: options.liveAcpGuard } : {}),
+      ...(switchAccount ? { accountSwitch: true } : {}),
+    });
     this.deps.log('usage-limit auto-resume scheduled', { sessionId, resumeAt });
     return true;
   }
@@ -172,6 +204,11 @@ export class UsageLimitAutoResume {
     if (!(pending.accountSwitch
       ? await this.deps.isEligible(sessionId, { accountSwitch: true })
       : await this.deps.isEligible(sessionId))) {
+      this.deps.cancel(sessionId, token);
+      return;
+    }
+    if (pending.liveAcpGuard && this.deps.isLiveAcpWaitValid &&
+        !await this.deps.isLiveAcpWaitValid(sessionId, pending.liveAcpGuard)) {
       this.deps.cancel(sessionId, token);
       return;
     }

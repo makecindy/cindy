@@ -51,6 +51,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { hostAssemblySources } from './wiring/index.js';
+import { createLiveRuntimePorts } from './wiring/services.js';
 import { wave4ImRegionalFamily } from './wave4-im-regional.js';
 
 const unused = (): never => assert.fail('unexpected external access');
@@ -71,6 +72,7 @@ interface SimulatedDingStream {
 interface FixtureOptions {
   useProductionWiring?: boolean;
   delegateRegional?: RegionalChannelsPorts['delegateRegional'];
+  realCredentialCapture?: boolean;
 }
 
 function createFakeDingStream(
@@ -241,6 +243,21 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
     if (state.held) throwIpcError('PRECONDITION_FAILED', 'Held');
     occupancy.admission!.assertCurrent();
   };
+  const liveRuntimePorts = options.realCredentialCapture ? (() => {
+    const live = createLiveRuntimePorts({
+      lease: () => occupancy.admission,
+      holdGeneration: () => state.generation,
+      assertWritable,
+      device: () => null, memory: () => null, gateway: () => null,
+      pluginRevision: () => null, protection: () => null,
+    });
+    live.beginStartup()({ credentials: disk as never, current: () => state.live });
+    return live.ports;
+  })() : null;
+  const captureOwnerCredentials = (authorize: () => void) =>
+    liveRuntimePorts ? liveRuntimePorts.captureOwnerCredentials('codec', authorize) : (authorize(), disk);
+  const captureOwnerDecrypt = (authorize: () => void) =>
+    liveRuntimePorts?.captureOwnerDecrypt?.(authorize) ?? null;
   const holdListeners = new Set<() => void>();
   const ownerStopListeners = new Set<() => void>();
   const publishedEvents: Array<{ type: string; channel?: string; payload?: unknown; ownerStamp?: unknown }> = [];
@@ -342,7 +359,8 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
     const services = {
       account: { authenticated: true, get realm() { return state.realm; } },
       admission: occupancy.admission,
-      captureOwnerCredentials: (_kind: string, authorize: () => void) => { authorize(); return disk; },
+      captureOwnerCredentials: (_kind: string, authorize: () => void) => captureOwnerCredentials(authorize),
+      captureOwnerDecrypt: (authorize: () => void) => captureOwnerDecrypt(authorize),
       captureWave4: owners.capture,
       eventHub,
       hostLog: { info() {}, warn() {}, error() {} },
@@ -383,7 +401,8 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
       assertWritable,
       holdGeneration: () => state.generation,
       telegram: () => telegramRuntime as never,
-      credentials: authorize => { authorize(); return disk; },
+      credentials: authorize => captureOwnerCredentials(authorize),
+      readCredentials: authorize => liveRuntimePorts?.captureOwnerDecrypt?.(authorize) ?? captureOwnerCredentials(authorize),
       publish: event => eventHub.publish(event),
       captureScope: request => owners.capture(request)?.scope ?? null,
       delegateRegional: options.delegateRegional,
@@ -1111,4 +1130,31 @@ test('WeChat set-companion keeps active polling transport alive after reply comp
   assert.equal(f.wechatStats.activePolls, 0);
   assert.equal(f.wechatStats.stops, 1);
   assert.equal((await win.fail('wechatBot:set-companion', [BOT_ACTIVE_B, { allowReassign: true }])).data.error.code, 'PRECONDITION_FAILED');
+});
+
+test('production wiring reads DingTalk and WeCom notification state while held', async t => {
+  const f = await createFixture(t, { useProductionWiring: true, realCredentialCapture: true });
+  const win = await f.openWindow();
+  f.hold(true);
+  assert.deepEqual(await win.ok('dingtalkBot:get-state'), {
+    status: { kind: 'idle' }, appKey: null, hasSecret: false, ownerUserId: null,
+  });
+  assert.deepEqual(await win.ok('wecomGroupNotification:get-state'), {
+    configured: false, enabled: false,
+  });
+});
+
+test('DingTalk and WeCom notification state readback survives hold with production credential capture', async t => {
+  const f = await createFixture(t, { realCredentialCapture: true });
+  const win = await f.openWindow();
+  await win.ok('dingtalkBot:save', [{ appKey: 'held-key', appSecret: 'held-secret' }]);
+  await win.ok('wecomGroupNotification:save-and-test', [WEBHOOK_URL, 'hello']);
+  f.hold(true);
+  await setImmediate();
+  assert.deepEqual(await win.ok('dingtalkBot:get-state'), {
+    status: { kind: 'idle' }, appKey: 'held-key', hasSecret: true, ownerUserId: null,
+  });
+  assert.deepEqual(await win.ok('wecomGroupNotification:get-state'), {
+    configured: true, enabled: true, maskedKey: '••••9876',
+  });
 });

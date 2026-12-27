@@ -329,7 +329,8 @@ export function createProjectOperationRuntime(ports: ProjectOperationPorts) {
     },
     async upsertSchedule(context: HostIpcHandlerContext, input: unknown) {
       return project(context, input, (dir, body) => automation.upsertSchedule(dir,
-        requireObject(body.config, 'config') as unknown as Parameters<typeof automation.upsertSchedule>[1]));
+        requireObject(body.config, 'config') as unknown as Parameters<typeof automation.upsertSchedule>[1],
+        { keepUnreadable: true }));
     },
     async removeSchedule(context: HostIpcHandlerContext, input: unknown) {
       return project(context, input, (dir, body) => automation.removeSchedule(dir, requireString(body.id, 'id')));
