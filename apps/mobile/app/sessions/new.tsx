@@ -4196,9 +4196,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const initialSelection = { ...firstMessageSelectionRef.current };
       void refreshMobileVoiceDictionary(selectedDeviceId, () => maker.getVoiceDictionary());
       void hydrateMobileSpokenLocale();
-      const interactionSoundsReady = hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+      await hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+      if (voiceStartupSeqRef.current !== startupSeq) return false;
       const prewarmedVoice = await (takePrewarmedMobileVoiceAsr(selectedDeviceId) ?? Promise.resolve(null));
-      await interactionSoundsReady;
       let localVoiceInputHistory: readonly string[] | undefined;
       void getMobileVoiceInputHistoryForHost(selectedDeviceId, prewarmedVoice?.credential.settings?.voiceInputHistory)
         .then((history) => { localVoiceInputHistory = history; }, () => undefined);

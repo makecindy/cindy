@@ -37,6 +37,8 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     const controller = { start: vi.fn(() => startReady), cancel: vi.fn(async () => {}) };
     const createController = vi.fn((_options: Record<string, unknown>) => controller);
     const prewarmed = { credential: { settings: {}, asr: {} }, voiceContext: {}, asr: { stop: vi.fn(async () => {}) } };
+    const takePrewarmedMobileVoiceAsr = vi.fn(async () => prewarmed);
+    const hydrateMobileVoiceInteractionSounds = vi.fn(() => interactionSoundsReady);
     const startupSeq = { current: 0 };
     const setVoiceError = vi.fn();
     const bindings: Record<string, unknown> = {
@@ -59,7 +61,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
       getLocales: () => [{ languageTag: 'en-NZ' }], i18n: { language: 'en' },
       hydrateMobileSpokenLocale: async () => {}, recordObservedSpokenText: () => {},
-      hydrateMobileVoiceInteractionSounds: () => interactionSoundsReady,
+      hydrateMobileVoiceInteractionSounds,
       applyMobileVoiceInteractionSoundToCredential: (credential: { settings?: Record<string, unknown> }) => ({
         ...credential,
         settings: { ...credential.settings, playInteractionSound: soundEnabled },
@@ -73,7 +75,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       getRecordingPermissionsAsync: vi.fn(), requestRecordingPermissionsAsync: vi.fn(),
       resolveMobileVoiceRecordingPermission: async () => 'granted',
       openLink: async () => {}, refreshMobileVoiceDictionary: async () => {},
-      takePrewarmedMobileVoiceAsr: () => Promise.resolve(prewarmed),
+      takePrewarmedMobileVoiceAsr,
       getMobileVoiceInputHistoryForHost: async () => [], hydrateMobileVoiceDictionary: async () => {},
       createMobileSpeakerGate: createGate, createMobileVoiceControllerSession: createController,
       playMobileVoiceInputEndCue: vi.fn(),
@@ -86,7 +88,10 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       voiceDictationMarks: createComposerVoiceDictationMarks(), voiceDictationScope: () => 'fixture-task',
       NEW_SESSION_VOICE_DICTATION_SCOPE: 'new-session',
     };
-    return { run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate, finishStart, prewarmed, setVoiceError };
+    return {
+      run: start(bindings), createGate, createController, controller, startupSeq, finishGate, pendingGate,
+      finishStart, prewarmed, setVoiceError, takePrewarmedMobileVoiceAsr, hydrateMobileVoiceInteractionSounds,
+    };
   }
 
   it('starts the first controller with pending hydration instead of waiting for it', async () => {
@@ -131,6 +136,20 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     await expect(test.pendingGate).resolves.toBeUndefined();
     expect(test.controller.start).toHaveBeenCalledOnce();
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('leaves prewarm available for cancellation and skips the claim after startup is abandoned', async () => {
+    let finishSounds!: () => void;
+    const pendingSounds = new Promise<void>(resolve => { finishSounds = resolve; });
+    const test = setup(false, false, pendingSounds);
+    const pending = test.run();
+    await vi.waitFor(() => expect(test.hydrateMobileVoiceInteractionSounds).toHaveBeenCalledOnce());
+    expect(test.takePrewarmedMobileVoiceAsr).not.toHaveBeenCalled();
+    test.startupSeq.current += 1;
+    finishSounds();
+    await pending;
+    expect(test.takePrewarmedMobileVoiceAsr).not.toHaveBeenCalled();
+    expect(test.createController).not.toHaveBeenCalled();
   });
 
   it('waits for interaction sound hydration before building the controller', async () => {

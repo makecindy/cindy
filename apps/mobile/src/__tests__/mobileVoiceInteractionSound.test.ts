@@ -531,12 +531,18 @@ describe('mobileVoiceInteractionSound', () => {
     const cancelledRead = delayStorageRead(savedKey);
     const hydratingCancelled = store.hydrateMobileVoiceInteractionSounds();
     await cancelledRead.started;
+    const asr = makeFakeAsr();
+    const start = vi.spyOn(asr, 'start');
+    const stop = vi.spyOn(asr, 'stop');
+    mockCreateAsrProvider.mockReturnValueOnce(asr);
     const cancelledStart = driver.start({ update: vi.fn(), dismiss: vi.fn() }, () => new Promise(() => undefined));
-    await Promise.resolve();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
     expect(await driver.finish('cancel')).toEqual({ kind: 'cancelled' });
+    expect(stop).toHaveBeenCalledOnce();
     cancelledRead.release();
     await hydratingCancelled;
     expect(await cancelledStart).toBeNull();
+    expect(stop).toHaveBeenCalledOnce();
     expect(mockCreateController).toHaveBeenCalledTimes(1);
   });
 
