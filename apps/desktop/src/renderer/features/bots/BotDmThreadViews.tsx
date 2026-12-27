@@ -123,7 +123,10 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
     if (!isWindowShown() || !document.hasFocus()) return;
     const key = botDmThreadReadKey(threadSessionId);
     markBotRead(key, at);
-    if (at > 0 && Number.isFinite(at) && at >= (latestReply.current ?? 0) && at >= (getBotLastReadAt(key) ?? 0)
+    const latest = latestReply.current;
+    if (at > 0 && Number.isFinite(at)
+      && typeof latest === 'number' && Number.isFinite(latest) && latest > 0
+      && at >= latest && at >= (getBotLastReadAt(key) ?? 0)
       && getSessionAttentionKind(threadSessionId) === 'done') {
       clearSessionAttention(threadSessionId, { intent: 'passive', dismissReadCompletions: true });
     }

@@ -209,6 +209,90 @@ describe('private topic read positions', () => {
     view.unmount();
   });
 
+  it.each(['inline', 'sidebar'])('keeps done and Windows notifications when the %s summary arrives after an older cached read', async entry => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const pendingList = Promise.withResolvers<Array<{ rootClientId: string; sessionId: string; lastAssistantAt: number | null; replyCount: number }>>();
+    const thread = { rootClientId: 'c1', sessionId: 'thread-1', lastAssistantAt: 200, replyCount: 2 };
+    h.list.mockReturnValueOnce(pendingList.promise).mockResolvedValue([thread]);
+    addSessionAttention(thread.sessionId);
+    const view = render(entry === 'sidebar' ? sidebar(true) :
+      <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+        <OpenThreadButton rootClientId="c1" />
+      </BotDmThreadHost>);
+    if (entry === 'inline') fireEvent.click(screen.getByText('open topic'));
+    await screen.findByText('bots.groupChat.server.replies');
+    h.clearAttention.mockClear();
+
+    act(() => h.readThrough!(150));
+    expect(getBotLastReadAtMap()).toEqual({ 'thread:thread-1': 150 });
+    expect(isBotDmThreadUnread(thread)).toBe(true);
+    expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+
+    await act(async () => pendingList.resolve([thread]));
+    await screen.findByText('bots.groupChat.server.replyCount');
+
+    act(() => h.readThrough!(150));
+    expect(getSessionAttentionKind(thread.sessionId)).toBe('done');
+    expect(h.clearAttention).not.toHaveBeenCalled();
+
+    act(() => h.readThrough!(200));
+    expect(isBotDmThreadUnread(thread)).toBe(false);
+    expect(getSessionAttentionKind(thread.sessionId)).toBeUndefined();
+    expect(h.clearAttention).toHaveBeenCalledWith(thread.sessionId, 'passive', undefined, { dismissReadCompletions: true });
+    view.unmount();
+  });
+
+  it('keeps done and Windows notifications when an inline historical topic has no summary or lastAssistantAt is null', async () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const historicalId = 'historical-topic';
+    try {
+      const topic = (id: string, rootSessionId: string) => ({ id, title: id, role: 'thread', status: 'active', updatedAt: 1000,
+        threadRoot: { rootSessionId, rootClientId: 'old-message' } });
+      h.snapshots.set('previous', { messages: [] });
+      h.profiles = [{ id: 'bot', sessions: [topic(historicalId, 'previous')] }] as unknown as typeof h.profiles;
+      h.getProfile.mockResolvedValue(h.profiles[0]);
+      h.list.mockResolvedValue([{ rootClientId: 'old-message', sessionId: historicalId, lastAssistantAt: 200, replyCount: 2 }]);
+      markBotRead(botDmThreadReadKey(historicalId), 100);
+      addSessionAttention(historicalId);
+      function HeaderAction() {
+        const topics = useBotDmThreads();
+        return <button type="button" onClick={topics?.toggleIndex}>Topics</button>;
+      }
+      const view = render(<RightSidebarHostProvider value={null}>
+        <BotDmThreadHost enabled bot={{ id: 'bot', name: 'Cindy' }} rootSessionId="chat" mentions={[]}>
+          <HeaderAction />
+        </BotDmThreadHost>
+      </RightSidebarHostProvider>);
+      fireEvent.click(screen.getByText('Topics'));
+      fireEvent.click(await screen.findByText(historicalId));
+      await waitFor(() => expect(view.container.querySelector(`[data-thread-session="${historicalId}"]`)).not.toBeNull());
+      h.clearAttention.mockClear();
+
+      act(() => h.readThrough!(150));
+      expect(getBotLastReadAtMap()[botDmThreadReadKey(historicalId)]).toBe(150);
+      expect(isBotDmThreadUnread({ sessionId: historicalId, lastAssistantAt: 200 })).toBe(true);
+      expect(getSessionAttentionKind(historicalId)).toBe('done');
+      expect(h.clearAttention).not.toHaveBeenCalled();
+      view.unmount();
+
+      addSessionAttention('thread-1');
+      const nullView = render(
+        <BotDmThreadPanel embedded visible bot={{ id: 'bot', name: 'Cindy' }}
+          rootSessionId="chat" rootClientId="c1" state={{ kind: 'ready', sessionId: 'thread-1' }}
+          lastAssistantAt={null} mentions={[]} onClose={vi.fn()} onRetry={vi.fn()} />,
+      );
+      h.clearAttention.mockClear();
+      act(() => h.readThrough!(150));
+      expect(getBotLastReadAtMap()[botDmThreadReadKey('thread-1')]).toBe(150);
+      expect(getSessionAttentionKind('thread-1')).toBe('done');
+      expect(h.clearAttention).not.toHaveBeenCalled();
+      nullView.unmount();
+    } finally {
+      clearSessionAttention(historicalId);
+    }
+  });
+
   it('suspends reads during a reply jump and does not replay it when the panel returns', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     const panel = (visible: boolean, focusNonce?: number) =>
