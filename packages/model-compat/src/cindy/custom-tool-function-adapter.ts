@@ -416,11 +416,16 @@ class CustomToolResponseTransform extends Transform {
   }
 }
 
-function adaptHistoryItem(item: unknown, calls: ReadonlyMap<string, string>, lowerNamespaces: boolean) {
-  if (!isObject(item) || typeof item.call_id !== 'string') return item;
-  const functionName = calls.get(item.call_id);
-  if (!functionName) return item;
+function adaptHistoryItem(
+  item: unknown,
+  callIds: Pick<ReadonlySet<string>, 'has'>,
+  lowerNamespaces: boolean,
+  nameForCall: (item: Record<string, unknown>, callId: string) => string | undefined,
+) {
+  if (!isObject(item) || typeof item.call_id !== 'string' || !callIds.has(item.call_id)) return item;
   if (item.type === 'custom_tool_call') {
+    const functionName = nameForCall(item, item.call_id);
+    if (!functionName) return item;
     const next: Record<string, unknown> = {
       ...adaptItemId(item), type: 'function_call', name: functionName,
       arguments: JSON.stringify({ input: stringifyInput(item.input) }),
@@ -437,15 +442,21 @@ function adaptHistoryItem(item: unknown, calls: ReadonlyMap<string, string>, low
 export function adaptUndeclaredCustomToolHistory(body: unknown, lowerNamespaces: boolean): unknown {
   if (!isObject(body) || !Array.isArray(body.input)
     || (body.tools != null && (!Array.isArray(body.tools) || body.tools.length))) return body;
-  const calls = new Map<string, string>();
+  const callIds = new Set<string>();
   for (const item of body.input) {
     if (!isObject(item)) continue;
     if (item.type === 'additional_tools' && Array.isArray(item.tools) && item.tools.length) return body;
     if (item.type !== 'custom_tool_call' || typeof item.call_id !== 'string' || !item.call_id
       || typeof item.name !== 'string' || !item.name) continue;
-    calls.set(item.call_id, lowerNamespaces ? routedCustomToolWireName(item)! : item.name);
+    callIds.add(item.call_id);
   }
-  return calls.size ? { ...body, input: body.input.map(item => adaptHistoryItem(item, calls, lowerNamespaces)) } : body;
+  if (!callIds.size) return body;
+  return {
+    ...body,
+    input: body.input.map(item => adaptHistoryItem(item, callIds, lowerNamespaces, call =>
+      lowerNamespaces ? routedCustomToolWireName(call) : (typeof call.name === 'string' ? call.name : undefined),
+    )),
+  };
 }
 
 export interface ResponsesCustomToolFunctionAdapter {
@@ -508,7 +519,9 @@ export function createResponsesCustomToolFunctionAdapter(
           }
         }
       }
-      const input = Array.isArray(body.input) ? body.input.map(item => adaptHistoryItem(item, calls, true)) : body.input;
+      const input = Array.isArray(body.input)
+        ? body.input.map(item => adaptHistoryItem(item, calls, true, (_, callId) => calls.get(callId)))
+        : body.input;
       let toolChoice = body.tool_choice;
       if (isObject(toolChoice) && toolChoice.type === 'custom' && typeof toolChoice.name === 'string') {
         const name = functionNames.get(toolChoice.name);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createCodexResponsesCompatibilityAdapter, prepareResponsesCompatibility } from '../index';
+import { createCodexResponsesCompatibilityAdapter, normalizeRepeatedResponseToolCallIds, prepareResponsesCompatibility } from '../index';
 
 const input = [
   { type: 'custom_tool_call', name: 'exec', id: 'ctc_1', call_id: 'one', input: 'text("你好")' },
@@ -15,13 +15,13 @@ describe('Codex history on turns without tools', () => {
     const original = structuredClone(request);
     const adapter = createCodexResponsesCompatibilityAdapter();
     const result = adapter.adaptRequest(request, 1, undefined, false, { customTools: 'functions' }) ?? request;
-    expect(result).toEqual({ ...request, input: [
+    expect(JSON.stringify(result)).toBe(JSON.stringify({ ...request, input: [
       { type: 'function_call', name: 'exec', id: 'fc_1', call_id: 'one', arguments: JSON.stringify({ input: 'text("你好")' }) },
       { type: 'function_call', name: 'apply_patch', id: 'fc_2', call_id: 'two', arguments: '{"input":"patch"}' },
       { type: 'function_call_output', id: 'fco_2', call_id: 'two', output: 'saved' },
       { type: 'function_call_output', id: 'fco_1', call_id: 'one', output: 'ok' },
       input[4],
-    ] });
+    ] }));
     expect(request).toEqual(original);
     expect(adapter.createResponseTransform(1, { contentType: 'application/json', contentEncoding: '' })).toBeNull();
   });
@@ -47,6 +47,34 @@ describe('Codex history on turns without tools', () => {
       { type: 'function_call', ...identity, arguments: '{"input":"data"}', call_id: 'edit' },
       { ...output, type: 'function_call_output' },
     ] });
+  });
+
+  it.each(['native', 'functions'] as const)('preserves names across repeated IDs with %s namespaces', namespaceTools => {
+    const repeated = { input: [
+      { ...input[0], namespace: 'test', call_id: 'call_0' },
+      { ...input[3], call_id: 'call_0' },
+      { ...input[1], namespace: 'files', call_id: 'call_0' },
+      { ...input[2], call_id: 'call_0' },
+    ] };
+    const policy = { namespaceTools, customTools: 'functions' } as const;
+    const adapted = prepareResponsesCompatibility(repeated, policy).body as Record<string, unknown>;
+    const names = namespaceTools === 'functions' ? ['test__exec', 'files__apply_patch'] : ['exec', 'apply_patch'];
+    expect(adapted.input).toMatchObject([
+      { type: 'function_call', name: names[0], call_id: 'call_0', arguments: JSON.stringify({ input: input[0].input }) },
+      { type: 'function_call_output', call_id: 'call_0', output: 'ok' },
+      { type: 'function_call', name: names[1], call_id: 'call_0', arguments: '{"input":"patch"}' },
+      { type: 'function_call_output', call_id: 'call_0', output: 'saved' },
+    ]);
+    const normalizedBefore = normalizeRepeatedResponseToolCallIds(repeated);
+    const normalizedAfter = normalizeRepeatedResponseToolCallIds(adapted);
+    expect(normalizedBefore).not.toBeNull();
+    expect(normalizedAfter?.input).toMatchObject([
+      { name: names[0], call_id: 'call_0' },
+      { call_id: 'call_0', output: 'ok' },
+      { name: names[1], call_id: 'call_0__cindy_dup_2' },
+      { call_id: 'call_0__cindy_dup_2', output: 'saved' },
+    ]);
+    expect(normalizedAfter).toEqual(prepareResponsesCompatibility(normalizedBefore, policy).body);
   });
 
   it('leaves prior undeclared calls alone when tools are provided inside the input', () => {
