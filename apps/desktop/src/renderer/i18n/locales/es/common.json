@@ -20844,6 +20844,7 @@
       "attachmentSourceUnavailable": "Hay un archivo adjunto que ya no está disponible",
       "attachmentSourceUnavailableRecovery": "Quita el archivo adjunto o vuelve a añadirlo antes de enviar el mensaje.",
       "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió.",
+      "checkoutMissingObject": "Git no puede leer un objeto necesario para el checkout. Descarga los objetos que faltan en el repositorio local e inténtalo de nuevo.",
       "workdirMissingQueuedRecovery": "Tu mensaje sigue guardado. Restaura el directorio y selecciona «Reintentar» para enviarlo tal cual, o inicia una nueva tarea para continuar.",
       "workdirMissingRecovery": "Restaura el directorio antes de reintentar o inicia una nueva tarea para continuar.",
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",

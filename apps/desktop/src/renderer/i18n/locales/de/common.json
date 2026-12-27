@@ -20614,6 +20614,7 @@
       "attachmentSourceUnavailable": "Ein Anhang ist nicht mehr verfügbar",
       "attachmentSourceUnavailableRecovery": "Entferne den Anhang oder füge ihn erneut hinzu und sende dann die Nachricht.",
       "workdirMissing": "Das Arbeitsverzeichnis dieser Aufgabe existiert nicht mehr, daher wurde deine Nachricht nicht gesendet.",
+      "checkoutMissingObject": "Git kann ein für den Checkout benötigtes Objekt nicht lesen. Lade die fehlenden Objekte ins lokale Repository und versuche es erneut.",
       "workdirMissingQueuedRecovery": "Deine Nachricht bleibt erhalten. Stelle das Verzeichnis wieder her und wähle „Erneut versuchen“, um sie unverändert zu senden, oder starte eine neue Aufgabe.",
       "workdirMissingRecovery": "Stelle das Verzeichnis vor einem neuen Versuch wieder her oder starte eine neue Aufgabe.",
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",

@@ -20649,6 +20649,7 @@
       "attachmentSourceUnavailable": "An attachment is no longer available",
       "attachmentSourceUnavailableRecovery": "Remove or re-add the attachment, then send the message.",
       "workdirMissing": "This session’s working directory no longer exists, so your message was not sent.",
+      "checkoutMissingObject": "Git can’t read an object needed for checkout. Fetch the missing objects into your local repository and try again.",
       "workdirMissingQueuedRecovery": "Your message is still saved. Restore the directory, then select Retry to send it as is, or start a new session to continue.",
       "workdirMissingRecovery": "Restore the directory before retrying, or start a new session to continue.",
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",

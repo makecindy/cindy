@@ -20502,6 +20502,7 @@
       "attachmentSourceUnavailable": "有附件已不可用",
       "attachmentSourceUnavailableRecovery": "移除此件或重加，而後遣訊。",
       "workdirMissing": "此差事之工作目錄已亡，此信未發。",
+      "checkoutMissingObject": "Git 未能讀取簽出所需之物件，請補全本機儲存庫後再試",
       "workdirMissingQueuedRecovery": "原訊尚存。復原目錄後點「再試」可依原樣遣發，亦可另開新差事以續之。",
       "workdirMissingRecovery": "復原目錄後再試，或另開新差事以續之。",
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",

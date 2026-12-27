@@ -949,6 +949,9 @@ export function ErrorBanner({
         displayError = t(hasInvalidMcpTransport || hasMissingResumeProvider
           ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
+      } else if (!localizedReasonError && preconditionMessage?.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim()
+        === '工作区检出未完成，已停止本轮任务。Git 无法读取检出所需的对象，请先补全本地仓库再重试。如果使用了部分克隆，请确认目标分支的文件内容已下载到本地') {
+        displayError = t('chat.errorBanner.checkoutMissingObject');
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
           ? 'chat.errorBanner.messageNotSent'
