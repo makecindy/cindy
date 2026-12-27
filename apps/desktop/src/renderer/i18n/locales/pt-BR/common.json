@@ -29038,6 +29038,7 @@
     "invalidCspDomain": "A prévia foi bloqueada porque a política de segurança de conteúdo do aplicativo inclui um domínio inválido.",
     "pluginCspRejected": "A página solicitou um domínio não declarado e foi bloqueada.",
     "openOnPluginComputer": "Abra esta página no computador que está executando este plugin.",
+    "remoteDeviceUnsupported": "Ainda não é possível abrir aqui.",
     "filesOnExecutionComputer": "Ver o conteúdo do arquivo no computador de execução",
     "awaitingApproval": "Aguardando sua aprovação",
     "pendingApprovals": "{{count}} aprovações pendentes",

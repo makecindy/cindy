@@ -28612,6 +28612,7 @@
     "invalidCspDomain": "Aplikasi mendeklarasikan domain yang tidak valid dalam kebijakan keamanan kontennya. Pratinjau diblokir.",
     "pluginCspRejected": "Halaman meminta domain yang tidak dideklarasikan dan diblokir.",
     "openOnPluginComputer": "Buka halaman ini di komputer yang menjalankan plugin ini.",
+    "remoteDeviceUnsupported": "Belum bisa dibuka di sini.",
     "filesOnExecutionComputer": "Lihat isi berkas di komputer eksekutor",
     "awaitingApproval": "Menunggu persetujuanmu",
     "pendingApprovals": "{{count}} menunggu persetujuan",
