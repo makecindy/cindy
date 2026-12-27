@@ -1,4 +1,3 @@
-import { UPSTREAM_REJECTION_CODES } from '../../../desktop/src/main/cindy-brain/ghostOauthBroker.js';
 import type { createHostServerApi } from '../server-api.js';
 import type { PluginAccountPorts } from './authorization.js';
 
@@ -8,7 +7,7 @@ export function createHostPluginAccountPost(options: {
 }): PluginAccountPorts['post'] {
   return (service, route, body, allowedErrorCodes) => options.request(route, {
     method: 'POST', body, timeoutMs: 15_000, redactErrorDetails: true,
-    allowedRedactedErrorCodes: [...UPSTREAM_REJECTION_CODES, ...(allowedErrorCodes ?? [])],
+    allowedRedactedErrorCodes: allowedErrorCodes,
     baseUrl: () => {
       const value = options.endpoint(service);
       if (!value) throw new Error('Plugin authorization service endpoint is unavailable');

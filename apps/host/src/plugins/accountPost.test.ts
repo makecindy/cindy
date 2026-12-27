@@ -17,7 +17,7 @@ import { createHostPluginAuthorization } from './authorization.js';
 type AuthorizationOptions = Parameters<typeof createHostPluginAuthorization>[0];
 type OauthDecl = Parameters<ReturnType<typeof createHostPluginAuthorization>['oauth']['getFreshAccessToken']>[2];
 
-async function refreshThroughHost(t: TestContext, slug: string, status: number, code: string) {
+async function hostAuthorization(t: TestContext, slug: string, status: number, code: string) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-account-post-'));
   t.after(() => fs.rm(profile, { recursive: true, force: true }));
   configureUserDataDir(profile);
@@ -58,6 +58,11 @@ async function refreshThroughHost(t: TestContext, slug: string, status: number, 
         token: () => 'synthetic-session', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' }) }) },
     publish() {}, signal: new AbortController().signal,
   });
+  return { authorization, decl, records, routes };
+}
+
+async function refreshThroughHost(t: TestContext, slug: string, status: number, code: string) {
+  const { authorization, decl, records, routes } = await hostAuthorization(t, slug, status, code);
   const result = await authorization.oauth.getFreshAccessToken('target', 'account', decl);
   assert.deepEqual(routes, [`/api/integrations/${slug}/oauth/refresh`], JSON.stringify(result));
   return { result, records, account: authorization.oauth.listAccounts('target', 'account', decl)[0]?.status };
@@ -86,4 +91,13 @@ test('an unlisted broker error code stays hidden and keeps the Host plugin sign-
   assert.equal(result.ok === false && result.error, 'REFRESH_FAILED');
   assert.doesNotMatch(JSON.stringify(result), /EXAMPLE_INTERNAL_CODE|synthetic upstream detail/);
   assert.equal(account, 'connected');
+});
+
+test('sign-in rejection codes stay hidden on the Host plugin identity endpoint', async t => {
+  const { authorization, routes } = await hostAuthorization(t, 'slack', 401, 'SLACK_OAUTH_FAILED');
+  await assert.rejects(authorization.connectionTokens.getToken({ membershipId: 'member', audience: 'org:plugin-a' }), error => {
+    assert.doesNotMatch(`${String(error)} ${JSON.stringify(error)}`, /SLACK_OAUTH_FAILED|synthetic upstream detail/);
+    return true;
+  });
+  assert.deepEqual(routes, ['/api/auth/connections/token']);
 });
