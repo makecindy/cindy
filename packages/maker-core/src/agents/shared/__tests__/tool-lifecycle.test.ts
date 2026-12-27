@@ -189,4 +189,42 @@ describe('compactModelRequestForPlugin & rehydrateModelRequestPayload', () => {
     expect(restored.messages[1].content).toBe(repeated);
     expect(restored.messages[2].content).toBe(distinct);
   });
+
+  it('measures pre-compaction UTF-8 bytes for multibyte text and inline base64 tool_result images', () => {
+    const multibyteReq = {
+      model: 'claude-sonnet',
+      messages: [{ role: 'user', content: '中文多字节测试🚀'.repeat(120) }],
+    };
+    const multibyteJson = JSON.stringify(multibyteReq);
+    const multibyteCompacted = compactModelRequestForPlugin(multibyteReq, nextToken, MODEL_REQUEST_PAYLOAD_LIMIT);
+    expect(multibyteCompacted.retained).toBeUndefined();
+    expect(multibyteCompacted.requestBytes).toBe(Buffer.byteLength(multibyteJson, 'utf8'));
+    expect(multibyteCompacted.requestBytes).toBeGreaterThan(multibyteJson.length);
+
+    const imageA = 'A'.repeat(650_000);
+    const imageB = 'B'.repeat(650_000);
+    const imageReq = {
+      model: 'claude-sonnet',
+      messages: [{
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'img-1',
+            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: imageA } }],
+          },
+          {
+            type: 'tool_result',
+            tool_use_id: 'img-2',
+            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: imageB } }],
+          },
+        ],
+      }],
+    };
+    const expectedBytes = Buffer.byteLength(JSON.stringify(imageReq), 'utf8');
+    const compacted = compactModelRequestForPlugin(imageReq, nextToken, MODEL_REQUEST_PAYLOAD_LIMIT);
+    expect(compacted.retained).toHaveLength(2);
+    expect(compacted.requestBytes).toBe(expectedBytes);
+    expect(JSON.stringify(compacted.request).length).toBeLessThan(expectedBytes / 10);
+  });
 });

@@ -5,7 +5,7 @@ import type { RuntimePluginPoint, RuntimePluginSettings, RuntimePluginTarget } f
 import { parseRuntimePluginSettings } from '../../../shared/pluginRuntime.js';
 import { MODEL_REQUEST_CONTROL } from '@cindy/maker-core';
 import { createModelRequestIdentity } from '@cindy/maker-core/tool-lifecycle';
-import { createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
+import { createCompanionPiModelRequestControlResolver, createTaskRuntimePlugins } from '../../maker-ipc/runtimePlugins.js';
 import { createModelRequestPayloadRunner, createRuntimeModelRequestProxyPolicy } from '../../maker-ipc/runtimeModelRequestCore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -1442,6 +1442,185 @@ describe('task runtime plugin control', () => {
       undefined, undefined, undefined, { taskSelectionOnly: true })).toBeUndefined();
     expect(readData).not.toHaveBeenCalled();
     expect(screen).not.toHaveBeenCalled();
+  });
+
+  it('delivers pre-compaction UTF-8 requestBytes and updates or clears them after transform', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'cindy-req-bytes-'));
+    const retention = createToolResultRetention();
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [
+        { pluginId: 'folder', onFailure: 'allow' },
+        { pluginId: 'guard', onFailure: 'block' },
+      ],
+    };
+    const observed: Array<{ pluginId: string; requestBytes?: number }> = [];
+    const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(async (_point, data, target) => {
+      const payload = data as { request?: Record<string, unknown>; requestBytes?: number };
+      observed.push({ pluginId: target.pluginId, requestBytes: payload.requestBytes });
+      if (target.pluginId === 'folder' && payload.request) {
+        return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { model: 'm1', messages: [{ role: 'user', content: 'shrunk' }] } };
+      }
+      return { action: 'allow' };
+    });
+    const control = createRuntimePluginControl({ readSettings: () => settings, captureOwner: () => () => true, screen });
+    const runner = createModelRequestPayloadRunner({
+      control: () => control, readSettings: () => settings, retention, rootDir, readOwnerId: () => 'owner',
+    });
+    try {
+      const largeImageReq = {
+        model: 'm1',
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: '包含中文和图片' },
+            { type: 'tool_result', content: [{ type: 'image', data: 'I'.repeat(1_200_000) }] },
+          ],
+        }],
+      };
+      const expectedBefore = Buffer.byteLength(JSON.stringify(largeImageReq), 'utf8');
+      const expectedAfter = Buffer.byteLength(JSON.stringify({ model: 'm1', messages: [{ role: 'user', content: 'shrunk' }] }), 'utf8');
+      await runner.runPayload({
+        sessionId: 'task',
+        route: { agentKind: 'cc', providerId: 'p', model: 'm1' },
+        request: largeImageReq,
+      });
+      expect(observed).toEqual([
+        { pluginId: 'folder', requestBytes: expectedBefore },
+        { pluginId: 'guard', requestBytes: expectedAfter },
+      ]);
+
+      observed.length = 0;
+      await runner.runPayload({
+        sessionId: 'task',
+        route: { agentKind: 'pi', providerId: 'p', model: 'm1' },
+        request: { model: 'm1', input: '__cindy_retained__:0123456789abcdef' },
+        requestBytes: 1_500_000,
+        preRetained: [{ token: '0123456789abcdef', chars: 1_499_900, preview: 'I' }],
+      });
+      expect(observed).toEqual([
+        { pluginId: 'folder', requestBytes: 1_500_000 },
+        { pluginId: 'guard', requestBytes: undefined },
+      ]);
+
+      observed.length = 0;
+      await runner.runPayload({
+        sessionId: 'task',
+        route: { agentKind: 'pi', providerId: 'p', model: 'm1' },
+        request: { model: 'm1', input: '__cindy_retained__:0123456789abcdef' },
+        requestBytes: -1,
+        preRetained: [{ token: '0123456789abcdef', chars: 100, preview: 'x' }],
+      });
+      expect(observed[0]).toEqual({ pluginId: 'folder', requestBytes: undefined });
+    } finally {
+      retention.dropSession('task');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves direct Pi companion payload control while preserving companion-only and task-picked boundaries', async () => {
+    let hasCompanion = false;
+    let granted = true;
+    let taskSettings: RuntimePluginSettings | undefined;
+    const limitBytes = 1_000_000;
+    const defaultSettings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'default-only', onFailure: 'skip-optimization' }],
+    };
+    const seenPlugins: string[] = [];
+    const seenBytes: Array<number | undefined> = [];
+    let verdictMode: 'allow' | 'block' | 'skip' | 'transform' | 'failure' = 'transform';
+    const screen = vi.fn<Parameters<typeof createRuntimePluginControl>[0]['screen']>(async (_point, data, target) => {
+      const payload = data as { requestBytes?: number };
+      seenPlugins.push(target.pluginId);
+      seenBytes.push(payload.requestBytes);
+      if (verdictMode === 'failure') {
+        return { action: 'block', ghostId: target.pluginId, ghostName: 'Guard', reason: 'timeout', failure: true };
+      }
+      if ((payload.requestBytes ?? 0) > limitBytes) {
+        if (verdictMode === 'transform') {
+          return { action: 'transform', ghostId: target.pluginId, ghostName: 'Guard', request: { model: 'm1', input: 'trimmed' } };
+        }
+        if (verdictMode === 'block' || verdictMode === 'skip') {
+          return { action: verdictMode, ghostId: target.pluginId, ghostName: 'Guard', reason: 'payload exceeds limit', failure: false };
+        }
+      }
+      return { action: 'allow' };
+    });
+    const control = createRuntimePluginControl({
+      readSettings: () => taskSettings ?? defaultSettings,
+      readTaskSettings: () => taskSettings,
+      captureOwner: () => () => true,
+      screen,
+    });
+    const readCompanionPayloadTargets = vi.fn(async (sessionId: string) => sessionId === 'bot-main' ? [{
+      pluginId: 'context-guard',
+      onFailure: 'allow' as const,
+      payloadScope: {
+        grant: 'grant-1',
+        isConversationCurrent: async () => true,
+        isGrantCurrent: () => granted,
+      },
+    }] : []);
+    const resolve = createCompanionPiModelRequestControlResolver({
+      control: () => control,
+      readTaskSettings: () => taskSettings,
+      hasCompanionPayloadPlugins: () => hasCompanion,
+      readCompanionPayloadTargets,
+      changed: vi.fn(),
+    });
+
+    expect(resolve('bot-main')).toBeUndefined();
+    expect(readCompanionPayloadTargets).not.toHaveBeenCalled();
+
+    hasCompanion = true;
+    await expect(resolve('unrelated-im')).resolves.toBeUndefined();
+
+    const handler = await resolve('bot-main');
+    expect(handler).toBeTypeOf('function');
+    await expect(handler!({ phase: 'select', providerId: 'p', model: 'm1' })).resolves.toEqual({});
+    expect(screen).not.toHaveBeenCalled();
+
+    const oversized = { model: 'm1', input: '__cindy_retained__:0123456789abcdef' };
+    const oversizedBytes = limitBytes + 250_000;
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+      retained: [{ token: '0123456789abcdef', chars: oversizedBytes, preview: 'img' }],
+    })).resolves.toEqual({ request: { model: 'm1', input: 'trimmed' } });
+    expect(seenPlugins).toEqual(['context-guard']);
+    expect(seenBytes).toEqual([oversizedBytes]);
+
+    verdictMode = 'block';
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+    })).resolves.toEqual({ request: oversized });
+
+    verdictMode = 'skip';
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+    })).resolves.toEqual({ request: oversized });
+
+    granted = false;
+    verdictMode = 'transform';
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+    })).resolves.toEqual({ request: oversized });
+
+    granted = true;
+    taskSettings = { 'will-model-request': [{ pluginId: 'context-guard', onFailure: 'block' }] };
+    verdictMode = 'block';
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+    })).rejects.toMatchObject({ action: 'block', pluginId: 'context-guard', failure: false });
+
+    verdictMode = 'skip';
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: oversized, requestBytes: oversizedBytes,
+    })).resolves.toEqual({ skip: true });
+
+    const withinLimit = { model: 'm1', messages: [{ role: 'user', content: '重试请求，已移除大图' }] };
+    const withinBytes = Buffer.byteLength(JSON.stringify(withinLimit), 'utf8');
+    await expect(handler!({
+      phase: 'payload', providerId: 'p', model: 'm1', request: withinLimit, requestBytes: withinBytes,
+    })).resolves.toEqual({ request: withinLimit });
   });
 
 });
