@@ -16738,6 +16738,7 @@
       "permissionDenied": "没有权限读取或保存此项，修复权限后可重试。",
       "setupDeferred": "可在伙伴对话中继续登录与验证。",
       "automationInvalid": "自动化定义无法转换，尚未创建。",
+      "backgroundServiceUnsupported": "后台服务模式下暂不支持从其他应用导入伙伴",
       "itemFailed": "此项未完成，可重试或查看导入详情。",
       "chatPartial": "伙伴已创建，但部分资料未完整保存。以下项目仍需处理；其他内容和对话可以正常使用。",
       "imBotOwnerMissing": "没找到绑定用户的 ID，请到伙伴的「消息平台」页把这个机器人连上。",

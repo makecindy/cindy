@@ -78,6 +78,17 @@ describe('useProviders', () => {
     Object.assign(window, { electronAPI: { maker: { onProvidersChanged: mocks.onProvidersChanged } } });
   });
 
+  it('returns the same empty lists on every render until the catalog arrives', () => {
+    mocks.cachedOwnerId = 'another-owner';
+    const hook = renderHook(() => useProviders());
+    const first = hook.result.current;
+    hook.rerender();
+
+    expect(first.loading).toBe(true);
+    expect(hook.result.current.providers).toBe(first.providers);
+    expect(hook.result.current.providerOrder).toBe(first.providerOrder);
+  });
+
   it('awaits the atomic providers and capabilities snapshot refresh', async () => {
     const { result } = renderHook(() => useProviders());
 
