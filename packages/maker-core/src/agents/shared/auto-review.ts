@@ -872,9 +872,6 @@ export function isProtectedSystemPath(rawTarget: string): boolean {
 
 const RG_EXECUTABLE_OPTIONS = /(?:^|\s)--(?:pre|pager|hostname-bin)$/;
 
-const KEPT_VALUE_MARK = '\u0000';
-const KEPT_VALUE = new RegExp(`${KEPT_VALUE_MARK}(\\d+)${KEPT_VALUE_MARK}`, 'g');
-
 function stripDataLiterals(command: string): string {
   const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
   const EXECUTABLE_INSIDE_QUOTES = /\$|`|<\(|>\(/;
@@ -883,16 +880,13 @@ function stripDataLiterals(command: string): string {
       ? `${prefix}${literal}`
       : `${prefix}DATA`
   );
-  const keptValues: string[] = [];
-  const masked = command
+  return command
     .replace(
       new RegExp(String.raw`(^|[\s;&|(])([A-Za-z_]\w*)=(${QUOTED})`, 'g'),
       (_m, sep: string, name: string, literal: string) => {
-        if (ENV_EXECUTION_NAME.test(name)) {
-          return `${sep}${name}=${KEPT_VALUE_MARK}${keptValues.push(literal) - 1}${KEPT_VALUE_MARK}`;
-        }
         const referenced = new RegExp(String.raw`\$\{?${name}\b`).test(command);
         if (referenced) return `${sep}${name}=${literal}`;
+        if (ENV_EXECUTION_NAME.test(name)) return `${sep}${name}=${literal}`;
         return maskUnlessCredential(`${sep}${name}=`, literal);
       },
     )
@@ -910,7 +904,6 @@ function stripDataLiterals(command: string): string {
           : `${prefix}DATA`
       ),
     );
-  return masked.replace(KEPT_VALUE, (marker, index: string) => keptValues[Number(index)] ?? marker);
 }
 
 type CommandScanPattern = Pick<RegExp, 'test'>;
@@ -957,19 +950,22 @@ const ALWAYS_ASK_PATTERNS: readonly CommandScanPattern[] = [
 
 const ENV_VARS_EXECUTING_THEIR_VALUE = 'LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_[A-Z_]+'
   + '|(?:[A-Z][A-Z0-9_]*)?PAGER|GIT_SSH(?:_COMMAND)?|GIT_PROXY_COMMAND|GIT_ALLOW_PROTOCOL'
-  + '|GIT_PROTOCOL_FROM_USER|GIT_EXTERNAL_DIFF|GIT_CONFIG_(?:GLOBAL|SYSTEM|PARAMETERS|VALUE_\\d+)|BASH_ENV'
-  + '|GIT_(?:COMMON_)?DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_TEST_FSMONITOR|(?:GIT|SSH)_ASKPASS'
+  + '|GIT_PROTOCOL_FROM_USER|GIT_EXTERNAL_DIFF|GIT_CONFIG_(?:GLOBAL|SYSTEM|VALUE_\\d+)|BASH_ENV'
+  + '|PROMPT_COMMAND|PS4|PERL5LIB|PYTHONPATH|PYTHONSTARTUP|PYTHONINSPECT|NODE_OPTIONS'
+  + '|(?:[A-Z][A-Z0-9_]*)?EDITOR|VISUAL'
+  + '|RUBYOPT|PATH';
+const ENV_VARS_REDIRECTING_TOOL_SETTINGS = 'GIT_CONFIG_PARAMETERS|GIT_(?:COMMON_)?DIR|GIT_WORK_TREE|GIT_EXEC_PATH'
+  + '|GIT_TEST_FSMONITOR|(?:GIT|SSH)_ASKPASS'
   + '|HOME|XDG_CONFIG_HOME|HOMEDRIVE|HOMEPATH|USERPROFILE|(?:LOCAL)?APPDATA|(?:Local)?AppData'
   + '|RIPGREP_CONFIG_PATH|CURL_HOME|GH_CONFIG_DIR|DEVELOPER_DIR|SHELL|ZDOTDIR|GCONV_PATH'
   + '|LESS(?:OPEN|KEY(?:IN)?(?:_SYSTEM)?|KEY_CONTENT(?:_SYSTEM)?)?|MORE'
   + '|OPENSSL_(?:CONF(?:_INCLUDE)?|ENGINES|MODULES)'
   + '|MAGICK_(?:HOME|CONFIGURE_PATH|(?:CODER|FILTER)_MODULE_PATH)'
-  + '|PROMPT_COMMAND|PS4|PERL5LIB|NODE_OPTIONS'
-  + '|PYTHON(?:PATH|STARTUP|INSPECT|HOME|USERBASE|PYCACHEPREFIX|WARNINGS)'
-  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR'
-  + '|(?:[A-Z][A-Z0-9_]*)?EDITOR|VISUAL'
-  + '|RUBYOPT|PATH';
-const ENV_EXECUTION_ASSIGNMENT = new RegExp(`(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE})=`);
+  + '|PYTHON(?:HOME|USERBASE|PYCACHEPREFIX|WARNINGS)'
+  + '|TCL_LIBRARY|TCLLIBPATH|TCL\\d+_\\d+_TM_PATH|DOTDIR';
+const ENV_EXECUTION_ASSIGNMENT = new RegExp(
+  `(?:^|[\\s|&;(])(?:${ENV_VARS_EXECUTING_THEIR_VALUE}|${ENV_VARS_REDIRECTING_TOOL_SETTINGS})=`,
+);
 const ENV_EXECUTION_NAME = new RegExp(`^(?:${ENV_VARS_EXECUTING_THEIR_VALUE})$`);
 
 const REVIEW_REQUIRED_PATTERNS: readonly RegExp[] = [
@@ -1380,6 +1376,12 @@ function unwrapCommand(
   const wrapperUnresolved = depth >= MAX_WRAPPER_UNWRAP_DEPTH
     && toks.length > 0 && COMMAND_WRAPPERS.has(executableName(toks[0]));
   return { tokens: toks, cwd, cwdUnknown, inspectionOnly, wrapperUnresolved, writes, writesUnresolved };
+}
+
+function assignsReviewedVariable(rawTokens: readonly string[], commandTokens: readonly string[]): boolean {
+  return rawTokens
+    .slice(0, Math.max(0, rawTokens.length - commandTokens.length))
+    .some((token) => ENV_EXECUTION_ASSIGNMENT.test(token));
 }
 
 function unwrapWrappers(tokens: string[]): string[] {
@@ -3477,6 +3479,7 @@ function classifyShellSegment(
     || (executableName(tokens[0] ?? '') === 'printenv' && !printenvHasVariable);
   if (dumpsFullEnvironment) return 'prompt-each-time';
   if (tokens.length === 0) return 'prompt';
+  if (assignsReviewedVariable(rawTokens, tokens)) return 'prompt';
   if (unwrapped.writesUnresolved
     || unwrapped.writes.some(({ target }) => !isDiscardedWrite(target))) return 'prompt';
   const bin = executableName(tokens[0]);
@@ -5214,6 +5217,7 @@ export function isReadOnlyShellInspectionCommand(
     const unwrapped = unwrapCommand(strippedTokens, trackedCwd, trackedCwdUnknown);
     if (unwrapped.wrapperUnresolved || unwrapped.tokens.length === 0) return false;
     const tokens = unwrapped.tokens;
+    if (assignsReviewedVariable(strippedTokens, tokens)) return false;
     if (tokens.some((t, i) => (i === 0 || t.startsWith('-')) && (BRACE_EXPANSION.test(t) || t.includes("$'")))) {
       return false;
     }

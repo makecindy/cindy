@@ -50,19 +50,37 @@ describe('补全需要审核的环境变量', () => {
     }
   });
 
-  it.each(['HOME', 'PATH', 'SHELL', 'GIT_DIR', 'GIT_PAGER'])('%s 的值带引号时不影响同一命令里其他内容的判断', (name) => {
+  it.each(['HOME', 'SHELL', 'GIT_DIR', 'LESS', 'PYTHONHOME', 'FOO'])('%s 的值带引号时不影响同一命令里其他内容的判断', (name) => {
     for (const value of ["'rg '", '"grep "', "' -m '", '" --body "', "'x'"]) {
       const quote = value[0]!;
       for (const command of [
         `${name}=${value} sudo id # ${quote}`,
-        `${name}=${value} sudo id # $${name} ${quote}`,
         `env ${name}=${value} sudo id # ${quote}`,
         `LANG=C ${name}=${value} sudo id # ${quote}`,
       ]) {
         expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
       }
     }
-    expect(classifyShellCommand(`${name}='sudo id' ls`, roots, opts)).toBe('prompt-each-time');
+  });
+
+  it.each(['PATH', 'GIT_PAGER'])('引号文本里出现 %s 的赋值字样时不影响后面命令的判断', (name) => {
+    for (const command of [
+      `echo --body " ${name}='x"; sudo id # ' "`,
+      `echo -m ' ${name}="x'; sudo id # " '`,
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt-each-time');
+    }
+  });
+
+  it.each(['HOME', 'GIT_DIR', 'LESS', 'PATH'])('引号文本里出现 %s 的赋值字样时仍能识别后面真正的赋值', (name) => {
+    for (const command of [
+      `echo --body " ${name}='x"; ${name}=x ls # ' "`,
+      `echo --body " ${name}='x"; env LANG=C ${name}=x ls # ' "`,
+      `echo --body " ${name}='x"; (${name}=x ls) # ' "`,
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+      expect(isReadOnlyShellInspectionCommand(command, roots, opts), command).toBe(false);
+    }
   });
 
   it('列出全部环境变量的命令带有赋值时仍每次确认', () => {
