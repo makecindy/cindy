@@ -2039,6 +2039,27 @@ describe('Provider pre-send link recovery', () => {
       expect(read()).toBeNull();
     });
 
+    it.each([
+      ['CINDY_UPSTREAM_DISCONNECTED', 'SYNC_PEER_APP_DISCONNECTED'],
+      ['CINDY_APP_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_DAEMON_UPGRADING', 'SYNC_PEER_APP_UPGRADING'],
+      ['CINDY_UPSTREAM_SUPERSEDED', 'SYNC_PEER_APP_SWITCHING'],
+      ['REMOTE_DAEMON_STOPPED', 'SYNC_PEER_APP_SWITCHING'],
+      ['DAEMON_OWNER_UNAVAILABLE', 'SYNC_PEER_APP_SWITCHING'],
+      ['UPSTREAM_INVOKE_TIMEOUT', 'SYNC_PEER_APP_TIMEOUT'],
+    ])('names a computer that answers without its app (%s) and sends the subscription once', async (message, errorCode) => {
+      const client = transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      client.invoke.mockResolvedValue({ ok: false, error: { code: 'IPC_ERROR', message } });
+      vi.mocked(mobileDebugLog).mockClear();
+      const { done } = await subscribe();
+      await act(async () => { await done; });
+      expect(await done).toMatchObject({ message });
+      expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+        expect.objectContaining({ phase: 'subscription', outcome: 'failed', errorCode }));
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(1);
+    });
+
     it('counts the existing resend after a timeout', async () => {
       const client = transport.clients[0];
       const pending = holdSubscribes(client);

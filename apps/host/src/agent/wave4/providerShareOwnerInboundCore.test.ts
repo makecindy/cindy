@@ -252,6 +252,7 @@ function createHarness() {
     bindOwnerProviderRoute: () => ({ release: () => {}, currentProvider: () => 'provider-normal', setProvider: () => {} }),
     ownerModelAllowed: () => true,
     purgeHostedTranscripts: async () => {},
+    checkHostedReserve: async () => 'ok',
     providerAccess: {
       models: async () => ['normal-model'],
       restricted: () => false,
