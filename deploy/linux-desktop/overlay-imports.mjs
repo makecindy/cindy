@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 
+export function uniqueSourceNode(code, file, target, match) {
+  const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+  const hits = [];
+  function visit(node) {
+    if (match(node)) hits.push(node);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.equal(hits.length, 1, `Cloud integration changed: ${file}: ${target}`);
+  return hits[0];
+}
+
 function moduleRequests(code, file) {
   const kind = file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const source = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true, kind);

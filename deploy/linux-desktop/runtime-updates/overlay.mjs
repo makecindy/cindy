@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { addImports } from '../overlay-imports.mjs';
+import ts from 'typescript';
+import { addImports, uniqueSourceNode } from '../overlay-imports.mjs';
 
 const service = 'apps/desktop/src/main/updateService.ts';
 const preload = 'apps/desktop/src/preload/preload.ts';
@@ -34,9 +35,15 @@ export function transformCloudUpdateSource(code, relativePath) {
   } else if (relativePath === preload) {
     code = once(code, '  platform: process.platform,', `  platform: process.platform,\n  cloudUpdatesManaged: process.platform === 'linux' && process.argv.includes('--cindy-cloud-main-window'),`);
   } else if (relativePath === notice) {
-    code = once(code, '  useEffect(() => {\n    const appVersion = window.electronAPI.appVersion;', `  useEffect(() => {\n    if (${hint}) return;\n    const appVersion = window.electronAPI.appVersion;`);
+    const autoFetchGate = /if\s*\(\s*disableAutoFetch\s*\)\s*return\s*;/g;
+    assert.equal(code.match(autoFetchGate)?.length, 1, 'Cloud update integration changed: disableAutoFetch');
+    code = code.replace(autoFetchGate, `if (disableAutoFetch || ${hint}) return;`);
   } else if (relativePath === about) {
-    code = once(code, '        <AutoUpdateToggleRow />\n', `        {!(${hint}) && <AutoUpdateToggleRow />}\n`);
+    const tag = uniqueSourceNode(code, relativePath, 'AutoUpdateToggleRow', node =>
+      (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
+      && ts.isIdentifier(node.tagName) && node.tagName.text === 'AutoUpdateToggleRow');
+    const row = ts.isJsxOpeningElement(tag) ? tag.parent : tag;
+    code = code.slice(0, row.getStart()) + `{!(${hint}) && ${row.getText()}}` + code.slice(row.end);
   } else if (relativePath === aboutSearch) {
     code = once(code,
       '  entries: Object.values(aboutSettings),',

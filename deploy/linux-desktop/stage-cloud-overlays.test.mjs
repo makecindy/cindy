@@ -33,8 +33,22 @@ test('every overlay and packaging anchor matches the client source', { skip: !so
   const { status, stderr, root, recipe } = await stage(t);
   assert.equal(status, 0, stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, manifest), 'utf8')).version, '1.2.3-cloud.4');
-  assert.ok(fs.readFileSync(path.join(root, forge), 'utf8').includes(`return ${JSON.stringify(commit)};`));
+  const config = fs.readFileSync(path.join(root, forge), 'utf8');
+  assert.ok(config.includes(`return ${JSON.stringify(commit)};`));
+  assert.match(config, /concurrent: false,/);
+  assert.match(config, /electronZipDir: '\/workspace'/);
+  assert.match(config, /nativeCache\.clearMetadata\(buildPath\);\s*const rebuildResult = await rebuildOrRestoreBetterSqlite3\(/);
+  assert.match(config, /electronRebuild\(\{ \.\.\.options, force: false, useCache: true, cachePath: '\/workspace\/native-cache\/rebuild'/);
+  assert.match(config, /nativeCache\.restorePackage\(buildPath, electronVersion, arch, platform\);/);
+  const scheduler = fs.readFileSync(path.join(root, 'packages/maker-scheduler/src/engine/scheduler.ts'), 'utf8');
+  assert.match(scheduler, /preserveRecentMisfire: true \}\);\s*next = cloudMaintenance\.restoreScheduleWake\(current, next, now\);/);
   const records = JSON.parse(fs.readFileSync(path.join(recipe, 'overlay-application.json'), 'utf8'));
+  const { default: ts } = await import('typescript');
+  for (const file of new Set(records.map(r => r.file).filter(f => /\.tsx?$/.test(f)))) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    const parsed = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+    assert.equal(parsed.parseDiagnostics.length, 0, file);
+  }
   assert.deepEqual([...new Set(records.map(r => r.overlay))].sort(),
     ['activity', 'build-metadata-and-memory-budget', 'guidance', 'identity', 'maintenance', 'package-version', 'updates', 'window']);
 });
@@ -47,9 +61,31 @@ test('invalid commit, version or region and changed anchors fail the build', { s
     [{ env: { VITE_CINDY_AUTH_REGION: 'global' } }, /Cloud main region/],
     [{ edit: root => fs.writeFileSync(path.join(root, forge), fs.readFileSync(path.join(root, forge), 'utf8').replace('packagerConfig: {', 'packager: {')) },
       /forge anchor changed/],
+    [{ edit: root => fs.appendFileSync(path.join(root, forge), '\nconst extra = { rebuild: electronRebuild };') },
+      /forge anchor changed/],
   ]) {
     const { status, stderr } = await stage(t, options);
     assert.notEqual(status, 0);
     assert.match(stderr, error);
   }
 });
+
+for (const [name, file, edit, target] of [
+  ['commented close guard', 'apps/desktop/src/renderer/components/title-bar/WindowControls.tsx',
+    code => code.replace('{!hideClose && (closing ?', '{/* old guard: {!hideClose && */}\n        {!Boolean(hideClose) && (closing ?'), 'hideClose'],
+  ['mixed update rows', 'apps/desktop/src/renderer/components/settings/AboutSection.tsx',
+    code => code.replace('<AutoUpdateToggleRow showScheduledRelaunch />', '$&\n        <AutoUpdateToggleRow showScheduledRelaunch></AutoUpdateToggleRow>'), 'AutoUpdateToggleRow'],
+  ['duplicate source commit read', forge,
+    code => code.replace('function resolveSourceCommit()', "const extra = () => execSync('git rev-parse HEAD', { cwd: __dirname, encoding: 'utf8' }).trim();\n$&"), 'git rev-parse HEAD'],
+]) {
+  test(`staging rejects source drift: ${name}`, { skip: !source }, async t => {
+    const result = await stage(t, { edit(root) {
+      const filename = path.join(root, file);
+      const before = fs.readFileSync(filename, 'utf8'), after = edit(before);
+      assert.notEqual(after, before);
+      fs.writeFileSync(filename, after);
+    } });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(`${file}: ${target}`), result.stderr);
+  });
+}

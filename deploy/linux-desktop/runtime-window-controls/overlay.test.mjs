@@ -87,9 +87,13 @@ test('real integration transforms compile, preserve native files, and render the
       return require(id);
     } };
     vm.runInNewContext(compiled, context);
+    assert.throws(() => transformCloudWindowSource(original.replace('!hideClose', 'true'), target), /integration changed/);
+    assert.throws(() => transformCloudWindowSource(original + '\nconst duplicate = <>{!hideClose && null}</>;', target), /integration changed/);
     for (const hint of [true, false, undefined]) {
       api.cloudMainWindowControls = hint;
-      const html = renderToStaticMarkup(React.createElement(context.module.exports.WindowControls));
+      const render = (props) => renderToStaticMarkup(React.createElement(context.module.exports.WindowControls, props));
+      const html = render();
+      assert.ok(!render({ hideClose: true }).includes('aria-label="titleBar.close"'));
       assert.equal(html.includes('aria-label="titleBar.minimize"'), true);
       assert.equal(html.includes('aria-label="titleBar.close"'), hint !== true);
       assert.equal(html.includes('aria-label="titleBar.maximize"'), true);

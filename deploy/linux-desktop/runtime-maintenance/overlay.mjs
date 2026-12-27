@@ -44,9 +44,9 @@ export function transformMaintenanceSource(code, relative) {
     ]);
   }
   if (relative === 'packages/maker-scheduler/src/engine/scheduler.ts') {
-    const anchor = '        next = unfinishedOnce ? undefined : computeNextFireAt(current, now);';
-    assert.equal(code.split(anchor).length, 2, 'Maintenance schedule recovery integration changed');
-    code = code.replace(anchor, `${anchor}\n        next = cloudMaintenance.restoreScheduleWake(current, next, now);`);
+    const wake = /\bnext\s*=\s*unfinishedOnce\s*\?\s*undefined\s*:\s*computeNextFireAt\(\s*current\s*,\s*now\b[^;]*\);/g;
+    assert.equal(code.match(wake)?.length, 1, 'Maintenance schedule recovery integration changed');
+    code = code.replace(wake, '$&\n        next = cloudMaintenance.restoreScheduleWake(current, next, now);');
   }
   const required = entries[relative], found = new Set(), edits = [];
   const source = ts.createSourceFile(relative, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);

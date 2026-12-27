@@ -68,7 +68,8 @@ would still occupy its layers. `io.cindy.*` labels record commit, versions and r
 | [`runtime-desktop-xfce/`](runtime-desktop-xfce/README.md) | PID 1 wrapper, Xfce/Plank desktop, seccomp profile |
 | [`runtime-skills/`](runtime-skills/README.md) | Cloud-only agent Skills, written into the home at session start |
 
-Overlays match exact source anchors and fail the build when the source changes. They add
+Overlays check required source patterns and syntax nodes. A missing or ambiguous
+target stops the build. They add
 imports after a module's own imports ([`overlay-imports.mjs`](overlay-imports.mjs)), so
 upstream modules load in the same order as in the desktop build; staging checks this.
 
