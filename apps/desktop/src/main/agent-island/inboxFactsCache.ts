@@ -24,6 +24,16 @@ export interface InboxFactsCacheDeps {
   onReadRecovered: (detail: { attempts: number }) => void;
 }
 
+function failureKind(error: unknown): string {
+  let kind = String(error);
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 4; cause = cause.cause, depth += 1) {
+    const { code } = cause as NodeJS.ErrnoException;
+    if (typeof code === 'string') return code;
+    kind = `${cause.name}: ${cause.message}`;
+  }
+  return kind;
+}
+
 export class InboxFactsCache {
   private readonly entries = new Map<string, CachedFacts>();
   private readonly reading = new Map<string, FactsRead>();
@@ -31,7 +41,8 @@ export class InboxFactsCache {
   private wanted: ReadonlyMap<string, string> = new Map();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
-  private failureLoggedAt = -Infinity;
+  private readonly failedIds = new Set<string>();
+  private readonly failureLoggedAt = new Map<string, number>();
   private epoch: number | undefined;
 
   constructor(private readonly deps: InboxFactsCacheDeps) {
@@ -70,6 +81,7 @@ export class InboxFactsCache {
 
   private flush(): void {
     this.followDatabase();
+    this.forgetSettledFailures();
     if (this.retryTimer || this.activeBatches.size >= MAX_ACTIVE_BATCHES) return;
     const batch = Symbol();
     const ids: string[] = [];
@@ -103,7 +115,11 @@ export class InboxFactsCache {
       if (read?.batch !== batch) continue;
       owned += 1;
       this.reading.delete(id);
-      if ('error' in outcome) continue;
+      if ('error' in outcome) {
+        this.failedIds.add(id);
+        continue;
+      }
+      this.failedIds.delete(id);
       const facts = outcome.facts.get(id) ?? null;
       if (JSON.stringify(this.get(id) ?? null) !== JSON.stringify(facts)) changed = true;
       this.entries.set(id, { stamp: read.stale ? null : read.stamp, facts });
@@ -117,8 +133,12 @@ export class InboxFactsCache {
   private failed(error: unknown, sessions: number, retry: boolean): void {
     this.failures += 1;
     const now = Date.now();
-    if (this.failures === 1 || now - this.failureLoggedAt >= FAILURE_LOG_INTERVAL_MS) {
-      this.failureLoggedAt = now;
+    for (const [kind, at] of this.failureLoggedAt) {
+      if (now - at >= FAILURE_LOG_INTERVAL_MS) this.failureLoggedAt.delete(kind);
+    }
+    const kind = failureKind(error);
+    if (!this.failureLoggedAt.has(kind)) {
+      this.failureLoggedAt.set(kind, now);
       this.deps.onReadFailed(error, { sessions, attempts: this.failures });
     }
     if (!retry || this.retryTimer) return;
@@ -131,10 +151,19 @@ export class InboxFactsCache {
   }
 
   private succeeded(): void {
-    if (!this.failures) return;
+    if (!this.failures || this.failedIds.size) return;
     const attempts = this.failures;
     this.failures = 0;
+    this.failureLoggedAt.clear();
     this.deps.onReadRecovered({ attempts });
+  }
+
+  private forgetSettledFailures(): void {
+    for (const id of this.failedIds) {
+      const stamp = this.wanted.get(id);
+      if (stamp === undefined || this.entries.get(id)?.stamp === stamp) this.failedIds.delete(id);
+    }
+    if (!this.failedIds.size) this.failures = 0;
   }
 
   private followDatabase(): void {
@@ -151,5 +180,7 @@ export class InboxFactsCache {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.failures = 0;
+    this.failedIds.clear();
+    this.failureLoggedAt.clear();
   }
 }
