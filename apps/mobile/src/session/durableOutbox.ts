@@ -702,7 +702,6 @@ export function createDurableOutbox(storage: OutboxStorage, reconcileDraft?: (
         if (!isDurableCreationDraft(current)) throw new Error("OUTBOX_STALE_WRITE");
         return edit(current);
       }),
-    // Decide after earlier uploads and cancellation requests have been published, before the next send write.
     async cancelPending(
       record: DurableOutboxRecord,
       decide: (current: DurableOutboxRecord) => 'remove' | 'settle' | 'keep',
