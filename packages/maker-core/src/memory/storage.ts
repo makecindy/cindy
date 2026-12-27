@@ -611,7 +611,6 @@ export class MemoryStorage {
       if (!this.nativeFileEdits) {
         this.guardAfterMutation();
         await this.rebuildIndexLocked();
-        this.derivedIndexDirty = false;
       }
       this.beforeFileWrite?.();
     } catch (error) {
@@ -675,10 +674,9 @@ export class MemoryStorage {
   private async rebuildIndexLocked(): Promise<void> {
     try {
       await this.rebuildIndexInner();
+      this.derivedIndexDirty = false;
     } catch (e) {
-      if (e instanceof MemoryError && e.code === 'not-ready') {
-        this.markIndexDirty();
-      }
+      this.markIndexDirty();
       throw e;
     }
   }
