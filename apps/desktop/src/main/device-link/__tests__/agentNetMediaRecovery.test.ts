@@ -14,7 +14,7 @@ import { installAgentNetMediaRouting } from '../agentNetMedia.js';
 import { installAgentNetMediaBackend, removeThroughAgentNet } from '../agentNetMediaRouting.js';
 import { officialAgentNetSlot } from '../agentNetOfficial.js';
 import { runDeviceLinkInvokeContext } from '../invoke-context.js';
-import { installSelfHostedRelayRouting, invalidateRelayConfigCache, readRelayConfig, relayDataPath, writeRelayConfig, writeRelaySecrets } from '../selfHostedRelayConfig.js';
+import { activeSelfHostedRelay, installSelfHostedRelayRouting, invalidateRelayConfigCache, readRelayConfig, relayDataPath, writeRelayConfig, writeRelaySecrets } from '../selfHostedRelayConfig.js';
 import { setSelfHostedRelaySource } from '../selfHostedRelayRouting.js';
 
 vi.mock('electron', async importOriginal => ({
@@ -74,6 +74,31 @@ function prepareRelay(route: Route) {
 }
 
 const routes: Route[] = ['official', 'host', 'deployment', 'active'];
+it.each(['send', 'remove'])('keeps the active legacy relay when a media identity recheck fails during %s', async action => {
+  const { slot, networkId, seed } = prepareRelay('active');
+  writeRelaySecrets(slot, { seed, credential: 'legacy' });
+  const relay = activeSelfHostedRelay();
+  expect(relay).toMatchObject({ relayId: slot, credential: 'legacy', signingSeed: seed });
+  const ossKey = buildAgentNetMediaKey({ slot, networkId, id: randomUUID(), headerSha256: 'a'.repeat(64), contentType: 'text/plain' });
+  const ref = buildAttachmentOssRef({ ossKey, originalName: 'file.txt', mimeType: 'text/plain', size: 1, sha256: 'b'.repeat(64) });
+  const decrypt = vi.spyOn(safeStorage, 'decryptString').mockImplementationOnce(() => { throw new Error('temporarily unavailable'); });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  const failure = action === 'send'
+    ? expect(runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', controllerPlatform: 'android', channel: 'maker:send' },
+      () => materializeDirectSendOssAttachments(randomUUID(), { type: 'user', content: [{ type: 'file', path: ref }] }, undefined, 'phone')))
+      .rejects.toThrow('media_backend_unavailable')
+    : expect(removeThroughAgentNet(ossKey)).rejects.toThrow('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
+  await vi.waitFor(() => expect(timer).toHaveBeenCalledWith(expect.any(Function), 250));
+  vi.advanceTimersByTime(250);
+  await failure;
+  expect(decrypt).toHaveBeenCalledOnce();
+  expect(activeSelfHostedRelay()).toEqual(relay);
+  expect(decrypt).toHaveBeenCalledOnce();
+  invalidateRelayConfigCache();
+  expect(activeSelfHostedRelay()).toEqual(relay);
+});
+
 it.each([...routes.flatMap(route => [1, 2].map(failures => ({ route, failures }))),
   { route: 'official' as const, failures: 0 },
 ])('materializes a phone attachment on $route after $failures failed reads or an unenrolled cache', async ({ route, failures }) => {

@@ -627,7 +627,7 @@ export function agentNetMediaTarget(peer: string) {
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
 function hasMediaIdentity(slot: string, recheck: boolean): boolean {
-  return !!readRelaySecrets(slot)?.agentNet || (recheck && !!readRelaySecrets(slot, { fresh: true })?.agentNet);
+  return !!readRelaySecrets(slot, { retryMissingAgentNet: recheck })?.agentNet;
 }
 export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
   if (isAppSessionBoundaryPending()) return null;

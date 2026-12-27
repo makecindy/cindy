@@ -108,10 +108,16 @@ export function readRelayConfig(): RelayConfig {
   return structuredClone(load().config);
 }
 
-export function readRelaySecrets(relayId: string, options?: { fresh?: boolean }): RelaySecrets | null {
+export function readRelaySecrets(relayId: string, options?: { fresh?: boolean; retryMissingAgentNet?: boolean }): RelaySecrets | null {
   if (!getActiveAppSession().dataOwnerId) return null;
-  if (options?.fresh) load().secrets.delete(relayId);
-  return cachedSecrets(load(), relayId);
+  const state = load();
+  if (options?.fresh) state.secrets.delete(relayId);
+  if (options?.retryMissingAgentNet && state.secrets.has(relayId) && !state.secrets.get(relayId)?.agentNet) {
+    // A failed media lookup must not evict the active relay's legacy credentials.
+    const latest = readSecretsFile(relayId);
+    if (latest) state.secrets.set(relayId, latest);
+  }
+  return cachedSecrets(state, relayId);
 }
 
 export function activeSelfHostedRelay(): ActiveSelfHostedRelay | null {
