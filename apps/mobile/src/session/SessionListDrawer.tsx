@@ -162,10 +162,11 @@ export function SessionListDrawer(props: ComponentProps<typeof SessionListDrawer
   return <TaskDrawerPresentation element={<SessionListDrawerSurface {...props} motion={presentation.motion} />} />;
 }
 
-export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
+export function SessionListDrawerSurface({ currentSessionId, yieldsToBody, currentDeviceId, currentBotId, currentGroupId, persistent = false, newSessionInSystemBar = false, aboveSystemBar = false,
   onClose, onClosed, onModalDismissed, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, open, width, topInset, resize, motion, retainedHeight: requestedRetainedHeight, onColumnReady, retainPresentation = false, immediateExit = false,
 }: {
   currentSessionId: string;
+  yieldsToBody?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
@@ -576,10 +577,10 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const runHomeNavigation = useCallback((action: () => boolean | void) => homeHost.current.runNavigation(action), []);
   const selectsSession = !!onSelectSession;
   const highlightSidebarSelection = persistent && Platform.OS === 'ios' && Platform.isPad === true;
-  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
+  const homeContent = useMemo(() => <PaneEdgeInsetProvider value={rowSwipeInset}><MobileHome newSessionActionRef={newSessionActionRef} sessionRemovalBridgeRef={sessionRemovalBridgeRef} width={shownWidth} yieldsToBody={yieldsToBody} currentSessionId={currentSessionId} currentDeviceId={currentDeviceId} currentBotId={currentBotId} currentGroupId={currentGroupId}
     highlightSidebarSelection={highlightSidebarSelection} newSessionInSystemBar={newSessionInSystemBar} newSessionInHeader={!persistent}
     onSelectSession={selectsSession ? selectHomeSession : undefined} runNavigation={runHomeNavigation} /></PaneEdgeInsetProvider>,
-  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
+  [newSessionActionRef, sessionRemovalBridgeRef, shownWidth, yieldsToBody, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, newSessionInSystemBar, persistent, rowSwipeInset, selectsSession, selectHomeSession, runHomeNavigation]);
   const surfaceReady = mounted && !collapsingColumn && (!coordinatesFloatingModal || floatingModalPhase === 'presented');
   const listActive = surfaceReady && (!holdsOpening || openingSettled);
   const contentInteractive = open && (!sharedList || !retainHome || surfaceReady);

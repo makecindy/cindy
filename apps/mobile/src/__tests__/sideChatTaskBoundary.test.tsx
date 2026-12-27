@@ -203,6 +203,14 @@ describe('side chat task lifecycle', () => {
     expect(state.back).toHaveBeenCalledTimes(1);
   });
 
+  it.each([['local', true], ['bot', true], ['plugin-page', false]])('lets the sidebar wait for the conversation of a %s task: %s', (source, waits) => {
+    state.source = source;
+    act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
+    expect(state.sidebar!.yieldsToBody).toBe(waits);
+    act(() => root.render(<NewSessionLayout creatingRef={{ current: false }}>{null}</NewSessionLayout>));
+    expect(state.sidebar!.yieldsToBody).toBeUndefined();
+  });
+
   it('blocks new-task sidebar navigation until a pending creation returns to editing', () => {
     const creatingRef = { current: false };
     act(() => root.render(<NewSessionLayout creatingRef={creatingRef}><textarea aria-label="New task" /></NewSessionLayout>));

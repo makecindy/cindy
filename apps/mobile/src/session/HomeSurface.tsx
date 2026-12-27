@@ -412,6 +412,7 @@ import {
   resolveHomeDeviceSyncIds,
   runHomeDeviceSyncBatch,
 } from '@/session/homeDeviceSync';
+import { releaseYieldingHome, useYieldToOpeningBody } from '@/session/homeYield';
 import { createHomeListFreshness, planHomeListFocusReturn } from '@/session/homeListFreshness';
 import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import {
@@ -592,6 +593,7 @@ function estimateHomeProjectChildHeight(
 }
 
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
+type HomeSyncRequest = { visible?: boolean; merged?: boolean; afterStale?: boolean };
 type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
 
@@ -658,6 +660,7 @@ export interface MobileHomeProps {
   width?: number;
   currentSessionId?: string;
   highlightSidebarSelection?: boolean;
+  yieldsToBody?: boolean;
   currentDeviceId?: string;
   currentBotId?: string;
   currentGroupId?: string;
@@ -690,16 +693,18 @@ function useHomeFilterClock(enabled: boolean): number {
 export function MobileHome(props: MobileHomeProps) {
   const screenFocused = useIsFocused();
   const { accountGeneration } = useAuth();
+  const persistentColumn = sessionPaneLayout(useAdaptiveWindow()).persistent && props.width !== undefined;
+  const yielding = useYieldToOpeningBody(Platform.OS === 'android' && persistentColumn && props.yieldsToBody === true);
   return <AnimationVisibilityProvider visible={screenFocused && props.active !== false}>
-    <RemoteSessionStoreSubscriptionGate enabled={screenFocused}>
+    <RemoteSessionStoreSubscriptionGate enabled={screenFocused && !yielding}>
         <HomeRosterProvider key={accountGeneration}>
-          <HomeScreenContent {...props} />
+          <HomeScreenContent {...props} yielding={yielding} />
         </HomeRosterProvider>
     </RemoteSessionStoreSubscriptionGate>
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, currentDeviceId, currentBotId, currentGroupId, highlightSidebarSelection, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef, yielding }: MobileHomeProps & { yielding: boolean }) {
   const { tasks: ownedSharedTasks, sessions: ownedSharedSessions } = useContext(OwnedSharedTasksContext);
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
   const embedded = width !== undefined;
@@ -801,10 +806,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
   const syncInFlightRef = useRef<Promise<void> | null>(null);
-  const syncQueuedRef = useRef<{ visible?: boolean } | null>(null);
+  const syncQueuedRef = useRef<HomeSyncRequest | null>(null);
   const homeCacheDirectoryRef = useRef<ReadonlySet<string> | 'waiting' | null>('waiting');
   const pendingHomeCacheRestoreRef = useRef<(() => void) | null>(null);
-  const loadHomeRef = useRef<(options?: { visible?: boolean }) => Promise<void>>(async () => undefined);
+  const loadHomeRef = useRef<(options?: HomeSyncRequest) => Promise<void>>(async () => undefined);
   const homeLiveActivityIndexRef = useRef(new Map<string, RemoteSessionLiveActivity>());
   const devicesRef = useRef<DeviceView[]>([]);
   const directoryBudgetRef = useRef<{
@@ -1803,7 +1808,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [accountGeneration, invoke]);
 
-  const loadHome = useCallback(async (options: { visible?: boolean } = {}) => {
+  const loadHome = useCallback(async (options: HomeSyncRequest = {}) => {
     const rosterVersionAtStart = rosterVersionRef.current;
     const accountGenerationAtStart = accountGeneration;
     const relayRouteGenerationAtStart = homeRelayRouteGeneration;
@@ -1813,7 +1818,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const visible = options.visible === true;
     if (visible) setRefreshing(true);
     if (syncInFlightRef.current) {
-      syncQueuedRef.current = options;
+      syncQueuedRef.current = { ...options, merged: false };
       return syncInFlightRef.current.finally(() => {
         if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) {
           setRefreshing(false);
@@ -1857,6 +1862,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
+      if (staleDirectory && options.merged) {
+        syncQueuedRef.current ??= { visible: false, afterStale: true };
+      }
       const directoryComplete = !staleDirectory && res.partial !== true;
       let budgetToken = 0;
       if (res.displayBudget) {
@@ -2023,7 +2031,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         const queued = syncQueuedRef.current;
         if (queued) {
           syncQueuedRef.current = null;
-          void loadHomeRef.current(queued);
+          const left = !screenFocusedRef.current || homeAccountGenerationRef.current !== accountGenerationAtStart;
+          if (!queued.afterStale || !left) void loadHomeRef.current(queued);
         }
         if (!syncInFlightRef.current) {
           const restore = pendingHomeCacheRestoreRef.current;
@@ -2336,12 +2345,21 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [refreshDeviceScheduleIndex]);
 
+  const silentHomeSyncThisTickRef = useRef<{ loadHome: typeof loadHome; request: HomeSyncRequest } | null>(null);
   const startSilentHomeSync = useCallback(() => {
+    const thisTick = silentHomeSyncThisTickRef.current;
+    if (thisTick?.loadHome === loadHome) {
+      thisTick.request.merged = true;
+      return;
+    }
     requestHomeFullReload();
     if (!screenFocusedRef.current) return;
-    if (!deviceIdentityCacheReady || !homeListCacheHydrated || !homeViewPreferencesHydrated) return;
-    void loadHome({ visible: false });
-  }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload]);
+    if (!deviceIdentityCacheReady || !homeListCacheHydrated || !homeViewPreferencesHydrated || yielding) return;
+    const request: HomeSyncRequest = { visible: false };
+    silentHomeSyncThisTickRef.current = { loadHome, request };
+    queueMicrotask(() => { silentHomeSyncThisTickRef.current = null; });
+    void loadHome(request);
+  }, [deviceIdentityCacheReady, homeListCacheHydrated, homeViewPreferencesHydrated, loadHome, requestHomeFullReload, yielding]);
 
   const shouldRetryHomeDirectory = screenFocused && active && homeAppActive && status === 'online'
     && network !== 'unavailable' && !isBlockingConnectionIssue(connectionIssue)
@@ -5236,6 +5254,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     <HomeActiveSelectionProvider value={activeSelection}>
     <View
       ref={homeRootRef}
+      onTouchStart={releaseYieldingHome}
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
       testID="devices.screen"
     >
@@ -5376,13 +5395,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       </View>
 
       {residentList.enabled ? (
-        <ResidentHomeList focused={screenFocused && active} top={chromeHeight}
+        <ResidentHomeList focused={screenFocused && active} yielding={yielding} top={chromeHeight}
           left={embedded ? 0 : edgePadding.paddingLeft} right={embedded ? 0 : edgePadding.paddingRight}>
           <HomeActiveSelectionProvider value={activeSelection}>
-              <View pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
+              <View onTouchStart={releaseYieldingHome} pointerEvents="box-none" style={{ flex: 1, paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }}>
                 {homeListNode}
               </View>
-              <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
+              <View onTouchStart={releaseYieldingHome} pointerEvents="box-none" style={[StyleSheet.absoluteFill, { top: -chromeHeight }]}>
                 {homeListOverlays}
               </View>
           </HomeActiveSelectionProvider>

@@ -61,7 +61,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
   const listContentLength = ref<number | undefined>(undefined);
   const listData = [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }];
   const state = {
-    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined), releaseYieldingHome: vi.fn(),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
@@ -373,9 +373,11 @@ describe('streaming follow yields to the reader', () => {
     h.state.initialRevealAnimationRef.current = null;
     h.handleScroll(h.scrollEvent(500));
     expect(h.state.reopeningAnchorRef.current).not.toBeNull();
+    expect(h.state.releaseYieldingHome).not.toHaveBeenCalled();
     h.reconcileReopeningAnchor();
     h.handleScroll(h.scrollEvent(600));
     expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.state.releaseYieldingHome).toHaveBeenCalledTimes(focused ? 1 : 0);
     h.handleContentSize(400, 2600);
     settle();
     expect(h.tailScroll).not.toHaveBeenCalled();

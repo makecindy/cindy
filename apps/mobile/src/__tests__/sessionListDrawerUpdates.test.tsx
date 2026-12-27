@@ -468,7 +468,7 @@ describe('shared Home drawer host', () => {
         <SharedTaskListProvider>
           {isNew
             ? <NewSessionLayout creatingRef={creatingRef}><textarea /></NewSessionLayout>
-            : <SessionListDrawer {...props} persistent width={400} retainedHeight={669} />}
+            : <SessionListDrawer {...props} yieldsToBody persistent width={400} retainedHeight={669} />}
         </SharedTaskListProvider>
       </ResidentHomeListProvider>));
     };
@@ -488,6 +488,7 @@ describe('shared Home drawer host', () => {
     for (const isNew of [false, true, false]) {
       await show(isNew);
       expect(native.home?.currentSessionId).toBe(isNew ? '' : 's1');
+      expect(native.home?.yieldsToBody).toBe(isNew ? undefined : true);
       expect(container.querySelector('[data-testid="native.sharedSlot"]')).toBe(slot);
       expect(container.querySelector('[data-testid="home.retainedSearch"]')).toBe(input);
       expect(input.value).toBe('kept search');
