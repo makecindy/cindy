@@ -51,7 +51,7 @@ import {
   botGroupViewTopic,
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
-import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import { createRemoteAgentHost, type RemoteAgentHost, type RemoteAgentHostDeps } from '../../desktop/src/main/remote-agent/host/runHost.js';
 import {
   createRemotePluginCallService,
   type RemotePluginCallService,
@@ -485,6 +485,7 @@ export interface HostDeviceLinkPorts {
     getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
     isOffered(providerId: string, model?: string): boolean;
     supportsHostToolsOnly(providerId: string): boolean;
+    checkHostedReserve: RemoteAgentHostDeps['checkHostedReserve'];
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
@@ -2900,6 +2901,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         startHosted: async () => {
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
         },
+        checkHostedReserve: input => pluginHost.checkHostedReserve(input),
       }),
       pluginEngines: {
         canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),

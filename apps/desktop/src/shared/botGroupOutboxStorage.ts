@@ -24,6 +24,19 @@ export interface BotGroupOutboxStoredEntry {
 export const BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED = 'newChat.remoteOutbox.deliveryUnconfirmed';
 export const BOT_GROUP_OUTBOX_SEND_FAILED = 'bots.groupChat.composer.sendFailed';
 
+const REJECTED_GROUP_TEXT_ERROR_KEYS: ReadonlySet<string> = new Set([
+  BOT_GROUP_OUTBOX_SEND_FAILED,
+  'bots.groupChat.errors.mentionUnavailable',
+  'bots.groupChat.errors.allBotsMentionDisabled',
+  'bots.groupChat.errors.allHumansMentionForbidden',
+  'bots.groupChat.errors.quoteUnavailable',
+  'bots.groupChat.errors.topicPostForbidden',
+  'bots.groupChat.errors.topicLocked',
+  'bots.groupChat.errors.topicLockForbidden',
+  'bots.groupChat.errors.topicRenameForbidden',
+  'bots.groupChat.errors.topicTitleRequired',
+]);
+
 export function requiresBotGroupOutboxManualRetry(row: { status: BotGroupOutboxStoredEntry['status']; errorKey?: unknown }): boolean {
   return row.status === 'failed' && row.errorKey === BOT_GROUP_OUTBOX_DELIVERY_UNCONFIRMED;
 }
@@ -39,7 +52,8 @@ export function isBotGroupOutboxSendPending(row: {
   if (row.status !== 'failed') return row.status === 'sending';
   if (requiresBotGroupOutboxManualRetry(row)) return false;
   const rejectedGroupText = row.input.conversationKind === undefined && Array.isArray(row.files) && row.files.length === 0
-    && row.retryable === false && row.retryAt === undefined && row.errorKey === BOT_GROUP_OUTBOX_SEND_FAILED;
+    && row.retryable === false && row.retryAt === undefined
+    && typeof row.errorKey === 'string' && REJECTED_GROUP_TEXT_ERROR_KEYS.has(row.errorKey);
   return !rejectedGroupText;
 }
 

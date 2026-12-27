@@ -1792,6 +1792,39 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
+  it.each([
+    ['still on the recovery page', '/cc-agent/new', false, '/cc-agent/original'],
+    ['navigated to another task', '/cc-agent/other', false, '/cc-agent/other'],
+    ['dismissed the recovery notice', '/cc-agent/new', true, '/cc-agent/new'],
+  ] as const)('returns to the right task after a second OOM when %s', async (_, route, dismissed, expected) => {
+    let url = new URL('file:///app/index.html#/cc-agent/original');
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getURL: () => url.href,
+      loadURL: vi.fn(async (target: string) => { url = new URL(target); }),
+      send: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(url.hash).toBe('#/cc-agent/new');
+      url.hash = route;
+      if (dismissed) url.search = '';
+
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      contents.emit('did-finish-load');
+      expect(contents.loadURL).toHaveBeenCalledTimes(2);
+      expect(url.searchParams.get('oomRoute')).toBe(expected);
+      expect(contents.send).toHaveBeenLastCalledWith('main-renderer:oom-recovered', { reason: 'oom', route: expected });
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
   it('allows OOM recovery again after the ten-minute budget window expires', async () => {
     vi.useFakeTimers();
     const contents = Object.assign(new EventEmitter(), {

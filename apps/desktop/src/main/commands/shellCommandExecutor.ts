@@ -198,6 +198,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
         cwd,
         shell: true,
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
           PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',

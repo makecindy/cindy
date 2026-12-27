@@ -1,4 +1,5 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
+import { invalidateShownCards } from '../../../desktop/src/main/git-context/shownCards.ts';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.ts';
 import { applyMonotonicSessionClearBoundary, captureSessionClearCommit } from './session-clear-boundary.js';
 import { resolveClearSessionBoundary, tryBeginSessionWrite } from '../../../desktop/src/main/maker-ipc/clearSessionBoundary.js';
@@ -3045,6 +3046,8 @@ export function createInputQueue(deps) {
       drainingHold = null;
     }
     if (!sameHold()) return false;
+    const database = getCurrentDbClientSnapshot();
+    if (database) invalidateShownCards(database.client);
     deps.beforeProfileReopen?.();
     profileHold = null;
     runtime = createRuntime();
