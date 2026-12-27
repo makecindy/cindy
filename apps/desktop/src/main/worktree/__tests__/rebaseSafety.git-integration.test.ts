@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -77,6 +79,44 @@ it.for([
     if (tracked) expect(fs.readFileSync(file(tracked), 'utf8')).toBe('tracked');
     if (link) expect(fs.lstatSync(local).isSymbolicLink()).toBe(true);
   } finally {
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.for(['fifo', 'socket'].flatMap(kind =>
+  ['target', 'ancestor', 'child'].flatMap(position =>
+    [false, true].map(ignored => ({ kind, position, ignored }))),
+))('blocks a $kind at the $position of a rebase replacement (ignored: $ignored)', async ({ kind, position, ignored }, { skip }) => {
+  if (process.platform === 'win32') skip('requires POSIX mkfifo and filesystem Unix sockets');
+  const { cwd, git, file, add } = repository();
+  const node = position === 'child' ? 'a/node' : 'a';
+  const server = kind === 'socket' ? createServer() : undefined;
+  try {
+    git('init', '-q', '-b', 'local');
+    add('.gitignore', ignored ? `/${node}\n` : '*.unused\n');
+    git('commit', '-qm', 'base');
+    git('switch', '-qc', 'upstream');
+    if (position === 'ancestor') fs.mkdirSync(file('a'));
+    add(position === 'ancestor' ? 'a/file' : 'a', 'upstream');
+    git('commit', '-qm', 'upstream addition');
+    git('switch', '-q', 'local');
+    add('local.txt', 'local change');
+    git('commit', '-qm', 'local change');
+    if (position === 'child') fs.mkdirSync(file('a'));
+    if (server) {
+      server.listen(file(node));
+      await once(server, 'listening');
+    } else {
+      execFileSync('mkfifo', [file(node)]);
+    }
+    const head = git('rev-parse', 'HEAD');
+    const allowed = await isSafeAutomaticRebase(cwd, 'HEAD', 'upstream', async (...args) => git(...args));
+    expect(allowed).toBe(false);
+    expect(git('rev-parse', 'HEAD')).toBe(head);
+    const stat = fs.lstatSync(file(node));
+    expect(server ? stat.isSocket() : stat.isFIFO()).toBe(true);
+  } finally {
+    if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     fs.rmSync(cwd, { recursive: true, force: true });
   }
 });

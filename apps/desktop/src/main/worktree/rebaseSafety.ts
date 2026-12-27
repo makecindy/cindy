@@ -1,22 +1,33 @@
 import path from 'node:path';
-import { lstat } from 'node:fs/promises';
+import type { Dirent, Stats } from 'node:fs';
+import { lstat, opendir } from 'node:fs/promises';
 
 type GitRead = (...args: string[]) => Promise<string>;
 
 const MAX_CANDIDATE_PATHS = 200;
 
+function checkRebaseNode(node: Stats | Dirent): void {
+  if (!node.isFile() && !node.isDirectory() && !node.isSymbolicLink()) throw new Error('Unsafe rebase path');
+}
+
 async function occupiedPath(checkoutPath: string, file: string): Promise<string | null> {
   let current = '';
   for (const part of file.split('/')) {
     current = current ? `${current}/${part}` : part;
+    const location = path.join(checkoutPath, current);
+    let stat;
     try {
-      const stat = await lstat(path.join(checkoutPath, current));
-      if (current === file || !stat.isDirectory()) return current;
+      stat = await lstat(location);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') return null;
       throw error;
     }
+    checkRebaseNode(stat);
+    if (current === file && stat.isDirectory()) {
+      for await (const entry of await opendir(location, { recursive: true })) checkRebaseNode(entry);
+    }
+    if (current === file || !stat.isDirectory()) return current;
   }
   return null;
 }
