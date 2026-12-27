@@ -24,7 +24,8 @@ vi.mock('@/contexts/AuthContext', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: [], isLoading: false }),
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({
+  ...(await original<typeof import('@/components/ui/confirm-dialog-provider')>()),
   useConfirmDialog: () => ({ confirm: vi.fn() }),
 }));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({
