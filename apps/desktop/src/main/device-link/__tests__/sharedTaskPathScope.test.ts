@@ -199,6 +199,15 @@ describe('guest file scope', () => {
     }
   });
 
+  it('follows a kept place that becomes a link while the app is running', async () => {
+    const moved = path.join(home, 'notes', 'moved');
+    await fs.rename(ssh, moved);
+    await linkFolder(moved, ssh);
+    expect(await answer(asGuest({ op: 'readFile', relPath: 'notes/moved/config' }))).toContain('PERMISSION_DENIED');
+    expect(await answer(asGuest({ op: 'listDir', relPath: 'notes' }))).not.toContain('moved');
+    expect(await answer(asGuest({ op: 'readFile', relPath: 'notes/plan.md' }))).toContain(MARK);
+  });
+
   it.each([
     ['dialogues', path.join(mine, 'dialogues', '2026-12-27', 'task')],
     ['bot', path.join(mine, 'bots', 'bot-1', 'workspace')],

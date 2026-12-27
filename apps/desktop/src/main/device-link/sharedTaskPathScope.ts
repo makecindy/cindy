@@ -21,11 +21,13 @@ export interface SharedTaskPathScope {
 }
 
 export async function openSharedTaskPathScope(workdir: string): Promise<SharedTaskPathScope> {
-  const [root, home, profiles] = await Promise.all([
+  const sensitive = getSensitiveMediaBlocklist();
+  const [root, home, profiles, real] = await Promise.all([
     resolveRealTarget(path.resolve(workdir.replace(/^~(?=$|[\\/])/, homedir()))), resolveRealTarget(homedir()), resolveKnownProfileDirs(),
+    Promise.all(sensitive.map(entry => resolveRealTarget(entry).catch(() => entry))),
   ]);
   const homes = [homedir(), home].map(foldProfilePath);
-  const always = [...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))), ...SYSTEM_ALIASES];
+  const always = [...new Set([...sensitive, ...real])].filter(entry => !homes.includes(foldProfilePath(entry))).concat(SYSTEM_ALIASES);
   const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root));
   const kept = [...always, ...profiles.filter(profile => !around.includes(profile))];
   const inRoot = matchInsidePaths([root]);
