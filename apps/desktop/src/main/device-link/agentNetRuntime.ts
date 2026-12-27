@@ -624,11 +624,16 @@ export function agentNetMediaTarget(peer: string) {
   }
   return { api, recipient: peer, transportKey: certificate.transportKey, slot: activeSelfHostedRelay()?.relayId ?? officialAgentNetSlot() };
 }
-export function agentNetClientForMediaSlot(slot: string, networkId: string): AgentNetClient | null {
+export function agentNetClientForMediaSlot(slot: string, networkId: string, recheck = false): AgentNetClient | null {
   if (isAppSessionBoundaryPending()) return null;
   let api: AgentNetClient | null = null;
-  if (officialAgentNetBase() && slot === officialAgentNetSlot()) api = currentOfficialAgentNetClient();
-  else {
+  if (officialAgentNetBase() && slot === officialAgentNetSlot()) {
+    // A transient storage failure leaves a cached null even after the media retry delay.
+    if (recheck && !activeSelfHostedRelay() && authManager.getCurrentUserId() && !readRelaySecrets(slot)) {
+      readRelaySecrets(slot, { fresh: true });
+    }
+    api = currentOfficialAgentNetClient();
+  } else {
     const config = readRelayConfig();
     const route = [config.active, ...config.deployments].find((entry) => entry?.relayId === slot);
     if (route) {

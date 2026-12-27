@@ -58,12 +58,12 @@ function waitForMediaClient(signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', abort, { once: true });
   });
 }
-function apiFor(key: AgentNetMediaKey) {
+function apiFor(key: AgentNetMediaKey, recheck = false) {
   const caller = agentNetMediaDestination() ?? getDeviceLinkInvokeContext()?.controllerDeviceId;
   const scoped = agentNetSharingMediaClient(key.slot, key.networkId, caller, key.sharedTask?.sharedTaskId)
     ?? (key.sharedTask ? null : linkedProviderShareMediaClient(key.slot, key.networkId, caller));
   if (!scoped && (key.sharedTask || isScopedPeer(caller))) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
-  const api = scoped ?? agentNetClientForMediaSlot(key.slot, key.networkId);
+  const api = scoped ?? agentNetClientForMediaSlot(key.slot, key.networkId, recheck);
   if (!api && !key.grantId) return null;
   if (!api || (api.delegation && api.delegation.id !== key.grantId)) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
   return { api, ...(scoped ? { binding: agentNetMediaBinding(key.slot) } : {}) };
@@ -78,7 +78,7 @@ export async function openAgentNetMedia(key: string, range?: string, signal?: Ab
     await waitForMediaClient(signal);
     signal?.throwIfAborted();
     assertCurrent();
-    source = apiFor(parsed);
+    source = apiFor(parsed, true);
     if (!source || source.binding) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
   }
   const { api, binding } = source;
