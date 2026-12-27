@@ -50,6 +50,20 @@ describe('parseClaudeAgentToolRule', () => {
       .toEqual({ tools: ['Read', 'Bash(git diff:*)', 'Bash(echo (a, b))'], disallowedTools: ['Bash(git push, x)', 'mcp__my-server__*'] });
   });
 
+  it.each([
+    ["Bash(printf ')'), Write", ["Bash(printf ')')", 'Write']],
+    ["Bash(printf '('), Write", ["Bash(printf '(')", 'Write']],
+    ["Bash(echo 'a ( b'), Write(x)", ["Bash(echo 'a ( b')", 'Write(x)']],
+    ["Bash(echo it's), Write(b's)", ["Bash(echo it's)", "Write(b's)"]],
+    ["Bash(printf '('), Write(')')", ["Bash(printf '(')", "Write(')')"]],
+    ['Bash(echo $(git log, x) done), Write', ['Bash(echo $(git log, x) done)', 'Write']],
+  ])('separates entries around parentheses in %s', (value, entries) => {
+    for (const field of ['tools', 'disallowedTools']) {
+      expect(ruleOf(agent(`${field}: ${value}`))).toEqual({ [field]: entries });
+      expect(ruleOf(agent(`${field}:`, `  - ${value}`))).toEqual({ [field]: entries });
+    }
+  });
+
   it('accepts the kebab-case key and prefers the documented one', () => {
     expect(ruleOf(agent('disallowed-tools:', '  - Bash'))).toEqual({ disallowedTools: ['Bash'] });
     expect(ruleOf(agent('disallowed-tools: Bash', 'disallowedTools: Write'))).toEqual({ disallowedTools: ['Write'] });
@@ -73,6 +87,7 @@ describe('parseClaudeAgentToolRule', () => {
     ['another separator', ['FIELD: Write;Edit']],
     ['a full-width separator', ['FIELD: Write、Edit']],
     ['an unclosed scope', ['FIELD: Bash(git push, Write']],
+    ['an unclosed nested scope', ['FIELD: Bash(a (b) && c']],
     ['a mapping', ['FIELD:', '  Write: true']],
     ['a nested list', ['FIELD:', '  - [Write, Edit]']],
     ['a number', ['FIELD: 5']],

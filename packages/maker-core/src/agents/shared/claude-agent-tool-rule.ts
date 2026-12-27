@@ -61,28 +61,36 @@ function readFields(header: string): HeaderFields | null {
   }
 }
 
-function splitToolEntries(text: string): string[] {
+function splitToolEntries(text: string, nestedScopes: boolean): string[] | null {
   const entries: string[] = [];
   let entry = '';
   let depth = 0;
   for (const char of text) {
-    const separates = depth === 0 && /[\s,]/.test(char);
-    if (!separates) entry += char;
-    if (char === '(') depth += 1;
-    const closes = char === ')' && depth > 0 && --depth === 0;
-    if (separates || closes) {
+    if (depth === 0 && /[\s,]/.test(char)) {
       entries.push(entry);
       entry = '';
+      continue;
     }
+    entry += char;
+    if (char === '(') depth = nestedScopes ? depth + 1 : 1;
+    else if (char === ')' && depth > 0) depth -= 1;
   }
-  return [...entries, entry].filter(Boolean);
+  return depth === 0 ? [...entries, entry].filter(Boolean) : null;
+}
+
+function readToolEntries(value: unknown): string[] | null {
+  if (value === null) return [];
+  if (typeof value !== 'string') return null;
+  for (const nestedScopes of [false, true]) {
+    const entries = splitToolEntries(value, nestedScopes);
+    if (entries?.every((entry) => TOOL_ENTRY.test(entry))) return entries;
+  }
+  return null;
 }
 
 function readToolField(value: unknown): { entries: string[]; readable: boolean } {
-  const items = (Array.isArray(value) ? value : [value]).filter((item) => item !== null);
-  const candidates = items.flatMap((item) => (typeof item === 'string' ? splitToolEntries(item) : []));
-  const entries = candidates.filter((entry) => TOOL_ENTRY.test(entry));
-  return { entries, readable: entries.length === candidates.length && items.every((item) => typeof item === 'string') };
+  const items = (Array.isArray(value) ? value : [value]).map(readToolEntries);
+  return { entries: items.flatMap((entries) => entries ?? []), readable: !items.includes(null) };
 }
 
 export function parseClaudeAgentToolRule(markdown: string): { name: string; rule: DeviceHostedAgentToolRule } | null {
