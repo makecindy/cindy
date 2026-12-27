@@ -1061,7 +1061,7 @@ import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
 import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupAllLanesRouteKeyPrefix, botGroupLaneRouteKey, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, isReadOnlyProjectGroupLane, parseBotGroupIdFromRouteKey, parseBotGroupThreadRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
-import { ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
+import { broadcastBotProfileChanged, ensureBotGroupLaneSession, sendBotProfileChangedToWindows } from '../localDb/ipc/bots.js';
 import {
   createGroupBotSettingsService,
   groupBotGroupIdSchema,
@@ -17242,6 +17242,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const sharedClaude = targetAgentKind === 'claude-code' && !dbRow.remoteHostId
         && isProviderShareAgentDeviceId(dbRow.agentDeviceId);
       if (sharedClaude || params.channelGuestInput === true || params.silent === true || params.expiresAtMs !== undefined || deferredRouteUntilIdle || sharedReconnectTarget || params.files?.length || params.contextFiles?.length || params.forceQueue || verifiedOwnerRequestText(params.autoReviewUserText) !== undefined || verifiedTaskReceipt || explicitClientId?.startsWith('bot-dm:') || explicitClientId?.startsWith(BOT_GROUP_CLIENT_ID_PREFIX) || explicitClientId?.startsWith('bot-authorization-resume:') || inputCoordinator.shouldQueueNewTurn(targetSessionId) || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId)) {
+        if (params.delivery === 'steer' && !steerFallbackReason
+          && (deferredRouteUntilIdle || sharedReconnectTarget || inputCoordinator.shouldQueueNewTurn(targetSessionId)
+            || agentSwitchPending.get(targetSessionId) || handoffProvisioningHolder?.isBlocked(targetSessionId))) {
+          steerFallbackReason = 'INPUT_BOUNDARY_BUSY';
+        }
         lockStage = 'enqueue-queued-message';
         const qClientId = explicitClientId ?? createId();
         const durableDelivery = qClientId.startsWith('schedule-delivery:')
@@ -24011,7 +24016,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           message: `queue restore incomplete for ${sessionId}`,
         };
       }
-      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId) };
+      const scope = captureDataOwnerBroadcastScope();
+      const queueStall = await readVisibleSessionQueueBlock(
+        () => isDataOwnerBroadcastScopeCurrent(scope) ? inputCoordinator.getQueueStall(sessionId) : undefined,
+        () => getSessionRowSnapshotStrict(sessionId),
+      );
+      if (!isDataOwnerBroadcastScopeCurrent(scope)) {
+        return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Session owner changed' };
+      }
+      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId), ...(queueStall && { queueStall }) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return {
@@ -25969,8 +25982,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }),
       });
     }
-    if (grant.sessionId === null || grant.pluginSession) {
-      const context = grant.sessionId === null ? undefined : { sessionId: grant.sessionId, agentKind: '', workingDir: '' };
+    if (grant.sessionId === null || grant.pluginSession || grant.deviceId) {
+      const context = grant.sessionId === null ? undefined : { sessionId: grant.sessionId,
+        ...(grant.deviceId ? { deviceId: grant.deviceId } : {}), agentKind: '', workingDir: '' };
       const deps = getCindyGhostsMcpDeps(context, {}, grant);
       const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
       await grant.assertCurrent();
@@ -27984,10 +27998,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const inMemory = inputCoordinator.getClearBoundaryMs(sid);
     const persisted = normalizeAgentInputClearBoundaryMs(row?.clearedAt);
     if (typeof inMemory !== 'number' || (typeof persisted === 'number' && persisted >= inMemory)) {
+      if (typeof persisted === 'number') inputCoordinator.confirmClearBoundaryPersisted(sid, persisted);
       return row;
     }
     try {
       await clearSessionContextInDb(sid, inMemory);
+      inputCoordinator.confirmClearBoundaryPersisted(sid, inMemory);
       return remote ? await getInputSessionRow(sid) : await getSessionRowSnapshot(sid);
     } catch (err) {
       log.warn('pending clear boundary persistence retry failed', {
@@ -29163,7 +29179,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           clearedAt: typeof clearedAt === 'string' ? clearedAt : undefined,
           isRemoteInvoke: remoteInvoke,
         });
-        const projection = inputCoordinator.clearSession(sid, clearBoundary);
+        const projection = inputCoordinator.clearSession(sid, clearBoundary, { persistencePending: true });
         discardLocalDeltaBroadcastForSession(sid);
         clearSessionRuntimeRouteChange(sid);
         handoffProvisioningHolder?.enforceLockIfBlocked(sid);
@@ -29178,6 +29194,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           typeof clearBoundary === 'number' ? clearBoundary : new Date(clearBoundary).getTime();
         try {
           await clearSessionContextInDb(sid, clearBoundaryMs);
+          inputCoordinator.confirmClearBoundaryPersisted(sid, clearBoundaryMs);
         } catch (err) {
           log.error('clear session context persist failed', {
             sessionId: sid,
@@ -29885,6 +29902,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   async function commitSessionPermissionMode(sessionId: string, mode: string, remote = false, beforeMutation?: () => Promise<void>) {
     return commitSessionPermissionModeWith({
       maker, assertPermissionSettingsEditable, broadcastSessionPatched, syncBotLinkedLanePermissions,
+      onBotPermissionChanged: botId => broadcastBotProfileChanged({ botId, change: 'updated' }),
       markRemoteSettingPersistedInsideHandler, log,
     }, sessionId, mode, remote, beforeMutation);
   }

@@ -225,6 +225,8 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('validate-frontmatter', { content: '---\nname: fixture\n---', kind: 'skill' })).issues[0].field, 'description');
   assert.equal((await call('get-usage-summary', { name: 'fixture', mdPath })).refreshing, false);
   assert.equal((await call('get-usage-diagnosis-context', { name: 'fixture', mdPath })).success, true);
+  assert.deepEqual(await call('get-idle-skills'), { status: 'unavailable', windowDays: 30, skills: [] });
+  assert.equal((await invoke('get-idle-skills', [], undefined, 'doc-b')).body.error?.code, 'PRECONDITION_FAILED');
   assert.equal((await call('list-market')).items[0].name, 'fixture');
   assert.equal((await call('list-categories')).totalCount, 1);
   assert.equal((await call('get-scan-status', { slug: 'fixture' })).status, 'passed');

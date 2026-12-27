@@ -5,14 +5,15 @@ import { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from 
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { PICKER_GRANT_TTL_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
-import { SHARE_FILE_EXTENSIONS } from './xdtshareFormat.pure.js';
+import { SHARE_FILE_EXT, SHARE_FILE_EXTENSIONS } from './xdtshareFormat.pure.js';
 
 type Document = { id: string; signal: AbortSignal };
 type OpenDialog = { showOpenDialog(original: BrowserWindow, options: Electron.OpenDialogOptions): Promise<Electron.OpenDialogReturnValue> };
+type SaveDialog = { showSaveDialog(original: BrowserWindow, options: Electron.SaveDialogOptions): Promise<Electron.SaveDialogReturnValue> };
 type WindowServices = {
   window(event: IpcMainInvokeEvent): BrowserWindow | null;
   owner(): string | null;
-  dialog: OpenDialog;
+  dialog: OpenDialog & SaveDialog;
   fileTypeName: string;
   now?(): number;
 };
@@ -24,6 +25,13 @@ export interface ShareFileSelection {
   ino: string;
   ctime: string;
   size: string;
+}
+
+export interface ShareSaveSelection {
+  document: string;
+  file: string;
+  dev: string;
+  ino: string;
 }
 
 export interface ShareDirectorySelection {
@@ -49,7 +57,7 @@ type DraftWindow = {
 const MAX_DRAFT_WINDOWS = 64;
 const draftWindows = new Map<string, DraftWindow>();
 
-const WINDOW_CHANNELS = new Set(['local-db:session-share:inspect', 'local-db:session-share:commit']);
+const WINDOW_CHANNELS = new Set(['local-db:session-share:inspect', 'local-db:session-share:commit', 'local-db:session-share:export']);
 
 let services: WindowServices | undefined;
 export function installSessionShareWindow(input: WindowServices) {
@@ -156,6 +164,19 @@ export async function pickShareFile(document: string, window: BrowserWindow, che
   return { document, file, dev: String(stat.dev), ino: String(stat.ino), ctime: String(stat.ctimeNs), size: String(stat.size) };
 }
 
+async function pickShareTarget(document: string, window: BrowserWindow, check: () => void, dialog: SaveDialog,
+  fileTypeName: string, fileName: string): Promise<ShareSaveSelection | null> {
+  const result = await dialog.showSaveDialog(window, { defaultPath: fileName,
+    filters: [{ name: fileTypeName, extensions: [SHARE_FILE_EXT.slice(1)] }] });
+  check();
+  if (result.canceled || !result.filePath) return null;
+  if (!path.isAbsolute(result.filePath)) invalid();
+  const directory = realpathSync.native(path.dirname(result.filePath));
+  const stat = statSync(directory, { bigint: true });
+  if (!stat.isDirectory()) invalid();
+  return { document, file: path.join(directory, path.basename(result.filePath)), dev: String(stat.dev), ino: String(stat.ino) };
+}
+
 function changedDirectory(): never {
   throw createIpcError('WRITABLE_DIRECTORY_TARGET_CHANGED', 'Choose the working directory again');
 }
@@ -198,6 +219,16 @@ export async function invokeSessionShareImport(event: IpcMainInvokeEvent, docume
     const draftId = (result as { draftId?: unknown } | null)?.draftId;
     if (typeof draftId === 'string' && draftId) rememberDraft(draftId, event, document, native.owner()!);
     return result;
+  }
+  if (channel === 'local-db:session-share:export') {
+    const { sessionId, password, excludeMedia } = input;
+    if (typeof sessionId !== 'string' || !sessionId || (password != null && typeof password !== 'string') ||
+        (excludeMedia !== undefined && typeof excludeMedia !== 'boolean')) invalid();
+    const { ticket, fileName } = await call({ start: true, sessionId }) as { ticket: string; fileName: string };
+    check();
+    const target = await pickShareTarget(document.id, window, check, native.dialog, native.fileTypeName, fileName);
+    if (!target) return { status: 'canceled' };
+    return call({ ticket, target, ...(password ? { password } : {}), ...(excludeMedia ? { excludeMedia } : {}) });
   }
   if (channel !== 'local-db:session-share:commit') deny();
   const { draftId, workingDir, draftPrefs, overwrite, useWorktree } = input;
