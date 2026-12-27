@@ -50,7 +50,6 @@ function hasSingleCandidate(models: readonly string[], options: readonly Auxilia
   for (const ref of models) {
     if (auxiliaryRouteRefId(ref)) {
       const members = options.find(option => option.id === ref)?.route?.members;
-      // Cloud settings can supply a route label without its member count.
       if (members == null) return false;
       count += members;
     } else {
