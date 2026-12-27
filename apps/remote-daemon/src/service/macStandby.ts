@@ -201,7 +201,6 @@ async function readyInstance(paths: RemoteDaemonPaths, versionDir: string) {
 }
 
 export async function bootstrapAfterMacBootout({ runCommand, domain, spec }: MacJob, authorized: () => boolean) {
-  // launchd can still be unloading the previous job when bootout returns.
   for (const backoff of [0, 100, 300, 600, 1000]) {
     if (backoff) await delay(backoff);
     if (!authorized()) return false;
