@@ -721,6 +721,90 @@ describe('Pi MCP request lifecycle', () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  it('throttles repeated remote startup timeouts across elapsed timing jitter while logging stage transitions', async () => {
+    vi.useFakeTimers();
+    let timeoutPhase: 'initialize' | 'tools/list' | null = 'initialize';
+    let initDelayMs = 0;
+    const jitters = [1, 2, 1, 0, 3];
+    let jitterIndex = 0;
+    const h = gatewayWithFetch(vi.fn(async (_url, options) => {
+      const body = JSON.parse(String(options?.body));
+      if (body.method === 'notifications/cancelled') return new Response(null, { status: 202 });
+      if (body.method === timeoutPhase) {
+        const jitter = jitters[jitterIndex++] ?? 0;
+        return new Promise<Response>((_resolve, reject) => {
+          options!.signal!.addEventListener('abort', () => {
+            if (jitter > 0) vi.setSystemTime(Date.now() + jitter);
+            reject(new Error('aborted'));
+          }, { once: true });
+        });
+      }
+      if (body.method === 'initialize') {
+        if (initDelayMs > 0) await new Promise(resolve => setTimeout(resolve, initDelayMs));
+        return Response.json({ result: {} }, { headers: { 'mcp-session-id': 'fixture-session' } });
+      }
+      if (body.method === 'tools/list') {
+        return Response.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            tools: [{
+              name: 'ghost_call',
+              inputSchema: { type: 'object', properties: { ghost_id: { type: 'string' } }, required: ['ghost_id'] },
+            }],
+          },
+        });
+      }
+      return Response.json({ result: {} });
+    }));
+    const remoteServer = {
+      name: 'remote_fixture',
+      url: 'https://example.test/mcp',
+      remote: { startupTimeoutMs: 100, requestTimeoutMs: 100 },
+    };
+    h.gateway.registerReconnect('remote_fixture', () => h.connect(remoteServer));
+    h.gateway.markUnavailable('remote_fixture', 'HTTP 404');
+
+    const first = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    expect(h.warn).toHaveBeenLastCalledWith(
+      '[cindy-bridge] reconnect remote_fixture failed: startup timed out during initialize after 101ms (startup budget 100ms, request limit 100ms)',
+    );
+
+    const second = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await second;
+    const third = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await third;
+    expect(h.warn).toHaveBeenCalledTimes(1);
+
+    timeoutPhase = 'tools/list';
+    initDelayMs = 10;
+    const fourth = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await fourth;
+    expect(h.warn).toHaveBeenCalledTimes(2);
+    expect(h.warn).toHaveBeenLastCalledWith(
+      '[cindy-bridge] reconnect remote_fixture failed: startup timed out during tools/list after 100ms (startup budget 100ms, request limit 100ms)',
+    );
+
+    initDelayMs = 15;
+    const fifth = h.list({ server: 'remote_fixture' });
+    await vi.advanceTimersByTimeAsync(100);
+    await fifth;
+    expect(h.warn).toHaveBeenCalledTimes(2);
+
+    timeoutPhase = null;
+    initDelayMs = 0;
+    await h.list({ server: 'remote_fixture' });
+    expect(h.warn).toHaveBeenCalledTimes(3);
+    expect(h.warn).toHaveBeenLastCalledWith('[cindy-bridge] reconnect remote_fixture recovered (1 tools)');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('bounds broad discovery, pages all tools, and inspects the full searchable description', async () => {
     const h = gatewayWithFetch(vi.fn());
     const description = 'Documentation '.repeat(200) + 'needle';

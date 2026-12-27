@@ -2898,11 +2898,19 @@ interface ResolvedMcpGatewayCall {
 }
 
 class McpBridgeError extends Error {
-  constructor(message: string, readonly invalidParams = false) { super(message); }
+  constructor(
+    message: string,
+    readonly invalidParams = false,
+    readonly diagnosticKey = message,
+  ) { super(message); }
 }
 
 function safeMcpFailure(error: unknown): string {
   return error instanceof McpBridgeError ? error.message : 'unexpected error';
+}
+
+function safeMcpFailureKey(error: unknown): string {
+  return error instanceof McpBridgeError ? error.diagnosticKey : 'unexpected error';
 }
 
 function isLoopbackMcpHostname(hostname: string): boolean {
@@ -3126,8 +3134,12 @@ class McpHttpClient {
     if (this.server.remote && this.startupDeadlineAt !== null
       && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
-      return new McpBridgeError('startup timed out during ' + method + ' after ' + elapsed
-        + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)');
+      return new McpBridgeError(
+        'startup timed out during ' + method + ' after ' + elapsed
+          + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)',
+        false,
+        'startup timed out during ' + method,
+      );
     }
     return new McpBridgeError(fallback);
   }
@@ -3728,8 +3740,9 @@ class CindyMcpGateway {
           this.markUnavailable(serverName, reason);
           const isCancelled = (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError')
             || (error instanceof McpBridgeError && error.message === 'request cancelled');
-          if (!isCancelled && this.lastReconnectFailure.get(serverName) !== reason) {
-            this.lastReconnectFailure.set(serverName, reason);
+          const failureKey = safeMcpFailureKey(error);
+          if (!isCancelled && this.lastReconnectFailure.get(serverName) !== failureKey) {
+            this.lastReconnectFailure.set(serverName, failureKey);
             console.warn('[cindy-bridge] reconnect ' + serverName + ' failed: ' + reason);
           }
         }
