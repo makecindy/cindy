@@ -278,7 +278,7 @@ import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, 
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
-import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { isNetworkishErrorMessage, parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
@@ -288,7 +288,7 @@ import {
 import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, AppServerResponseError, detectAuthInvalidationReason, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -311,6 +311,7 @@ import {
   resolveEffectiveCredentialModeFromAuthSource,
 } from '../credential-mode.js';
 import {
+  JSONRPC_ERROR_CODE,
   Method,
   codexErrorInfoTag,
   type AskForApproval,
@@ -1006,6 +1007,18 @@ function missingResumeProvider(error: unknown, selectedProvider: string | undefi
 function isExactArchivedThreadResumeError(error: unknown, threadId: string): boolean {
   return isExactThreadLookupError(error,
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
+}
+
+function isSummaryForkRejection(error: unknown): boolean {
+  if (!(error instanceof AppServerResponseError) || error.method !== Method.ThreadFork) return false;
+  const { code, detail, data } = error;
+  if (code !== JSONRPC_ERROR_CODE.INVALID_REQUEST && code !== JSONRPC_ERROR_CODE.METHOD_NOT_FOUND
+    && code !== JSONRPC_ERROR_CODE.INVALID_PARAMS && code !== JSONRPC_ERROR_CODE.INTERNAL_ERROR) return false;
+  const signals = extractNonSecretErrorSignals(detail);
+  return !signals.errorStatus && !signals.usageLimit
+    && !detectAuthInvalidationReason({ code, message: detail, data }, error.method)
+    && !isAuthRelatedErrorMessage(detail) && !isNetworkishErrorMessage(detail)
+    && !/\b(?:unauthorized|forbidden|timeout|timed out)\b/i.test(detail);
 }
 
 function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
@@ -11601,10 +11614,9 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
-              const forkUnavailable = error instanceof AppServerResponseError
-                ? error.method === Method.ThreadFork && error.code === -32601
-                : error instanceof Error && (error.message === 'fork unavailable' || error.message === SUMMARY_PROVIDER_MISMATCH);
-              if (forkUnavailable) recoveryLimitMessage = state.compactProxyMessage;
+              if (isSummaryForkRejection(error) || (error instanceof Error && error.message === SUMMARY_PROVIDER_MISMATCH)) {
+                recoveryLimitMessage = state.compactProxyMessage;
+              }
             }
             throw error;
           }

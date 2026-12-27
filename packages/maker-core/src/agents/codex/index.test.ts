@@ -1,4 +1,4 @@
-import { AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerResponseError } from './app-server/client.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -14374,13 +14374,21 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
     it.each([
       'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
-      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure',
-    ])('preserves the actual fork error after a compact proxy rejection: %s', async message => {
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
+      new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Request timed out' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'failed to load configuration',
+        data: { reason: 'cloudRequirements', action: 'relogin' } }),
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async failure => {
       const { host, handle, events } = await start();
       try {
+        const error = typeof failure === 'string' ? new Error(failure) : failure;
         const original = host.request.getMockImplementation()!;
         host.request.mockImplementation(async (method, params) => {
-          if (method === Method.ThreadFork) throw new Error(message);
+          if (method === Method.ThreadFork) throw error;
           return original(method, params);
         });
         compact(host);
@@ -14388,12 +14396,12 @@ describe('CodexAgent MCP thread context hooks', () => {
           + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
         const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
         await waitForExpectation(() => expect(terminal()).toHaveLength(1));
-        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: Error: ${message}` });
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: ${String(error)}` });
         expect(handle.isTurnRunning?.()).toBe(false);
         expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
       } finally { await handle.close(); }
     });
-    it.each(['fork', 'unsupported', 'mismatch', 'start', 'rpc-start', 'response', 'completion'] as const)(
+    it.each([-32600, -32601, -32602, -32603, 'mismatch', 'start', 'rpc-start', 'response', 'completion'] as const)(
       'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
         const { agent, host } = setup();
         const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
@@ -14408,8 +14416,14 @@ describe('CodexAgent MCP thread context hooks', () => {
           const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
           host.request.mockImplementation(async (method, params) => {
             if (method === Method.ThreadFork) {
-              if (stage === 'fork') throw new Error('fork unavailable');
-              if (stage === 'unsupported') throw new AppServerResponseError(method, { code: -32601, message: 'Method not found' });
+              if (typeof stage === 'number') {
+                const transport = new MockCodexTransport();
+                transport.setMockResponse(method, { error: { code: stage, message: 'Cannot fork thread' } });
+                const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
+                client.start();
+                try { return await client.request(method, params); }
+                finally { await client.close(); }
+              }
               if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
             }
             if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
@@ -14423,7 +14437,7 @@ describe('CodexAgent MCP thread context hooks', () => {
           compact(host);
           fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
           const threadId = 'fork-thread-id';
-          const forkFailed = stage === 'fork' || stage === 'unsupported' || stage === 'mismatch';
+          const forkFailed = typeof stage === 'number' || stage === 'mismatch';
           if (!forkFailed) {
             await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
               .toMatchObject({ threadId, input: [] }));
