@@ -4853,7 +4853,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return;
       }
-      markDefaultTupleCustomized(false);
+      const shouldPreserveRecommendedEffort =
+        !effectiveRemoteHostId &&
+        !savedDraft.defaultTupleCustomized &&
+        !draftModelChosenByUser &&
+        !activePluginEngine &&
+        !activePluginModel &&
+        !activeModelGroup &&
+        (!effectiveSourceId ||
+          getProviderModelEffort(capabilityAgentKind, effectiveSourceId, calibratedDraftModel) === undefined) &&
+        localDraftEffort !== null &&
+        localDraftEffort !== chatPrefs.effort;
+      if (shouldPreserveRecommendedEffort) {
+        patchVendorPrefs(draft.vendor, { effort: localDraftEffort });
+      } else {
+        markDefaultTupleCustomized(false);
+      }
       switchVendor(draft.vendor);
       if (effectiveSourceId) {
         setProviderModelFast(capabilityAgentKind, effectiveSourceId, calibratedDraftModel, enabled);
@@ -4881,6 +4896,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       calibratedDraftModel,
       supportsFastMode,
       localAlternate,
+      effectiveRemoteHostId,
+      savedDraft.defaultTupleCustomized,
+      draftModelChosenByUser,
+      localDraftEffort,
+      chatPrefs.effort,
       effectiveSourceId,
       capabilityAgentKind,
       pushActiveDraftPref,
