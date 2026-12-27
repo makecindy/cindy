@@ -24,6 +24,7 @@ export interface ScheduledBoundModelPorts extends Pick<ScopePorts, 'createId' | 
   accounts: Pick<ReturnType<typeof createScheduledTaskAccounts>, 'resolveRestoreProfile' | 'restore'>;
   readTask(sessionId: string): Promise<(NonNullable<Awaited<ReturnType<ApplyPorts['getTarget']>>> & { scheduledModelBaseline?: string | null }) | null>;
   isTurnRunning(sessionId: string): boolean;
+  hasOpenTurn(sessionId: string): boolean;
   hasUserPick(sessionId: string): boolean;
   hasPendingRoute(sessionId: string): boolean;
   resolveSelection: ReturnType<typeof createScheduledModelSelectionResolver>;
@@ -76,6 +77,7 @@ export function createScheduledBoundModel(ports: ScheduledBoundModelPorts) {
   return {
     begin,
     async use(sessionId: string, selection: ScheduledModelSelection, options: Omit<ScheduledBoundModelApply, 'restoring'>) {
+      if (ports.hasOpenTurn(sessionId)) throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
       const task = await ports.readTask(sessionId);
       assertSameDevice(selection, task);
       const saved = parseScheduledModelBaseline(task?.scheduledModelBaseline);

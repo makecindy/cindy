@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ScheduledModelSelectionBusyError } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { createScheduledBoundModel, type ScheduledBoundModelPorts } from './scheduledBoundModelCore.js';
 
 const saved = (agentKind: string, extra = {}) => JSON.stringify({ scopeId: 'first', agentKind, agentDeviceId: null,
@@ -22,7 +23,7 @@ for (const [name, current, baseline, refused] of [
       store: { read: async () => ({ profile: task, baseline, profileRevision: null, pendingModelChoice: null }),
         write: async () => { steps.push('save'); return true; }, clearNoop: async () => false },
       accounts: { resolveRestoreProfile: (value: unknown) => value, restore: async () => {} },
-      isTurnRunning: () => false, hasUserPick: () => false, hasPendingRoute: () => false,
+      isTurnRunning: () => false, hasOpenTurn: () => false, hasUserPick: () => false, hasPendingRoute: () => false,
       resolveSelection: async (route: object) => ({ ...task, ...route }),
       switchHarness: async (_id: string, route: { agentKind: string }) => { steps.push(`switch:${route.agentKind}`); return { engineReady: true }; },
       applyModel: async () => { steps.push('apply'); },
@@ -39,3 +40,27 @@ for (const [name, current, baseline, refused] of [
     }
   });
 }
+
+test('an automation leaves the model alone while the task already has a reply open, even before the Agent reports it', async () => {
+  let open = true;
+  const steps: string[] = [];
+  const task = { agentKind: 'claude-code', model: 'own', providerId: 'own-provider', effort: null, fastMode: false,
+    agentDeviceId: null, status: 'active', scheduledModelBaseline: null };
+  const bound = createScheduledBoundModel({
+    createId: () => 'next', ownerEpoch: () => 'owner', readTask: async () => task,
+    store: { read: async () => ({ profile: task, baseline: null, profileRevision: null, pendingModelChoice: null }),
+      write: async () => { steps.push('save'); return true; }, clearNoop: async () => false },
+    accounts: { resolveRestoreProfile: (value: unknown) => value, restore: async () => {} },
+    isTurnRunning: () => false, hasOpenTurn: () => open, hasUserPick: () => false, hasPendingRoute: () => false,
+    resolveSelection: async (route: object) => ({ ...task, ...route }),
+    switchHarness: async () => { steps.push('switch'); return { engineReady: true }; },
+    applyModel: async () => { steps.push('apply'); },
+    recoverDisabledBaseline: async () => false, refusal: (reason: string) => reason,
+  } as unknown as ScheduledBoundModelPorts);
+  const use = () => bound.use('task', { agentKind: 'codex', model: 'chosen', providerId: 'chosen-provider', effort: null, fastMode: false }, { check() {} });
+  await assert.rejects(use(), ScheduledModelSelectionBusyError);
+  assert.deepEqual(steps, []);
+  open = false;
+  await use();
+  assert.deepEqual(steps, ['save', 'switch', 'apply']);
+});

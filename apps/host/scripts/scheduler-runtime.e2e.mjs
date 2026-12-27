@@ -868,10 +868,12 @@ setInterval(() => {}, 1000);
     const task = await boundTask('own-model-busy');
     nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
     await queue.enqueue(task.id, { clientId: 'own-model-busy-turn', text: 'long reply' }, undefined, {});
-    for (let remaining = 100; remaining > 0 && !queue.isTurnRunning(task.id); remaining--) await delay(20);
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('long reply').length; remaining--) await delay(50);
+    assert.deepEqual([task.turnsOf('long reply').length, queue.isTurnRunning(task.id), !!maker.getSession(task.id)?.isTurnRunning()], [1, true, false],
+      'the reply was handed to an Agent that has not reported it yet');
     const plan = await task.plan(chosen('codex'));
-    await delay(600);
-    assert.deepEqual([task.turnsOf('automation'), task.route()], [[], task.own], 'a running reply keeps its model');
+    for (let remaining = 200; remaining > 0 && !queue.projection(task.id).pendingQueue.length && task.route().model === 'fixture-model'; remaining--) await delay(50);
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.turnsOf('automation'), task.route()], [1, [], task.own], 'a running reply keeps its model');
     nativeCompletionBarrier.resume.resolve();
     nativeCompletionBarrier = undefined;
     const [run, ...extra] = await task.settled(plan);

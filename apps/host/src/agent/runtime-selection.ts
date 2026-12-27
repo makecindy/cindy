@@ -1436,6 +1436,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       return { ...row, agentKind: dbToMakerEngineKind(row.agentKind), ...(accountId ? { accountId } : {}) };
     },
     isTurnRunning: isSessionInTurn,
+    hasOpenTurn: sessionId => deps.inputQueue.isTurnRunning(sessionId),
     accounts: scheduledAccounts,
     hasUserPick: sessionId => isUserPendingAgentSwitchIntent(pendingSwitches.get(sessionId)),
     hasPendingRoute: sessionId => !!pendingSwitches.get(sessionId) || !!getPendingSessionRuntimeMutation(sessionId),
