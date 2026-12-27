@@ -177,12 +177,18 @@ export interface DesktopControllerDeps {
   handoffEnded?(requestId: string): void;
   liveScreens?: {
     list(): Promise<RemoteLiveScreen[]>;
+    confirm(
+      plugin: string,
+      id: string,
+      identity?: string,
+      options?: { resume?: boolean },
+    ): Promise<RemoteLiveScreen>;
     open(
       plugin: string,
       id: string,
       ended: () => void,
       identity?: string,
-      options?: { resume?: boolean },
+      options?: { resume?: boolean; confirmed?: RemoteLiveScreen },
     ): Promise<DesktopLiveScreen>;
     close(): void;
   };
@@ -2294,23 +2300,39 @@ export class RemoteDesktopController {
       this.active?.peer === peer &&
       this.active.screen?.plugin === target.plugin &&
       this.active.screen.id === target.id;
-    if (
-      this.locking ||
-      Boolean(this.standaloneLockState) ||
-      this.starting ||
-      (!queued && this.startQueuePending > 0) ||
-      this.displayChanging ||
-      (this.leases.size > 0 && !request.takeover && !resumesActive)
-    )
-      throw new Error('DESKTOP_BUSY');
-    this.starting = true;
-    this.startingPeer = peer;
+    const assertAvailable = () => {
+      if (
+        this.locking ||
+        Boolean(this.standaloneLockState) ||
+        this.starting ||
+        (!queued && this.startQueuePending > 0) ||
+        this.displayChanging ||
+        (this.leases.size > 0 && !request.takeover && !resumesActive)
+      )
+        throw new Error('DESKTOP_BUSY');
+    };
+    assertAvailable();
     const generation = this.startGeneration;
     const current = () =>
       this.startingPeer === peer &&
       generation === this.startGeneration &&
       this.deps.authorized(peer) &&
       this.authenticationCurrent(peer, authenticationSession);
+    let confirmed: RemoteLiveScreen | undefined;
+    if (this.leases.size > 0) {
+      const replaced = new Set(this.leases.keys());
+      confirmed = await this.deps.liveScreens.confirm(
+        target.plugin,
+        target.id,
+        target.pluginIdentity,
+        { resume: request.resume === true },
+      );
+      assertAvailable();
+      if ([...this.leases.keys()].some((lease) => !replaced.has(lease)))
+        throw new Error('DESKTOP_BUSY');
+    }
+    this.starting = true;
+    this.startingPeer = peer;
     try {
       if (
         this.leases.size === 0 &&
@@ -2347,11 +2369,13 @@ export class RemoteDesktopController {
       const onEnded = () => {
         if (this.leases.has(leaseId)) void this.stop(undefined, false, 'screen-ended');
       };
-      const opened = request.resume
-        ? await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity, {
-            resume: true,
-          })
-        : await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity);
+      const opened = await this.deps.liveScreens.open(
+        target.plugin,
+        target.id,
+        onEnded,
+        target.pluginIdentity,
+        { resume: request.resume === true, confirmed },
+      );
       if (!current() || this.leases.size > 0) {
         this.deps.liveScreens.close();
         throw new Error('DESKTOP_LEASE_EXPIRED');

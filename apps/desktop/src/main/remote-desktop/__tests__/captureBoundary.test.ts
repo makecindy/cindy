@@ -4815,3 +4815,138 @@ it('keeps offering the last listed screen while its plugin times out, but never 
     registerRemoteDesktopIpc();
   }
 });
+
+it.each(['takeover', 'resume'] as const)(
+  'confirms the live screen before a %s ends the current session',
+  async (mode) => {
+    const { RemoteDesktopController: Controller } =
+      await vi.importActual<typeof import('../controller')>('../controller');
+    let nowMs = 10_000;
+    let stuck = false;
+    const events: string[] = [];
+    const plugin = {
+      dir: '/plugins/sim',
+      enabled: true,
+      manifest: {
+        id: 'sim',
+        name: 'sim name',
+        liveScreen: true,
+        node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' },
+      },
+    } as unknown as InstalledGhost;
+    const liveScreenHost = new LiveScreenHost({
+      plugins: () => [plugin],
+      request: async (_instance, method) => {
+        events.push(method);
+        if (method === 'liveScreen.list') {
+          return stuck
+            ? { ok: false, errorCode: 'TIMEOUT', message: 'slow' }
+            : {
+                ok: true,
+                result: {
+                  ok: true,
+                  screens: [{ id: 'UDID-1', name: 'iPhone', platform: 'ios', state: 'running' }],
+                },
+              };
+        }
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            url: 'http://127.0.0.1:41234/live-screen/tok',
+            screen: { platform: 'ios', width: 390, height: 844 },
+          },
+        };
+      },
+      locale: () => 'zh-CN',
+      now: () => nowMs,
+    });
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+      revokedControllers: [],
+      keepAwake: false,
+      disabledControlDeviceIds: [],
+      lastKnownDeviceNames: {},
+    });
+    const controller = new Controller({
+      authorized: () => true,
+      capabilities: async () => ({
+        version: 1,
+        enabled: true,
+        canControl: true,
+        platform: 'darwin',
+        displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+      }),
+      frame: async () => null,
+      startInput: async () => {},
+      input: () => {},
+      stopInput: () => {},
+      stopVideo: () => { events.push('stopVideo'); },
+      offer: async () => 'answer',
+      changed: () => {},
+      liveScreens: h.deps.liveScreens,
+    });
+    Object.defineProperty(h, 'controllerState', {
+      configurable: true,
+      enumerable: true,
+      get: () => controller.state,
+    });
+    h.controllerRequest.mockImplementation((peer, value, source) =>
+      controller.request(peer, value, source));
+    registerRemoteDesktopIpc(undefined, undefined, () => liveScreenHost);
+    const screen = { plugin: 'sim', id: 'UDID-1' };
+    const owner = mode === 'takeover' ? 'tablet' : 'phone';
+    const replace = () =>
+      requestRemoteDesktop('phone', {
+        op: 'start',
+        displayId: 'live-screen',
+        screen,
+        ...(mode === 'takeover' ? { takeover: true } : { resume: true }),
+      }) as Promise<{ lease: string }>;
+    try {
+      const current = (await requestRemoteDesktop(owner, {
+        op: 'start',
+        displayId: mode === 'takeover' ? '1' : 'live-screen',
+        ...(mode === 'takeover' ? {} : { screen }),
+      })) as { lease: string };
+      expect(await h.deps.liveScreens.list()).toHaveLength(1);
+
+      stuck = true;
+      expect(await h.deps.liveScreens.list()).toHaveLength(1);
+      events.length = 0;
+      await expect(replace()).rejects.toThrow('DESKTOP_SCREEN_NOT_FOUND');
+      expect(controller.hasLease(current.lease)).toBe(true);
+      expect(controller.state?.peer).toBe(owner);
+      await expect(
+        controller.request(owner, { op: 'heartbeat', lease: current.lease }),
+      ).resolves.toBeDefined();
+      expect(events).toEqual(mode === 'takeover' ? ['liveScreen.list'] : []);
+
+      stuck = false;
+      nowMs += LIVE_SCREEN_LIST_FAILURE_BACKOFF_MAX_MS;
+      events.length = 0;
+      const next = await replace();
+      expect(controller.hasLease(current.lease)).toBe(false);
+      expect(controller.hasLease(next.lease)).toBe(true);
+      expect(controller.state?.peer).toBe('phone');
+      expect(events.filter((event) => event !== 'liveScreen.close')).toEqual([
+        'liveScreen.list',
+        'stopVideo',
+        'liveScreen.open',
+      ]);
+    } finally {
+      await controller.stop(undefined, false);
+      Object.defineProperty(h, 'controllerState', {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: null,
+      });
+      h.controllerRequest.mockReset();
+      h.controllerRequest.mockImplementation(async () => ({}));
+      registerRemoteDesktopIpc();
+    }
+  },
+);

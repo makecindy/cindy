@@ -125,6 +125,7 @@ describe('transfer-baseline weak-net fixtures and production handlers', () => {
       capabilities: async () => fixture.remoteDesktop.capabilities,
       liveScreens: {
         list: async () => fixture.remoteDesktop.screens,
+        confirm: async () => { throw new Error('unused'); },
         open: async () => { throw new Error('unused'); },
         close: () => {},
       },

@@ -2940,6 +2940,7 @@ describe('multi-device takeover and input recovery races', () => {
       if (kind === 'screen') {
         h.deps.liveScreens = {
           list: async () => [],
+          confirm: vi.fn(),
           open: vi.fn(async () => ({
             screen: {
               plugin: 'plugin',
@@ -3060,6 +3061,7 @@ describe('multi-device takeover and input recovery races', () => {
       if (kind === 'screen') {
         h.deps.liveScreens = {
           list: async () => [],
+          confirm: vi.fn(),
           open: vi.fn(async () => ({
             screen: {
               plugin: 'plugin',
@@ -3132,6 +3134,7 @@ describe('multi-device takeover and input recovery races', () => {
       if (kind === 'screen') {
         h.deps.liveScreens = {
           list: async () => [],
+          confirm: vi.fn(),
           open: vi.fn(async () => ({
             screen: {
               plugin: 'plugin',

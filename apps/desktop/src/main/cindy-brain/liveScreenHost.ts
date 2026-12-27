@@ -62,7 +62,7 @@ export interface LiveScreenHostDeps {
 export class LiveScreenError extends Error {
   constructor(
     message: string,
-    readonly refused = false,
+    readonly refusedBy: 'host' | 'plugin' | null = null,
   ) {
     super(message);
   }
@@ -182,7 +182,7 @@ interface InFlightList {
   fingerprint: string;
   discardResult: boolean;
   skipBackoff: boolean;
-  promise: Promise<boolean>;
+  promise: Promise<LastKnownList | null>;
 }
 
 interface LastKnownList {
@@ -307,21 +307,25 @@ export class LiveScreenHost {
     );
   }
 
-  private lastKnownScreens(ghost: InstalledGhost): RemoteLiveScreen[] {
-    const plugin = installedGhostStoragePart(ghost);
+  private rememberScreens(
+    plugin: string,
+    fingerprint: string,
+    screens: RemoteLiveScreen[],
+  ): LastKnownList {
     const known = this.lastKnownLists.get(plugin);
-    if (!known) return [];
-    if (known.fingerprint !== this.currentProviderFingerprint(plugin)) {
-      this.lastKnownLists.delete(plugin);
-      return [];
+    if (known?.fingerprint === fingerprint) {
+      known.screens = screens;
+      return known;
     }
-    return known.fingerprint === providerFingerprint(ghost) ? known.screens : [];
+    const next = { fingerprint, screens };
+    this.lastKnownLists.set(plugin, next);
+    return next;
   }
 
   private listProvider(
     ghost: InstalledGhost,
     options?: { bypassBackoff?: boolean },
-  ): Promise<boolean> {
+  ): Promise<LastKnownList | null> {
     const plugin = installedGhostStoragePart(ghost);
     const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
     const fingerprint = providerFingerprint(ghost);
@@ -336,7 +340,7 @@ export class LiveScreenHost {
         currentNow >= backoff.failedAt &&
         currentNow < backoff.retryAt
       ) {
-        return Promise.resolve(false);
+        return Promise.resolve(null);
       }
     }
 
@@ -350,21 +354,20 @@ export class LiveScreenHost {
       fingerprint,
       discardResult: false,
       skipBackoff: false,
-      promise: Promise.resolve(false),
+      promise: Promise.resolve(null),
     };
     entry.promise = (async () => {
       try {
         const raw = await this.call(plugin, 'liveScreen.list', {}, LIST_TIMEOUT_MS, logical);
         if (entry.discardResult || this.currentProviderFingerprint(plugin) !== fingerprint)
-          return false;
+          return null;
         this.listBackoffs.delete(plugin);
-        this.lastKnownLists.set(plugin, { fingerprint, screens: parseScreens(ghost, raw) });
-        return true;
+        return this.rememberScreens(plugin, fingerprint, parseScreens(ghost, raw));
       } catch (error) {
-        if (entry.discardResult) return false;
-        if (error instanceof LiveScreenError && error.refused) this.lastKnownLists.delete(plugin);
+        if (entry.discardResult) return null;
+        if (error instanceof LiveScreenError && error.refusedBy) this.lastKnownLists.delete(plugin);
         if (!entry.skipBackoff) this.recordListFailure(plugin, fingerprint, error);
-        return false;
+        return null;
       } finally {
         if (this.inFlightLists.get(plugin) === entry) {
           this.inFlightLists.delete(plugin);
@@ -400,14 +403,14 @@ export class LiveScreenHost {
     if (!reply.ok)
       throw new LiveScreenError(
         reply.errorCode === 'TIMEOUT' ? 'DESKTOP_SCREEN_TIMEOUT' : 'DESKTOP_SCREEN_UNAVAILABLE',
-        HOST_REFUSALS.has(reply.errorCode),
+        HOST_REFUSALS.has(reply.errorCode) ? 'host' : null,
       );
     const result = record(reply.result);
     if (!result || result.ok !== true) {
       const refused = typeof result?.errorCode === 'string' && OPEN_ERRORS.has(result.errorCode);
       throw new LiveScreenError(
         refused ? `DESKTOP_SCREEN_${result.errorCode}` : 'DESKTOP_SCREEN_FAILED',
-        refused,
+        refused ? 'plugin' : null,
       );
     }
     return result;
@@ -429,6 +432,7 @@ export class LiveScreenHost {
       bypassPlugin !== undefined
         ? providers.filter((ghost) => installedGhostStoragePart(ghost) === bypassPlugin)
         : providers;
+    const known = targets.map((ghost) => this.lastKnownLists.get(installedGhostStoragePart(ghost)));
     const confirmed = await Promise.all(
       targets.map((ghost) =>
         this.listProvider(ghost, {
@@ -436,13 +440,21 @@ export class LiveScreenHost {
         }),
       ),
     );
-    const lists = targets.map((ghost, index) =>
-      confirmed[index] || options?.keepLastKnown ? this.lastKnownScreens(ghost) : [],
+    const current = new Map(
+      this.providers().map((ghost) => [installedGhostStoragePart(ghost), providerFingerprint(ghost)]),
     );
+    const lists = targets.map((ghost, index) => {
+      const plugin = installedGhostStoragePart(ghost);
+      const list = confirmed[index] ?? (options?.keepLastKnown ? known[index] : undefined);
+      if (!list || this.lastKnownLists.get(plugin) !== list) return [];
+      if (current.get(plugin) === list.fingerprint) return list.screens;
+      this.lastKnownLists.delete(plugin);
+      return [];
+    });
     let room = MAX_SCREENS;
     for (const fresh of [true, false]) {
       lists.forEach((screens, index) => {
-        if (confirmed[index] !== fresh) return;
+        if (Boolean(confirmed[index]) !== fresh) return;
         lists[index] = screens.slice(0, room);
         room -= lists[index].length;
       });
@@ -494,10 +506,19 @@ export class LiveScreenHost {
   ): Promise<LiveScreenOpened> {
     return this.changeScreen(plugin, id, async (current) => {
       const interactive = !options?.reconnect;
+      const known = this.lastKnownLists.get(plugin);
       const result = await this.boundedChange(
         this.call(plugin, 'liveScreen.open', { id }, OPEN_TIMEOUT_MS, identity, interactive),
         OPEN_TIMEOUT_MS,
-      );
+      ).catch((error: unknown) => {
+        if (
+          error instanceof LiveScreenError &&
+          error.refusedBy === 'host' &&
+          this.lastKnownLists.get(plugin) === known
+        )
+          this.lastKnownLists.delete(plugin);
+        throw error;
+      });
       if (!current()) throw new LiveScreenError('DESKTOP_SCREEN_UNAVAILABLE');
       const screen = parseLiveScreenDescriptor(result.screen);
       if (!isLiveScreenFrameUrl(result.url) || !screen)

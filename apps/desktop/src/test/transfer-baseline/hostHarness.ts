@@ -292,6 +292,7 @@ export async function startBaselineHost(options: {
       capabilities: async () => hostWeakNetState.remoteDesktop.capabilities,
       liveScreens: {
         list: async () => hostWeakNetState.remoteDesktop.screens,
+        confirm: async () => { throw new Error('DESKTOP_SCREEN_UNAVAILABLE'); },
         open: async () => { throw new Error('DESKTOP_SCREEN_UNAVAILABLE'); },
         close: () => {},
       },

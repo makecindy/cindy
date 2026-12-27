@@ -759,6 +759,62 @@ describe('live screen list last known screens', () => {
     release(screens('REST'));
     expect((await spanning).map((s) => s.id)).toEqual(all ? [] : ['REST']);
   });
+
+  it.each<[string, Reply, string[]]>([
+    ['the host denies it', { ok: false, errorCode: 'PERMISSION_DENIED', message: 'denied' }, []],
+    ['the plugin cannot find that screen', { ok: true, result: { ok: false, errorCode: 'NOT_FOUND' } }, ['A', 'B']],
+    ['the plugin says that screen is off', { ok: true, result: { ok: false, errorCode: 'NOT_RUNNING' } }, ['A', 'B']],
+    ['it times out', timeout, ['A', 'B']],
+  ])('after an open fails because %s, a timed out list shows the right screens', async (_reason, reply, left) => {
+    const { h, request, shown } = fixture();
+    request.mockResolvedValueOnce(screens('A', 'B'));
+    expect(await shown()).toEqual(['A', 'B']);
+    request.mockResolvedValueOnce(reply);
+    await expect(h.open('sim', 'A')).rejects.toThrow();
+    expect(await shown()).toEqual(left);
+  });
+
+  it('keeps the screens of a newer version when an open sent to the old one is denied', async () => {
+    const { h, plugin, request, shown, hold, remember } = fixture();
+    await remember();
+    const release = hold();
+    const opening = h.open('sim', 'A');
+    plugin.manifest.version = '1.0.1';
+    request.mockResolvedValueOnce(screens('NEW'));
+    expect(await shown()).toEqual(['NEW']);
+    release({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'denied' });
+    await expect(opening).rejects.toThrow();
+    expect(await shown()).toEqual(['NEW']);
+  });
+
+  it('never shows an old request the screens listed after switching account', async () => {
+    const { h, state, request, shown, hold, remember } = fixture();
+    await remember();
+    request.mockResolvedValueOnce(timeout);
+    expect(await shown()).toEqual(['A']);
+    state.plugins = [...state.plugins, ghost('other', { liveScreen: true, node })];
+    const release = hold();
+    const old = shown();
+    h.clearAll();
+    request.mockResolvedValueOnce(screens('NEXT')).mockResolvedValueOnce(screens('OTHER'));
+    expect(await shown()).toEqual(['NEXT', 'OTHER']);
+    release(screens('LATE'));
+    expect(await old).toEqual([]);
+  });
+
+  it('reads the installed plugins once more after waiting, however many plugins there are', async () => {
+    const { h, state, request } = fixture();
+    state.plugins = ['a', 'b', 'c', 'd'].map((id) => ghost(id, { liveScreen: true, node }));
+    request.mockImplementation(async (id) => screens(id));
+    expect(await h.list({ keepLastKnown: true })).toHaveLength(4);
+    request.mockImplementation(async () => timeout);
+    expect(await h.list({ keepLastKnown: true })).toHaveLength(4);
+    let reads = 0;
+    const { plugins } = state;
+    Object.defineProperty(state, 'plugins', { get: () => { reads += 1; return plugins; } });
+    expect(await h.list({ keepLastKnown: true })).toHaveLength(4);
+    expect(reads).toBe(2);
+  });
 });
 
 describe('live screen ownership while a stream reopens', () => {

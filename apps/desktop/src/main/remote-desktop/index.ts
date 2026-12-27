@@ -46,6 +46,7 @@ import {
   type RemoteDesktopDisplay,
   type RemoteDesktopLease,
   type RemoteDesktopVideoSettings,
+  type RemoteLiveScreen,
   type DesktopIceConfigDiagnostic,
   type DesktopIceServer,
   type DesktopVideoIceConfig,
@@ -1723,10 +1724,30 @@ function liveScreenSource(): LiveScreenProvider {
   return liveScreenProvider();
 }
 
+async function confirmLiveScreen(
+  plugin: string,
+  id: string,
+  identity?: string,
+  options?: { resume?: boolean },
+): Promise<RemoteLiveScreen> {
+  const listed = (
+    await liveScreenSource().list(options?.resume ? undefined : { bypassBackoffFor: plugin })
+  ).find(
+    (item) =>
+      item.plugin === plugin &&
+      item.id === id &&
+      (identity === undefined || item.pluginIdentity === identity),
+  );
+  if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
+  if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+  return listed;
+}
+
 function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
   return {
     liveScreens: {
       list: () => liveScreenSource().list({ keepLastKnown: true }),
+      confirm: confirmLiveScreen,
       open: async (plugin, id, ended, identity, options) => {
         const provider = liveScreenSource();
         const source = {
@@ -1735,13 +1756,8 @@ function liveScreenDeps(): Pick<DesktopControllerDeps, 'liveScreens'> {
           control: (p: string, key: string, options: Parameters<typeof provider.control>[2]) => provider.control(p, key, options, identity),
           close: (p: string, key: string) => provider.close(p, key, identity),
         };
-        const listed = (
-          await provider.list(options?.resume ? undefined : { bypassBackoffFor: plugin })
-        ).find(
-          (item) => item.plugin === plugin && item.id === id && (identity === undefined || item.pluginIdentity === identity),
-        );
-        if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
-        if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+        const listed =
+          options?.confirmed ?? (await confirmLiveScreen(plugin, id, identity, options));
         const previous = liveSession;
         liveSession = null;
         liveRetirement.retire(previous);
@@ -1887,16 +1903,7 @@ const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
     }
   },
   preflightScreen: async (target, options) => {
-    const listed = (
-      await liveScreenSource().list(options?.resume ? undefined : { bypassBackoffFor: target.plugin })
-    ).find(
-      (item) =>
-        item.plugin === target.plugin &&
-        item.id === target.id &&
-        (target.pluginIdentity === undefined || item.pluginIdentity === target.pluginIdentity),
-    );
-    if (!listed) throw new Error('DESKTOP_SCREEN_NOT_FOUND');
-    if (listed.state !== 'running') throw new Error('DESKTOP_SCREEN_NOT_RUNNING');
+    await confirmLiveScreen(target.plugin, target.id, target.pluginIdentity, options);
   },
   onOverlaySync: () => {
     syncControlledOverlay();

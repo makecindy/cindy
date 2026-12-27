@@ -35,6 +35,7 @@ function harness(
   const watchers = new Set<(next: { width: number; height: number }) => void>();
   const liveScreens = {
     list: vi.fn(async () => [listed]),
+    confirm: vi.fn(async () => listed),
     open: vi.fn(async (_plugin: string, _id: string, onEnded: () => void) => {
       ended = onEnded;
       return {
@@ -110,7 +111,10 @@ describe('live screen leases', () => {
   it('starts as the screen it was asked for, with control and no desktop permission or input helper', async () => {
     const h = harness('missing');
     const lease = await h.start({ control: true });
-    expect(h.liveScreens.open).toHaveBeenCalledWith('sim', 'UDID-1', expect.any(Function), undefined);
+    expect(h.liveScreens.open).toHaveBeenCalledWith('sim', 'UDID-1', expect.any(Function), undefined, {
+      resume: false,
+    });
+    expect(h.liveScreens.confirm).not.toHaveBeenCalled();
     expect(lease).toMatchObject({
       controlling: true,
       screen,
@@ -243,6 +247,52 @@ describe('live screen leases', () => {
     expect(h.deps.stopVideo).toHaveBeenCalled();
     await h.controller.request('phone', { op: 'start', displayId: '1', takeover: true });
     expect(h.liveScreens.close).toHaveBeenCalledOnce();
+  });
+
+  describe('while a takeover confirms its screen', () => {
+    async function confirming() {
+      const h = harness();
+      const { lease } = (await h.controller.request('tablet', { op: 'start', displayId: '1' })) as {
+        lease: string;
+      };
+      let confirm!: () => void;
+      h.liveScreens.confirm.mockImplementationOnce(
+        () => new Promise((resolve) => { confirm = () => resolve(listed); }),
+      );
+      const takeover = h.start({ takeover: true });
+      await vi.waitFor(() => expect(h.liveScreens.confirm).toHaveBeenCalledOnce());
+      return { ...h, lease, takeover, confirm: () => confirm() };
+    }
+
+    it('leaves the current session fully usable', async () => {
+      const h = await confirming();
+      await h.controller.request('tablet', { op: 'control', lease: h.lease, enabled: true });
+      expect(h.controller.state).toEqual({ peer: 'tablet', controlling: true });
+      expect(h.deps.stopVideo).not.toHaveBeenCalled();
+      h.confirm();
+      await h.takeover;
+      expect(h.controller.state?.peer).toBe('phone');
+    });
+
+    it('keeps the current session when the takeover is cancelled', async () => {
+      const h = await confirming();
+      await h.controller.stop('phone', false, 'peer-offline');
+      h.confirm();
+      await expect(h.takeover).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+      expect(h.controller.hasLease(h.lease)).toBe(true);
+      expect(h.deps.stopVideo).not.toHaveBeenCalled();
+      expect(h.liveScreens.open).not.toHaveBeenCalled();
+    });
+
+    it('opens the screen when the current session ends on its own', async () => {
+      const h = await confirming();
+      await h.controller.request('tablet', { op: 'stop', lease: h.lease });
+      expect(h.controller.state).toBeNull();
+      h.confirm();
+      const next = await h.takeover;
+      expect(h.controller.hasLease(next.lease)).toBe(true);
+      expect(h.liveScreens.open).toHaveBeenCalledOnce();
+    });
   });
 
   it('ends the lease when the plugin drops the screen, and never keeps a lease whose open failed', async () => {

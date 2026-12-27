@@ -84,6 +84,7 @@ function createEmbeddedHarness(options: {
       : {}),
     liveScreens: {
       list: async () => [listedScreen],
+      confirm: async () => listedScreen,
       open: async (plugin, id) => {
         if (holdLiveOpen) {
           openDeferred.entered?.();
