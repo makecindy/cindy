@@ -1221,6 +1221,7 @@ export function MessageRenderer(incomingProps: {
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
     settle?: MobileFocusSettleSample;
     held?: boolean;
+    nativeMissed?: boolean;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1787,6 +1788,15 @@ export function MessageRenderer(incomingProps: {
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
+      const nativeMissed = pending.nativeMissed
+        && Math.abs(scrollMetricsRef.current.offsetY - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE;
+      pending.nativeMissed = false;
+      if (nativeMissed && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.corrections++;
+        markProgrammaticScroll(false);
+        listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
+        return;
+      }
       if (focusing) {
         const metrics = scrollMetricsRef.current;
         const settle = stepMobileFocusSettle(pending.settle, {
@@ -3440,13 +3450,14 @@ export function MessageRenderer(incomingProps: {
         }
         revealPositionedHistory();
       } else if (
-        reopening.source === 'focus'
+        (reopening.source === 'focus' || reopening.source === 'turn-top')
         && target !== null
         && !isDragSample
         && !isMomentumScrollingRef.current
         && historyTouchStartYRef.current === null
         && !programmaticAnimatedScrollInFlightRef.current
       ) {
+        reopening.nativeMissed = reopening.source === 'turn-top';
         reconcileReopeningAnchor();
       }
     }
