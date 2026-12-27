@@ -88,25 +88,39 @@ export async function reconcileMobileOutboxDrafts(sessionId: string, deviceId: s
 
 export async function cancelSideChatOutboxRecords(sessionId: string, deviceId: string): Promise<void> {
   const owner = getMobileAuthOwner();
-  if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) return;
+  const guard = () => {
+    if (!owner.accountKey || !isMobileAuthOwnerCurrent(owner)) throw new Error('OUTBOX_OWNER_CHANGED');
+  };
+  guard();
   await mobileDurableOutbox.activate(owner.accountKey);
-  if (!isMobileAuthOwnerCurrent(owner)) return;
-  const records = getCurrentMobileOutboxRecords().filter(
-    (record) =>
-      !record.chat
-      && record.deviceId === deviceId
-      && record.item.sessionId === sessionId
-      && (record.state === 'queued' || record.state === 'failed'),
-  );
+  guard();
+  const matches = (record: DurableOutboxRecord) =>
+    !record.chat && record.deviceId === deviceId && record.item.sessionId === sessionId;
+  const records = getCurrentMobileOutboxRecords().filter(matches);
   for (const record of records) {
-    if (!isMobileAuthOwnerCurrent(owner)) return;
-    await mobileDurableOutbox.update(record, {
-      state: 'host-owned',
-      cleanupOutcome: 'cancelled',
-      historyConfirmation: undefined,
-      retryAfterConfirmedMiss: undefined,
-      error: undefined,
-    }).catch(() => {});
+    let current = record;
+    while ((current.state === 'queued' || current.state === 'failed')
+      && !current.historyConfirmed && !current.cancelRequested) {
+      try {
+        await mobileDurableOutbox.update(current, {
+          state: 'host-owned',
+          cleanupOutcome: 'cancelled',
+          historyConfirmation: undefined,
+          retryAfterConfirmedMiss: undefined,
+          error: undefined,
+        });
+        guard();
+        break;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
+        guard();
+        const next = getCurrentMobileOutboxRecords().find(entry =>
+          matches(entry) && entry.item.clientId === record.item.clientId);
+        if (!next) break;
+        if (next === current || next.localSeq !== record.localSeq || next.createdAt !== record.createdAt) throw error;
+        current = next;
+      }
+    }
   }
 }
 export async function cleanupOutboxResources(
