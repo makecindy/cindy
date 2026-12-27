@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
 import { createLogger } from '@/lib/logger';
 import { isNativeSurfaceOccluded, refreshNativeSurfaceOcclusion, subscribeNativeSurfaceOcclusion } from '@/lib/nativeSurfaceOcclusion';
@@ -7,6 +7,8 @@ import { intersectNativeSurfaceRects, readNativeSurfaceRect, type NativeSurfaceR
 
 import type {
   RsbNativePopupBoundsUpdate,
+  RsbNativePopupClaimInput,
+  RsbNativePopupClaimResult,
   RsbNativePopupCommand,
   RsbNativePopupSnapshot,
 } from '../../../../shared/rsbNativePopup';
@@ -283,76 +285,97 @@ export function useNativePopupSurface(
   focusRequest = 0,
 ): UseNativePopupSurfaceResult {
   const [snapshot, setSnapshot] = useState<RsbNativePopupSnapshot>(EMPTY_SNAPSHOT);
-  const [closed, setClosed] = useState(false);
-  const [claimFlags, setClaimFlags] = useState<{ surfaceId: string; popupGeometry: boolean; popupOverlay: boolean }>();
-  const geometry = claimFlags?.surfaceId === surfaceId && claimFlags?.popupGeometry === true;
-  const overlay = claimFlags?.surfaceId === surfaceId && claimFlags?.popupOverlay === true;
-  const closedPopup = (geometry || overlay) && closed;
-  const consumedFocusRequest = useRef(focusRequest);
-  const enhancedInputs = useRef({ visible, focusRequest });
+  const target = useMemo(
+    () => surfaceId && sessionId ? { surfaceId, sessionId, tabId } : undefined,
+    [surfaceId, sessionId, tabId],
+  );
+  const [claimState, setClaimState] = useState<{
+    target: RsbNativePopupClaimInput;
+    result: RsbNativePopupClaimResult;
+  }>();
+  const claim = claimState && claimState.target === target ? claimState.result : undefined;
+  const claimed = claim?.alive === true;
+  const closed = claim?.alive === false;
+  const geometry = claimed && claim.popupGeometry === true;
+  const overlay = claimed && claim.popupOverlay === true;
+  const initialFocusRequest = useRef(focusRequest);
+  const consumedFocusRequest = useRef<number>(undefined);
+  const enhancedInputs = useRef({ target, visible, focusRequest });
   const enhancedSync = useRef<(() => void) | undefined>(undefined);
 
   useLayoutEffect(() => {
-    enhancedInputs.current = { visible, focusRequest };
+    enhancedInputs.current = { target, visible, focusRequest };
     enhancedSync.current?.();
-  }, [visible, focusRequest]);
+  }, [target, visible, focusRequest]);
 
   useEffect(() => {
-    if (!surfaceId || !sessionId) return;
+    if (!target) return;
     let cancelled = false;
-    const off = window.electronAPI.rsbNativePopup.onEvent((event) => {
-      if (cancelled || event.surfaceId !== surfaceId) return;
+    const api = window.electronAPI.rsbNativePopup;
+    const unsubscribe = () => {
+      if (cancelled) return;
+      cancelled = true;
+      off();
+    };
+    const close = () => {
+      unsubscribe();
+      setClaimState({ target, result: { alive: false } });
+    };
+    const off = api.onEvent((event) => {
+      if (cancelled || event.surfaceId !== target.surfaceId) return;
       if (event.type === 'closed') {
-        setClosed(true);
+        close();
       } else {
         setSnapshot(event.snapshot);
       }
     });
-    void window.electronAPI.rsbNativePopup
-      .claim({ surfaceId, sessionId, tabId })
-      .then((result) => {
+    void (async () => {
+      try {
+        const result = await api.claim(target);
         if (cancelled) return;
         if (!result.alive) {
-          setClosed(true);
+          close();
           return;
         }
-        if (result.popupGeometry === true || result.popupOverlay === true) {
-          setClaimFlags({
-            surfaceId,
-            popupGeometry: result.popupGeometry === true,
-            popupOverlay: result.popupOverlay === true,
-          });
-        }
+        setClaimState({ target, result });
         setSnapshot(result.snapshot);
-      })
-      .catch((err) => {
-        if (!cancelled) log.warn('native popup claim failed', { surfaceId, err });
-      });
-    return () => {
-      cancelled = true;
-      off();
-    };
-  }, [sessionId, surfaceId, tabId]);
+      } catch (err) {
+        if (cancelled) return;
+        log.warn('native popup claim failed', { surfaceId: target.surfaceId, err });
+        close();
+      }
+    })();
+    return unsubscribe;
+  }, [target]);
 
   useEffect(() => {
-    if (!surfaceId || (!geometry && !overlay) || closedPopup) return;
+    if (!target || (!geometry && !overlay)) return;
     const slot = slotRef.current;
     if (!slot) return;
-    const bounds = watchPopupBounds(slot, surfaceId, () => enhancedInputs.current.visible, geometry, overlay, (canFocus) => {
-      const request = enhancedInputs.current.focusRequest;
-      const focus = canFocus && consumedFocusRequest.current !== request;
-      consumedFocusRequest.current = request;
-      return focus;
-    });
+    const bounds = watchPopupBounds(
+      slot,
+      target.surfaceId,
+      () => enhancedInputs.current.target === target && enhancedInputs.current.visible,
+      geometry,
+      overlay,
+      (canFocus) => {
+        const { target: currentTarget, focusRequest: request } = enhancedInputs.current;
+        if (currentTarget !== target) return false;
+        const focus = canFocus && (consumedFocusRequest.current ?? 0) !== request;
+        consumedFocusRequest.current = request;
+        return focus;
+      },
+    );
     enhancedSync.current = bounds.sync;
     return () => {
       enhancedSync.current = undefined;
       bounds.dispose();
     };
-  }, [slotRef, surfaceId, geometry, overlay, closedPopup]);
+  }, [slotRef, target, geometry, overlay]);
 
   useEffect(() => {
-    if (!surfaceId || geometry || overlay) return;
+    if (!target || !claimed || geometry || overlay) return;
+    const { surfaceId } = target;
     const slot = slotRef.current;
     let frame = 0;
     let lastUpdate: {
@@ -378,7 +401,7 @@ export function useNativePopupSurface(
           right > left &&
           bottom > top &&
           !isCoveredByGlobalOverlay(slot!, (left + right) / 2, (top + bottom) / 2);
-        const focus = actuallyVisible && consumedFocusRequest.current !== focusRequest;
+        const focus = actuallyVisible && (consumedFocusRequest.current ?? initialFocusRequest.current) !== focusRequest;
         consumedFocusRequest.current = focusRequest;
         if (
           !focus && lastUpdate?.visible === actuallyVisible &&
@@ -432,7 +455,7 @@ export function useNativePopupSurface(
         })
         .catch(() => undefined);
     };
-  }, [slotRef, surfaceId, visible, focusRequest, geometry, overlay]);
+  }, [slotRef, target, visible, focusRequest, claimed, geometry, overlay]);
 
   const command = useCallback(
     (input: RsbNativePopupCommand) => {
