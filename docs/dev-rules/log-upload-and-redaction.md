@@ -67,7 +67,7 @@
 - `reason` 是最后一次收到的采集失败，`source` 是同一串失败里的第一次；两者只记录收到了什么，不等于根因。恢复后，从未静音且未重连时收到的首个音频块起，满 10 秒再收到符合条件的块就重新计；中间静音或重连不暂停计时，再次安排恢复会重置起点。没有收到过失败时两项都不带。`startup_timeout` 带着原因时，那是超时之前的失败，不代表后来卡住的那次启动也是同一原因。
 - 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 预检通过后，音频错误被归类为权限相关、`watch_unavailable` 手表断开、`other` 未识别。
 - `capturedAudioMs` 是通话最近一次请求打开采集之后收到的音频时长，静音期间收到的也算。每次请求都从零计，请求后因静音没有真正启动的也会清零；原生层自行恢复的不清零。为 0 表示那次请求之后没有收到声音，也可能是一直静音。
-- iOS 首帧前引擎停止时，原生层先带语音处理重建两次，仍失败就改用不带语音处理的标准采集，再给两次重建机会，都失败才报给上层。含此回退的版本仍以 `engine_configuration_changed` 结束且 `capturedAudioMs` 为 0 时，多半是标准采集也没成功；`audio_session_failed` 或 `audio_engine_failed` 则说明重建时激活会话或启动引擎被拒绝。回退成功不上报，只在手机调试日志里记 `voice call capture fell back to standard audio`。
+- iOS 通话在收到首个音频块前引擎停止时，原生层会先重建，仍不行再改用不带语音处理的标准采集，整次采集只切换一次。每次都能启动、但首块前又停的情况，最多带语音处理重建 2 次、切换 1 次、标准采集再重建 2 次，然后才报给上层；重建时直接报错的，带语音处理阶段会提前切换，标准采集阶段会直接上报。含此回退的版本仍以 `engine_configuration_changed` 结束且 `capturedAudioMs` 为 0 时，多半是标准采集也没成功。`audio_session_failed` 和 `audio_engine_failed` 可能来自重建，也可能来自通话的初次启动，单看这两个值分不出来。回退成功不上报，只在手机调试日志里记 `voice call capture fell back to standard audio`。
 
 #### 远程桌面为什么退回截图画面
 

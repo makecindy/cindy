@@ -920,7 +920,8 @@ export class MobileVoiceCallController {
         return;
       case 'realtime-audio-chunk': {
         this.blockOpeningGreeting();
-        if (!this.audio) return;
+        const reopenForPlayback = this.micRecoveryDeferred && ev.pcmBase64.length > 0;
+        if (!this.audio && !reopenForPlayback) return;
         if (this.deps.isQuestionPending?.()) {
           void this.interrupt();
           return;
@@ -932,6 +933,10 @@ export class MobileVoiceCallController {
           this.snapshot.phase !== 'preparing'
         ) {
           this.patch({ phase: 'preparing' });
+        }
+        if (reopenForPlayback) {
+          this.scheduleMicRecovery(epoch, true);
+          return;
         }
         void this.audio
           ?.enqueuePlayback(ev.itemId, ev.pcmBase64, ev.sampleRate, ev.done)

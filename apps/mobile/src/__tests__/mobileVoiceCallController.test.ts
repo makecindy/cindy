@@ -626,6 +626,116 @@ describe('MobileVoiceCallController', () => {
       expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: false, error: null });
     });
 
+    const reply = (seq: number, pcmBase64 = 'AAAA') => ({
+      callId: 'call-1',
+      event: {
+        type: 'realtime-audio-chunk' as const,
+        itemId: 'item-1',
+        seq,
+        pcmBase64,
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+
+    it('reopens capture once for a reply that arrives while muted', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-thinking' } });
+      h.emitPush(reply(0));
+      h.emitPush(reply(1));
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: true, error: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.audioHandle.stop).toHaveBeenCalledOnce();
+      expect(h.audioHandle.enqueuePlayback).not.toHaveBeenCalled();
+      expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(true);
+      expect(h.audioHandle.setCaptureMuted).not.toHaveBeenCalledWith(false);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+      h.emitPush(reply(2));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.audioHandle.enqueuePlayback).toHaveBeenCalledExactlyOnceWith('item-1', 'AAAA', 24_000, false);
+      expect(ops(h)).not.toContain('audio');
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'preparing', muted: true, error: null });
+    });
+
+    it('waits for unmute when no reply audio arrives', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-thinking' } });
+      h.emitPush(reply(0, ''));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      expect(h.audioHandle.stop).not.toHaveBeenCalled();
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.controller.getSnapshot()).toMatchObject({ muted: false, error: null });
+    });
+
+    it('reopens for a reply after muting cancelled a scheduled reopen', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.getAudioCallbacks()!.onError(configChanged());
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      h.emitPush(reply(0));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.audioHandle.setCaptureMuted).toHaveBeenLastCalledWith(true);
+    });
+
+    it('interrupts instead of reopening while a question is pending', async () => {
+      const h = makeHarness({ isQuestionPending: () => true });
+      await h.controller.start();
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      h.emitPush(reply(0));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ops(h)).toContain('interrupt');
+      expect(h.getAudioStartCount()).toBe(1);
+      await h.controller.toggleMute();
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+    });
+
+    it('stays deferred through an interrupt and a host reconnect until the next reply', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      h.getAudioCallbacks()!.onError(configChanged());
+      await h.controller.interrupt();
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-reconnecting', attempt: 1, maxAttempts: 3 } });
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-reconnected' } });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.getAudioStartCount()).toBe(1);
+      h.emitPush(reply(0));
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.getAudioStartCount()).toBe(2);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', muted: true, reconnecting: null });
+    });
+
+    it('keeps the existing limit when every reopen for a muted reply is lost', async () => {
+      const h = makeHarness();
+      await h.controller.start();
+      await h.controller.toggleMute();
+      for (let index = 0; index < 3; index++) {
+        h.getAudioCallbacks()!.onError(configChanged());
+        h.emitPush(reply(index));
+        await vi.advanceTimersByTimeAsync(60);
+      }
+      expect(h.getAudioStartCount()).toBe(3);
+      expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'microphone' });
+      expect(ops(h).filter((op) => op === 'end')).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it.each(['end', 'pauseForBackground'] as const)('drops the deferred recovery on %s and isolates the next call', async (leave) => {
       const h = makeHarness();
       await h.controller.start();

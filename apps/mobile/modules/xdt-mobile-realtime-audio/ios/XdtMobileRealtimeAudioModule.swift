@@ -120,17 +120,19 @@ public class XdtMobileRealtimeAudioModule: Module {
         let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
         self.recoverStoppedVoiceCallBeforePlaybackLocked()
         guard self.isCapturing else { return false }
-        guard self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done) else {
+        let playbackSampleRate = XdtPlaybackEchoGate.normalizedPlaybackSampleRate(
+          sampleRate,
+          fallback: self.voicePlaybackSampleRate
+        )
+        guard self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: playbackSampleRate, done: done) else {
           self.emitError("Realtime audio playback failed.", playbackFailed: true)
           self.stopCaptureLocked(deactivateImmediately: true)
           return false
         }
-        if sampleRate > 0 {
-          self.playbackEchoGate.playbackQueued(
-            atMs: Date().timeIntervalSince1970 * 1000,
-            durationMs: Double(pcmData.count / 2) / sampleRate * 1000
-          )
-        }
+        self.playbackEchoGate.playbackQueued(
+          atMs: Date().timeIntervalSince1970 * 1000,
+          durationMs: Double(pcmData.count / 2) / playbackSampleRate * 1000
+        )
         return true
       }
     }
@@ -336,7 +338,9 @@ public class XdtMobileRealtimeAudioModule: Module {
     let voiceProcessing = (options?["voiceProcessing"] as? Bool) ?? false
     capture.dictationStartCueEnabled = !voiceProcessing && (options?["enableStartCue"] as? Bool == true)
     let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)
-    let playbackSampleRate = numericOption(options, key: "playbackSampleRate") ?? 24_000.0
+    let playbackSampleRate = XdtPlaybackEchoGate.normalizedPlaybackSampleRate(
+      numericOption(options, key: "playbackSampleRate") ?? XdtPlaybackEchoGate.defaultPlaybackSampleRate
+    )
     voicePlaybackSampleRate = playbackSampleRate
     captureId = options?["captureId"] as? String ?? ""
     recentChunks.removeAll()
@@ -859,7 +863,7 @@ public class XdtMobileRealtimeAudioModule: Module {
         voiceProcessing: true,
         standardCapture: standardCapture,
         allowCarRouteFallback: allowBackgroundCapture,
-        forceReactivate: !standardCapture || ownedSessionMode != captureSessionMode
+        forceReactivate: !standardCapture || !capture.standardFullDuplexEnabled
       )
     } catch {
       return "Failed to configure audio session: \(error.localizedDescription)"

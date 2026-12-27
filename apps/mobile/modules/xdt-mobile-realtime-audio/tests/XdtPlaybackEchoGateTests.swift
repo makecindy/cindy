@@ -30,6 +30,16 @@ final class XdtPlaybackEchoGateTests: XCTestCase {
     XCTAssertTrue(gate.shouldSilence(capturedAtMs: 3_050, durationMs: 40))
   }
 
+  func testPlaybackSampleRateFallsBackOutsideTheSupportedRange() {
+    for supported in [8_000.0, 24_000, 48_000] {
+      XCTAssertEqual(XdtPlaybackEchoGate.normalizedPlaybackSampleRate(supported, fallback: 16_000), supported)
+    }
+    for unsupported in [-1.0, 0, 7_999, 48_001, 96_000, .infinity, .nan] {
+      XCTAssertEqual(XdtPlaybackEchoGate.normalizedPlaybackSampleRate(unsupported, fallback: 16_000), 16_000)
+      XCTAssertEqual(XdtPlaybackEchoGate.normalizedPlaybackSampleRate(unsupported), 24_000)
+    }
+  }
+
   func testDisabledGateNeverSilences() {
     var gate = XdtPlaybackEchoGate()
     gate.playbackQueued(atMs: 1_000, durationMs: 1_000)

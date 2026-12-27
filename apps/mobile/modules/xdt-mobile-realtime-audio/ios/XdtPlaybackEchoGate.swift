@@ -3,6 +3,14 @@ import Foundation
 struct XdtPlaybackEchoGate {
   static let tailMs = 300.0
   static let stoppedTailMs = 100.0
+  static let defaultPlaybackSampleRate = 24_000.0
+
+  static func normalizedPlaybackSampleRate(
+    _ sampleRate: Double,
+    fallback: Double = defaultPlaybackSampleRate
+  ) -> Double {
+    (8_000.0...48_000.0).contains(sampleRate) ? sampleRate : fallback
+  }
 
   var isEnabled = false
   private var playbackStartMs = 0.0
