@@ -7395,7 +7395,6 @@ export class AgentInputCoordinator {
     const bypassQueuePause = this.pauseBypassInputs.has(drainHead);
     let head = drainHead;
     for (const item of items) {
-      this.freshSessionInputs.delete(item);
       this.pauseBypassInputs.delete(item);
       this.queuedRemoteCompatRefusals.delete(item);
       this.persistedBatchFollowers.delete(item);
@@ -7579,6 +7578,8 @@ export class AgentInputCoordinator {
           break;
         }
       }
+      // Screening and the final size check can return unsent followers to the queue.
+      for (const item of items) this.freshSessionInputs.delete(item);
       const reports = items.filter(requiresOrcaReportPersistence);
       const journalBatch = !!this.deps.awaitQueuePersistence && items.every(item => item.origin?.kind === 'orca')
         && (items.length > 1 || items.some(item => this.orcaBatchDispatch.has(item)));
