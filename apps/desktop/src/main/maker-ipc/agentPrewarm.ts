@@ -41,12 +41,19 @@ export function createAgentPrewarmer(
   deps: AgentPrewarmDeps,
   opts: { maxWarm?: number; idleMs?: number; totalMemBytes?: number } = {},
 ) {
+  interface StartingRun {
+    promise: Promise<AgentPrewarmOutcome>;
+    epoch: number;
+    takenOver: boolean;
+  }
+
   const maxWarm = opts.maxWarm ?? resolveAgentPrewarmMaxWarm(opts.totalMemBytes);
   const idleMs = opts.idleMs ?? AGENT_PREWARM_IDLE_MS;
+  let epoch = 0;
   const warm = new Map<string, unknown>();
-  const starting = new Map<string, Promise<AgentPrewarmOutcome>>();
-  const usedWhileStarting = new Set<string>();
-  const releasing = new Set<string>();
+  const starting = new Map<string, StartingRun>();
+  const staleStarting = new Map<string, Set<StartingRun>>();
+  const releasing = new Map<string, symbol>();
 
   const untrack = (sessionId: string): boolean => {
     const timer = warm.get(sessionId);
@@ -55,11 +62,18 @@ export function createAgentPrewarmer(
     return true;
   };
 
-  const release = (sessionId: string, reason: 'idle' | 'evicted') => {
-    if (!untrack(sessionId)) return;
-    releasing.add(sessionId);
+  const pruneDeadWarm = (excludeSessionId?: string): void => {
+    for (const sessionId of [...warm.keys()]) {
+      if (sessionId === excludeSessionId) continue;
+      if (!deps.isLive(sessionId)) untrack(sessionId);
+    }
+  };
+
+  const releaseRuntime = (sessionId: string, reason: 'idle' | 'evicted' | 'reset'): void => {
+    const token = Symbol(reason);
+    releasing.set(sessionId, token);
     void deps
-      .closeIfUnused(sessionId, () => releasing.has(sessionId))
+      .closeIfUnused(sessionId, () => releasing.get(sessionId) === token)
       .then(
         () => deps.log.info('agent prewarm released', { sessionId, reason }),
         (error: unknown) =>
@@ -69,7 +83,14 @@ export function createAgentPrewarmer(
             error: error instanceof Error ? error.message : String(error),
           }),
       )
-      .finally(() => releasing.delete(sessionId));
+      .finally(() => {
+        if (releasing.get(sessionId) === token) releasing.delete(sessionId);
+      });
+  };
+
+  const release = (sessionId: string, reason: 'idle' | 'evicted') => {
+    if (!untrack(sessionId)) return;
+    releaseRuntime(sessionId, reason);
   };
 
   const arm = (sessionId: string) => {
@@ -82,10 +103,17 @@ export function createAgentPrewarmer(
     );
   };
 
+  const removeStaleStarting = (sessionId: string, entry: StartingRun): void => {
+    const entries = staleStarting.get(sessionId);
+    if (!entries) return;
+    entries.delete(entry);
+    if (entries.size === 0) staleStarting.delete(sessionId);
+  };
+
   return {
     request(sessionId: string, createOpts: unknown): Promise<AgentPrewarmOutcome> {
       const pending = starting.get(sessionId);
-      if (pending) return pending;
+      if (pending) return pending.promise;
       if (warm.has(sessionId)) {
         if (deps.isLive(sessionId)) {
           arm(sessionId);
@@ -94,11 +122,18 @@ export function createAgentPrewarmer(
         untrack(sessionId);
       }
       if (deps.isLive(sessionId)) return Promise.resolve('warm');
+      pruneDeadWarm();
       while (warm.size + starting.size >= maxWarm) {
         const oldest = warm.keys().next().value;
         if (oldest === undefined) return Promise.resolve('skipped');
         release(oldest, 'evicted');
       }
+      const runEpoch = epoch;
+      const entry: StartingRun = {
+        promise: Promise.resolve('skipped'),
+        epoch: runEpoch,
+        takenOver: false,
+      };
       const run = (async (): Promise<AgentPrewarmOutcome> => {
         try {
           if (!(await deps.start(sessionId, createOpts))) return 'skipped';
@@ -109,12 +144,21 @@ export function createAgentPrewarmer(
           });
           return 'skipped';
         }
-        if (usedWhileStarting.delete(sessionId)) {
+        if (entry.takenOver) {
           deps.log.info('agent prewarm taken over by send', { sessionId });
           return 'started';
         }
+        if (entry.epoch !== epoch) {
+          if (!warm.has(sessionId) && !starting.has(sessionId)) {
+            releaseRuntime(sessionId, 'reset');
+          }
+          return 'skipped';
+        }
         arm(sessionId);
         deps.log.info('agent prewarm started', { sessionId, warm: warm.size, maxWarm });
+        if (warm.size > maxWarm) {
+          pruneDeadWarm(sessionId);
+        }
         while (warm.size > maxWarm) {
           const oldest = warm.keys().next().value;
           if (oldest === undefined || oldest === sessionId) break;
@@ -122,19 +166,39 @@ export function createAgentPrewarmer(
         }
         return 'started';
       })().finally(() => {
-        usedWhileStarting.delete(sessionId);
-        if (starting.get(sessionId) === run) starting.delete(sessionId);
+        if (starting.get(sessionId) === entry) starting.delete(sessionId);
+        removeStaleStarting(sessionId, entry);
       });
-      starting.set(sessionId, run);
+      entry.promise = run;
+      starting.set(sessionId, entry);
       return run;
     },
     markUsed(sessionId: string): void {
       untrack(sessionId);
       releasing.delete(sessionId);
-      if (starting.has(sessionId)) usedWhileStarting.add(sessionId);
+      const current = starting.get(sessionId);
+      if (current) current.takenOver = true;
+      const stale = staleStarting.get(sessionId);
+      if (stale) {
+        for (const entry of stale) entry.takenOver = true;
+      }
+    },
+    forget(sessionId: string): void {
+      untrack(sessionId);
     },
     reset(): void {
+      epoch += 1;
       for (const sessionId of [...warm.keys()]) untrack(sessionId);
+      for (const [sessionId, entry] of starting) {
+        let entries = staleStarting.get(sessionId);
+        if (!entries) {
+          entries = new Set();
+          staleStarting.set(sessionId, entries);
+        }
+        entries.add(entry);
+      }
+      starting.clear();
+      releasing.clear();
     },
     warmSessionIds(): string[] {
       return [...warm.keys()];
