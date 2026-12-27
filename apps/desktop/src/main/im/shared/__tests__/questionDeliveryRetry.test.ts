@@ -6,7 +6,7 @@ import {
   HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
   type HookMessage,
 } from '@cindy/slack-hook-protocol';
-import type { InteractionDecision } from '@cindy/maker-core';
+import { SESSION_CLOSED_MID_TURN_MESSAGE, type InteractionDecision } from '@cindy/maker-core';
 import type { ImOutputDriver, TextChannelIM } from '@cindy/im';
 import { createHookDispatcher, type HookRunOutcome, type HookRunRequest, type HookSessionRunner } from '../../../hook-control/dispatcher';
 import type { HookBindingStore } from '../../../hook-control/bindings';
@@ -68,9 +68,11 @@ function makeMinimalDispatcher(log: { info(msg: string): void; warn(msg: string)
   return {
     d,
     calls,
-    finish: () => {
+    finish: (closed = false) => {
       const r = resolvers.shift();
-      r?.({ status: 'ok', finalText: 'done', errorMessage: null, durationMs: 1 });
+      r?.(closed
+        ? { status: 'error', finalText: '', errorMessage: SESSION_CLOSED_MID_TURN_MESSAGE, durationMs: 1 }
+        : { status: 'ok', finalText: 'done', errorMessage: null, durationMs: 1 });
     },
   };
 }
@@ -600,9 +602,9 @@ describe('Dispatcher account switch and connection replacement abort retry timer
 async function startWired(im: 'slack' | 'telegram') {
   vi.useFakeTimers();
   const h = makeMinimalDispatcher({ info: vi.fn(), warn: vi.fn() });
-  const wire = { open: true, failNext: false, sent: [] as HookMessage[], reply: undefined as undefined | ((m: HookMessage) => void) };
+  const wire = { notice: (_frame: HookMessage) => true, open: true, failNext: false, sent: [] as HookMessage[], reply: undefined as undefined | ((m: HookMessage) => void) };
   const transportSend = (m: HookMessage): boolean => {
-    if (!wire.open) return false;
+    if (!wire.open || !wire.notice(m)) return false;
     if (wire.failNext && m.type === 'interaction.request') { wire.failNext = false; return false; }
     wire.sent.push(m);
     wire.reply?.(m);
@@ -624,6 +626,59 @@ async function startWired(im: 'slack' | 'telegram') {
 }
 
 describe('Question card delivery with the production send wiring', () => {
+  describe.each(['slack', 'telegram'] as const)('%s async first delivery during turn cleanup', im => {
+    it.each(['retry', 'answered', 'logout', 'dispose', 'cancelled', 'exhausted'] as const)('%s', async mode => {
+      const p = await startWired(im);
+      const settled = Promise.withResolvers<InteractionDecision>();
+      const answer = vi.fn();
+      const attempts: string[] = [];
+      p.wire.notice = frame => {
+        if (frame.type === 'interaction.request') {
+          attempts.push(frame.payload.interactionId);
+          return mode !== 'exhausted' && attempts.length > 1;
+        }
+        if (frame.type !== 'msg.op' || frame.payload.purpose !== 'turn-notice') return true;
+        const { opId, interactionId, action } = frame.payload;
+        if (action.kind === 'send') attempts.push(interactionId!);
+        const limited = action.kind === 'send' && (attempts.length === 1 || mode === 'exhausted');
+        queueMicrotask(() => p.d.onMessageOpResult(limited
+          ? { opId, ok: false, errorCode: 'RATE_LIMITED', retryAfterMs: mode === 'exhausted' ? 15_000 : 1_500 }
+          : { opId, ok: true, messageId: '42' }));
+        return true;
+      };
+      const delivered = p.calls[0]!.onQuestion!(makeHookRequest('async'), { answer, settled: settled.promise })
+        .then(() => true, () => false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(attempts).toHaveLength(1);
+      p.finish(mode === 'cancelled');
+      await vi.advanceTimersByTimeAsync(100);
+      if (mode === 'cancelled') {
+        expect(p.wire.sent.find(f => f.type === 'turn.end')?.payload).toMatchObject({ status: 'cancelled' });
+      }
+      if (mode === 'answered') settled.resolve({ kind: 'ask_user_question', answers: { a: 'Other' } });
+      if (mode === 'logout') await p.d.deactivateAccount();
+      if (mode === 'dispose') p.d.dispose();
+      await vi.advanceTimersByTimeAsync(14_000);
+      if (mode === 'retry' || mode === 'exhausted') {
+        expect(p.wire.sent.filter(f => f.type === 'turn.end')).toHaveLength(1);
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await delivered).toBe(mode === 'retry');
+      expect(attempts).toHaveLength(mode === 'retry' ? 2 : mode === 'exhausted' ? 4 : 1);
+      expect(new Set(attempts).size).toBe(1);
+      if (mode === 'retry') {
+        p.d.handleInteractionDecision('conn-1', {
+          requestId: 'req-wired', interactionId: attempts[0]!, buttonId: 'question:reply', answerText: '1',
+        });
+        await flushMicrotasks();
+        expect(answer).toHaveBeenCalledExactlyOnceWith({ kind: 'ask_user_question', answers: { a: SECRET_OPTION } });
+        settled.resolve(answer.mock.calls[0]![0]);
+        await flushMicrotasks();
+      }
+      if (mode !== 'dispose') p.d.dispose();
+    });
+  });
+
   it('delivers an unsent Hook card exactly once after the connection comes back', async () => {
     const p = await startWired('slack');
     p.wire.open = false;

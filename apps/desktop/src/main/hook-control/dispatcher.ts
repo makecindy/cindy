@@ -955,7 +955,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string; requestId: string; generation: number;
     click(button: string, text?: string): Promise<boolean>;
   }>();
+  let questionLifetime = new AbortController();
   const closeTelegramTurnOps = (): void => {
+    questionLifetime.abort();
+    questionLifetime = new AbortController();
     for (const carrier of [...activeTurnCarriers]) carrier.close();
     activeTurnCarriers.clear();
     for (const publisher of [...activeCardPublishers]) publisher.dispose();
@@ -1862,7 +1865,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         && serverFeatures.get(task.connectionId)?.includes(HOOK_FEATURE_IM_QUESTIONS))
         ? createHookQuestionPublisher({ requestId: task.requestId,
             sequential: task.run.source?.im === 'feishu' || task.run.source?.im === 'lark',
-            signals: () => [runningEntry.cancelAbort.signal],
+            signals: () => [runningEntry.cancelAbort.signal, questionLifetime.signal],
             log,
             register: (id, click) => {
               questionActions.set(id, { connectionId: task.connectionId, requestId: task.requestId,
@@ -2088,6 +2091,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       ...(outcome.xMediaIds?.length ? { xMediaIds: outcome.xMediaIds } : {}),
     };
     const finalIntent = messageLifecycle?.beginFinal() ?? null;
+    if (status === 'cancelled') runningEntry.cancelAbort.abort();
     await notices?.drain();
     const terminalRecord = {
       connectionId: task.connectionId,

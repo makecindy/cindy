@@ -30,7 +30,7 @@ export function createTelegramNoticePublisher(deps: {
       let attempted = false;
       let cardSettled = false;
       void controls.settled.then(() => { cardSettled = true; }, () => { cardSettled = true; });
-      const connSignals = deps.signals?.() ?? [];
+      const retrySignals = [...(deps.signals?.() ?? []), request.delivery === 'async' ? undefined : drainAbort.signal];
       const interactionId = randomUUID();
       const card = createQuestionCard(request, controls, async (spec, closed) => {
         if (!messageId && attempted) throw new Error('question send already attempted');
@@ -65,7 +65,7 @@ export function createTelegramNoticePublisher(deps: {
           res?.ok ? undefined : !transmitted ? d
             : res?.errorCode !== MESSAGE_OP_ERROR_RATE_LIMITED && res?.channelErrorCode !== 429 ? undefined
               : typeof res.retryAfterMs === 'number' && res.retryAfterMs > 0 ? Math.min(res.retryAfterMs, 15_000) : d,
-        () => accepting && !cardSettled && deps.getSend() === send, controls.settled, [drainAbort.signal, ...connSignals]);
+        () => !cardSettled && deps.getSend() === send, controls.settled, retrySignals);
         if (!result?.ok || !result.messageId) throw new Error('question delivery not confirmed');
         messageId = result.messageId;
       });

@@ -27,7 +27,7 @@ export function createHookQuestionPublisher(deps: {
   ): Promise<void> => {
     const interactionId = randomUUID();
     const code = `Q${randomBytes(8).toString('hex')}`;
-    const connSignals = deps.signals?.() ?? [];
+    const retrySignals = [...(deps.signals?.() ?? []), request.delivery === 'async' ? undefined : drainAbort.signal];
     let cardSettled = false;
     void controls.settled.then(() => { cardSettled = true; }, () => { cardSettled = true; });
     let shownTitle: string | undefined;
@@ -41,7 +41,7 @@ export function createHookQuestionPublisher(deps: {
       }));
       if (!closed) {
         const sent = shownTitle === undefined ? await retryQuestionSend(show, (ok, d) => (ok ? undefined : d),
-          () => accepting && !cardSettled, controls.settled, [drainAbort.signal, ...connSignals]) : show();
+          () => !cardSettled, controls.settled, retrySignals) : show();
         if (!sent) throw new Error('question connection unavailable');
         shownTitle = title;
         return;
@@ -54,10 +54,10 @@ export function createHookQuestionPublisher(deps: {
     const off = deps.register(interactionId, (button, text) => button === 'question:reply' && text !== undefined
       ? card.replyText(text) : card.click(button));
     void controls.settled.then(off, off);
-    if (request.delivery !== 'async') {
-      pending.add(card.completed);
-      void card.completed.then(() => pending.delete(card.completed));
-    }
+    const pendingDelivery = request.delivery === 'async' ? card.ready : card.completed;
+    pending.add(pendingDelivery);
+    const remove = () => pending.delete(pendingDelivery);
+    void pendingDelivery.then(remove, remove);
     try { await card.ready; } catch (error) {
       off(); if (!cardSettled) deps.log?.warn(`hook question ${deps.requestId}${stepLabel ? ` ${stepLabel}` : ''} could not be shown`); throw error;
     }
