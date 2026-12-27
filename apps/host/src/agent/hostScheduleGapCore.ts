@@ -4,7 +4,6 @@ import { hostRefusesScriptCapabilities } from './hostScriptCapabilitiesCore.js';
 
 const LABELS = {
   'agent-location': 'logic.errors.scheduleRemoteAgentLocationUnsupported',
-  'bound-model-selection': 'logic.errors.scheduleBoundModelSelectionUnsupported',
   'plugin-engine': 'logic.errors.schedulePluginEngineUnsupported',
   'script-capability': 'logic.errors.scheduleScriptCapabilityUnsupported',
   'plugin-account': 'logic.errors.schedulePluginAccountUnsupported',
@@ -14,7 +13,7 @@ const LABELS = {
 export type HostScheduleGap = keyof typeof LABELS;
 
 export type HostScheduleShape = Pick<CreateScheduleInput, 'agentDeviceId' | 'modelAgentDeviceId' | 'agentKind'
-  | 'modelAgentKind' | 'targetSessionId' | 'persistentSession' | 'scriptConfig' | 'primaryHostKey'> & Pick<Schedule, 'source'>;
+  | 'modelAgentKind' | 'scriptConfig' | 'primaryHostKey'> & Pick<Schedule, 'source'>;
 
 export function hostScheduleGap(
   schedule: HostScheduleShape, supports: { agentLocation: boolean; primaryHost: boolean },
@@ -23,7 +22,6 @@ export function hostScheduleGap(
   if (schedule.source === 'bot') return 'legacy-routine';
   if ((schedule.agentDeviceId || schedule.modelAgentDeviceId) && !(supports.agentLocation && personal)) return 'agent-location';
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return 'plugin-engine';
-  if ((schedule.targetSessionId || schedule.persistentSession) && schedule.modelAgentKind) return 'bound-model-selection';
   if (hostRefusesScriptCapabilities(schedule.scriptConfig?.capabilities)) return 'script-capability';
   if (schedule.primaryHostKey && !(supports.primaryHost && personal)) return 'plugin-account';
 }

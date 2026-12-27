@@ -26038,6 +26038,8 @@
       "remotePiSelectionInvalidOnDevice": "Versi Pi yang dipilih tidak tersedia di {{deviceName}}. Pulihkan versi Pi yang berfungsi di komputer itu, mulai ulang {{appName}}, lalu coba lagi.",
       "remoteCapabilityUnavailable": "Server atau komputer saat ini belum mendukung tindakan ini.",
       "scheduleRemoteAgentLocationUnsupported": "Perangkat ini belum bisa menjalankan Agent tugas terjadwal di perangkat lain.",
+      "scheduleBoundModelOtherDevice": "Model yang dipilih untuk Otomasi ini berada di perangkat yang berbeda dari tugas tertautnya. Pilih model di perangkat tugas itu",
+      "scheduleBoundModelPluginCompanion": "Rekan ini memakai mesin plugin, jadi Otomasi hanya bisa memakai model Rekan itu sendiri. Hapus model yang dipilih untuk Otomasi ini",
       "scheduleDesktopNotificationUnsupported": "Perangkat ini belum mendukung notifikasi desktop",
       "scheduleBoundModelSelectionUnsupported": "Perangkat ini belum bisa menimpa model, penyedia, atau pengaturan penalaran tugas terjadwal yang tertaut ke tugas yang ada.",
       "schedulePluginEngineUnsupported": "Perangkat ini belum bisa menjalankan Otomasi dengan mesin plugin",

@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
+import { bootstrapAfterMacBootout, installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
 import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode, type WindowsTaskMigrationFailure, type WindowsTaskMigrationStage } from '../platform/windowsDiagnostics.js';
 import {
@@ -373,9 +373,13 @@ export async function installPlatformService(
           return { spec, installedVersion, registered: false, deferred: true };
         }
         await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]);
+        if (!await bootstrapAfterMacBootout(job, standby.authorized)) {
+          return { spec, installedVersion, registered: false, deferred: true };
+        }
+      } else {
+        if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
+        await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
       }
-      if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
-      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
     } else if (!alreadyInstalled || options.forceRestart) {
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
