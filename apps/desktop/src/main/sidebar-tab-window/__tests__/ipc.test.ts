@@ -1,8 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => {
   const ipcMainHandlers = new Map<string, (e: unknown, ...args: unknown[]) => unknown>();
   return {
+    BrowserWindow: { fromWebContents: vi.fn() },
+    WebContentsView: class {
+      setBounds() {}
+      setVisible() {}
+    },
     ipcMain: {
       handle: vi.fn((channel: string, fn: (e: unknown, ...args: unknown[]) => unknown) => {
         ipcMainHandlers.set(channel, fn);
@@ -20,11 +27,19 @@ vi.mock('../../deepLink.js', () => ({
   sendWindowDeepLink: vi.fn(() => true),
 }));
 
-import { ipcMain, type BrowserWindow } from 'electron';
+import { BrowserWindow, ipcMain, type WebContents } from 'electron';
 
 import { beginAppSessionBoundary, getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { focusMainWindow, sendWindowDeepLink } from '../../deepLink.js';
+import {
+  _resetRsbNativePopupSurfacesForTests,
+  attributeRsbNativePopupSurface,
+  createRsbNativePopupSurface,
+  registerRsbNativePopupSurfaceIpc,
+} from '../../rsb-browser-bridge/native-popup-surfaces.js';
+import { TabRegistry } from '../../rsb-browser-bridge/registry.js';
+import { RSB_NATIVE_POPUP_CLAIM_CHANNEL, RSB_NATIVE_POPUP_CLOSE_CHANNEL } from '../../../shared/rsbNativePopup.js';
 import {
   SIDEBAR_TAB_WINDOW_ADOPT_TAB_CHANNEL,
   SIDEBAR_TAB_WINDOW_MERGE_BACK_CHANNEL,
@@ -67,8 +82,8 @@ function makeController() {
   };
 }
 
-const mainSender = { id: 1 };
-const otherSender = { id: 2 };
+const mainSender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => false });
+const otherSender = Object.assign(new EventEmitter(), { id: 2, isDestroyed: () => false });
 const validRequest = {
   tabId: 'tab-a',
   sessionId: 's1',
@@ -79,6 +94,42 @@ beforeEach(() => {
   handlers().clear();
 });
 
+afterEach(() => {
+  _resetRsbNativePopupSurfacesForTests();
+  vi.mocked(BrowserWindow.fromWebContents).mockReset();
+});
+
+function createPopup(owner = mainSender) {
+  const popup = Object.assign(new EventEmitter(), {
+    id: 3,
+    isDestroyed: vi.fn(() => false),
+    close: vi.fn(() => {
+      popup.isDestroyed.mockReturnValue(true);
+      popup.emit('destroyed');
+    }),
+  });
+  const window = {
+    isDestroyed: () => false,
+    contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+  };
+  vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(window as unknown as BrowserWindow);
+  const registry = new TabRegistry({
+    lookupWebContents: () => popup as unknown as WebContents,
+    logger: { info: vi.fn(), warn: vi.fn() },
+  });
+  registerRsbNativePopupSurfaceIpc(registry);
+  const surfaceId = createRsbNativePopupSurface(owner as unknown as WebContents, popup as unknown as WebContents)!;
+  return {
+    popup,
+    window,
+    attribute: () => attributeRsbNativePopupSurface(surfaceId, { tabId: 'opener' }),
+    claim: () => call(handlers().get(RSB_NATIVE_POPUP_CLAIM_CHANNEL)!, { sender: owner }, {
+      surfaceId, tabId: 'popup', sessionId: 's1',
+    }),
+    close: () => call(handlers().get(RSB_NATIVE_POPUP_CLOSE_CHANNEL)!, { sender: owner }, { surfaceId }),
+  };
+}
+
 function register(controller: ReturnType<typeof makeController>) {
   registerSidebarTabWindowIpc({
     controller: controller as unknown as SidebarTabWindowsController,
@@ -88,6 +139,58 @@ function register(controller: ReturnType<typeof makeController>) {
 }
 
 describe('sidebar-tab-window IPC', () => {
+  it.each(['opener', 'popup'])('blocks detaching the %s while its native popup is active', async (tabId) => {
+    const controller = makeController();
+    register(controller);
+    const { popup, window, attribute, claim, close } = createPopup();
+    attribute();
+    await claim();
+    const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
+    const detach = () => call(open, { sender: mainSender }, { ...validRequest, tabId });
+
+    await expect(detach()).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: '[PRECONDITION_FAILED] active browser popup must be completed or closed first',
+    });
+    expect(controller.open).not.toHaveBeenCalled();
+    expect(window.contentView.removeChildView).not.toHaveBeenCalled();
+    expect(popup.close).not.toHaveBeenCalled();
+    await close();
+    await expect(detach()).resolves.toBeUndefined();
+    expect(controller.open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId }));
+  });
+
+  it('allows an unrelated tab in the same session when the popup and opener are known', async () => {
+    const controller = makeController();
+    register(controller);
+    const { popup, attribute, claim } = createPopup();
+    attribute();
+    await claim();
+    await call(handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!, { sender: mainSender }, validRequest);
+    expect(controller.open).toHaveBeenCalledOnce();
+    expect(popup.close).not.toHaveBeenCalled();
+  });
+
+  it.each(['unclaimed', 'unattributed'])('blocks a detach from the owner while a popup remains %s', async (state) => {
+    const controller = makeController();
+    register(controller);
+    const { attribute, claim } = createPopup();
+    if (state === 'unclaimed') attribute();
+    else await claim();
+    const open = handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!;
+    await expect(call(open, { sender: mainSender }, validRequest)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(controller.open).not.toHaveBeenCalled();
+  });
+
+  it('allows detaching while a popup in another window is awaiting attribution', async () => {
+    const controller = makeController();
+    register(controller);
+    const { popup } = createPopup(otherSender);
+    await call(handlers().get(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_OPEN)!, { sender: mainSender }, validRequest);
+    expect(controller.open).toHaveBeenCalledOnce();
+    expect(popup.close).not.toHaveBeenCalled();
+  });
+
   it('routes an assigned group topic to its main-window conversation or task, not an arbitrary renderer route', async () => {
     const controller = makeController();
     controller.getState.mockReturnValue({

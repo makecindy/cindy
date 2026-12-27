@@ -41,6 +41,7 @@ interface SurfaceRecord {
   crash: { reason: string } | null;
   requestedBounds: RsbNativePopupBounds;
   requestedVisible: boolean;
+  openerTabId: string | null;
   openerPinRelease: (() => void) | null;
   popupPinRelease: (() => void) | null;
   claimTimer: ReturnType<typeof setTimeout> | null;
@@ -210,6 +211,7 @@ export function createRsbNativePopupSurface(
     crash: null,
     requestedBounds: { x: 0, y: 0, width: 1, height: 1 },
     requestedVisible: false,
+    openerTabId: null,
     openerPinRelease: null,
     popupPinRelease: null,
     claimTimer: null,
@@ -252,8 +254,9 @@ export function createRsbNativePopupSurface(
 
 export function attributeRsbNativePopupSurface(surfaceId: string, opener: { tabId: string }): void {
   const record = surfaces.get(surfaceId);
-  if (!record || record.openerPinRelease || !registry) return;
-  record.openerPinRelease = registry.acquirePinLease(opener.tabId);
+  if (!record || record.openerPinRelease) return;
+  record.openerTabId ??= opener.tabId;
+  record.openerPinRelease = registry?.acquirePinLease(record.openerTabId) ?? null;
 }
 
 function findSurfaceOwner(event: IpcMainInvokeEvent, surfaceId: string): SurfaceRecord | null {
@@ -443,6 +446,15 @@ export function isRsbNativePopupWebContentsId(webContentsId: number): boolean {
 
 export function hasActiveRsbNativePopupSurfaces(): boolean {
   return surfaces.size > 0;
+}
+
+export function hasActiveRsbNativePopupForTab(owner: WebContents, tabId: string): boolean {
+  for (const record of surfaces.values()) {
+    if (record.ownerWebContents !== owner) continue;
+    if (record.tabId === null || record.openerTabId === null ||
+        record.tabId === tabId || record.openerTabId === tabId) return true;
+  }
+  return false;
 }
 
 export function _resetRsbNativePopupSurfacesForTests(): void {
