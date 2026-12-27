@@ -1,6 +1,20 @@
 import type { IdentityKey } from '@cindy/im';
 import type { ImBindingSnapshotRow } from '../../shared/imClientControl.js';
 
+export function isFeishuDirectRoot(channel: IdentityKey['channel'], userId: string, scopeKey?: string): boolean {
+  return channel === 'feishu' && userId.startsWith('ou_') && !!scopeKey?.startsWith('feishu-root:');
+}
+
+export function taskBindingIdentity(
+  channel: IdentityKey['channel'],
+  botContextId: string,
+  userId: string,
+  scopeKey?: string,
+): IdentityKey {
+  const privateRoot = isFeishuDirectRoot(channel, userId, scopeKey);
+  return { channel, botContextId, userId, ...(scopeKey && !privateRoot ? { scopeKey } : {}) };
+}
+
 export function bindingIdentityKey(id: IdentityKey): string {
   return [id.channel, id.botContextId, id.userId, id.scopeKey ?? ''].join('\u0000');
 }

@@ -74,7 +74,8 @@ function freezeDelegationSnapshot(delegation: Delegation): Delegation {
 }
 
 const RELAY_SEND_BUFFER_CAP_BYTES = 1024 * 1024;
-export type AgentNetWorkerSocketOptions = AgentNetSocketOptions & {
+export type AgentNetWorkerSocketOptions = Omit<AgentNetSocketOptions, 'hasRoute'> & {
+  hasRoute?: never;
   observeUdpTraffic?(read: () => { sent: number; received: number }): () => void;
   log?: AgentNetSocketLog;
   uplinkKeepalive?: AgentNetUplinkKeepalive;
@@ -240,7 +241,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     });
     const { onDirectory: _directory, onDelegationRequests: _requests, onDelegations: _grants, onPathChanged: _path, onRelayReplaced, tap: _tap, client: _client, workerFile: _file, assertCurrent: _guard,
       log: _log, onLog: _onLog, uplinkKeepalive: _keepalive, uplinkMaxQueueDelayMs: _queueDelay, networkChangeProbeMs: _probe, pathMoveLogIntervalMs: _moveLog,
-      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
+      relayStuckMs: _stuck, onRelayClosed: _relayClosed, onUdpRebound: _udpRebound, hasRoute: _hasRoute,
+      observeUdpTraffic, native, webrtcRuntime, webrtcRole, ...portable } = options;
     if (webrtcRuntime) {
       socket.rtcHost = createAgentNetRtcHost({ create(id, events) {
         let peer;
