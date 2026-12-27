@@ -1736,6 +1736,32 @@ describe('AcpSession turns', () => {
     ]);
   });
 
+  it('does not revive background work on a late update after more than 1024 settled tools', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { now: () => now });
+    try {
+      await session.send({ type: 'user', content: 'run tools' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      for (let i = 0; i < 1025; i += 1) {
+        agent.update({ sessionUpdate: 'tool_call', toolCallId: `tool-${i}`, title: 'Read', status: 'completed' });
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+      now += 30_001;
+      expect(session.hasActiveBackgroundWork()).toBe(false);
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'tool-0', status: 'in_progress' });
+      expect(session.hasActiveBackgroundWork()).toBe(false);
+      await expect(session.hasLiveBackgroundWork()).resolves.toBe(false);
+
+      agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'fresh', status: 'in_progress' });
+      expect(session.hasActiveBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('keeps a call the agent is still running open past its answer and settles it with the later result', async () => {
     let now = 1_000;
     const agent = createFakeAgent();
