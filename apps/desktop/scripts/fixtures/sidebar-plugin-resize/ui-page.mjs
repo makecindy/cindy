@@ -42,12 +42,37 @@ export default {
     restored: { about: 'Remounting preserves both automatic and saved manual sections within the list limit', viewport: { width: 900, height: 900 } },
     'collapse-restored': { about: 'Collapsing a restored section leaves enough room for its resized sibling', viewport: { width: 900, height: 900 } },
     'collapsed-sibling': { about: 'An in-flow collapsed header fits between two resized sections after the window grows', viewport: { width: 900, height: 900 } },
+    'headers-overflow': { about: 'Collapsed headers preserve existing scrolling on first resize', viewport: { width: 900, height: 600 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'headers-overflow') {
+      const geometry = () => separator.evaluate(el => {
+        const list = el.closest('[data-sidebar-plugin-sections]');
+        return { height: list.clientHeight, content: list.scrollHeight };
+      });
+      const initial = await geometry();
+      assert.ok(initial.content > initial.height);
+      const shrunk = { height: initial.height - 8, content: initial.content - 8 };
+      await separator.press('ArrowDown');
+      assert.deepEqual(await geometry(), shrunk);
+      await separator.press('Enter');
+      const { x, y, width, height } = await separator.boundingBox();
+      await page.mouse.move(x + width / 2, y + height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x + width / 2, y + height / 2 + 8);
+      assert.deepEqual(await geometry(), shrunk);
+      await page.mouse.up();
+      assert.deepEqual(await geometry(), shrunk);
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.waitForFunction(() => document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height > 124);
+      const grown = await geometry();
+      assert.equal(grown.height, grown.content);
+      return;
+    }
     if (ui.case === 'collapsed-sibling') {
       const details = page.getByRole('separator', { name: 'Plan details' });
       const notes = page.getByRole('button', { name: 'Plan notes · Planner' });

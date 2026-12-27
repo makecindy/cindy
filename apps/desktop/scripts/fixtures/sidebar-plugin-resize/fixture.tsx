@@ -15,10 +15,14 @@ const ghost = { enabled: true, dir: '/fixture', installationSource: { kind: 'loc
 const entry = { ghost, instanceId: 'planner', contribution: ghost.manifest.mcpApps.host.contributions[0] };
 const secondEntry = { ...entry, contribution: { ...entry.contribution, id: 'details', title: 'Plan details' } };
 const collapsedEntry = { ...entry, contribution: { ...entry.contribution, id: 'notes', title: 'Plan notes' } };
+const collapsedEntries = [entry, ...Array.from({ length: 6 }, (_, index) => ({
+  ...collapsedEntry, contribution: { ...collapsedEntry.contribution, id: `notes-${index}` },
+}))];
 const alternateEntry = { ...entry, contribution: { ...entry.contribution, view: 'alternate' } };
 
 function Specimen() {
   const collapsedSibling = window.__uiPage.ctx.case === 'collapsed-sibling';
+  const headersOverflow = window.__uiPage.ctx.case === 'headers-overflow';
   const multiple = collapsedSibling || ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
   const [mount, setMount] = useState(0);
   const [alternate, setAlternate] = useState(false);
@@ -35,10 +39,11 @@ function Specimen() {
       window.removeEventListener('fixture-switch-sidebar-view', switchView);
     };
   }, [multiple]);
+  const entries = headersOverflow ? collapsedEntries : collapsedSibling ? [entry, collapsedEntry, secondEntry]
+    : multiple ? [entry, secondEntry] : [alternate ? alternateEntry : entry];
   return <FeatureSidebarSlotProvider isCollapsed={false}>
     <div data-sidebar-mount={mount} className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
-      <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null}
-        pluginSections={collapsedSibling ? [entry, collapsedEntry, secondEntry] : multiple ? [entry, secondEntry] : [alternate ? alternateEntry : entry]} />
+      <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null} pluginSections={entries} />
       <main className="min-w-0 flex-1 p-8">
         <h1 className="text-16 font-medium">Project workspace</h1>
         <p className="mt-2 text-13 text-[var(--text-secondary)]">Fixture project content</p>
