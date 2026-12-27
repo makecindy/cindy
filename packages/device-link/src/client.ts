@@ -141,7 +141,9 @@ const RELAY_RESTART_CLOSE_CODE = 1012;
 const RELAY_RESTART_CLOSE_REASON = 'service restart';
 const RELAY_NOT_CURRENT_CLOSE_REASON = 'connection no longer current';
 const RELAY_RESTART_PACING_MS = 10_000;
+const NETWORK_PROBE_TIMEOUT_REASON = 'network-probe-timeout';
 const RELAY_TRY_AGAIN_LATER_CLOSE_CODE = 1013;
+export const PEER_RECOVERY_CLOSE_REASON = 'peer recovery';
 const COALESCIBLE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   'maker:event',
   MAKER_EVENT_BATCH_CHANNEL,
@@ -515,6 +517,34 @@ export interface DeviceLinkPeerTransportReset {
   seq: number;
 }
 
+export type DeviceLinkDropCause =
+  | 'heartbeat-lost'
+  | 'heartbeat-slow'
+  | 'ack-timeout'
+  | 'all-peers-stalled'
+  | 'network-probe'
+  | 'system-suspend'
+  | 'local-restart'
+  | 'peer-recovery'
+  | 'replaced'
+  | 'service-restart'
+  | 'congestion'
+  | 'too-many-connections'
+  | 'auth-failed'
+  | 'device-removed'
+  | 'version-mismatch'
+  | 'socket-error'
+  | 'closed-without-frame'
+  | 'closed-by-remote';
+
+export interface DeviceLinkDrop {
+  cause: DeviceLinkDropCause;
+  closeCode: number | null;
+  onlineForMs: number;
+  encrypted: boolean;
+  agoMs: number;
+}
+
 export class DeviceLinkRegistrationRemovedError extends Error {}
 
 class RetiredUnwrittenRequest extends DeviceLinkError {}
@@ -535,6 +565,21 @@ export function classifyConnectionIssue(
   const detail = `${reason ?? ''} ${socketErrorMessage ?? ''}`;
   if (/\b401\b|unauthorized/i.test(detail)) return 'auth-failed';
   return null;
+}
+
+export function classifyRemoteDrop(
+  code?: number,
+  reason?: string,
+  socketErrorMessage?: string | null,
+): DeviceLinkDropCause {
+  if (code !== undefined && isReplacedByAnotherConnection(code, reason)) return 'replaced';
+  const issue = classifyConnectionIssue(code, reason, socketErrorMessage);
+  if (issue && issue !== 'unstable') return issue;
+  if (code === RELAY_RESTART_CLOSE_CODE) return 'service-restart';
+  if (code === RELAY_TRY_AGAIN_LATER_CLOSE_CODE) return 'congestion';
+  if (reason === PEER_RECOVERY_CLOSE_REASON) return 'peer-recovery';
+  if (socketErrorMessage) return 'socket-error';
+  return code === undefined || code === 1005 || code === 1006 ? 'closed-without-frame' : 'closed-by-remote';
 }
 
 export function isReplacedByAnotherConnection(code?: number, reason?: string): boolean {
@@ -882,6 +927,7 @@ export class DeviceLinkClient {
   private lastSocketErrorMessage: string | null = null;
   private connectionIssue: DeviceLinkConnectionIssue | null = null;
   private onlineSinceAt: number | null = null;
+  private lastDrop: (Omit<DeviceLinkDrop, 'agoMs'> & { at: number }) | null = null;
   private shortLivedStreak = 0;
   private serverCapabilities: readonly string[] = [];
   private selfDeviceId: string | null = null;
@@ -1247,7 +1293,7 @@ export class DeviceLinkClient {
       } catch {
         closeOrTerminate(ws);
       }
-      this.handleDisconnect(1001, reason);
+      this.handleDisconnect(1001, reason, 'system-suspend');
     } else {
       this.setStatus('connecting');
     }
@@ -1295,7 +1341,7 @@ export class DeviceLinkClient {
         this.networkProbeTimer = null;
         if (this.stopped || this.connEpoch !== epoch || this.ws !== socket) return;
         this.log.info(`network probe timed out (elapsedMs=${this.monotonicNow() - startedAt})`);
-        this.restartConnection('network-probe-timeout');
+        this.restartConnection(NETWORK_PROBE_TIMEOUT_REASON);
       }, Math.max(DEFAULT_TIMING.handshakeTimeoutMs, this.timing.handshakeTimeoutMs));
       try {
         this.sendHeartbeatPing(startedAt);
@@ -1542,6 +1588,23 @@ export class DeviceLinkClient {
 
   getConnectionIssue(): DeviceLinkConnectionIssue | null {
     return this.connectionIssue;
+  }
+
+  getLastDrop(): DeviceLinkDrop | null {
+    if (!this.lastDrop) return null;
+    const { at, ...drop } = this.lastDrop;
+    return { ...drop, agoMs: Math.max(0, this.monotonicNow() - at) };
+  }
+
+  private recordDrop(cause: DeviceLinkDropCause, closeCode: number | null): void {
+    if (this.onlineSinceAt === null) return;
+    this.lastDrop = {
+      cause,
+      closeCode,
+      onlineForMs: Math.max(0, Date.now() - this.onlineSinceAt),
+      encrypted: this.opts.reliablePeerTransport?.() === true,
+      at: this.monotonicNow(),
+    };
   }
 
   onReplaced(cb: (event: DeviceLinkReplacedEvent) => void): () => void {
@@ -3360,6 +3423,7 @@ export class DeviceLinkClient {
           this.onlineSinceAt === null ? 'never-online' : Math.max(0, Date.now() - this.onlineSinceAt)
         })`,
       );
+      this.recordDrop(reason === NETWORK_PROBE_TIMEOUT_REASON ? 'network-probe' : 'local-restart', null);
       this.onlineSinceAt = null;
       try {
         prev.close(1000, 'reconnecting');
@@ -3500,7 +3564,7 @@ export class DeviceLinkClient {
     this.resetLegacyInboundQueue();
   }
 
-  private handleDisconnect(code?: number, reason?: string): void {
+  private handleDisconnect(code?: number, reason?: string, localCause?: DeviceLinkDropCause): void {
     const onlineForMs =
       this.onlineSinceAt === null ? null : Math.max(0, Date.now() - this.onlineSinceAt);
     this.log.info(
@@ -3509,6 +3573,8 @@ export class DeviceLinkClient {
       })`,
     );
     this.trackShortLivedConnection(onlineForMs, code, reason);
+    if (localCause) this.recordDrop(localCause, null);
+    else this.recordDrop(classifyRemoteDrop(code, reason, this.lastSocketErrorMessage), code ?? null);
     this.onlineSinceAt = null;
     this.clearTimers();
     this.ws = null;
@@ -3682,7 +3748,7 @@ export class DeviceLinkClient {
         this.log.warn(
           `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, limit=${effectiveMissLimit}, idleForMs=${now - this.lastInboundAt})`,
         );
-        this.dropRelayConnection('heartbeat lost');
+        this.dropRelayConnection('heartbeat lost', 'heartbeat-lost');
         return;
       }
       try {
@@ -3817,7 +3883,7 @@ export class DeviceLinkClient {
       this.log.warn(
         `heartbeat slow, forcing reconnect (oldestWaitMs=${Math.round(checkedAt - oldestNow)}, recentRttMs=[${heartbeat.recentRelayRttMs.join(',')}], epoch=${epoch})`,
       );
-      this.dropRelayConnection('heartbeat slow');
+      this.dropRelayConnection('heartbeat slow', 'heartbeat-slow');
     }, Math.max(0, Math.ceil(deadline - now)));
   }
 
@@ -8149,7 +8215,7 @@ export class DeviceLinkClient {
         + ` ${this.describeReliableTimeout(dst, seq, peer)}`
         + ` peerSilenceMs=${Math.round(this.monotonicNow() - this.lastPeerInboundAt)}`,
       );
-      this.dropRelayConnection('reliable transport stalled on all peers');
+      this.dropRelayConnection('reliable transport stalled on all peers', 'all-peers-stalled');
       return;
     }
     this.resetReliablePeer(dst, peer, seq);
@@ -8333,15 +8399,15 @@ export class DeviceLinkClient {
       `reliable transport ACK timeout; forcing reconnect`
       + ` ${this.describeReliableTimeout(dst, seq, peer)}`,
     );
-    this.dropRelayConnection('reliable transport retry exhausted');
+    this.dropRelayConnection('reliable transport retry exhausted', 'ack-timeout');
   }
 
-  private dropRelayConnection(reason: string): void {
+  private dropRelayConnection(reason: string, cause: DeviceLinkDropCause): void {
     const ws = this.ws;
     this.ws = null;
     this.connEpoch++;
     closeOrTerminate(ws);
-    this.handleDisconnect(1006, reason);
+    this.handleDisconnect(1006, reason, cause);
   }
 
   private isRelayWideReliableStall(dst: string, peer: PeerTransportState): boolean {

@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, issueCertificate, verifyCertificate } from '@cindy/agent-net-relay';
 import type { DeviceView } from '@cindy/agent-net-protocol';
 import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
+import { PEER_RECOVERY_CLOSE_REASON } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import type { PeerChannel, PeerChannelResetItem } from '../types.js';
 
@@ -110,7 +111,7 @@ it.each([
     }
 
     expect(close).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledWith(1006, '');
+    expect(close).toHaveBeenCalledWith(1006, PEER_RECOVERY_CLOSE_REASON);
   } finally {
     vi.useRealTimers();
     socket.close();

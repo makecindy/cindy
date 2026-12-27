@@ -30,7 +30,7 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
 let pendingRenewals = 0;
 let closingFromParent = false;
-let deferredClose: number | null = null;
+let deferredClose: { status: number; reason: string } | null = null;
 let sessionMessage: ((message: unknown) => boolean) | undefined;
 let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
 let detachRtcBridge: (() => void) | undefined;
@@ -157,12 +157,12 @@ port.on('message', (message) => {
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
       socket.onDrain(reportBuffered);
-      socket.once('close', (status) => {
+      socket.once('close', (status, reason) => {
         if (timer) clearInterval(timer);
         detachRtcBridge?.();
         detachRtcBridge = undefined;
-        if (pendingRenewals > 0 && !closingFromParent) { deferredClose = status; return; }
-        send({ type: 'closed', code: status });
+        if (pendingRenewals > 0 && !closingFromParent) { deferredClose = { status, reason }; return; }
+        send({ type: 'closed', code: status, reason });
       });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
@@ -189,9 +189,9 @@ port.on('message', (message) => {
     ).finally(() => {
       pendingRenewals = Math.max(0, pendingRenewals - 1);
       if (pendingRenewals === 0 && deferredClose !== null) {
-        const status = deferredClose;
+        const { status, reason } = deferredClose;
         deferredClose = null;
-        send({ type: 'closed', code: status });
+        send({ type: 'closed', code: status, reason });
       }
     });
   }
@@ -218,9 +218,9 @@ port.on('message', (message) => {
   if (message.type === 'close') {
     closingFromParent = true;
     if (deferredClose !== null) {
-      const status = deferredClose;
+      const { status, reason } = deferredClose;
       deferredClose = null;
-      send({ type: 'closed', code: status });
+      send({ type: 'closed', code: status, reason });
     }
     socket.close(message.code);
   }

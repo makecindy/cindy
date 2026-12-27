@@ -225,6 +225,7 @@ import { createDesktopSshAccessController } from '../ssh-access/sshAccessControl
 import { createDesktopWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
 import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
+import type { RelayDropObservation } from '../log-upload/diagnosticSink.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
@@ -997,6 +998,13 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
     revoked: revokedByRemote.has(deviceId),
     locallyDisabled: readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId),
   });
+}
+
+export function observeRelayDrop(deviceId: string): RelayDropObservation {
+  if (isDelegatedToLiveDaemon()) return { state: 'delegated' };
+  const connection = client?.connectionFor(deviceId);
+  if (!connection) return { state: 'unavailable' };
+  return { state: connection.getStatus() === 'online' ? 'online' : 'offline', drop: connection.getLastDrop() };
 }
 
 export function isPeerControlAvailable(deviceId: string): boolean {

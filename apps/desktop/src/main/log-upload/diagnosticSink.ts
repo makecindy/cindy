@@ -1,4 +1,4 @@
-import type { DeviceLinkErrorCode } from '@cindy/device-link';
+import type { DeviceLinkDrop, DeviceLinkDropCause, DeviceLinkErrorCode } from '@cindy/device-link';
 import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import {
   bucketMediaSizeBytes,
@@ -92,6 +92,61 @@ function syncFailureCause(code: string, channel: string, rawError?: string): str
   return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
 }
 
+export type RelayDropObservation =
+  | { state: 'delegated' }
+  | { state: 'unavailable' }
+  | { state: 'online' | 'offline'; drop: DeviceLinkDrop | null };
+
+const RELAY_DROP_CODES: Record<DeviceLinkDropCause, string> = {
+  'heartbeat-lost': 'RELAY_HEARTBEAT_LOST',
+  'heartbeat-slow': 'RELAY_HEARTBEAT_SLOW',
+  'ack-timeout': 'RELAY_ACK_TIMEOUT',
+  'all-peers-stalled': 'RELAY_ALL_PEERS_STALLED',
+  'network-probe': 'RELAY_NETWORK_PROBE',
+  'system-suspend': 'RELAY_SYSTEM_SUSPEND',
+  'local-restart': 'RELAY_LOCAL_RESTART',
+  'peer-recovery': 'RELAY_PEER_RECOVERY',
+  replaced: 'RELAY_REPLACED',
+  'service-restart': 'RELAY_SERVICE_RESTART',
+  congestion: 'RELAY_CONGESTION',
+  'too-many-connections': 'RELAY_TOO_MANY_CONNECTIONS',
+  'auth-failed': 'RELAY_AUTH_FAILED',
+  'device-removed': 'RELAY_DEVICE_REMOVED',
+  'version-mismatch': 'RELAY_VERSION_MISMATCH',
+  'socket-error': 'RELAY_SOCKET_ERROR',
+  'closed-without-frame': 'RELAY_CLOSED_WITHOUT_FRAME',
+  'closed-by-remote': 'RELAY_CLOSED_BY_REMOTE',
+};
+
+const RELAY_CLOSE_CODES: ReadonlySet<number> = new Set([
+  1000, 1001, 1002, 1005, 1006, 1008, 1009, 1011, 1012, 1013, 4401, 4403, 4406, 4408, 4409, 4410, 4429,
+]);
+
+const RECENT_RELAY_DROP_MS = 30_000;
+
+function relayOnlineStage(onlineForMs: number): string {
+  if (onlineForMs < 10_000) return 'ONLINE_UNDER_10S';
+  if (onlineForMs < 50_000) return 'ONLINE_10S_TO_50S';
+  if (onlineForMs < 75_000) return 'ONLINE_50S_TO_75S';
+  if (onlineForMs < 300_000) return 'ONLINE_75S_TO_300S';
+  return 'ONLINE_OVER_300S';
+}
+
+function relayDropMeta(relay: RelayDropObservation): Record<string, string> {
+  if (relay.state === 'delegated') return { code: 'RELAY_DELEGATED' };
+  if (relay.state === 'unavailable') return { code: 'RELAY_UNAVAILABLE' };
+  const { drop } = relay;
+  if (relay.state === 'online' && (!drop || drop.agoMs > RECENT_RELAY_DROP_MS)) return { code: 'RELAY_ONLINE' };
+  if (!drop) return { code: 'RELAY_NEVER_ONLINE' };
+  return {
+    code: Object.hasOwn(RELAY_DROP_CODES, drop.cause) ? RELAY_DROP_CODES[drop.cause] : 'RELAY_OTHER',
+    connection: drop.closeCode === null ? 'CLOSE_LOCAL'
+      : RELAY_CLOSE_CODES.has(drop.closeCode) ? `CLOSE_${drop.closeCode}` : 'CLOSE_OTHER',
+    stage: relayOnlineStage(drop.onlineForMs),
+    transport: drop.encrypted ? 'encrypted' : 'relay',
+  };
+}
+
 export type StructuredDiagnosticRecorder = (input: StructuredDiagnosticEventInput) => void;
 
 let recorder: StructuredDiagnosticRecorder | null = null;
@@ -117,6 +172,7 @@ export function recordSyncDiagnostic(input: {
   code: string;
   rawError?: string;
   peerId?: string;
+  relay?: RelayDropObservation;
 }): void {
   if (!recorder) return;
   const code = classifySyncErrorCode(input.rawError, input.code === 'MAPPED_NOT_CONNECTED' ? 'NOT_CONNECTED' : input.code);
@@ -134,6 +190,7 @@ export function recordSyncDiagnostic(input: {
     meta: {
       service: 'device-link', action: input.operation, channel: input.channel, source: 'main',
       ...(input.kind ? { kind: input.kind } : {}), ...(reason ? { reason } : {}), ...(cause ? { code: cause } : {}),
+      ...(input.relay && code === 'SYNC_NOT_CONNECTED' ? relayDropMeta(input.relay) : {}),
     },
   });
 }

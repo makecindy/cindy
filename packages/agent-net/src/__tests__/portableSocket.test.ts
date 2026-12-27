@@ -246,7 +246,7 @@ it.each(['recovered', 'stuck', 'offline', 'fatal'])('recovers a lost peer after 
     await vi.advanceTimersByTimeAsync(1);
     if (mode === 'stuck' || mode === 'fatal') {
       expect(close).toHaveBeenCalledOnce();
-      expect(close).toHaveBeenCalledWith(1006, '');
+      expect(close).toHaveBeenCalledWith(1006, mode === 'stuck' ? 'peer recovery' : '');
     } else expect(close).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); socket.close(); }
 });

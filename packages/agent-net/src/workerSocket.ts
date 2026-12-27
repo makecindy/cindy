@@ -6,7 +6,7 @@ import { delegationVisibleTo, extractDateHeader, type DeviceCertificate, type De
 import { DatagramSendQueue, verifyDelegation } from '@cindy/agent-net-relay';
 import { delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { MAX_CONTROL_BYTES } from '@cindy/agent-net-protocol';
-import { shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
+import { PEER_RECOVERY_CLOSE_REASON, shortDeviceRef, type WsWireGuard } from '@cindy/device-link';
 import { isWsWireGuardAuthorized } from './portableSocket.js';
 import type { AgentNetSocketOptions } from './socket.js';
 import { formatPeerDialReport, shouldLogPeerDial } from './peerDialLog.js';
@@ -580,7 +580,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.renewals.delete(message.id); clearTimeout(pending.timer);
       if (message.code) pending.reject(new Error(message.code)); else pending.resolve(); return;
     }
-    if (message.type === 'closed') { this.dispose(message.code); return; }
+    if (message.type === 'closed') { this.dispose(message.code, false, message.reason === PEER_RECOVERY_CLOSE_REASON ? PEER_RECOVERY_CLOSE_REASON : ''); return; }
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
     if (message.type === 'relay-closed') {
       if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
@@ -895,7 +895,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       if (!this.closed) this.worker.postMessage({ type: 'http-result', id: message.id, error: true });
     } finally { if (this.http.get(message.id) === controller) this.http.delete(message.id); }
   }
-  private dispose(code: number, drainWorker = false) {
+  private dispose(code: number, drainWorker = false, reason = '') {
     if (this.closed) return; this.closed = true;
     this.options.log?.info(`agent-net socket closed code=${code}`);
     this.loggedPaths.clear(); this.pathMovedAt.clear(); this.seenPaths.clear(); this.unloggedMoves.clear();
@@ -927,7 +927,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       this.rtcHost = null;
       void this.terminateExecutor();
     }
-    setImmediate(() => this.emit('close', code, ''));
+    setImmediate(() => this.emit('close', code, reason));
   }
   close(code = 1000) { if (!this.closed && !this.closeTimer) { this.worker.postMessage({ type: 'close', code }); this.closeTimer = setTimeout(() => this.dispose(code), 2000); this.closeTimer.unref(); } }
   terminate() {

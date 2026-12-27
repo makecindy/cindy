@@ -1155,3 +1155,21 @@ it('probes and terminates a wedged relay send queue after the bounded stall time
   expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
   expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
 });
+
+it.each([['peer recovery', 'peer recovery'], ['PRIVATE text', ''], [undefined, '']])(
+  'passes only the known recovery reason out of the worker: %s', async (reason, expected) => {
+    const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message.type === 'init') parentPort.postMessage({ type: 'ready' });
+  if (message.type === 'frame') parentPort.postMessage({ type: 'closed', code: 1006, reason: ${JSON.stringify(reason)} });
+});
+`));
+    const client = { base: 'http://127.0.0.1', path: (value: string) => value, identity: { deviceId: 'worker' },
+      certificate: { subject: 'unit' }, transport: {} };
+    const socket = await AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit' } as unknown as Parameters<typeof AgentNetWorkerSocket.open>[0]);
+    const closed = once(socket, 'close');
+    socket.send('{}');
+    expect(await closed).toEqual([1006, expected]);
+  },
+);

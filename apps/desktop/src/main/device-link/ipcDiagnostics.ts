@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
+import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic, type RelayDropObservation } from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -34,6 +34,7 @@ export interface DeviceLinkIpcFailure {
   code: string;
   peer: string;
   rawError?: string;
+  relay?: RelayDropObservation;
 }
 
 function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
@@ -44,6 +45,7 @@ function recordStructuredSyncFailure(failure: DeviceLinkIpcFailure): void {
     code: failure.code,
     rawError: failure.rawError,
     peerId: failure.peer,
+    relay: failure.relay,
   });
 }
 
@@ -58,6 +60,7 @@ function rawErrorText(error: unknown): string | undefined {
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
+  observeRelay?: (deviceId: string) => RelayDropObservation,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -151,7 +154,16 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError });
+      const relay = code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED' ? relayObservation(deviceId) : undefined;
+      notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError, ...(relay ? { relay } : {}) });
+    }
+  }
+
+  function relayObservation(deviceId: string): RelayDropObservation | undefined {
+    try {
+      return observeRelay?.(deviceId);
+    } catch {
+      return undefined;
     }
   }
 

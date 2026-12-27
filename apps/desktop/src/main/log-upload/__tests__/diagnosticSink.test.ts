@@ -1,11 +1,13 @@
 import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { DeviceLinkDrop } from '@cindy/device-link';
 import {
   recordMediaUploadDiagnostic,
   recordStructuredDiagnostic,
   recordSyncDiagnostic,
   recordTurnDiagnostic,
+  type RelayDropObservation,
   setStructuredDiagnosticRecorder,
 } from '../diagnosticSink';
 
@@ -136,6 +138,47 @@ describe('diagnosticSink', () => {
       meta: { channel: 'maker:remote-resources:list', kind: 'bot-groups', reason, code: cause },
     });
     expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret|alice/);
+  });
+
+  const drop = (over: Partial<DeviceLinkDrop> = {}): DeviceLinkDrop =>
+    ({ cause: 'heartbeat-lost', closeCode: null, onlineForMs: 60_000, encrypted: false, agoMs: 20, ...over });
+
+  it.each<[string, RelayDropObservation, Record<string, string>]>([
+    ['local heartbeat', { state: 'offline', drop: drop() },
+      { code: 'RELAY_HEARTBEAT_LOST', connection: 'CLOSE_LOCAL', stage: 'ONLINE_50S_TO_75S', transport: 'relay' }],
+    ['replacement', { state: 'offline', drop: drop({ cause: 'replaced', closeCode: 4409, onlineForMs: 9_999 }) },
+      { code: 'RELAY_REPLACED', connection: 'CLOSE_4409', stage: 'ONLINE_UNDER_10S', transport: 'relay' }],
+    ['just reconnected', { state: 'online', drop: drop({ cause: 'peer-recovery', closeCode: 1006, encrypted: true, agoMs: 30_000 }) },
+      { code: 'RELAY_PEER_RECOVERY', connection: 'CLOSE_1006', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted' }],
+    ['unlisted close code', { state: 'offline', drop: drop({ cause: 'closed-by-remote', closeCode: 4999, onlineForMs: 300_000 }) },
+      { code: 'RELAY_CLOSED_BY_REMOTE', connection: 'CLOSE_OTHER', stage: 'ONLINE_OVER_300S', transport: 'relay' }],
+    ['unlisted cause', { state: 'offline', drop: drop({ cause: 'PRIVATE_ALICE' as DeviceLinkDrop['cause'], onlineForMs: 10_000 }) },
+      { code: 'RELAY_OTHER', connection: 'CLOSE_LOCAL', stage: 'ONLINE_10S_TO_50S', transport: 'relay' }],
+    ['old drop', { state: 'online', drop: drop({ agoMs: 30_001 }) }, { code: 'RELAY_ONLINE' }],
+    ['never online', { state: 'offline', drop: null }, { code: 'RELAY_NEVER_ONLINE' }],
+    ['delegated', { state: 'delegated' }, { code: 'RELAY_DELEGATED' }],
+    ['no client', { state: 'unavailable' }, { code: 'RELAY_UNAVAILABLE' }],
+  ])('projects relay drops onto fixed values: %s', async (_name, relay, expected) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    const base = { operation: 'invoke', channel: 'maker:remote-resources:list', kind: 'teammates', relay };
+    recordSyncDiagnostic({ ...base, code: 'NOT_CONNECTED', rawError: 'relay connection lost' });
+    recordSyncDiagnostic({ ...base, code: 'INVOKE_TIMEOUT' });
+    const [lost, timedOut] = reporter.peekQueue().map(({ event }) => event);
+    expect(lost).toMatchObject({ code: 'SYNC_NOT_CONNECTED' });
+    expect(lost?.meta).toEqual({
+      service: 'device-link', action: 'invoke', channel: 'maker:remote-resources:list', source: 'main',
+      kind: 'teammates', reason: 'NOT_CONNECTED', ...expected,
+    });
+    expect(timedOut?.meta).not.toHaveProperty('stage');
+    expect(timedOut?.meta).not.toHaveProperty('code');
+    expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|4999|relay connection lost/);
   });
 
   it('separates exact channel denial messages without exporting unrecognized text', async () => {

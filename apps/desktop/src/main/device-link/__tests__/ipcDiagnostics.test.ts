@@ -236,6 +236,30 @@ describe('device-link IPC diagnostics', () => {
     diagnostics.flush();
   });
 
+  it('attaches the relay state only to not-connected failures, once per bucket', async () => {
+    const onFailure = vi.fn();
+    const drop = { cause: 'heartbeat-lost' as const, closeCode: null, onlineForMs: 60_000, encrypted: false, agoMs: 5 };
+    const observeRelay = vi.fn(() => ({ state: 'offline' as const, drop }));
+    const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure, observeRelay);
+    const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
+    const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
+    const observed = diagnostics.forWindow(deps, 1);
+    invoke.mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'relay connection lost'));
+    for (let i = 0; i < 3; i++) await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toThrow();
+    invoke.mockRejectedValue(new DeviceLinkError('BACKPRESSURE', 'busy'));
+    await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toThrow();
+    expect(observeRelay).toHaveBeenCalledExactlyOnceWith('private-peer');
+    expect(onFailure.mock.calls.map(([failure]) => [failure.code, failure.relay])).toEqual([
+      ['NOT_CONNECTED', { state: 'offline', drop }], ['BACKPRESSURE', undefined],
+    ]);
+    diagnostics.flush();
+    observeRelay.mockImplementation(() => { throw new Error('client replaced'); });
+    invoke.mockRejectedValue(new DeviceLinkError('NOT_CONNECTED', 'relay connection lost'));
+    await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+    expect(onFailure).toHaveBeenCalledTimes(3);
+    diagnostics.flush();
+  });
+
   it('separates remote resource failures by static collection without leaking request content', async () => {
     const onFailure = vi.fn();
     const emit = vi.fn();

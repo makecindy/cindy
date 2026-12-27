@@ -104,6 +104,7 @@ import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
   hasOfflineDirectPath,
+  observeRelayDrop,
   isDeviceDataPathAvailable,
   isPeerControlAvailable,
   getPeerControlState,
@@ -229,6 +230,7 @@ import {
 import { createLogger } from '../logger';
 import { onQuit } from '../lifecycle';
 import { createDeviceLinkIpcDiagnostics } from './ipcDiagnostics';
+import type { RelayDropObservation } from '../log-upload/diagnosticSink';
 import { getAppCapabilities } from '../appCapabilities.js';
 
 const log = createLogger('device-link:ipc');
@@ -312,10 +314,12 @@ export interface DeviceLinkIpcDeps {
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
   getSelfDeviceId?(): string | null;
+  observeRelayDrop?(deviceId: string): RelayDropObservation;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {
   return {
+    observeRelayDrop,
     hasOfflineDirectPath,
     isDeviceDataPathAvailable,
     isPeerControlAvailable,
@@ -2262,6 +2266,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
+    undefined,
+    deps.observeRelayDrop,
   );
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');
   const deviceCodes = new LocalDeviceCodeSessions();

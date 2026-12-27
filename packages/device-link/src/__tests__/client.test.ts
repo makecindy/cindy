@@ -7666,6 +7666,58 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it.each([
+    [4409, 'replaced by a new connection', 'replaced'],
+    [1012, 'connection no longer current', 'replaced'],
+    [1012, 'service restart', 'service-restart'],
+    [1013, 'congested', 'congestion'],
+    [1006, '', 'closed-without-frame'],
+    [1006, 'peer recovery', 'peer-recovery'],
+    [1011, 'private text', 'closed-by-remote'],
+  ])('keeps the cause of an online connection drop: %s %s', async (code, reason, cause) => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+    try {
+      h.client.start();
+      await tick();
+      expect(h.client.getLastDrop()).toBeNull();
+      h.current().ack();
+      const seen = h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] })
+        .catch(() => h.client.getLastDrop());
+      h.current().emit('close', code, reason);
+      expect(await seen).toMatchObject({ cause, closeCode: code, encrypted: false });
+      expect(JSON.stringify(h.client.getLastDrop())).not.toContain('private text');
+    } finally { h.client.stop(); }
+  });
+
+  it('separates local restarts, sleep and lost heartbeats, and ignores attempts that never got online', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({
+      timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000, pongMissLimit: 3, reconnectBaseMs: 1_000, reconnectMaxMs: 1_000 },
+      reliablePeerTransport: () => true,
+    });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().emit('close', 1006, '');
+      expect(h.client.getLastDrop()).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_500);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(5_000);
+      h.client.restartConnection('network-changed');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.client.getLastDrop()).toMatchObject({ cause: 'local-restart', closeCode: null, onlineForMs: 5_000, encrypted: true });
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const drop = h.client.getLastDrop();
+      expect(['heartbeat-slow', 'heartbeat-lost']).toContain(drop?.cause);
+      expect(drop?.closeCode).toBeNull();
+      expect(drop?.onlineForMs).toBeGreaterThanOrEqual(45_000);
+      expect(drop?.onlineForMs).toBeLessThanOrEqual(60_000);
+      h.current().emit('close', 1006, '');
+      expect(h.client.getLastDrop()?.cause).toBe(drop?.cause);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('keeps the socket when each overlapping pong arrives within its deadline', async () => {
     vi.useFakeTimers();
     const h = makeHarness({ timing: { pingIntervalMs: 15_000, pongTimeoutMs: 30_000 } });

@@ -115,3 +115,10 @@ it('falls back for guarded reads and package readiness after the route changes',
   expect(target.invoke).toHaveBeenCalledOnce();
   expect(links.invoke).not.toHaveBeenCalled();
 });
+
+it('reads the last connection drop through the routed view of a peer', () => {
+  const { router, target } = setup();
+  const drop = { cause: 'peer-recovery', closeCode: 1006, onlineForMs: 60_000, encrypted: true, agoMs: 1 };
+  Object.assign(target, { connectionFor: () => target, getLastDrop: () => drop });
+  expect(router.connectionFor(peer).getLastDrop()).toEqual(drop);
+});

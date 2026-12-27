@@ -12,7 +12,7 @@ export const PEER_LINK_MERGED_METHODS = ['onFrame', 'onPeerRouteStateChanged', '
 
 export const PEER_LINK_CONNECTION_METHODS = ['connectNow', 'restartConnection', 'restartConnections', 'suspendConnectionsForSystemSleep', 'connectAllNow',
   'notifyNetworkChanged', 'waitUntilOnline', 'getStatus', 'hasOnlineConnection', 'onStatusChange', 'getConnectionEpoch',
-  'getConnectionIssue', 'onConnectionIssue', 'onPresenceChanged', 'sendPresence', 'hasServerCapability', 'getSelfDeviceId',
+  'getConnectionIssue', 'getLastDrop', 'onConnectionIssue', 'onPresenceChanged', 'sendPresence', 'hasServerCapability', 'getSelfDeviceId',
   'sendNotify', 'onSeparateCrossAccountStatus', 'onSeparateCrossAccountIssue'] as const;
 
 export const PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS = ['attachDirectPath', 'getPeerPath', 'hasOfflineDirectPath',

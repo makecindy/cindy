@@ -6,7 +6,7 @@ import {
   SHARED_TASK_RELAY_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY,
   type Envelope, type HelloPayload, type PresenceSnapshot,
 } from '@cindy/device-link-protocol';
-import { byteLength, computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, PEER_UNREACHABLE, type WsLike, type WsWireGuard } from '@cindy/device-link';
+import { byteLength, computeDuplicateIdentityCooldownMs, LINK_OPEN_LOST, PEER_RECOVERY_CLOSE_REASON, PEER_UNREACHABLE, type WsLike, type WsWireGuard } from '@cindy/device-link';
 import { CERT_LIFETIME_MS, delegationEndpointCertificate, delegationVisibleTo, type Delegation, type DeviceView } from '@cindy/agent-net-protocol';
 import { frameMatchesDelegation, scopedFrame, delegatedPeerKey, delegatedPeerTarget, type ScopedPeerTarget } from './scopedRoutes.js';
 import { LONGEST_LADDER_TIMEOUT_MS, peerRecoveryWindowMs, relayDialBudget, type RelayDialBudget } from './relayDialBudget.js';
@@ -875,7 +875,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         waitedMs += delayMs;
         const remainingMs = this.peerRecoveryWindowMs() - waitedMs;
         if (remainingMs > 0) arm(remainingMs);
-        else this.close(1006);
+        else this.closeWithCode(1006, PEER_RECOVERY_CLOSE_REASON);
       }, delayMs);
       unrefTimer(this.recoveryCheck);
     };
@@ -1676,7 +1676,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     return null;
   }
   close(code = 1000): void { this.closeWithCode(code); }
-  private closeWithCode(code: number | Promise<number>): void {
+  private closeWithCode(code: number | Promise<number>, reason = ''): void {
     if (this.closed) return;
     this.closed = true; this.generation++;
     this.clearRecoveryCheck();
@@ -1693,7 +1693,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.peers.clear(); this.drainingChannels.clear(); this.pending.clear(); this.pendingRedialAttempts.clear(); this.pendingRecoveryPeers.clear(); this.initialDialFailures.clear(); this.pendingInitialRetryPeers.clear(); this.pendingBytes = 0; this.sentRequests.clear();
     const transportClosed = this.transport?.close() ?? Promise.resolve();
     this.observeShutdown(transportClosed, this.dialing.values());
-    void Promise.all([transportClosed.catch(() => undefined), code]).then(([, status]) => this.emit('close', status, ''));
+    void Promise.all([transportClosed.catch(() => undefined), code]).then(([, status]) => this.emit('close', status, reason));
   }
   terminate(): void { this.close(1006); }
 }
