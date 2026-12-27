@@ -7,6 +7,8 @@ export const GROUP_REPLY_FOLLOW_MAX_DELIVERIES = 5;
 export const GROUP_REPLY_FOLLOW_MAX_RECORDS = 200;
 
 const SIGNAL_DEBOUNCE_MS = 1_500;
+const FIRST_RETRY_MS = 5_000;
+const MAX_RETRY_MS = 5 * 60_000;
 const PAGE_LIMIT = 100;
 const MAX_PAGES = 5;
 const REPLY_CHARS = 4_000;
@@ -77,6 +79,8 @@ export interface GroupReplyFollowsDeps {
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
 
+type Retry = { retryAfter: number };
+
 interface ProjectedReply {
   id: string;
   seq: string;
@@ -97,8 +101,7 @@ const keyOf = (record: Pick<GroupReplyFollowRecord, 'groupId' | 'questionMessage
 const laterSeq = (a: string, b: string | null | undefined) =>
   b && /^\d+$/.test(b) && BigInt(b) > BigInt(a) ? b : a;
 
-function readPage(outcome: GroupToolOutcome): { messages: ProjectedReply[]; newestSeq: string | null; hasMore: boolean } | null {
-  if (!outcome.ok) return null;
+function readPage(outcome: Extract<GroupToolOutcome, { ok: true }>) {
   const messages = Array.isArray(outcome.messages) ? outcome.messages as ProjectedReply[] : [];
   const newestSeq = typeof outcome.newest_seq === 'string' ? outcome.newest_seq : null;
   return { messages, newestSeq, hasMore: outcome.has_more === true };
@@ -194,7 +197,9 @@ function groupReplyFollowClientId(record: GroupReplyFollowRecord, messageIds: re
 
 export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   const now = () => deps.now?.() ?? Date.now();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  let disposed = false;
+  const current = () => !disposed && deps.current();
+  const timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryMs: number }>();
   let chain: Promise<void> = Promise.resolve();
 
   const live = (record: GroupReplyFollowRecord) =>
@@ -205,7 +210,7 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
   }
 
   function write(change: (records: Map<string, GroupReplyFollowRecord>) => void) {
-    if (!deps.current()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
+    if (!current()) throw new Error('STALE_GROUP_REPLY_FOLLOW');
     const records = new Map(readAll().map(record => [keyOf(record), record]));
     change(records);
     deps.save([...records.values()].filter(live).slice(-GROUP_REPLY_FOLLOW_MAX_RECORDS));
@@ -227,18 +232,25 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     return thread ? reply.thread_root_id === record.questionMessageId : reply.quote?.message_id === record.questionMessageId;
   }
 
-  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string } | null> {
+  async function collect(record: GroupReplyFollowRecord, thread: boolean): Promise<{ replies: ProjectedReply[]; seq: string } | Retry | null> {
     let seq = thread ? record.threadSeq : record.mainSeq;
     const replies: ProjectedReply[] = [];
     for (let page = 0; page < MAX_PAGES; page += 1) {
+      if (!current() || !live(record)) return null;
       const outcome = await deps.readMessages({
         groupId: record.groupId,
         ...(thread ? { threadRootId: record.questionMessageId } : {}),
         afterSeq: seq,
         limit: PAGE_LIMIT,
-      });
+      }).catch(() => null);
+      if (!outcome) return { retryAfter: 0 };
+      if (!outcome.ok) {
+        if (['PERMISSION_DENIED', 'AUTH_REQUIRED', 'INVALID_ARGS', 'NOT_FOUND', 'CONVERSATION_NOT_FOUND',
+          'GROUP_ARCHIVED', 'GROUP_DISSOLVED', 'NOT_A_GROUP'].includes(outcome.errorCode)) return null;
+        const wait = outcome.data?.retry_after_ms;
+        return { retryAfter: typeof wait === 'number' && Number.isFinite(wait) ? Math.max(0, wait) : 0 };
+      }
       const read = readPage(outcome);
-      if (!read) return null;
       replies.push(...read.messages.filter(reply => isAnswer(record, reply, thread)));
       const next = laterSeq(seq, read.newestSeq);
       if (!read.hasMore || next === seq) return { replies, seq: next };
@@ -259,9 +271,10 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       messageId: pending.lastMessageId,
       threadRootId: record.questionMessageId,
     });
-    if (result === 'retry') return;
+    if (!current() || !live(record)) return;
+    if (result === 'retry') return { retryAfter: 0 };
     if (result === 'gone') {
-      patch(key, () => null);
+      patch(key, latest => latest.pending?.clientId === pending.clientId ? null : latest);
       return;
     }
     patch(key, latest => latest.pending?.clientId !== pending.clientId ? latest : {
@@ -271,18 +284,19 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
       deliveries: latest.deliveries + 1,
       pending: undefined,
     });
+    if (record.pending && record.deliveries + 1 < GROUP_REPLY_FOLLOW_MAX_DELIVERIES) schedule(key);
   }
 
-  async function scan(key: string) {
-    if (!deps.current()) return;
+  async function scan(key: string): Promise<Retry | undefined> {
+    if (!current()) return;
     const record = readAll().find(candidate => keyOf(candidate) === key);
     if (!record) return;
-    if (record.pending) {
-      await deliverPending(key, record, record.pending);
-      return;
-    }
+    if (record.pending) return deliverPending(key, record, record.pending);
     const [thread, main] = await Promise.all([collect(record, true), collect(record, false)]);
-    if (!deps.current() || !thread || !main) return;
+    if (!current() || !live(record) || !thread || !main) return;
+    if ('retryAfter' in thread || 'retryAfter' in main) {
+      return { retryAfter: Math.max('retryAfter' in thread ? thread.retryAfter : 0, 'retryAfter' in main ? main.retryAfter : 0) };
+    }
     const seen = new Set<string>();
     const replies = [...thread.replies, ...main.replies]
       .filter(reply => !seen.has(reply.id) && seen.add(reply.id))
@@ -306,23 +320,33 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     };
     patch(key, latest => (latest.pending ? latest : { ...latest, pending }));
     const saved = readAll().find(candidate => keyOf(candidate) === key)?.pending;
-    if (saved) await deliverPending(key, record, saved);
+    if (saved) return deliverPending(key, record, saved);
   }
 
-  function enqueueScan(key: string) {
-    chain = chain.then(() => scan(key)).catch(error => {
-      deps.log?.warn('Group reply follow-up scan failed', { error: error instanceof Error ? error.message : String(error) });
+  function enqueueScan(key: string, retryMs: number) {
+    chain = chain.then(async () => {
+      if (!current() || timers.get(key)?.retryMs) return;
+      const retry = await scan(key).catch(() => {
+        deps.log?.warn('Group reply follow-up scan failed');
+        return { retryAfter: 0 };
+      });
+      if (retry && current()) {
+        schedule(key, Math.min(MAX_RETRY_MS, retryMs ? retryMs * 2 : FIRST_RETRY_MS), retry.retryAfter);
+      }
     });
     return chain;
   }
 
-  function schedule(key: string, delayMs = SIGNAL_DEBOUNCE_MS) {
+  function schedule(key: string, retryMs = 0, minimum = 0) {
+    if (!current()) return;
     const existing = timers.get(key);
-    if (existing) clearTimeout(existing);
-    timers.set(key, setTimeout(() => {
+    if (existing?.retryMs) return;
+    if (existing) clearTimeout(existing.timer);
+    const timer = setTimeout(() => {
       timers.delete(key);
-      void enqueueScan(key);
-    }, delayMs));
+      void enqueueScan(key, retryMs);
+    }, Math.min(GROUP_REPLY_FOLLOW_MS, Math.max(minimum, retryMs || SIGNAL_DEBOUNCE_MS)));
+    timers.set(key, { timer, retryMs });
   }
 
   return {
@@ -340,12 +364,18 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
         records.delete(keyOf(record));
         records.set(keyOf(record), record);
       });
-      schedule(keyOf(record));
+      const key = keyOf(record);
+      const existing = timers.get(key);
+      if (existing) {
+        clearTimeout(existing.timer);
+        timers.delete(key);
+      }
+      schedule(key);
       return { until: new Date(record.expiresAt).toISOString(), maxDeliveries: GROUP_REPLY_FOLLOW_MAX_DELIVERIES };
     },
 
     notifyGroup(groupId: string, messages?: ReadonlyArray<GroupMessageHint>) {
-      if (!deps.current()) return;
+      if (!current()) return;
       for (const record of readAll()) {
         if (record.groupId !== groupId) continue;
         const relevant = !messages || messages.some(hint => !hint
@@ -355,23 +385,24 @@ export function createGroupReplyFollows(deps: GroupReplyFollowsDeps) {
     },
 
     resumeAll() {
-      if (!deps.current()) return;
+      if (!current()) return;
       const records = deps.load();
       if (records.some(record => !live(record))) write(() => undefined);
       for (const record of records.filter(live)) schedule(keyOf(record));
     },
 
     flush(): Promise<void> {
-      for (const [key, timer] of timers) {
+      for (const [key, { timer, retryMs }] of timers) {
         clearTimeout(timer);
         timers.delete(key);
-        void enqueueScan(key);
+        void enqueueScan(key, retryMs);
       }
       return chain;
     },
 
     dispose() {
-      for (const timer of timers.values()) clearTimeout(timer);
+      disposed = true;
+      for (const { timer } of timers.values()) clearTimeout(timer);
       timers.clear();
     },
   };
