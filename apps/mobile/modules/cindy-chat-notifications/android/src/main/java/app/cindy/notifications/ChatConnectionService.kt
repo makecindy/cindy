@@ -89,7 +89,7 @@ class ChatConnectionService : Service() {
             try {
               drain(config)
               connection?.let(backoff::drained)
-            } catch (_: Exception) { socket?.close(1000, "Reconnect") }
+            } catch (_: Exception) { if (connection != null) socket?.close(1000, "Reconnect") }
           }
         }
       }, 2000)

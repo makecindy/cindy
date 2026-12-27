@@ -615,14 +615,26 @@ class ChatNotificationLifecycleTest {
   }
 
   @Test
-  fun resumeSkipsThePendingWaitButKeepsEarnedBackoff() {
+  fun resumeSkipsThePendingWaitAndKeepsEarnedBackoffAfterOneQuickRetry() {
     val backoff = backoff()
     assertFalse(backoff.resume())
     repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
     assertTrue(backoff.resume())
-    assertFalse(backoff.resume())
-    assertEquals(16_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+    assertEquals(1_000L, backoff.dropAfter(aliveMs = 0, drained = false))
     assertEquals(30_000L, backoff.dropAfter(aliveMs = 0, drained = false))
+  }
+
+  @Test
+  fun replacingAConnectionResetsDelayOnlyWhenItWasStable() {
+    for ((aliveMs, expected) in listOf(9_999L to 16_000L, 10_000L to 1_000L)) {
+      val backoff = backoff()
+      repeat(4) { backoff.dropAfter(aliveMs = 0, drained = false) }
+      val replaced = backoff.connecting("owner-a")
+      backoff.ready(replaced)
+      backoff.drained(replaced)
+      clock += aliveMs
+      assertEquals(expected, backoff.dropAfter(aliveMs = 0, drained = false))
+    }
   }
 
   @Test

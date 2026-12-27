@@ -51,12 +51,17 @@ internal class ChatReconnectBackoff(
   private var current: Connection? = null
   private var step = INITIAL_DELAY_MS
   private var waiting = false
+  private var resumeNext = false
 
   @Synchronized fun connecting(nextOwner: String): Connection {
-    if (owner != nextOwner) step = INITIAL_DELAY_MS
+    if (owner != nextOwner || current?.let(::stable) == true) step = INITIAL_DELAY_MS
     owner = nextOwner
     waiting = false
-    return Connection().also { current = it }
+    return Connection().also {
+      it.resumeRequested = resumeNext
+      resumeNext = false
+      current = it
+    }
   }
 
   @Synchronized fun ready(connection: Connection) {
@@ -77,8 +82,7 @@ internal class ChatReconnectBackoff(
     if (connection !== current) return null
     current = null
     waiting = true
-    val stable = connection.drained && connection.readyAt?.let { now() - it >= STABLE_MS } == true
-    if (stable) step = INITIAL_DELAY_MS
+    if (stable(connection)) step = INITIAL_DELAY_MS
     val restarting = connection.closeCode == SERVICE_RESTART_CLOSE_CODE
     val base = if (connection.resumeRequested && !restarting) INITIAL_DELAY_MS else step
     val delay = between(base / 2, base)
@@ -96,8 +100,12 @@ internal class ChatReconnectBackoff(
       return false
     }
     waiting = false
+    resumeNext = true
     return true
   }
+
+  private fun stable(connection: Connection) =
+    connection.drained && connection.readyAt?.let { now() - it >= STABLE_MS } == true
 
   private fun between(min: Long, max: Long) = min + (random() * (max - min)).toLong()
 
