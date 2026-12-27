@@ -30,10 +30,11 @@ function Specimen() {
   const autoShrink = window.__uiPage.ctx.case === 'auto-shrink';
   const dragReturn = window.__uiPage.ctx.case === 'drag-return';
   const dragCommit = window.__uiPage.ctx.case === 'drag-commit';
+  const dragClamped = window.__uiPage.ctx.case === 'drag-clamped';
   const multiple = resetManual || collapsedSibling || collapseAuto || stackedOverflow || autoShrink || dragReturn || dragCommit || ['multiple', 'restored', 'collapse-restored'].includes(window.__uiPage.ctx.case);
   const [mount, setMount] = useState(0);
   const [alternate, setAlternate] = useState(false);
-  const entries = headersOverflow ? collapsedEntries : stackedOverflow ? [entry, secondEntry, tallEntry]
+  const entries = headersOverflow ? collapsedEntries : stackedOverflow || dragClamped ? [entry, secondEntry, tallEntry]
     : collapsedSibling ? [entry, collapsedEntry, secondEntry]
     : multiple ? [entry, secondEntry] : [alternate ? alternateEntry : entry];
   useEffect(() => {
@@ -51,7 +52,7 @@ function Specimen() {
       window.removeEventListener('fixture-remount-sidebar', remount);
       window.removeEventListener('fixture-switch-sidebar-view', switchView);
     };
-  }, [multiple, headersOverflow, stackedOverflow, collapsedSibling, collapseAuto, resetManual, autoShrink, dragReturn, dragCommit, alternate]);
+  }, [multiple, headersOverflow, stackedOverflow, collapsedSibling, collapseAuto, resetManual, autoShrink, dragReturn, dragCommit, dragClamped, alternate]);
   return <FeatureSidebarSlotProvider isCollapsed={false}>
     <div data-sidebar-mount={mount} className="relative flex h-screen text-foreground" style={{ background: 'var(--surface)' }}>
       <Sidebar key={mount} isCollapsed={false} width={360} pluginSessionId={null} pluginSections={entries} />

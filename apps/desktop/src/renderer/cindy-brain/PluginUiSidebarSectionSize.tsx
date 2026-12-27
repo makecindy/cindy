@@ -190,13 +190,16 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const drag = useRef<{ pointer: number; start: number; height: number; hidden: number } | null>(null);
   const previewRef = useRef(preview);
   previewRef.current = preview;
+  const baseHeightRef = useRef<number | undefined>(undefined);
   const renderedHeightRef = useRef<number | undefined>(undefined);
   const renderedAvailableRef = useRef(available);
   const wasManualRef = useRef(false);
   const skipSyncRef = useRef(false);
   const sidebarSpace = space;
   const clearPreview = useCallback((revert: boolean) => {
-    if (revert && previewRef.current !== undefined) skipSyncRef.current = true;
+    if (revert && previewRef.current !== undefined && previewRef.current !== baseHeightRef.current) {
+      skipSyncRef.current = true;
+    }
     setPreview(undefined);
     sidebarSpace?.cancelBaseline();
   }, [sidebarSpace]);
@@ -218,7 +221,9 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const maximum = Math.max(1, limit - SECTION_CHROME);
   const minimum = Math.min(MIN_SECTION_HEIGHT, maximum);
   const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
-  const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
+  const baseHeight = available ? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
+  const height = available ? preview ?? baseHeight : undefined;
+  baseHeightRef.current = baseHeight;
   const current = height ?? clamp(measured);
   const autoHeight = height === undefined;
   const resizeStart = (element: HTMLDivElement) => height ?? clamp(visibleBodyHeight(element, viewportRef?.current));
@@ -283,6 +288,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
 
   function commit(pixels?: number) {
     if (!available) return;
+    skipSyncRef.current = false;
     if (viewViewport) renderedHeightRef.current = viewViewport.getBoundingClientRect().height;
     if (pixels !== undefined) {
       const viewport = viewportRef?.current;
@@ -324,6 +330,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       onPointerDown={event => {
         if (event.button !== 0 || drag.current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
+        skipSyncRef.current = false;
         renderedHeightRef.current = viewViewport.getBoundingClientRect().height;
         const viewport = viewportRef?.current;
         const hidden = autoHeight && viewport
