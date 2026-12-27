@@ -9,5 +9,6 @@ export function setScheduledSessionRuntimeProfileReader(next: Reader | null): vo
 }
 
 export function readScheduledSessionRuntimeProfile(sessionId: string) {
-  return reader?.(sessionId) ?? Promise.resolve(null);
+  if (!reader) throw new Error('SCHEDULED_SESSION_RUNTIME_PROFILE_READER_UNAVAILABLE');
+  return reader(sessionId);
 }
