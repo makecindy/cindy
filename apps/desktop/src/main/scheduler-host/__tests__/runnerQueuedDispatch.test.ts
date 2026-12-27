@@ -376,7 +376,7 @@ interface QueueHarness {
   accept(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
   acceptRaw(permissions?: { permissionMode?: string; planMode?: boolean }): Promise<void>;
   discard(): void;
-  failAutoResume(error?: string): void;
+  failAutoResume(error?: string, stopped?: true | 'during-recovery'): void;
   startQuotaWait(): void;
   resumeQuotaWait(): boolean;
 }
@@ -395,7 +395,7 @@ function createQueueHarness(opts: {
   const enqueueCalls: QueueHarness['enqueueCalls'] = [];
   const removeCalls: QueueHarness['removeCalls'] = [];
   const cancelAutoResumeCalls: QueueHarness['cancelAutoResumeCalls'] = [];
-  const autoResumeFailureListeners = new Set<(error?: string) => void>();
+  const autoResumeFailureListeners = new Set<(error?: string, stopped?: true | 'during-recovery') => void>();
   let quotaWait: { start(): void; resume(): boolean } | undefined;
   return {
     enqueueCalls,
@@ -450,8 +450,8 @@ function createQueueHarness(opts: {
     discard() {
       enqueueCalls.at(-1)?.onDiscarded?.();
     },
-    failAutoResume(error) {
-      for (const listener of [...autoResumeFailureListeners]) listener(error);
+    failAutoResume(error, stopped) {
+      for (const listener of [...autoResumeFailureListeners]) listener(error, stopped);
     },
     startQuotaWait() { quotaWait?.start(); },
     resumeQuotaWait() { return quotaWait?.resume() ?? false; },
@@ -4082,6 +4082,46 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
     await expect(firePromise).rejects.toThrow('scheduled task auto-resume failed');
     expect(harness.listenerCount()).toBe(0);
+  });
+
+  it.each([
+    { source: 'user', stopped: 'during-recovery' },
+    { source: 'bot', stopped: true },
+    { source: 'user', stopped: undefined },
+  ] as const)('separates a stop from a dropped stream while waiting to continue ($source, stopped=$stopped)', async ({ source, stopped }) => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => true });
+    const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
+    const firePromise = runner.fire(heartbeatSchedule({ source, manual: source === 'bot' }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({ type: 'error', source: 'claude-code', data: { message: 'stream aborted', isTerminal: true } });
+    await Promise.resolve();
+    queue.failAutoResume('stream aborted', stopped);
+
+    const error = await firePromise.catch((reason: unknown) => reason);
+    if (stopped) {
+      expect(error).toBeInstanceOf(ScheduleQueueInterruptedError);
+      expect(notifier.notify).not.toHaveBeenCalled();
+    } else {
+      expect(error).not.toBeInstanceOf(ScheduleQueueInterruptedError);
+      expect(error).toMatchObject({ message: 'scheduled task auto-resume failed: stream aborted' });
+      expect(latestNotifiedRun(notifier).status).toBe('failed');
+    }
+    expect(harness.listenerCount()).toBe(0);
+  });
+
+  it('treats a stop before the queued prompt is dispatched as an interruption', async () => {
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const listenForRecoveryFailure = vi.spyOn(queue.deps, 'onAutoResumeFailed');
+    const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
+    const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(listenForRecoveryFailure).toHaveBeenCalledOnce());
+    queue.failAutoResume('stream aborted', 'during-recovery');
+
+    await expect(firePromise).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
+    expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('cancels a claimed auto-resume when the schedule is paused or deleted', async () => {

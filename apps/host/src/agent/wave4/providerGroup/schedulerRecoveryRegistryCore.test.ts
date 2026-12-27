@@ -195,3 +195,16 @@ test('usage-wait suspension guards reconcile, rebinding shifts tokens cleanly, a
   assert.deepEqual(failures, ['s1:detail:quota', 's2:detail:quota-b']);
   assert.equal(registry.get('s2'), undefined);
 });
+
+test('both recovery failure paths preserve explicit stops without inferring one from the message', () => {
+  const { registry } = build();
+  const outcomes: Array<true | 'during-recovery' | undefined> = [];
+  registry.onAutoResumeFailed('s', 'run', (_error, stopped) => { outcomes.push(stopped); });
+  registry.begin('s', 'run', 1, 'stream aborted');
+  registry.failPending('s', undefined, 'during-recovery');
+  registry.begin('s', 'run', 2, 'stream aborted');
+  registry.notifyFailed('s', 'run', 2, 'during-recovery');
+  registry.begin('s', 'run', 3, 'stream aborted');
+  registry.failPending('s', 3);
+  assert.deepEqual(outcomes, ['during-recovery', 'during-recovery', undefined]);
+});

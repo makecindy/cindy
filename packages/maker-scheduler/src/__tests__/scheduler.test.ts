@@ -4747,19 +4747,89 @@ describe('Scheduler', () => {
     expect(after?.nextFireAt).toBe(Date.UTC(2026, 0, 1, 0, 2, 0));
   });
 
-  it("agent 任务错误文本 /abort/i 兜底保持原语义(runner 没接 signal 的存量路径)", async () => {
+  it.each([
+    new Error('stream aborted'),
+    new Error('connection aborted'),
+    new Error('write ECONNABORTED'),
+    new Error('session aborted'),
+    new DOMException('This operation was aborted', 'AbortError'),
+  ])('keeps a recurring agent task scheduled when an unrequested failure says "$message"', async (failure) => {
+    let signal: AbortSignal | undefined;
     const local = makeHarness({
-      runnerImpl: async () => {
-        throw new Error('session aborted');
+      runnerImpl: async (_schedule, ctx) => {
+        signal = ctx.signal;
+        throw failure;
       },
     });
-    const sch = await local.scheduler.create({ ...baseInput });
+    const schedule = await local.scheduler.create({ ...baseInput });
     local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
     await local.scheduler.tick();
-    const runs = await local.scheduler.listRuns(sch.id);
-    expect(runs[0].status).toBe('aborted');
-    const after = await local.storage.get(sch.id);
-    expect(after?.nextFireAt).toBeUndefined();
+
+    expect(signal?.aborted).toBe(false);
+    const runs = await local.scheduler.listRuns(schedule.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: 'failed', errorMsg: failure.message });
+    expect(await local.storage.get(schedule.id)).toMatchObject({
+      status: 'active',
+      nextFireAt: Date.UTC(2026, 0, 1, 0, 2, 0),
+    });
+
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 2, 5));
+    await local.scheduler.tick();
+    expect(local.runner.fire).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['pause', 'delete'] as const)('does not run again after %s when the stopped agent reports an unrelated error', async (action) => {
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const local = makeHarness({
+      runnerImpl: (_schedule, ctx) => new Promise<never>((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => reject(new Error('socket hang up')), { once: true });
+        markStarted();
+      }),
+    });
+    const schedule = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    const ticking = local.scheduler.tick();
+    await started;
+    if (action === 'pause') await local.scheduler.pause(schedule.id);
+    else await local.scheduler.delete(schedule.id);
+    await ticking;
+
+    const runs = [...local.storage.runs.values()];
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      status: 'aborted',
+      errorMsg: 'cancelled by user (schedule deleted or paused)',
+    });
+    const saved = await local.storage.get(schedule.id);
+    if (action === 'delete') expect(saved).toBeNull();
+    else expect(saved?.status).toBe('paused');
+
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 2, 5));
+    await local.scheduler.tick();
+    expect(local.runner.fire).toHaveBeenCalledOnce();
+  });
+
+  it('recognizes an explicit interruption by type and waits for the next regular occurrence', async () => {
+    const local = makeHarness({
+      runnerImpl: async () => {
+        throw new ScheduleQueueInterruptedError('Scheduled turn stopped before completion');
+      },
+    });
+    const schedule = await local.scheduler.create({ ...baseInput });
+    local.clock.setTo(Date.UTC(2026, 0, 1, 0, 1, 5));
+    await local.scheduler.tick();
+    await local.scheduler.tick();
+
+    expect(local.runner.fire).toHaveBeenCalledOnce();
+    const runs = await local.scheduler.listRuns(schedule.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: 'aborted', readAt: runs[0].finishedAt });
+    expect(await local.storage.get(schedule.id)).toMatchObject({
+      status: 'active',
+      nextFireAt: Date.UTC(2026, 0, 1, 0, 2, 0),
+    });
   });
 
   it('deferred fire 撤销预插 run、不通知、nextFireAt 前移 deferRetryMs、不写 lastFiredAt', async () => {

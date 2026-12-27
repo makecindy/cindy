@@ -643,6 +643,26 @@ describe('MakerScheduleRunner background subagent task tracking', () => {
     expect(notifiedRun(notifier).status).toBe('failed');
   });
 
+  it.each([32, 33])('attributes a terminal error in turn %i only to a stop of the same turn', async (sessionTurnGeneration) => {
+    const h = createSessionHarness(acceptingSend());
+    Object.assign(h.session, { getTurnGeneration: () => 32 });
+    const { runner, notifier } = createRunnerHarness(h.session);
+    const fire = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
+    h.emitStatus('aborting');
+    h.emit({ type: 'error', source: 'codex', sessionTurnGeneration, data: { message: 'stream aborted', isTerminal: true } });
+
+    const error = await fire.catch((reason: unknown) => reason);
+    if (sessionTurnGeneration === 32) {
+      expect(error).toBeInstanceOf(ScheduleQueueInterruptedError);
+      expect(notifier.notify).not.toHaveBeenCalled();
+    } else {
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ScheduleQueueInterruptedError);
+      expect(notifiedRun(notifier).status).toBe('failed');
+    }
+  });
+
   it('settles an explicit stop during a pending continuation without notifying', async () => {
     vi.useFakeTimers();
     const h = createSessionHarness(acceptingSend());

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { FireContext, Schedule, ScheduleRunner } from '@cindy/maker-scheduler';
+import { ScheduleQueueInterruptedError, type FireContext, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
 import type { PluginAutomationHostCheck, PreRunHookRunResult } from '@cindy/maker-scheduler/types';
 
 interface Account {
@@ -107,6 +107,11 @@ async function runOnPrimary(runner: ScheduleRunner, schedule: Schedule, ctx: Fir
         ctx.assertFireContext?.();
         if (!valid()) { stop.abort(); throw new DOMException('Automation host lease expired', 'AbortError'); }
       } });
+  } catch (error) {
+    if (stop.signal.aborted && !ctx.signal.aborted) {
+      throw new ScheduleQueueInterruptedError('Automation host lease ended', { cause: error });
+    }
+    throw error;
   } finally {
     finished = true;
     clearTimeout(renewTimer);

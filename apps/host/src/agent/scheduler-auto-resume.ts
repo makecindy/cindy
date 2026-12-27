@@ -2,7 +2,7 @@ import { schedulerFailureDetail } from '../../../desktop/src/main/maker-ipc/sche
 
 interface DispatchedTurn { sessionInstanceId: string; turnGeneration: number }
 interface PendingRun { runId: string; attemptToken: number; error?: string; dispatchedTurn?: DispatchedTurn }
-type FailureListener = (error?: string) => void;
+type FailureListener = (error?: string, stopped?: 'during-recovery') => void;
 
 export function createSchedulerAutoResume() {
   const pendingBySession = new Map<string, PendingRun>();
@@ -32,11 +32,11 @@ export function createSchedulerAutoResume() {
       return !dispatched || dispatched.sessionInstanceId !== turn?.sessionInstanceId
         || dispatched.turnGeneration !== turn?.turnGeneration;
     },
-    fail(sessionId: string, attemptToken?: number) {
+    fail(sessionId: string, attemptToken?: number, stopped?: 'during-recovery') {
       const pending = pendingBySession.get(sessionId);
       if (!pending || (attemptToken !== undefined && pending.attemptToken !== attemptToken)) return;
       pendingBySession.delete(sessionId);
-      for (const listener of [...listenersByRun.get(runKey(sessionId, pending.runId)) ?? []]) listener(pending.error);
+      for (const listener of [...listenersByRun.get(runKey(sessionId, pending.runId)) ?? []]) listener(pending.error, stopped);
     },
     onFailed(sessionId: string, runId: string, listener: FailureListener) {
       const key = runKey(sessionId, runId);

@@ -328,7 +328,7 @@ export interface SchedulerQueueDeps {
   isAutoResumePending?: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) => boolean;
   isSharedReconnectPending?: (sessionId: string, runId: string) => boolean;
   onAutoResumeFailed?: (
-    sessionId: string, runId: string, listener: (error?: string, stopped?: true) => void,
+    sessionId: string, runId: string, listener: (error?: string, stopped?: true | 'during-recovery') => void,
     quotaWait?: { start(): void; resume(): boolean },
   ) => () => void;
   cancelAutoResume?: (sessionId: string, runId: string) => void;
@@ -592,6 +592,7 @@ function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string
 }
 
 class ScheduledDispatchStoppedError extends Error {}
+const SCHEDULED_TURN_STOPPED_MESSAGE = 'Scheduled turn stopped before completion';
 class ScheduledModelDispatchStaleError extends Error {
   constructor() {
     super('Scheduled model selection is no longer current');
@@ -4747,8 +4748,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       return this.settleDuplicateQueuedFire(schedule, ctx, sessionId);
     }
     const { clientId } = enqueueResult;
-    const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error) => {
-      if (!dispatched) failDispatch(new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
+    const stopWaitingForRecovery = sq.onAutoResumeFailed?.(sessionId, ctx.runId, (error, stopped) => {
+      if (dispatched) return;
+      failDispatch(stopped
+        ? new ScheduleQueueInterruptedError(SCHEDULED_TURN_STOPPED_MESSAGE)
+        : new Error(formatAutoResumeFailure(error || pendingRecoveryFailure)));
     });
     const releaseSlotWhileQueued = options?.holdSlotUntilDispatch
       ? false
@@ -5857,6 +5861,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
+          const turnStopped = stoppedGeneration !== undefined &&
+            stoppedGeneration === (ev.sessionTurnGeneration ?? owner.getTurnGeneration?.());
           let error = formatScheduledTerminalOverloadError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
           if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
             error += '\n' + this.runtime.remotePiNotFoundHint();
@@ -5883,7 +5889,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
               clearInterruptedTurn();
               return;
             }
-            if (!isCurrentAutoResumePending(owner, ev)) fail(new Error(error));
+            if (isCurrentAutoResumePending(owner, ev)) return;
+            fail(turnStopped
+              ? new ScheduleQueueInterruptedError(SCHEDULED_TURN_STOPPED_MESSAGE)
+              : new Error(error));
           });
         }
       };
@@ -5915,8 +5924,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
         sessionId,
         options.origin.runId,
         (error, stopped) => {
-          if (stopped && options.skipStoppedDispatch) {
+          if (stopped === true && options.skipStoppedDispatch) {
             fail(new ScheduledDispatchStoppedError('Scheduled turn stopped before vendor dispatch'));
+            return;
+          }
+          if (stopped) {
+            fail(new ScheduleQueueInterruptedError(SCHEDULED_TURN_STOPPED_MESSAGE));
             return;
           }
           fail(new Error(formatAutoResumeFailure(error || lastTerminalError)));

@@ -13,7 +13,7 @@ export interface SchedulerRecoveryPending {
 }
 
 export interface SchedulerRecoveryListener {
-  failed(error?: string, stopped?: true): void;
+  failed(error?: string, stopped?: true | 'during-recovery'): void;
   quotaWait?: { start(): void; resume(): boolean };
 }
 
@@ -41,8 +41,8 @@ export interface HostSchedulerRecoveryRegistry {
   bindRetryDispatch(sessionId: string, runId: string, attemptToken: number, clientId: string, autoResume: boolean,
     turn: NonNullable<SchedulerRecoveryPending['dispatchedTurn']>): (() => void) | undefined;
   clear(sessionId: string, runId: string, attemptToken?: number): void;
-  notifyFailed(sessionId: string, runId: string, attemptToken?: number): void;
-  failPending(sessionId: string, attemptToken?: number): void;
+  notifyFailed(sessionId: string, runId: string, attemptToken?: number, stopped?: 'during-recovery'): void;
+  failPending(sessionId: string, attemptToken?: number, stopped?: 'during-recovery'): void;
   finishUsageLimitWait(sessionId: string, token: number): void;
   finishNetworkRecoveryWait(sessionId: string, token: number): void;
   startQuotaWait(sessionId: string, pending: SchedulerRecoveryPending): void;
@@ -77,13 +77,13 @@ export function createHostSchedulerRecoveryRegistry(ports: HostSchedulerRecovery
     }
   };
 
-  const notifyFailed: HostSchedulerRecoveryRegistry['notifyFailed'] = (sessionId, runId, attemptToken) => {
+  const notifyFailed: HostSchedulerRecoveryRegistry['notifyFailed'] = (sessionId, runId, attemptToken, stopped) => {
     const current = pendingBySession.get(sessionId);
     if (current?.runId !== runId || (attemptToken !== undefined && current.attemptToken !== attemptToken)) return;
     clear(sessionId, runId, attemptToken);
     ports.log.info('scheduler auto-resume failed', { sessionId, runId, attemptToken: current.attemptToken, hasErrorDetail: Boolean(current.error) });
     for (const listener of [...listenersOf(sessionId, runId)]) {
-      try { listener.failed(current.error); } catch {}
+      try { listener.failed(current.error, stopped); } catch {}
     }
   };
 
@@ -168,10 +168,10 @@ export function createHostSchedulerRecoveryRegistry(ports: HostSchedulerRecovery
     },
     clear,
     notifyFailed,
-    failPending(sessionId, attemptToken) {
+    failPending(sessionId, attemptToken, stopped) {
       const current = pendingBySession.get(sessionId);
       if (!current || (attemptToken !== undefined && current.attemptToken !== attemptToken)) return;
-      notifyFailed(sessionId, current.runId, attemptToken);
+      notifyFailed(sessionId, current.runId, attemptToken, stopped);
     },
     finishUsageLimitWait,
     finishNetworkRecoveryWait,

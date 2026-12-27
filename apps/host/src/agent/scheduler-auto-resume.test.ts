@@ -246,7 +246,7 @@ for (const action of ['stop', 'new message', 'delete the task', 'clear the conve
       await pausing;
     }
     await r.finish();
-    assert.equal((await r.readRun()).status, action === 'pause the automation' ? 'aborted' : 'failed');
+    assert.equal((await r.readRun()).status, action === 'new message' ? 'failed' : 'aborted');
     if (action === 'new message') {
       await settleUntil(() => r.session.sent.length >= 2, 'the user message to go out');
     }

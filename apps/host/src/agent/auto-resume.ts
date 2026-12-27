@@ -77,8 +77,8 @@ export interface HostAutoResumeRecoveryPorts {
       networkRecoveryToken?: number;
       retryClientId?: string;
     } | undefined;
-    notifyFailed(sessionId: string, runId: string, attemptToken?: number): void;
-    failPending(sessionId: string, attemptToken?: number): void;
+    notifyFailed(sessionId: string, runId: string, attemptToken?: number, stopped?: 'during-recovery'): void;
+    failPending(sessionId: string, attemptToken?: number, stopped?: 'during-recovery'): void;
     finishScheduledUsageLimitWait(sessionId: string, retryClientId: string | undefined): void;
     bindRetryDispatch(
       sessionId: string,
@@ -97,7 +97,7 @@ export interface HostAutoResumeRecoveryPorts {
     onAutoResumeFailed(
       sessionId: string,
       runId: string,
-      failed: (error?: string, stopped?: true) => void,
+      failed: (error?: string, stopped?: true | 'during-recovery') => void,
       quotaWait?: { start(): void; resume(): boolean },
     ): () => void;
     cancelAutoResume(sessionId: string, runId: string): boolean;
@@ -110,7 +110,7 @@ export interface HostAutoResumeRecoveryPorts {
 
 const UNCHANGED_ROUTE: RuntimeFallbackResult<Session> = { session: null, outcome: 'unchanged' };
 
-type SchedulerAutoResumeFailureListener = (error?: string, stopped?: true) => void;
+type SchedulerAutoResumeFailureListener = (error?: string, stopped?: true | 'during-recovery') => void;
 type SchedulerQuotaWaitHooks = { start(): void; resume(): boolean };
 
 export function createHostAutoResume(ports: HostAutoResumePorts) {
@@ -146,17 +146,17 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         },
         isPending: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) =>
           recoveryScheduler.isAutoResumePending(sessionId, runId, turn),
-        fail(sessionId: string, attemptToken?: number) {
+        fail(sessionId: string, attemptToken?: number, stopped?: 'during-recovery') {
           if (!live()) return;
           const owned = ownedRuns.get(sessionId);
           if (attemptToken !== undefined) {
             if (!owned || owned.attemptToken !== attemptToken) return;
             ownedRuns.delete(sessionId);
-            recoveryScheduler.notifyFailed(sessionId, owned.runId, attemptToken);
+            recoveryScheduler.notifyFailed(sessionId, owned.runId, attemptToken, stopped);
             return;
           }
           ownedRuns.delete(sessionId);
-          recoveryScheduler.failPending(sessionId);
+          recoveryScheduler.failPending(sessionId, undefined, stopped);
         },
         onFailed: (
           sessionId: string,
@@ -184,18 +184,18 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
         },
         isPending: (sessionId: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }) =>
           fallbackScheduler!.isPending(sessionId, runId, turn),
-        fail(sessionId: string, attemptToken?: number) {
+        fail(sessionId: string, attemptToken?: number, stopped?: 'during-recovery') {
           if (attemptToken === undefined || ownedRuns.get(sessionId)?.attemptToken === attemptToken) {
             ownedRuns.delete(sessionId);
           }
-          fallbackScheduler!.fail(sessionId, attemptToken);
+          fallbackScheduler!.fail(sessionId, attemptToken, stopped);
         },
         onFailed: (
           sessionId: string,
           runId: string,
           listener: SchedulerAutoResumeFailureListener,
           _quotaWait?: SchedulerQuotaWaitHooks,
-        ) => fallbackScheduler!.onFailed(sessionId, runId, error => listener(error)),
+        ) => fallbackScheduler!.onFailed(sessionId, runId, (error, stopped) => listener(error, stopped)),
       };
   const fallbackSettings = createSessionRuntimeFallbackSettingsFile(() => ports.userDataDir());
   const runtime = createAutoResumeRuntime(explicitPorts<AutoResumeRuntimePorts>({
@@ -356,6 +356,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     resetForExplicitStop(sessionId: string) {
       silentStopAutoResumeGuard.noteSessionReset(sessionId);
       interruptedTurnAutoResumeGuard.noteSessionReset(sessionId);
+      schedulerAutoResume.fail(sessionId, undefined, 'during-recovery');
       autoResumeBookkeeping.teardown(sessionId);
       ports.productTurn?.()?.stopped(sessionId);
     },
