@@ -13,4 +13,4 @@ export async function yieldThroughPollPhase(): Promise<void> {
   await nextCheckPhase();
 }
 
-afterEach(yieldThroughPollPhase);
+if (typeof window === 'undefined') afterEach(yieldThroughPollPhase);
