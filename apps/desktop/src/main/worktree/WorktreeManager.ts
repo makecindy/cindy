@@ -1,4 +1,4 @@
-import { checkProjectDirectory, checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { checkProjectDirectory, checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout, resolveCanonicalProjectSubdir } from './checkoutReservationCore.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -1781,9 +1781,9 @@ async function createWorktreeInner(
     }
     const baseRepo = cwdInfo.repoRoot ?? path.resolve(req.baseRepo);
     const projectDir = options?.projectDir ?? (options?.refreshDefaultSource ? req.baseRepo : baseRepo);
-    const relative = path.relative(baseRepo, projectDir);
-    const projectSubdir = reservation?.projectSubdir ?? (relative ? relative.split(path.sep).join('/') : undefined);
-    if (projectSubdir && !reservation) await checkProjectDirectory(baseRepo, projectSubdir);
+    const projectSubdir = reservation
+      ? reservation.projectSubdir
+      : await resolveCanonicalProjectSubdir(baseRepo, projectDir);
     let resolvedSparseProfile: ResolvedWorktreeSparseProfile | undefined;
     if (sparseProfileId) {
       const profile = await timed('resolve sparse profile', () => resolveWorktreeSparseProfile(baseRepo, sparseProfileId));

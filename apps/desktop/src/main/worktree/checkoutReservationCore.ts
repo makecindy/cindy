@@ -8,13 +8,17 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js'
 import { physicalWorktreeKey } from './resourceLock.js';
 import type { WorktreeMeta } from './types.js';
 
-function projectDirectories(root: string, subdir: string): string[] {
+function projectSubdirParts(subdir: string): string[] {
   const parts = subdir.split('/');
   if (parts.some(part => !part || /[\\:\p{Cc}\p{Cf}]|[. ]$/u.test(part) || /^(?:\.git|git~1)$/i.test(part))) {
     throw new Error('Invalid worktree project directory');
   }
+  return parts;
+}
+
+function projectDirectories(root: string, subdir: string): string[] {
   const directories: string[] = [];
-  for (const part of parts) directories.push(path.join(directories.at(-1) ?? root, part));
+  for (const part of projectSubdirParts(subdir)) directories.push(path.join(directories.at(-1) ?? root, part));
   return directories;
 }
 
@@ -22,6 +26,41 @@ export async function checkProjectDirectory(root: string, subdir: string): Promi
   for (const directory of projectDirectories(root, subdir)) {
     if (!(await fs.lstat(directory, { bigint: true })).isDirectory()) throw new Error('The worktree project directory changed');
   }
+}
+
+export async function resolveCanonicalProjectSubdir(
+  baseRepo: string,
+  projectDir: string,
+  deps: {
+    platform?: NodeJS.Platform;
+    realpath?: (target: string) => Promise<string>;
+    checkDirectory?: (root: string, subdir: string) => Promise<void>;
+  } = {},
+): Promise<string | undefined> {
+  const platform = deps.platform ?? process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const toSubdir = (root: string, target: string): string => {
+    const relative = pathApi.relative(root, target);
+    return relative ? relative.split(pathApi.sep).join('/') : '';
+  };
+  const requestedSubdir = toSubdir(baseRepo, projectDir);
+  if (!requestedSubdir) return undefined;
+  projectSubdirParts(requestedSubdir);
+  const checkDirectory = deps.checkDirectory ?? checkProjectDirectory;
+  await checkDirectory(baseRepo, requestedSubdir);
+  const realpathFn = deps.realpath ?? ((target: string) => fs.realpath(target));
+  const [physicalBase, physicalProject] = await Promise.all([
+    realpathFn(baseRepo),
+    realpathFn(projectDir),
+  ]);
+  const canonicalSubdir = toSubdir(physicalBase, physicalProject);
+  const normalize = (value: string) => (platform === 'win32' ? value.toLowerCase() : value);
+  if (!canonicalSubdir || normalize(canonicalSubdir) !== normalize(requestedSubdir)) {
+    throw new Error('The worktree project directory changed');
+  }
+  projectSubdirParts(canonicalSubdir);
+  await checkDirectory(physicalBase, canonicalSubdir);
+  return canonicalSubdir;
 }
 
 function marker(meta: WorktreeMeta): string {

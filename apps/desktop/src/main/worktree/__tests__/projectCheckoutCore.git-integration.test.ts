@@ -30,7 +30,7 @@ import { sessionCreateToRow } from '../../localDb/mapper';
 import { createScopedDesktopRecycler } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
-import { checkReservation } from '../checkoutReservationCore';
+import { checkReservation, resolveCanonicalProjectSubdir } from '../checkoutReservationCore';
 import { createPrecreatedCancellation } from '../precreatedCancellationCore';
 import { prepareProjectCheckout, sameProjectWorkingDir } from '../projectCheckoutCore';
 import { createWorktree, discardPrecreatedWorktree, ensureBackgroundCheckoutReady, removeWorktreeForSession, restoreReservation } from '../WorktreeManager';
@@ -1768,3 +1768,90 @@ it('matches subproject working directories case-insensitively on Windows only', 
     'linux',
   )).toBe(true);
 });
+
+it('canonicalizes Windows subproject casing while rejecting symlink aliases and POSIX case drift', async () => {
+  const allowDir = async () => {};
+  const winMap = new Map<string, string>([
+    ['C:\\Repo', 'C:\\Repo'],
+    ['C:/Repo/group/app', 'C:\\Repo\\Group\\App'],
+    ['c:\\repo\\group\\app\\', 'C:\\Repo\\Group\\App'],
+    ['C:\\Repo\\alias', 'C:\\Repo\\Group\\App'],
+    ['\\\\server\\share\\Repo', '\\\\server\\share\\Repo'],
+    ['\\\\SERVER\\share\\repo\\group\\app', '\\\\server\\share\\Repo\\Group\\App'],
+  ]);
+  const winRealpath = async (target: string) => winMap.get(target) ?? target;
+
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'c:/repo/', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBeUndefined();
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'C:/Repo/group/app', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  expect(await resolveCanonicalProjectSubdir('C:\\Repo', 'c:\\repo\\group\\app\\', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  expect(await resolveCanonicalProjectSubdir('\\\\server\\share\\Repo', '\\\\SERVER\\share\\repo\\group\\app', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'C:\\Repo\\alias', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'C:\\Other\\link', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('Invalid worktree project directory');
+  await expect(resolveCanonicalProjectSubdir('C:\\Repo', 'D:\\Link', {
+    platform: 'win32', realpath: winRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('Invalid worktree project directory');
+
+  const posixRealpath = async (target: string) => (target === '/repo/group/app' ? '/repo/Group/App' : target);
+  await expect(resolveCanonicalProjectSubdir('/repo', '/repo/group/app', {
+    platform: 'linux', realpath: posixRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  await expect(resolveCanonicalProjectSubdir('/repo', '/repo/group/app', {
+    platform: 'darwin', realpath: posixRealpath, checkDirectory: allowDir,
+  })).rejects.toThrow('The worktree project directory changed');
+  expect(await resolveCanonicalProjectSubdir('/repo', '/repo/Group/App', {
+    platform: 'linux', realpath: posixRealpath, checkDirectory: allowDir,
+  })).toBe('Group/App');
+});
+
+it('rejects embedded symlinked subproject aliases and canonicalizes Windows subproject casing end to end', async () => {
+  const { id, repo } = await initProject();
+  const project = path.join(repo, 'Group', 'App');
+  await fs.mkdir(project, { recursive: true });
+  await fs.writeFile(path.join(project, 'entry.txt'), 'canonical entry');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'mixed case project');
+
+  const alias = path.join(repo, 'alias');
+  await fs.symlink(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const rejected = await createWorktree({
+    sessionId: randomUUID(), baseRepo: alias, name: 'alias-rejected', sourceBranch: 'main', onDemand: false, agentKind: 'codex',
+  }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+  expect(rejected.ok).toBe(false);
+
+  const requested = process.platform === 'win32'
+    ? project.replace(/Group[\\/]App$/, 'group/app').replaceAll('\\', '/')
+    : project;
+  for (const onDemand of [false, true]) {
+    const sessionId = onDemand ? id : randomUUID();
+    const response = await createWorktree({
+      sessionId, baseRepo: requested, name: onDemand ? 'mixed-case-deferred' : 'mixed-case-immediate',
+      sourceBranch: 'main', onDemand, agentKind: 'codex',
+    }, { refreshDefaultSource: true, deferDbSync: true, assertWriteAllowed: guard });
+    if (!response.ok) throw new Error(response.error.message);
+    expect(response.meta).toMatchObject({ baseRepo: repo, projectSubdir: 'Group/App' });
+    const workingDir = process.platform === 'win32'
+      ? path.join(response.meta.path, 'group', 'app')
+      : path.join(response.meta.path, 'Group', 'App');
+    if (onDemand) {
+      const opts = { workingDir, agentKind: 'codex' } as CreateSessionOptions;
+      await prepareProjectCheckout(sessionId, opts, guard);
+      const snapshot = opts.imProjectQuery!.snapshot!;
+      const listing = JSON.parse(await snapshot.read('snapshot_list', {}));
+      expect(listing).toMatchObject({ projectSubdir: 'Group/App', items: [{ path: 'entry.txt', kind: 'file' }] });
+      await snapshot.activate(new AbortController().signal);
+    }
+    expect(await fs.readFile(path.join(workingDir, 'entry.txt'), 'utf8')).toBe('canonical entry');
+  }
+}, 30_000);
