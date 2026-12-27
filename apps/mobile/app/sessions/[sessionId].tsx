@@ -757,6 +757,7 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
+import { createQueueEditDraftScope, type QueueEditDraftTarget } from '@/session/queueEditDraft';
 import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
 import { captureRemoteInputStop } from '@/session/remoteInputStop';
 import {
@@ -1166,6 +1167,8 @@ interface MessageEditingState {
 
 interface QueueEditingState {
   clientId: string;
+  draftTarget?: QueueEditDraftTarget;
+  resumed: boolean;
   stashedDraft: string;
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
@@ -1896,6 +1899,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
+  useEffect(() => () => {
+    const activeEdit = queueEditingRef.current;
+    if (activeEdit?.draftTarget && !queueEditSaveInFlightRef.current && !sendInFlightRef.current
+      && attachmentsRef.current.length === 0 && !getPendingUploadCount()) {
+      activeEdit.draftTarget.suspend(composerDraftSource.getSnapshot().document);
+    }
+  }, [composerDraftSource]);
   useEffect(() => () => {
     discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
@@ -8188,7 +8198,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             restoredDocument, composerDocumentProjectedText(restoredDocument).length,
           );
         }
-        applyComposerDocument(restoredDocument);
+        applyComposerDocument(restoredDocument, queueEditAtSendStart.resumed ? { persist: false } : undefined);
         if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
         return;
       }
@@ -8228,7 +8238,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
     if (!independent && text && !useDurableOutbox
       && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
-      applyComposerDocument(documentAfterOptimisticClear);
+      applyComposerDocument(documentAfterOptimisticClear, queueEditAtSendStart?.resumed ? { persist: false } : undefined);
       directDraftCleared = true;
     }
     const needsRemoteReferenceHydration = documentAtSend.nodes.some(
@@ -8624,10 +8634,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             restoreDraftAfterFailure();
           }
         };
+        const staleResumedEdit = () => {
+          if (!editingQueueItem.resumed) return false;
+          if (queueEditingRef.current !== editingQueueItem || !isMobileAuthOwnerCurrent(ownerAtSend)) return true;
+          const current = remoteSessionStore.getInputProjection(sessionId).pendingQueue
+            .find(entry => entry.clientId === editingQueueItem.clientId);
+          if (editingQueueItem.draftTarget?.matches(current)) return false;
+          cancelQueueEdit();
+          setError(t('session.screen.queueMessageGone'));
+          return true;
+        };
         const save = (async () => {
           await lockOwner.ready;
           lockReady = true;
           editSaved = await commitQueueEdit(lockOwner, async () => {
+            if (staleResumedEdit()) return false;
             try {
               const projectionEpochAtRequestStart =
                 remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
@@ -8645,6 +8666,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 try {
                   const projectionEpochAtRequestStart =
                     remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+                  if (staleResumedEdit()) return false;
                   const projection = await maker.input.updateText(
                     sessionId,
                     editingQueueItem.clientId,
@@ -9952,8 +9974,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }
 
-  const beginQueueEdit = useCallback((item: QueuedRemoteMessage) => {
-      if (queueAvailabilityReason || queueBusy) return;
+  const queueEditDraftScope = useMemo(() => Platform.OS === 'android' && deviceId && sessionId
+    && !outboxOwner.switching && !companionChat && !insideSideChat && !isScheduleDetail && !isSharedTaskPeer(deviceId)
+    ? createQueueEditDraftScope(outboxOwner, deviceId, sessionId) : null,
+  [companionChat, deviceId, insideSideChat, isScheduleDetail, outboxOwner, sessionId]);
+  const beginQueueEdit = useCallback((item: QueuedRemoteMessage, restored?: ComposerDocument) => {
+    if (queueAvailabilityReason || queueBusy) return;
     if (messageEditingRef.current) return;
     if (queueEditSaveInFlightRef.current) {
       setError(t('session.screen.savingPreviousQueueEdit'));
@@ -9970,26 +9996,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
-    const next: QueueEditingState = previous
-      ? {
-          clientId: item.clientId,
-          stashedDraft: previous.stashedDraft,
-          stashedDocument: previous.stashedDocument,
-          stashedAttachments: previous.stashedAttachments,
-          textState,
-        }
-      : {
-          clientId: item.clientId,
-          stashedDraft: draftRef.current,
-          stashedDocument: composerDocumentRef.current,
-          stashedAttachments: [...attachmentsRef.current],
-          textState,
-        };
+    const document = restored ?? textState.document;
+    const next: QueueEditingState = {
+      clientId: item.clientId,
+      stashedDraft: previous?.stashedDraft ?? draftRef.current,
+      stashedDocument: previous?.stashedDocument ?? composerDocumentRef.current,
+      stashedAttachments: previous?.stashedAttachments ?? [...attachmentsRef.current],
+      textState,
+      draftTarget: queueEditDraftScope?.begin(item, textState.document),
+      resumed: restored !== undefined,
+    };
     queueEditingRef.current = next;
     voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
     setQueueSelectedClientId(null);
-    applyComposerDocument(textState.document, { persist: false });
+    applyComposerDocument(document, { persist: false });
     const files = item.files ? [...item.files] : [];
     attachmentsRef.current = files;
     setAttachments(files);
@@ -9999,9 +10020,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       item.clientId,
       makeQueueEditLockCallback(),
     );
-    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, queueEditDraftScope, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
+
+  useEffect(() => {
+    if (!queueEditDraftScope || !liveScreensFocused || !composerDraftHydrated || !canUseComposer
+      || routeDraft || queueAvailabilityReason || queueBusy || sending || pendingUploads.length > 0
+      || queueEditingRef.current || messageEditingRef.current || queueEditSaveInFlightRef.current
+      || remoteSessionStore.getInputProjection(sessionId) !== inputProjection) return;
+    const saved = queueEditDraftScope.take(inputProjection, pendingSendItems);
+    if (saved) beginQueueEdit(saved.item, saved.document);
+  }, [beginQueueEdit, canUseComposer, composerDraftHydrated, inputProjection, liveScreensFocused,
+    pendingSendItems, pendingUploads.length, queueAvailabilityReason, queueBusy, queueEditDraftScope, routeDraft, sending, sessionId]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -10083,7 +10114,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     const editing = queueEditing;
     if (!editing) return;
-    if (!inputProjection.pendingQueue.some((item) => item.clientId === editing.clientId)) {
+    const item = inputProjection.pendingQueue.find(entry => entry.clientId === editing.clientId);
+    if (!item || (editing.resumed && !queueEditSaveInFlightRef.current && !editing.draftTarget?.matches(item))) {
       cancelQueueEdit();
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
