@@ -2284,7 +2284,6 @@ export class Session {
     }
     if (this.agentKind === 'acp' && this.isTurnRunning()) throw this.createSessionRunningError();
     if (this.agentKind === 'codex' || this.agentKind === 'pi') {
-      // A queued manual compact can acquire the send lock after Pi accepted a prompt but before agent_start.
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
