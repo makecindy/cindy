@@ -41,6 +41,7 @@ export type AgentEventType =
 
 export interface UserMessageEventData {
   text: string;
+  receivedAt: number;
   sourcePlugin: MessageSourcePlugin;
 }
 

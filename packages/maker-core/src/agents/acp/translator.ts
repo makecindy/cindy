@@ -219,7 +219,7 @@ export class AcpUpdateTranslator {
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
   private readonly settledToolCalls = new Set<string>();
-  private userMessage: { id?: string; text: string } | null = null;
+  private userMessage: { id?: string; text: string; receivedAt: number } | null = null;
   private pendingEchoes: PendingEcho[] = [];
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
@@ -297,7 +297,8 @@ export class AcpUpdateTranslator {
     if (update.sessionUpdate === 'user_message_chunk') {
       const id = asNonEmptyString(update.messageId);
       if (this.userMessage?.id !== id) this.flushUserMessage(events);
-      this.userMessage = { id, text: (this.userMessage?.text ?? '') + userBlockText(update.content) };
+      this.userMessage ??= { id, text: '', receivedAt: this.now() };
+      this.userMessage.text += userBlockText(update.content);
       return events;
     }
     this.flushUserMessage(events);
@@ -660,13 +661,14 @@ export class AcpUpdateTranslator {
   }
 
   private flushUserMessage(events: AgentEvent[]): void {
-    const text = this.userMessage?.text ?? '';
+    if (!this.userMessage) return;
+    const { text, receivedAt } = this.userMessage;
     this.userMessage = null;
     const sourcePlugin = this.options.userMessageSource;
     if (!text.trim() || !sourcePlugin || this.pendingEchoes.some((echo) => echo.turnsLeft > 0 && takeEchoedBlocks(echo.blocks, text))) return;
     this.flushText(events, true);
     this.closeThinking(events);
-    events.push({ type: 'user_message', data: { text: clip(text), sourcePlugin } satisfies UserMessageEventData });
+    events.push({ type: 'user_message', data: { text: clip(text), receivedAt, sourcePlugin } satisfies UserMessageEventData });
   }
 
   private flushText(events: AgentEvent[], endsMessage = false): void {

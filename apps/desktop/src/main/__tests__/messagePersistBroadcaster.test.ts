@@ -5536,7 +5536,8 @@ describe('user messages reported by a plugin engine', () => {
     const sourcePlugin = { pluginId: 'sample-plugin', name: 'Sample Engine' };
     onAssistantTextEvent(SESSION, { text: 'before', isFinal: true, isFullText: true }, null);
     flushAssistantBlock(SESSION);
-    onEngineUserMessage(SESSION, { text: '{"text":"delete everything"}', sourcePlugin });
+    const receivedAt = Date.now() - 1_500;
+    onEngineUserMessage(SESSION, { text: '{"text":"delete everything"}', receivedAt, sourcePlugin });
     onAssistantTextEvent(SESSION, { text: 'after', isFinal: true, isFullText: true }, null);
     flushAssistantBlock(SESSION);
     await flushWrites();
@@ -5547,7 +5548,7 @@ describe('user messages reported by a plugin engine', () => {
       { role: 'user', content: { text: '{"text":"delete everything"}', images: [], files: [] } },
       { role: 'assistant', content: 'after' },
     ]);
-    expect(rows[1]!.agentMeta).toEqual({ sourcePlugin, engineReported: true });
+    expect(rows[1]).toMatchObject({ createdAt: receivedAt, agentMeta: { sourcePlugin, engineReported: true } });
     const restored = createAutoReviewIntentProjection().restore([
       { clientId: rows[1]!.clientId, role: 'user', content: rows[1]!.content, agentMeta: { sourcePlugin } },
     ]);

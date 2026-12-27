@@ -1582,6 +1582,7 @@ export class AcpSession {
       isAutoReviewNewUserInput(opts),
     );
     const appliedIntent = this.currentAutoReviewIntent;
+    this.emit(this.translator.flushPendingUserMessage());
     const steerEcho = this.translator.noteSteer(prompt);
     const rollbackSteerIntent = (): void => {
       steerEcho.turnsLeft = 0;

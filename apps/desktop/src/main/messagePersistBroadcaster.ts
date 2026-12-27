@@ -2748,14 +2748,14 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistId;
   }
 
-  function onEngineUserMessage(sessionId: string, { text, sourcePlugin }: UserMessageEventData): void {
+  function onEngineUserMessage(sessionId: string, { text, receivedAt, sourcePlugin }: UserMessageEventData): void {
     const persistId = createId();
     enqueueVisibleDbMessage(`engine_user_message:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'user',
       content: { text, images: [], files: [] },
       agentMeta: { sourcePlugin, engineReported: true },
-      createdAt: Date.now(),
+      createdAt: receivedAt,
     });
   }
 

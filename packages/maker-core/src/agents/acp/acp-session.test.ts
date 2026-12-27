@@ -1175,7 +1175,7 @@ describe('AcpSession turns', () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(events.filter((event) => event.type === 'user_message')).toEqual([{
         type: 'user_message',
-        data: { text: 'remote question', sourcePlugin: { pluginId: 'sample-plugin' } },
+        data: { text: 'remote question', receivedAt: expect.any(Number), sourcePlugin: { pluginId: 'sample-plugin' } },
         ...(inTurn ? {} : { turnScope: 'background' }),
       }]);
       await session.close();
@@ -1207,6 +1207,22 @@ describe('AcpSession turns', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('shows a message received just before a steer with the same text', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+    await session.send({ type: 'user', content: 'question' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'also this' } });
+    await session.steer({ type: 'user', content: 'also this' });
+    expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : [])).toEqual(['also this']);
+    await session.close();
   });
 
   it.each([

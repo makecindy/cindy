@@ -6554,7 +6554,7 @@ describe('claude turn model mismatch detection', () => {
 
   it('stores a user message reported by the engine without sending it as an agent event', () => {
     const h = harness(undefined, 'acp');
-    const data = { text: 'remote question', sourcePlugin: { pluginId: 'sample-plugin' } };
+    const data = { text: 'remote question', receivedAt: 1, sourcePlugin: { pluginId: 'sample-plugin' } };
 
     h.emit(event('user_message', data, { source: undefined }));
 

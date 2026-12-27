@@ -7,19 +7,20 @@ const text = (value: string) => ({ type: 'text', text: value });
 const user = (value: string, messageId?: string) =>
   ({ sessionUpdate: 'user_message_chunk', content: text(value), ...(messageId ? { messageId } : {}) });
 const agent = (value: string) => ({ sessionUpdate: 'agent_message_chunk', content: text(value) });
-const create = () => new AcpUpdateTranslator({ blockIdPrefix: 'user', userMessageSource: sourcePlugin });
+const create = (now?: () => number) => new AcpUpdateTranslator({ blockIdPrefix: 'user', userMessageSource: sourcePlugin, ...(now ? { now } : {}) });
 const userTexts = (events: AgentEvent[]) =>
   events.flatMap((event) => (event.type === 'user_message' ? [(event.data as { text: string }).text] : []));
 
 describe('ACP user messages from another client', () => {
-  it('joins chunks and places the message between the surrounding replies', () => {
-    const translator = create();
+  it('joins chunks, keeps the first receive time and places the message between the surrounding replies', () => {
+    let clock = 0;
+    const translator = create(() => ++clock);
     const events = [agent('before'), user('hel', 'u1'), user('lo', 'u1'), agent('after')]
       .flatMap((update) => translator.handleUpdate(update));
     expect(events).toEqual([
       { type: 'text', data: { text: 'before', isFinal: false } },
       { type: 'text', data: { text: 'before', isFinal: true, isFullText: true } },
-      { type: 'user_message', data: { text: 'hello', sourcePlugin } },
+      { type: 'user_message', data: { text: 'hello', receivedAt: 1, sourcePlugin } },
       { type: 'text', data: { text: 'after', isFinal: false } },
     ]);
   });
