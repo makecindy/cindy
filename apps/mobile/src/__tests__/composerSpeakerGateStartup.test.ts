@@ -26,7 +26,7 @@ function readStart(page: string) {
 
 describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page => {
   const start = readStart(page);
-  function setup(pendingStart = false, callActive = false) {
+  function setup(pendingStart = false, callActive = false, interactionSoundsReady: Promise<void> = Promise.resolve(), soundEnabled = true) {
     let finishGate!: (gate: object | undefined) => void;
     const pendingGate = new Promise<object | undefined>(resolve => { finishGate = resolve; });
     const createGate = vi.fn(() => pendingGate);
@@ -59,6 +59,11 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       deviceId: 'fixture-host', selectedDeviceId: 'fixture-host',
       getLocales: () => [{ languageTag: 'en-NZ' }], i18n: { language: 'en' },
       hydrateMobileSpokenLocale: async () => {}, recordObservedSpokenText: () => {},
+      hydrateMobileVoiceInteractionSounds: () => interactionSoundsReady,
+      applyMobileVoiceInteractionSoundToCredential: (credential: { settings?: Record<string, unknown> }) => ({
+        ...credential,
+        settings: { ...credential.settings, playInteractionSound: soundEnabled },
+      }),
       resolveMobileOnDeviceSpeechLocale: () => 'en-NZ', warmOnDeviceSpeechAssets: () => {},
       createMobileOnDeviceAsrProvider: () => ({}),
       setVoiceError, setVoiceState: vi.fn(), setVoiceReleaseToSendActive: vi.fn(),
@@ -71,6 +76,7 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
       takePrewarmedMobileVoiceAsr: () => Promise.resolve(prewarmed),
       getMobileVoiceInputHistoryForHost: async () => [], hydrateMobileVoiceDictionary: async () => {},
       createMobileSpeakerGate: createGate, createMobileVoiceControllerSession: createController,
+      playMobileVoiceInputEndCue: vi.fn(),
       draftRef: { current: '' }, composerDocumentRef: { current: {} }, composerInputRef: { current: null },
       firstMessageRef: { current: '' }, firstMessageSelectionRef: { current: { start: 0, end: 0 } },
       takeRefinementContextTail: (value: string) => value,
@@ -125,5 +131,24 @@ describe.each(['new.tsx', '[sessionId].tsx'])('%s speaker gate startup', page =>
     await expect(test.pendingGate).resolves.toBeUndefined();
     expect(test.controller.start).toHaveBeenCalledOnce();
     expect(test.setVoiceError).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('waits for interaction sound hydration before building the controller', async () => {
+    let finishSounds!: () => void;
+    const pendingSounds = new Promise<void>(resolve => { finishSounds = resolve; });
+    const test = setup(false, false, pendingSounds, false);
+    test.finishGate(undefined);
+    const pending = test.run();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(test.createController).not.toHaveBeenCalled();
+    finishSounds();
+    await pending;
+    expect(test.createController).toHaveBeenCalledWith(expect.objectContaining({
+      credential: expect.objectContaining({
+        settings: expect.objectContaining({ playInteractionSound: false }),
+      }),
+      onReadyForEndCue: undefined,
+    }));
   });
 });
