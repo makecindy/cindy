@@ -210,6 +210,11 @@ it('only reports a valid realtime-only binding as incompatible with speech at st
     vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
     h.queryOne.mockResolvedValueOnce(row);
     await expect(start()).rejects.toThrow(`[${code}]`);
+    if (code === 'VOICE_MODEL_UNAVAILABLE') {
+      expect(h.warn).toHaveBeenLastCalledWith('IPC operation failed', {
+        operation: 'start', reason: 'call_model_unavailable',
+      });
+    }
     expect(hasVoiceConversationLease()).toBe(false);
   }
   vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));

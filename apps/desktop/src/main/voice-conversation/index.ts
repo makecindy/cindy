@@ -105,6 +105,7 @@ const voiceIpcReasons = new Set([
 ]);
 
 function voiceIpcFailureReason(error: unknown): string {
+  if (error instanceof CompanionSpeechUnsupportedError) return 'call_model_unavailable';
   if (error instanceof SpeechError || isIpcError(error)) return error.code;
   return error instanceof Error && voiceIpcReasons.has(error.message) ? error.message : 'unknown';
 }
