@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync,
+  closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, statSync,
 } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,8 +89,10 @@ async function poll<T>(what: string, deadline: number, read: () => Promise<T | u
 async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, 'exit');
-  if (platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-  else child.kill('SIGTERM');
+  if (platform === 'win32') {
+    const { status, stderr, error } = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { encoding: 'utf8' });
+    if (status !== 0) console.warn(`[startup] taskkill reported ${status ?? error?.message}: ${stderr?.trim()}`);
+  } else child.kill('SIGTERM');
   if (await Promise.race([exited.then(() => true), delay(15_000, false)])) return;
   child.kill('SIGKILL');
   await exited;
@@ -162,11 +165,10 @@ async function verifyLaunch(executable: string, step: string, expected: Expected
   } catch (error) {
     settled = true;
     await page?.screenshot({ path: path.join(evidence, `${step}-failed.png`), timeout: 5_000 }).catch(() => {});
-    console.error(`[startup] FAIL ${step}: ${(error as Error).message}`);
     console.error(`[startup] last page: ${page?.url() ?? '(none)'}`);
     console.error(`[startup] --- process output ---\n${tail(outputFile, 60)}`);
     console.error(`[startup] --- main log ---\n${tail(path.join(profile, 'logs', 'current.log'), 60)}`);
-    throw error;
+    throw new Error(`${step}: ${(error as Error).message}`, { cause: error });
   } finally {
     await browser?.close().catch(() => {});
     await stop(child);
@@ -178,9 +180,13 @@ try {
   await verifyLaunch(executable, 'first-launch', 'login');
   await verifyLaunch(executable, 'relaunch', 'workspace');
   console.log('[startup] PASS: the packaged app starts, reaches the workspace and restarts on the same profile');
-} catch {
+} catch (error) {
   process.exitCode = 1;
+  console.error(`[startup] FAIL ${(error as Error).message}`);
 } finally {
   if (evidence.startsWith(runRoot) && process.exitCode) console.error(`[startup] evidence: ${evidence}`);
-  else rmSync(runRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  else {
+    await rm(runRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+      .catch((error: Error) => console.warn(`[startup] could not remove ${runRoot}: ${error.message}`));
+  }
 }
