@@ -466,8 +466,6 @@ export async function openPluginHarnessModelProxy(
           rejectedBodies.add(req);
           req.once('close', () => rejectedBodies.delete(req));
           req.resume();
-          // Ending a non-persistent response mid-upload can give the harness EPIPE
-          // instead of the 413. Discard the tail without waiting on a stalled sender.
           if (!res.shouldKeepAlive) {
             await new Promise<void>(resolve => {
               const finish = () => {
