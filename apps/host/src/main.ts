@@ -468,7 +468,7 @@ import { bindHostScheduleChanged } from './agent/schedule-changed.js';
 import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostTaskAgentLocation } from './agent/agent-location.js';
-import type { ShareTaskRoute, ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
+import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
 import { createHostSharedModelSource } from './assembly/shared-model-source.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
@@ -3351,10 +3351,9 @@ const sharedModelSource = createHostSharedModelSource({
   warn: code => hostLog.warn('shared model source degraded', { code }),
 });
 const taskAgentLocation = createHostTaskAgentLocation(scheduleAgentLocation, sharedModelSource.location);
-eventHub.subscribe((event: { type?: string; action?: string; sessionId?: unknown; patch?: { status?: unknown } }) => {
-  if (event.type !== 'session_changed' || typeof event.sessionId !== 'string') return;
-  if (event.action === 'delete' || event.patch?.status === 'archived' || event.patch?.status === 'deleted')
-    agentGraph?.sharedModelTasks?.release(event.sessionId);
+eventHub.subscribe((event: ShareTaskSessionChange) => {
+  const sessionId = sessionLeavingShare(event);
+  if (sessionId !== null) agentGraph?.sharedModelTasks?.release(sessionId);
 });
 function readPluginSkillProjection(check?: () => void): SharedWiringServices['pluginSkillProjection'] {
   if (isAppSessionBoundaryPending() || !pluginManager) return undefined;

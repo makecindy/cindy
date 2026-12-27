@@ -11,6 +11,13 @@ export interface ShareTaskRoute {
   readonly model: string | null | undefined;
 }
 
+export interface ShareTaskSessionChange {
+  readonly type?: string;
+  readonly action?: string;
+  readonly sessionId?: unknown;
+  readonly patch?: { readonly status?: unknown; readonly agentDeviceId?: unknown };
+}
+
 export interface ShareTaskTurnScope {
   readonly signal?: AbortSignal;
   check(): void;
@@ -26,6 +33,14 @@ function shareMember(agentDeviceId: string, providerId: string): ProviderGroupMe
     key: providerGroupMemberKey(agentDeviceId, providerId),
     kind: 'share', agentDeviceId, providerId, limit: 100, weight: 1, paused: false,
   };
+}
+
+export function sessionLeavingShare(event: ShareTaskSessionChange): string | null {
+  if (event.type !== 'session_changed' || typeof event.sessionId !== 'string') return null;
+  const { status, agentDeviceId } = event.patch ?? {};
+  const ended = event.action === 'delete' || status === 'archived' || status === 'deleted';
+  const moved = agentDeviceId === null || (typeof agentDeviceId === 'string' && !isProviderShareAgentDeviceId(agentDeviceId));
+  return ended || moved ? event.sessionId : null;
 }
 
 export function createShareTaskLease(ports: ShareTaskLeasePorts) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseTypedError } from '../typed-error.mjs';
-import { createShareTaskLease, type ShareTaskLeasePorts } from './shareTaskLeaseCore.ts';
+import { createShareTaskLease, sessionLeavingShare, type ShareTaskLeasePorts } from './shareTaskLeaseCore.ts';
 
 type Handoff = ShareTaskLeasePorts['handoff'];
 const route = { sessionId: 'task', agentDeviceId: 'share:abc', providerId: 'anthropic', agentKind: 'claude-code', model: 'opus' };
@@ -57,4 +57,16 @@ test('a shared task without a provider, a place or current access never reaches 
   f.state.beforeHandoff = () => { f.state.access = false; };
   await assert.rejects(f.lease.acquire(route, { check() {} }), /share access revoked/);
   assert.deepEqual(f.state.handed, []);
+});
+
+test('a task gives its place back when it ends or moves off the share, and keeps it otherwise', () => {
+  const change = (patch?: object, action = 'update') => ({ type: 'session_changed', action, sessionId: 'task', patch });
+  for (const leaving of [
+    change(undefined, 'delete'), change({ status: 'archived' }), change({ status: 'deleted' }),
+    change({ agentDeviceId: null }), change({ agentDeviceId: 'device-b' }),
+  ]) assert.equal(sessionLeavingShare(leaving), 'task', JSON.stringify(leaving));
+  for (const staying of [
+    change(), change({ model: 'opus' }), change({ status: 'active' }), change({ agentDeviceId: 'share:def' }),
+    { ...change({ agentDeviceId: null }), type: 'message_created' }, { ...change({ agentDeviceId: null }), sessionId: undefined },
+  ]) assert.equal(sessionLeavingShare(staying), null, JSON.stringify(staying));
 });

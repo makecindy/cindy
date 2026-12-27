@@ -1757,8 +1757,12 @@ describe('Desktop provider writers', () => {
       .filter(([file, text]) => file !== 'assembly/provider-group-share-read.ts'
         && /provider-group-share-read(\.[cm]?[jt]s)?['"]|\bcreateHostGroupShareRead\b/.test(text))
       .map(([file]) => file).sort();
-    if (JSON.stringify(loaders) !== JSON.stringify(['assembly/provider-group-owner.ts'])) {
-      return `group share read loaders must be only assembly/provider-group-owner.ts, got ${JSON.stringify(loaders)}`;
+    if (JSON.stringify(loaders) !== JSON.stringify(['assembly/provider-group-owner.ts', 'assembly/shared-model-source.ts'])) {
+      return `group share read loaders must be only assembly/provider-group-owner.ts and assembly/shared-model-source.ts, got ${JSON.stringify(loaders)}`;
+    }
+    const sharedModels = files.get('assembly/shared-model-source.ts') ?? '';
+    if (/provider-group-(?!share-read)|provider-group\//.test(sharedModels)) {
+      return 'assembly/shared-model-source.ts may load only the share read, never the dormant group owner or its runtime';
     }
     const reachability = hostDormantOwnerReachabilityProblem(files, graph);
     if (reachability) return reachability;
@@ -1859,7 +1863,7 @@ describe('Desktop provider writers', () => {
     }
   });
 
-  it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
+  it('keep the Host group share read read-only, loaded by the dormant group owner and shared model tasks alone', () => {
     const files = readHostProductionFiles();
     assert.equal(hostGroupShareReadProblem(files), null);
     const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
@@ -1875,6 +1879,8 @@ describe('Desktop provider writers', () => {
       'main imports dormant top-level host factory': mutate('main.ts', text => `import { createHostProviderGroupHost } from './assembly/provider-group/provider-group-host.js';\n${text}`),
       'main imports dormant owner directly': mutate('main.ts', text => `import { wireHostProviderGroupOwner } from './assembly/provider-group-owner.js';\n${text}`),
       'production wiring imports dormant family': mutate('assembly/wiring/index.ts', text => `import { wireProviderGroupFamily } from '../provider-group/provider-group.js';\n${text}`),
+      'shared model tasks load the dormant owner': mutate('assembly/shared-model-source.ts', text => `import { wireHostProviderGroupOwner } from './provider-group-owner.js';\n${text}`),
+      'shared model tasks load the group storage': mutate('assembly/shared-model-source.ts', text => `import { createHostGroupStorage } from './provider-group-storage.js';\n${text}`),
       'share-read wires guestEvents': mutate('assembly/provider-group-share-read.ts', text => `${text}\nvoid guestEvents;`),
     };
     for (const [name, mutated] of Object.entries(mutations)) {

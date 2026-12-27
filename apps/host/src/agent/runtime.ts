@@ -1004,7 +1004,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     listProviderViews: options.providerConfig.currentViews,
     isGroupTask: options.isProviderGroupTask ?? (() => false),
   });
-  const deviceStarter = options.deviceLink && createHostScheduleAgentStarter({
+  const deviceStarter = options.deviceLink && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(createHostScheduleAgentStarter({
     link: options.deviceLink,
     readProviderGroupBinding: options.readProviderGroupBinding,
     ...(options.providerGroupDevices && options.readProviderGroupBinding
@@ -1017,7 +1017,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     managedSkills: options.getManagedSkills,
     disabledSkillPaths: readRuntimeDisabledSkillPaths,
     ghostRoster: options.getGhostRosterPrompt,
-  });
+  }));
   const sharedModelTasks = deviceStarter && options.sharedModels ? createHostSharedModelTasks(options.sharedModels, {
     deviceStarter,
     readProviderGroupBinding: options.readProviderGroupBinding,
@@ -1030,13 +1030,12 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     ghostRoster: options.getGhostRosterPrompt,
     webFetch: hostOutbound.guardedOutboundFetch,
   }) : null;
-  const remoteStarter = sharedModelTasks?.startDeviceAgentSession ?? deviceStarter;
   const maker = new Maker(explicitPorts<MakerDeps>({
     createOneShotUsageRecorder,
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,
-    startDeviceAgentSession: remoteStarter && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(remoteStarter),
+    startDeviceAgentSession: sharedModelTasks?.startDeviceAgentSession ?? deviceStarter,
     lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext, checkTurnProvider }),
     logger: LOGGER,
     toolLoopReviewer: autoReview.toolLoopReviewer,
