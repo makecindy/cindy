@@ -169,12 +169,18 @@ export function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: st
     if (ch === '"') {
       const start = i;
       let stringEnd = prefix.length;
-      for (i++; i < prefix.length; i++) {
-        if (prefix[i] === '"') break;
-        if (prefix[i] === '\\') {
-          const escapeLength = prefix[i + 1] === 'u' ? 6 : 2;
-          if (i + escapeLength > prefix.length) stringEnd = i;
-          i += escapeLength - 1;
+      const quote = prefix.indexOf('"', start + 1);
+      const literalEnd = quote < 0 ? prefix.length : quote;
+      if (!prefix.slice(start + 1, literalEnd).includes('\\')) {
+        i = literalEnd;
+      } else {
+        for (i++; i < prefix.length; i++) {
+          if (prefix[i] === '"') break;
+          if (prefix[i] === '\\') {
+            const escapeLength = prefix[i + 1] === 'u' ? 6 : 2;
+            if (i + escapeLength > prefix.length) stringEnd = i;
+            i += escapeLength - 1;
+          }
         }
       }
       if (depth === 1 && prefix.slice(start, i + 1) === '"contents"') contentsKeyEnd = i + 1;

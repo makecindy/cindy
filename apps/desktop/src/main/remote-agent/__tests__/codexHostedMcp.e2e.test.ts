@@ -142,6 +142,7 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG) || process.platform 
     ];
     const agent = new CodexAgent(hostDeps());
     const host = createRemoteAgentHost({
+      checkHostedReserve: async () => 'ok' as const,
       isAgentAvailable: (kind) => kind === 'codex',
       startHosted: (input) => agent.startSession(hostedStartOptions(input)),
       isControllerAuthorized: () => true,
