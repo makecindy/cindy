@@ -189,6 +189,20 @@ function isParentShorthandSiblingProperty(parentProperty: string, property: stri
   return false;
 }
 
+function restoreInlineProperty(el: HTMLElement, property: string, value: string, priority: string): void {
+  if (!originalInlineStyles.has(el)) {
+    if (value) el.style.setProperty(property, value, priority);
+    else el.style.removeProperty(property);
+    return;
+  }
+  try {
+    if (!setStyleAndCheck(el, property, value, priority)) originalInlineStyles.delete(el);
+  } catch (error) {
+    originalInlineStyles.delete(el);
+    throw error;
+  }
+}
+
 function restoreParentShorthand(el: HTMLElement, property: string): void {
   const byParent = originalParentShorthands.get(el);
   const entry = byParent?.get(DESIGN_PROP_PARENT_SHORTHAND[property] ?? '');
@@ -223,7 +237,7 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
   }
   try {
     for (const style of [entry, ...active, ...(overwritten ? [] : preserved)]) {
-      el.style.setProperty(style.property, style.value, style.priority);
+      restoreInlineProperty(el, style.property, style.value, style.priority);
     }
   } catch {
   }
@@ -235,17 +249,9 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
 function revertStyleRecord(r: AppliedStyleRecord): void {
   try {
     const { original } = r;
-    if (original.value) {
-      r.el.style.setProperty(r.property, original.value, original.priority);
-    } else {
-      r.el.style.removeProperty(r.property);
-    }
+    restoreInlineProperty(r.el, r.property, original.value, original.priority);
     for (const sub of original.longhands) {
-      if (sub.value) {
-        r.el.style.setProperty(sub.property, sub.value, sub.priority);
-      } else if (!original.value) {
-        r.el.style.removeProperty(sub.property);
-      }
+      if (sub.value || !original.value) restoreInlineProperty(r.el, sub.property, sub.value, sub.priority);
     }
   } catch {
   }

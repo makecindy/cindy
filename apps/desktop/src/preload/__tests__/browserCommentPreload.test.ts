@@ -1310,6 +1310,51 @@ describe('browserCommentPreload command protocol', () => {
     expect(target.style.getPropertyValue('opacity')).toBe('0.5');
   });
 
+  it('preserves a page write during per-property color restoration beside a font preview', async () => {
+    const tag = 'cindy-style-per-property-revert';
+    if (!customElements.get(tag)) {
+      customElements.define(tag, class extends HTMLElement {
+        static observedAttributes = ['style'];
+        previewed = false;
+        attributeChangedCallback() {
+          if (this.style.color === 'blue') this.previewed = true;
+          if (this.previewed && this.style.color === 'red') {
+            this.previewed = false;
+            this.style.opacity = '0.5';
+          }
+        }
+      });
+    }
+    const target = document.createElement(tag);
+    target.setAttribute('style', 'font: var(--body-font); color: red;');
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: () => [target],
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-property-revert',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-property-revert', true);
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px', color: 'blue' }, text: null,
+    });
+    expect(target.style.color).toBe('blue');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, {
+      styles: { 'font-size': '20px' }, text: null,
+    });
+    expect(target.style.color).toBe('red');
+    expect(target.style.fontSize).toBe('20px');
+    expect(target.style.opacity).toBe('0.5');
+    dispatchNotification(BROWSER_COMMENT_DESIGN_RESET_CHANNEL);
+    expect(target.style.opacity).toBe('0.5');
+    expect(target.style.fontSize).toBe('');
+    expect(target.style.getPropertyValue('font')).toBe('var(--body-font)');
+  });
+
   it('keeps styles appended by a custom element attributeChangedCallback during partial preview revert', async () => {
     const tag = 'cindy-style-sync-partial-revert';
     if (!customElements.get(tag)) {
