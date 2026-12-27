@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -87,9 +89,22 @@ export interface LspServerProcessOptions {
   logger: LiziMcpLogger;
 }
 
+interface SourceState {
+  hash: string;
+  signature: string | null;
+}
+
+interface OpenDocument extends SourceState {
+  file: string;
+  version: number;
+}
+
+const RECENT_CHANGE_MS = 2_000;
+
 export class LspServerProcess {
   private readonly rpc: LspJsonRpcClient;
-  private readonly openUris = new Set<string>();
+  private readonly documents = new Map<string, OpenDocument>();
+  private syncQueue: Promise<unknown> = Promise.resolve();
   private initialized = false;
 
   constructor(private readonly opts: LspServerProcessOptions) {
@@ -151,30 +166,56 @@ export class LspServerProcess {
     this.initialized = true;
   }
 
-  async ensureFileOpen(absPath: string): Promise<string> {
-    const normalized = path.resolve(absPath);
-    const uri = pathToFileURL(normalized).toString();
-    if (this.openUris.has(uri)) return uri;
+  ensureFileOpen(absPath: string): Promise<string> {
+    const opened = this.syncQueue.then(async () => {
+      await this.syncOpenDocuments();
+      return this.openDocument(path.resolve(absPath));
+    });
+    this.syncQueue = opened.catch(() => undefined);
+    return opened;
+  }
 
-    const stat = await fs.stat(normalized);
-    if (stat.size > FILE_SIZE_LIMIT_BYTES) {
-      throw new LspMcpError(
-        'FILE_TOO_LARGE',
-        `File too large for LSP analysis (${Math.ceil(stat.size / 1_000_000)}MB exceeds ${Math.floor(FILE_SIZE_LIMIT_BYTES / 1_000_000)}MB limit): ${absPath}`,
-      );
-    }
+  private async openDocument(file: string): Promise<string> {
+    const uri = pathToFileURL(file).toString();
+    if (this.documents.has(uri)) return uri;
 
-    const text = await fs.readFile(normalized, 'utf8');
+    const { text, ...source } = await readSource(file);
     this.rpc.notify('textDocument/didOpen', {
       textDocument: {
         uri,
-        languageId: languageIdForFile(normalized),
+        languageId: languageIdForFile(file),
         version: 1,
         text,
       },
     });
-    this.openUris.add(uri);
+    this.documents.set(uri, { file, version: 1, ...source });
     return uri;
+  }
+
+  private async syncOpenDocuments(): Promise<void> {
+    const documents = [...this.documents];
+    const signatures = await Promise.all(
+      documents.map(([, document]) => (document.signature ? readSignature(document.file) : null)),
+    );
+    for (const [index, [uri, document]] of documents.entries()) {
+      if (document.signature && document.signature === signatures[index]) continue;
+
+      const source = await readSource(document.file).catch(() => null);
+      if (!source) {
+        this.rpc.notify('textDocument/didClose', { textDocument: { uri } });
+        this.documents.delete(uri);
+        continue;
+      }
+      if (source.hash !== document.hash) {
+        document.version += 1;
+        this.rpc.notify('textDocument/didChange', {
+          textDocument: { uri, version: document.version },
+          contentChanges: [{ text: source.text }],
+        });
+      }
+      document.hash = source.hash;
+      document.signature = source.signature;
+    }
   }
 
   workspaceSymbol(query: string): Promise<WorkspaceSymbolResult> {
@@ -224,10 +265,37 @@ export class LspServerProcess {
       }
       this.rpc.notify('exit');
       this.initialized = false;
-      this.openUris.clear();
+      this.documents.clear();
     }
     await this.rpc.close('LspServerProcess.shutdown()');
   }
+}
+
+function signatureOf(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function readSignature(file: string): Promise<string | null> {
+  return fs.stat(file, { bigint: true }).then(signatureOf, () => null);
+}
+
+async function readSource(file: string): Promise<SourceState & { text: string }> {
+  const stat = await fs.stat(file, { bigint: true });
+  if (stat.size > FILE_SIZE_LIMIT_BYTES) {
+    throw new LspMcpError(
+      'FILE_TOO_LARGE',
+      `File too large for LSP analysis (${Math.ceil(Number(stat.size) / 1_000_000)}MB exceeds ${Math.floor(FILE_SIZE_LIMIT_BYTES / 1_000_000)}MB limit): ${file}`,
+    );
+  }
+
+  const changedAt = Math.max(Number(stat.mtimeMs), Number(stat.ctimeMs));
+  const settled = Date.now() - changedAt > RECENT_CHANGE_MS;
+  const text = await fs.readFile(file, 'utf8');
+  return {
+    text,
+    hash: createHash('sha256').update(text).digest('hex'),
+    signature: settled ? signatureOf(stat) : null,
+  };
 }
 
 function safeWorkspaceName(rootUri: string): string {

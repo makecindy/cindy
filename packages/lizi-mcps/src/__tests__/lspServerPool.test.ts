@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { FILE_SIZE_LIMIT_BYTES } from '../lsp/_shared.js';
 import { LspServerPool } from '../lsp/server/lsp-server-pool.js';
 
 const SERVER = `
@@ -15,6 +16,7 @@ if (has('exit-on-start')) {
   process.exit(1);
 }
 const docs = new Map();
+const synced = [];
 let input = Buffer.alloc(0);
 function send(message) {
   const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
@@ -22,7 +24,13 @@ function send(message) {
 }
 function handle({ id, method, params }) {
   if (method === 'exit') process.exit(0);
-  if (method === 'textDocument/didOpen') docs.set(params.textDocument.uri, params.textDocument.text);
+  if (method.startsWith('textDocument/did')) {
+    const { uri, version } = params.textDocument;
+    synced.push([method.slice('textDocument/'.length), uri.split('/').at(-1), version].filter(Boolean).join(' '));
+    if (method === 'textDocument/didOpen') docs.set(uri, params.textDocument.text);
+    if (method === 'textDocument/didChange') docs.set(uri, params.contentChanges[0].text);
+    if (method === 'textDocument/didClose') docs.delete(uri);
+  }
   if (id === undefined) return;
   if (method === 'initialize' && has('reject-initialize')) {
     send({ id, error: { code: -32603, message: 'Unsupported workspace' } });
@@ -31,6 +39,10 @@ function handle({ id, method, params }) {
   if (params?.query === 'crash') {
     fs.writeSync(2, 'fixture ran out of memory\\n');
     process.exit(3);
+  }
+  if (params?.query === 'synced') {
+    send({ id, result: synced });
+    return;
   }
   if (params?.query === 'stop-reading') {
     fs.closeSync(0);
@@ -172,5 +184,73 @@ describe('LspServerPool', () => {
     await pool.shutdown();
     await expect(query()).rejects.toMatchObject({ code: 'LSP_NOT_READY' });
     expect(startedPids()).toHaveLength(1);
+  });
+});
+
+describe('open files', () => {
+  const synced = async () => (await query()).workspaceSymbol('synced');
+  const source = (name: string, text: string) => {
+    const file = path.join(workdir, name);
+    fs.writeFileSync(file, text);
+    return file;
+  };
+
+  it('sends new content once after an external edit, even when size and mtime stay the same', async () => {
+    const file = source('a.ts', 'before');
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, past, past);
+    expect(await hover(file)).toEqual({ contents: 'before' });
+
+    fs.writeFileSync(file, 'edited');
+    fs.utimesSync(file, past, past);
+    expect(await hover(file)).toEqual({ contents: 'edited' });
+
+    fs.utimesSync(file, new Date(), new Date());
+    expect(await hover(file)).toEqual({ contents: 'edited' });
+    expect(await synced()).toEqual(['didOpen a.ts 1', 'didChange a.ts 2']);
+  });
+
+  it('updates other open files before answering a query', async () => {
+    const a = source('a.ts', 'a');
+    const b = source('b.ts', 'b1');
+    await hover(b);
+    await hover(a);
+
+    fs.writeFileSync(b, 'b2');
+    await hover(a);
+    expect(await synced()).toEqual(['didOpen b.ts 1', 'didOpen a.ts 1', 'didChange b.ts 2']);
+  });
+
+  it('closes a deleted file, reports it, and opens it again once it is back', async () => {
+    const a = source('a.ts', 'a');
+    const b = source('b.ts', 'b1');
+    await hover(b);
+
+    fs.rmSync(b);
+    await hover(a);
+    await expect(hover(b)).rejects.toThrow('ENOENT');
+    source('b.ts', 'b2');
+    expect(await hover(b)).toEqual({ contents: 'b2' });
+    expect(await synced()).toEqual(['didOpen b.ts 1', 'didClose b.ts', 'didOpen a.ts 1', 'didOpen b.ts 1']);
+  });
+
+  it('closes a file that grows past the size limit', async () => {
+    const file = source('a.ts', 'a');
+    await hover(file);
+
+    fs.truncateSync(file, FILE_SIZE_LIMIT_BYTES + 1);
+    await expect(hover(file)).rejects.toMatchObject({ code: 'FILE_TOO_LARGE' });
+    expect(await synced()).toEqual(['didOpen a.ts 1', 'didClose a.ts']);
+  });
+
+  it('keeps versions in order across concurrent queries', async () => {
+    const file = source('a.ts', 'v1');
+    for (const version of [1, 2, 3]) {
+      fs.writeFileSync(file, `v${version}`);
+      expect(await Promise.all([hover(file), hover(file), hover(file)])).toEqual(
+        Array(3).fill({ contents: `v${version}` }),
+      );
+    }
+    expect(await synced()).toEqual(['didOpen a.ts 1', 'didChange a.ts 2', 'didChange a.ts 3']);
   });
 });
