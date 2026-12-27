@@ -218,7 +218,7 @@ describe('WechatBotSection', () => {
     expect(screen.queryByRole('switch', { name: 'settings.wechatBot.syncDesktopReplies.title' })).toBeNull();
   });
 
-  it('exposes the long-task processing notice only when the host API reports the setting', async () => {
+  it('defaults the personal long-task notice to on for older hosts and hides it in remote teammate settings', async () => {
     mocks.state = { phase: 'connected', bound: true, queuedTasks: 0 };
     const name = 'settings.wechatBot.longTaskProcessingNotice.title';
     const { rerender } = render(<WechatBotSection expanded onToggle={vi.fn()} />);
@@ -237,7 +237,11 @@ describe('WechatBotSection', () => {
 
     mocks.longTaskProcessingNotice = undefined;
     rerender(<WechatBotSection expanded onToggle={vi.fn()} />);
-    expect(screen.queryByRole('switch', { name })).toBeNull();
+    const legacy = screen.getByRole('switch', { name });
+    expect(legacy.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(legacy);
+    expect(mocks.setLongTaskProcessingNotice).toHaveBeenCalledTimes(2);
+    expect(legacy.getAttribute('aria-checked')).toBe('true');
   });
 
   it('confirms unbind while retaining existing Cindy history', async () => {

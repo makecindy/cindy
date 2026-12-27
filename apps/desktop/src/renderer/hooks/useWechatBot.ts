@@ -9,6 +9,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 
 const log = createLogger('useWechatBot');
 
@@ -251,19 +252,29 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const setLongTaskProcessingNotice = useCallback(async (enabled: boolean): Promise<boolean> => {
     if (longTaskProcessingNoticeBusyRef.current || !channelSettings || !isDataOwnerIdCurrent(owner)) return false;
     const setter = api().setLongTaskProcessingNotice;
-    if (!setter) return false;
+    const unsupported = () => {
+      toast.error(t('chat.remoteError.REMOTE_AGENT_PEER_TOO_OLD'));
+      return false;
+    };
+    if (!setter) return unsupported();
     const requestOwner = getDataOwnerGeneration();
     longTaskProcessingNoticeBusyRef.current = true;
     setIsUpdatingLongTaskProcessingNotice(true);
     try {
       const raw = await setter(enabled);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
+      if (raw.longTaskProcessingNotice === undefined && channelSettings.longTaskProcessingNotice === undefined) {
+        return unsupported();
+      }
       settingsVersionRef.current += 1;
       applyChannelSettings(
         raw.longTaskProcessingNotice === undefined ? { ...raw, longTaskProcessingNotice: enabled } : raw,
       );
       return true;
-    } catch {
+    } catch (error) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
+      if (extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY'
+        || (error instanceof Error && error.message.includes('No handler registered'))) return unsupported();
       log.error('failed to update personal WeChat long-task processing notice');
       toast.error(t('settings.wechatBot.toasts.longTaskProcessingNoticeFailed'));
       return false;

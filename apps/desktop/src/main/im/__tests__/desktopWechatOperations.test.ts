@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
   app: { getPath: () => h.root, getVersion: () => '1' },
 }));
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => h.owner, ownerScopedUserDataPath: () => path.join(h.root, h.owner),
+  activeOwnerScopeKey: () => h.owner, ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, h.owner, ...parts),
 }));
 vi.mock('../ownerScopedStorage', () => ({
   assertOwnerScopeSettledForWrite: (owner: string) => { if (owner !== h.owner) throw Error('owner changed'); },
@@ -174,6 +174,23 @@ it('rejects a startup-queued WeChat operation if the owner changes before activa
     expect(unbind).not.toHaveBeenCalled();
     expect(h.cleared).not.toHaveBeenCalled();
   } finally { unbind.mockRestore(); }
+});
+
+it('preserves a saved notice preference across restart and writes from an older WeChat client', async () => {
+  await expect(call('set-long-task-processing-notice', false)).resolves.toMatchObject({ longTaskProcessingNotice: false });
+  await stopImConnection('restart');
+  h.im = new WechatIM(deps({ host: imHost, createTransport: connect, openAuthorizationUrl: h.open }));
+  h.ready.mockClear();
+  startImConnection();
+  await vi.waitFor(() => expect(h.ready).toHaveBeenCalledOnce());
+  await expect(call('get-channel-settings:v2')).resolves.toMatchObject({ longTaskProcessingNotice: false });
+  const legacy = { version: 1, workingDir: null, workingDirAvailable: true };
+  await expect(call('get-channel-settings')).resolves.toEqual(legacy);
+  await expect(call('set-sync-desktop-replies', true)).resolves.toMatchObject({ ...legacy, syncDesktopReplies: true });
+  await expect(call('reset-working-directory')).resolves.toEqual(legacy);
+  await expect(call('get-channel-settings:v2')).resolves.toEqual({
+    ...legacy, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  });
 });
 
 it('queues reset-working-directory, cancel-authorization, and switch updates while IM startup activates the account boundary', async () => {

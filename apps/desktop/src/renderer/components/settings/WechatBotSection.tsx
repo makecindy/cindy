@@ -104,7 +104,7 @@ export function WechatBotSection({
               onChange={(enabled) => void controller.setSyncDesktopReplies(enabled)}
             />
           )}
-          {!host && typeof controller.channelSettings?.longTaskProcessingNotice === 'boolean' && (
+          {!host && controller.channelSettings && (
             <WechatLongTaskProcessingNoticeSetting
               checked={controller.channelSettings?.longTaskProcessingNotice !== false}
               pending={controller.isUpdatingLongTaskProcessingNotice}
@@ -681,7 +681,7 @@ export function WechatBotSettings() {
               </SettingsBlock>
             </SettingsCard>
           )}
-          {typeof channelSettings?.longTaskProcessingNotice === 'boolean' && (
+          {channelSettings && (
             <SettingsCard>
               <SettingsBlock>
                 <WechatLongTaskProcessingNoticeSetting

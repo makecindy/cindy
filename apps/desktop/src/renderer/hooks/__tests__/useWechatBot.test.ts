@@ -236,6 +236,41 @@ describe('useWechatBot', () => {
     expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/pushed', syncDesktopReplies: true });
   });
 
+  it.each(['missing setter', 'unsupported channel', 'missing handler', 'legacy reply'])(
+    'keeps older WeChat settings intact and explains an unsupported notice save (%s)', async (failure) => {
+      const { api } = installWechatApi();
+      const older = { version: 1 as const, workingDir: 'D:/old', workingDirAvailable: true, syncDesktopReplies: true };
+      api.getChannelSettings.mockResolvedValueOnce(older);
+      if (failure === 'missing setter') {
+        Reflect.deleteProperty(api, 'setLongTaskProcessingNotice');
+      } else if (failure === 'legacy reply') {
+        api.setLongTaskProcessingNotice.mockResolvedValueOnce({ ...older, workingDir: null });
+      } else {
+        api.setLongTaskProcessingNotice.mockRejectedValueOnce(new Error(failure === 'missing handler'
+          ? "No handler registered for 'wechatBot:set-long-task-processing-notice'"
+          : '[UNSUPPORTED_CAPABILITY] Capability is not supported by this Host'));
+      }
+      const { result } = renderHook(() => useWechatBot());
+      await waitFor(() => expect(result.current.channelSettings).toEqual(older));
+      await act(async () => {
+        expect(await result.current.setLongTaskProcessingNotice(false)).toBe(false);
+      });
+      expect(toast.error).toHaveBeenCalledWith('chat.remoteError.REMOTE_AGENT_PEER_TOO_OLD');
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(result.current.channelSettings).toEqual(older);
+      expect(__testing.getCache().channelSettings).toEqual(older);
+      expect(result.current.isUpdatingLongTaskProcessingNotice).toBe(false);
+
+      api.setSyncDesktopReplies.mockResolvedValueOnce({ ...older, syncDesktopReplies: false });
+      await act(async () => { expect(await result.current.setSyncDesktopReplies(false)).toBe(true); });
+      api.chooseWorkingDirectory.mockResolvedValueOnce({
+        canceled: false, state: { version: 1, workingDir: 'D:/new', workingDirAvailable: true },
+      });
+      await act(async () => { await result.current.chooseWorkingDirectory(); });
+      expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/new', syncDesktopReplies: false });
+    },
+  );
+
   it('toggles the long-task processing notice and keeps it across legacy write responses', async () => {
     const { api, pushSettings } = installWechatApi();
     const { result } = renderHook(() => useWechatBot());

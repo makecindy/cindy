@@ -76,6 +76,20 @@ async function snapshot(root: string) {
   }));
 }
 
+test('retains the original WeChat v2 fingerprint and settings for older desktops', async t => {
+  const f = await fixture(t);
+  const channel = 'wechatBot:get-channel-settings:v2';
+  assert.equal(hostIpcFingerprint(findHostIpcEntry(channel)!), '38450842a7916d65');
+  const account = ownerScopedPath(f.profile, 'A');
+  await fs.mkdir(account, { recursive: true });
+  await fs.writeFile(path.join(account, 'wechat-channel.json'), JSON.stringify({
+    version: 1, workingDir: null, syncDesktopReplies: true, longTaskProcessingNotice: false,
+  }));
+  assert.deepEqual(await f.invoke(channel), {
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: true,
+  });
+});
+
 test('saved settings routes project saved settings and leave existing and missing account files untouched', async t => {
   const f = await fixture(t);
   const account = ownerScopedPath(f.profile, 'A');
@@ -107,7 +121,7 @@ test('saved settings routes project saved settings and leave existing and missin
   });
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
     version: 1, workingDir: normalizeWorkingDirForStorage(f.root), companionBotId: 'buddy', workingDirAvailable: true,
-    syncDesktopReplies: true, longTaskProcessingNotice: false,
+    syncDesktopReplies: true,
   });
   const previous = f.owner();
   Object.assign(f.state, { dataOwnerId: 'B', ownerGeneration: 2 });
@@ -115,7 +129,7 @@ test('saved settings routes project saved settings and leave existing and missin
   assert.deepEqual(await f.invoke(notes, f.owner()), {});
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings'), { version: 1, workingDir: null, workingDirAvailable: true });
   assert.deepEqual(await f.invoke('wechatBot:get-channel-settings:v2'), {
-    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false, longTaskProcessingNotice: true,
+    version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false,
   });
   assert.deepEqual(await snapshot(f.profile), before);
   assert.deepEqual(f.responses.slice(0, 5), [200, 200, 200, 200, 200]);

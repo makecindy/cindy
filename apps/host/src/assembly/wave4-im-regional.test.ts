@@ -659,6 +659,26 @@ test('DingTalk 4 channels persist encrypted credentials, reconnect, clear person
   });
 });
 
+test('older WeChat clients can still sync replies and reset the directory without changing notices', async t => {
+  const f = await createFixture(t);
+  const win = await f.openWindow();
+  const notice = 'wechatBot:set-long-task-processing-notice';
+  const sync = 'wechatBot:set-sync-desktop-replies';
+  const initial = { version: 1, workingDir: null, workingDirAvailable: true, syncDesktopReplies: false };
+  assert.deepEqual(await win.ok(notice), { ...initial, longTaskProcessingNotice: true });
+  assert.equal(fs.existsSync(path.join(f.ownerRoot, 'wechat-channel.json')), false);
+  await win.ok(notice, [false]);
+  assert.equal(hostIpcFingerprint(HOST_IPC_ENTRIES.find(e => e.channel === sync)!), '86ab1daa162ee069');
+  assert.deepEqual(await win.ok(sync, [true]), { ...initial, syncDesktopReplies: true });
+  await win.ok('wechatBot:set-companion', [BOT_ACTIVE_A]);
+  await win.ok('wechatBot:set-companion', [BOT_ACTIVE_B, { allowReassign: true }]);
+  writeWechatWorkingDir(f.ownerRoot, f.ownerRoot);
+  await win.ok('wechatBot:reset-working-directory');
+  assert.deepEqual(await win.ok(notice), {
+    ...initial, syncDesktopReplies: true, longTaskProcessingNotice: false, companionBotId: BOT_ACTIVE_B,
+  });
+});
+
 test('WeChat 6 channels enforce companion lock/reassign, settings switches, working dir reset under post-commit hold, and strict unbind', async t => {
   const f = await createFixture(t);
   const win = await f.openWindow();
@@ -798,6 +818,7 @@ test('all 15 regional channels enforce native document lifetime, Device Link den
     assert.ok((await second.call(channel, validArgs[channel], first.ticket)).status >= 400, channel);
   }
   f.state.device = true;
+  assert.ok((await first.call('wechatBot:set-long-task-processing-notice', [])).status >= 400);
   for (const channel of REGIONAL_IM_CHANNELS) {
     assert.ok((await first.call(channel, validArgs[channel])).status >= 400, channel);
   }

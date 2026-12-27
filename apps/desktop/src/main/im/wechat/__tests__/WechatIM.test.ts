@@ -701,13 +701,13 @@ describe('WechatIM host boundary', () => {
     }
   });
 
-  it('skips long-task processing notices when disabled while refreshing typing, handling interactions, and delivering the final reply', async () => {
+  it.each(['done', 'error'] as const)('skips long-task processing notices when disabled while refreshing typing, handling interactions, and delivering %s', async terminal => {
     vi.useFakeTimers();
     const { transport, db, testHost } = restoredConnection(() => 0, false, Date.now);
-    let processingNoticesEnabled = false;
+    const finalText = terminal === 'done' ? '任务完成' : '任务失败';
     const im = new WechatIM({
       ...deps({ host: testHost, getDbClient: () => db, createTransport: () => transport, now: Date.now }),
-      processingNoticesEnabled: () => processingNoticesEnabled,
+      processingNoticesEnabled: () => false,
     });
     const context = encryptWechatContextToken('context', Buffer.alloc(32, 3), 'epoch', 'slow-task');
     const outbox: Array<{
@@ -776,14 +776,20 @@ describe('WechatIM host boundary', () => {
     const notices = () => vi.mocked(transport.sendMessage).mock.calls
       .filter(([message]) => message.text === stillProcessing).length;
     let decision: unknown;
+    let answer: unknown;
     const dispatchAgentTurn = vi.fn(async () => {
       const pending = im.handleTextInteraction('owner', {
         kind: 'permission', requestId: 'slow-permission', toolName: 'Bash', input: { command: 'echo ok' },
       }, { timeoutMs: 60 * 60_000 }).then(result => { decision = result; });
       await promptSent;
       await pending;
-      await im.commitFinal({ userId: 'owner', text: '任务完成', terminal: 'done' });
-      return { kind: 'accepted' as const, terminal: Promise.resolve({ kind: 'done' as const }) };
+      const question = im.handleTextInteraction('owner', {
+        kind: 'ask_user_question', requestId: 'slow-question',
+        questions: [{ question: '选择格式', options: [{ label: '文本' }] }],
+      });
+      answer = await question;
+      await im.commitFinal({ userId: 'owner', text: finalText, terminal });
+      return { kind: 'accepted' as const, terminal: Promise.resolve({ kind: terminal }) };
     });
     im.attachTurnRuntime({ runner: { companionBotIdFor: () => 'bot', dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
     try {
@@ -801,7 +807,13 @@ describe('WechatIM host boundary', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(decision).toEqual({ kind: 'permission', behavior: 'allow' });
       expect(notices()).toBe(0);
-      expect(sentTexts.mock.calls.some(([text]) => text === '任务完成')).toBe(true);
+      expect(sentTexts.mock.calls.some(([text]) => text.includes('选择格式'))).toBe(true);
+      const reply = { kind: 'ask_user_question' as const, answers: { 选择格式: '文本' } };
+      expect(im.cancelTextInteraction('owner', 'slow-question', reply)).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(answer).toEqual(reply);
+      expect(sentTexts).toHaveBeenCalledWith(finalText);
+      expect(notices()).toBe(0);
       expect(transport.setTyping).toHaveBeenLastCalledWith('owner', 'ticket', false, expect.anything());
     } finally {
       im.cancelTextInteraction('owner', 'slow-permission', { kind: 'permission', behavior: 'deny', reason: 'cleanup' });
