@@ -168,6 +168,9 @@ export interface PlanStepBriefInput {
 
 const MAX_HANDOFF_CHARS = 2_000;
 
+export const GROUP_REPLY_RECHECK_RULE =
+  'If a check asks you to continue after you have replied, that earlier reply did not reach the group: fix what the check asks for and send the complete reply again, leaving out anything the check does not allow.';
+
 export function buildPlanStepBrief(input: PlanStepBriefInput): string {
   const current = input.steps.find((step) => step.position === input.position);
   const lines = [
@@ -237,6 +240,7 @@ export function buildPlanStepBrief(input: PlanStepBriefInput): string {
   lines.push(
     "Do only your step, not the other members' steps.",
     'Your final reply is posted to the group as your hand-off: one short message in the language the group is using, saying what you did, where the results are, and anything the next member should know.',
+    GROUP_REPLY_RECHECK_RULE,
   );
   return lines.join('\n');
 }

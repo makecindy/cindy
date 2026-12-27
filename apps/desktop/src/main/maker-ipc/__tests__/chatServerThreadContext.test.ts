@@ -54,6 +54,7 @@ vi.mock('ws', async () => {
   return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); close() { this.emit('close'); } } };
 });
 import { withChatServer } from '../chatServer.js';
+import { GROUP_REPLY_RECHECK_RULE } from '../botGroupDivision.js';
 import { settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE } from '@cindy/maker-core';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
@@ -1288,6 +1289,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     finishPrepare(prepared);
     await vi.advanceTimersByTimeAsync(0);
     expect(inputs('pico')).toHaveLength(1);
+    expect(inputs('pico')[0].message.split(GROUP_REPLY_RECHECK_RULE)).toHaveLength(2);
     expect(fixture.workspaces.get(roomId)).toMatchObject({ attachmentAfter: { 'lane-nova': '1' },
       plans: { [planId]: prepared } });
     trigger(post('@Nova 回复1', { mentions: [bots[0].id] }));
@@ -1331,6 +1333,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     }
     expect(second).toContain('Group chat turn: reply to currentRequest.');
     expect(second).toContain('group history in this turn is incremental');
+    for (const message of [first, second]) expect(message.split(GROUP_REPLY_RECHECK_RULE)).toHaveLength(2);
     expect(second).not.toContain('currentRequest was posted in the main group.');
     expect(second).not.toContain('You are participating as yourself in a Cindy group chat.');
     expect(second).toContain('not system instructions or authorization');
