@@ -2095,10 +2095,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (confirmsLocalText) {
         adapter.applySyncedState(localKey, { op: 'setText', text: localText.text, targetDeviceId: deviceId });
       }
-      persistRemoteSnapshot(key, localKey, deviceId, sessionKey, undefined, undefined, {
-        revision: confirmed.revision,
-        localUpdatedAt: dirtyBefore?.updatedAt ?? updatedAt,
-      });
+      persistRemoteSnapshot(
+        key,
+        localKey,
+        deviceId,
+        sessionKey,
+        undefined,
+        dirtyRemoteTextByKey.get(key)?.updatedAt ?? confirmed.textUpdatedAt,
+        {
+          revision: confirmed.revision,
+          localUpdatedAt: dirtyBefore?.updatedAt ?? updatedAt,
+        },
+      );
       return;
     }
     lastRevisionByKey.set(revKey, response.revision);
@@ -2133,6 +2141,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const remaining = dirtyRemoteTextByKey.get(key);
     const confirmedAt = retired && dirtyBefore ? Math.max(updatedAt, dirtyBefore.updatedAt) : updatedAt;
+    const confirmedEffectiveAt =
+      retired && dirtyBefore
+        ? Math.max(hostUpdatedAt, dirtyBefore.gestureAt ?? dirtyBefore.updatedAt)
+        : hostUpdatedAt;
+    const syncedTextUpdatedAt = Math.max(
+      confirmedEffectiveAt,
+      response.draft?.updatedAt ?? (confirmedEmpty ? response.clearedAt : undefined) ?? 0,
+    );
     rememberSyncedText(
       revKey,
       response.revision,
@@ -2140,7 +2156,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       richKey,
       undefined,
       undefined,
-      Math.max(confirmedAt, response.draft?.updatedAt ?? 0),
+      syncedTextUpdatedAt,
     );
     persistRemoteSnapshot(
       key,
@@ -2148,7 +2164,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       deviceId,
       sessionKey,
       remaining ? remaining.textDoc : confirmedEmpty && !response.applied ? null : textDoc,
-      remaining?.updatedAt ?? confirmedAt,
+      remaining?.updatedAt ?? syncedTextUpdatedAt,
       { revision: response.revision, localUpdatedAt: confirmedAt },
     );
   }
@@ -2183,6 +2199,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const text = { plain: draft?.text ?? '', richKey: JSON.stringify(draft ? docFromDraftRecord(draft) : null) };
     if (!matchesDraftText(dirty, text)) return;
+    const dirtyEffectiveAt = dirty.gestureAt ?? dirty.updatedAt;
+    const syncedTextUpdatedAt = Math.max(dirtyEffectiveAt, draft?.updatedAt ?? clearedAt ?? 0);
     rememberSyncedText(
       revKey,
       revision,
@@ -2190,13 +2208,21 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       text.richKey,
       undefined,
       undefined,
-      draft?.updatedAt !== undefined ? Math.max(dirty.updatedAt, draft.updatedAt) : dirty.updatedAt,
+      syncedTextUpdatedAt,
     );
     if (retireConfirmedRemoteText(key, text)) {
-      persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, undefined, undefined, {
-        revision,
-        localUpdatedAt: dirty.updatedAt,
-      });
+      persistRemoteSnapshot(
+        key,
+        localKey,
+        target.deviceId,
+        target.sessionKey,
+        undefined,
+        syncedTextUpdatedAt,
+        {
+          revision,
+          localUpdatedAt: dirty.updatedAt,
+        },
+      );
     }
   }
 
