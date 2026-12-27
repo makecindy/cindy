@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker reports",
+        "preview": "Preview",
+        "oneLine": "One line"
+      },
       "userBubble": {
         "title": "My message bubble color",
         "presets": "Color",

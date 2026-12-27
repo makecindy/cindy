@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker-Berichte",
+        "preview": "Vorschau",
+        "oneLine": "Eine Zeile"
+      },
       "userBubble": {
         "title": "Farbe meiner Nachrichtenblasen",
         "presets": "Farbe",
