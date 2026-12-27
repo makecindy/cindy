@@ -644,6 +644,77 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }
   });
 
+  it.each(['imessage', 'discord'])(
+    'migrates reply provenance for %s channel messages during canonical restore',
+    async (im) => {
+      const root = mkdtempSync(join(tmpdir(), 'canonical-schedule-im-'));
+      const sqlite = createBetterSqliteDatabase(':memory:');
+      const db = drizzle(sqlite, { schema });
+      const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+      const origins = new ScheduleReplyOrigins(() => createScheduleReplyOriginFiles(root, () => {}));
+      const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation(origins.read.bind(origins));
+      const grants = vi.spyOn(scheduleGrants, 'retargetScheduleGrants').mockResolvedValue(0);
+      const storage = new DrizzleScheduleStorage(() => db, vi.fn(), undefined, undefined, origins);
+      const session = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: false });
+      const { runner } = createRunnerHarness(session.session, queue.deps, { replyRequest: scheduledReplyRequest });
+      const scheduler = new Scheduler({ storage, runner });
+      const schedule = heartbeatSchedule({ targetSessionId: 'rotated', silentWhenIdle: false });
+      try {
+        loadSqliteVec(sqlite);
+        runMigrationReplay(sqlite, { drizzleDir: join(__dirname, '../../../..', 'drizzle') });
+        setCurrentDbClient(client, 'test-owner');
+        const imSource = JSON.stringify({ imSource: { im } });
+        sqlite.exec(`
+          INSERT INTO sessions (id, source, status, created_at, updated_at)
+          VALUES ('bound-session', 'bot', 'archived', 1, 2), ('rotated', 'bot', 'active', 2, 3);
+          INSERT INTO bot_profiles (id, display_name, canonical_session_id, created_at, updated_at)
+          VALUES ('companion', 'Companion', 'rotated', 1, 2);
+          INSERT INTO bot_profile_versions (id, bot_id, version, created_at)
+          VALUES ('companion-v1', 'companion', 1, 1);
+          INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+          VALUES ('history', 'companion', 'bound-session', 'history', 1, 2), ('active', 'companion', 'rotated', 'canonical', 2, NULL);
+          INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+          VALUES ('rotation', 'companion', 'rotated', 'canonical-rotated', '{"previousCanonicalSessionId":"bound-session"}', 2);
+          INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+          VALUES ('input', 'im-msg-1', 'rotated', 'user', 'hello', '${imSource}', 3);
+        `);
+        await withScheduleReplyOrigin(
+          { targetSessionId: 'rotated', request: { sessionId: 'rotated', clientId: 'im-msg-1' } },
+          () => storage.insert(schedule),
+        );
+        await expect(restoreRotatedBotCanonicalSessions({
+          client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
+          ensureQueueRestored: async () => true, hasPendingInput: () => false,
+        })).resolves.toHaveLength(1);
+        expect(await storage.get(schedule.id)).toMatchObject({ id: schedule.id, targetSessionId: SESSION_ID });
+        expect(await origins.read(schedule.id, SESSION_ID)).toEqual({ sessionId: SESSION_ID, clientId: 'im-msg-1' });
+        const run = scheduler.runNow(schedule.id);
+        await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), run]);
+        expect(enqueueLast(queue)).toMatchObject({
+          sessionId: SESSION_ID,
+          origin: { scheduleId: schedule.id },
+        });
+        expect(enqueueLast(queue).origin.replyRequest).toBeUndefined();
+        await queue.accept();
+        await vi.waitFor(() => expect(session.listenerCount()).toBe(1));
+        session.emit({ type: 'done', turnOrigin: enqueueLast(queue).origin, data: { text: 'received' }, source: 'claude-code' });
+        await run;
+        expect(sqlite.prepare('SELECT schedule_id, status FROM schedule_runs').all()).toEqual([
+          { schedule_id: schedule.id, status: 'success' },
+        ]);
+      } finally {
+        await scheduler.stop();
+        read.mockRestore();
+        grants.mockRestore();
+        clearCurrentDbClient(client);
+        await client.dispose();
+        sqlite.close();
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each([{ busy: false, grouped: false }, { busy: true, grouped: false },
     { busy: false, grouped: true }, { busy: true, grouped: true }])(
     'inherits an ACP companion model without a temporary override (busy=$busy, grouped=$grouped)', async ({ busy, grouped }) => {

@@ -279,6 +279,7 @@ import {
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   LONG_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
+  canFoldPluginDirective,
   mayExceedVisualLineThreshold,
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
@@ -5367,8 +5368,7 @@ function MessageBubble({
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const message = sourceItem.message;
-  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
-    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const canShowPluginDirective = canFoldPluginDirective(message, actions.companion);
   const ghostSplit = useMemo(
     () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
     [canShowPluginDirective, message.body],

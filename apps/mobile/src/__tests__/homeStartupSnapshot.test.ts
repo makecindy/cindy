@@ -19,7 +19,7 @@ import { getHomeViewSession } from '@/session/homeViewSession';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
-import { buildInitialTeammateTaskSessions } from '@/session/readTeammateTasks';
+import { buildInitialTeammateTaskSessions, readTeammateTasks } from '@/session/readTeammateTasks';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
@@ -77,7 +77,11 @@ const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
 const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
 
-async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapshot> = {}) {
+async function boot(
+  preferencesReady = true,
+  saved: Partial<cache.HomeListSnapshot> = {},
+  options: { useRealReadTeammateTasks?: boolean } = {},
+) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
@@ -105,15 +109,22 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
+  const historyQuery = Promise.withResolvers<{ ok: boolean; sessions: RemoteSession[] }>();
   const invoke = vi.fn(async (_device: string, method: string) =>
-    method === 'local-db:sessions:list' ? list.promise : method === 'maker:list-active' ? ACTIVE_NONE : null);
+    method === 'local-db:sessions:list'
+      ? list.promise
+      : method === 'maker:list-active'
+        ? ACTIVE_NONE
+        : method === 'local-db:history:query'
+          ? historyQuery.promise
+          : null);
   const setCompleteRosterRoute = vi.fn();
   const setDisplayOrderSeed = vi.fn();
   const hydrateRemoteProjectAliases = vi.fn();
   const loadHomeRef = ref<() => void>(noop);
   const refreshDeviceScheduleIndex = vi.fn();
   const markHomeScheduleIndexDirty = vi.fn();
-  const readTeammateTasks = vi.fn(async ({ sessions }: { sessions: RemoteSession[] }) => sessions);
+  const readTeammateTasksMock = vi.fn(async ({ sessions }: { sessions: RemoteSession[] }) => sessions);
   const isCurrentHomeSyncTarget = vi.fn(() => true);
   const bindings = {
     ...presence, ...sync, ...cache, remoteSessionStore, startBoundedStartupRead, withTransientRemoteRetry,
@@ -138,7 +149,10 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     homeHydrateRerunTrackerRef: ref(sync.createHomeHydrateRerunTracker()), offlineReplayReadyDevicesRef: ref(new Map()),
     homeListFreshnessRef: ref({ capture: noop, markFresh: noop }), scheduleIndexDeferRegistryRef: ref({ schedule: noop }),
     subscribe: noop, getSubscriptionIdentity: () => 1, getColdStartScope: noop, putColdStartValue: noop, buildRecentWorkspaceOptions: noop,
-    remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions, readTeammateTasks,
+    remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions,
+    readTeammateTasks: options.useRealReadTeammateTasks
+      ? readTeammateTasks
+      : readTeammateTasksMock,
     subscribeMobileOfflineInboxIntents: () => noop, hydrateMobileOfflineInboxIntents: async () => {},
     triggerOfflineInboxReplayForDevice: noop, clearMobileOfflineInboxIntentsForDevice: noop,
     clearMobilePendingRemoteReadsForDevice: noop, invalidateScheduleIndexForDevice: noop,
@@ -163,9 +177,10 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
   return { directory, agentNetEncrypted, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
     finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder, refreshDeviceScheduleIndex,
-    markHomeScheduleIndexDirty, readTeammateTasks, isCurrentHomeSyncTarget,
+    markHomeScheduleIndexDirty, readTeammateTasks: readTeammateTasksMock, isCurrentHomeSyncTarget,
     setCompleteRosterRoute, setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
-    finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
+    finish: (rows = [row('new-a', 'a')]) => list.resolve(rows),
+    finishHistory: (sessions: RemoteSession[] = []) => historyQuery.resolve({ ok: true, sessions }) };
 }
 
 it('reconciles a relay deletion marker against the active relay directory', async () => {
@@ -437,4 +452,26 @@ it.each(['owner', 'route'] as const)('does not collect another scope during a de
   remoteSessionStore.setDeviceSessions('c', 'c', [row('other', 'c')]);
   await advance(1200);
   expect(disk.get(key)).toBe(saved);
+});
+
+it('keeps carried teammate tasks when the relay route changes during teammate enrichment', async () => {
+  const teammateTask: RemoteSession = {
+    ...row('teammate-a', 'a'),
+    source: 'bot',
+    companion: { id: 'bot-1', role: 'routine' },
+  };
+  const app = await boot(true, { sessions: [row('old-a', 'a'), teammateTask] }, { useRealReadTeammateTasks: true });
+  app.deliver();
+  await advance(2000);
+  app.finish([row('new-a', 'a')]);
+  await advance();
+
+  expect(remoteSessionStore.getHomeSessions().map((s) => s.id).sort()).toEqual(['new-a', 'teammate-a']);
+  expect(app.invoke).toHaveBeenCalledWith('a', 'local-db:history:query', expect.anything());
+
+  app.route.current += 1;
+  app.finishHistory([]);
+  await advance();
+
+  expect(remoteSessionStore.getHomeSessions().map((s) => s.id).sort()).toEqual(['new-a', 'teammate-a']);
 });

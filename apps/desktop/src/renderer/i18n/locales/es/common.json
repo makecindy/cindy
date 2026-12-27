@@ -7139,7 +7139,9 @@
         "lowest": "Mínima"
       },
       "capThreads": "Limitar paralelismo de herramientas",
-      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben."
+      "capThreadsHint": "Inyecta variables de entorno como VITEST_MAX_FORKS y MAKEFLAGS para que un solo comando de prueba o compilación no pueda ocupar todos los núcleos de la CPU. Solo se aplica a los Agents que se inicien después; las variables que tú mismo definas nunca se sobrescriben.",
+      "delegationDepth": "Límite de profundidad de delegación",
+      "delegationDepthHint": "Número máximo de delegaciones anidadas de tareas a lo largo de la cadena de origen. Por defecto 4; 0 desactiva la comprobación de profundidad (los límites de concurrencia y frecuencia siguen aplicando). Los cambios surten efecto de inmediato."
     },
     "piPackages": {
       "title": "Extensiones Pi",
@@ -11324,7 +11326,8 @@
             "composer_completion": "autocompletado de entrada",
             "composer_attachment": "acciones de adjuntos",
             "sidebar_section": "sección lateral",
-            "window_titlebar": "barra de título de la ventana"
+            "window_titlebar": "barra de título de la ventana",
+            "message_selection": "selección en una respuesta de IA"
           },
           "kinds": {
             "button": "botón",
@@ -20727,6 +20730,7 @@
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
       "piModelUnavailable": "El modelo seleccionado no está ahora en el catálogo de modelos de Pi. Elige otro modelo y vuelve a intentarlo.",
+      "modelToolsUnsupported": "Este modelo no puede llamar a herramientas. Cambia a un modelo que admita llamadas a herramientas y vuelve a intentarlo.",
       "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",
       "chooseAnotherModel": "Elegir otro modelo",
       "imageOmitted": "Se omitió la imagen «{{name}}» porque está dañada. Se conservó el texto. Si es necesario, envía otra imagen.",

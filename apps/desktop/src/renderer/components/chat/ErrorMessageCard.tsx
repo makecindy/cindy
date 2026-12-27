@@ -38,12 +38,12 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isInvalidEncryptedContentError } from '@/utils/encryptedContentError';
 import { isNetworkishErrorMessage } from '@/utils/networkError';
 import { isOverloadErrorMessage } from '@/utils/overloadError';
-import { providerLimitFromMessage } from '@/utils/quotaError';
+import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaError';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
-import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
+import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 
@@ -260,7 +260,8 @@ export function ErrorMessageCard({
         : t('chat.errorBanner.usageLimitReached');
     explain = buildChatErrorExplain('usageLimit', t, { providerName: externalProviderName });
   } else if (providerLimit === 'RATE_LIMITED' && !remoteGuidance && (!localizedReasonError || reason === 'turn-failed')) {
-    fallbackText = t('providerError.RATE_LIMITED');
+    showRetry = canOfferRetry;
+    fallbackText = providerRateLimitText(t, formatUsageLimitResetAt(usageResetAt, i18n.resolvedLanguage ?? i18n.language));
   } else if (providerLimit === 'QUOTA_EXCEEDED' && providerId?.trim() !== 'xd' && !remoteGuidance && !localizedReasonError) {
     fallbackText = externalProviderName
       ? t('chat.errorBanner.providerQuotaExhaustedWithProvider', { provider: externalProviderName })
@@ -317,7 +318,7 @@ export function ErrorMessageCard({
       details={showRawToggle ? message : undefined}
       actions={pluginManagedSignIn ? (
         <PluginEngineSignInAction engineKey={pluginManagedSignIn.key} pluginInstanceId={pluginManagedSignIn.ghostId} />
-      ) : kind === 'reply-error' && i18nKey === 'chat.errorBanner.turnPolicyUnsupported' && onReselectFailedModel ? (
+      ) : kind === 'reply-error' && requiresDifferentModel(i18nKey) && onReselectFailedModel ? (
         <Button size="sm" compact type="button" onClick={onReselectFailedModel}>
           {t('chat.errorBanner.chooseAnotherModel')}
         </Button>

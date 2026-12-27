@@ -159,7 +159,6 @@ function scheduleUnavailableMessage(schedule: Pick<CreateScheduleInput, 'agentDe
     return unsupportedScheduleMessage('plugin-owned tasks');
   if (schedule.prTrigger || (schedule.webhookTrigger && schedule.webhookTrigger.source?.preset !== 'plugin') || schedule.source === 'bot')
     return unsupportedScheduleMessage('event triggers or teammate routines');
-  if (schedule.source !== 'project' && schedule.notify?.desktop) return formatScheduleUnsupportedMessage('desktop-notifications');
   if (schedule.notify?.feishu || schedule.notify?.wecomGroup) return unsupportedScheduleMessage('notifications');
 }
 
@@ -562,7 +561,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     wrapInterruptedRunner: guardTeammateProject,
     ...(ports.automationAccount ? { automationAccount: ports.automationAccount } : {}),
     canManageAutomaticSchedule: schedule => (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation, !!ports.automationAccount),
-    assertScheduleAvailable(schedule) {
+    assertScheduleAvailable(schedule, operation) {
       if (fireProviders.getStore()) {
         if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
         if (ports.profileHold()) throw new ProfileHeldBeforeSession();
@@ -572,6 +571,8 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       }
       if (!projects && schedule.source === 'project')
         throwIpcError('INVALID_PARAMS', unsupportedScheduleMessage('project automations'));
+      if (operation === 'create' && schedule.source !== 'project' && schedule.notify.desktop)
+        throwIpcError('INVALID_PARAMS', formatScheduleUnsupportedMessage('desktop-notifications'));
       assertSupportedSchedule(schedule);
     },
     captureFireContext() {

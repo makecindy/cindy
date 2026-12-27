@@ -7045,7 +7045,9 @@
         "lowest": "Terendah"
       },
       "capThreads": "Batasi paralelisme toolchain",
-      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa."
+      "capThreadsHint": "Menyuntikkan variabel lingkungan seperti VITEST_MAX_FORKS dan MAKEFLAGS agar satu perintah pengujian atau build tidak menghabiskan semua inti CPU; hanya berlaku untuk Agent yang baru dimulai, dan variabel dengan nama sama yang kamu setel sendiri tidak akan ditimpa.",
+      "delegationDepth": "Batas kedalaman delegasi",
+      "delegationDepthHint": "Jumlah maksimum delegasi tugas bertingkat sepanjang rantai sumber. Bawaan 4; 0 menonaktifkan pemeriksaan kedalaman (batas konkurensi dan frekuensi tetap berlaku). Perubahan langsung berlaku."
     },
     "piPackages": {
       "title": "Ekstensi Pi",
@@ -11202,7 +11204,8 @@
             "composer_completion": "pelengkapan input",
             "composer_attachment": "aksi lampiran",
             "sidebar_section": "bagian sidebar",
-            "window_titlebar": "bar judul jendela"
+            "window_titlebar": "bar judul jendela",
+            "message_selection": "pilihan dalam balasan AI"
           },
           "kinds": {
             "button": "tombol",
@@ -20479,6 +20482,7 @@
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
       "piModelUnavailable": "Model yang dipilih saat ini tidak ada di katalog model Pi. Pilih model lain, lalu coba lagi.",
+      "modelToolsUnsupported": "Model ini tidak mendukung pemanggilan alat. Beralihlah ke model yang mendukungnya, lalu coba lagi.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",

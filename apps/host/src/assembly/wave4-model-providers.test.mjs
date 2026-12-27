@@ -400,6 +400,7 @@ test('native provider documents isolate draft tickets, outbound probes and commi
   assert.equal(f.pushes.length, 1);
   assert.deepEqual(f.pushes[0].ownerStamp, f.owner);
   const cases = [[scan, []], [edit, [id, changes]], [preview, [id]], [cancel, [id]], [probe, [connection]],
+    [probe + ':v2', [{ ...connection, savedProviderId: 'fixture' }]],
     [list, [spec]], [list + ':v2', [spec]], [detect, [detection]], [detect + ':v2', [detection]],
     [memory, [snapshot('low')]], [note, [f.owner, 'shared', 'lost']], ...commands, ...quotaCommands];
   for (const entry of entries) {

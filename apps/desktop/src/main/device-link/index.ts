@@ -4304,7 +4304,7 @@ export async function remoteSubscribe(
       if (sentHandshake !== acceptedHandshakeByPeer.get(deviceId)) {
         throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription denial predates the current handshake');
       }
-      noteRemoteAccessRevoked(deviceId);
+      if (!revokedByRemote.has(deviceId)) noteRemoteAccessRevoked(deviceId);
     }
     return result;
   };
