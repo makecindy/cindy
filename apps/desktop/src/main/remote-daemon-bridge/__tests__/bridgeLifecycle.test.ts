@@ -288,13 +288,13 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     await new Promise<void>((resolve) => server.once('listening', resolve));
     server.on('connection', (socket, request) => {
       received.push(JSON.stringify(request.rawHeaders));
+      if (request.headers.authorization) contacted.resolve();
       socket.on('message', (raw) => received.push(String(raw)));
       socket.once('close', () => contacted.resolve());
       socket.send(JSON.stringify({
         type: 'welcome', desktopSession: 'session', revokeScope: 'scope', protocolVersion: 1, daemonVersion: '2.1.0',
         instanceId: 'recorded-instance', activeRemoteDesktop: null, upgrade: {},
       }));
-      setTimeout(() => socket.close(), 500).unref();
     });
     const { port } = server.address() as { port: number };
     const { paths } = new VersionedDaemonStore(path.join(mockedUserDataDir, 'remote-desktop-service'));
@@ -304,9 +304,10 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       protocolVersion: 1, daemonVersion: '2.1.0', instanceId: 'recorded-instance', pid: process.pid, mutualAuth: true,
       url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/upstream`,
     }));
-    const config = vi.fn(async () => ({
-      mode: 'delegated-relay' as const, deviceName: 'fake', wsUrl: 'ws://127.0.0.1:9', accessToken: 'FAKE-ACCESS-TOKEN',
-    }));
+    const config = vi.fn(async () => {
+      contacted.resolve();
+      return { mode: 'delegated-relay' as const, deviceName: 'fake', wsUrl: 'ws://127.0.0.1:9', accessToken: 'FAKE-ACCESS-TOKEN' };
+    });
     const stop = startDesktopStandby({
       profile: mockedUserDataDir, installDir: tmpRoot, serviceName: 'cindy', scope: () => 'owner', config,
       settings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
