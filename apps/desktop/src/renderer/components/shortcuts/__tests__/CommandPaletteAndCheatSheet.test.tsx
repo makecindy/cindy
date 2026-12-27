@@ -125,6 +125,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useInitialRemoteRecentWorkdirsLoading: () => new Map(),
   useRemoteProjectSessions: () => mocks.remoteSessions,
   requestRemoteSessionStatus: mocks.requestRemoteSessionStatus,
+  getSessionDeviceId: () => undefined,
+  remoteProjectsStore: {
+    getVisibleMergedRemoteSessions: () => mocks.remoteSessions,
+  },
 }));
 
 vi.mock('@/features/device-link/useMachineSwitcher', async (importOriginal) => ({
@@ -885,6 +889,29 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     const located = renderHook(() => useProjectLocated(key));
     await waitFor(() => expect(located.result.current).toBe(true));
     expect(mocks.warning).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('keeps a matched directory focus pending while remote sessions still load', () => {
+    const key = 'local:/Users/dev/project-alpha';
+    const expand = vi.fn();
+    act(() => requestProjectFocus('/Users/dev/project-alpha'));
+    const { rerender } = renderHook(
+      ({ isLoadingSidebarSessions }: { isLoadingSidebarSessions: boolean }) => useSidebarProjectFocus({
+        projects: [{ projectKey: key }],
+        projectKeyScope: mocks.platform,
+        expand,
+        sidebarScrollRef: { current: null },
+        selectedMachineId: MACHINE_ALL,
+        isLoadingSessions: false,
+        isLoadingSidebarSessions,
+      }),
+      { initialProps: { isLoadingSidebarSessions: true } },
+    );
+    expect(expand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()?.workingDir).toBe('/Users/dev/project-alpha');
+    rerender({ isLoadingSidebarSessions: false });
+    expect(expand).toHaveBeenCalledWith(key);
     expect(getPendingProjectFocus()).toBeNull();
   });
 

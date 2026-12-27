@@ -50,6 +50,7 @@ export function useSidebarProjectFocus({
     if (isLoadingSessions) return;
     const targetDir = pendingFocus.workingDir;
     const opensSession = Boolean(pendingFocus.sessionId);
+    if (!targetDir && opensSession) return;
     const targetKey = projectKeyForDeepLink(targetDir, selfDeviceId) ?? `local:${targetDir}`;
     const representativeKey = findProjectRepresentativeKey(
       projects,
@@ -57,6 +58,7 @@ export function useSidebarProjectFocus({
       projectKeyScope,
     );
     if (representativeKey) {
+      if (isLoadingSidebarSessions) return;
       expand(representativeKey);
       if (!opensSession) {
         requestAnimationFrame(() => {

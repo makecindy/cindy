@@ -22668,6 +22668,8 @@
       "pinned": "Fijado",
       "pinnedToggleExpand": "Expandir elementos fijados",
       "pinnedToggleCollapse": "Contraer elementos fijados",
+      "mainListToggleExpand": "Expandir la lista de tareas",
+      "mainListToggleCollapse": "Contraer la lista de tareas",
       "pinnedShowMore": "Más",
       "viewStyle": "Cambiar estilo de vista",
       "viewStyleList": "Texto",

@@ -83,6 +83,9 @@ import {
   persistDeviceGroupCollapsedKeys,
   loadDialogueGroupCollapsedKeys,
   persistDialogueGroupCollapsedKeys,
+  loadMainListSectionCollapsed,
+  persistMainListSectionCollapsed,
+  shouldLocateRevealMainList,
   DIALOGUE_GROUP_ALL_KEY,
   loadWorktreeGroupCollapsedKeys,
   persistWorktreeGroupCollapsedKeys,
@@ -112,7 +115,8 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { pendingFocusMatchesSession, usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { useSectionLocateReveal } from '../useSectionLocateReveal';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
 import { SidebarRightStatusIndicator } from '../SidebarRightStatusIndicator';
@@ -227,6 +231,7 @@ export interface ProjectsSectionProps {
   activeSessionId?: string;
   viewedSessionId?: string;
   viewedSessionDeviceId?: string;
+  locateLoaded?: boolean;
   priorityContext?: MainListPriorityContext;
   priorityHold?: ViewedPriorityHoldState;
   runningSessionIds: ReadonlySet<string>;
@@ -288,6 +293,7 @@ export function ProjectsSection({
   activeSessionId,
   viewedSessionId,
   viewedSessionDeviceId,
+  locateLoaded = true,
   priorityContext: suppliedPriorityContext,
   priorityHold,
   runningSessionIds,
@@ -375,6 +381,21 @@ export function ProjectsSection({
   const projectDragEnabled = customProjectOrder;
   const projectKeysForOrderBaseline = allProjectKeysForOrder;
   const [showAllProjects, setShowAllProjects] = useCollapsibleShowAll(false);
+  const [mainListCollapsed, setMainListCollapsed] = useState(loadMainListSectionCollapsed);
+  useEffect(() => {
+    persistMainListSectionCollapsed(mainListCollapsed);
+  }, [mainListCollapsed]);
+  const [locateReveal, setLocateReveal] = useState(false);
+  const [instantReveal, setInstantReveal] = useState(false);
+  const mainListEffectiveCollapsed = mainListCollapsed && !locateReveal;
+  const toggleMainListCollapsed = useCallback(() => {
+    setInstantReveal(false);
+    if (locateReveal) {
+      setLocateReveal(false);
+      return;
+    }
+    setMainListCollapsed((value) => !value);
+  }, [locateReveal]);
   const [makeCreateOpen, setMakeCreateOpen] = useState(false);
   const [expandedDeviceSections, setExpandedDeviceSections] = useState<ReadonlySet<string>>(
     new Set(),
@@ -625,6 +646,10 @@ export function ProjectsSection({
           : unclassified.filter((session) => isCindyMakeFamilySource(session.source)),
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
+  const renderedOrdinaryUnclassified =
+    deviceGroupingActive || unclassifiedHidden
+      ? []
+      : unclassified.filter((session) => !isCindyMakeFamilySource(session.source));
   const sortedEntries = useMainListEntries({
     projectKeyScope: localPlatform,
     projects,
@@ -685,6 +710,31 @@ export function ProjectsSection({
     revealedProject && revealedProject.viewedId === (viewedIdForSort ?? null)
       ? revealedProject.comparisonKey
       : null;
+  const locateHasTarget = (() => {
+    if (!pendingFocus) return false;
+    if (pendingFocus.sessionId) {
+      return mixedEntries.some((entry) => entrySessions(entry).some((session) => pendingFocusMatchesSession(pendingFocus, session)))
+        || renderedOrdinaryUnclassified.some((session) => pendingFocusMatchesSession(pendingFocus, session));
+    }
+    const target = pendingFocus.workingDir;
+    const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
+    return mixedEntries.some((entry) => entry.kind === 'project'
+      && projectComparisonKey(entry.project.projectKey) === targetComparisonKey);
+  })();
+  useSectionLocateReveal({
+    loaded: locateLoaded,
+    hasTarget: locateHasTarget,
+    shouldExpand: shouldLocateRevealMainList({
+      collapsed: mainListCollapsed,
+      locateRevealed: locateReveal,
+      inboxMode: taskListMode === 'inbox',
+      hasTarget: locateHasTarget,
+    }),
+    onExpand: () => {
+      setInstantReveal(true);
+      setLocateReveal(true);
+    },
+  });
   const collapseEntries = useCallback(
     (entries: readonly MainListEntry[], showAll: boolean) =>
       getSessionListCollapseView({
@@ -837,7 +887,7 @@ export function ProjectsSection({
       ),
     [mixedEntries],
   );
-  const [deviceRevealNonce, setDeviceRevealNonce] = useState<number | null>(null);
+  const [deviceRevealKey, setDeviceRevealKey] = useState<string | null>(null);
   const [instantRevealDeviceKey, setInstantRevealDeviceKey] = useState<string | null>(null);
   const revealDeviceSection = (section: MainListDeviceSection) => {
     const key = deviceSectionKey(section.deviceId);
@@ -850,32 +900,44 @@ export function ProjectsSection({
     setInstantRevealDeviceKey(key);
   };
   const locating = useContext(SidebarSessionLocationContext);
-  if (deviceGroupingActive && locating && !locating.pinned) {
-    const section = deviceSections.find((item) =>
-      item.entries.some((entry) =>
-        entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
-      ),
-    );
-    if (section) revealDeviceSection(section);
+  if (locating && !locating.pinned) {
+    if (deviceGroupingActive) {
+      const section = deviceSections.find((item) =>
+        item.entries.some((entry) =>
+          entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
+        ),
+      );
+      if (section) revealDeviceSection(section);
+    }
+    if (mainListCollapsed && !locateReveal) {
+      setInstantReveal(true);
+      setLocateReveal(true);
+    }
   }
   if (
     deviceGroupingActive &&
+    locateLoaded &&
     pendingFocus &&
-    pendingFocus.nonce !== deviceRevealNonce &&
     revealedProject?.nonce === pendingFocus.nonce
   ) {
     const { comparisonKey } = revealedProject;
     const { sessionId } = pendingFocus;
+    const matchesSession = (session: Parameters<typeof pendingFocusMatchesSession>[1]) =>
+      pendingFocusMatchesSession(pendingFocus, session);
     const targetSection = deviceSections.find((section) =>
       section.entries.some((entry) =>
         entry.kind === 'project'
           ? projectComparisonKey(entry.project.projectKey) === comparisonKey
-          : sessionId != null && entrySessions(entry).some((session) => session.id === sessionId),
+            || (sessionId != null && entrySessions(entry).some(matchesSession))
+          : sessionId != null && entrySessions(entry).some(matchesSession),
       ),
     );
     if (targetSection) {
-      setDeviceRevealNonce(pendingFocus.nonce);
-      revealDeviceSection(targetSection);
+      const revealKey = `${pendingFocus.nonce}:${deviceSectionKey(targetSection.deviceId)}`;
+      if (revealKey !== deviceRevealKey) {
+        setDeviceRevealKey(revealKey);
+        revealDeviceSection(targetSection);
+      }
     }
   }
   const toggleDeviceSection = useCallback((key: string) => {
@@ -1354,7 +1416,21 @@ export function ProjectsSection({
               }
             : null
         }
+        sectionToggle={
+          taskListMode === 'tasks' && hasMainListContent
+            ? {
+                collapsed: mainListEffectiveCollapsed,
+                label: t(mainListEffectiveCollapsed ? 'ccAgent.sidebar.mainListToggleExpand' : 'ccAgent.sidebar.mainListToggleCollapse'),
+                onClick: toggleMainListCollapsed,
+              }
+            : null
+        }
       />
+      <SectionCollapse
+        collapsed={mainListEffectiveCollapsed}
+        className={instantReveal ? 'duration-0' : undefined}
+        innerClassName={instantReveal ? 'duration-0' : undefined}
+      >
       {taskListMode === 'tasks' && hasMainListContent ? (
         <div className="relative flex flex-col gap-1 pt-1 pr-0 pl-3">
           {!deviceGroupingActive &&
@@ -1363,7 +1439,7 @@ export function ProjectsSection({
               .map((entry) => renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY))}
           {!deviceGroupingActive ? (
             <UnclassifiedSection
-              sessions={unclassified.filter((session) => !isCindyMakeFamilySource(session.source))}
+              sessions={renderedOrdinaryUnclassified}
               hidden={unclassifiedHidden}
               activeSessionId={activeSessionId}
               runningSessionIds={runningSessionIds}
@@ -1628,6 +1704,7 @@ export function ProjectsSection({
           )}
         </div>
       ) : null}
+      </SectionCollapse>
       {taskListMode === 'inbox' && visibleProjectImports.length > 0 && (
         <div className="px-3 pt-1 pb-1">
           {renderProjectImportRows(visibleProjectImports, false)}

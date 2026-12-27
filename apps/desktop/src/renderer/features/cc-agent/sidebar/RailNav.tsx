@@ -33,6 +33,7 @@ import {
   type SidebarClickModifiers,
 } from '@/lib/sidebarNewWindowActivation';
 import { toast } from '@/lib/toast';
+import { markSidebarSessionNavigation } from '@/state/pendingProjectFocus';
 export { remoteLampOf } from './railActivity';
 
 const PREVIEW_WIDTH = 208;
@@ -230,7 +231,9 @@ export function RailNav({
         return;
       }
       if (id === activeSessionId) return;
-      navigate(await resolveSessionRoute(id, target));
+      const route = await resolveSessionRoute(id, target);
+      markSidebarSessionNavigation(route);
+      navigate(route);
     },
     [activeSessionId, navigate, sessions, t],
   );

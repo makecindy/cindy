@@ -126,6 +126,7 @@ function attentionSidebar() {
     viewedSessionDeviceIdRef: { current: undefined },
     remoteProjectsStore: { pinSessionOrigin: vi.fn() },
     navigate: vi.fn(), resolveSessionRoute: async () => '/cc-agent/clicked',
+    markSidebarSessionNavigation: vi.fn(),
     importMeta: { env: { DEV: false } }, perfLog: { debug: vi.fn() },
   };
   const consume = new Function(...Object.keys(bindings), 'viewedSessionId', 'viewedSessionSource',

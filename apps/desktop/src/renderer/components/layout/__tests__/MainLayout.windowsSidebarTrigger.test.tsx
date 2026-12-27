@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useOutletContext } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDefaultLayout, type Layout } from '../../../../shared/layoutTree';
@@ -83,9 +83,6 @@ vi.mock('@/features/bots/botStore', () => ({
 vi.mock('@/features/bots/companionCloudStore', () => ({
   getCompanionCloudSnapshot: () => ({ bots: emptyArray }),
   useCompanionCloud: () => ({ bots: emptyArray }),
-}));
-vi.mock('@/features/bots/useSessionEntryLocationCommits', () => ({
-  useSessionEntryLocationCommits: () => {},
 }));
 vi.mock('@/features/remote-device/DeviceConnectionIndicator', () => ({
   DeviceConnectionIndicator: () => null,
@@ -209,7 +206,19 @@ vi.mock('@/layout/LayoutRoot', async () => {
 });
 
 import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
+import { useActiveMainView } from '@/hooks/useActiveMainView';
+import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { MainLayout } from '../MainLayout';
+import {
+  consumeAutomaticSessionRouteRestore,
+  consumePendingProjectFocus,
+  consumeSessionLinkActivation,
+  consumeSidebarSessionNavigation,
+  getPendingProjectFocus,
+  markAutomaticSessionRouteRestore,
+  markSessionLinkActivation,
+  markSidebarSessionNavigation,
+} from '@/state/pendingProjectFocus';
 import { InvisibleWindowDragStrip } from '../windowDrag';
 import { _resetRsbWindowStateForTests } from '@/lib/rightSidebarWindowState';
 import { __resetRsbFractionMigrationForTests } from '@/hooks/useRightSidebarResize';
@@ -693,5 +702,152 @@ describe('MainLayout session notifications across settings routes', () => {
     await visit('/cc-agent/new');
     expect(show).toHaveBeenCalledTimes(2);
     expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'error' }));
+  });
+});
+
+describe('MainLayout session locate on route restoration', () => {
+  type LayoutNavigate = (url: string, options?: { state?: unknown; replace?: boolean }) => void;
+  function mountLayout(path: string) {
+    installElectronApi('darwin');
+    let navigateTo: LayoutNavigate | null = null;
+    let restoreTaskView: (() => void) | null = null;
+    const NavigatorProbe = () => {
+      const navigate = useNavigate();
+      const location = useLocation();
+      const { navigateToView } = useActiveMainView();
+      useEffect(() => {
+        navigateTo = navigate;
+        restoreTaskView = () => navigateToView('cc-agent');
+      }, [navigate, navigateToView]);
+      return <output data-testid="probe-location">{location.pathname}{location.search}</output>;
+    };
+    render(
+      <MainViewHistoryProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route path="*" element={<NavigatorProbe />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </MainViewHistoryProvider>,
+    );
+    return {
+      visit: (url: string, options?: { state?: unknown; replace?: boolean }) => act(async () => {
+        expect(navigateTo).not.toBeNull();
+        navigateTo?.(url, options);
+      }),
+      restoreTaskView: () => act(async () => {
+        expect(restoreTaskView).not.toBeNull();
+        restoreTaskView?.();
+      }),
+    };
+  }
+
+  afterEach(() => {
+    consumePendingProjectFocus();
+    consumeAutomaticSessionRouteRestore('__reset__');
+    consumeSessionLinkActivation('__reset__');
+    consumeSidebarSessionNavigation('__reset__');
+  });
+
+  it('does not locate when the renderer reloads directly on an ordinary task', () => {
+    mountLayout('/cc-agent/reloaded-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not locate when the cc-agent index restores the last task', async () => {
+    const { visit } = mountLayout('/cc-agent');
+    markAutomaticSessionRouteRestore('/cc-agent/restored-task');
+    await visit('/cc-agent/restored-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not locate when leaving the cc-agent index without an explicit entry', async () => {
+    const { visit } = mountLayout('/cc-agent');
+    await visit('/cc-agent/restored-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('still locates an explicit navigation to an ordinary session route', async () => {
+    const { visit } = mountLayout('/settings');
+    await visit('/cc-agent/opened-task');
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'opened-task' });
+  });
+
+  it('does not locate when the sidebar restores the last task view from another route', async () => {
+    const { visit, restoreTaskView } = mountLayout('/cc-agent/prior-task');
+    expect(screen.getByTestId('probe-location').textContent).toBe('/cc-agent/prior-task');
+    await visit('/plugins');
+    expect(screen.getByTestId('probe-location').textContent).toBe('/plugins');
+    await restoreTaskView();
+    expect(screen.getByTestId('probe-location').textContent).toBe('/cc-agent/prior-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('does not locate a task switched from the sidebar', async () => {
+    const { visit } = mountLayout('/cc-agent/current-task');
+    markSidebarSessionNavigation('/cc-agent/switched-task');
+    await visit('/cc-agent/switched-task');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('still locates an explicit navigation to an ordinary session route after an unrelated commit', async () => {
+    const { visit } = mountLayout('/cc-agent/current-task');
+    markSidebarSessionNavigation('/cc-agent/switched-task');
+    await visit('/cc-agent/switched-task');
+    await visit('/cc-agent/external-task');
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'external-task' });
+  });
+
+  it('still locates an ordinary session opened from a notification', async () => {
+    mountLayout('/cc-agent/reloaded-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    window.electronAPI.localDb = {
+      sessions: { get: vi.fn(async () => null) },
+    } as unknown as Window['electronAPI']['localDb'];
+    const focusSession = vi.mocked(window.electronAPI.onNotificationFocusSession).mock.calls[0]?.[0];
+    expect(typeof focusSession).toBe('function');
+    await act(async () => {
+      focusSession?.('notified-task');
+    });
+    await waitFor(() => {
+      expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'notified-task' });
+    });
+  });
+
+  it('locates a same-task message link that only changes navigation state', async () => {
+    const { visit } = mountLayout('/cc-agent/same-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    markSessionLinkActivation('/cc-agent/same-task');
+    await visit('/cc-agent/same-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'same-task',
+          messageId: 'm1',
+          messageIdKind: 'clientId',
+          messageClientId: 'm1',
+        },
+      },
+    });
+    expect(getPendingProjectFocus()).toMatchObject({ workingDir: '', sessionId: 'same-task' });
+  });
+
+  it('does not locate same-path commits that only restore or canonicalize state', async () => {
+    const { visit } = mountLayout('/cc-agent/same-task');
+    expect(getPendingProjectFocus()).toBeNull();
+    await visit('/cc-agent/same-task', {
+      state: {
+        searchJump: {
+          kind: 'conversation-search',
+          sessionId: 'same-task',
+          messageId: 'm1',
+          messageIdKind: 'clientId',
+          messageClientId: 'm1',
+        },
+      },
+    });
+    expect(getPendingProjectFocus()).toBeNull();
   });
 });

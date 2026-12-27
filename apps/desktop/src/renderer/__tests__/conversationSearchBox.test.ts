@@ -20,6 +20,7 @@ import {
 import { ConversationSearchBox } from '@/features/cc-agent/sidebar/ConversationSearchBox';
 import { ConversationSearchProvider, useConversationSearchContext, useSidebarSearchSources } from '@/features/cc-agent/sidebar/conversationSearchContext';
 import { requestConversationSearch, useConversationSearchRequest } from '@/state/conversationSearchRequest';
+import { consumeSidebarSessionNavigation } from '@/state/pendingProjectFocus';
 import { MemoryRouter } from 'react-router-dom';
 import type { ProjectNode as ProjectNodeData } from '@/features/cc-agent/lib/projectGrouping';
 
@@ -465,6 +466,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(window, 'electronAPI');
+  consumeSidebarSessionNavigation('__reset__');
   vi.clearAllMocks();
   vi.useRealTimers();
 });
@@ -1008,6 +1010,75 @@ describe('ConversationSearchBox live search', () => {
       /searchProjectSessions[\s\S]*selectVisibleSessions\([\s\S]*allSessionsForAttention[\s\S]*remoteProjectSessions/,
     );
   });
+});
+
+it('tags sidebar search selections as sidebar-origin task navigation', async () => {
+  const sessionId = 'sidebar-search-target';
+  const route = `/cc-agent/${sessionId}?device=device-a`;
+  const hit = {
+    messageId: 'message',
+    messageClientId: 'client',
+    role: 'assistant' as const,
+    createdAt: '2026-10-20T00:00:00Z',
+    snippet: null,
+    preview: 'sidebar needle hit',
+    score: 1,
+    ftsRank: 1,
+    vectorRank: null,
+  };
+  vi.mocked(searchConversations).mockResolvedValue({
+    query: 'needle',
+    results: [{
+      session: {
+        id: sessionId,
+        deviceLinkDeviceId: 'device-a',
+        title: 'Sidebar search target',
+        workingDir: null,
+        workspaceKind: 'dialogue',
+        agentKind: 'pi',
+        status: 'active',
+        source: 'bot',
+        userSendAt: null,
+        updatedAt: '2026-10-20T00:00:00Z',
+        createdAt: '2026-10-20T00:00:00Z',
+        _count: { messages: 1 },
+      },
+      matchKind: 'both',
+      titleMatchIndices: [0],
+      titleScore: 1,
+      contentHit: hit,
+      contentHits: [hit],
+      rankScore: 1,
+    }],
+    vectorUsed: false,
+    vectorSkipReason: null,
+    poolCapped: false,
+  });
+  renderSearchBox();
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  fireEvent.change(screen.getByLabelText('ccAgent.search.placeholder'), {
+    target: { value: 'needle' },
+  });
+  const result = await screen.findByRole('button', { name: /Sidebar search target/ });
+  fireEvent.click(result);
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith(route, { state: undefined }));
+  expect(consumeSidebarSessionNavigation(route)).toBe(true);
+  expect(consumeSidebarSessionNavigation(route)).toBe(false);
+
+  fireEvent.click(screen.getByLabelText('ccAgent.search.open'));
+  const hitButton = await screen.findByRole('button', { name: /sidebar needle hit/ });
+  fireEvent.click(hitButton);
+  await waitFor(() => expect(navigate).toHaveBeenLastCalledWith(route, {
+    state: {
+      searchJump: {
+        kind: 'conversation-search',
+        sessionId,
+        messageId: 'message',
+        messageClientId: 'client',
+      },
+    },
+  }));
+  expect(consumeSidebarSessionNavigation(route)).toBe(true);
 });
 
 it.each(['canonical', 'history', 'channel'] as const)('opens %s companion search results without the loaded roster', async role => {

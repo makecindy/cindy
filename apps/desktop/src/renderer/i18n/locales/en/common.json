@@ -22402,6 +22402,8 @@
       "pinned": "Pinned",
       "pinnedToggleExpand": "Expand pinned",
       "pinnedToggleCollapse": "Collapse pinned",
+      "mainListToggleExpand": "Expand session list",
+      "mainListToggleCollapse": "Collapse session list",
       "pinnedShowMore": "More",
       "viewStyle": "Switch view style",
       "viewStyleList": "Text",

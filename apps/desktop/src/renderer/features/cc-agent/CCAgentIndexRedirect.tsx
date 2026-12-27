@@ -13,6 +13,7 @@ import {
 } from '@/features/device-link/remoteProjectsStore';
 import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { orcaWorkflowsFor } from '@/lib/makerTransport';
+import { markAutomaticSessionRouteRestore } from '@/state/pendingProjectFocus';
 import { loadLastChatView } from './lib/lastViewStore';
 import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
 import { mergeSessionSources } from './lib/mergeSessionSources';
@@ -54,6 +55,7 @@ export function CCAgentIndexRedirect() {
       if (cancelled || hasRedirected.current) return;
       if (sessionRemovalOriginKey && !canRedirectAfterDelete()) return;
       hasRedirected.current = true;
+      markAutomaticSessionRouteRestore(route);
       const state = genericNew ? makeEntryNewMakerRouteState() : undefined;
       navigate(route, {
         replace: true,

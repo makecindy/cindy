@@ -170,6 +170,310 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     expect(openBotRoute).not.toHaveBeenCalled();
   });
 
+  it('locates an ordinary session on every entry, including re-entry with the same id', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: vi.fn(async () => null),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/same');
+    open('same', 'message-1');
+    await Promise.resolve();
+    open('same');
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(2);
+    expect(locateOrdinarySession).toHaveBeenNthCalledWith(1, 'same');
+    expect(locateOrdinarySession).toHaveBeenNthCalledWith(2, 'same');
+  });
+
+  it('does not locate when the entry resolves to a bot route', () => {
+    const locateOrdinarySession = vi.fn();
+    const openBotRoute = vi.fn();
+    const openOrdinary = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => ({ route: '/bots/b/session/bot-1', consumesAlert: false }),
+      resolveBotRoute: vi.fn(),
+      openBotRoute, consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('bot-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    expect(openBotRoute).toHaveBeenCalled();
+    expect(openOrdinary).not.toHaveBeenCalled();
+  });
+
+  it('waits for bot routing before locating and skips the locate when a bot route wins', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const openBotRoute = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute, consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open('s-lane');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    resolveBot({ route: '/bots/groups/g-1', consumesAlert: false });
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    expect(openBotRoute).toHaveBeenCalledWith('/bots/groups/g-1', undefined, undefined, 's-lane');
+  });
+
+  it('locates once bot routing settles on an ordinary route after the page committed', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('s-plain');
+    open.locationCommitted('/cc-agent/s-plain');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('s-plain');
+  });
+
+  it('locates when bot routing rejects and the entry stays ordinary', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: vi.fn(async () => { throw new Error('profiles unavailable'); }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('s-plain');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/s-plain');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('s-plain');
+  });
+
+  it('locates the lead row when a worker deep link commits its resolved route before profiles load', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    resolveBot({ route: '/cc-agent/worker-1', consumesAlert: false });
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('waits for the committed route before locating a local worker deep link', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    resolveBot({ route: '/cc-agent/worker-1', consumesAlert: false });
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('locates an already displayed worker route from its resolved lead owner', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    open('worker-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledTimes(1);
+    expect(locateOrdinarySession).toHaveBeenCalledWith('lead-1');
+  });
+
+  it('drops the deferred locate when another route commits after the bot route settles', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    await Promise.resolve();
+    await Promise.resolve();
+    open.locationCommitted('/settings');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-1');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a worker route for another session as the deferred entry target', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('worker-1');
+    open.locationCommitted('/cc-agent/lead-1?worker=worker-2');
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not locate from a deferred device-less entry when a same-id remote task route commits', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    open.locationCommitted('/cc-agent/same-id?device=remote-mac');
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not locate from a pending device-less locate when a same-id route for another device commits', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/same-id?device=remote-mac');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('does not locate from a pending device-less locate when an explicit local route commits', async () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('same-id');
+    await Promise.resolve();
+    await Promise.resolve();
+    open.locationCommitted('/cc-agent/same-id?device=local');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('skips the deferred locate after another route superseded the entry', async () => {
+    let resolveBot!: (target: BotSessionEntryTarget | null) => void;
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => null,
+      resolveBotRoute: () => new Promise((resolve) => { resolveBot = resolve; }),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open('s-plain');
+    open.locationCommitted('/settings');
+    resolveBot(null);
+    await Promise.resolve();
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+  });
+
+  it('locates a known ordinary cc-agent route once its route commits without re-reading bot profiles', () => {
+    const locateOrdinarySession = vi.fn();
+    const resolveBotRoute = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: () => ({ route: '/cc-agent/s-task', consumesAlert: false }),
+      resolveBotRoute,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/new');
+    open('s-task');
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    expect(resolveBotRoute).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/s-task');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('s-task');
+  });
+
+  it('carries the remote device identity into the locate request', async () => {
+    const locateOrdinarySession = vi.fn();
+    const openOrdinary = vi.fn();
+    const open = createSessionEntryNavigator({
+      isRemoteDevice: async () => true,
+      readKnownBotRoute: vi.fn(() => null),
+      resolveBotRoute: vi.fn(),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('same', undefined, undefined, 'device-1');
+    await Promise.resolve();
+    expect(locateOrdinarySession).toHaveBeenCalledWith('same', 'device-1');
+    expect(openOrdinary).toHaveBeenCalledWith('same', undefined, expect.any(Function), 'device-1');
+  });
+
+  it('preserves the explicit local sentinel through the locate callback', () => {
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      readKnownBotRoute: vi.fn(() => null),
+      resolveBotRoute: vi.fn(),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+    });
+    open('same-id', undefined, undefined, 'local');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('same-id', 'local');
+  });
+
+  it('normalizes a self-device deep link before opening an ordinary session', async () => {
+    const openOrdinary = vi.fn();
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      isRemoteDevice: async () => false,
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('self-task', 'message-1', undefined, 'self-device');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));
+    expect(locateOrdinarySession).not.toHaveBeenCalled();
+    open.locationCommitted('/cc-agent/self-task');
+    expect(locateOrdinarySession).toHaveBeenCalledWith('self-task');
+  });
+
+  it('normalizes a self-device deep link when the ordinary route is already known', async () => {
+    const openOrdinary = vi.fn();
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      isRemoteDevice: async () => false,
+      readKnownBotRoute: () => ({ route: '/cc-agent/self-task', consumesAlert: false }),
+      resolveBotRoute: vi.fn(),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open.locationCommitted('/cc-agent/self-task');
+    open('self-task', 'message-1', undefined, 'self-device');
+    await Promise.resolve();
+    expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));
+    expect(locateOrdinarySession).toHaveBeenCalledWith('self-task');
+  });
+
   it('drops a delayed device lookup after a newer entry has opened', async () => {
     let resolveDevice!: (remote: boolean) => void;
     const openOrdinary = vi.fn();
