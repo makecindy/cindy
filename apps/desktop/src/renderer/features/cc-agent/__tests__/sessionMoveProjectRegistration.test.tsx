@@ -388,7 +388,7 @@ it('displays and renames the online task when the local task has the same id', a
   fireEvent.change(input, { target: { value: 'Renamed remote' } });
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(invoke).toHaveBeenCalledExactlyOnceWith('device-b', 'local-db:sessions:patch-meta', [
-    SESSION.id, { title: 'Renamed remote' },
+    SESSION.id, { title: 'Renamed remote' }, { titleRepeatsInput: false },
   ]);
 });
 
