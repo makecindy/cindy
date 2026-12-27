@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import type { ProviderView } from '@cindy/model-providers';
-import { renderHook } from '@testing-library/react';
+import { MixedBalanceProvider, useMixedBalanceLookup } from '@/components/new-chat/MixedBalance';
+import { render, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => ({
+  groups: {} as Record<string, unknown>,
+  groupsLoading: false,
   providers: [] as Array<Record<string, unknown>>,
   engines: [] as Array<Record<string, unknown>>,
   pools: new Map<string, unknown>(),
@@ -33,8 +36,13 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
     connected: true,
   }),
 }));
-vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({ useLocalProviderGroups: () => ({}) }));
-vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEngines: () => mockState.engines }));
+vi.mock('@/features/provider-group/useLocalProviderGroups', () => ({
+  useLocalProviderGroups: () => mockState.groups,
+  useLocalProviderGroupsState: () => ({
+    groups: mockState.groups, ready: !mockState.groupsLoading, loading: mockState.groupsLoading, failed: false,
+  }),
+}));
+vi.mock('@/hooks/usePluginEngines', () => ({ usePluginEngines: () => mockState.engines, usePluginEnginesSettled: () => true }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: mockState.providers }) }));
 vi.mock('@/hooks/useLiveQuotaForeground', () => ({ useLiveQuotaForeground: (live: boolean) => live }));
 vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) => {
@@ -80,6 +88,8 @@ import {
 import { candidateStatus, quotaResetText, wholeSourceStatus } from '../sourceAvailability';
 
 beforeEach(() => {
+  mockState.groups = {};
+  mockState.groupsLoading = false;
   mockState.providers = [];
   mockState.engines = [];
   mockState.pools = new Map();
@@ -371,6 +381,74 @@ const account = (id: string, weekUsed: number, weekResetIn: number, extra: Parti
   } },
   ...extra,
 } as unknown as SubscriptionAccountView);
+
+it.each(['group', 'pool', 'local group'])('clears a stale %s balance only after the picker has loaded the new data', (kind) => {
+  const providerId = 'anthropic';
+  const provider = { id: providerId, name: 'Anthropic', connected: true, subscriptionAccountKeys: ['a'] };
+  const config = { routes: [] };
+  const pool = (id: string) => ({ providerId, accounts: [account(id, 60, HOUR)] });
+  if (kind === 'group') {
+    mockState.providers = [provider];
+    mockState.groups = { [providerId]: { strategy: 'weighted', autoSwitch: true, members: [
+      { kind: 'local', providerId, weight: 1, limit: 4 },
+      { kind: 'device', agentDeviceId: 'pc', providerId, weight: 1, limit: 4 },
+    ] } };
+    mockState.remotePools.set(remoteAccountPoolKey({ deviceId: 'pc', providerId }), pool('b'));
+  } else {
+    if (kind === 'local group') {
+      mockState.groups = { [providerId]: { strategy: 'weighted', autoSwitch: true, members: [
+        { kind: 'local', providerId, weight: 1, limit: 4 },
+      ] } };
+    }
+    mockState.providers = [{ ...provider, subscriptionAccountKeys: ['a', 'b'] }];
+    mockState.pools.set(providerId, { providerId, accounts: [account('a', 60, HOUR), account('b', 60, HOUR)] });
+  }
+  const seen: Array<number | null> = [];
+  function Probe() {
+    seen.push(useMixedBalanceLookup()(providerId)?.left ?? null);
+    return null;
+  }
+  const picker = (enabled: boolean) => (
+    <MixedBalanceProvider config={config} enabled={enabled}><Probe /></MixedBalanceProvider>
+  );
+  let view = render(picker(true));
+  expect(seen.at(-1)).toBe(40);
+  view.rerender(picker(false));
+  seen.length = 0;
+  view.rerender(picker(true));
+  expect(seen.every(value => value === 40)).toBe(true);
+  view.rerender(picker(false));
+
+  if (kind === 'pool') {
+    mockState.providers = [{ ...provider, connected: false, subscriptionReadUnavailable: true }];
+    view.rerender(picker(true));
+    expect(seen.at(-1)).toBe(40);
+    view.unmount();
+    view = render(picker(true));
+    expect(seen.at(-1)).toBe(40);
+  }
+  if (kind === 'local group') {
+    mockState.pools.delete(providerId);
+    view.rerender(picker(true));
+    expect(seen.at(-1)).toBe(40);
+    mockState.pools.set(providerId, pool('a'));
+  } else {
+    mockState.providers = [provider];
+    mockState.groups = {};
+    mockState.groupsLoading = kind === 'group';
+  }
+  view.rerender(picker(true));
+  if (mockState.groupsLoading) {
+    expect(seen.at(-1)).toBe(40);
+    mockState.groupsLoading = false;
+    view.rerender(picker(true));
+  }
+  expect(seen.at(-1)).toBeNull();
+  view.unmount();
+  seen.length = 0;
+  render(picker(true)).unmount();
+  expect(seen.every(value => value === null)).toBe(true);
+});
 
 describe('local single-account graph display', () => {
   const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex' } as const;

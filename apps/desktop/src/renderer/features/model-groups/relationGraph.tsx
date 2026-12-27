@@ -66,7 +66,7 @@ import {
   useRouteDevices,
   useRouteDevicesProviders,
   useRoutePluginEngines,
-  useRouteProviderGroups,
+  useRouteProviderGroupsState,
   useRouteProviders,
 } from '@/features/model-groups/modelGroupsTarget';
 import { useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
@@ -2674,9 +2674,10 @@ export function useRelationGraphData(
   const ownLive = useLiveSourceQuota(sharedLive ? [] : probes, refreshKey, passiveQuota);
   const live = sharedLive ?? ownLive;
 
-  const { providers } = useRouteProviders();
+  const { providers, loading, loadFailed } = useRouteProviders();
   const engines = useRoutePluginEngines();
-  const providerGroups = useRouteProviderGroups();
+  const groupsState = useRouteProviderGroupsState();
+  const providerGroups = groupsState.groups;
   const localUsable = useMemo(() => providers.filter((provider) => provider.connected && !provider.suspended && !provider.removed
     && !provider.subscriptionPoolAlias), [providers]);
   const localPooled = useMemo(() => localUsable.filter((provider) => !!provider.subscriptionAccountPool
@@ -2835,6 +2836,9 @@ export function useRelationGraphData(
   return {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, remoteGroupQuotaMembers, shareQuota, standalone, standaloneShown,
+    balancesReady: !loading && !loadFailed && groupsState.ready && !groupsState.loading && !groupsState.failed
+      && !providers.some((provider) => provider.subscriptionReadUnavailable && !provider.suspended && !provider.removed)
+      && standalone.every(({ providerId }) => pools.has(providerId) || (!!providerGroups[providerId] && !poolIds.includes(providerId))),
   };
 }
 
@@ -2881,7 +2885,7 @@ export const routeBalanceKey = (routeId: string): string => nodeId('route', rout
 export const referenceBalanceKey = (candidate: CandidateRef): string => nodeId('source', modelGroupCandidateKey(candidate));
 export const standaloneBalanceKey = (providerId: string): string => nodeId('route', `standalone\u0000${providerId}`);
 
-export function useRouteBalances(
+export function useRouteBalancesState(
   config: ModelGroupsConfig | null | undefined,
   { enabled = true, refreshKey = null, onlyProviders, standalonePickedAccounts, scopedModel = null, passiveQuota = false }: {
     enabled?: boolean;
@@ -2891,7 +2895,7 @@ export function useRouteBalances(
     scopedModel?: PluginQuotaModelRef | null;
     passiveQuota?: boolean;
   } = {},
-): ReadonlyMap<string, RouteBalance> {
+) {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const on = enabled && !!config;
@@ -2901,7 +2905,7 @@ export function useRouteBalances(
     ...(standalonePickedAccounts ? { standalonePickedAccounts } : {}),
   });
   const { userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, payAsYouGo, namesOf, live } = data;
-  return useMemo(() => {
+  const balances = useMemo(() => {
     const out = new Map<string, RouteBalance>();
     if (!on) return out;
     const graph = buildRelationGraph({
@@ -2932,6 +2936,11 @@ export function useRouteBalances(
     }
     return out;
   }, [on, userRoutes, providerRoutes, standalone, pools, remotePools, remoteGroupQuotaMembers, shareQuota, providerGroups, providerName, payAsYouGo, namesOf, live, scopedModel, t, locale]);
+  return { balances, ready: data.balancesReady };
+}
+
+export function useRouteBalances(...args: Parameters<typeof useRouteBalancesState>): ReadonlyMap<string, RouteBalance> {
+  return useRouteBalancesState(...args).balances;
 }
 
 export function useSelectionBalance(
