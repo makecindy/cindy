@@ -13747,4 +13747,148 @@ describe('composerDraftSyncBridge', () => {
       }
     },
   );
+
+  it.each([
+    'pending-replay-delete-preserves-other-window',
+    'pending-replay-edit-preserves-other-window',
+    'pending-replay-own-edits-succeed',
+    'pending-legacy-delete-preserves-other-window',
+    'pending-clear-replay-own-edit-succeeds',
+    'pending-clear-preserves-other-window',
+  ] as const)(
+    'guards future replay replacements while ownership is pending: %s',
+    async (mode) => {
+      Object.assign(window.electronAPI!, { hostClientMode: true });
+      setDataOwnerGeneration(ownerId, 1);
+      const sessionKey = `pending-future-replay-guard-${mode}`;
+      const key = ownerPrefix + sessionKey;
+      const savedAt = Date.now() + 60_000;
+      const rolledBackNow = savedAt - 120_000;
+      const originalDoc = plainTextToComposerDocument('future draft A');
+      const otherWindowDoc = plainTextToComposerDocument('other window draft B');
+      const editedDoc = plainTextToComposerDocument('window 1 edit 1');
+      const secondEditDoc = plainTextToComposerDocument('window 1 edit 2');
+      const emptyDoc: JSONContent = { type: 'doc', content: [] };
+
+      if (mode === 'pending-legacy-delete-preserves-other-window') {
+        expect(writePersistedComposerDraft(key, originalDoc, savedAt, true)).toBe(true);
+      } else if (
+        mode === 'pending-clear-replay-own-edit-succeeds' ||
+        mode === 'pending-clear-preserves-other-window'
+      ) {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: emptyDoc,
+          updatedAt: savedAt,
+          missingHostHandler: true,
+          pendingClear: { reason: 'manual', clearedAt: savedAt },
+        })).toBe(true);
+      } else {
+        expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+          v: 1,
+          text: originalDoc,
+          updatedAt: savedAt,
+          missingHostHandler: true,
+        })).toBe(true);
+      }
+
+      const listMissingErr = new Error("No handler registered for 'composer-draft:list'");
+      const mutateMissingErr = new Error("No handler registered for 'composer-draft:mutate'");
+      const options = {
+        isKnownLocalSession: () => false,
+        resolveRemoteSessionDeviceId: () => null,
+      };
+
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(rolledBackNow);
+      try {
+        localList.mockRejectedValueOnce(listMissingErr);
+        const bridge = createBridge(options);
+        await bridge.hydrateOwner(ownerId, ownerPrefix);
+
+        if (
+          mode === 'pending-replay-delete-preserves-other-window' ||
+          mode === 'pending-replay-edit-preserves-other-window' ||
+          mode === 'pending-replay-own-edits-succeed'
+        ) {
+          expect(activeText.get(sessionKey)).toEqual(originalDoc);
+        }
+
+        if (
+          mode === 'pending-replay-delete-preserves-other-window' ||
+          mode === 'pending-replay-edit-preserves-other-window' ||
+          mode === 'pending-clear-preserves-other-window'
+        ) {
+          expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+            v: 1,
+            text: otherWindowDoc,
+            updatedAt: savedAt + 1,
+            missingHostHandler: true,
+          })).toBe(true);
+        } else if (mode === 'pending-legacy-delete-preserves-other-window') {
+          expect(writePersistedLocalComposerDraftReplay(ownerPrefix, key, {
+            v: 1,
+            text: otherWindowDoc,
+            updatedAt: savedAt + 1,
+            missingHostHandler: true,
+          })).toBe(true);
+        }
+
+        if (mode === 'pending-clear-preserves-other-window') {
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await bridge.pushClear(sessionKey, 'manual');
+        } else if (
+          mode === 'pending-replay-delete-preserves-other-window' ||
+          mode === 'pending-legacy-delete-preserves-other-window'
+        ) {
+          activeText.set(sessionKey, emptyDoc);
+          bridge.stageLocalTextEdit(sessionKey, emptyDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await bridge.pushText(sessionKey, emptyDoc);
+        } else if (
+          mode === 'pending-replay-edit-preserves-other-window' ||
+          mode === 'pending-replay-own-edits-succeed'
+        ) {
+          activeText.set(sessionKey, editedDoc);
+          bridge.stageLocalTextEdit(sessionKey, editedDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await bridge.pushText(sessionKey, editedDoc);
+          activeText.set(sessionKey, secondEditDoc);
+          bridge.stageLocalTextEdit(sessionKey, secondEditDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await bridge.pushText(sessionKey, secondEditDoc);
+        } else {
+          activeText.set(sessionKey, editedDoc);
+          bridge.stageLocalTextEdit(sessionKey, editedDoc);
+          localMutate.mockRejectedValueOnce(mutateMissingErr);
+          await bridge.pushText(sessionKey, editedDoc);
+        }
+
+        const storedReplays = readMissingHostDrafts(ownerPrefix).filter((draft) => draft.sessionId === sessionKey);
+        if (mode === 'pending-replay-own-edits-succeed') {
+          expect(storedReplays).toEqual([{ sessionId: sessionKey, text: secondEditDoc, updatedAt: savedAt + 2 }]);
+        } else if (mode === 'pending-clear-replay-own-edit-succeeds') {
+          expect(storedReplays).toHaveLength(1);
+          expect(storedReplays[0]!.text).toEqual(editedDoc);
+          expect(storedReplays[0]!.updatedAt).toBe(savedAt + 1);
+        } else {
+          expect(storedReplays).toEqual([{ sessionId: sessionKey, text: otherWindowDoc, updatedAt: savedAt + 1 }]);
+        }
+
+        bridge.resetForTest();
+        activeText.clear();
+        localList.mockRejectedValueOnce(listMissingErr);
+        await createBridge(options).hydrateOwner(ownerId, ownerPrefix);
+
+        if (mode === 'pending-replay-own-edits-succeed') {
+          expect(activeText.get(sessionKey)).toEqual(secondEditDoc);
+        } else if (mode === 'pending-clear-replay-own-edit-succeeds') {
+          expect(activeText.get(sessionKey)).toEqual(editedDoc);
+        } else {
+          expect(activeText.get(sessionKey)).toEqual(otherWindowDoc);
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
 });
