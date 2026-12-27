@@ -7,7 +7,7 @@ import { providerSearchChoices, type ProviderSearchTarget } from './providerSear
 import { useDialogExit } from '@/hooks/useDialogExit';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { providerEndpointBindings, canonicalProviderEndpoint, BUNDLED_CATALOG, mergeDiscoveredModelMetadata, openRouterDiscoveryCatalogUrl, type ProviderVideoApi } from '@cindy/model-providers';
-import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl } from '@cindy/model-providers';
+import { matchOfficialProviders, bindDetectedProvider, isAgentSelectableModel, isChatEligible, isLoopbackProviderUrl, vertexPublisherModelsUrl } from '@cindy/model-providers';
 import type { ProviderConnectionTestResult } from '../../../shared/providerConnectionTest';
 import type { DetectedProviderDraft, DetectionCatalog } from '../../../shared/providerDetection';
 import { OFFICIAL_API_PRESETS } from './AddProviderWizard';
@@ -1471,6 +1471,8 @@ export function ProviderConnectionDialog({
   );
 
   const f = rt[activeTab];
+  const detectedVertex = detection?.signature === detectionSignature && detection.preset?.id === 'google-vertex'
+    ? detection.preset.runtimes[activeTab] : undefined;
   const mediaOnly = f.models.some(model => model.id.trim()) && !firstProviderChatModel(f.models, catalogModels?.[activeTab], f.baseUrl);
   const boundPreset = presets.find(preset => preset.id === f.catalogPresetId);
   const templateBound = Boolean(f.catalogPresetId);
@@ -1700,15 +1702,22 @@ export function ProviderConnectionDialog({
     setFetchingModels((prev) => ({ ...prev, [agent]: true }));
     try {
       const cached = !editing ? discoveryCache.current.get(agent) : undefined;
-      const cachedResult = cached?.signature === `${agent}:${requestSig}` ? await cached.promise : undefined;
+      const identifying = simpleAdding && !draft && (cached?.signature !== detectionSignature || detection?.pending);
+      const vertex = detectedVertex?.wireProtocol === 'google-generative-ai' ||
+        (identifying && !rf.modelsUrl.trim() && !rf.catalogPresetId &&
+          rf.wireProtocol === defaultWireFor(agent) && !!vertexPublisherModelsUrl(baseUrl));
+      const wireProtocol = vertex ? 'google-generative-ai' : rf.wireProtocol;
+      const modelsUrl = rf.modelsUrl.trim() || detectedVertex?.modelsUrl || null;
+      const cachedResult = cached?.signature === detectionSignature ? await cached.promise : undefined;
       if (providerModelFetchRequestSignature(rtRef.current[agent], authModeRef.current) !== requestSig) return;
       const result = cachedResult?.ok ? cachedResult : await api.fetchProviderModels({
         allowEmpty: !editing,
         agent,
         baseUrl,
         authMethod: authMode,
-        ...(rf.wireProtocol ? { wireProtocol: rf.wireProtocol } : {}),
-        modelsUrl: rf.modelsUrl.trim() || null,
+        ...(wireProtocol ? { wireProtocol } : {}),
+        modelsUrl,
+        ...(vertex ? { redirect: 'error' as const } : {}),
         ...(rf.catalogPresetId === 'sub2api' ? { catalogPresetId: rf.catalogPresetId } : {}),
         apiKey: authMode === 'apiKey' && canSendApiKey ? rf.apiKey.trim() || null : null,
         ...(Object.keys(requestHeaders).length > 0 ? { headers: requestHeaders } : {}),
@@ -1718,6 +1727,10 @@ export function ProviderConnectionDialog({
         providerModelFetchRequestSignature(rtRef.current[agent], authModeRef.current) !== requestSig
       )
         return;
+      if (vertex) {
+        setDetection(previous => previous?.signature === detectionSignature
+          ? { ...previous, code: result.ok ? undefined : result.code ?? 'UNKNOWN' } : previous);
+      }
       if (result.ok && result.models) {
         if (!editing) discoveryCache.current.set(agent, { signature: `${agent}:${requestSig}`, promise: Promise.resolve(result) });
         const current = rtRef.current[agent].models
@@ -1807,7 +1820,7 @@ export function ProviderConnectionDialog({
           } }));
         }
         showFetchError();
-        toast.error(t(vertexCatalogUnavailable(rf, authMode, result.code)
+        toast.error(t(vertexCatalogUnavailable({ baseUrl, modelsUrl, wireProtocol }, authMode, result.code)
           ? 'settings.providers.models.vertexCatalogUnavailable'
           : `providerError.${result.code ?? 'UNKNOWN'}`));
       }
@@ -1823,7 +1836,8 @@ export function ProviderConnectionDialog({
       modelFetchInFlightRef.current = false;
       setFetchingModels((prev) => ({ ...prev, [agent]: false }));
     }
-  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced]);
+  }, [activeTab, authMode, rt, fetchingModels, initial, initialOAuth, picker, runtimeFill, savedBaselineFor, t, matchesEndpointTemplate, setRtSynced,
+    simpleAdding, draft, detectionSignature, detection?.pending, detectedVertex]);
 
   const applyPicker = useCallback(() => {
     if (!picker) return;
@@ -2279,7 +2293,9 @@ export function ProviderConnectionDialog({
     [editing, onSaved, t],
   );
 
-  const detectionAuthFailed = !editing && detection?.signature === detectionSignature &&
+  const vertexUnavailable = detectedVertex && f.apiKey.trim() && vertexCatalogUnavailable(
+    { ...detectedVertex, modelsUrl: f.modelsUrl.trim() || detectedVertex.modelsUrl }, authMode, detection?.code);
+  const detectionAuthFailed = !editing && !vertexUnavailable && detection?.signature === detectionSignature &&
     authMode === 'apiKey' && detection.code === 'AUTH_INVALID';
   const detectionKeyMissing = detectionAuthFailed && !f.apiKey.trim();
 
@@ -2761,7 +2777,8 @@ export function ProviderConnectionDialog({
               <span>{detection.pending ? t('settings.providers.detection.pending') : detection.preset
                 ? t('settings.providers.detection.matched', { name: presetDisplayName(detection.preset, i18n.language) })
                 : t(detection.ambiguous ? 'settings.providers.detection.ambiguous' : 'settings.providers.detection.custom')}</span>
-              {detection.code && !detectionAuthFailed && <span className="text-[var(--error-fg)]">{t(`providerError.${detection.code}`)}</span>}
+              {detection.code && !detectionAuthFailed && <span className="text-[var(--error-fg)]">{t(vertexUnavailable
+                ? 'settings.providers.models.vertexCatalogUnavailable' : `providerError.${detection.code}`)}</span>}
               {detection.preset && <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="secondary" onClick={() => enterDetectedProvider(detection.preset!)}>{t('settings.providers.detection.configure')}</Button>
                 <Button type="button" variant="secondary" tone="quiet" onClick={() => setDetection(null)}>{t('settings.providers.detection.keepCustom')}</Button>
