@@ -127,6 +127,34 @@ it('ignores malformed saved ratios and restores each plugin section key independ
   expect(result.current.height).toBe(300);
 });
 
+it('keeps the in-memory height on storage failure and throttles sanitized logs', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const failure = Object.assign(new Error('quota secret detail'), { name: 'QuotaExceededError', code: 22 });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw failure; });
+  vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw failure; });
+  const { result } = renderHook(() => useSidebarSectionSize('height.storage', 500, 400, true, 'Panel'));
+  act(() => result.current.viewRef(document.createElement('div')));
+  act(() => controls(result.current.handle).onKeyDown(key('ArrowUp')));
+  expect(result.current.height).toBe(88);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('[PluginUiSidebarSectionSize]'),
+    'sidebar plugin height storage failed',
+    { operation: 'write', failure: { name: 'QuotaExceededError', code: 22 } },
+  );
+  act(() => controls(result.current.handle).onKeyDown(key('ArrowUp')));
+  expect(result.current.height).toBe(96);
+  expect(warn).toHaveBeenCalledTimes(1);
+  act(() => controls(result.current.handle).onKeyDown(key('Enter')));
+  expect(result.current.height).toBeUndefined();
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(warn).toHaveBeenLastCalledWith(
+    expect.stringContaining('[PluginUiSidebarSectionSize]'),
+    'sidebar plugin height storage failed',
+    { operation: 'clear', failure: { name: 'QuotaExceededError', code: 22 } },
+  );
+});
+
 function SpaceHarness({ upperRef }: { upperRef?: React.RefObject<HTMLDivElement | null> }) {
   const fallback = useRef<HTMLDivElement>(null);
   const { list, available, limit } = useSidebarSpace(upperRef ?? fallback, 'owner');

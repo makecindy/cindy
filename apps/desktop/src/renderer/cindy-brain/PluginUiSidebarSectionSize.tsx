@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { createLogger } from '@/lib/logger';
 
 export interface SidebarSectionSpace {
   setManual(key: string, manual: boolean): void;
@@ -12,7 +13,22 @@ export interface SidebarSectionSpace {
 const AUTOMATIC_MAX_HEIGHT = '45%';
 const MIN_SECTION_HEIGHT = 80;
 const SECTION_CHROME = 32 + 12 + 8;
+const log = createLogger('PluginUiSidebarSectionSize');
+const STORAGE_FAILURE_LOG_INTERVAL_MS = 60_000;
 type Baseline = { available: number; content: number; clip: number };
+
+let lastStorageFailure: { signature: string; at: number } | undefined;
+
+function reportStorageFailure(operation: 'write' | 'clear', error: unknown) {
+  const record = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown } : undefined;
+  const name = typeof record?.name === 'string' ? record.name.slice(0, 40) : 'Error';
+  const code = typeof record?.code === 'number' ? record.code : undefined;
+  const signature = `${operation}:${name}:${code ?? ''}`;
+  const now = Date.now();
+  if (lastStorageFailure?.signature === signature && now - lastStorageFailure.at < STORAGE_FAILURE_LOG_INTERVAL_MS) return;
+  lastStorageFailure = { signature, at: now };
+  log.warn('sidebar plugin height storage failed', { operation, failure: { name, code } });
+}
 
 function effectiveClip(baseline: Baseline | undefined, available: number, content: number) {
   if (!baseline || baseline.available !== available) return 0;
@@ -179,14 +195,18 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const wasManualRef = useRef(false);
   const skipSyncRef = useRef(false);
   const sidebarSpace = space;
-  const clearPreview = useCallback(() => {
-    if (previewRef.current !== undefined) skipSyncRef.current = true;
+  const clearPreview = useCallback((revert: boolean) => {
+    if (revert && previewRef.current !== undefined) skipSyncRef.current = true;
     setPreview(undefined);
     sidebarSpace?.cancelBaseline();
   }, [sidebarSpace]);
   const cancel = useCallback(() => {
     drag.current = null;
-    clearPreview();
+    clearPreview(true);
+  }, [clearPreview]);
+  const finish = useCallback(() => {
+    drag.current = null;
+    clearPreview(false);
   }, [clearPreview]);
   const abort = useCallback(() => {
     cancel();
@@ -276,7 +296,9 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     try {
       if (next === undefined) localStorage.removeItem(latestKey.current);
       else localStorage.setItem(latestKey.current, String(next));
-    } catch { }
+    } catch (error) {
+      reportStorageFailure(next === undefined ? 'clear' : 'write', error);
+    }
   }
   const handle = active && available > 0 && viewViewport !== null && (
     <div role="separator" aria-orientation="horizontal" aria-label={label} tabIndex={0}
@@ -313,7 +335,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
         const origin = drag.current;
         if (origin?.pointer === event.pointerId) {
           if (origin.start === event.clientY) {
-            clearPreview();
+            clearPreview(true);
             return;
           }
           sidebarSpace?.stageBaseline(origin.hidden);
@@ -324,7 +346,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
         const origin = drag.current;
         if (origin?.pointer !== event.pointerId) return;
         if (origin.start !== event.clientY) commit(origin.height + origin.start - event.clientY);
-        cancel();
+        finish();
       }}
       onPointerCancel={abort} onLostPointerCapture={abort}>
       <span className="h-0.5 w-8 rounded-full bg-sidebar-border group-hover:bg-sidebar-action-icon group-focus-visible:bg-sidebar-action-icon" />
