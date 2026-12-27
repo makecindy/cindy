@@ -107,6 +107,15 @@
 - `SYNC_TRANSPORT_DISABLED`：手机当前的连接设置不允许使用这条连接，或发送时账号、线路已切换。
 - `SYNC_CHANNEL_NOT_ALLOWED`：没有细分的拒绝，包括电脑不支持该操作，以及文案对不上的情况。
 
+电脑的后台服务在线，但转发请求或等 Cindy 主程序回复时出了问题，外层仍是 `SYNC_FAILED`，`reason` 按后台服务的固定错误值区分：
+
+- `SYNC_PEER_APP_DISCONNECTED`：主程序没有连上后台服务。可能是没开、已退出或两者断开，单凭这个值分不出是哪一种。
+- `SYNC_PEER_APP_UPGRADING`：主程序或后台服务正在升级。
+- `SYNC_PEER_APP_SWITCHING`：主程序被新的连接接替、后台服务正在停止，或刚接上还不能处理请求。
+- `SYNC_PEER_APP_TIMEOUT`：后台服务没有按时等到主程序的回复，不能确认主程序是否收到或执行过请求。手机收到它时不会像 `SYNC_INVOKE_TIMEOUT` 那样立即重发订阅。
+
+`SYNC_BAD_REQUEST` 表示中转服务或连接层认为请求格式不对。
+
 ### 排查 Android 进程退出
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
