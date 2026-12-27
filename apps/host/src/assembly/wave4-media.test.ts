@@ -22,7 +22,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { recordBlob } from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createMediaPublicationLock } from '../../../desktop/src/main/cindy-media/mediaPublicationLock.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -32,6 +32,9 @@ import { withProfileWallpaperLock } from '../../../desktop/src/main/companionWal
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { drainReceiptBytes, type DrainRequest } from '../../../desktop/src/main/device-link/mediaWindowDrainCore.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createAttachmentCleanup } from '../agent/wave4/attachmentCleanupCore.js';
+import { pinDirectory } from '../../../desktop/src/main/utils/pinnedDirectory.js';
+import { createHostDocumentRegistry } from '../ipc/document-lifetime.js';
 import { batchOneSources } from './wiring/services.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -283,7 +286,7 @@ async function fixture(context: TestContext) {
   }
   const hold = () => { state.held = true; ++state.generation; };
   return { image, raw, database, state, open, observe, hold, profile, owner, eventHub, release: occupancy.release,
-    switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
+    authority, lease, switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
 }
 
 async function scanFixture(t: TestContext) {
@@ -1295,4 +1298,271 @@ test('storage cleanup deletes unreferenced blobs for a bound window through the 
   assert.equal(reply.body.result.zeroRef.deleted, 1);
   assert.equal(syncFs.existsSync(blob), false);
   assert.equal(f.raw.prepare('SELECT 1 FROM media_blobs WHERE hash=?').get(f.image.hash), undefined);
+});
+
+test('attachment cleanup scales past 8 MiB and 8192 historical messages while protecting trailing references', async t => {
+  const f = await cleanupFixture(t);
+  const kept = await f.staged();
+  const dropped = await f.staged();
+  const keptImage = await f.image();
+  const droppedImage = await f.image();
+  const filler = 'x'.repeat(1200);
+  const insert = f.raw.prepare('INSERT INTO messages VALUES (?, ?)');
+  f.raw.transaction(() => {
+    for (let i = 0; i < 8500; i++) insert.run(filler, null);
+    insert.run(JSON.stringify({ path: kept }), JSON.stringify({ url: keptImage.url }));
+  })();
+  const stagedResult = await f.a.invoke(discardStage, [kept, dropped]);
+  assert.equal(stagedResult.status, 200, JSON.stringify(stagedResult.body));
+  assert.equal(await fs.readFile(kept, 'utf8'), 'synthetic');
+  assert.equal(syncFs.existsSync(dropped), false);
+  const imageResult = await f.a.invoke(discardFiles, [keptImage.url, droppedImage.url]);
+  assert.equal(imageResult.status, 200, JSON.stringify(imageResult.body));
+  assert.deepEqual(await fs.readFile(keptImage.file), png);
+  assert.equal(syncFs.existsSync(droppedImage.file), false);
+});
+
+test('attachment cleanup tolerates invalid percent sequences and literal incomplete sentinel in messages while decoding adjacent references', async t => {
+  const f = await cleanupFixture(t);
+  const kept = await f.image();
+  const dropped = await f.image();
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('attachment-inventory:incomplete', 'git log --format=%ad %FF %C0%AF %E0%A4');
+  f.raw.prepare('INSERT INTO messages VALUES (?, NULL)').run('%FF%2F' + encodeURIComponent(kept.url));
+  const result = await f.a.invoke(discardFiles, [kept.url, dropped.url]);
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.deepEqual(await fs.readFile(kept.file), png);
+  assert.equal(syncFs.existsSync(dropped.file), false);
+  f.raw.exec('DELETE FROM messages');
+  f.raw.prepare('INSERT INTO messages VALUES (?, NULL)').run('xdt-image%3A%2F%2Fsession%2F%FFfile.png');
+  assert.equal((await f.a.invoke(discardSession, 'session')).status, 200);
+  assert.deepEqual(await fs.readFile(kept.file), png);
+});
+
+test('attachment cleanup still fails closed on oversized or non-text message metadata', async t => {
+  const f = await cleanupFixture(t);
+  const file = await f.staged();
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('ok', Buffer.from('binary'));
+  assert.notEqual((await f.a.invoke(discardStage, [file])).status, 200);
+  assert.equal(await fs.readFile(file, 'utf8'), 'synthetic');
+  f.raw.exec('DELETE FROM messages');
+  f.raw.prepare('INSERT INTO messages VALUES (?, ?)').run('ok', 'a'.repeat(8 * 1024 * 1024 + 1));
+  assert.notEqual((await f.a.invoke(discardStage, [file])).status, 200);
+  assert.equal(await fs.readFile(file, 'utf8'), 'synthetic');
+});
+
+test('attachment cleanup normalizes long backslash runs, scans min rowid, retries concurrent updates and handles overlapping cleanup', async t => {
+  const f = await cleanupFixture(t);
+  const minRowKept = await f.staged();
+  const kept = await f.staged();
+  const lateKept = await f.staged();
+  const dropped = await f.staged();
+  const backslashes = '\\'.repeat(100_000) + 'x';
+  const densePercent = encodeURIComponent(' '.repeat(100_000));
+  const insert = f.raw.prepare('INSERT INTO messages(rowid, content, agent_meta) VALUES (?, ?, ?)');
+  f.raw.transaction(() => {
+    insert.run(-9223372036854775808n, JSON.stringify({ path: minRowKept }), null);
+    for (let i = 1; i <= 600; i++) insert.run(i, 'row-' + i, null);
+    insert.run(601, backslashes + '\\/' + kept, densePercent);
+    insert.run(602, '\\/' + '\\n'.repeat(100_000) + '\\\\/' + kept, null);
+  })();
+  let injected = false;
+  const originalPrepare = f.raw.prepare.bind(f.raw);
+  const prepareSpy = t.mock.method(f.raw, 'prepare', (sql: string) => {
+    if (!injected && sql.includes('FROM messages WHERE rowid > ?')) {
+      injected = true;
+      originalPrepare('UPDATE messages SET content = ? WHERE rowid = 1').run(JSON.stringify({ path: lateKept }));
+    }
+    return originalPrepare(sql);
+  });
+  const [first, second] = await Promise.all([
+    f.a.invoke(discardStage, [minRowKept, kept, lateKept, dropped]),
+    f.a.invoke(discardStage, [dropped, kept]),
+  ]);
+  prepareSpy.mock.restore();
+  assert.equal(injected, true);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(await fs.readFile(minRowKept, 'utf8'), 'synthetic');
+  assert.equal(await fs.readFile(kept, 'utf8'), 'synthetic');
+  assert.equal(await fs.readFile(lateKept, 'utf8'), 'synthetic');
+  assert.equal(syncFs.existsSync(dropped), false);
+});
+
+test('attachment cleanup fails closed when withMemberDatabase returns fresh connections and chunks sparse group history', async t => {
+  const f = await cleanupFixture(t);
+  const kept = await f.staged();
+  const dropped = await f.staged();
+  const insertGroup = f.raw.prepare('INSERT INTO bot_group_messages(attachments_json, files_json) VALUES (?, ?)');
+  f.raw.transaction(() => {
+    for (let i = 0; i < 650; i++) insertGroup.run('[]', '[]');
+    insertGroup.run('[]', JSON.stringify([kept]));
+  })();
+  const groupNextQueries: string[] = [];
+  const originalPrepare = f.raw.prepare.bind(f.raw);
+  const prepareSpy = t.mock.method(f.raw, 'prepare', (sql: string) => {
+    if (sql.includes('FROM bot_group_messages WHERE rowid > ?')) groupNextQueries.push(sql);
+    return originalPrepare(sql);
+  });
+  const chunked = await f.a.invoke(discardStage, [kept, dropped]);
+  prepareSpy.mock.restore();
+  assert.equal(chunked.status, 200, JSON.stringify(chunked.body));
+  assert.ok(groupNextQueries.length >= 1);
+  assert.equal(await fs.readFile(kept, 'utf8'), 'synthetic');
+  assert.equal(syncFs.existsSync(dropped), false);
+
+  const historyQueries: string[] = [];
+  const absentSpy = t.mock.method(f.raw, 'prepare', (sql: string) => {
+    if (sql.includes('FROM messages') || sql.includes('FROM bot_group_messages')) historyQueries.push(sql);
+    return originalPrepare(sql);
+  });
+  const absentSession = await f.a.invoke(discardSession, 'session');
+  absentSpy.mock.restore();
+  assert.equal(absentSession.status, 200, JSON.stringify(absentSession.body));
+  assert.deepEqual(historyQueries, []);
+
+  const guarded = await f.staged();
+  const snapshot = getCurrentDbClientSnapshot();
+  assert.ok(snapshot);
+  let opens = 0;
+  const reopenClient = {
+    ...snapshot.client,
+    withMemberDatabase<T>(operation: (db: Database.Database) => T): T {
+      opens++;
+      const fresh = new Database(f.raw.name, { fileMustExist: true, timeout: 0 });
+      try { return operation(fresh); } finally { fresh.close(); }
+    },
+  };
+  setCurrentDbClient(reopenClient, f.owner.dataOwnerId!);
+  try {
+    assert.equal((await f.a.send([])).status, 200);
+    const rejected = await f.a.invoke(discardStage, [guarded]);
+    assert.ok(opens >= 2);
+    assert.notEqual(rejected.status, 200, JSON.stringify(rejected.body));
+    assert.equal(await fs.readFile(guarded, 'utf8'), 'synthetic');
+  } finally {
+    setCurrentDbClient(snapshot.client, f.owner.dataOwnerId!);
+  }
+});
+
+test('attachment cleanup logs throttled controlled diagnostics on cache inspection failures and exempts ENOENT', async t => {
+  const f = await cleanupFixture(t);
+  const secretSession = 'sess-secret-999';
+  f.raw.prepare('INSERT INTO sessions VALUES (?)').run(secretSession);
+  const item = await f.store.writeBuffer({ ...pasted, sessionId: secretSession, lifecycle: 'draft' });
+  const itemFile = f.store.resolveSafe(item.url).absPath;
+  const cacheRoot = f.store.getCacheRoot();
+  const sessionDir = f.store.getSessionDir(secretSession);
+  const sessionDirIno = syncFs.lstatSync(sessionDir, { bigint: true }).ino;
+
+  const docId = randomUUID();
+  const warnings: string[] = [];
+  let clock = 1_000;
+  let failPinPath: string | null = cacheRoot;
+  const registry = createHostDocumentRegistry(() => 1_000);
+  const streamAbort = new AbortController();
+  t.after(() => streamAbort.abort());
+  const scopeInfo = {
+    stream: { id: 'diag-stream', signal: streamAbort.signal },
+    document: docId,
+    instance: 'media-host',
+    owner: f.owner,
+  };
+  const ticket = registry.control(scopeInfo, 'open', 1_000, undefined, undefined);
+  const docAbort = new AbortController();
+  t.after(() => docAbort.abort());
+  const registration = { owner: f.owner, document: docId, signal: docAbort.signal };
+  const wave4Scope = {
+    registration,
+    document: {
+      documentId: docId,
+      generation: 1,
+      identity: registration,
+      signal: docAbort.signal,
+      owner: f.owner,
+      assertCurrent: () => docAbort.signal.throwIfAborted(),
+    },
+    assertBeforeCommit: () => f.authority.assertWritable(),
+    assertCurrent: () => docAbort.signal.throwIfAborted(),
+  };
+  const makeRequest = () => {
+    const req = {
+      caller: 'local' as const,
+      callerDocument: docId,
+      nativeHostInstance: 'media-host',
+      owner: f.owner,
+      signal: docAbort.signal,
+      assertCallerAuthorized: () => {},
+      registerReplyCheck: () => {},
+    };
+    registry.bind(req, scopeInfo, ticket, () => true, true, []);
+    return req as unknown as Parameters<ReturnType<typeof createAttachmentCleanup>['cleanup']>[2];
+  };
+
+  const cleanupService = createAttachmentCleanup({
+    profile: f.profile,
+    authority: f.authority,
+    admission: () => f.lease,
+    capture: () => wave4Scope as unknown as Parameters<typeof createAttachmentCleanup>[0]['capture'] extends (ctx: never) => infer R ? R : never,
+    log: { warn: (...args: unknown[]) => warnings.push(args.map(String).join(' ')) },
+    now: () => clock,
+    pin: (root, directory, options) => {
+      if (failPinPath !== null && path.resolve(directory) === path.resolve(failPinPath)) {
+        throw Object.assign(new Error(`raw secret ${f.profile} ${secretSession}`), { code: 'EACCES' });
+      }
+      return pinDirectory(root, directory, options);
+    },
+  });
+  cleanupService.report(
+    wave4Scope as unknown as Parameters<ReturnType<typeof createAttachmentCleanup>['report']>[0],
+    makeRequest(),
+    [],
+  );
+
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0], 'attachment_cleanup.inspect_session_cache stage=pin_cache_root code=EACCES');
+  assert.equal(warnings[0].includes(f.profile), false);
+  assert.equal(warnings[0].includes(secretSession), false);
+  assert.equal(warnings[0].includes('raw secret'), false);
+
+  clock += 60_000;
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 2);
+  assert.equal(warnings[1], 'attachment_cleanup.inspect_session_cache stage=pin_cache_root code=EACCES suppressed=1');
+
+  failPinPath = sessionDir;
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 3);
+  assert.equal(warnings[2], 'attachment_cleanup.inspect_session_cache stage=pin_session_dir code=EACCES');
+
+  failPinPath = null;
+
+  const originalReaddirSync = syncFs.readdirSync.bind(syncFs);
+  let readdirError: Error | null = Object.assign(new Error(`emfile leak ${f.profile} ${secretSession}`), { code: 'EMFILE' });
+  const readdirSpy = t.mock.method(syncFs, 'readdirSync', ((target: syncFs.PathLike, options?: unknown) => {
+    if (readdirError && typeof target === 'string') {
+      const stat = syncFs.statSync(target, { bigint: true, throwIfNoEntry: false });
+      if (stat?.ino === sessionDirIno) throw readdirError;
+    }
+    return originalReaddirSync(target, options as never);
+  }) as typeof syncFs.readdirSync);
+
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 4);
+  assert.equal(warnings[3], 'attachment_cleanup.inspect_session_cache stage=read_session_dir code=EMFILE');
+
+  readdirError = Object.assign(new Error(`custom leak ${f.profile}`), { code: 'UNLISTED_SECRET_CODE' });
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 5);
+  assert.equal(warnings[4], 'attachment_cleanup.inspect_session_cache stage=read_session_dir code=UNKNOWN_ERROR');
+  assert.equal(warnings[4].includes('UNLISTED_SECRET_CODE'), false);
+  assert.equal(warnings[4].includes('custom leak'), false);
+
+  readdirError = Object.assign(new Error(`vanished ${secretSession}`), { code: 'ENOENT' });
+  await assert.rejects(() => cleanupService.cleanup(discardSession, secretSession, makeRequest()));
+  assert.equal(warnings.length, 5);
+
+  readdirSpy.mock.restore();
+  assert.deepEqual(await fs.readFile(itemFile), png);
 });

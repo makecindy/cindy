@@ -2195,9 +2195,23 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(persisted.archivedAt).toBeNull();
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
       sessionId: 'codex-local',
-      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     });
     expect(h.compactSessionToolResultsBestEffort).not.toHaveBeenCalled();
+  });
+
+  it('announces the cleared silent turn policy when unarchiving locally', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', archived_at = 1700000000000, last_turn_inbox_policy = 'silent' WHERE id = ?").run('codex-local');
+
+    await invokeUpdate('codex-local', { status: 'active' });
+    await vi.dynamicImportSettled();
+
+    expect(h.sqlite!.prepare('SELECT status, last_turn_inbox_policy AS policy FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', policy: null });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'codex-local',
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
+    });
   });
 
   it('broadcasts local archive status patches with the unpin merge (#3175)', async () => {

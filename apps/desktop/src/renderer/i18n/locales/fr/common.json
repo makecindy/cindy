@@ -7139,7 +7139,9 @@
         "lowest": "La plus basse"
       },
       "capThreads": "Plafonner le parallélisme de la chaîne d'outils",
-      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées."
+      "capThreadsHint": "Injecte des variables d'environnement comme VITEST_MAX_FORKS et MAKEFLAGS pour qu'une seule commande de test ou de build ne puisse pas accaparer tous les cœurs du processeur. S'applique uniquement aux Agents nouvellement démarrés ; les variables que vous définissez vous-même ne sont jamais écrasées.",
+      "delegationDepth": "Limite de profondeur de délégation",
+      "delegationDepthHint": "Nombre maximal de délégations imbriquées de tâches le long de la chaîne source. Par défaut 4 ; 0 désactive le contrôle de profondeur (les limites de concurrence et de débit restent actifs). Les modifications prennent effet immédiatement."
     },
     "piPackages": {
       "title": "Extensions Pi",
@@ -20728,6 +20730,7 @@
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
       "piModelUnavailable": "Le modèle sélectionné ne figure pas actuellement dans le catalogue de modèles de Pi. Choisissez un autre modèle, puis réessayez.",
+      "modelToolsUnsupported": "Ce modèle ne peut pas appeler d’outils. Choisissez un modèle qui prend en charge les appels d’outils, puis réessayez.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
       "chooseAnotherModel": "Choisir un autre modèle",
       "imageOmitted": "L’image « {{name}} » a été ignorée car elle est endommagée. Votre texte a été conservé. Envoyez une autre image si nécessaire.",
