@@ -70,7 +70,7 @@ class ChatConnectionService : Service() {
     if (active?.let { current(it) } == true) configuration?.let { next -> executeIfActive { connect(next) } }
   }
   private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-    override fun onAvailable(network: Network) = resumeReconnect()
+    override fun onAvailable(network: Network) = resumeReconnect(backoff::networkAvailable)
   }
   private var cursor = Instant.now().minusSeconds(60).toString()
   private var cursorId = "00000000-0000-0000-0000-000000000000"
@@ -89,7 +89,7 @@ class ChatConnectionService : Service() {
             try {
               drain(config)
               connection?.let(backoff::drained)
-            } catch (_: Exception) { if (connection != null) socket?.close(1000, "Reconnect") }
+            } catch (_: Exception) { if (connection != null) socket?.let { closeForReconnect(it, connection) } }
           }
         }
       }, 2000)
@@ -113,7 +113,7 @@ class ChatConnectionService : Service() {
   override fun onCreate() {
     super.onCreate()
     state.onServiceCreated { handler.removeCallbacks(refresh); handler.post(refresh) }
-    appForegrounded = ::resumeReconnect
+    appForegrounded = { resumeReconnect(backoff::resume) }
     runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback) }
       .onFailure { Log.w(TAG, "stage=network-callback error=${it.javaClass.simpleName}") }
   }
@@ -179,6 +179,7 @@ class ChatConnectionService : Service() {
     stopped = true; state.onServiceDestroyed(); active = null; tasks.close()
     appForegrounded = null
     runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
+      .onFailure { Log.w(TAG, "stage=network-callback-unregister error=${it.javaClass.simpleName}") }
     handler.removeCallbacksAndMessages(null); socket?.cancel(); socket = null
     http.dispatcher.cancelAll(); executor.shutdownNow()
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -254,7 +255,7 @@ class ChatConnectionService : Service() {
                 if (!head.isNullOrBlank()) {
                   scheduleDrain()
                   ws.send(JSONObject().put("type", "subscribe").put("scope", "actor:${config.actor}").put("after", head).toString())
-                } else ws.close(1000, "Reconnect")
+                } else closeForReconnect(ws, connection)
               }
               "error" -> {
                 val errCode = frame.optJSONObject("error")?.optString("code") ?: ""
@@ -262,14 +263,15 @@ class ChatConnectionService : Service() {
                   failedAuthToken = config.token
                 }
                 requestRefresh(true)
-                ws.close(1000, "Reconnect")
+                closeForReconnect(ws, connection)
               }
             }
-          } catch (_: Exception) { ws.close(1000, "Reconnect") }
+          } catch (_: Exception) { closeForReconnect(ws, connection) }
         }
       }
       override fun onClosing(ws: WebSocket, code: Int, reason: String) {
         backoff.closing(connection, code)
+        backoff.ended(connection)
         ws.close(1000, null)
       }
       override fun onClosed(ws: WebSocket, code: Int, reason: String) {
@@ -287,6 +289,7 @@ class ChatConnectionService : Service() {
     })
   }
   private fun reconnect(config: ChatConnection, connection: ChatReconnectBackoff.Connection) {
+    backoff.ended(connection)
     if (!current(config)) return
     if (failedAuthToken == config.token) {
       markAuthParked()
@@ -299,9 +302,13 @@ class ChatConnectionService : Service() {
       handler.postDelayed(retryConnect, delay)
     }
   }
-  private fun resumeReconnect() {
+  private fun closeForReconnect(ws: WebSocket, connection: ChatReconnectBackoff.Connection) {
+    backoff.ended(connection)
+    ws.close(1000, "Reconnect")
+  }
+  private fun resumeReconnect(resume: () -> Boolean) {
     handler.post {
-      if (stopped || !backoff.resume()) return@post
+      if (stopped || active?.token == failedAuthToken || !resume()) return@post
       handler.removeCallbacks(retryConnect)
       retryConnect.run()
     }

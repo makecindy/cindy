@@ -45,6 +45,7 @@ internal class ChatReconnectBackoff(
     internal var drained = false
     internal var closeCode: Int? = null
     internal var resumeRequested = false
+    internal var ended = false
   }
 
   private var owner: String? = null
@@ -52,9 +53,11 @@ internal class ChatReconnectBackoff(
   private var step = INITIAL_DELAY_MS
   private var waiting = false
   private var resumeNext = false
+  private var networkResumedAt: Long? = null
 
   @Synchronized fun connecting(nextOwner: String): Connection {
-    if (owner != nextOwner || current?.let(::stable) == true) step = INITIAL_DELAY_MS
+    current?.let(::ended)
+    if (owner != nextOwner) reset()
     owner = nextOwner
     waiting = false
     return Connection().also {
@@ -78,11 +81,17 @@ internal class ChatReconnectBackoff(
     if (connection === current) connection.closeCode = code
   }
 
+  @Synchronized fun ended(connection: Connection) {
+    if (connection !== current || connection.ended) return
+    connection.ended = true
+    if (connection.drained && connection.readyAt?.let { now() - it >= STABLE_MS } == true) reset()
+  }
+
   @Synchronized fun disconnected(connection: Connection): Long? {
     if (connection !== current) return null
+    ended(connection)
     current = null
     waiting = true
-    if (stable(connection)) step = INITIAL_DELAY_MS
     val restarting = connection.closeCode == SERVICE_RESTART_CLOSE_CODE
     val base = if (connection.resumeRequested && !restarting) INITIAL_DELAY_MS else step
     val delay = between(base / 2, base)
@@ -104,8 +113,17 @@ internal class ChatReconnectBackoff(
     return true
   }
 
-  private fun stable(connection: Connection) =
-    connection.drained && connection.readyAt?.let { now() - it >= STABLE_MS } == true
+  @Synchronized fun networkAvailable(): Boolean {
+    if (step == INITIAL_DELAY_MS || (!waiting && current == null)) return false
+    if (networkResumedAt?.let { now() - it < NETWORK_RESUME_INTERVAL_MS } == true) return false
+    networkResumedAt = now()
+    return resume()
+  }
+
+  private fun reset() {
+    step = INITIAL_DELAY_MS
+    networkResumedAt = null
+  }
 
   private fun between(min: Long, max: Long) = min + (random() * (max - min)).toLong()
 
@@ -113,6 +131,7 @@ internal class ChatReconnectBackoff(
     const val INITIAL_DELAY_MS = 1_000L
     const val MAX_DELAY_MS = 30_000L
     const val STABLE_MS = 10_000L
+    const val NETWORK_RESUME_INTERVAL_MS = 30_000L
     const val SERVICE_RESTART_CLOSE_CODE = 1012
     const val SERVICE_RESTART_MIN_DELAY_MS = 1_000L
     const val SERVICE_RESTART_MAX_DELAY_MS = 10_000L
