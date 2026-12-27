@@ -340,7 +340,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(json.error.message).toMatch(/local proxy or an SSH tunnel/);
   });
 
-  it('logs size, timing and connection reuse when the upstream drops the connection mid-upload', async () => {
+  it.each([false, true])('logs upstream upload failures safely (debug: %s)', async (debug) => {
     const server = createServer((req) => {
       req.once('data', () => req.socket.destroy());
     });
@@ -350,7 +350,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: `http://127.0.0.1:${port}/base?key=secret-in-query`,
       transformRequest: [],
-      logger: { error: (msg, ctx) => errors.push({ msg, ctx }) },
+      logger: { isDebugEnabled: () => debug, error: (msg, ctx) => errors.push({ msg, ctx }) },
     });
 
     const payload = { model: 'test-model', input: 'x'.repeat(4 * 1024 * 1024) };
@@ -359,6 +359,10 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(result.status).toBe(502);
     expect(JSON.parse(result.text).error.message).toMatch(/^upstream unreachable: /);
     const failure = errors.find((e) => e.msg === 'upstream request failed');
+    if (!debug) {
+      expect(errors).toEqual([{ msg: 'upstream request failed', ctx: { reason: 'request-error' } }]);
+      return;
+    }
     expect(failure?.ctx).toMatchObject({
       upstreamOrigin: `http://127.0.0.1:${port}`,
       bodyBytes: Buffer.byteLength(JSON.stringify(payload)),
@@ -2791,6 +2795,35 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(debugs.find((d) => d.msg.includes('inbound request'))?.ctx?.upstreamBase).toBe(gateway.url);
   });
 
+  it.each([
+    ['limit', false], ['echo', false], ['text', false],
+    ['limit', true], ['echo', true], ['text', true],
+  ] as const)('logs safe default HTTP diagnostics (%s, buffered: %s)', async (kind, buffered) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': kind === 'text' ? 'text/plain; fixture=private' : 'application/json' });
+      res.end(kind === 'text' ? 'private echo' : JSON.stringify({ error: {
+        type: 'private-type', code: 'private-code',
+        message: kind === 'limit' ? 'Invalid input: Maximum of 2048 items allowed in input.' : 'private echo',
+      } }));
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const r = await post(proxy.url, { model: 'codex/gpt-5.5', input: ['private input'] });
+
+    expect(r.status).toBe(400);
+    expect(warns).toEqual([
+      ['anthropic passthrough upstream response rejected', {
+        status: 400, reason: kind === 'limit' ? 'input-item-limit' : 'unknown', inputItemCount: 1,
+      }],
+    ]);
+  });
+
   it('decodes a gzip-encoded non-2xx error body for errorType + debug dump', async () => {
     const errorJson = JSON.stringify({
       error: { message: 'Rate limit reached for gpt-5.5', type: 'rate_limit_error', code: 'rate_limit_exceeded' },
@@ -4320,7 +4353,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(disconnectLogs);
   });
 
-  it('透明重试后的上游 2xx SSE 中断时,立即收口且旧 listener 不误报客户端断开', async () => {
+  it.each([false, true])('透明重试后的上游 2xx SSE 中断时立即收口 (debug: %s)', async (debug) => {
     const errorLogs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
     const infoLogs: string[] = [];
     const observerErrors: string[] = [];
@@ -4341,6 +4374,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       transformRequest: [],
       recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true })],
       logger: {
+        isDebugEnabled: () => debug,
         info: (msg) => infoLogs.push(msg),
         error: (msg, ctx) => errorLogs.push({ msg, ctx }),
       },
@@ -4385,19 +4419,26 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(0);
     const responseFailures = errorLogs.filter((entry) => entry.msg === 'upstream response stream error');
     expect(responseFailures).toHaveLength(1);
-    expect(responseFailures[0].ctx).toMatchObject({
-      status: 200,
-      reason: expect.stringMatching(/^(error|aborted|close)$/),
-      bytes: expect.any(Number),
-      lastChunkBytes: expect.any(Number),
-      lastChunkAt: expect.any(Number),
-    });
-    expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
-    expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
-    expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
-    expect(responseFailures[0].ctx).not.toHaveProperty('body');
-    expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
-    expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    if (debug) {
+      expect(responseFailures[0].ctx).toMatchObject({
+        status: 200,
+        reason: expect.stringMatching(/^(error|aborted|close)$/),
+        bytes: expect.any(Number),
+        lastChunkBytes: expect.any(Number),
+        lastChunkAt: expect.any(Number),
+      });
+      expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
+      expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
+      expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
+      expect(responseFailures[0].ctx).not.toHaveProperty('body');
+      expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
+      expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    } else {
+      expect(errorLogs).toEqual([{
+        msg: 'upstream response stream error',
+        ctx: { reason: expect.stringMatching(/^(error|aborted|close)$/) },
+      }]);
+    }
     expect(observerErrors).toHaveLength(1);
     expect(observerEnds).toBe(0);
   });

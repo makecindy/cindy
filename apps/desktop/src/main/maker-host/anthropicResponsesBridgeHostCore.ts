@@ -40,6 +40,7 @@ import {
   isOwnerBoundaryPendingError,
 } from './owner-boundary-error.js';
 import { describeErrorChain } from '../utils/errorChain.js';
+import { commitRenewedCodexLogin } from './codexRenewedLoginCore.js';
 
 export interface AnthropicResponsesBridgeHostPorts {
   subscriptionRequestAllowsFast: typeof import('./subscription-fast-request-policy.js').subscriptionRequestAllowsFast;
@@ -56,11 +57,10 @@ export interface AnthropicResponsesBridgeHostPorts {
   invalidateCodexAccount: typeof import('./codex-account-auth.desktop.js').invalidateCodexAccount;
   isOpenAiSubscriptionProviderId: typeof import('./codex-account-auth.desktop.js').isOpenAiSubscriptionProviderId;
   recordXaiRateLimitSnapshot: typeof import('../usageBroadcaster.js').recordXaiRateLimitSnapshot;
-  commitRenewedCodexLogin?<T extends { tokens?: { refresh_token?: string } }>(authPath: string, renewedFrom: string, next: T): T | null;
 }
 
 export function createAnthropicResponsesBridgeHost(ports: AnthropicResponsesBridgeHostPorts) {
-const { subscriptionRequestAllowsFast, isXaiSubscriptionProviderId, app, outboundFetch, getGrokAccessToken, peekGrokAccessToken, invalidateXaiBridgeAuth, chatgptAccountIdFromTokens, desktopCodexAuthAdapter, codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSubscriptionProviderId, recordXaiRateLimitSnapshot, commitRenewedCodexLogin } = ports;
+const { subscriptionRequestAllowsFast, isXaiSubscriptionProviderId, app, outboundFetch, getGrokAccessToken, peekGrokAccessToken, invalidateXaiBridgeAuth, chatgptAccountIdFromTokens, desktopCodexAuthAdapter, codexAccountHome, codexAccountState, invalidateCodexAccount, isOpenAiSubscriptionProviderId, recordXaiRateLimitSnapshot } = ports;
 
 
 const zstdCompressAsync = promisify(zstdCompress);
@@ -174,26 +174,8 @@ async function refreshIfNeeded(authPath: string, current: CodexAuthFile): Promis
         id_token: tok.id_token ?? fresh.tokens?.id_token,
       },
     };
-    if (commitRenewedCodexLogin) {
-      result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
-      return;
-    }
-    const beforeWrite = await readAuthFile(authPath);
-    if (beforeWrite === null) {
-      result = fresh;
-      return;
-    }
-    if (beforeWrite.tokens?.refresh_token !== refreshToken) {
-      result = beforeWrite;
-      return;
-    }
-    try {
-      await fsp.writeFile(authPath, JSON.stringify(next, null, 2), { encoding: 'utf-8', mode: 0o600 });
-      try { await fsp.chmod(authPath, 0o600); } catch { }
-    } catch (err) {
-      log.warn('刷新后写回 auth.json 失败(本次仍用新 token,内存生效)', { err: err instanceof Error ? err.message : String(err) });
-    }
-    result = next;
+    result = commitRenewedCodexLogin(authPath, refreshToken, next) ?? {};
+    return;
   });
   const settled = run.catch(() => undefined);
   refreshChains.set(authPath, settled);

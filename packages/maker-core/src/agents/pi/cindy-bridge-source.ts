@@ -5849,6 +5849,66 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
+  function projectToolResultText(message: any, tokenBudget: number) {
+    if (message?.role !== 'toolResult' || !Array.isArray(message.content)) return message;
+    const isText = (block: any) => block?.type === 'text' && typeof block.text === 'string';
+    const originalLength = message.content.reduce((total: number, block: any) =>
+      total + (isText(block) ? block.text.length : 0), 0);
+    if (originalLength * 2 <= tokenBudget) return message;
+
+    const asciiUnitsPerToken = 3;
+    const noticeReserve = 96 * asciiUnitsPerToken;
+    let remaining = tokenBudget * asciiUnitsPerToken;
+    let retained = 0;
+    for (const block of message.content) {
+      if (!isText(block)) continue;
+      for (const character of block.text) {
+        remaining -= character.charCodeAt(0) < 128 ? 1 : 2 * asciiUnitsPerToken * character.length;
+        if (remaining < 0) break;
+        if (remaining >= noticeReserve) retained += character.length;
+      }
+      if (remaining < 0) break;
+    }
+    if (remaining >= 0) return message;
+
+    const content = [];
+    let available = retained;
+    for (const block of message.content) {
+      if (!isText(block)) {
+        content.push(block);
+      } else if (available > 0) {
+        const kept = Math.min(available, block.text.length);
+        content.push(kept === block.text.length ? block : { ...block, text: block.text.slice(0, kept) });
+        available -= kept;
+      }
+    }
+    content.push({ type: 'text', text: '[Tool result truncated: showing text range [0, ' + retained +
+      ') of ' + originalLength + ' UTF-16 code units across text blocks. To retrieve more, query a smaller range, page or subset if supported.]' });
+    return { ...message, content };
+  }
+  function projectToolResults(messages: any[], ctx: any) {
+    const contextWindow = runtimeRequestModel()?.model?.contextWindow ?? ctx?.model?.contextWindow;
+    if (!Number.isSafeInteger(contextWindow) || contextWindow <= 0 || !Array.isArray(messages)) return messages;
+    const tokenBudget = Math.floor(contextWindow / 4);
+    let projected = messages;
+    for (const [index, message] of messages.entries()) {
+      const next = projectToolResultText(message, tokenBudget);
+      if (next === message) continue;
+      if (projected === messages) projected = messages.slice();
+      projected[index] = next;
+    }
+    return projected;
+  }
+  pi.on('context_with_system', (event: any, ctx: any) => {
+    const messages = projectToolResults(event.messages, ctx);
+    if (messages !== event.messages) return { messages };
+  });
+  pi.on('session_before_compact', (event: any, ctx: any) => {
+    const preparation = event.preparation;
+    if (!preparation) return;
+    preparation.messagesToSummarize = projectToolResults(preparation.messagesToSummarize, ctx);
+    preparation.turnPrefixMessages = projectToolResults(preparation.turnPrefixMessages, ctx);
+  });
   pi.on('context', (event: any) => {
     googleThoughtSignatureRepairIds.clear();
     googleMergeRejectedRecovery = false;

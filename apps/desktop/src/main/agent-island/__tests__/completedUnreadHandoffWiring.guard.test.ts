@@ -24,4 +24,14 @@ describe('completed unread handoff wiring', () => {
     expect(legacy).toBeGreaterThan(restored);
     expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
   });
+
+  it('only reads the reply id on the ordinary send path and never throws or blocks it', () => {
+    const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const start = source.indexOf('function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {');
+    const body = source.slice(start, source.indexOf('\n}\n', start));
+    expect(start).toBeGreaterThan(0);
+    expect(body.split('\n')[1]).toBe("  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }");
+    expect(body.match(/noteAskUserFollowUp/g)).toHaveLength(1);
+    expect(body).toContain('const runner = activeStartupAutoResumeRunner;');
+  });
 });

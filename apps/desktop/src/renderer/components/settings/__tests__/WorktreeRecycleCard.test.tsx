@@ -44,6 +44,105 @@ it('collapses paused recycle failures into a summary row, expands details on dem
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
 });
 
+it('clears a paused row and its summary on a maintenance broadcast without refocusing', async () => {
+  const row = { id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', reason: 'integrity', failures: 3 };
+  const list = vi.fn().mockResolvedValueOnce([row]).mockResolvedValue([]);
+  const unsubscribe = vi.fn();
+  let changed: ((payload: { sessionId: string }) => void) | undefined;
+  Object.defineProperty(window, 'electronAPI', {
+    value: {
+      worktreeRecycle: { list, control: vi.fn() },
+      onWorktreeChanged: (callback: NonNullable<typeof changed>) => {
+        changed = callback;
+        return unsubscribe;
+      },
+    },
+    configurable: true,
+  });
+  const view = render(<WorktreeRecycleCard />);
+  await screen.findByText('settings.worktreeRecycle.attentionSummary');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+  expect(screen.getByText('fixture')).toBeTruthy();
+  expect(list).toHaveBeenCalledTimes(1);
+
+  await act(async () => { changed?.({ sessionId: '' }); });
+  expect(screen.queryByText('fixture')).toBeNull();
+  expect(screen.queryByText('settings.worktreeRecycle.attentionSummary')).toBeNull();
+  expect(list).toHaveBeenCalledTimes(2);
+  view.unmount();
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+});
+
+it.each(['retry', 'keep', 'retryAll'])('keeps %s disabled until the post-control read replaces stale rows', async (action) => {
+  const row = { id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', reason: 'integrity', failures: 3 };
+  const pending = Promise.withResolvers<never[]>();
+  const list = vi.fn().mockResolvedValueOnce([row]).mockReturnValue(pending.promise);
+  const onWorktreeChanged = vi.fn((_callback: (payload: { sessionId: string }) => void) => vi.fn());
+  const control = vi.fn(async () => { onWorktreeChanged.mock.calls[0][0]({ sessionId: '' }); });
+  Object.defineProperty(window, 'electronAPI', {
+    value: { worktreeRecycle: { list, control }, onWorktreeChanged },
+    configurable: true,
+  });
+  render(<WorktreeRecycleCard />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+  const button = screen.getByRole('button', { name: `settings.worktreeRecycle.${action}` });
+  await act(async () => { fireEvent.click(button); });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(button.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(button);
+  expect(control).toHaveBeenCalledTimes(1);
+  await act(async () => { pending.resolve([]); });
+  expect(screen.queryByText('fixture')).toBeNull();
+  expect(list).toHaveBeenCalledTimes(2);
+});
+
+it('waits for the queued retry refresh when a maintenance read is already running', async () => {
+  const row = { id: 'resource', generation: 'g1', name: 'fixture', path: '/fixture', state: 'paused', reason: 'integrity', failures: 3 };
+  const maintenance = Promise.withResolvers<typeof row[]>();
+  const retry = Promise.withResolvers<never[]>();
+  const list = vi.fn().mockResolvedValueOnce([row]).mockReturnValueOnce(maintenance.promise).mockReturnValue(retry.promise);
+  const onWorktreeChanged = vi.fn((_callback: (payload: { sessionId: string }) => void) => vi.fn());
+  const control = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(window, 'electronAPI', {
+    value: { worktreeRecycle: { list, control }, onWorktreeChanged },
+    configurable: true,
+  });
+  render(<WorktreeRecycleCard />);
+  fireEvent.click(await screen.findByRole('button', { name: 'settings.worktreeRecycle.showDetails' }));
+  const button = screen.getByRole('button', { name: 'settings.worktreeRecycle.retry' });
+  await act(async () => {
+    onWorktreeChanged.mock.calls[0][0]({ sessionId: '' });
+    fireEvent.click(button);
+  });
+  expect(list).toHaveBeenCalledTimes(2);
+  await act(async () => { maintenance.resolve([row]); });
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(button.hasAttribute('disabled')).toBe(true);
+  await act(async () => { retry.resolve([]); });
+  expect(screen.queryByText('fixture')).toBeNull();
+});
+
+it('coalesces worktree changes during a read without reloading the remote ledger', async () => {
+  const initial = Promise.withResolvers<never[]>();
+  const list = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue([]);
+  const ledgerList = vi.fn().mockResolvedValue({ records: [], storageReadable: true });
+  const onWorktreeChanged = vi.fn((_callback: (payload: { sessionId: string }) => void) => vi.fn());
+  Object.defineProperty(window, 'electronAPI', {
+    value: { worktreeRecycle: { list, control: vi.fn() }, remotePrecreatedWorktreeLedger: { list: ledgerList }, onWorktreeChanged },
+    configurable: true,
+  });
+  render(<WorktreeRecycleCard />);
+  const changed = onWorktreeChanged.mock.calls[0][0];
+  await act(async () => {
+    changed({ sessionId: 'session' });
+    changed({ sessionId: '' });
+    expect(list).toHaveBeenCalledTimes(1);
+    initial.resolve([]);
+  });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(ledgerList).toHaveBeenCalledTimes(1);
+});
+
 it('hides passive background recycle states (retrying / reference-wait), surfaces waiting changed rows, and supports batch retryAll', async () => {
   const list = vi.fn()
     .mockResolvedValueOnce([

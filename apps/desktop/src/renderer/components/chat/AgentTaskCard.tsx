@@ -328,7 +328,10 @@ export const AgentTaskCard = memo(function AgentTaskCard({
   const title = compactText(
     formatAgentTaskTitle(provider, (isWorkflow ? update?.workflowName : undefined) ??
       update?.title ??
-      readInputString(toolCall?.toolInput, ['description', 'task', 'name']) ??
+      readInputString(
+        toolCall?.toolInput,
+        provider === 'acp' ? ['name', 'description', 'task'] : ['description', 'task', 'name'],
+      ) ??
       readInputString(toolCall?.toolInput, ['prompt'])),
     96,
   ) ?? t(isWorkflow ? 'chat.agentTask.provider.workflow' : 'chat.agentTask.emptyTitle');

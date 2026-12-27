@@ -141,6 +141,7 @@ import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import { createLogger } from '../logger';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { markStartupMilestone } from '../startupTimeline';
 import { onQuit } from '../lifecycle';
 import { captureMemberPolicy, pendingMemberConfirmation, settlePublishedMemberPolicy } from './memberWriteFence.js';
@@ -190,6 +191,7 @@ import {
   setOrdinaryPeerLinkAcceptedListener,
   setRemoteInvokeBusyChangedListener,
   dropAllControllers,
+  disconnectController,
   dropControllersBeforeRevocation,
   getTrackedControllerIds,
   isControllerLinkBeforeRevocation,
@@ -1270,9 +1272,11 @@ export interface DeviceLinkServiceOptions {
   taskActivity?: {
     getLocalTaskActivitySnapshots(): AgentIslandSessionSnapshot[];
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
+    getPhoneTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
     setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
+    restoredAwaitingQuestionTasks?(): StartupInterruptedActivity['tasks'];
   };
   readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
   isDesktopFocused?: () => boolean;
@@ -1761,8 +1765,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
       || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
     const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
-    const startup = remoteControlEnabled ? startupReader?.cached() : undefined;
-    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], {
+    const cached = remoteControlEnabled ? startupReader?.cached() : undefined;
+    const restored = remoteControlEnabled ? island.restoredAwaitingQuestionTasks?.() ?? [] : [];
+    const startup = restored.length ? { ...cached, awaitingAnswer: [...cached?.awaitingAnswer ?? [], ...restored] } : cached;
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getPhoneTaskOverview() : [], {
       interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
     });
     const key = JSON.stringify([baseUrl, userId, body]);
@@ -2005,6 +2011,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onPeerSendProgress((peer) => {
     linkedShareUpgrade?.notePeerDrained(peer);
   });
+  routedClient.onPeerAckAdvanced((peer) => responsivenessTracker?.notePeerSendProgress(peer));
   routedClient.onPeerStreamAccepted((peer) => {
     if (parseProviderSharePeer(peer)?.role === 'host' && !sessionLinks.ownsOutbound(peer)
       && linkedProviderShareSessionSocket(peer) != null) {
@@ -2180,6 +2187,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   if (responsivenessProbeTimer) clearInterval(responsivenessProbeTimer);
   responsivenessProbeTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-probe');
     responsivenessTracker?.probeTick();
   }, RESPONSIVENESS_PROBE_TICK_MS);
   responsivenessProbeTimer.unref();
@@ -2744,7 +2752,11 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     link: routedClient, teardown: () => teardownActiveLink(true), retireDirect: retireDesktopDirectRuntime,
     stopped: () => linkTornDown && !daemonEdgeState?.connected,
   });
-  bindSharedTaskCommands(sharedWiring.run, () => sharedWiring?.allowed() === true && isDeviceLinkStandby());
+  bindSharedTaskCommands(
+    sharedWiring.run,
+    () => sharedWiring?.allowed() === true && isDeviceLinkStandby(),
+    () => sharedWiring?.hasWriter() === true,
+  );
   if (sharedWiring.allowed() || isHostClientMode()) {
     unsubscribeStableSession = onAppSessionStable(() => syncWithAuthState(authManager.getAuthState().isAuthenticated));
     unsubscribeAuthState = authManager.onAuthStateChange((state) => syncWithAuthState(state.isAuthenticated));
@@ -3367,6 +3379,10 @@ export function disconnectAllControllers(): void {
   if (client) dropAllControllers(client, 'user');
 }
 
+export function disconnectOneController(deviceId: string): void {
+  if (client) disconnectController(client, deviceId);
+}
+
 export async function revokeController(deviceId: string): Promise<void | string> {
   desktopWolService.cancelPendingPowerActions({ controllerDeviceId: deviceId });
   invalidatePluginOauth(deviceId);
@@ -3430,6 +3446,7 @@ let busyTimer: ReturnType<typeof setInterval> | null = null;
 function startBusyReporting(): void {
   if (busyTimer) return;
   busyTimer = setInterval(() => {
+    markMainLoopOperation('timer:device-link-busy');
     const latestSettings = readDeviceLinkSettings();
     pollExternalKeepAwakeChange(latestSettings);
     syncSettingsToRemoteDaemon();
@@ -4291,7 +4308,7 @@ export async function remoteSubscribe(
       if (sentHandshake !== acceptedHandshakeByPeer.get(deviceId)) {
         throw new DeviceLinkError('LINK_NOT_OPEN', 'subscription denial predates the current handshake');
       }
-      noteRemoteAccessRevoked(deviceId);
+      if (!revokedByRemote.has(deviceId)) noteRemoteAccessRevoked(deviceId);
     }
     return result;
   };

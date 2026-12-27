@@ -2310,6 +2310,61 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('clears stale subscriptionReservePercent on reconnect after own-computer reserve is removed', async () => {
+    const hostInputs: HostedStartInput[] = [];
+    const makeHost = () => createRemoteAgentHost({
+      readLimits: () => DEFAULT_REMOTE_AGENT_LIMITS,
+      isAgentAvailable: () => true,
+      startHosted: async (input) => {
+        hostInputs.push(input);
+        return fakeHostedAgent(input);
+      },
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: hostRoot,
+    });
+    const firstHost = makeHost();
+    const secondHost = makeHost();
+    let currentHost = firstHost;
+    let released = false;
+    let reservePercent: number | undefined = 15;
+    const reserveSpy = vi.spyOn(modelGroupBindings, 'readModelGroupReserveForDispatch')
+      .mockImplementation(async (sessionId) => (sessionId === 'reserve-reconnect-session' ? reservePercent : undefined));
+    const log = {
+      trace() {},
+      debug() {},
+      info(message: string) { if (message.includes('released by the other computer')) released = true; },
+      warn() {},
+      error() {},
+      fatal() {},
+      child() { return this; },
+    };
+    const start = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await makeDeps(currentHost).invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      ghostRosterPrompt: () => '', captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: log,
+    });
+    const handle = await start({ agentKind: 'codex', deviceId: 'agent-computer', options: {
+      sessionId: 'reserve-reconnect-session', workingDir: project, model: 'gpt-6.2-sol', providerId: 'openai',
+    } });
+    try {
+      expect(hostInputs).toHaveLength(1);
+      expect(hostInputs[0]!.options.subscriptionReservePercent).toBe(15);
+
+      await firstHost.dispose();
+      await vi.waitFor(() => expect(released).toBe(true), { timeout: 5_000, interval: 10 });
+      currentHost = secondHost;
+
+      reservePercent = undefined;
+      await handle.send({ type: 'user', content: 'after reserve cleared' });
+      expect(hostInputs).toHaveLength(2);
+      expect(hostInputs[1]!.options.subscriptionReservePercent).toBeUndefined();
+    } finally {
+      reserveSpy.mockRestore();
+      await handle.close({ reason: 'navigation' });
+      await firstHost.dispose();
+      await secondHost.dispose();
+    }
+  });
+
   it('prepares the ordinary MCP bridge for V2 teammates on another computer', async () => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -2568,6 +2623,7 @@ describe('a plugin engine of another computer', () => {
     failStart?: () => never;
     start?: () => Promise<AgentSessionHandle>;
     decorate?: (handle: AgentSessionHandle) => AgentSessionHandle;
+    assertBudget?: (providerId: string, controller: string) => void;
   } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
@@ -2579,6 +2635,7 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.assertBudget ? { assertBudget: options.assertBudget } : {}),
           ...(options.hostToolsOnly !== undefined ? {
             supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
           } : {}),
@@ -2786,6 +2843,35 @@ describe('a plugin engine of another computer', () => {
       await expect(handle.compactSession!()).rejects.toMatchObject({
         code: 'UNSUPPORTED_CAPABILITY', capability: 'manualCompact',
       });
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
+  it('checks the current offering and budget before a remote ACP compact', async () => {
+    let offered = true;
+    let budgetError: Error | undefined;
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const { host } = createPluginEngineHost({
+      offered: () => offered,
+      assertBudget: () => { if (budgetError) throw budgetError; },
+      decorate: handle => ({ ...handle, compactSession: compact }),
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = false;
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = true;
+      budgetError = new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] member budget paused');
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED/);
+      expect(compact).toHaveBeenCalledTimes(1);
     } finally {
       await handle?.close();
       await host.dispose();

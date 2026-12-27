@@ -769,6 +769,7 @@ export async function uploadMobileAttachmentFromFile(
       if (!path || (attemptDirectEncryptedPeer && path === 'direct') || !peerStreamTransport(options.deviceId!)
         || !canAttemptMobilePeerUpload(options.deviceId!, candidate.size)
         || !canUploadEncryptedMobileMedia(options.deviceId)) throw cloudFailure;
+      restartProgress();
       const attachment = await uploadBySession(false);
       if (attachment) return attachment;
       throw cloudFailure;
@@ -834,7 +835,8 @@ export async function uploadMobileAttachmentFromFile(
       prepared();
       const peerRef = await tryMobilePeerUpload(options.deviceId!, snapshot.uri, {
         size: candidate.size, sha256, mimeType: candidate.mimeType, originalName: candidate.name,
-      }, options.signal, reportProgress);
+      }, options.signal, reportProgress, { assertCurrent: assertDirectEncryptedCurrent });
+      assertDirectEncryptedCurrent();
       if (peerRef) {
         const attachment = buildMobileUploadedAttachment({ ...candidate, sha256, peerRef, id: options.id });
         if (!attachment) throw new Error(i18n.t('composer.upload.noFileRead'));

@@ -67,6 +67,8 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { SectionCollapse } from '@/features/cc-agent/sidebar/SectionCollapse';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '@/features/cc-agent/sidebar/SidebarScrollAnchor';
+import { RailPanelBody, RailPanelHead, RailPanelShell } from '@/features/cc-agent/sidebar/RailPanelShell';
+import { railPanelStore } from '@/features/cc-agent/sidebar/railPanelStore';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/features/cc-agent/sidebar/listRowStyle';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -169,6 +171,10 @@ import {
 } from './botStore';
 
 const log = createLogger('TeammatesSection');
+const readTeammatesRailAnchor = () => {
+  const { openSection, anchor } = railPanelStore.getSnapshot();
+  return openSection === 'teammates' ? anchor : null;
+};
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
 
 const HEADER_HOVER_ACTION_CLASS = cn(
@@ -348,7 +354,8 @@ function botAvatarUrl(bot: BotProfile | RemoteBot): string | null {
   return typeof candidate === 'string' ? candidate : null;
 }
 
-export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
+export function TeammatesSection({ railCollapsed = false, onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask, scrollAnchor }: {
+  railCollapsed?: boolean;
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
   inboxNow?: number;
   onTaskAction?: BotNestedTaskAction;
@@ -358,7 +365,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, key: locationKey } = useLocation();
+  const railAnchor = useSyncExternalStore(railPanelStore.subscribe, readTeammatesRailAnchor);
+  useEffect(() => {
+    if (readTeammatesRailAnchor()) railPanelStore.closeAll();
+  }, [locationKey]);
   const { dataOwnerId } = useAuth();
   const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string>();
   const [locallyHiddenGroupsOwner, setLocallyHiddenGroupsOwner] = useState<string>();
@@ -493,6 +504,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
   const [archiveBusy, setArchiveBusy] = useState(false);
   const archiveBusyRef = useRef(false);
   const [archiveError, setArchiveError] = useState('');
+  useEffect(() => {
+    if (archiveError && railCollapsed) toast.error(archiveError);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [archiveError]);
   const [duplicatingBotId, setDuplicatingBotId] = useState<string | null>(null);
   const duplicatingRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<{
@@ -736,7 +751,16 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         return;
       }
 
-      const row = Array.from(document.querySelectorAll<HTMLElement>('[data-bot-group-id]'))
+      const railPanel = readTeammatesRailAnchor()
+        ? document.querySelector<HTMLElement>('[data-rail-panel-level="1"]')
+        : null;
+      if (railCollapsed && !railPanel) {
+        pendingArchiveFocusRef.current = null;
+        document.querySelector<HTMLElement>('[data-rail-panel-trigger="teammates"]')?.focus();
+        return;
+      }
+
+      const row = Array.from((railPanel ?? document).querySelectorAll<HTMLElement>('[data-bot-group-id]'))
         .find(element => element.dataset.botGroupId === pending.groupId);
       const rowIsVisible = visibleGroups.some(group => group.id === pending.groupId);
       if (row && rowIsVisible) {
@@ -747,7 +771,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
 
       if (pending.archived) {
         pendingArchiveFocusRef.current = null;
-        const target = sidebarRef.current?.querySelector<HTMLButtonElement>('button');
+        const target = (railPanel ?? sidebarRef.current)?.querySelector<HTMLButtonElement>('button');
         target?.focus();
         return;
       }
@@ -760,7 +784,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [groups, visibleGroups]);
+  }, [groups, visibleGroups, railCollapsed]);
   const visibleChats = [
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
       pinned: 'deviceId' in bot ? bot.pinned === true : Boolean(bot.pinnedAt),
@@ -1689,6 +1713,389 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       ].join(' · ')
     : '';
 
+  const rosterLoading = !profilesLoaded && profileLoadState === 'pending' ? (
+    <div role="status" className="flex items-center gap-2 px-3 py-3 text-12 text-[var(--text-secondary)]">
+      <Spinner size={14} />
+      {t('ccAgent.common.loading')}
+    </div>
+  ) : null;
+
+  const renderChatRow = (entry: (typeof visibleChats)[number]) => {
+    if (entry.kind === 'group') return renderGroupRow(entry.group);
+    if (entry.kind === 'cindy') {
+      if (!currentCindy) return null;
+      const bot = currentCindy.bot;
+      const local = 'deviceId' in bot ? null : bot;
+      const selected = Boolean(routeCindy);
+      const activity = local ? botRunningActivity(local) : undefined;
+      const remoteRunning = 'deviceId' in bot && bot.online
+        && (bot.generation || bot.teammateActivity?.phase === 'running');
+      const otherRunning = cindyStatus === 'running' && !activity
+        && !remoteRunning
+        ? cindyOptions.find(option => option.key !== currentCindy.key && statusForBot(option.bot) === 'running')
+        : undefined;
+      const otherBot = otherRunning?.bot;
+      const otherActivity = otherBot && !('deviceId' in otherBot) ? botRunningActivity(otherBot) : undefined;
+      const otherGeneration = otherBot && 'deviceId' in otherBot ? otherBot.generation : undefined;
+      const cindyNestedSummary = nestedTasksByPartner.get('cindy-devices');
+      const cindyTimestampNode = (
+        <BotRelativeTimestamp
+          timestampAt={local ? local.lastMessageAt : 'activityAt' in bot ? bot.activityAt : 0}
+          working={Boolean(local && activity)}
+        />
+      );
+      const subtitleText = cindyStatus === 'awaiting' ? t('bots.avatarStatus.awaiting') : activity ? <BotGenerationLabel sessionId={activity.sessionId} phase={activity.workingPhase} startedAt={activity.startedAtMs} />
+        : 'deviceId' in bot && remoteRunning ? <BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} />
+        : otherRunning && otherBot ? <>{otherRunning.label}{' · '}<BotGenerationLabel
+            sessionId={otherActivity?.sessionId ?? ('deviceId' in otherBot ? otherBot.sessionId ?? undefined : undefined)}
+            phase={otherActivity?.workingPhase ?? otherGeneration?.phase}
+            startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
+            remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
+          /></>
+        : botListSubtitleText(bot, t('bots.list.startChat'));
+      const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
+      const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
+      const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
+      const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
+      const cindyCatState = resolveCompanionCatState({
+        status: companionCatTaskStatus(cindyOwnStatus, cindyNestedSummary, taskStatusOptions),
+        hasPendingChoice: bot.hasPendingChoice,
+        activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
+        workingPhase:
+          activity?.workingPhase ??
+          otherActivity?.workingPhase ??
+          ('deviceId' in bot ? bot.generation?.phase : undefined) ??
+          otherGeneration?.phase,
+        online: !('deviceId' in bot) || bot.online,
+        voiceActive: isCompanionVoiceActive(voiceActiveIds, cindySessionId, bot.id),
+        typingActive: isCompanionTypingActive(typingActiveIds, cindySessionId),
+      });
+      const cindyRowActive = selected && !hasActiveNestedTask('cindy-devices', selected);
+      const cindyIdentity = {
+        id: bot.id,
+        name: bot.name,
+        templateId: bot.templateId,
+        deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
+        deviceName: 'deviceId' in bot ? bot.deviceName : undefined,
+        sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
+        avatar: bot.avatar,
+        avatarColor: bot.avatarColor,
+      };
+      const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
+      return (
+        <div key="cindy-devices" className="min-w-0">
+          <CindyDeviceRow current={currentCindy} options={cindyOptions}
+            status={cindyRowStatus}
+            catState={cindyCatState}
+            selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
+            timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampNode)}
+            trailingAction={renderNestedToggle('cindy-devices')}
+            onIntent={() => {
+              if (local) preloadLocalBotIntent(local, selected);
+              else preloadRemoteBotIntent(selected);
+            }}
+            onPointerDown={(event) => {
+              if (local) prefetchLocalBotOnPointerDown(event, local, selected);
+              else if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, selected);
+            }}
+            onOpen={(event) => {
+              if (event && isSidebarNewWindowActivation(event)) {
+                openPartnerInNewWindow(currentCindy.route, bot, 'cindy-devices');
+                return;
+              }
+              if (local) {
+                openLocalBot(local);
+              } else {
+                resetPartnerGlanceToOverview(cindyIdentity.sessionId);
+                navigate(acknowledgedPartnerRoute(currentCindy.route, bot, 'cindy-devices'));
+              }
+            }}
+            onSelect={(option) => {
+              if ('deviceId' in option.bot) {
+                resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
+                navigate(acknowledgedPartnerRoute(option.route, option.bot, 'cindy-devices'));
+              } else {
+                openLocalBot(option.bot);
+              }
+            }}
+            onContextMenu={local ? event => {
+              event.preventDefault(); event.stopPropagation();
+              openContextMenu('bot', local.id, event.currentTarget, event.clientX, event.clientY);
+            } : 'deviceId' in bot ? remoteBotMenuProps(bot).onContextMenu : undefined}
+            onKeyDown={local ? event => {
+              if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+              event.preventDefault();
+              const rect = event.currentTarget.getBoundingClientRect();
+              openContextMenu('bot', local.id, event.currentTarget, rect.left + 10, rect.bottom);
+            } : 'deviceId' in bot ? remoteBotMenuProps(bot).onKeyDown : undefined}
+          />
+          {renderNestedTasks(
+            'cindy-devices',
+            cindyIdentity,
+            cindyDirect.to,
+            selected,
+            'state' in cindyDirect ? cindyDirect.state : undefined,
+          )}
+        </div>
+      );
+    }
+    const bot = entry.bot;
+    const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
+    if ('deviceId' in bot) {
+      const selected = bot.id === botId && bot.deviceId === deviceId;
+      const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
+      const status = statusForBot(bot);
+      const showRunning = status !== 'awaiting' && bot.online
+        && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
+      const remoteKey = remoteBotKey(bot);
+      const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
+      const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions);
+      const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
+      const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
+      const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
+      const remoteSubtitleText = status === 'awaiting'
+        ? t('bots.avatarStatus.awaiting')
+        : showRunning
+          ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
+          : botListSubtitleText(bot, t('bots.list.startChat'));
+      const remoteIdentity = {
+        id: bot.id,
+        name: bot.name,
+        templateId: bot.templateId,
+        deviceId: bot.deviceId,
+        deviceName: bot.deviceName,
+        sessionId: bot.sessionId ?? null,
+        avatar: bot.avatar,
+        avatarColor: bot.avatarColor,
+      };
+      const remoteHasNested = Boolean(remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0);
+      return (
+        <div key={remoteKey} className="min-w-0">
+          <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
+            <button type="button" aria-current={remoteRowActive ? 'page' : undefined}
+              {...companionDragProps(chatRoute(entry), bot.name)}
+              {...remoteBotMenuProps(bot)}
+              onMouseEnter={() => preloadRemoteBotIntent(selected)}
+              onFocus={() => preloadRemoteBotIntent(selected)}
+              onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
+              onMouseDown={preventMiddleClickAutoscroll}
+              onClick={(event) => {
+                const route = chatRoute(entry);
+                if (!route) return;
+                if (isSidebarNewWindowActivation(event)) {
+                  event.preventDefault();
+                  openPartnerInNewWindow(route, bot, remoteKey);
+                  return;
+                }
+                resetPartnerGlanceToOverview(remoteIdentity.sessionId);
+                navigate(acknowledgedPartnerRoute(route, bot, remoteKey));
+              }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const route = chatRoute(entry);
+                if (route) openPartnerInNewWindow(route, bot, remoteKey);
+              }}
+              className={cn(
+                'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+                SIDEBAR_LIST_ROW_HEIGHT_CLASS,
+              )}>
+              <span className="relative flex shrink-0">
+                <TeammateAvatar
+                  {...avatarPropsForBot(bot, {
+                    livePriority: selected ? 'high' : 'normal',
+                    sidebarPresenceKey: companionPresenceKey(bot.id, bot.deviceId),
+                    liveState: resolveCompanionCatState({
+                      status: companionCatTaskStatus(status, remoteNestedSummary, taskStatusOptions),
+                      hasPendingChoice: bot.hasPendingChoice,
+                      activity: bot.teammateActivity,
+                      workingPhase: bot.generation?.phase,
+                      online: bot.online,
+                      voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
+                      typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
+                    }),
+                    interactive: true,
+                  })}
+                  size="row"
+                />
+              </span>
+              <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
+                <span className="flex min-w-0 items-baseline gap-2">
+                  {bot.pinned && <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0 text-[var(--sidebar-list-muted)]" />}
+                  <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
+                  <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
+                </span>
+                <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', remoteMutedClass)}>{renderNestedWorkingBadge(remoteKey, remoteTimestampNode)}</span>
+                <span
+                  className={cn('min-w-0 truncate text-12 leading-4', !showRunning && remoteMutedClass)}
+                  title={typeof remoteSubtitleText === 'string' ? remoteSubtitleText : undefined}
+                >
+                  {remoteSubtitleText}
+                </span>
+                <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
+                  <TeammateRowStatus status={remoteRowStatus} inline />
+                </span>
+              </span>
+            </button>
+            {remoteHasNested ? (
+              <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
+            ) : null}
+          </div>
+          {renderNestedTasks(
+            remoteKey,
+            remoteIdentity,
+            chatRoute(entry),
+            selected,
+          )}
+        </div>
+      );
+    }
+    const selected = !deviceId && bot.id === botId;
+    const unread = unreadByBotId[bot.id] ?? 0;
+    const activity = botRunningActivity(bot);
+    const typing = Boolean(activity);
+    const status = statusForBot(bot);
+    const showRunning = typing && status !== 'awaiting';
+    const localRowKey = `local:${bot.id}`;
+    const localNestedSummary = nestedTasksByPartner.get(localRowKey);
+    const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary, 'bot', taskStatusOptions);
+    const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
+    const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
+      ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
+      : botListSubtitleText(bot, t('bots.list.startChat'));
+    const timestamp = (
+      <BotRelativeTimestamp timestampAt={bot.lastMessageAt} working={typing} />
+    );
+    const mutedClass = localRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
+    const localName = botRosterLabel(bot, bots);
+    const localIdentity = {
+      id: bot.id,
+      name: localName,
+      templateId: bot.templateId,
+      sessionId: canonicalBotSessionId(bot) ?? null,
+      avatar: bot.avatar,
+      avatarColor: bot.avatarColor,
+    };
+    const localDirect = botOpenRoute(bot);
+    const localHasNested = Boolean(localNestedSummary && localNestedSummary.sidebarTasks.length > 0);
+    return (
+      <div key={bot.id} className="min-w-0">
+      <div
+        className={cn(
+          'group relative flex w-full min-w-0 items-center rounded-lg transition-colors',
+          localRowActive
+            ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
+            : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
+        )}
+      >
+        <button
+          type="button"
+          {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
+          onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
+          onFocus={() => preloadLocalBotIntent(bot, selected)}
+          onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
+          onMouseDown={preventMiddleClickAutoscroll}
+          onClick={(event) => {
+            if (isSidebarNewWindowActivation(event)) {
+              event.preventDefault();
+              openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
+              return;
+            }
+            openLocalBot(bot);
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            event.stopPropagation();
+            openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
+          }}
+          aria-current={localRowActive ? 'page' : undefined}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            openContextMenu('bot', bot.id, event.currentTarget, event.clientX, event.clientY);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) {
+              return;
+            }
+            event.preventDefault();
+            const rect = event.currentTarget.getBoundingClientRect();
+            openContextMenu('bot', bot.id, event.currentTarget, rect.left + 10, rect.bottom);
+          }}
+          className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
+        >
+          <span className="relative flex shrink-0">
+            <TeammateAvatar
+              {...avatarPropsForBot(bot, {
+                livePriority: selected ? 'high' : 'normal',
+                sidebarPresenceKey: companionPresenceKey(bot.id),
+                liveState: resolveCompanionCatState({
+                  status: companionCatTaskStatus(status, localNestedSummary, taskStatusOptions),
+                  hasPendingChoice: bot.hasPendingChoice,
+                  activity,
+                  voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
+                  typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
+                }),
+                interactive: true,
+              })}
+              size="row"
+            />
+          </span>
+          <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
+            <span className="flex min-w-0 items-baseline gap-2">
+              {bot.pinnedAt ? (
+                <Pin
+                  size={11}
+                  aria-label={t('bots.list.pinned')}
+                  className="shrink-0 text-[var(--sidebar-list-muted)]"
+                />
+              ) : null}
+              <span
+                className={cn(
+                  'min-w-0 flex-1 truncate text-14 leading-5',
+                  unread > 0 ? 'font-medium' : 'font-normal',
+                )}
+                title={localName}
+              >
+                {localName}
+              </span>
+              {!typing && <BotConnectionStatus inline className={mutedClass} />}
+            </span>
+            <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{renderNestedWorkingBadge(localRowKey, timestamp)}</span>
+            <span
+              className={cn(
+                'min-w-0 truncate text-12 leading-4',
+                !showRunning && mutedClass,
+              )}
+              title={typeof subtitleText === 'string' ? subtitleText : undefined}
+            >
+              {showRunning ? <TeammateRunningPreview>{subtitleText}</TeammateRunningPreview> : subtitleText}
+            </span>
+            <span className={cn('flex min-h-4 items-center justify-end gap-1', localHasNested && 'pr-5')}>
+              {duplicatingBotId === bot.id ? (
+                <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
+              ) : null}
+              <TeammateRowStatus status={localRowStatus} inline />
+            </span>
+          </span>
+        </button>
+        {localHasNested ? (
+          <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
+        ) : null}
+      </div>
+      {renderNestedTasks(
+        localRowKey,
+        localIdentity,
+        localDirect.to,
+        selected,
+        localDirect.state,
+      )}
+    </div>
+    );
+  };
+
   return (
     <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
       <SidebarScrollAnchorProbe tracker={scrollAnchor} />
@@ -2072,18 +2479,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         <div className="pr-0 pl-3">{renderHiddenSection()}</div>
       ) : null}
 
-      {!profilesLoaded && profileLoadState === 'pending' ? (
-        <div role="status" className="flex items-center gap-2 px-3 py-3 text-12 text-[var(--text-secondary)]">
-          <Spinner size={14} />
-          {t('ccAgent.common.loading')}
-        </div>
-      ) : null}
+      {rosterLoading}
 
       {profileLoadState === 'error' ? (
         <div className="pt-1 pr-0 pl-3"><BotRosterLoadError /></div>
       ) : null}
 
-      {archiveError && <p role="alert" className="mb-2 pt-1 pr-2.5 pl-[22px] text-12 text-[var(--error-fg)]">{archiveError}</p>}
+      {archiveError && !railCollapsed && <p role="alert" className="mb-2 pt-1 pr-2.5 pl-[22px] text-12 text-[var(--error-fg)]">{archiveError}</p>}
 
       <SectionCollapse collapsed={showIconStrip || (collapsed && attentionChats.length === 0)}>
       <div className="flex flex-col pt-1 pr-0 pl-3">
@@ -2097,381 +2499,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
           ) : null
         ) : (
           <div className="flex flex-col gap-0.5">
-            {displayedChats.map(entry => {
-              if (entry.kind === 'group') return renderGroupRow(entry.group);
-              if (entry.kind === 'cindy') {
-                if (!currentCindy) return null;
-                const bot = currentCindy.bot;
-                const local = 'deviceId' in bot ? null : bot;
-                const selected = Boolean(routeCindy);
-                const activity = local ? botRunningActivity(local) : undefined;
-                const remoteRunning = 'deviceId' in bot && bot.online
-                  && (bot.generation || bot.teammateActivity?.phase === 'running');
-                const otherRunning = cindyStatus === 'running' && !activity
-                  && !remoteRunning
-                  ? cindyOptions.find(option => option.key !== currentCindy.key && statusForBot(option.bot) === 'running')
-                  : undefined;
-                const otherBot = otherRunning?.bot;
-                const otherActivity = otherBot && !('deviceId' in otherBot) ? botRunningActivity(otherBot) : undefined;
-                const otherGeneration = otherBot && 'deviceId' in otherBot ? otherBot.generation : undefined;
-                const cindyNestedSummary = nestedTasksByPartner.get('cindy-devices');
-                const cindyTimestampNode = (
-                  <BotRelativeTimestamp
-                    timestampAt={local ? local.lastMessageAt : 'activityAt' in bot ? bot.activityAt : 0}
-                    working={Boolean(local && activity)}
-                  />
-                );
-                const subtitleText = cindyStatus === 'awaiting' ? t('bots.avatarStatus.awaiting') : activity ? <BotGenerationLabel sessionId={activity.sessionId} phase={activity.workingPhase} startedAt={activity.startedAtMs} />
-                  : 'deviceId' in bot && remoteRunning ? <BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} />
-                  : otherRunning && otherBot ? <>{otherRunning.label}{' · '}<BotGenerationLabel
-                      sessionId={otherActivity?.sessionId ?? ('deviceId' in otherBot ? otherBot.sessionId ?? undefined : undefined)}
-                      phase={otherActivity?.workingPhase ?? otherGeneration?.phase}
-                      startedAt={otherActivity?.startedAtMs ?? otherGeneration?.startedAt}
-                      remote={'deviceId' in otherBot ? { deviceId: otherBot.deviceId, botId: otherBot.id } : undefined}
-                    /></>
-                  : botListSubtitleText(bot, t('bots.list.startChat'));
-                const cindyOwnStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
-                const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
-                const cindyRowStatus = mergeTeammateTaskStatus(cindyOwnStatus, cindyNestedSummary, 'bot', taskStatusOptions);
-                const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
-                const cindyCatState = resolveCompanionCatState({
-                  status: companionCatTaskStatus(cindyOwnStatus, cindyNestedSummary, taskStatusOptions),
-                  hasPendingChoice: bot.hasPendingChoice,
-                  activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
-                  workingPhase:
-                    activity?.workingPhase ??
-                    otherActivity?.workingPhase ??
-                    ('deviceId' in bot ? bot.generation?.phase : undefined) ??
-                    otherGeneration?.phase,
-                  online: !('deviceId' in bot) || bot.online,
-                  voiceActive: isCompanionVoiceActive(voiceActiveIds, cindySessionId, bot.id),
-                  typingActive: isCompanionTypingActive(typingActiveIds, cindySessionId),
-                });
-                const cindyRowActive = selected && !hasActiveNestedTask('cindy-devices', selected);
-                const cindyIdentity = {
-                  id: bot.id,
-                  name: bot.name,
-                  templateId: bot.templateId,
-                  deviceId: 'deviceId' in bot ? bot.deviceId : undefined,
-                  deviceName: 'deviceId' in bot ? bot.deviceName : undefined,
-                  sessionId: 'deviceId' in bot ? bot.sessionId : canonicalBotSessionId(bot) ?? null,
-                  avatar: bot.avatar,
-                  avatarColor: bot.avatarColor,
-                };
-                const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
-                return (
-                  <div key="cindy-devices" className="min-w-0">
-                    <CindyDeviceRow current={currentCindy} options={cindyOptions}
-                      status={cindyRowStatus}
-                      catState={cindyCatState}
-                      selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
-                      timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampNode)}
-                      trailingAction={renderNestedToggle('cindy-devices')}
-                      onIntent={() => {
-                        if (local) preloadLocalBotIntent(local, selected);
-                        else preloadRemoteBotIntent(selected);
-                      }}
-                      onPointerDown={(event) => {
-                        if (local) prefetchLocalBotOnPointerDown(event, local, selected);
-                        else if ('deviceId' in bot) prefetchRemoteBotOnPointerDown(event, bot, selected);
-                      }}
-                      onOpen={(event) => {
-                        if (event && isSidebarNewWindowActivation(event)) {
-                          openPartnerInNewWindow(currentCindy.route, bot, 'cindy-devices');
-                          return;
-                        }
-                        if (local) {
-                          openLocalBot(local);
-                        } else {
-                          resetPartnerGlanceToOverview(cindyIdentity.sessionId);
-                          navigate(acknowledgedPartnerRoute(currentCindy.route, bot, 'cindy-devices'));
-                        }
-                      }}
-                      onSelect={(option) => {
-                        if ('deviceId' in option.bot) {
-                          resetPartnerGlanceToOverview(option.bot.sessionId ?? null);
-                          navigate(acknowledgedPartnerRoute(option.route, option.bot, 'cindy-devices'));
-                        } else {
-                          openLocalBot(option.bot);
-                        }
-                      }}
-                      onContextMenu={local ? event => {
-                        event.preventDefault(); event.stopPropagation();
-                        openContextMenu('bot', local.id, event.currentTarget, event.clientX, event.clientY);
-                      } : 'deviceId' in bot ? remoteBotMenuProps(bot).onContextMenu : undefined}
-                      onKeyDown={local ? event => {
-                        if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-                        event.preventDefault();
-                        const rect = event.currentTarget.getBoundingClientRect();
-                        openContextMenu('bot', local.id, event.currentTarget, rect.left + 10, rect.bottom);
-                      } : 'deviceId' in bot ? remoteBotMenuProps(bot).onKeyDown : undefined}
-                    />
-                    {renderNestedTasks(
-                      'cindy-devices',
-                      cindyIdentity,
-                      cindyDirect.to,
-                      selected,
-                      'state' in cindyDirect ? cindyDirect.state : undefined,
-                    )}
-                  </div>
-                );
-              }
-              const bot = entry.bot;
-              const taskStatusOptions = { taskDoneAck: taskDoneAckForBot(bot) };
-              if ('deviceId' in bot) {
-                const selected = bot.id === botId && bot.deviceId === deviceId;
-                const deviceName = botDeviceLabel({ deviceId: bot.deviceId, name: bot.deviceName }, rosterDevices);
-                const status = statusForBot(bot);
-                const showRunning = status !== 'awaiting' && bot.online
-                  && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
-                const remoteKey = remoteBotKey(bot);
-                const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
-                const remoteRowStatus = mergeTeammateTaskStatus(status, remoteNestedSummary, 'bot', taskStatusOptions);
-                const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
-                const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-                const remoteTimestampNode = <BotRelativeTimestamp timestampAt={bot.activityAt} />;
-                const remoteSubtitleText = status === 'awaiting'
-                  ? t('bots.avatarStatus.awaiting')
-                  : showRunning
-                    ? <TeammateRunningPreview><BotGenerationLabel sessionId={bot.sessionId ?? undefined} {...(bot.generation ?? { phase: 'processing', startedAt: null })} remote={{ deviceId: bot.deviceId, botId: bot.id }} /></TeammateRunningPreview>
-                    : botListSubtitleText(bot, t('bots.list.startChat'));
-                const remoteIdentity = {
-                  id: bot.id,
-                  name: bot.name,
-                  templateId: bot.templateId,
-                  deviceId: bot.deviceId,
-                  deviceName: bot.deviceName,
-                  sessionId: bot.sessionId ?? null,
-                  avatar: bot.avatar,
-                  avatarColor: bot.avatarColor,
-                };
-                const remoteHasNested = Boolean(remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0);
-                return (
-                  <div key={remoteKey} className="min-w-0">
-                    <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
-                      <button type="button" aria-current={remoteRowActive ? 'page' : undefined}
-                        {...companionDragProps(chatRoute(entry), bot.name)}
-                        {...remoteBotMenuProps(bot)}
-                        onMouseEnter={() => preloadRemoteBotIntent(selected)}
-                        onFocus={() => preloadRemoteBotIntent(selected)}
-                        onPointerDown={(event) => prefetchRemoteBotOnPointerDown(event, bot, selected)}
-                        onMouseDown={preventMiddleClickAutoscroll}
-                        onClick={(event) => {
-                          const route = chatRoute(entry);
-                          if (!route) return;
-                          if (isSidebarNewWindowActivation(event)) {
-                            event.preventDefault();
-                            openPartnerInNewWindow(route, bot, remoteKey);
-                            return;
-                          }
-                          resetPartnerGlanceToOverview(remoteIdentity.sessionId);
-                          navigate(acknowledgedPartnerRoute(route, bot, remoteKey));
-                        }}
-                        onAuxClick={(event) => {
-                          if (event.button !== 1) return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          const route = chatRoute(entry);
-                          if (route) openPartnerInNewWindow(route, bot, remoteKey);
-                        }}
-                        className={cn(
-                          'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                          SIDEBAR_LIST_ROW_HEIGHT_CLASS,
-                        )}>
-                        <span className="relative flex shrink-0">
-                          <TeammateAvatar
-                            {...avatarPropsForBot(bot, {
-                              livePriority: selected ? 'high' : 'normal',
-                              sidebarPresenceKey: companionPresenceKey(bot.id, bot.deviceId),
-                              liveState: resolveCompanionCatState({
-                                status: companionCatTaskStatus(status, remoteNestedSummary, taskStatusOptions),
-                                hasPendingChoice: bot.hasPendingChoice,
-                                activity: bot.teammateActivity,
-                                workingPhase: bot.generation?.phase,
-                                online: bot.online,
-                                voiceActive: isCompanionVoiceActive(voiceActiveIds, bot.sessionId, bot.id),
-                                typingActive: isCompanionTypingActive(typingActiveIds, bot.sessionId),
-                              }),
-                              interactive: true,
-                            })}
-                            size="row"
-                          />
-                        </span>
-                        <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
-                          <span className="flex min-w-0 items-baseline gap-2">
-                            {bot.pinned && <Pin size={11} aria-label={t('bots.list.pinned')} className="shrink-0 text-[var(--sidebar-list-muted)]" />}
-                            <span className="min-w-0 truncate text-14 leading-5" title={bot.name}>{bot.name}</span>
-                            <BotConnectionStatus inline online={bot.online} connectionKnown={bot.connectionKnown} deviceName={deviceName} quiet={isCloudCompanionRemote(cloud, bot)} className={cn('max-w-[40%] shrink-[2]', remoteMutedClass)} />
-                          </span>
-                          <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', remoteMutedClass)}>{renderNestedWorkingBadge(remoteKey, remoteTimestampNode)}</span>
-                          <span
-                            className={cn('min-w-0 truncate text-12 leading-4', !showRunning && remoteMutedClass)}
-                            title={typeof remoteSubtitleText === 'string' ? remoteSubtitleText : undefined}
-                          >
-                            {remoteSubtitleText}
-                          </span>
-                          <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                            <TeammateRowStatus status={remoteRowStatus} inline />
-                          </span>
-                        </span>
-                      </button>
-                      {remoteHasNested ? (
-                        <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(remoteKey)}</span>
-                      ) : null}
-                    </div>
-                    {renderNestedTasks(
-                      remoteKey,
-                      remoteIdentity,
-                      chatRoute(entry),
-                      selected,
-                    )}
-                  </div>
-                );
-              }
-              const selected = !deviceId && bot.id === botId;
-              const unread = unreadByBotId[bot.id] ?? 0;
-              const activity = botRunningActivity(bot);
-              const typing = Boolean(activity);
-              const status = statusForBot(bot);
-              const showRunning = typing && status !== 'awaiting';
-              const localRowKey = `local:${bot.id}`;
-              const localNestedSummary = nestedTasksByPartner.get(localRowKey);
-              const localRowStatus = mergeTeammateTaskStatus(status, localNestedSummary, 'bot', taskStatusOptions);
-              const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
-              const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
-                ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
-                : botListSubtitleText(bot, t('bots.list.startChat'));
-              const timestamp = (
-                <BotRelativeTimestamp timestampAt={bot.lastMessageAt} working={typing} />
-              );
-              const mutedClass = localRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-              const localName = botRosterLabel(bot, bots);
-              const localIdentity = {
-                id: bot.id,
-                name: localName,
-                templateId: bot.templateId,
-                sessionId: canonicalBotSessionId(bot) ?? null,
-                avatar: bot.avatar,
-                avatarColor: bot.avatarColor,
-              };
-              const localDirect = botOpenRoute(bot);
-              const localHasNested = Boolean(localNestedSummary && localNestedSummary.sidebarTasks.length > 0);
-              return (
-                <div key={bot.id} className="min-w-0">
-                <div
-                  className={cn(
-                    'group relative flex w-full min-w-0 items-center rounded-lg transition-colors',
-                    localRowActive
-                      ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
-                      : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
-                  )}
-                >
-                  <button
-                    type="button"
-                    {...companionDragProps(`/bots/${encodeURIComponent(bot.id)}`, bot.name)}
-                    onMouseEnter={() => preloadLocalBotIntent(bot, selected)}
-                    onFocus={() => preloadLocalBotIntent(bot, selected)}
-                    onPointerDown={(event) => prefetchLocalBotOnPointerDown(event, bot, selected)}
-                    onMouseDown={preventMiddleClickAutoscroll}
-                    onClick={(event) => {
-                      if (isSidebarNewWindowActivation(event)) {
-                        event.preventDefault();
-                        openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
-                        return;
-                      }
-                      openLocalBot(bot);
-                    }}
-                    onAuxClick={(event) => {
-                      if (event.button !== 1) return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      openPartnerInNewWindow(`/bots/${encodeURIComponent(bot.id)}`, bot);
-                    }}
-                    aria-current={localRowActive ? 'page' : undefined}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      openContextMenu('bot', bot.id, event.currentTarget, event.clientX, event.clientY);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) {
-                        return;
-                      }
-                      event.preventDefault();
-                      const rect = event.currentTarget.getBoundingClientRect();
-                      openContextMenu('bot', bot.id, event.currentTarget, rect.left + 10, rect.bottom);
-                    }}
-                    className={cn('flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}
-                  >
-                    <span className="relative flex shrink-0">
-                      <TeammateAvatar
-                        {...avatarPropsForBot(bot, {
-                          livePriority: selected ? 'high' : 'normal',
-                          sidebarPresenceKey: companionPresenceKey(bot.id),
-                          liveState: resolveCompanionCatState({
-                            status: companionCatTaskStatus(status, localNestedSummary, taskStatusOptions),
-                            hasPendingChoice: bot.hasPendingChoice,
-                            activity,
-                            voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
-                            typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
-                          }),
-                          interactive: true,
-                        })}
-                        size="row"
-                      />
-                    </span>
-                    <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5">
-                      <span className="flex min-w-0 items-baseline gap-2">
-                        {bot.pinnedAt ? (
-                          <Pin
-                            size={11}
-                            aria-label={t('bots.list.pinned')}
-                            className="shrink-0 text-[var(--sidebar-list-muted)]"
-                          />
-                        ) : null}
-                        <span
-                          className={cn(
-                            'min-w-0 flex-1 truncate text-14 leading-5',
-                            unread > 0 ? 'font-medium' : 'font-normal',
-                          )}
-                          title={localName}
-                        >
-                          {localName}
-                        </span>
-                        {!typing && <BotConnectionStatus inline className={mutedClass} />}
-                      </span>
-                      <span data-teammate-timestamp className={cn('min-h-4 justify-self-end whitespace-nowrap text-right text-11 tabular-nums', mutedClass)}>{renderNestedWorkingBadge(localRowKey, timestamp)}</span>
-                      <span
-                        className={cn(
-                          'min-w-0 truncate text-12 leading-4',
-                          !showRunning && mutedClass,
-                        )}
-                        title={typeof subtitleText === 'string' ? subtitleText : undefined}
-                      >
-                        {showRunning ? <TeammateRunningPreview>{subtitleText}</TeammateRunningPreview> : subtitleText}
-                      </span>
-                      <span className={cn('flex min-h-4 items-center justify-end gap-1', localHasNested && 'pr-5')}>
-                        {duplicatingBotId === bot.id ? (
-                          <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
-                        ) : null}
-                        <TeammateRowStatus status={localRowStatus} inline />
-                      </span>
-                    </span>
-                  </button>
-                  {localHasNested ? (
-                    <span className="absolute right-2 bottom-2 z-10 flex items-center">{renderNestedToggle(localRowKey)}</span>
-                  ) : null}
-                </div>
-                {renderNestedTasks(
-                  localRowKey,
-                  localIdentity,
-                  localDirect.to,
-                  selected,
-                  localDirect.state,
-                )}
-              </div>
-              );
-            })}
+            {displayedChats.map(renderChatRow)}
             {!collapsed && visibleChats.length > CHAT_PREVIEW_LIMIT ? (
               <button
                 type="button"
@@ -2541,6 +2569,27 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       </div>
       </div>
       </SectionCollapse>
+      {railAnchor ? (
+        <RailPanelShell
+          anchorRight={railAnchor.right}
+          anchorTop={railAnchor.top}
+          level={1}
+          onEnter={() => railPanelStore.cancelClose()}
+          onLeave={() => railPanelStore.scheduleClose()}
+        >
+          <RailPanelHead title={t('bots.title')} count={visibleChats.length} />
+          <RailPanelBody>
+            {rosterLoading}
+            {profileLoadState === 'error' ? <BotRosterLoadError /> : null}
+            {visibleChats.map(renderChatRow)}
+            {visibleChats.length === 0 && profilesLoaded && profileLoadState === 'ready' ? (
+              <div className="px-2.5 py-2">
+                <BotCreateMenu label={t('bots.add')} />
+              </div>
+            ) : null}
+          </RailPanelBody>
+        </RailPanelShell>
+      ) : null}
       <BotConfigSyncDialog
         source={configSyncSource}
         open={configSyncSource !== null}

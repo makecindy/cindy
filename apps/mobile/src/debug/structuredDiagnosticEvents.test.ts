@@ -161,6 +161,16 @@ describe('structured diagnostic events', () => {
     expect(uncaught?.stack).toBeUndefined();
   });
 
+  it('uploads every retained frame of a nested update loop without truncation or redaction', () => {
+    const frames = Array.from({ length: 16 }, (_, index) => [978_500 + index, 90 + index] as const);
+    const event = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'Error', component: 'group-reading', reason: 'react_error_185',
+      ...Object.fromEntries(frames.flatMap(([line, column], index) => [[`line${index + 1}`, line], [`column${index + 1}`, column]])),
+    }));
+    expect(event?.stack).toBe(frames.map(([line, column], index) => `#${index + 1} ${line}:${column}`).join('\n'));
+    expect(event?.meta).toMatchObject({ component: 'group-reading', reason: 'react_error_185' });
+  });
+
   it('classifies recovery failures with the shared sync codes and skips cancellations', () => {
     expect(sanitized(buildSyncFailureDiagnostic({ phase: 'history', errorCode: 'SYNC_INVOKE_TIMEOUT', elapsedMs: 812.4, count: 3 })!)).toMatchObject({
       category: 'sync-error',
@@ -260,6 +270,15 @@ describe('structured diagnostic events', () => {
     ['connect-timeout', 'ICE_CONNECTION_FAILED', 'connect-timeout'],
     ['answer', 'RTC_SIGNALING_FAILED', 'answer'],
     ['offer', 'RTC_SIGNALING_FAILED', 'offer'],
+    ['transport', 'RTC_MEDIA_FALLBACK', 'transport'],
+    ['candidates', 'RTC_MEDIA_FALLBACK', 'candidates'],
+    ['answer-timeout', 'RTC_MEDIA_FALLBACK', 'answer-timeout'],
+    ['first-frame-timeout', 'RTC_MEDIA_FALLBACK', 'first-frame-timeout'],
+    ['setup', 'RTC_MEDIA_FALLBACK', 'setup'],
+    ['unsupported', 'RTC_MEDIA_FALLBACK', 'unsupported'],
+    ['capture-pending', 'RTC_MEDIA_FALLBACK', 'capture-pending'],
+    ['constructor', 'RTC_MEDIA_FALLBACK', 'other'],
+    [['transport'], 'RTC_MEDIA_FALLBACK', 'other'],
     ['/Users/alice/secret', 'RTC_MEDIA_FALLBACK', 'other'],
     [undefined, 'RTC_MEDIA_FALLBACK', 'other'],
   ])('classifies a remote desktop media fallback caused by %s', (reason, code, metaReason) => {
@@ -309,18 +328,18 @@ describe('structured diagnostic events', () => {
   });
 });
 
-it('keeps peak work and live holder counts within the burst metadata budget', () => {
+it('keeps every peak work measurement within the burst metadata budget', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   const signal = {
     code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+    ...stallContext, longTaskMs: 2210.4, frameHandleMs: 140.4, messageBuildMs: 1030.7, cryptoMs: 0,
   };
   recordMobileHealth(signal, 0);
   expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
     appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
-    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
-    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+    heapMiBTotal: 1572, historyConsumerCount: 3, mountedWebViewCount: 1,
+    longTaskMs: 2210, frameHandleMs: 140, messageBuildMs: 1031, cryptoMs: 0,
   });
 });
 
@@ -372,7 +391,11 @@ it('keeps every experience signal field through the sanitizer', () => {
       code: 'MOBILE_HEAP_GROWTH', heapGrowthMiBTotal: 420, heapMiBTotal: 910, foregroundElapsedMs: 900000,
       openedTaskCount: 9, ...heapContext,
     }, 'runtime-error', true],
-    [{ code: 'MOBILE_VOICE_CALL_DROPPED', action: 'host_offline', phase: 'reconnecting', durationMs: 65000 }, 'runtime-error', false],
+    [{
+      code: 'MOBILE_VOICE_CALL_DROPPED', action: 'microphone', phase: 'listening', durationMs: 3118,
+      stage: 'recovery_exhausted', reason: 'audio_session_failed', source: 'engine_configuration_changed',
+      capturedAudioMs: 0,
+    }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_INPUT_FAILED', action: 'api_unauthenticated_401', phase: 'asr', durationMs: 800 }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_RESULT_LOST', action: 'empty_transcript', phase: 'recognition', durationMs: 4200 }, 'runtime-error', false],
   ] as const;

@@ -268,6 +268,7 @@ function setup(options: {
   mini?: { settleContextWindowBudget?: Parameters<typeof createRemoteAgentHost>[0]['settleContextWindowBudget'];
     beforeStart?: (input: HostedStartInput) => Promise<void>; failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
     validateSendOptions?: AgentSessionHandle['validateSendOptions'];
+    modelAccess?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['providerAccess']>>;
     isAgentAvailable?: Parameters<typeof createRemoteAgentHost>[0]['isAgentAvailable'] };
   log?: Parameters<typeof createRemoteAgentHost>[0]['log'];
   memberBinder?: Parameters<typeof createRemoteAgentHost>[0]['bindGuestProviderRoute'];
@@ -2521,6 +2522,31 @@ describe('provider group relay: starting, load and cleanup', () => {
       expect(load.release).toHaveBeenCalledTimes(1);
       expect(env.owner.runCount()).toBe(0);
       expect(env.ownerStarted).toHaveLength(0);
+    } finally {
+      for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
+    }
+  });
+
+  it('keeps an owner 30-day token limit refusal when the remaining computers are cooling', async () => {
+    const refusal = new Error('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] This provider account has reached its 30-day token usage limit.');
+    const isAllowed = vi.fn(() => { throw refusal; });
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'unavailable', cooling: { model: 'claude-opus', resetAtMs: 1_900_000_000_000 } },
+      ],
+      mini: { modelAccess: { isAllowed } },
+    });
+    env.relay.noteStartFailure.mockImplementation(startFailurePolicy(true, { members: [MEMBER_MINI, MEMBER_STUDIO] }));
+    try {
+      const result = await openAsGuest(env, GUEST_A, openPayload(SESSION)).catch((error: unknown) => error);
+      expect(isAllowed).toHaveBeenCalledWith(MEMBER_MINI.providerId, OWNER_DEVICE, 'claude-opus', expect.any(String));
+      expect(env.relay.noteStartFailure).toHaveBeenCalledWith('shared-provider', MEMBER_MINI, refusal, 'claude-opus');
+      expect(env.relay.plan).toHaveBeenCalledTimes(2);
+      expect(env.memberStarted.mini).toHaveLength(0);
+      expect(env.memberStarted.studio).toHaveLength(0);
+      expect(result).toBeInstanceOf(RemoteAgentRemoteError);
+      expect(result).toMatchObject({ info: { code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED', message: refusal.message } });
     } finally {
       for (const host of [env.owner, ...Object.values(env.members)]) { await host.abortAll(); host.dispose(); }
     }

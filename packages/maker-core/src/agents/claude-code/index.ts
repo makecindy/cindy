@@ -5071,6 +5071,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       claim: ContinuationClaim,
       reason: string,
       doneData?: Record<string, unknown>,
+      options: { acceptLateContinuation?: boolean } = {},
     ): void => {
       log.info('emitting terminal boundary for cancelled turn continuation', {
         reason,
@@ -5078,6 +5079,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
       if (emitTurnBoundary('turn_continuation_cancelled', doneData, true)) {
         stopTerminalEmittedGeneration = turnState.generation;
+        if (options.acceptLateContinuation) return;
         continuationCancellationGeneration = turnState.generation;
         continuationCancellationRequiresQueryRebuild = true;
       }
@@ -5108,7 +5110,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           tasks: [...current.tasks.entries()],
         });
         cancelActiveContinuation('wake_contract_unfulfilled');
-        emitCancelledContinuationBoundary(current, 'wake_contract_unfulfilled');
+        emitCancelledContinuationBoundary(current, 'wake_contract_unfulfilled', undefined, {
+          acceptLateContinuation: true,
+        });
       }, WAKE_CONTRACT_GRACE_MS);
       (wakeContractReconcileTimer as unknown as { unref?: () => void }).unref?.();
     };
@@ -7224,6 +7228,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (claim.state === 'awaiting' || claim.state === 'active') n += 1;
         }
         return n;
+      },
+
+      isAwaitingBackgroundTasks() {
+        const claim = activeContinuationClaim();
+        return !turnInFlight && hasSteerableTurn() &&
+          claim?.state === 'awaiting' && !claim.asyncAnswer &&
+          [...claim.tasks.values()].includes('running');
       },
 
       beginTurnContinuationWait(continuationId?: number) {
