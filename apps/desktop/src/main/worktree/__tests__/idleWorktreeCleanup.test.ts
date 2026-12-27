@@ -798,6 +798,29 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
     expect(worktreeProbeMetrics.snapshot()).toEqual([]);
   });
 
+  it('reads main and default branches from a disk snapshot when the repository path goes through a symlink', async () => {
+    const { repo } = makeFixtureRepo();
+    const gitDir = path.join(repo, '.git');
+    fs.mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true });
+    fs.mkdirSync(path.join(gitDir, 'refs', 'remotes', 'origin'), { recursive: true });
+    fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/feature/demo\n');
+    fs.writeFileSync(path.join(gitDir, 'refs', 'remotes', 'origin', 'HEAD'), 'ref: refs/remotes/origin/main\n');
+    fs.writeFileSync(path.join(gitDir, 'refs', 'heads', 'main'), `${'a'.repeat(40)}\n`);
+    const link = path.join(root, `repo-link-${++seq}`);
+    fs.symlinkSync(repo, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const snapshot = await readWorktreeDiskSnapshot(link);
+    expect(snapshot.mainBranch).toBe('feature/demo');
+    expect(snapshot.defaultBranch).toBe('main');
+
+    const repoWithSymlinkGit = path.join(root, `repo-git-link-${++seq}`);
+    fs.mkdirSync(repoWithSymlinkGit, { recursive: true });
+    fs.symlinkSync(gitDir, path.join(repoWithSymlinkGit, '.git'), process.platform === 'win32' ? 'junction' : 'dir');
+    const rejected = await readWorktreeDiskSnapshot(repoWithSymlinkGit);
+    expect(rejected.mainBranch).toBeUndefined();
+    expect(rejected.defaultBranch).toBeUndefined();
+  });
+
   it('keeps a vanished managed checkout safe without treating a file as a checkout', async () => {
     const { repo, managedRoot } = makeFixtureRepo();
     const missing = path.join(managedRoot, 'missing');

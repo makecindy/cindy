@@ -685,15 +685,32 @@ async function readHistoryPage(
     const userIds = new Set(orderedRows.filter(row => row.role === 'user').map(row => row.clientId));
     const missingRefusedUserIds = new Set<string>();
     const refusedUserBySwitch = new Map<string, string>();
+    const embeddedRefusedStarts = new Map<string, { afterClientId?: string; createdAt?: number }>();
     for (const row of orderedRows) {
       if (row.role !== 'agent_switch') continue;
       try {
         const content: unknown = JSON.parse(row.content);
         if (!content || typeof content !== 'object' || Array.isArray(content)) continue;
-        const value = (content as Record<string, unknown>).refusedTurnClientId;
+        const record = content as Record<string, unknown>;
+        const value = record.refusedTurnClientId;
         const clientId = typeof value === 'string' ? value.trim() : '';
         if (clientId) refusedUserBySwitch.set(row.clientId, clientId);
         if (clientId && !userIds.has(clientId)) missingRefusedUserIds.add(clientId);
+        const start = record.refusedTurnStart;
+        if (start && typeof start === 'object' && !Array.isArray(start)) {
+          const startRecord = start as Record<string, unknown>;
+          const createdAt = typeof startRecord.createdAt === 'number' && Number.isFinite(startRecord.createdAt)
+            ? startRecord.createdAt
+            : undefined;
+          const afterClientId = typeof startRecord.afterClientId === 'string'
+            ? startRecord.afterClientId.trim() || undefined
+            : undefined;
+          if (afterClientId) {
+            embeddedRefusedStarts.set(row.clientId, createdAt === undefined ? { afterClientId } : { createdAt, afterClientId });
+          } else if (createdAt !== undefined && startRecord.rowid === undefined) {
+            embeddedRefusedStarts.set(row.clientId, { createdAt });
+          }
+        }
       } catch {
       }
     }
@@ -721,8 +738,32 @@ async function readHistoryPage(
         .where(and(eq(messages.sessionId, sessionId), inArray(messages.role, ['user', 'message_tombstone']), inArray(messages.clientId, missingStartIds)));
       for (const start of starts) userStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
     }
+    const rowStarts = new Map(orderedRows.map(row => [row.clientId, { createdAt: row.createdAt, rowid: row.rowid }]));
+    const missingAfterIds = [...new Set(
+      [...embeddedRefusedStarts.entries()]
+        .filter(([switchId, start]) => {
+          const userId = refusedUserBySwitch.get(switchId);
+          return userId !== undefined && !userStarts.has(userId) && !!start.afterClientId && !rowStarts.has(start.afterClientId);
+        })
+        .map(([, start]) => start.afterClientId!),
+    )];
+    if (missingAfterIds.length > 0) {
+      const starts = await db.select({ clientId: messages.clientId, createdAt: messages.createdAt, rowid: messageRowid })
+        .from(messages)
+        .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, missingAfterIds)));
+      for (const start of starts) rowStarts.set(start.clientId, { createdAt: start.createdAt, rowid: start.rowid });
+    }
     for (const [switchId, userId] of refusedUserBySwitch) {
-      const start = userStarts.get(userId);
+      let start = userStarts.get(userId);
+      if (!start) {
+        const embedded = embeddedRefusedStarts.get(switchId);
+        if (embedded?.afterClientId) {
+          start = rowStarts.get(embedded.afterClientId)
+            ?? (embedded.createdAt !== undefined ? { createdAt: embedded.createdAt, rowid: Number.POSITIVE_INFINITY } : undefined);
+        } else if (embedded?.createdAt !== undefined) {
+          start = { createdAt: embedded.createdAt, rowid: 0 };
+        }
+      }
       if (start) refusedTurnStarts.set(switchId, start);
     }
   }

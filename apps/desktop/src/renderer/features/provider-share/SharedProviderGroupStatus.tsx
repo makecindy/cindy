@@ -151,7 +151,10 @@ export function SharedProviderGroupStatus({
     const offStatus = primaryTransport
       ? dl?.onStatusChanged?.(({ status, directDataDeviceIds }) => {
           if (status === 'online' || directDataDeviceIds?.includes(transportDeviceId)) {
-            if (needsTransportRecovery || pending) requestReload(true);
+            if (needsTransportRecovery || pending) {
+              invalidateModelCatalogTransportProbe(transportDeviceId);
+              requestReload(true);
+            }
           }
         })
       : undefined;
@@ -166,6 +169,7 @@ export function SharedProviderGroupStatus({
     const offControl = primaryTransport
       ? dl?.onControlTargetChanged?.((event) => {
           if (event.deviceId === transportDeviceId && event.enabled && (needsTransportRecovery || pending)) {
+            invalidateModelCatalogTransportProbe(event.deviceId);
             requestReload(true);
           }
         })

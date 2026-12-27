@@ -7462,6 +7462,119 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
   });
 
+  it.each([
+    { failure: undefined, code: undefined },
+    { failure: new Error('ACP endpoint did not exit'), code: 'endpoint_exit_timeout' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'ERR_IPC_CHANNEL_CLOSED' }), code: 'ipc_channel_closed' },
+    { failure: Object.assign(new Error('private-detail'), { code: 'private-code' }), code: 'unknown' },
+  ])('retires a poisoned Antigravity runtime after stale model catalog retries are exhausted in hook runs ($code)', async ({ failure, code }) => {
+    vi.useFakeTimers();
+    try {
+      const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+      const staleCatalogError = {
+        message: 'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found',
+        reason: 'acp-request-failed',
+        isTerminal: true,
+      };
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: agyProvider, model: 'gemini-4-neon', effort: 'high', agentDeviceId: null },
+        },
+      });
+      h.canSwitchTaskAccount.mockResolvedValue(false);
+      h.canUseModelGroupOverloadFallback.mockResolvedValue(false);
+      h.prepareUnhealthy.mockResolvedValue(false);
+
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      const sentMessages: unknown[] = [];
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }> = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = Object.assign(makeManualSession(id), {
+          agentKind: 'acp' as const,
+          resumedFromNativeSession: false,
+          hasStartedClosing: () => false,
+        });
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+
+      const sid = 'sess-hook-agy-catalog-exhausted';
+      const firstSession = makeAttemptAcpSession(sid);
+      const secondSession = makeAttemptAcpSession(sid);
+      const thirdSession = makeAttemptAcpSession(sid);
+      let liveSession: ReturnType<typeof makeAttemptAcpSession> | undefined;
+      let createCount = 0;
+      const seq = [firstSession, secondSession, thirdSession];
+      fakeMaker.getSession.mockImplementation(() => liveSession);
+      fakeMaker.createSession.mockImplementation(async (opts: { id?: string; resumeSessionId?: string; providerId?: string | null; model?: string }) => {
+        createdOpts.push({ ...opts });
+        const next = seq[createCount] ?? thirdSession;
+        createCount += 1;
+        liveSession = next;
+        return next;
+      });
+      fakeMaker.closeSession.mockImplementation(async () => {
+        const terminal = liveSession === thirdSession;
+        liveSession = undefined;
+        if (terminal && failure) throw failure;
+      });
+      vi.mocked(sessionsMod.getSessionRowSnapshot).mockResolvedValue({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        providerId: agyProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run = runner.run(baseReq({
+        sessionId: sid,
+        isNew: true,
+        prompt: 'first beat catalog test',
+        source: { im: 'slack', userText: 'first beat catalog test' } as never,
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createdOpts).toHaveLength(1);
+
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(createdOpts).toHaveLength(2);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(1);
+      expect(String((sentMessages[1] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      secondSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(createdOpts).toHaveLength(3);
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(2);
+      expect(String((sentMessages[2] as { content?: unknown })?.content)).toContain('first beat catalog test');
+
+      thirdSession.resumedFromNativeSession = true;
+      h.eventCbs.get(sid)!({ type: 'error', data: staleCatalogError });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      const outcome = await run;
+      expect(outcome.status).toBe('error');
+      expect(fakeMaker.closeSession).toHaveBeenCalledTimes(3);
+      expect(fakeMaker.closeSession).toHaveBeenLastCalledWith(sid, 'runtime-refresh');
+      expect(liveSession).toBeUndefined();
+      if (code) {
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`stage=closeSession code=${code}`));
+        expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-detail|private-code/);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();

@@ -24,7 +24,7 @@ import {
   noteRoutedCatalogSuccess,
   retainRoutedCatalogConsumer,
 } from '@/lib/routedCatalogAvailability';
-import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
+import { isCatalogAuthorizationPending, isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 
@@ -545,6 +545,9 @@ async function fetchCapabilities(
           if (!isTemporaryCatalogFailure(message)) {
             cache.delete(key);
             displayCache.delete(key);
+          } else if (isCatalogAuthorizationPending(message)) {
+            cache.delete(key);
+            expiry.retain(key);
           } else if (cached && getCachedCapabilities(agentKind, deviceId) === cached) {
             recheckWhenRecovered(deviceId, agentKind);
             return cached;

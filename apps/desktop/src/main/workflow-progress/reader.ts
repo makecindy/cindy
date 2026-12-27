@@ -17,17 +17,19 @@ export function deriveWorkflowsDir(
   homeDir: string,
   workingDir: string,
   sdkSessionId: string,
+  configDir?: string,
 ): string {
   return homePathModule(homeDir).join(
-    deriveProjectDir(homeDir, workingDir),
+    deriveProjectDir(homeDir, workingDir, configDir),
     sdkSessionId,
     'workflows',
   );
 }
 
-function deriveProjectDir(homeDir: string, workingDir: string): string {
+function deriveProjectDir(homeDir: string, workingDir: string, configDir?: string): string {
   const slug = workingDir.replace(/[^a-zA-Z0-9]/g, '-');
-  return homePathModule(homeDir).join(homeDir, '.claude', 'projects', slug);
+  const homePath = homePathModule(homeDir);
+  return homePath.join(configDir ?? homePath.join(homeDir, '.claude'), 'projects', slug);
 }
 
 function homePathModule(homeDir: string): typeof path.posix {
@@ -172,15 +174,16 @@ export async function readWorkflowProgressForSession(
   workingDir: string,
   sdkSessionId: string | null,
   taskId: string,
+  configDir?: string,
 ): Promise<WorkflowProgress | null> {
   if (sdkSessionId) {
     const exact = await readWorkflowProgressByTaskId(
-      deriveWorkflowsDir(homeDir, workingDir, sdkSessionId),
+      deriveWorkflowsDir(homeDir, workingDir, sdkSessionId, configDir),
       taskId,
     );
     if (exact) return exact;
   }
-  const projectDir = deriveProjectDir(homeDir, workingDir);
+  const projectDir = deriveProjectDir(homeDir, workingDir, configDir);
   const homePath = homePathModule(homeDir);
   let projectEntries: import('node:fs').Dirent[];
   try {
