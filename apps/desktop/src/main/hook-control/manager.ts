@@ -1,3 +1,4 @@
+import { feishuReplyPolicy } from './feishuGroupPrivacy.js';
 import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
 import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
 import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_DOWNLOAD_CHUNKS, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
@@ -2463,7 +2464,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     const assertCurrent = () => {
       if (!accountActive || generation !== accountGeneration || lane.status !== 'connected' ||
           lane.awaitingStateSnapshot || !laneCapabilityReady(lane)) throw new Error('CARD_CONNECTION_UNAVAILABLE');
-      if (store.get().feishuCardGeneration !== route.companionGeneration || (store.get().companionBotIds?.feishu ?? null) !== route.companion ||
+      if (feishuReplyPolicy(route.conversation) || store.get().feishuCardGeneration !== route.companionGeneration || (store.get().companionBotIds?.feishu ?? null) !== route.companion ||
           !confirmedLaneBindings(lane).some(b => b.scopeId === route.scopeId && b.bindingId === route.bindingId &&
             b.principalId === route.respondent)) throw new Error('CARD_ROUTE_CHANGED');
     };

@@ -245,6 +245,21 @@ describe('IM session background results', () => {
     await Promise.resolve();
     expect(feishuSend).toHaveBeenCalledTimes(2);
 
+    const privacy = vi.spyOn(await import('../feishuGroupPrivacy.js'), 'feishuReplyPolicy').mockReturnValue(null);
+    try {
+      output.start('session', '/work', 'other-task');
+      watch.onSettling?.(undefined);
+      resolveFeishuTarget.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+      watch.onEnd(result);
+      privacy.mockReturnValue({ replies: [], fallback: 'held' });
+      release({ send: feishuSend });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(feishuSend).toHaveBeenCalledTimes(2);
+    } finally {
+      privacy.mockRestore();
+    }
+
     feishuSend.mockRejectedValueOnce(new Error('CARD_CONNECTION_UNAVAILABLE'));
     output.start('session', '/work', 'other-task');
     watch.onSettling?.(undefined);

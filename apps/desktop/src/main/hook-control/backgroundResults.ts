@@ -1,3 +1,4 @@
+import { feishuReplyPolicy } from './feishuGroupPrivacy.js';
 import type { AttachmentUpload } from './attachmentUpload.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -45,7 +46,7 @@ export function createBackgroundResults(deps: {
       });
       const senders = targets.map((target) => ({ ...target, send: deps.sender(target.connectionId) })).filter((t) => t.send);
       const feishuTargets = deps.resolveFeishuTarget && isFeishuBackgroundSource(source)
-        ? bound.filter(({ externalKey }) => providerForExternalKey(externalKey) === 'feishu')
+        ? bound.filter(({ externalKey }) => providerForExternalKey(externalKey) === 'feishu' && !feishuReplyPolicy(externalKey))
         : [];
       if (!senders.length && !feishuTargets.length) return;
       const generation = deps.generation();
@@ -117,7 +118,7 @@ export function createBackgroundResults(deps: {
               const idempotencyKey = randomUUID();
               void resolveTarget(target.connectionId, target.externalKey, sessionId, workingDir)
                 .then(async (resolved) => {
-                  if (!resolved || generation !== deps.generation()
+                  if (!resolved || generation !== deps.generation() || feishuReplyPolicy(target.externalKey)
                     || deps.bindings.get(target.connectionId, target.externalKey) !== sessionId) return;
                   await resolved.send(feishuText, idempotencyKey);
                 })
