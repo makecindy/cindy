@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../hooks/useSkillhub', () => ({
   useSkillhub: () => ({ skills: mocks.skills }), refresh: mocks.refresh,
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: mocks.confirm }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', async (original) => ({
+  ...(await original<typeof import('@/components/ui/confirm-dialog-provider')>()),
+  useConfirmDialog: () => ({ confirm: mocks.confirm }),
+}));
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => null }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ dataOwnerId: null }) }));
 vi.mock('../../ScanResultDialog', () => ({ ScanResultDialog: () => null }));
