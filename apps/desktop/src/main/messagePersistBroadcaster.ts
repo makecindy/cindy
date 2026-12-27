@@ -72,6 +72,7 @@ import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnS
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
+  backgroundBashResultIndicatesRunning,
   isAgentTaskToolName,
   normalizeAgentTaskTerminalStatus,
   normalizeAgentTaskUpdate,
@@ -85,6 +86,16 @@ import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/mak
 
 function stripNulChars(text: string): string {
   return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
+function isBackgroundBashCall(content: unknown): boolean {
+  const call = content as { toolName?: unknown; input?: { run_in_background?: unknown } | null } | null;
+  return call?.toolName === 'Bash' && call.input?.run_in_background === true;
+}
+
+function isBackgroundBashReceipt(content: unknown): boolean {
+  return typeof content === 'string' &&
+    backgroundBashResultIndicatesRunning('Bash', { run_in_background: true }, content);
 }
 
 function parseBashTerminalExitCode(summary: string | undefined): string | undefined {
@@ -177,7 +188,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null;
     pluginProgressInputId?: string;
     createdAt: number;
-    settled?: boolean;
+    confirmedLength?: number;
   }
 
   interface PendingPluginProgressCandidate {
@@ -864,7 +875,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (body.role !== 'tool_use' && body.role !== 'tool_result') return true;
     if (getSessionDbAgentKind(sessionId) === 'pi') return false;
     if (body.toolUseId && agentTaskToolUsePersistIdBySession.get(sessionId)?.has(body.toolUseId)) return false;
-    return body.role === 'tool_use' || typeof body.agentMeta?.toolResultIsError === 'boolean';
+    if (body.role === 'tool_use') return !isBackgroundBashCall(body.content);
+    return typeof body.agentMeta?.toolResultIsError === 'boolean' && !isBackgroundBashReceipt(body.content);
   }
 
   function enqueueVisibleDbMessage(
@@ -2955,8 +2967,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         if (isFullText || acceptedLongerPrefix) {
           block.text = rawText;
         }
+        const confirmedLength = block.confirmedLength ?? 0;
         if (finalBelongsToBlock) {
-          block.settled = !isFullText;
+          block.confirmedLength = isFullText ? 0 : block.text.length;
+        } else if (block.text.startsWith(rawText, confirmedLength)) {
+          block.confirmedLength = confirmedLength + rawText.length;
+        }
+        if (finalBelongsToBlock) {
           stampBlockAfterTurnStart(sessionId, block, turnScope);
           notePluginProgressCandidate(sessionId, block.persistId, pluginProgressInputId, false, visible);
         }
@@ -3059,7 +3076,6 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       assistantBlocks.set(sessionId, block);
     } else {
       block.text += rawText;
-      block.settled = false;
       stampBlockAfterTurnStart(sessionId, block, turnScope);
       if (agentMeta) block.agentMeta = agentMeta;
     }
@@ -3119,7 +3135,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       meta,
       block.createdAt,
       block.agentMessageId,
-      block.settled === true && !awaitsLateFinal,
+      block.confirmedLength === block.text.length && !awaitsLateFinal,
     );
     if (pendingCandidate?.persistId === block.persistId) {
       if (

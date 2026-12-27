@@ -95,6 +95,7 @@ import {
   drainPersistQueue,
   flushAssistantBlock,
   noteSessionAgentKind,
+  onAgentTaskUpdateEvent,
   onAssistantTextEvent,
   onInteractionMessage,
   onInteractionResolved,
@@ -287,6 +288,28 @@ describe('message writes whose database reply is lost', () => {
       useTool();
       text('Corrected', { agentMessageId: 'item', isFinal: true, isFullText: true });
     }],
+    ['an item finished once and then corrected', () => {
+      text('Old draft', { agentMessageId: 'item' });
+      text('Old draft', { agentMessageId: 'item', isFinal: true });
+      flushAssistantBlock('s1');
+      useTool();
+      text('Corrected', { agentMessageId: 'item', isFinal: true, isFullText: true });
+    }],
+    ['a finished text sealed for a late final', () => {
+      const meta = { requestId: 'request' };
+      text('Old draft', {}, meta);
+      text('Old draft', { isFinal: true }, meta);
+      sealAssistantBlockForLateFinal('s1');
+      useTool();
+      text('Corrected', { isFinal: true, isFullText: true }, meta);
+    }],
+    ['a text whose last part never finished', () => {
+      text('First. ');
+      text('First. ', { isFinal: true });
+      text('Second');
+      flushAssistantBlock('s1');
+      useTool();
+    }],
     ['a draft corrected after a question', () => {
       useTool();
       text('Old draft');
@@ -320,6 +343,13 @@ describe('message writes whose database reply is lost', () => {
   it.each([
     ['a Pi tool call', 'pi' as const, () => { useTool(); finishTool(true); }],
     ['a subagent call', 'cc' as const, () => { useTool('Agent'); finishTool(true); }],
+    ['a background command', 'cc' as const, () => {
+      onToolUseEvent('s1', { toolUseId: 'tool', toolName: 'Bash', input: { command: 'x', run_in_background: true } }, null);
+      onToolResultFullEvent('s1', { toolUseId: 'tool', fullText: 'Command running in background with ID: job', isError: false }, null);
+      onAgentTaskUpdateEvent('s1', {
+        provider: 'claude-code', taskType: 'local_bash', taskId: 'job', parentToolUseId: 'tool', status: 'failed',
+      });
+    }],
     ['a tool result of unknown status', 'cc' as const, () => { onToolResultEvent('s1', { summary: 'done', toolUseIds: ['tool'] }, null); }],
   ])('does not store %s whose later status could be lost', async (_name, kind, produce) => {
     noteSessionAgentKind('s1', kind);
@@ -334,6 +364,13 @@ describe('message writes whose database reply is lost', () => {
       text('Done', { isFinal: true });
       flushAssistantBlock('s1');
     }, [['assistant', 'Done']]],
+    ['assistant text finished in several parts', () => {
+      text('First. ');
+      text('Second.');
+      text('First. ', { isFinal: true });
+      text('Second.', { isFinal: true });
+      flushAssistantBlock('s1');
+    }, [['assistant', 'First. Second.']]],
     ['assistant text without a draft', () => { text('Done', { isFinal: true }); }, [['assistant', 'Done']]],
     ['thinking', () => {
       onThinkingEvent('s1', { stage: 'final', blockId: 'thought', text: 'Hmm', durationMs: 0 }, null);
