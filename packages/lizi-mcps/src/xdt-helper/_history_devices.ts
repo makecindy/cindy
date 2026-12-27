@@ -19,6 +19,7 @@ export interface HistoryDevice {
 export interface HistoryRemoteDeps {
   captureAccess(): () => void;
   getLocalDeviceId?(): string | null;
+  available?(): boolean;
   listDevices(): Promise<HistoryDevice[]>;
   query(
     deviceId: string,
@@ -146,7 +147,9 @@ export function registerHistoryDevicesTool(
         : "Discover computers for history queries. This host does not support cross-device history discovery as an initiator yet; calls return REMOTE_UNSUPPORTED, and reconnecting or updating other computers does not help. Ownership-scoped callers cannot expand their history access.",
     inputShape: {},
     handler: async () => {
-      const assertCurrent = deps.history.remote?.captureAccess();
+      const remote = deps.history.remote;
+      const availableRemote = remote && remote.available?.() !== false ? remote : undefined;
+      const assertCurrent = availableRemote?.captureAccess();
       const scope = await resolveHistoryScope(
         deps.history,
         deps.getSessionContext,
@@ -159,13 +162,13 @@ export function registerHistoryDevicesTool(
           "HISTORY_SCOPE_DENIED",
           "当前伙伴只能查询自己的本机历史。",
         );
-      if (!deps.history.remote)
+      if (!availableRemote)
         return errorPayload(
           "REMOTE_UNSUPPORTED",
           "当前宿主尚不支持作为发起端跨设备发现历史设备（其它电脑在线也一样）；重连或升级其它电脑均无效。",
         );
       try {
-        const devices = await deps.history.remote.listDevices();
+        const devices = await availableRemote.listDevices();
         assertCurrent?.();
         return okPayload({ devices });
       } catch {
@@ -188,7 +191,9 @@ export async function queryHistoryDevices(
     projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>;
   },
 ): Promise<XdtHelperToolResult> {
-  const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
+  const remote = deps.history.remote;
+  const availableRemote = remote && remote.available?.() !== false ? remote : undefined;
+  const assertCurrent = availableRemote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
     deps.history,
     deps.getSessionContext,
@@ -201,7 +206,7 @@ export async function queryHistoryDevices(
       "HISTORY_SCOPE_DENIED",
       "当前伙伴只能查询自己的本机历史。",
     );
-  if (!deps.history.remote)
+  if (!availableRemote)
     return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端跨设备查询历史（其它电脑在线也一样）；重连或升级其它电脑均无效。");
   if (args.device === "all" && args.cursor)
     return errorPayload(
@@ -227,7 +232,7 @@ export async function queryHistoryDevices(
   let devices: HistoryDevice[];
   let discoveryFailed = false;
   try {
-    devices = await deps.history.remote.listDevices();
+    devices = await availableRemote.listDevices();
   } catch {
     if (args.device !== "all")
       return errorPayload(
@@ -275,7 +280,7 @@ export async function queryHistoryDevices(
             const result = device.local
               ? historyPayload(await registry.call(tool, queryArgs))
               : qualifyHistoryPayload(
-                  await deps.history.remote!.query(
+                  await availableRemote.query(
                     device.deviceId,
                     tool,
                     options?.prepareRemoteArgs?.(queryArgs) ?? queryArgs,

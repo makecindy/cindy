@@ -144,31 +144,43 @@ export function createHostToolService(options: Options) {
   const historyCaller = new AsyncLocalStorage<string | undefined>();
   const historyBlocked = (id: string | undefined) => !id || options.isSessionCallerBlocked?.(id)
     || options.companionHistory?.isCallerBlocked?.(id);
+  const refusalForHold = (held: ProfileHold): { ok: false; errorCode: string; message: string; reason?: string } => {
+    const refusal = holdRefusal(held) as { code?: unknown; message?: unknown; reason?: unknown };
+    if (typeof refusal.code === 'string') {
+      return {
+        ok: false, errorCode: refusal.code,
+        message: typeof refusal.message === 'string' ? refusal.message : String(refusal.reason ?? ''),
+        ...(typeof refusal.reason === 'string' ? { reason: refusal.reason } : {}),
+      };
+    }
+    return { ok: false, errorCode: 'PRECONDITION_FAILED', message: String(refusal.reason ?? refusal.message ?? held) };
+  };
   const authorizeCall: ToolCallAuthorizer = async call => {
+    const args = call.args as { device?: unknown; session_ids?: unknown } | null;
+    const device = args?.device;
+    const remoteQuery = call.tool === 'list_history_devices' ||
+      (HISTORY_QUERIES.has(call.tool) && typeof device === 'string' && device !== 'local');
+    const sessionIds = args?.session_ids;
+    const single = Array.isArray(sessionIds) && sessionIds.length === 1 && typeof sessionIds[0] === 'string'
+      ? sessionIds[0] : undefined;
+    const separator = single?.indexOf('::') ?? -1;
+    const remoteChat = call.tool === 'get_chat_history' &&
+      separator > 0 && separator < (single?.length ?? 0) - 2;
+    const historyCall = Boolean(options.historyDeviceLink) && call.server === 'cindy_helper' &&
+      (remoteQuery || call.tool === 'get_chat_history');
     const writesProfile = call.server === 'cindy_scheduler' ||
       (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
-    const profileHold = () => writesProfile ? options.profileHold?.() : null;
+    const profileHold = () => writesProfile || (historyCall && (remoteQuery || remoteChat)) ? options.profileHold?.() : null;
     let held = profileHold();
-    if (held) {
-      const { code: errorCode, ...detail } = holdRefusal(held);
-      return { ok: false, errorCode, ...detail };
-    }
+    if (held) return refusalForHold(held);
 
     const database = getCurrentDbClientSnapshot();
     const decision = await authorizeTaskCall(call);
     if (!decision.ok) return decision;
-    const device = (call.args as { device?: unknown } | null)?.device;
-    const remoteQuery = call.tool === 'list_history_devices' ||
-      (HISTORY_QUERIES.has(call.tool) && typeof device === 'string' && device !== 'local');
-    const historyCall = options.historyDeviceLink && call.server === 'cindy_helper' &&
-      (remoteQuery || call.tool === 'get_chat_history');
     if (historyCall && remoteQuery && historyBlocked(call.sessionId))
       return { ok: false, errorCode: 'PERMISSION_DENIED', message: '当前任务无权查询其它电脑的历史。' };
     held = profileHold();
-    if (held) {
-      const { code: errorCode, ...detail } = holdRefusal(held);
-      return { ok: false, errorCode, ...detail };
-    }
+    if (held) return refusalForHold(held);
     const assertCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
     };
@@ -224,7 +236,7 @@ export function createHostToolService(options: Options) {
     const link = options.historyDeviceLink?.();
     const assertCurrent = () => {
       if (!current() || !database || database !== getCurrentDbClientSnapshot() ||
-          options.profileHold?.() || link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
+          link !== options.historyDeviceLink?.()) throw new Error('History owner changed');
     };
     assertCurrent();
     return assertCurrent;
@@ -248,12 +260,15 @@ export function createHostToolService(options: Options) {
   };
   const invokeHistory = (device: string, channel: string, args: unknown[], request?: { preSend?: () => void }) =>
     historyLink().invokeHistoryRead(device, channel, args, historyGuard(request?.preSend));
-  const historyRemote = options.historyDeviceLink && createHistoryRemoteDeps({
-    captureAccess: captureHistoryAccess,
-    getLocalDeviceId: options.deviceId,
-    listDevices: () => historyLink().listAccountDevices(historyGuard()),
-    invoke: invokeHistory,
-  });
+  const historyRemote = options.historyDeviceLink ? {
+    ...createHistoryRemoteDeps({
+      captureAccess: captureHistoryAccess,
+      getLocalDeviceId: options.deviceId,
+      listDevices: () => historyLink().listAccountDevices(historyGuard()),
+      invoke: invokeHistory,
+    }),
+    available: () => options.historyDeviceLink?.() != null,
+  } : undefined;
   const projectTools = createProjectToolCallbacks({
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
