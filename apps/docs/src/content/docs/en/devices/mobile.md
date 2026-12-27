@@ -53,7 +53,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-27
-verifiedRevision: f6c0bc1a0503f8940f3fc6078f0b5d7f914d6a35
+verifiedRevision: 674b303603182060a1c41f351a1711677e046901
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -89,7 +89,7 @@ If the task has linked pull requests (PRs), tap the rings above the message fiel
 Open a task with a side chat, or tap **New side chat**, then turn your iPhone sideways. When there’s enough space, the main session appears on the left and a side chat appears on the right. Scroll each side independently or drag the divider to resize the panes. Double-tap the main title or a side chat tab to focus on that pane. Double-tap again or tap **Restore split view** to return.
 
 - Tap a tab to switch side chats. A spinner means work is in progress, a dot marks an unread reply, and an exclamation mark means the chat needs your input. Press and hold a tab to rename, pin, or close it. Names and pins apply only to the tabs cached on this phone.
-- Both panes share one message field. Check the name on its left before typing. Tap the arrows at the far right to switch destinations and see the draft for that conversation.
+- Both panes share one message field. Check the name on its left before typing. Tap the arrows at the far right to switch destinations and see the draft for that conversation. The other pane previews recent messages. Switch to that pane to read earlier messages.
 - Tap **Quote in main session** below a side chat reply to add it as a quote to your main draft. Your existing text stays in place. Review the quote, then tap Send. If the main session needs your input, respond to the prompt first and check the draft. If the quote is missing, return to the side chat and tap the action again.
 
 Turn your phone upright to return to a single conversation.
