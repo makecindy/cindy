@@ -19,7 +19,9 @@ import { chatLocalHistory } from '../../../desktop/src/main/maker-ipc/chatLocalH
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGroupEntry } from '../agent/group-entry.ts';
+import { buildCloudChatIdentity, createCloudChatRoomsCore } from '../agent/wave4/cloudChatRoomsCore.ts';
 import { createBotGroupReadGrant } from '../agent/wave4/botGroupReadGrant.ts';
+import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import { bindHostBotGroupGet, createHostBotGroupReads } from './wave4-bot-group-get.ts';
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -142,7 +144,17 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     let status = 200;
     let body: string;
     try {
-      body = JSON.stringify(routes(route));
+      if (request.method === 'POST' && route === `/conversations/${room}/read`) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { readSeq?: string };
+        if (typeof payload.readSeq === 'string' && /^\d+$/.test(payload.readSeq) && BigInt(payload.readSeq) > BigInt(state.readSeq)) {
+          state.readSeq = payload.readSeq;
+        }
+        body = JSON.stringify({ readSeq: state.readSeq });
+      } else {
+        body = JSON.stringify(routes(route));
+      }
     } catch (error) {
       const failure = error as Error & { status?: number };
       status = failure.status ?? 500;
@@ -1205,4 +1217,67 @@ test('a departure arriving after a reconnect forgets the saved thread index even
   r.cloud.push(`actor:${r.self}`, 3, [{ type: 'membership.changed', entityId: r.cloud.room, data: { actorId: r.self, state: 'left' } }]);
   await until('the departure', async () => failure(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority)) === 'NOT_FOUND');
   await until('the saved thread index removed', () => !fs.existsSync(indexFile));
+});
+
+test('marking a group read clears unread and advances readSequence on immediate refresh and reopen before read.changed arrives', async t => {
+  const r = await rig(t);
+  r.cloud.state.messages = r.cloud.state.messages.map(row => Number(row.seq) > 100
+    ? { ...row, authorId: r.cloud.peerId, author: { kind: 'human', name: 'Dana' } }
+    : row);
+  const owner = window();
+  const initial = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(initial.readSequence, '100');
+  assert.equal(initial.serverUnread?.count, 20);
+  const latest = initial.messages.at(-1)!;
+  const controller = new AbortController();
+  const identity = buildCloudChatIdentity(
+    { actor: { id: r.self, kind: 'human', name: 'Chris' }, deviceId: 'device-1', capabilities: { conversationListStateVersion: 1 } } as never,
+    [{ id: r.self, externalId: 'owner-a', kind: 'human', name: 'Chris', disabled: false, avatar: null, homeDeviceId: null }],
+  );
+  const cloudRooms = createCloudChatRoomsCore({
+    request: (route, _signal, method, body) => r.cloud.request(route, method, body) as never,
+    shares: {
+      createChatInviteShare: async () => { throw new Error('UNUSED'); },
+      resolveChatInviteShare: async () => { throw new Error('UNUSED'); },
+      notifyChatInviteRevoked: async () => {},
+      chatInviteShareBase: () => 'https://share.invalid',
+    },
+    ossBaseUrl: () => undefined,
+    token: () => 'token',
+    outboundFetch: () => Promise.reject(new Error('UNUSED')),
+    readLocalProfiles: async () => [],
+    personalList: () => createConversationListState(),
+    onChanged: groupId => { r.entry.emitChanged(groupId); },
+    onReadStateChanged: (groupId, body, reply, shouldPublish) => r.entry.noteReadState(groupId, body, reply, shouldPublish),
+  });
+  const managed = await cloudRooms.manage({
+    authority: {
+      principal: 'owner-a',
+      requestId: randomUUID(),
+      receiptLifetime: controller.signal,
+      assertReadable() {},
+      assertWritable() {},
+      assertDeliveryCurrent() {},
+    },
+    revision: 'rev-1',
+    signal: controller.signal,
+    document: 'doc-1',
+    identity,
+    canFinalize: () => true,
+    onDispatch: () => () => {},
+  }, { groupId: r.cloud.room, action: { type: 'read', messageId: latest.id, readSeq: latest.serverSequence } });
+  assert.deepEqual(managed, { ok: true });
+  assert.equal(r.cloud.state.readSeq, '120');
+
+  const refreshed = ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(refreshed.readSequence, '120');
+  assert.equal(refreshed.serverUnread?.count, 0);
+  const reopenedCached = ok(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority));
+  assert.equal(reopenedCached.readSequence, '120');
+  assert.equal(reopenedCached.serverUnread?.count, 0);
+
+  const snapshotsBefore = r.cloud.snapshots();
+  await r.entry.noteReadState(r.cloud.room, { readSeq: '0', notificationMode: 'mentions' }, { readSeq: '0' });
+  ok(await r.reads.getGroup(r.cloud.room, {}, owner.authority));
+  assert.equal(r.cloud.snapshots(), snapshotsBefore + 1);
 });

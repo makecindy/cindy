@@ -123,6 +123,7 @@ export interface CloudChatRoomsPorts {
   personalList(): ReturnType<typeof createConversationListState>;
   retryAttachment?(groupId: string, mediaId: string, name: string, check: Check): Promise<BotGroupAttachment | null>;
   onChanged?(groupId: string): void;
+  onReadStateChanged?(groupId: string, body: Record<string, unknown>, reply: unknown, shouldPublish?: () => boolean): void | Promise<void>;
   onAttachmentsChanged?(groupId: string, attachments: Record<string, BotGroupAttachment>): void;
   onCleanupDetachedRoom?(groupId: string, reason: 'left' | 'dissolved'): Promise<void>;
   onCancelMessageEdits?(groupId: string, messageId: string | null | undefined): void;
@@ -373,7 +374,10 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
       capabilities: () => ({ ...ctx.identity.capabilities, groupAssistant: ctx.identity.assistant !== null }),
       writeReadState: groupId ? async (roomId, body) => {
         const reply = await write(`/conversations/${roomId}/read`, 'POST', body);
-        if (ctx.canFinalize()) ports.onChanged?.(roomId);
+        if (ctx.canFinalize()) {
+          if (ports.onReadStateChanged) await ports.onReadStateChanged(roomId, body, reply, () => ctx.canFinalize());
+          else ports.onChanged?.(roomId);
+        }
         return reply;
       } : unsupported,
     });

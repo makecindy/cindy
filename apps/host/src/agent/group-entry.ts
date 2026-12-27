@@ -234,6 +234,41 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     clearGroupReads(id);
     ports.changed?.(id);
   };
+  const noteReadState = async (
+    id: string,
+    body: Record<string, unknown>,
+    reply: unknown,
+    shouldPublish?: () => boolean,
+  ): Promise<void> => {
+    const active = roomHistory;
+    const isCurrent = () => !!active && active.current() && !ports.profileHeld() && active.key === historyKey(active.self);
+    if (isCurrent()) {
+      const ordinary = body.following === undefined && body.muted === undefined
+        && body.markedUnread === undefined && body.notificationMode === undefined
+        && typeof body.readSeq === 'string' && /^\d{1,30}$/.test(body.readSeq);
+      if (ordinary) {
+        const threadRootId = typeof body.threadRootId === 'string' && body.threadRootId ? body.threadRootId : null;
+        const requested = body.readSeq as string;
+        const replied = reply && typeof reply === 'object' && 'readSeq' in reply
+          && typeof (reply as { readSeq?: unknown }).readSeq === 'string'
+          && /^\d{1,30}$/.test((reply as { readSeq: string }).readSeq)
+          ? (reply as { readSeq: string }).readSeq
+          : requested;
+        const readSeq = !threadRootId && BigInt(replied) > BigInt(requested) ? requested : replied;
+        const key = threadRootId ?? 'main';
+        const existing = active!.value.committedSnapshot<Snapshot>(id)?.reads;
+        const applied = existing?.some(item => item.thread_key === key) === true
+          ? await active!.value.readState(id, { threadRootId, readSeq, following: false, muted: false }, true).catch(() => false)
+          : false;
+        if (!applied && isCurrent()) active!.value.invalidate(id, true);
+      } else {
+        active!.value.invalidate(id, true);
+      }
+    }
+    if (shouldPublish?.() === false) return;
+    if (active && !isCurrent()) return;
+    emitChanged(id);
+  };
   let roomHistory: { key: string; self: string; person: Identity; current: () => boolean; value: ChatHistory } | undefined;
   const departures = new Set<(room: string) => void>();
   const historyKey = (self: string) =>
@@ -1136,7 +1171,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       capabilities: () => ({ ...person.capabilities, groupAssistant: execution?.current() === true && person.assistant !== null }),
       async writeReadState(id, body) {
         const result = await request(`/conversations/${id}/read`, 'POST', body);
-        emitChanged(id);
+        await noteReadState(id, body, result);
         return result;
       },
     });
@@ -1206,7 +1241,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       async writeReadState<T>(room: string, data: Record<string, unknown>) {
         assertController();
         const result = await request<T>(`/conversations/${room}/read`, 'POST', data);
-        emitChanged(room);
+        await noteReadState(room, data, result);
         return result;
       },
       publicMemberName: person.projection.publicMemberName,
@@ -1595,6 +1630,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     knownPersonalMask: () => BOT_GROUP_PERSONAL_REPLIES_ENABLED && (activeIdentity ?? latestIdentity)?.me?.capabilities?.personalMask === 1,
     personalList: () => personalList,
     emitChanged: (groupId: string) => { clearGroupReads(groupId); ports.changed?.(groupId); },
+    noteReadState,
     subscribeRoom(groupId: string) {
       const actor = (activeIdentity ?? latestIdentity)?.self;
       if (actor) changes?.watchRoom(actor, groupId, '0');
