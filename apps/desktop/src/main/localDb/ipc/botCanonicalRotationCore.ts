@@ -509,9 +509,8 @@ export async function restoreRotatedBotCanonicalSessions(
             },
             undefined,
             ports.assertWritable,
-          );
+          ).finally(() => invalidateShownCards(ports.client, chain.targetSessionId));
           if (!txResult.restored || !txResult.canonicalSessionId) return null;
-          invalidateShownCards(ports.client, txResult.canonicalSessionId);
           for (const id of txResult.retargetedScheduleIds ?? []) changedSchedules.add(id);
 
           ports.assertCurrent();

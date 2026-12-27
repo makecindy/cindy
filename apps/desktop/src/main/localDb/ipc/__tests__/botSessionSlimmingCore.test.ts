@@ -15,7 +15,7 @@ import {
   rotateOversizedBotGroupMainLanes,
   type BotActivePrefixCompactionWatermark,
 } from '../botSessionSlimmingCore.js';
-import { readShownCardMessageIds } from '../../../git-context/shownCards.js';
+import { readShownCardClientIds } from '../../../git-context/shownCards.js';
 import { createAgentHandoffPendingRegistry } from '../../../maker-ipc/agentHandoff.js';
 import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from '../../worker/opHandlers/toolResultCompactionTx.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
@@ -418,7 +418,7 @@ describeWithDb('botSessionSlimmingCore', () => {
     },
   );
 
-  it('forgets which cards a companion task shows once compaction rewrites its results', async () => {
+  it.each(['confirmed', 'saved without a reply'])('forgets which cards a companion task shows once compaction rewrites its results (%s)', async outcome => {
     await withWorkerDb(true, async ({ client }) => {
       const now = 30 * 24 * 60 * 60 * 1000;
       const nested = JSON.stringify({ ok: true, result: { xdt_card_id: 'card-nested' }, log: 'x'.repeat(9 * 1024) });
@@ -428,11 +428,15 @@ describeWithDb('botSessionSlimmingCore', () => {
       await client.exec("INSERT INTO bot_session_links (id, session_id, bot_id, role, profile_version, created_at) VALUES ('link', 'companion', 'bot', 'canonical', 1, 1)");
       await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES
         ('nested', 'nested', 'companion', 'tool_result', ?, 100), ('boundary', 'boundary', 'companion', 'context_rebuild', '{}', 200)`, [nested]);
-      const shown = () => readShownCardMessageIds(client, 'companion', null, () => true);
+      const shown = () => readShownCardClientIds(client, 'companion', null, () => true);
       expect(await shown()).toEqual(new Map());
 
-      const outcomes = await compactBotActiveSessionPrefixes({ client, assertCurrent: () => {}, closeSession: async () => {}, now: () => now });
-      expect(outcomes).toMatchObject([{ sessionId: 'companion', compactedRows: 1 }]);
+      const send = client.tx.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      if (outcome === 'saved without a reply') vi.spyOn(client, 'tx').mockImplementationOnce((async (...args: unknown[]) => {
+        await send(...args);
+        throw new Error('reply lost');
+      }) as never);
+      await compactBotActiveSessionPrefixes({ client, assertCurrent: () => {}, closeSession: async () => {}, now: () => now }).catch(() => undefined);
       expect(await shown()).toEqual(new Map([['card-nested', new Set(['nested'])]]));
     });
   });

@@ -247,8 +247,11 @@ export function createMessageSink(params: {
     batch = [];
     batchBytes = 0;
     const dbClient = currentImportRequest()?.dbClient ?? getDbClient();
-    await runImportTx({ action: 'messages', sessionId: params.sessionId, clientIdPrefix: prefix, idPrefix, rows });
-    invalidateShownCards(dbClient, params.sessionId);
+    try {
+      await runImportTx({ action: 'messages', sessionId: params.sessionId, clientIdPrefix: prefix, idPrefix, rows });
+    } finally {
+      invalidateShownCards(dbClient, params.sessionId);
+    }
     written += rows.length;
     params.onWritten?.(written);
   };

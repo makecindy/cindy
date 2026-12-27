@@ -6,8 +6,11 @@ import { eq } from 'drizzle-orm';
 import { tx as runTx } from '../worker/opHandlers/tx';
 import { ghostCards, messages, migrationMeta, sessionPrRefs, sessions } from '../schema';
 import type { DbClient } from '../client/DbClient';
+import { DB_TRANSPORT_OUTCOME_UNKNOWN } from '../client/DbTransport';
 import { extractCardPrRefs } from '../../git-context/prRefExtractor';
+import { writeMessageContentRow } from '../messageMutations';
 import { reconcileUpdatedToolResultCards } from '../messagePrRefs';
+import { writeMessageRow } from '../messageWrite';
 import { invalidateShownCards } from '../../git-context/shownCards';
 import {
   listPrRefs,
@@ -72,9 +75,9 @@ function putCard(callId: string, html: string, sessionId: string | null = 's') {
 }
 
 async function putToolResult(id: string, callId: string, createdAt: number, key = 'xdt_card_id') {
-  const content = JSON.stringify({ ok: true, [key]: callId });
-  db.insert(messages).values({ id, clientId: id, sessionId: 's', role: 'tool_result', content, createdAt }).run();
-  await recordPrRefsForMessage({ id, sessionId: 's', role: 'tool_result', content, createdAt });
+  const body = { clientId: id, role: 'tool_result' as const, content: { ok: true, [key]: callId }, createdAt };
+  const { row } = await writeMessageRow(client(), 's', body);
+  await recordPrRefsForMessage(row);
 }
 
 function putHistory(count: number, from: number) {
@@ -108,6 +111,7 @@ async function updateCard(callId: string, html: string) {
   trackCardPrRefs(card);
 }
 
+const client = () => h.client as DbClient;
 const prNumbers = async () => (await listPrRefs('s')).map((ref) => ref.prNumber);
 
 beforeEach(() => {
@@ -201,7 +205,7 @@ describe('plugin card PR associations', () => {
     expect(await prNumbers()).toEqual([6]);
 
     await putToolResult('later-poll', CALL, 40, 'xdt_anchor_card_id');
-    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.id, 'first')).run();
+    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.clientId, 'first')).run();
     await recomputePrRefsForSession('s');
     expect(await prNumbers()).toEqual([]);
 
@@ -262,9 +266,8 @@ describe('plugin card PR associations', () => {
     putCard(CALL, cardHtml('example/repo#19'));
     await putToolResult('result', 'no-card-yet', 20, 'xdt_image_url');
     expect(await prNumbers()).toEqual([]);
-    const content = JSON.stringify({ ok: true, xdt_card_id: CALL });
-    db.update(messages).set({ content }).where(eq(messages.id, 'result')).run();
-    await reconcileUpdatedToolResultCards({ id: 'result', sessionId: 's', role: 'tool_result', content, createdAt: 20 });
+    const row = await writeMessageContentRow(client(), 's', 'result', { ok: true, xdt_card_id: CALL });
+    await reconcileUpdatedToolResultCards(row!);
     expect(await prNumbers()).toEqual([19]);
   });
 
@@ -343,7 +346,7 @@ describe('plugin card PR associations', () => {
     let pages = 0;
     let arrival: Promise<void> | undefined;
     onQuery = sql => {
-      if (!/^select "id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
+      if (!/^select "client_id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
       onQuery = null;
       arrival = putToolResult('late', late, 50);
     };
@@ -367,9 +370,9 @@ describe('plugin card PR associations', () => {
       return (await listPrRefs('s')).find(ref => ref.prNumber === prNumber)?.lastSeenAt;
     };
     expect(await update(41)).toBe(40);
-    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.id, 'second')).run();
+    db.update(messages).set({ rewindAt: 50 }).where(eq(messages.clientId, 'second')).run();
     expect(await update(42)).toBe(20);
-    db.update(messages).set({ content: '{"ok":true}' }).where(eq(messages.id, 'first')).run();
+    db.update(messages).set({ content: '{"ok":true}' }).where(eq(messages.clientId, 'first')).run();
     expect(await update(43)).toBeUndefined();
     db.update(messages).set({ rewindAt: null }).run();
     expect(await update(44)).toBe(40);
@@ -420,6 +423,72 @@ describe('plugin card PR associations', () => {
     expect(await listPrRefs('s')).toMatchObject([{ prNumber: 63, lastSeenAt: 100 }]);
     expect(reads.bodiesScanned).toBe(1300);
     expect(reads.largestScan).toBeLessThanOrEqual(500);
+    const resumed = messageReadPlans().filter(detail => detail.includes('created_at=?'));
+    expect(resumed).toHaveLength(2);
+    for (const detail of resumed) expect(detail).toMatch(/COVERING INDEX \S+ \(session_id=\? AND created_at=\? AND rowid>\?\)/);
+  });
+
+  const LATE = `5e${CALL.slice(2)}`;
+  const writeLate = (mode: 'insert' | 'rewrite') => mode === 'insert'
+    ? writeMessageRow(client(), 's', { clientId: 'late', role: 'tool_result', content: { ok: true, xdt_card_id: LATE }, createdAt: 20 })
+    : writeMessageContentRow(client(), 's', 'late', { ok: true, xdt_card_id: LATE });
+
+  it.each(['insert', 'rewrite'] as const)('finds a card whose %s was saved although the write reported a failure', async mode => {
+    putCard(CALL, cardHtml('example/repo#80'));
+    await putToolResult('first', CALL, 10);
+    if (mode === 'rewrite') await putToolResult('late', 'summary', 20, 'note');
+    const busy = Object.assign(new Error('database busy'), { code: DB_TRANSPORT_OUTCOME_UNKNOWN });
+    client().tx = (async (name: string, args: unknown) => {
+      const saved = runTx(sqlite, { name, args });
+      onQuery = sql => { if (/from "messages"/.test(sql)) throw busy; };
+      if (mode === 'insert') throw busy;
+      return saved;
+    }) as DbClient['tx'];
+    try {
+      await expect(writeLate(mode)).rejects.toThrow();
+    } finally {
+      onQuery = null;
+    }
+    expect(db.select().from(messages).where(eq(messages.clientId, 'late')).get()?.content).toContain(LATE);
+    trackCardPrRefs(putCard(LATE, cardHtml('example/repo#81')));
+    await vi.waitFor(async () => expect(await prNumbers()).toEqual([81, 80]));
+  });
+
+  it.each([
+    ['insert', 'known before the write'], ['rewrite', 'known before the write'],
+    ['insert', 'read while the write waits'], ['rewrite', 'read while the write waits'],
+  ] as const)('keeps the shown order when a newer card updates before the %s is confirmed (task %s)', async (mode, warmed) => {
+    const newer = `6f${CALL.slice(2)}`;
+    putCard(CALL, cardHtml('example/repo#82'));
+    await putToolResult('first', CALL, 10);
+    const [ref] = await listPrRefs('s');
+    await managePrRefs('s', { action: 'reorder', ids: [ref!.id] }, async () => {});
+    if (mode === 'rewrite') await putToolResult('late', 'summary', 20, 'note');
+    await putToolResult('newer', newer, 30);
+    if (warmed === 'read while the write waits') invalidateShownCards(client());
+
+    const [started, confirmed] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const saved = Promise.withResolvers<void>();
+    client().tx = (async (name: string, args: unknown) => {
+      await started.promise;
+      const result = runTx(sqlite, { name, args });
+      saved.resolve();
+      await confirmed.promise;
+      return result;
+    }) as DbClient['tx'];
+    const write = writeLate(mode);
+    if (warmed === 'read while the write waits') await recordPrRefsForCards('s');
+    started.resolve();
+    await saved.promise;
+    putCard(LATE, cardHtml('example/repo#83'));
+    putCard(newer, cardHtml('example/repo#84'));
+    resetReads();
+    await recordPrRefsForCards('s');
+    expect(reads.bodiesScanned).toBe(0);
+    confirmed.resolve();
+    await write;
+    await recordPrRefsForCards('s');
+    expect(await prNumbers()).toEqual([84, 83, 82]);
   });
 
   it('starts over when another writer had the task while it was being read', async () => {
@@ -427,11 +496,11 @@ describe('plugin card PR associations', () => {
     putCard(CALL, cardHtml('example/repo#64'));
     let pages = 0;
     onQuery = sql => {
-      if (!/^select "id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
+      if (!/^select "client_id", "content" from "messages"/.test(sql) || (pages += 1) !== 2) return;
       onQuery = null;
       const content = JSON.stringify({ ok: true, xdt_card_id: CALL });
       db.insert(messages).values({ id: 'outside', clientId: 'outside', sessionId: 's', role: 'tool_result', content, createdAt: 50 }).run();
-      invalidateShownCards(h.client as DbClient);
+      invalidateShownCards(client());
     };
     try {
       await recordPrRefsForCards('s');

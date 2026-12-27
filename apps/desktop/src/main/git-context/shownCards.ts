@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, like, sql, type SQL } from 'drizzle-orm';
 
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { messages } from '../localDb/schema.js';
@@ -15,20 +15,26 @@ interface ShownCards {
   ready: boolean;
   clearedAt: number | null;
   size: number;
-  messageIds: Map<string, Set<string>>;
+  clientIds: Map<string, Set<string>>;
+}
+
+export interface ShownCardWrite {
+  sessionId: string;
+  clientId: string;
+  content: unknown;
 }
 
 const shownCardsByClient = new WeakMap<DbClient, Map<string, ShownCards>>();
+const pendingWritesByClient = new WeakMap<DbClient, Set<ShownCardWrite>>();
 
 export function mayShowCard(content: unknown): boolean {
   return CARD_ID_IN_CONTENT_RE.test(messageContentToText(content));
 }
 
 export function shownCardId(content: unknown): string | null {
-  const text = messageContentToText(content);
-  if (!CARD_ID_IN_CONTENT_RE.test(text)) return null;
+  if (typeof content === 'string' && !CARD_ID_IN_CONTENT_RE.test(content)) return null;
   try {
-    const parsed: unknown = JSON.parse(text);
+    const parsed: unknown = typeof content === 'string' ? JSON.parse(content) : content;
     const id = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>).xdt_card_id : undefined;
     return typeof id === 'string' && id.length > 0 ? id : null;
   } catch {
@@ -36,13 +42,13 @@ export function shownCardId(content: unknown): string | null {
   }
 }
 
-function remember(shown: ShownCards, message: { id: string; content: unknown }): void {
+function remember(shown: ShownCards, message: { clientId: string; content: unknown }): void {
   const cardId = shownCardId(message.content);
   if (cardId === null) return;
-  const messageIds = shown.messageIds.get(cardId) ?? new Set<string>();
-  shown.messageIds.set(cardId, messageIds);
-  if (messageIds.has(message.id)) return;
-  messageIds.add(message.id);
+  const clientIds = shown.clientIds.get(cardId) ?? new Set<string>();
+  shown.clientIds.set(cardId, clientIds);
+  if (clientIds.has(message.clientId)) return;
+  clientIds.add(message.clientId);
   shown.size += 1;
 }
 
@@ -58,12 +64,26 @@ function dropExcess(bySession: Map<string, ShownCards>, sessionId: string): void
   }
 }
 
-export function noteShownCard(dbClient: DbClient, message: { id: string; sessionId: string; content: unknown }): void {
+export async function trackShownCardWrite<T>(
+  dbClient: DbClient,
+  message: ShownCardWrite,
+  write: () => T | Promise<T>,
+): Promise<T> {
+  if (shownCardId(message.content) === null) return write();
   const bySession = shownCardsByClient.get(dbClient);
   const shown = bySession?.get(message.sessionId);
-  if (!bySession || !shown) return;
-  remember(shown, message);
-  if (shown.ready) dropExcess(bySession, message.sessionId);
+  if (bySession && shown) {
+    remember(shown, message);
+    if (shown.ready) dropExcess(bySession, message.sessionId);
+  }
+  const pending = pendingWritesByClient.get(dbClient) ?? new Set<ShownCardWrite>();
+  pendingWritesByClient.set(dbClient, pending);
+  pending.add(message);
+  try {
+    return await write();
+  } finally {
+    pending.delete(message);
+  }
 }
 
 export function invalidateShownCards(dbClient: DbClient, sessionId?: string): void {
@@ -79,23 +99,29 @@ async function loadShownCards(
 ): Promise<ShownCards | null> {
   const bySession = shownCardsByClient.get(dbClient) ?? new Map<string, ShownCards>();
   shownCardsByClient.set(dbClient, bySession);
-  const shown: ShownCards = { ready: false, clearedAt, size: 0, messageIds: new Map() };
+  const shown: ShownCards = { ready: false, clearedAt, size: 0, clientIds: new Map() };
+  for (const write of pendingWritesByClient.get(dbClient) ?? []) if (write.sessionId === sessionId) remember(shown, write);
   bySession.delete(sessionId);
   bySession.set(sessionId, shown);
   const isValid = () => shownCardsByClient.get(dbClient)?.get(sessionId) === shown;
   const db = dbClient.drizzle;
   const rowid = sql<number>`rowid`;
-  let unread = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const readKeys = (range: SQL | undefined, limit: number) => db
+    .select({ rowid, createdAt: messages.createdAt })
+    .from(messages)
+    .where(and(eq(messages.sessionId, sessionId), range))
+    .orderBy(asc(messages.createdAt), asc(rowid))
+    .limit(limit);
+  let last: { rowid: number; createdAt: number } | undefined;
   try {
     while (isCurrent()) {
-      const page = await db
-        .select({ rowid, createdAt: messages.createdAt })
-        .from(messages)
-        .where(and(eq(messages.sessionId, sessionId), unread))
-        .orderBy(asc(messages.createdAt), asc(rowid))
-        .limit(PAGE_ROWS);
+      const page = last ? await readKeys(and(eq(messages.createdAt, last.createdAt), gt(rowid, last.rowid)), PAGE_ROWS) : [];
+      if (page.length < PAGE_ROWS) {
+        const after = last?.createdAt ?? clearedAt;
+        page.push(...await readKeys(after === null ? undefined : gt(messages.createdAt, after), PAGE_ROWS - page.length));
+      }
       const rows = page.length === 0 ? [] : await db
-        .select({ id: messages.id, content: messages.content })
+        .select({ clientId: messages.clientId, content: messages.content })
         .from(messages)
         .where(and(
           inArray(rowid, page.map(row => row.rowid)),
@@ -110,11 +136,7 @@ async function loadShownCards(
         dropExcess(bySession, sessionId);
         return shown;
       }
-      const last = page[page.length - 1]!;
-      unread = and(
-        gte(messages.createdAt, last.createdAt),
-        or(gt(messages.createdAt, last.createdAt), gt(rowid, last.rowid)),
-      );
+      last = page[page.length - 1]!;
     }
     return null;
   } finally {
@@ -122,7 +144,7 @@ async function loadShownCards(
   }
 }
 
-export async function readShownCardMessageIds(
+export async function readShownCardClientIds(
   dbClient: DbClient,
   sessionId: string,
   clearedAt: number | null,
@@ -133,7 +155,7 @@ export async function readShownCardMessageIds(
     const shown = known?.ready && known.clearedAt === clearedAt
       ? known
       : await loadShownCards(dbClient, sessionId, clearedAt, isCurrent);
-    if (shown) return shown.messageIds;
+    if (shown) return shown.clientIds;
   }
   return null;
 }

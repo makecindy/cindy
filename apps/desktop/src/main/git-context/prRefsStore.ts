@@ -15,7 +15,7 @@ import { createLogger } from '../logger.js';
 import {
   CARD_PR_ATTR_LIKE, cardHtmlMayDeclarePr, extractCardPrRefs, extractPrRefs, messageContentToText, type PrRef,
 } from './prRefExtractor.js';
-import { invalidateShownCards, mayShowCard, noteShownCard, readShownCardMessageIds, shownCardId } from './shownCards.js';
+import { invalidateShownCards, mayShowCard, readShownCardClientIds, shownCardId } from './shownCards.js';
 import { parseGithubPr, parseGithubReadArgs, prStatusKey, type SessionPrRefAction } from '@cindy/maker-shared';
 import { buildTaskDeepLink } from '@cindy/maker-shared/brand-identity';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -77,7 +77,6 @@ export async function recordPrRefsForMessage(msg: {
   if (!mentions && !showsCard) return;
   try {
     const dbClient = scope?.dbClient ?? getDbClient();
-    if (showsCard) noteShownCard(dbClient, msg);
     await reconcilePrRefsForSession(msg.sessionId,
       scope ?? { dbClient, isCurrent: () => getDbClient() === dbClient }, false,
       { messageId: mentions ? msg.id : null, cards: showsCard });
@@ -324,27 +323,31 @@ async function readVisibleCardMentions(
     .map(card => ({ root: ghostCardRootCallId(card.callId), refs: extractCardPrRefs(card.html) }))
     .filter(card => card.refs.length > 0);
   if (declared.length === 0) return [];
-  const messageIds = await readShownCardMessageIds(dbClient, sessionId, clearedAt, isCurrent);
-  if (!messageIds) return [];
+  const shownBy = await readShownCardClientIds(dbClient, sessionId, clearedAt, isCurrent);
+  if (!shownBy) return [];
+  const declaredRoots = [...new Set(declared.map(card => card.root))];
 
   const shownAt = new Map<string, number>();
   const noteShownAt = (root: string | null, createdAt: number) => {
     if (root === null || (clearedAt !== null && createdAt <= clearedAt)) return;
     shownAt.set(root, Math.max(createdAt, shownAt.get(root) ?? createdAt));
   };
-  for (const roots of chunks(declared.map(card => card.root))) {
+  for (const roots of chunks(declaredRoots)) {
     const drawnOn = await db
       .select({ root: messages.clientId, createdAt: messages.createdAt })
       .from(messages)
       .where(and(eq(messages.sessionId, sessionId), inArray(messages.clientId, roots), isNull(messages.rewindAt)));
     for (const row of drawnOn) noteShownAt(row.root, row.createdAt);
   }
-  for (const ids of chunks(declared.flatMap(card => [...(messageIds.get(card.root) ?? [])]))) {
+  for (const clientIds of chunks(declaredRoots.flatMap(root => [...(shownBy.get(root) ?? [])]))) {
     const results = await db
-      .select({ sessionId: messages.sessionId, content: messages.content, createdAt: messages.createdAt })
+      .select({ content: messages.content, createdAt: messages.createdAt })
       .from(messages)
-      .where(and(inArray(messages.id, ids), eq(messages.role, 'tool_result'), isNull(messages.rewindAt)));
-    for (const row of results) if (row.sessionId === sessionId) noteShownAt(shownCardId(row.content), row.createdAt);
+      .where(and(
+        eq(messages.sessionId, sessionId), inArray(messages.clientId, clientIds),
+        eq(messages.role, 'tool_result'), isNull(messages.rewindAt),
+      ));
+    for (const row of results) noteShownAt(shownCardId(row.content), row.createdAt);
   }
   return declared.flatMap(({ root, refs }) => {
     const at = shownAt.get(root);

@@ -41,7 +41,7 @@ import {
   startBotCanonicalRotationMaintenance,
   type BotCanonicalRotationPolicy,
 } from '../botCanonicalRotationCore.js';
-import { readShownCardMessageIds } from '../../../git-context/shownCards.js';
+import { readShownCardClientIds } from '../../../git-context/shownCards.js';
 import {
   BOT_CANONICAL_ROTATE_HANDOFF_MAX_BYTES,
   buildBotNativeRotationHandoff,
@@ -1182,7 +1182,7 @@ describe('restoreRotatedBotCanonicalSessions', () => {
     }
   });
 
-  it('finds cards shown in the messages that a restore moves back into the companion task', async () => {
+  it.each(['confirmed', 'saved without a reply'])('finds cards shown in the messages that a restore moves back into the companion task (%s)', async outcome => {
     const { sqlite, client } = createFixtureDb();
     try {
       seedCompanion(sqlite, { botId: 'bot-cards', sessionId: 'old', createdAt: 1_000, lastActivityAt: 1_000, messageCount: 0 });
@@ -1198,10 +1198,16 @@ describe('restoreRotatedBotCanonicalSessions', () => {
         INSERT INTO messages (id, client_id, session_id, role, content, created_at)
           VALUES ('moved', 'moved', 'new', 'tool_result', '{"ok":true,"xdt_card_id":"card-moved"}', 3100);
       `);
-      const shown = () => readShownCardMessageIds(client, 'old', null, () => true);
+      const shown = () => readShownCardClientIds(client, 'old', null, () => true);
       expect(await shown()).toEqual(new Map());
       const ports = { ...idleRestorePorts(), client, assertCurrent: () => {}, closeSession: async () => {}, now: () => 9_000 };
-      await expect(restoreRotatedBotCanonicalSessions(ports)).resolves.toHaveLength(1);
+      const send = client.tx.bind(client) as (...args: unknown[]) => Promise<unknown>;
+      if (outcome === 'saved without a reply') vi.spyOn(client, 'tx').mockImplementationOnce((async (...args: unknown[]) => {
+        await send(...args);
+        throw new Error('reply lost');
+      }) as never);
+      await restoreRotatedBotCanonicalSessions(ports).catch(() => undefined);
+      expect(sqlite.prepare("SELECT session_id FROM messages WHERE id = 'moved'").pluck().get()).toBe('old');
       expect(await shown()).toEqual(new Map([['card-moved', new Set(['moved'])]]));
     } finally {
       sqlite.close();

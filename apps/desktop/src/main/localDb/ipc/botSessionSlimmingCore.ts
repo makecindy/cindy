@@ -673,7 +673,10 @@ export async function compactBotActiveSessionPrefixes(
           },
           undefined,
           ports.assertWritable,
-        );
+        ).catch((error: unknown) => {
+          invalidateShownCards(ports.client, row.sessionId);
+          throw error;
+        });
         batches += 1;
         if (result.compactedRows > 0) invalidateShownCards(ports.client, row.sessionId);
         compactedRows += result.compactedRows;
