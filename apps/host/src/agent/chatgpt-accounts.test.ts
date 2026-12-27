@@ -151,7 +151,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', as
 
 interface FakeAccount { signedIn?: boolean; expired?: boolean; usedPercent?: number | 'unreadable'; models?: string[] }
 
-async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, pooled = true) {
+async function fixture(context: TestContext, accounts: Record<string, FakeAccount> = {}, pooled = true, graphPorts: object = {}) {
   const t = lifoCleanup(context) as TestContext;
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-chatgpt-accounts-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -242,7 +242,7 @@ async function fixture(context: TestContext, accounts: Record<string, FakeAccoun
   t.after(() => claudeProxy.close());
   await claudeProxy.ready();
   graph = createHostAgentGraph({ userDataDir: profile, harnessRoot, gateway: null, getManagedSkills: () => [], binaryPath: claudeBinary, codexBinaryPath: codexBinary, piBinaryPath: piBinary,
-    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config } as never);
+    codexRuntime, claudeProxy, mcpRuntime, mcpProviders: [], storage: new OwnerSessionStorage({ db: () => client }), isProfileHeld, providerConfig: config, ...graphPorts } as never);
   t.after(() => graph.maker.shutdown?.());
   t.after(() => graph.piPackages.close());
   t.after(closeCliProxyBridge);
@@ -290,6 +290,29 @@ test('a task on a separately added ChatGPT account starts Codex in that account\
   assert.equal(readAccountBinding('task:new-task', 'openai')?.accountId, SECOND);
   const views = await f.config.publicViews();
   assert.equal(views.find((view: { id: string }) => view.id === providerId)?.connected, true);
+});
+
+test('a companion task on a separately added ChatGPT account waits for the service PATH and its own environment before Codex starts', unix, async t => {
+  const waiting = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const resolved: string[] = [];
+  const f = await fixture(t, {}, true, {
+    servicePath: { then: (...args: Parameters<Promise<void>['then']>) => { waiting.resolve(); return ready.promise.then(...args); } },
+    resolveSessionEnvironment: async (sessionId: string) => { resolved.push(sessionId); return { identity: 'companion-chatgpt-env', assertCurrent: () => {} }; },
+  });
+  await writeAccountBindings(['task:companion-chatgpt'], 'openai', SECOND);
+
+  const running = f.runTask('companion-chatgpt', 'openai', { botRuntimeProfile: {
+    botId: 'imported-bot', profileVersion: 1, skillPolicy: { mode: 'inherit', configured: [], catalog: [] },
+    mcpPolicy: { mode: 'inherit', configured: [], catalog: [] }, toolsetPolicy: { mode: 'inherit', configured: [], catalog: [] },
+  } });
+  await waiting.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual([f.launchedAs(), resolved], [[], []]);
+  ready.resolve();
+  await running;
+
+  assert.deepEqual([f.launchedAs(), resolved], [[SECOND], ['companion-chatgpt']]);
 });
 
 test('an old task keeps its own ChatGPT account while the main account is signed in and first in line', unix, async t => {
