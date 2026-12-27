@@ -2,8 +2,9 @@ import { createSubscriptionAccountCoolingStore } from '../../../desktop/src/main
 import { createMixedAccountAllocator, type MixedAccountPorts, type MixedCoolingStore } from '../agent/wave4/providerGroup/mixedAccountCore.js';
 import type { HostSubscriptionAccountFactsSource } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.js';
 
-export interface HostMixedAccountAllocatorDeps extends Omit<MixedAccountPorts, 'subscription' | 'knownSubscription'> {
-  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'onAccountChange'>;
+export interface HostMixedAccountAllocatorDeps extends Omit<MixedAccountPorts, 'subscription' | 'knownSubscription' | 'credential' | 'rejectCredential'> {
+  facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'onAccountChange'>
+    & Partial<Pick<HostSubscriptionAccountFactsSource, 'credentialOf' | 'rejectCredential'>>;
 }
 
 export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAccountAllocatorDeps) {
@@ -11,6 +12,10 @@ export function createHostMixedAccountAllocator({ facts, ...ports }: HostMixedAc
     ...ports,
     subscription: (accountId, check) => facts.facts('openai', accountId, check),
     knownSubscription: accountId => facts.known('openai', accountId),
+    ...(facts.credentialOf && facts.rejectCredential ? {
+      credential: (accountId: string) => facts.credentialOf?.('openai', accountId),
+      rejectCredential: (accountId: string, failure: { owner: string; credential: string }) => facts.rejectCredential?.('openai', accountId, failure),
+    } : {}),
   });
   const stop = facts.onAccountChange(change => {
     if (change.reason === 'account-switch' || change.reason === 'quota-reset') allocator.clearCooling(change.provider, change.accountId);

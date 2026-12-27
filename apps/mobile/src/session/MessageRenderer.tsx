@@ -32,7 +32,7 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
+import { commandStepImages, generatedImageStepImages, latestWorkFoldImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, type ProcessMediaRef } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
@@ -279,6 +279,7 @@ import {
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   LONG_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
+  canFoldPluginDirective,
   mayExceedVisualLineThreshold,
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
@@ -5367,8 +5368,7 @@ function MessageBubble({
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const message = sourceItem.message;
-  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
-    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const canShowPluginDirective = canFoldPluginDirective(message, actions.companion);
   const ghostSplit = useMemo(
     () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
     [canShowPluginDirective, message.body],
@@ -7169,6 +7169,19 @@ function TeammateProcessActivities({ id, items, actions, streaming, last }: {
   </TeammateWorkSegment>;
 }
 
+function collectMobileFoldImages(
+  children: MobileWorkGroupItem['children'], deferred: MobileWorkGroupItem['deferred'],
+): ProcessMediaRef[] {
+  return [
+    ...(deferred?.images ?? []),
+    ...children.flatMap((child): ProcessMediaRef[] => {
+      if (child.type === 'work_group') return collectMobileFoldImages(child.children, child.deferred);
+      return child.type === 'tool_group' ? child.tools.flatMap((tool) => deferred?.imageCallIds?.has(tool.source.clientId)
+        ? [] : commandStepImages(tool.secondaryBody)) : [];
+    }),
+  ];
+}
+
 function WorkGroupCard({
   item,
   actions,
@@ -7314,6 +7327,21 @@ function WorkGroupCard({
   if (liveHeadless) {
     return lineRows || pluginHeader ? <>{pluginHeader}{lineRows}</> : null;
   }
+  const foldImages = !isStreaming && !actions.companion
+    ? latestWorkFoldImages(collectMobileFoldImages(foldedChildren, item.deferred)) : [];
+  const foldImageTileHeight = userImageTileHeight(foldImages.length);
+  const imageRow = foldImages.length > 0 ? (
+    <AttachmentImageRow align="left" tileHeight={foldImageTileHeight} testID="message.workFoldImages">
+      {foldImages.map((image) => {
+        const media = { ...image, previewable: false };
+        return (
+          <MediaPreview key={image.url} label={mediaLabel(media)} layout={contentLayout} media={media}
+            onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
+            onResolveRemoteMedia={actions.onResolveRemoteMedia} variant="attachment" tileHeight={foldImageTileHeight} />
+        );
+      })}
+    </AttachmentImageRow>
+  ) : null;
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
@@ -7321,12 +7349,15 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
-  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+  const stepsAndTail = runningToolSteps.length > 0 && tailRows ? (
     <>
       {lineRows}
       {tailRows}
     </>
   ) : (tailRows ?? lineRows);
+  const collapsedBody = imageRow && stepsAndTail
+    ? <View style={styles.stackSmall}>{imageRow}{stepsAndTail}</View>
+    : (imageRow ?? stepsAndTail);
   return (
     <>
       {pluginHeader}

@@ -839,15 +839,20 @@ describe('sendToSession ordering', () => {
       'const opts = buildCreateOptsWithStderr({',
     );
     expectOrder(resumeBranch, '...directoryGrantsForRuntime(storedExtraDirs),', 'await bootstrapSession(opts, assertStartup);');
-    expectOrder(
-      resumeBranch,
-      '...directoryGrantsForRuntime(storedExtraDirs),',
-      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
+    expect(resumeBranch).not.toContain('applySessionContextWindowBudgetToCreateOpts');
+    const makerHostSource = readFileSync(
+      new URL('../maker-host/index.ts', import.meta.url),
+      'utf8',
+    );
+    const prepareStartOptionsBlock = extractBetween(
+      makerHostSource,
+      'prepareStartOptions: async (sessionId, opts) => {',
+      'await preparePersistedOrcaSessionStart(sessionId, opts as MakerSessionCreateOpts);',
     );
     expectOrder(
-      resumeBranch,
-      'await applySessionContextWindowBudgetToCreateOpts(target.sessionId, opts, getActiveCatalog());',
-      'await bootstrapSession(opts, assertStartup);',
+      prepareStartOptionsBlock,
+      'if (persisted?.agentDeviceId) opts.agentDeviceId = persisted.agentDeviceId;',
+      'await applySessionContextWindowBudgetToCreateOpts(',
     );
     expect(serviceDepsBlock).toContain('resumeWorkerSession: async (target) => {');
     expect(serviceDepsBlock).toContain('await orcaWorkerResumeScheduler.request(target);');

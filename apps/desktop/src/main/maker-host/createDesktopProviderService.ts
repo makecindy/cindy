@@ -426,6 +426,7 @@ export function ensureActiveCatalogLoaded(): Promise<Catalog> {
         await loadXaiModelsFromDiskCache();
         void refreshXaiModelsFromHttp();
         void refreshOpenAiMediaModels();
+        warmPiGoogleAiUltraCatalog();
         activeLoaded = true;
         return catalog;
       })
@@ -1105,8 +1106,16 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
       },
       xai: () => hasGrokOAuthLogin(),
     },
-    genericOAuthConnected: (providerId) => providerId === PI_GOOGLE_AI_ULTRA_PROVIDER
-      ? !!piGoogleAiUltraAuthFile() : hasGenericOAuthLogin(storedCustomProviderId(providerId)),
+    genericOAuthConnected: (providerId, options) => {
+      if (providerId !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
+        return hasGenericOAuthLogin(storedCustomProviderId(providerId));
+      }
+      const connected = !!piGoogleAiUltraAuthFile();
+      if (connected && options?.allowSideEffects && !options.snapshotOnly) {
+        warmPiGoogleAiUltraCatalog();
+      }
+      return connected;
+    },
     codexAccountConnected: (providerId, options) => resolveSubscriptionPoolProvider(providerId)
       ? hasConnectedSubscriptionPool(providerId, options) : codexAccountState(providerId).authenticated,
     subscriptionPoolConnected: hasConnectedSubscriptionPool,

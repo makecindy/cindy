@@ -1,4 +1,5 @@
 import { LocalHistoryPageRead } from './localHistoryPageRead';
+import type { PlanAnnotation } from '@/components/new-chat/planAnnotations';
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
 import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
@@ -523,6 +524,7 @@ import {
   clearIssueConfirmDraftsForSession,
   type IssueConfirmDraft,
 } from '@/lib/issueConfirmDraftStore';
+import { clearUserMessageEditDrafts } from '@/lib/userMessageEditDrafts';
 import {
   canStartComposerSteer,
   canStartQueuedSteer,
@@ -551,6 +553,7 @@ export interface ChatMessage {
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
+  remoteToolReceipt?: HistoryCacheReceipt & { workRevision?: string; readReceipt?: HistoryCacheReceipt };
   botPrivateReply?: boolean;
   replyToClientId?: string;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
@@ -853,6 +856,7 @@ export interface AskUserDraft {
 
 export interface PendingPlanReview {
   submitting?: boolean;
+  annotations?: PlanAnnotation[];
   requestId: string;
   plan: string;
   planFilePath: string;
@@ -3517,7 +3521,10 @@ function _purgeSession(
   sessionId: string,
   opts?: { keepPersistedOutbox?: boolean; remoteSession?: boolean; keepWindowCards?: boolean },
 ): void {
-  if (!opts?.keepWindowCards) windowSystemCards.delete(sessionId);
+  if (!opts?.keepWindowCards) {
+    windowSystemCards.delete(sessionId);
+    clearUserMessageEditDrafts(sessionId);
+  }
   localHistoryClears.delete(sessionId);
   discardPendingTextDelta(sessionId);
   discardDeferredStateWork(sessionId);
@@ -6892,11 +6899,20 @@ export function handleStreamEvent(
       }
 
       const assistantMetaFields = getAssistantMetaFields();
+      const remoteView = !incomingMeta?.parentUuid && isHistoryDetailTool(toolName, input) && isRemoteSession(event.sessionId)
+        ? getRemoteHistoryView(event.sessionId) : undefined;
+      const remoteSnapshot = remoteView?.getSnapshot();
+      const tail = remoteSnapshot?.items.at(-1);
       return {
         ...finalized,
         messages: appendMessage(finalized.messages, {
           clientId,
           role: 'tool_use',
+          ...(remoteView && { remoteToolReceipt: {
+            ...nextHistoryCacheReceipt(),
+            workRevision: tail?.type === 'work' ? tail.summary.revision : undefined,
+            readReceipt: remoteSnapshot?.readReceipt,
+          } }),
           content: formatToolUseSummary(toolName, input),
           toolUseId,
           toolName,
@@ -10734,11 +10750,11 @@ function subscribeToMessageRemovals(sessionId: string, listener: MessageRemovalL
 }
 
 function notifyMessageRemovals(sessionId: string, clientIds: Iterable<string>): void {
+  clearUserMessageEditDrafts(sessionId, clientIds);
   for (const listener of messageRemovalListeners.get(sessionId) ?? []) listener(clientIds);
 }
 
 function notifyRewoundMessages(sessionId: string, clientId: string): void {
-  if (!messageRemovalListeners.has(sessionId)) return;
   const messages = sessions.get(sessionId)?.messages ?? [];
   const index = messages.findIndex((message) => message.clientId === clientId);
   if (index >= 0) {
@@ -14286,13 +14302,20 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           await Promise.all([view.refresh(false, !opts?.activationRead), reconcilePendingInteractions(sessionId)]);
         }
         if (getRemoteHistoryView(sessionId) !== view || !view.isActive()) return false;
-        if (isHistoryViewUnavailable(view.getSnapshot().error)) {
+        const refreshSnapshot = view.getSnapshot();
+        if (isHistoryViewUnavailable(refreshSnapshot.error)) {
           releaseRemoteHistoryView(sessionId, view);
           return runRemoteReconcile(sessionId, { ...opts, force: true }, noteHydration);
         }
+        if (refreshSnapshot.error) {
+          const failure = classifyHistoryPrefetchError(refreshSnapshot.error);
+          if (failure.kind === 'session-terminal' || failure.kind === 'device-unsupported') {
+            throw refreshSnapshot.error;
+          }
+        }
         {
           const liveRows = opts?.force ? [...rowsAtStart.values()].filter((row) => row.isStreaming) : [];
-          const summaries = historyWorkSummaries(view.getSnapshot().items);
+          const summaries = historyWorkSummaries(refreshSnapshot.items);
           const recoveryKeys = new Set(summaries.filter((summary) => liveRows.some((row) => {
             if (summary.parentToolUseId && !row.parentToolUseId) return false;
             const createdAt = Date.parse(row.createdAt ?? '');
@@ -16441,6 +16464,7 @@ async function sendMessageCore(
     .catch((err) => {
       const imageUnsupported = isModelImageInputUnsupportedError(err);
       if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
         if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
         toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
       }
@@ -16832,11 +16856,17 @@ async function steerMessageCore(
       return false;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        unmarkLocalSentUserMessage(sessionId, queued.clientId);
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       rollbackOptimisticSteer();
+      if (imageUnsupported) return false;
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
+        error: remoteErrorMessageForBanner(err),
         usageLimitRecovery: null,
         recoverableError: null,
         errorRetryText: null,
@@ -16966,6 +16996,10 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
         })
         .catch((err) => {
           unmarkLocalSentUserMessage(sessionId, clientId);
+          if (isModelImageInputUnsupportedError(err)) {
+            toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+            return false;
+          }
           const message = remoteErrorMessageForBanner(
             err instanceof Error ? err.message : String(err),
           );
@@ -18382,7 +18416,11 @@ async function sendProtectedQuestionSupplement(
   } catch (error) {
     if (current()) {
       log.warn('Async question supplement was not confirmed', error);
-      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      if (isModelImageInputUnsupportedError(error)) {
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      } else {
+        toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+      }
     }
   } finally {
     questionDecisionsInFlight.delete(key);
@@ -18849,6 +18887,11 @@ function submitPlanReviewDecision(
         : m,
     ),
   })));
+}
+
+function setPlanReviewAnnotations(sessionId: string, requestId: string, annotations: PlanAnnotation[]): void {
+  setState(sessionId, (s) => s.pendingPlanReview?.requestId === requestId
+    ? { ...s, pendingPlanReview: { ...s.pendingPlanReview, annotations } } : s);
 }
 
 function updatePendingPlanReviewContent(
@@ -19551,6 +19594,7 @@ export const makerChatStore = {
   respondToPluginSetup,
   respondToPlanReview,
   cancelPlanReview,
+  setPlanReviewAnnotations,
   updatePendingPlanReviewContent,
   setFastMode,
   resetFastMode,

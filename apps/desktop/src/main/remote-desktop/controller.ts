@@ -965,6 +965,7 @@ export class RemoteDesktopController {
       for (const item of allActive) {
         item.controlling = false;
         item.controlGeneration++;
+        item.controlRevocation++;
       }
       this.controlRevocation++;
       this.controlGeneration++;

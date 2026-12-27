@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
+import type { UseFieldVoiceInputOptions } from '@/voice-input/useFieldVoiceInput';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
@@ -37,7 +38,18 @@ const state = vi.hoisted(() => ({
   routeDevices: [] as { deviceId: string; name: string; favoriteSource?: { providerId: string } }[],
   catalogHostDeviceId: undefined as string | undefined,
   modelRouteCalls: [] as { controlledDeviceId?: string | null; leadAgentDeviceId?: string | null }[],
+  hookVoice: {} as { isBusy?: boolean; stop?: () => Promise<string | null> },
 }));
+vi.mock('@/voice-input/useFieldVoiceInput', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/voice-input/useFieldVoiceInput')>();
+  return {
+    ...original,
+    useFieldVoiceInput: (options: UseFieldVoiceInputOptions) => ({
+      ...original.useFieldVoiceInput(options),
+      ...(options.draftKey?.startsWith('schedule-hook-gen:') ? state.hookVoice : {}),
+    }),
+  };
+});
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
     devices: [], pluginEngineDevices: state.pluginEngineShares, loaded: true,
@@ -208,6 +220,7 @@ beforeEach(() => {
   state.routeDevices = [];
   state.catalogHostDeviceId = undefined;
   state.modelRouteCalls = [];
+  state.hookVoice = {};
   localStorage.clear();
   vi.stubGlobal('electronAPI', { localDb: { bots: {
     list: vi.fn(async () => { throw new Error('full roster unavailable'); }),
@@ -416,6 +429,125 @@ it('translates the missing Node dependency when generating a hook', async () => 
   fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), { target: { value: 'check changes' } });
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiGenerate' }));
   await waitFor(() => expect(state.error).toHaveBeenCalledWith('schedulerNodeMissing.generate'));
+});
+
+describe('pre-run hook generation that outlives its form', () => {
+  const taskA = schedule({ id: 'task-a', name: 'Task A', preRunHook: { command: 'node a.mjs' } });
+  const taskB = schedule({ id: 'task-b', name: 'Task B', preRunHook: { command: 'node b.mjs' } });
+  const generated = (name: string) => ({
+    ok: true, command: `node ${name}.mjs`, filePath: `/hooks/${name}.mjs`,
+    test: { decision: 'run', exitCode: 0, durationMs: 1, stdout: '', stderr: '' },
+  });
+  const setup = () => {
+    const runs: PromiseWithResolvers<unknown>[] = [];
+    const generatePreRunHook = vi.fn((_input: { description: string; scheduleName?: string }) => {
+      const run = Promise.withResolvers<unknown>();
+      runs.push(run);
+      return run.promise;
+    });
+    Object.assign(window.electronAPI.maker.schedule, { generatePreRunHook });
+    const onSubmit = vi.fn(async (_input: unknown, _edit: boolean) => {});
+    const element = (open: boolean, initial: Schedule | null) => (
+      <ScheduleFormDialog open={open} initial={initial} onOpenChange={() => {}} onSubmit={onSubmit} />
+    );
+    const view = render(element(true, taskA));
+    return { generatePreRunHook, onSubmit, runs, unmount: view.unmount,
+      show: (initial: Schedule) => view.rerender(element(true, initial)),
+      close: () => view.rerender(element(false, null)) };
+  };
+  const generateButton = () =>
+    screen.getByRole<HTMLButtonElement>('button', { name: 'scheduler.editor.preRunHook.aiGenerate' });
+  const generate = (description: string) => {
+    fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+    fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), {
+      target: { value: description },
+    });
+    fireEvent.click(generateButton());
+  };
+  const command = () =>
+    screen.getByPlaceholderText<HTMLInputElement>('scheduler.editor.preRunHook.commandPlaceholder').value;
+  const outcomes: { outcome: string; settle: (run: PromiseWithResolvers<unknown>) => void }[] = [
+    { outcome: 'success', settle: (run) => run.resolve(generated('stale')) },
+    { outcome: 'failure', settle: (run) => run.resolve({ ok: false, reason: 'no_candidate', attempts: [] }) },
+    { outcome: 'rejection', settle: (run) => run.reject(new Error('stale error')) },
+  ];
+  const transitions: { transition: string; next: Schedule; closes: boolean }[] = [
+    { transition: 'closing and opening another task', next: taskB, closes: true },
+    { transition: 'closing and reopening the same task', next: taskA, closes: true },
+    { transition: 'switching directly to another task', next: taskB, closes: false },
+  ];
+
+  it.each(transitions.flatMap((transition) => outcomes.map((outcome) => ({ ...transition, ...outcome }))))(
+    'ignores a late $outcome after $transition',
+    async ({ next, closes, settle }) => {
+      const h = setup();
+      generate('stale request');
+      expect(h.runs).toHaveLength(1);
+      if (closes) h.close();
+      h.show(next);
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.preRunHook.aiModify' }));
+      fireEvent.change(screen.getByPlaceholderText('scheduler.editor.preRunHook.aiPlaceholder'), {
+        target: { value: 'new draft' },
+      });
+      await act(async () => settle(h.runs[0]!));
+
+      expect(command()).toBe(next.preRunHook!.command);
+      expect(screen.getByPlaceholderText<HTMLTextAreaElement>('scheduler.editor.preRunHook.aiPlaceholder').value)
+        .toBe('new draft');
+      expect(generateButton().disabled).toBe(false);
+      expect(screen.queryByText('scheduler.editor.preRunHook.aiDone')).toBeNull();
+      expect(screen.queryByText('scheduler.editor.preRunHook.resultRun')).toBeNull();
+      expect(screen.queryByText('scheduler.editor.preRunHook.aiFailure.no_candidate')).toBeNull();
+      expect(state.error).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.saveAria' }));
+      await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        name: next.name, preRunHook: expect.objectContaining({ command: next.preRunHook!.command }),
+      }), true));
+    },
+  );
+
+  it.each(['close', 'unmount'] as const)('stays silent when generation fails after %s', async (leave) => {
+    const h = setup();
+    generate('stale request');
+    h[leave]();
+    await act(async () => h.runs[0]!.reject(new Error('stale error')));
+    expect(state.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer generation loading when the older one settles, then applies only the newer result', async () => {
+    const h = setup();
+    generate('stale request');
+    h.close();
+    h.show(taskB);
+    generate('fresh request');
+    expect(h.runs).toHaveLength(2);
+    await act(async () => h.runs[0]!.resolve(generated('stale')));
+    expect(command()).toBe('node b.mjs');
+    expect(generateButton().disabled).toBe(true);
+    await act(async () => h.runs[1]!.resolve(generated('fresh')));
+    expect(command()).toBe('node fresh.mjs');
+    expect(screen.getByText('scheduler.editor.preRunHook.aiDone')).toBeTruthy();
+    generate('again');
+    expect(h.runs).toHaveLength(3);
+  });
+
+  it('does not start the old request or block the new form when voice input stops after a switch', async () => {
+    const h = setup();
+    const stopped = Promise.withResolvers<string | null>();
+    state.hookVoice = { isBusy: true, stop: () => stopped.promise };
+    generate('stale request');
+    expect(generateButton().disabled).toBe(true);
+    state.hookVoice = {};
+    h.close();
+    h.show(taskB);
+    generate('fresh request');
+    expect(h.generatePreRunHook.mock.calls.map(([input]) => input.scheduleName)).toEqual(['Task B']);
+    await act(async () => stopped.resolve('stale request'));
+    expect(h.generatePreRunHook).toHaveBeenCalledTimes(1);
+    expect(generateButton().disabled).toBe(true);
+    await act(async () => h.runs[0]!.resolve(generated('fresh')));
+    expect(command()).toBe('node fresh.mjs');
+  });
 });
 
 it('keeps the saved Webhook trigger while signed out', async () => {
