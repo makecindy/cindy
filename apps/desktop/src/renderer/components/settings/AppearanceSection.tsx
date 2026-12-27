@@ -1,9 +1,11 @@
+import { useLimitedAppearanceMascot, useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
 import { appearanceSettings, UI_FONT_PRESETS, CODE_FONT_PRESETS, TERMINAL_FONT_PRESETS } from './AppearanceSection.settings-search';
 import { useSettingDefinition } from './useSettingDefinition';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 
 import { Switch } from '@/components/ui/switch';
@@ -429,6 +431,11 @@ export function AppearanceSection() {
   const customized = (key: string, legacy: boolean) => customizedKeys ? customizedKeys.includes(key) : legacy;
   const { mode: sidebarViewMode, setMode: setSidebarViewMode } = useSidebarCardMode();
   const { mode: sidebarMainViewMode, setMode: setSidebarMainViewMode } = useSidebarMainViewMode();
+  const {
+    preference: limitedAppearancePreference,
+    setPreference: setLimitedAppearancePreference,
+  } = useLimitedAppearancePreference();
+  const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -686,6 +693,36 @@ export function AppearanceSection() {
                   onKeyDown={handleKeyDown}
                 />
               </div>
+              }
+            />
+
+            <SettingsRow
+              title={<span id={appearanceSettings.limitedAppearance.targetId}>{t(appearanceSettings.limitedAppearance.titleKey)}</span>}
+              trailing={
+                <div className="flex items-center gap-4">
+                  {limitedAppearancePreference === 'christmas' ? (
+                    <label className="flex cursor-pointer select-none items-center gap-2 whitespace-nowrap text-13 text-[var(--text-secondary)]">
+                      <Checkbox
+                        data-settings-search-action="Toggle the cat on the composer for the year-round snow effect"
+                        checked={mascotShown}
+                        onChange={(event) => setMascotShown(event.target.checked)}
+                      />
+                      {t('settings.appearance.limitedAppearance.mascot')}
+                    </label>
+                  ) : null}
+                  <Select
+                    data-setting-id={appearanceSettings.limitedAppearance.id}
+                    label={t(appearanceSettings.limitedAppearance.titleKey)}
+                    value={limitedAppearancePreference}
+                    options={[
+                      { value: 'off', label: t('settings.appearance.limitedAppearance.options.off') },
+                      { value: 'christmas', label: t('settings.appearance.limitedAppearance.options.christmas') },
+                    ]}
+                    className="w-max min-w-[120px] shrink-0"
+                    contentClassName="w-max min-w-[var(--radix-select-trigger-width)]"
+                    onValueChange={(value) => setLimitedAppearancePreference(value === 'christmas' ? 'christmas' : 'off')}
+                  />
+                </div>
               }
             />
 

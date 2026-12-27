@@ -2799,6 +2799,19 @@
       },
       "title": "Aparência",
       "modeLabel": "Modo de aparência",
+      "limitedAppearance": {
+        "label": "Efeitos da interface",
+        "mascot": "Gato preto",
+        "options": {
+          "off": "Nenhum",
+          "christmas": "Neve o ano todo"
+        },
+        "menu": {
+          "hideMascot": "Ocultar gato",
+          "closeAll": "Desativar tudo",
+          "openSettings": "Abrir configurações de aparência"
+        }
+      },
       "appIcon": {
         "label": "Ícone do Dock",
         "description": "Escolha o ícone que o app usa no Dock",

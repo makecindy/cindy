@@ -198,6 +198,15 @@ export const appearanceSettings = defineSettings({
       { value: 'system', labelKey: 'settings.appearance.theme.system' },
     ],
   },
+  limitedAppearance: {
+    id: 'settings.appearance.limitedAppearance.label',
+    fallbackTargetId: 'settings-search-target-appearance-theme',
+    tab: 'appearance',
+    targetId: 'settings-search-settings-appearance-limitedAppearance-label',
+    titleKey: 'settings.appearance.limitedAppearance.label',
+    aliases: ['界面特效', '特效', '全年', '落雪', '小黑猫', '圣诞', '白雪', '下雪', '猫咪', '小猫', 'effects', 'snow', 'holiday', 'cat'],
+    sectionKey: 'settings.appearance.themeLabel',
+  },
   appIcon: {
     id: 'settings.appearance.appIcon.label',
     fallbackTargetId: 'settings-search-target-appearance-theme',

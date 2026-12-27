@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -112,6 +112,15 @@ vi.mock('@/components/ui/slider', () => ({
 
 vi.mock('../FontFamilyPicker', () => ({ FontFamilyPicker: () => null, FontFamilyResetButton: () => null }));
 vi.mock('../LayoutResetControl', () => ({ LayoutResetControl: () => null }));
+
+async function chooseEffect(trigger: HTMLElement, optionName: string): Promise<void> {
+  Element.prototype.scrollIntoView = vi.fn();
+  fireEvent.click(trigger);
+  const option = await screen.findByRole('option', { name: optionName });
+  await act(async () => {
+    fireEvent.click(option);
+  });
+}
 
 describe('AppearanceSection accessibility', () => {
   it('offers a single live window switch with a privacy notice and tracks window state', () => {
@@ -249,5 +258,35 @@ describe('AppearanceSection accessibility', () => {
       'true',
     ]);
     expect(screen.queryByText(/settings\.appearance\.singleVariant\..*Notice/)).toBeNull();
+  });
+
+  it('opts into snow and the cat outside December', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 6, 9, 12));
+    try {
+      localStorage.removeItem('appearance.limitedAppearancePreference');
+      render(<AppearanceSection />);
+
+      const trigger = screen.getByRole('combobox', { name: 'settings.appearance.limitedAppearance.label' });
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.off');
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.christmas');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBe('christmas'));
+      const mascot = screen.getByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' });
+      expect((mascot as HTMLInputElement).checked).toBe(true);
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBe('off');
+      fireEvent.click(mascot);
+      expect(localStorage.getItem('appearance.limitedAppearanceMascot')).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.off');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBeNull());
+      expect(trigger.textContent).toContain('settings.appearance.limitedAppearance.options.off');
+      expect(screen.queryByRole('checkbox', { name: 'settings.appearance.limitedAppearance.mascot' })).toBeNull();
+
+      await chooseEffect(trigger, 'settings.appearance.limitedAppearance.options.christmas');
+      await waitFor(() => expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBe('christmas'));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
