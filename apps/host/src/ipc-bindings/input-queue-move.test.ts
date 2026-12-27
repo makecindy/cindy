@@ -113,7 +113,10 @@ test('cold local move and merge check move fence and authority before read-only 
   const db = new Database(':memory:');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, 'owner');
-  db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)');
+  db.exec(`CREATE TABLE agent_input_queue_snapshots (
+    session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER,
+    source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT
+  )`);
   let queue: ReturnType<typeof createInputQueue> | undefined;
   t.after(async () => {
     try {
