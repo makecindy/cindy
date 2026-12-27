@@ -1743,10 +1743,12 @@ describe('production Session event pipeline', () => {
   });
 
   it.each([
-    ['empty result', undefined, { input_tokens: 0, output_tokens: 0 }],
-    ['output-only result', undefined, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
-    ['zero-prompt delta', { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
-  ] as const)('retains the persisted Claude context when a resumed turn stops with %s', async (_label, deltaUsage, resultUsage) => {
+    ['empty result', undefined, undefined, { input_tokens: 0, output_tokens: 0 }],
+    ['output-only result', undefined, undefined, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+    ['zero-prompt delta', undefined, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['zero-prompt delta after measured start', { input_tokens: 320_000 }, { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result after measured start', { input_tokens: 320_000 }, { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('retains the persisted Claude context when a resumed turn stops with %s', async (_label, startUsage, deltaUsage, resultUsage) => {
     const h = harness(undefined, 'claude-code');
     const { sqlite, db, writes } = captureContextWrites();
     const tracker = new UsageTracker();
@@ -1769,6 +1771,12 @@ describe('production Session event pipeline', () => {
         getModelContextWindow: () => 1_048_576,
         tracker, preserveUnmeasuredContext: true,
       };
+      if (startUsage) {
+        translateSdkMessage({
+          type: 'stream_event',
+          event: { type: 'message_start', message: { id: 'measured-request', usage: startUsage } },
+        }, queue, ctx);
+      }
       if (deltaUsage) {
         translateSdkMessage({
           type: 'stream_event',
@@ -1783,7 +1791,11 @@ describe('production Session event pipeline', () => {
       h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
       for await (const translated of queue) h.emit(translated);
       await Promise.all(writes);
-      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      if (startUsage) {
+        expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledWith('task', 320_000, 1_048_576);
+      } else {
+        expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      }
       const reopened = new Database(sqlite.serialize());
       try {
         const row = reopened.prepare('SELECT context_tokens AS contextTokens, context_window AS contextWindow FROM sessions').get() as { contextTokens: number; contextWindow: number };

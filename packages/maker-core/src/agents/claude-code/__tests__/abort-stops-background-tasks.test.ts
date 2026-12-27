@@ -588,6 +588,75 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it.each([
+    ['zero-prompt delta', { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, undefined],
+    ['output-only result', { input_tokens: 320_000, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, { input_tokens: 0, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }],
+  ] as const)('keeps the measured context when a resumed turn stops with %s after message_start usage', async (_label, deltaUsage, stopUsage) => {
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId: 'fb-1008-resumed',
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'resume conversation' });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_start', message: { id: 'measured-request', usage: { input_tokens: 320_000 } } },
+      });
+      stream.emit({
+        type: 'stream_event',
+        event: { type: 'message_delta', usage: deltaUsage },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'measured usage');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: stopUsage, session_id: 'fb-1008-resumed' });
+      await waitFor(() => events.some(isProductTerminal), 'stop terminal');
+      const status = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(status?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576, isRunning: false });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
+  it('keeps the measured context when a later turn stops after a zero-prompt complete delta', async () => {
+    const resumeSessionId = 'fb-1008-resumed';
+    const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
+      resumeSessionId,
+      resolveModelContextLimit: () => 1_048_576,
+    });
+    try {
+      await handle.send({ type: 'user', content: 'first turn' });
+      stream.emit({
+        ...turnResult('ok'),
+        usage: { input_tokens: 320_000, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        session_id: resumeSessionId,
+      });
+      await waitFor(() => events.some(isProductTerminal), 'first terminal');
+      const firstDone = events.find(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(firstDone?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
+
+      await handle.send({ type: 'user', content: 'second turn' });
+      stream.emit({
+        type: 'stream_event',
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 0, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      });
+      await waitFor(() => events.some(event => event.type === 'status' && (event.data as { status?: string }).status === 'Generating...'), 'second delta');
+      await handle.requestGracefulStop?.();
+      stream.emit({ ...turnResult('stopped'), usage: undefined, session_id: resumeSessionId });
+      await waitFor(() => events.filter(isProductTerminal).length === 2, 'second terminal');
+      const doneStatuses = events.filter(event => event.type === 'status' && (event.data as { status?: string }).status === 'Done');
+      expect(doneStatuses.at(-1)?.data).toMatchObject({ contextTokens: 320_000, contextWindow: 1_048_576 });
+    } finally {
+      stream.end();
+      await handle.close();
+      await collected;
+    }
+  });
+
   it('still reports measured context after resuming and completing a turn', async () => {
     const { handle, stream, events, collected } = await startSessionWithStream(undefined, {
       resumeSessionId: 'fb-1008-resumed',
