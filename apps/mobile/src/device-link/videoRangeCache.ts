@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
-import { FILE_PEER_MAX_BYTES, FILE_PEER_START_BYTES, validFileVersion } from '@cindy/device-link';
+import { FILE_PEER_MAX_BYTES, FILE_PEER_RANGE_BYTES, FILE_PEER_START_BYTES, validFileVersion } from '@cindy/device-link';
 import { PEER_FILE_DISK_RESERVE_BYTES } from './peerFileRegistry';
 
 export interface VideoRangeCache {
@@ -238,14 +238,50 @@ function openEntry(directory: Directory, entries: Map<string, IdleFile>, key: st
   };
 }
 
+async function entryKey(source: string, version: string | undefined, size: number) {
+  if (!validFileVersion(version) || !Number.isSafeInteger(size) || size < 1 || size > FILE_PEER_MAX_BYTES) return;
+  return [await digestStringAsync(CryptoDigestAlgorithm.SHA256, source), version, size].join('-');
+}
+
+export const downloadPartialKey = (source: string, version: string | undefined, size: number) =>
+  entryKey(source, version, size).catch(() => undefined);
+
+export function hasDownloadPartial(key: string) {
+  try { return active.has(key) || rangeDirectory().entries.has(key); } catch { return false; }
+}
+
+export function adoptDownloadPrefix(key: string, uri: string): boolean {
+  const size = Number(/^[a-f0-9]{64}-[a-f0-9]{64}-([1-9]\d{0,9})$/.exec(key)?.[1]);
+  if (!size || size > FILE_PEER_MAX_BYTES || active.has(key)) return false;
+  try {
+    const prefix = new File(uri);
+    const received = prefix.exists ? prefix.size : 0;
+    if (received < FILE_PEER_RANGE_BYTES || received > size) return false;
+    const { directory, entries } = rangeDirectory();
+    const previous = entries.get(key);
+    if (previous && previous.bytes >= received) return false;
+    const file = new File(directory, key + '.part');
+    const index = new File(directory, key + '.json');
+    if (previous) {
+      entries.delete(key);
+      if (index.exists) index.delete();
+      if (file.exists) file.delete();
+    }
+    if (!makeRoom(entries, received, 1)) return false;
+    prefix.moveSync(file, { overwrite: true });
+    index.writeSync(JSON.stringify([[0, received]]));
+    entries.set(key, { file, index, bytes: received, contiguous: received, used: Date.now() });
+    return true;
+  } catch { return false; }
+}
+
 export async function openVideoRangeCache(
   source: string, version: string | undefined, size: number, promote: (uri: string) => Promise<boolean>,
   prefix: DownloadPrefix, existingOnly = false,
 ): Promise<VideoRangeCache | undefined> {
-  if (!validFileVersion(version) || !Number.isSafeInteger(size) || size < 1 || size > FILE_PEER_MAX_BYTES) return;
   try {
-    const hash = await digestStringAsync(CryptoDigestAlgorithm.SHA256, source);
-    const key = [hash, version, size].join('-');
+    const key = await entryKey(source, version, size);
+    if (!key) return;
     let entry = active.get(key);
     if (!entry) {
       const { directory, entries } = rangeDirectory();

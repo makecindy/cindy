@@ -66,14 +66,28 @@ export function observeFileTransferProgressText(onProgress: (text: string) => vo
   return observeFileTransferProgress((e) => onProgress(format(e)));
 }
 
-export function createFileTransferToast(absPath: string) {
+export interface FileTransferObserver {
+  onStart(cancel: () => void): void;
+  onProgress(event: FileTransferProgress): void;
+}
+
+export function createFileTransferToast(absPath: string, observer?: FileTransferObserver) {
   let cancelled = false;
   let disposed = false;
   let text = i18n.t('chat.remoteFile.fetching');
-  const progress = observeFileTransferProgressText((next) => {
-    text = next;
+  const format = createFileTransferProgressText();
+  const progress = observeFileTransferProgress((event) => {
+    text = format(event);
     updateFileTransferToast(progress.requestId, text);
+    observer?.onProgress(event);
   });
+  const cancel = () => {
+    if (cancelled || disposed) return;
+    cancelled = true;
+    progress.dispose();
+    removeFileTransferToast(progress.requestId);
+    void window.electronAPI.fileBrowser.chatCancel(progress.requestId).catch(() => {});
+  };
   const delayed = setTimeout(() => {
     addFileTransferToast({
       id: progress.requestId,
@@ -85,16 +99,14 @@ export function createFileTransferToast(absPath: string) {
       exiting: false,
       action: {
         label: i18n.t('chat.remoteFile.cancelTransfer'),
-        onClick: () => {
-          if (cancelled || disposed) return;
-          cancelled = true;
-          progress.dispose();
-          removeFileTransferToast(progress.requestId);
-          void window.electronAPI.fileBrowser.chatCancel(progress.requestId).catch(() => {});
-        },
+        onClick: cancel,
       },
     });
   }, 600);
+  observer?.onStart(() => {
+    clearTimeout(delayed);
+    cancel();
+  });
   return {
     requestId: progress.requestId,
     get cancelled() {

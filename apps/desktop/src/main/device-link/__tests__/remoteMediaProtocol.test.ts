@@ -105,6 +105,7 @@ import {
   toRemoteMediaPreviewUrl,
 } from '../../../shared/remoteMediaUrl';
 import { svgPreviewUrl } from '../../../shared/svgPreviewUrl';
+import { videoCoverUrl } from '../../../shared/videoCoverUrl';
 import { invalidateRemoteMediaPersistentWrites } from '../remoteMediaPersistentCache';
 import { invalidateFilePeerScopes } from '../filePeerScope';
 
@@ -532,6 +533,32 @@ describe('handleRemoteMedia', () => {
       recordLocal.mockReturnValue({ kind: 'local', ...remote });
       expect((await open(svg)).headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
       expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
+    });
+
+    it('asks the other computer for a video cover and never for the video itself', async () => {
+      registerRemoteMediaProtocolHandler();
+      const serve = vi.mocked(protocol.handle).mock.lastCall![1];
+      const video = 'xdt-file://local/?path=%2Fwork%2Fclip.mp4';
+      const open = (url: string) => serve(new Request(videoCoverUrl(buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, url))) as never);
+      const answer = (result: object) => remoteInvoke.mockResolvedValueOnce({ ok: true, result: { ossKey: '', size: 4, ...result } });
+
+      answer({ mimeType: 'image/jpeg', inlineBase64: Buffer.from('jpeg').toString('base64') });
+      const cover = await open(video);
+      expect([cover.status, cover.headers.get('content-type'), await cover.text()]).toEqual([200, 'image/jpeg', 'jpeg']);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('dev-1', 'device-link:media:fetch', [
+        { url: video, prepareOnly: true, metadataOnly: true, thumbnail: true },
+      ]);
+
+      answer({ mimeType: 'video/mp4', transferRequired: true });
+      expect((await open(video)).status).toBe(422);
+      answer({ mimeType: 'video/mp4', inlineBase64: 'dmlkZW8=' });
+      expect((await open(video)).status).toBe(422);
+      remoteInvoke.mockRejectedValueOnce(new Error('offline'));
+      expect((await open(video)).status).toBe(422);
+      remoteInvoke.mockClear();
+      expect((await open(video + '&sessionId=s&remoteHostId=h&workdir=%2Fwork')).status).toBe(422);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+      expect(downloadToBuffer).not.toHaveBeenCalled();
     });
 
     it('对端 SVG 的预览请求轮到时才取件，并且只返回渲染后的图片', async () => {

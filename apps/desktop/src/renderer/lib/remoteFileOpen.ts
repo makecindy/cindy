@@ -8,7 +8,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { i18n } from '@/i18n';
-import { createFileTransferToast } from './fileTransferProgress';
+import { createFileTransferToast, type FileTransferObserver } from './fileTransferProgress';
 import { toast } from './toast';
 import type { SessionFileOrigin } from './sessionFileOrigin';
 
@@ -60,9 +60,10 @@ export async function fetchChatFileWithToasts(
   origin: RemoteFileOrigin,
   workdir: string,
   absPath: string,
+  observer?: FileTransferObserver,
 ): Promise<string | null> {
   const owner = getDataOwnerGeneration();
-  const progress = createFileTransferToast(absPath);
+  const progress = createFileTransferToast(absPath, observer);
   try {
     const res = await fetchChatFileToCache(origin, workdir, absPath, progress.requestId);
     if (progress.cancelled || !isDataOwnerGenerationCurrent(owner)) return null;

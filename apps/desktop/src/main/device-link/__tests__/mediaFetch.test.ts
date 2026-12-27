@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const previewEncoder = vi.hoisted(() => vi.fn());
 vi.mock('../mobileVideoPreview.js', () => ({ mobileVideoPreview: previewEncoder }));
+const videoCover = vi.hoisted(() => vi.fn());
+vi.mock('../../cindy-media/videoCover.desktop.js', () => ({ loadVideoCover: videoCover }));
 const imageResolve = vi.hoisted(() => vi.fn());
 const ownerScope = vi.hoisted(() => ({ value: 'owner-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => ownerScope.value }));
@@ -748,6 +750,34 @@ describe('__testing.parsePathQuery', () => {
     expect(__testing.parsePathQuery('xdt-file://local/?path=C%3A%5Cusers%5Cx.pdf')).toMatch(
       /x\.pdf$/,
     );
+  });
+});
+
+describe('video cover', () => {
+  const request = { url: 'xdt-file://open?path=%2Fabs%2Fclip.mp4', prepareOnly: true, metadataOnly: true, thumbnail: true };
+
+  it('sends only the picture', async () => {
+    videoCover.mockResolvedValue(Buffer.from('jpeg'));
+    expect(await fetchLocalMediaToOss(request)).toEqual({
+      ossKey: '', mimeType: 'image/jpeg', size: 4, inlineBase64: Buffer.from('jpeg').toString('base64'),
+    });
+    expect(videoCover).toHaveBeenCalledExactlyOnceWith('/abs/clip.mp4');
+  });
+
+  it.each([
+    ['there is no picture', () => videoCover.mockResolvedValue(null)],
+    ['rendering fails', () => videoCover.mockRejectedValue(new Error('boom'))],
+  ])('never sends or uploads the video when %s', async (_reason, prepare) => {
+    prepare();
+    const out = await fetchLocalMediaToOss(request);
+    expect(out).toMatchObject({ ossKey: '', mimeType: 'video/mp4', transferRequired: true });
+    expect(out.inlineBase64).toBeUndefined();
+    expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves ordinary reads of a video alone', async () => {
+    await fetchLocalMediaToOss({ ...request, thumbnail: undefined });
+    expect(videoCover).not.toHaveBeenCalled();
   });
 });
 
