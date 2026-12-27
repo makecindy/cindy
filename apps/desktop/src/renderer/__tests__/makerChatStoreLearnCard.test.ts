@@ -117,6 +117,24 @@ describe('learn 状态卡 store 行为', () => {
   });
 });
 
+describe('learn 状态卡运行状态合并', () => {
+  it('同一 runId 的状态推进更新卡片数据，卡片仍只有一张', () => {
+    const id = sid('learn-status');
+    makerChatStore.insertSystemCard(id, 'learn', { runId: 'r1' });
+    expect(makerChatStore.getSnapshot(id).messages).toMatchObject([
+      { systemCardType: 'learn', systemCardData: { runId: 'r1' } },
+    ]);
+    makerChatStore.insertSystemCard(id, 'learn', { runId: 'r1', status: 'collecting' });
+    makerChatStore.insertSystemCard(id, 'learn', { runId: 'r1', status: 'awaiting-review' });
+    const cards = makerChatStore.getSnapshot(id).messages.filter((m) => m.systemCardType === 'learn');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.systemCardData).toEqual({ runId: 'r1', status: 'awaiting-review' });
+    const before = makerChatStore.getSnapshot(id).messages;
+    makerChatStore.insertSystemCard(id, 'learn', { runId: 'r1', status: 'awaiting-review' });
+    expect(makerChatStore.getSnapshot(id).messages).toBe(before);
+  });
+});
+
 describe('voice call history projection', () => {
   it('labels a host-receipted voice handoff without rewriting its original or role', async () => {
     const id = sid('voice-handoff-history');

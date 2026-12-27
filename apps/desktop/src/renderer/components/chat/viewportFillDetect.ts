@@ -70,6 +70,7 @@ export interface AutoFillDecisionArgs {
   isLoadingMore: boolean;
   attemptCount: number;
   maxAttempts?: number;
+  visibleItemCount?: number;
 }
 
 export type UserIntentFillDecisionArgs = Omit<
@@ -88,7 +89,13 @@ export function decideAutoFillAction({
   isLoadingMore,
   attemptCount,
   maxAttempts,
+  visibleItemCount,
 }: AutoFillDecisionArgs): AutoFillAction {
+  if (visibleItemCount === 0) {
+    return hasMoreMessages && !isLoadingMore && attemptCount < (maxAttempts ?? MAX_AUTO_LOAD_ATTEMPTS)
+      ? 'load-from-db'
+      : 'none';
+  }
   if (shouldAutoExpandRenderWindow({ scrollHeight, clientHeight, windowAtTop })) {
     return 'expand-window';
   }
@@ -115,7 +122,12 @@ export function decideUserIntentFillAction({
   hasMoreMessages,
   isLoadingMore,
   triggerDistancePx = TOP_HISTORY_TRIGGER_PX,
+  visibleItemCount,
 }: UserIntentFillDecisionArgs): AutoFillAction {
+  if (visibleItemCount === 0) {
+    if (!windowAtTop) return 'expand-window';
+    return hasMoreMessages && !isLoadingMore ? 'load-from-db' : 'none';
+  }
   const unscrollable = Math.abs(scrollHeight - clientHeight) <= NO_SCROLL_TOLERANCE_PX;
   const parkedNearTop = scrollTop < triggerDistancePx;
   if (!unscrollable && !parkedNearTop) return 'none';

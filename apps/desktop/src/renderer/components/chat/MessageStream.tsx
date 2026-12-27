@@ -4,6 +4,8 @@ import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { hasSavedPiInterruptedReply } from '@/lib/errorTailMessage';
 import { appendPendingQueueItems } from './pendingQueueItems';
+import { collectDensityVisibleClientIds, filterStandardDensityNavRailEntries, projectAnswersOnly, projectDensityTimeline } from './answersOnlyProjection';
+import { useDisplayDensity } from './useAnswersOnly';
 import { AttachmentCollectionContext, type AttachmentCollectionItem } from './AttachmentCollection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -3338,6 +3340,8 @@ export function MessageStream({
   sectionRef.current = section;
   const followingRef = useRef<ReturnType<typeof useFollowingMessages> | null>(null);
   const pendingMessages = section ? undefined : tailPendingMessages;
+  const displayDensity = useDisplayDensity();
+  const answersOnly = displayDensity === 'minimal';
   const fullHistorySnapshot = useSyncExternalStore(
     historyView?.subscribe ?? NOOP_HISTORY_VIEW_SUBSCRIBE,
     historyView?.getSnapshot ?? NOOP_HISTORY_VIEW_SNAPSHOT,
@@ -3555,7 +3559,8 @@ export function MessageStream({
   }, [rawMetadataMessages, remoteCardDeviceId, sessionId]);
 
   const turnChangeSets = useTurnChangeSets(sessionId, remoteHostId);
-  const { enabled: navRailEnabled } = useMessageNavRailPreference();
+  const { enabled: navRailPreference } = useMessageNavRailPreference();
+  const navRailEnabled = navRailPreference && displayDensity !== 'minimal';
 
   const visibleMessages = useMemo(
     () => (navRailEnabled ? visibleMessagesProjection(displayMessages) : EMPTY_CHAT_MESSAGES),
@@ -3724,11 +3729,20 @@ export function MessageStream({
     [displayMessages, simplifiedBotConversation],
   );
   const allRenderItems = useMemo(() => {
-    const grouped = insertForkOriginItem(
-      workGroupProjection(
-        ungroupedRenderItems,
+    if (answersOnly) {
+      return projectAnswersOnly(
+        appendPendingQueueItems(ungroupedRenderItems, pendingMessages ?? EMPTY_PENDING_MESSAGES, messages),
         isSessionStreaming,
-        Boolean(historySnapshot?.ready),
+        focusMessageClientId ?? undefined,
+      );
+    }
+    const grouped = insertForkOriginItem(
+      projectDensityTimeline(
+        ungroupedRenderItems,
+        displayDensity === 'standard' ? 'standard' : 'detailed',
+        isSessionStreaming,
+        (items) => workGroupProjection(items, isSessionStreaming, Boolean(historySnapshot?.ready)),
+        displayDensity === 'standard' ? focusMessageClientId ?? undefined : undefined,
       ),
       forkOrigin,
     );
@@ -3742,6 +3756,8 @@ export function MessageStream({
       messages,
     );
   }, [
+    answersOnly,
+    displayDensity,
     ungroupedRenderItems,
     isSessionStreaming,
     forkOrigin,
@@ -3750,6 +3766,32 @@ export function MessageStream({
     workGroupProjection,
     pendingMessages,
     messages,
+    botTailReplyIds,
+    focusMessageClientId,
+  ]);
+  const botReadThroughItems = useMemo(() => {
+    if (!onBotReadThrough || displayDensity === 'detailed') return null;
+    const grouped = insertForkOriginItem(
+      projectDensityTimeline(
+        ungroupedRenderItems,
+        'detailed',
+        isSessionStreaming,
+        (items) => workGroupProjection(items, isSessionStreaming, Boolean(historySnapshot?.ready)),
+      ),
+      forkOrigin,
+    );
+    return simplifiedBotConversation
+      ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+      : grouped;
+  }, [
+    onBotReadThrough,
+    displayDensity,
+    ungroupedRenderItems,
+    isSessionStreaming,
+    historySnapshot?.ready,
+    workGroupProjection,
+    forkOrigin,
+    simplifiedBotConversation,
     botTailReplyIds,
   ]);
   const renderMetadataItems = renderMetadataProjection(allRenderItems);
@@ -5217,7 +5259,6 @@ export function MessageStream({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return;
     if (windowAtTop && !hasMoreMessages && (firstVisibleItemKey === null || windowCoversEnd)) return;
 
     let cancelObserver: (() => void) | undefined;
@@ -5230,6 +5271,7 @@ export function MessageStream({
           hasMoreMessages: hasMoreMessages ?? false,
           isLoadingMore: isLoadingMore ?? false,
           attemptCount: autoLoadAttemptCountRef.current,
+          visibleItemCount: visibleRenderItems.length,
         });
 
         switch (action) {
@@ -5265,6 +5307,7 @@ export function MessageStream({
     };
   }, [
     visibleRenderItems.length,
+    messages.length,
     bottomPadding,
     hasMoreMessages,
     isLoadingMore,
@@ -5284,7 +5327,7 @@ export function MessageStream({
     if (section || !onBotReadThrough || !historyLoaded || !isNearBottom || isSessionStreaming) return;
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
-      const at = latestSettledAssistantMs(allRenderItems);
+      const at = latestSettledAssistantMs(botReadThroughItems ?? allRenderItems);
       if (at > 0) onBotReadThrough(at);
     };
     const frame = requestAnimationFrame(acknowledge);
@@ -5295,7 +5338,7 @@ export function MessageStream({
       window.removeEventListener('focus', acknowledge);
       document.removeEventListener('visibilitychange', acknowledge);
     };
-  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems]);
+  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems, botReadThroughItems]);
   const prevMessageIdsRef = useRef<Set<string>>(new Set());
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
@@ -5522,7 +5565,6 @@ export function MessageStream({
   const triggerUserIntentFill = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (visibleRenderItems.length === 0) return;
     if (chipJumpInProgressRef.current) return;
 
     const action = decideUserIntentFillAction({
@@ -5533,6 +5575,7 @@ export function MessageStream({
       windowAtTop,
       hasMoreMessages: hasMoreMessages ?? false,
       isLoadingMore: (isLoadingMore ?? false) || userIntentLoadInFlightRef.current,
+      visibleItemCount: visibleRenderItems.length,
     });
 
     if (action !== 'none') refreshViewportAnchor();
@@ -7210,10 +7253,23 @@ export function MessageStream({
     );
   }, [sessionId, scheduleNavIndexRefresh]);
 
-  const navRailEntries = useMemo(
-    () => mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory),
-    [indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory],
+  const renderedNavTargetIds = useMemo(
+    () => collectDensityVisibleClientIds(allRenderItems),
+    [allRenderItems],
   );
+  const navRailEntries = useMemo(() => {
+    const merged = mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory);
+    return displayDensity === 'standard'
+      ? filterStandardDensityNavRailEntries(merged, loadedNavEntryIds, renderedNavTargetIds)
+      : merged;
+  }, [
+    indexedNavRailEntries,
+    loadedNavRailEntries,
+    hasUnloadedHistory,
+    displayDensity,
+    loadedNavEntryIds,
+    renderedNavTargetIds,
+  ]);
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 

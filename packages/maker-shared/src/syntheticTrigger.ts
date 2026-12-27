@@ -5,6 +5,8 @@ export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
 export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
 export const INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX = 'input-handoff-result:';
 export const BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX = 'bot-authorization-resume:';
+export const TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX = 'task-move-continue:';
+export const REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX = 'review-follow-up:';
 
 export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
@@ -32,14 +34,42 @@ export function isSyntheticTriggerContent(content: unknown): boolean {
   return isSyntheticTriggerText(readUserText(content));
 }
 
-function readUserText(content: unknown): string {
-  if (typeof content === 'string' && content.trimStart().startsWith('{')) {
-    try { content = JSON.parse(content) as unknown; }
-    catch { return ''; }
+function readContentObject(content: unknown): Record<string, unknown> | null {
+  let value = content;
+  if (typeof value === 'string') {
+    if (!value.trimStart().startsWith('{')) return null;
+    try { value = JSON.parse(value) as unknown; }
+    catch { return null; }
   }
-  const text = typeof content === 'string' ? content
-    : (content as { text?: unknown } | null)?.text;
-  return typeof text === 'string' ? text : '';
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function readUserText(content: unknown): string {
+  const record = readContentObject(content);
+  if (record) return typeof record.text === 'string' ? record.text : '';
+  return typeof content === 'string' ? content : '';
+}
+
+function readGhostAgentContent(content: unknown): Record<string, unknown> | null {
+  const ghost = readContentObject(readContentObject(content)?.ghostAgent);
+  return ghost !== null
+    && ghost.schemaVersion === 1
+    && typeof ghost.ghostId === 'string'
+    && ghost.ghostId.trim().length > 0
+    ? ghost
+    : null;
+}
+
+export function isGhostAgentContinuationContent(content: unknown): boolean {
+  const ghost = readGhostAgentContent(content);
+  return ghost?.mode === 'continue' && ghost.trigger === 'user-action';
+}
+
+export function isGhostAgentUserActionContent(content: unknown): boolean {
+  const ghost = readGhostAgentContent(content);
+  return (ghost?.mode === 'new' || ghost?.mode === 'fork') && ghost.trigger === 'user-action';
 }
 
 const CONTINUE_COMMON =
@@ -88,6 +118,7 @@ export function syntheticTriggerKind(text: string): 'continue' | 'generic' | nul
 
 export function isContinuationMessage(message: {
   role?: string | null;
+  clientId?: string | null;
   content?: unknown;
   agentMeta?: object | null;
   systemCardType?: string;
@@ -95,8 +126,12 @@ export function isContinuationMessage(message: {
 }): boolean {
   if (message.role !== 'user') return false;
   if (message.isContinuationTrigger === true
+    || (typeof message.clientId === 'string'
+      && (message.clientId.startsWith(TASK_MOVE_CONTINUE_CLIENT_ID_PREFIX)
+        || message.clientId.startsWith(REVIEW_FOLLOW_UP_CLIENT_ID_PREFIX)))
     || (message.agentMeta as { autoResume?: unknown } | null)?.autoResume === true
-    || message.systemCardType === 'auto-resume') return true;
+    || message.systemCardType === 'auto-resume'
+    || isGhostAgentContinuationContent(message.content)) return true;
   return syntheticTriggerKind(readUserText(message.content)) === 'continue';
 }
 
