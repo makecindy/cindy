@@ -7,7 +7,8 @@ export type AttachmentPeer = string | ((attachment: PeerAttachment) => string | 
 type DirectAttachmentSource = Pick<AgentInputQueuedMessage, 'files' | 'sourceDevice' | 'directAttachmentDevices'>;
 
 function directTickets(item: Pick<AgentInputQueuedMessage, 'files'>): string[] {
-  return (item.files ?? []).flatMap(file => [file.url, file.path]
+  const files: ReadonlyArray<{ url?: unknown; path?: unknown } | null> = Array.isArray(item.files) ? item.files : [];
+  return files.flatMap(file => [file?.url, file?.path]
     .flatMap(ref => (typeof ref === 'string' ? parsePeerAttachmentRef(ref)?.ticket : undefined) ?? []));
 }
 

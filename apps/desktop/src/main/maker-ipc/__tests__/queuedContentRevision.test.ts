@@ -15,6 +15,9 @@ it.each([
   ['the text changed', { text: 'Look here' }, false],
   ['the saved content changed', { persistedContent: 'Look here' }, false],
   ['the attachments changed', { files: [] }, false],
+  ['a file mention changed', { mentions: [{ type: 'file' as const, name: 'a', path: '/other' }] }, false],
+  ['a task reference changed', { sessionRefs: [{ sessionId: 'other' }] }, false],
+  ['the device of a task reference changed', { sessionRefDevices: { other: 'laptop' } }, false],
 ])('compares queued content when %s', (_name, change, same) => {
   expect(isSameQueuedContent(captureQueuedContent(item), { ...item, ...change })).toBe(same);
 });

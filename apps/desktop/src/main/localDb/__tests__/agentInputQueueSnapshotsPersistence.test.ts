@@ -927,6 +927,13 @@ describe('agent input queue snapshot durability boundary', () => {
       ]) {
         expect(await load(rows)).toEqual(rows.filter(row => row === item));
       }
+      const next = queued('Next', 'next');
+      for (const files of [[null], {}, 'files']) {
+        const damaged = { ...item, clientId: 'damaged', files } as unknown as AgentInputQueuedMessage;
+        expect(await load([damaged, item, record, next])).toEqual([damaged, trusted, next]);
+        await saveAgentInputQueueSnapshot(sid, [damaged, trusted, next]);
+        expect(payload()).toEqual([damaged, item, record, next]);
+      }
     } finally { sqlite.close(); }
   });
 

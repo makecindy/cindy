@@ -4873,8 +4873,8 @@ describe('maker SEND transaction', () => {
       const pending = () => queue.getProjection(session.id).pendingQueue[0]!;
       expect(pending().files?.[0]?.url).toBe(ref);
       const ownership = new QueuedAttachmentOwnershipRegistry();
-      const edit = (editor?: MessageSourceDevice) => createInputEditHarness(queue, {
-        editor, ownership,
+      const edit = (editor?: MessageSourceDevice, target = queue, boundary?: () => Promise<void>) => createInputEditHarness(target, {
+        editor, ownership, boundary,
         materialize: normalizer.materializeQueuedOssAttachmentsDeferred as Parameters<typeof createInputEditHarness>[1]['materialize'],
       });
       const finishTurn = async (target = queue) => {
@@ -4885,6 +4885,10 @@ describe('maker SEND transaction', () => {
       return {
         sid: session.id, queue, pending, edit, finishTurn, delivered, rows, upload, message, enqueue, ref, ticket,
         copies, relay, relayRef, beforeDownload,
+        reopen: (ready: Promise<void>) => {
+          const saved = snapshot;
+          return createQueue({ loadQueueSnapshot: async () => { await ready; return saved; } });
+        },
         restart: async () => {
           const saved = snapshot;
           const restored = createQueue({ loadQueueSnapshot: async () => saved });
@@ -4999,12 +5003,13 @@ describe('maker SEND transaction', () => {
         chatMessage: { ...current.chatMessage, content: text, images: [] },
       });
 
-      async function slowEdit(onTestFinished: (cleanup: () => Promise<void>) => void, source: 'phone' | 'relay' = 'phone') {
+      async function slowEdit(onTestFinished: (cleanup: () => Promise<void>) => void, source: 'phone' | 'relay' | 'added' = 'phone') {
         const h = await queuedPhoneImage(onTestFinished);
-        const ref = source === 'relay' ? h.relayRef : h.ref;
-        if (source === 'relay') {
+        const ref = source === 'phone' ? h.ref : h.relayRef;
+        if (source !== 'phone') {
           h.queue.remove(h.sid, 'phone-image');
-          await h.enqueue(h.message('phone-image', ref));
+          const message = h.message('phone-image', ref);
+          await h.enqueue(source === 'relay' ? message : withoutImage(message, 'Look'));
         }
         const fetching = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
@@ -5057,6 +5062,46 @@ describe('maker SEND transaction', () => {
         await vi.waitFor(() => expect([...h.copies]).toEqual([]));
         await h.finishTurn();
         expect(h.delivered).toEqual([{ text: expect.stringContaining('Look here'), images: [bytes] }]);
+      });
+
+      it('keeps a file mention changed while an image is being added', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished, 'added');
+        const before = h.pending();
+        const mentions = [{ type: 'file' as const, name: 'notes', path: '/new/notes.md' }];
+        await h.edit().updateContent(h.sid, { ...before, mentions });
+        const saved = h.pending();
+        expect(saved).toMatchObject({ text: before.text, persistedContent: before.persistedContent, mentions });
+        expect(await h.finishSlowEdit()).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(h.pending()).toEqual(saved);
+      });
+
+      it('keeps an edit saved right after the queue was restored', async ({ onTestFinished }) => {
+        const h = await queuedPhoneImage(onTestFinished);
+        const loaded = Promise.withResolvers<void>();
+        const checked = Promise.withResolvers<void>();
+        const reopened = h.reopen(loaded.promise);
+        const result = h.edit(laptop, reopened, () => checked.promise)
+          .updateContent(h.sid, h.message('phone-image', h.ref, 'Look closer'))
+          .then(() => 'saved' as const, (error: unknown) => error);
+        loaded.resolve();
+        await reopened.ensureQueueRestored(h.sid);
+        await h.edit(undefined, reopened).updateText(h.sid, 'phone-image', 'Look here');
+        checked.resolve();
+        expect(await result).toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(reopened.getProjection(h.sid).pendingQueue).toMatchObject([{ text: 'Look here', files: [{ url: h.ref }] }]);
+      });
+
+      it('leaves the relay original for the message it was merged into', async ({ onTestFinished }) => {
+        const h = await slowEdit(onTestFinished, 'relay');
+        await h.enqueue({ ...h.message('first', h.ref, 'First'), files: undefined, persistedContent: 'First' });
+        h.queue.move(h.sid, 'phone-image', 2);
+        h.queue.mergeManualQueue(h.sid, ['first', 'phone-image']);
+        expect(h.queue.getProjection(h.sid).pendingQueue).toMatchObject([{ clientId: 'first', files: [{ url: h.relayRef }] }]);
+        await h.finishSlowEdit();
+        expect([...h.relay.keys()]).toEqual(['relay/a.png']);
+        await vi.waitFor(() => expect([...h.copies]).toEqual([]));
+        await h.finishTurn();
+        expect(h.delivered).toEqual([{ text: expect.stringContaining('Look'), images: [bytes] }]);
       });
 
       it('still saves after the message only moved or changed folder', async ({ onTestFinished }) => {

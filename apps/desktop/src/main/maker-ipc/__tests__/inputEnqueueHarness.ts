@@ -591,6 +591,7 @@ const compiledQueueEdit = transpileModule([
 export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
   editor?: MessageSourceDevice;
   ownership?: QueuedAttachmentOwnershipRegistry;
+  boundary?: () => Promise<void>;
   materialize: (sid: string, item: AgentInputQueuedMessage, options?: { peerDeviceId?: AttachmentPeer; reportMissingSource?: boolean }) => Promise<{
     item: unknown;
     cleanupBeforeAcceptance?: () => Promise<void>;
@@ -617,7 +618,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     throwIpcError,
     requireSessionId: (id: string) => id,
     requireClientId: (id: string) => id,
-    assertRemoteInputControlBoundary: async () => {},
+    assertRemoteInputControlBoundary: options.boundary ?? (async () => {}),
     getInputSessionRow: async () => ({ clearedAt: null }),
     materializeQueuedOssAttachmentsDeferred: options.materialize,
     hydrateQueuedAgentReferences: async (item: AgentInputQueuedMessage) => item,

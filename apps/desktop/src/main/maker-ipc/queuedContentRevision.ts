@@ -1,19 +1,18 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
-export interface QueuedContentRevision {
-  item: AgentInputQueuedMessage;
-  text: string;
-  persistedContent: string;
-  files: string;
+export type QueuedContentRevision = Readonly<{ item: AgentInputQueuedMessage; content: string }>;
+
+function encodeContent(item: AgentInputQueuedMessage): string {
+  return JSON.stringify([
+    item.text, item.persistedContent, item.files ?? [], item.mentions ?? [], item.agentReferences ?? [],
+    item.sessionRefs ?? [], item.sessionRefDevices ?? {},
+  ]);
 }
 
-const encodeFiles = (item: AgentInputQueuedMessage) => JSON.stringify(item.files ?? []);
-
 export function captureQueuedContent(item: AgentInputQueuedMessage): QueuedContentRevision {
-  return { item, text: item.text, persistedContent: item.persistedContent, files: encodeFiles(item) };
+  return { item, content: encodeContent(item) };
 }
 
 export function isSameQueuedContent(revision: QueuedContentRevision, current: AgentInputQueuedMessage): boolean {
-  return revision.item === current || (revision.text === current.text
-    && revision.persistedContent === current.persistedContent && revision.files === encodeFiles(current));
+  return revision.item === current || revision.content === encodeContent(current);
 }
