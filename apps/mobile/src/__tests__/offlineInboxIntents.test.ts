@@ -24,6 +24,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 
 import {
   __testing,
+  beginOnlineInboxWrite,
   clearAllMobileOfflineInboxIntents,
   getMobileOfflineInboxIntent,
   getMobileOfflineInboxIntentsForDevice,
@@ -66,6 +67,120 @@ describe('mobile offlineInboxIntents', () => {
     storage.clear();
     __testing.reset();
     remoteSessionStore.clear();
+  });
+
+  describe('replay across device clocks and concurrent notifications', () => {
+    const scope = ['user-a', 'dev-1', 'sess-1'] as const;
+    const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+    function setup() {
+      const row = makeSession({ snoozedAt: at(30_000), snoozedUntil: at(86_400_000) });
+      const patchMeta = vi.fn(async (_device: string, id: string, patch: Partial<RemoteSession>) =>
+        makeSession({ id, ...patch }));
+      const deps = {
+        userId: scope[0], deviceId: scope[1],
+        getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+        removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+        getCachedFreshSession: (_device: string, _id: string): RemoteSession | undefined => undefined,
+        fetchFreshSession: async () => row, isRunning: () => false,
+        checkActiveBoundAutomation: async () => 'none' as const,
+        checkActiveOwnedSharedTask: async () => 'inactive' as const, preflightWorktree: async () => 'clean' as const,
+        patchMeta, applyPatchedSession: vi.fn(), markAutomationTaskRead: vi.fn(),
+        notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+      };
+      return { row, deps, patchMeta, replay: () => replayMobileOfflineInboxIntentsForDevice(deps) };
+    }
+
+    it.each(['wake', 'reschedule', 'archive'])('replays %s once after reload when an ahead clock did not change the reminder', async action => {
+      const { row, replay, patchMeta } = setup();
+      const snoozedUntil = action === 'wake' ? null : at(172_800_000);
+      if (action === 'archive') await queueMobileOfflineInboxComplete(...scope, row);
+      else await queueMobileOfflineInboxSnooze(...scope, row, snoozedUntil);
+      __testing.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await replay();
+      await replay();
+      expect(patchMeta).toHaveBeenCalledOnce();
+      expect(patchMeta).toHaveBeenCalledWith(scope[1], row.id, action === 'archive' ? { status: 'archived' } : { snoozedUntil });
+      expect(getMobileOfflineInboxIntent(scope[1], row.id)).toBeUndefined();
+    });
+
+    it('does not infer a conflict from the phone clock for a legacy record without a reminder baseline', async () => {
+      const { row, replay, patchMeta } = setup();
+      const legacy = {
+        deviceId: scope[1], sessionId: row.id, kind: 'snooze', snoozedUntil: null,
+        createdAt: at(0), basedOnActivityAt: row.lastActivityAt, basedOnUserSendAt: row.userSendAt,
+      };
+      asyncStorageMock.getItem.mockResolvedValueOnce(JSON.stringify({ intents: [legacy] }));
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await replay();
+      expect(patchMeta).toHaveBeenCalledOnce();
+      expect(patchMeta).toHaveBeenCalledWith(scope[1], row.id, { snoozedUntil: null });
+    });
+
+    it('keeps a changed reminder when both computer timestamps precede the phone clock', async () => {
+      const { row, replay, patchMeta } = setup();
+      await queueMobileOfflineInboxSnooze(...scope, { ...row, snoozedAt: at(-60_000), snoozedUntil: at(172_800_000) }, null);
+      __testing.reset();
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      row.snoozedAt = at(-30_000);
+      await replay();
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(getMobileOfflineInboxIntent(scope[1], row.id)).toBeUndefined();
+    });
+
+    it.each(['wake', 'reschedule'])('rechecks the list before %s when a stale detail returns late', async action => {
+      const { row, deps, replay, patchMeta } = setup();
+      row.snoozedAt = at(-60_000);
+      await queueMobileOfflineInboxSnooze(...scope, row, action === 'wake' ? null : at(172_800_000));
+      deps.fetchFreshSession = async () => {
+        deps.getCachedFreshSession = () => ({ ...row, snoozedAt: at(1000), snoozedUntil: at(259_200_000) });
+        return row;
+      };
+      await replay();
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(getMobileOfflineInboxIntent(scope[1], row.id)).toBeUndefined();
+    });
+
+    it('coalesces replay when removing the first entry synchronously triggers another replay', async () => {
+      const { row, deps, replay, patchMeta } = setup();
+      const next = makeSession({ id: 'sess-2' });
+      const until = at(172_800_000);
+      await queueMobileOfflineInboxSnooze(...scope, makeSession(), until);
+      await queueMobileOfflineInboxSnooze(scope[0], scope[1], next.id, next, until);
+      deps.getCachedFreshSession = (_dev, id) => id === row.id ? row : next;
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      patchMeta.mockImplementation(async () => { await gate; return { ...next, snoozedUntil: until }; });
+      const nested: Promise<void>[] = [];
+      const off = subscribeMobileOfflineInboxIntents(() => { nested.push(replay()); });
+      const running = replay();
+      try {
+        await vi.waitFor(() => expect(asyncStorageMock.setItem).toHaveBeenCalledTimes(3));
+        expect(patchMeta).toHaveBeenCalledOnce();
+        expect(patchMeta).toHaveBeenCalledWith(scope[1], next.id, { snoozedUntil: until });
+        expect(nested).toHaveLength(1);
+        expect(nested[0]).toBe(running);
+      } finally {
+        off();
+        release();
+        await Promise.all([running, ...nested]);
+      }
+    });
+
+    it('keeps a pending online write paused and confirms it across hydration of another device', async () => {
+      const { row, replay, patchMeta } = setup();
+      row.snoozedAt = at(-60_000);
+      await queueMobileOfflineInboxSnooze(...scope, row, null);
+      const finish = beginOnlineInboxWrite(...scope);
+      const other = { ...getMobileOfflineInboxIntent(scope[1], row.id), deviceId: 'dev-2' };
+      asyncStorageMock.getItem.mockResolvedValueOnce(JSON.stringify({ intents: [other] }));
+      await hydrateMobileOfflineInboxIntents(scope[0]);
+      await replay();
+      await finish!(true);
+      expect(patchMeta).not.toHaveBeenCalled();
+      expect(getMobileOfflineInboxIntent(scope[1], row.id)).toBeUndefined();
+      expect(getMobileOfflineInboxIntent('dev-2', row.id)).toMatchObject(other);
+    });
   });
 
   it('persists per account, notifies subscribers on hydration, and clears on logout', async () => {

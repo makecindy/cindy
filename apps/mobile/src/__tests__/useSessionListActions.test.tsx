@@ -26,7 +26,11 @@ import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGenerati
 import { getHomeDeviceDirectoryScopeKey } from '@/session/mobileHomeListCache';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
-import { getMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
+import {
+  getMobileOfflineInboxIntent, getMobileOfflineInboxIntentsForDevice, hydrateMobileOfflineInboxIntents,
+  queueMobileOfflineInboxComplete, queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent,
+  replayMobileOfflineInboxIntentsForDevice, __testing as inboxTesting,
+} from '@/session/offlineInboxIntents';
 import { HomePopupsDismissedContext } from '@/session/homePopupState';
 import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
@@ -2724,4 +2728,123 @@ it('does not keep earlier renders of the list alive through the actions it retur
   }
   await collectGarbage();
   expect(countAlive(renders)).toBeLessThanOrEqual(3);
+});
+
+describe('online actions after an offline inbox decision', () => {
+  const row = { ...task, deviceLinkDeviceId: 'host', status: 'active', imAttached: false } as RemoteSession;
+  const scope = ['user-1', 'host', row.id] as const;
+  const pending = () => getMobileOfflineInboxIntent('host', row.id);
+  const tomorrow = () => new Date(Date.now() + 86_400_000).toISOString();
+  const patchMeta = vi.fn(async () => row);
+  const applyPatchedSession = vi.fn();
+  function replay(fresh: RemoteSession, cached = false, preflight = async () => 'clean' as const) {
+    return replayMobileOfflineInboxIntentsForDevice({
+      userId: scope[0], deviceId: scope[1],
+      getIntents: getMobileOfflineInboxIntentsForDevice, getCurrentIntent: getMobileOfflineInboxIntent,
+      removeIntent: removeMobileOfflineInboxIntent, isStillCurrent: () => true,
+      getCachedFreshSession: () => cached ? fresh : undefined, fetchFreshSession: async () => ({ ...fresh }),
+      isRunning: () => false, checkActiveBoundAutomation: async () => 'none',
+      checkActiveOwnedSharedTask: async () => 'inactive', preflightWorktree: preflight,
+      patchMeta, applyPatchedSession, markAutomationTaskRead: vi.fn(),
+      notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
+    });
+  }
+
+  beforeEach(async () => {
+    inboxTesting.reset();
+    await AsyncStorage.multiRemove(await AsyncStorage.getAllKeys());
+    setMobileAuthOwner(scope[0]);
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    remoteSessionStore.upsertDeviceSession('host', 'Computer', row);
+    mount('host', undefined, scope[0]);
+  });
+  afterEach(() => inboxTesting.reset());
+
+  it('cancels a pending archive even when its preflight is still running', async () => {
+    await queueMobileOfflineInboxComplete(...scope, row);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const check = vi.fn(async () => { await gate; return 'clean' as const; });
+    const running = replay(row, false, check);
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    mocks.invoke.mockResolvedValueOnce(row);
+    await actions.patchSession(row, { status: 'active' });
+    release();
+    await running;
+    expect(patchMeta).not.toHaveBeenCalled();
+    inboxTesting.reset();
+    await hydrateMobileOfflineInboxIntents(scope[0]);
+    expect(pending()).toBeUndefined();
+  });
+
+  it.each(['wake', 'reschedule'])('ignores a late replay reply after %s', async action => {
+    const until = tomorrow();
+    await queueMobileOfflineInboxSnooze(...scope, row, until);
+    let release!: () => void;
+    patchMeta.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...row, snoozedUntil: until });
+    }));
+    const running = replay(row, true);
+    await vi.waitFor(() => expect(patchMeta).toHaveBeenCalledOnce());
+    const snoozedUntil = action === 'wake' ? null : new Date(Date.now() + 172_800_000).toISOString();
+    mocks.invoke.mockResolvedValueOnce({ ...row, snoozedUntil });
+    await actions.patchSession(row, { snoozedUntil });
+    release();
+    await running;
+    expect(applyPatchedSession).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
+
+  it('pauses replay during a wake and preserves a replacement queued before the reply', async () => {
+    await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+    let release!: () => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ ...row, snoozedUntil: null });
+    }));
+    const wake = actions.patchSession(row, { snoozedUntil: null });
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledOnce());
+    await replay(row, true);
+    await queueMobileOfflineInboxComplete(...scope, row);
+    release();
+    await wake;
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()?.kind).toBe('complete');
+  });
+
+  it('keeps the queued reminder when the online wake fails', async () => {
+    const until = tomorrow();
+    await queueMobileOfflineInboxSnooze(...scope, row, until);
+    mocks.invoke.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    await expect(actions.patchSession(row, { snoozedUntil: null })).rejects.toThrow('PERMISSION_DENIED');
+    expect(pending()?.snoozedUntil).toBe(until);
+    patchMeta.mockResolvedValueOnce({ ...row, snoozedUntil: until });
+    await replay(row);
+    expect(patchMeta).toHaveBeenCalledOnce();
+    expect(pending()).toBeUndefined();
+  });
+
+  it('checks for a computer reminder received during archive preflight', async () => {
+    const cached = { ...row };
+    await queueMobileOfflineInboxComplete(...scope, row);
+    await replay(cached, true, async () => {
+      cached.snoozedAt = new Date(Date.now() + 1000).toISOString();
+      cached.snoozedUntil = tomorrow();
+      return 'clean';
+    });
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
+
+  it.each(['cached', 'fetched', 'archive', 'wake'])('respects a later computer reminder (%s)', async source => {
+    if (source === 'archive') await queueMobileOfflineInboxComplete(...scope, row);
+    else if (source === 'wake') await queueMobileOfflineInboxSnooze(...scope, { ...row, snoozedUntil: tomorrow() }, null);
+    else await queueMobileOfflineInboxSnooze(...scope, row, tomorrow());
+    expect(pending()).toBeDefined();
+    await replay({
+      ...row, snoozedUntil: new Date(Date.now() + 172_800_000).toISOString(),
+      snoozedAt: new Date(Date.now() + 1000).toISOString(),
+    }, source === 'cached');
+    expect(patchMeta).not.toHaveBeenCalled();
+    expect(pending()).toBeUndefined();
+  });
 });

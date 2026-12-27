@@ -43,11 +43,14 @@ function emit(): void {
 function replaceIntents(nextList: OfflineInboxIntent[]): void {
   const next = new Map<string, OfflineInboxIntent>();
   for (const intent of normalizeOfflineInboxIntents(nextList)) {
-    next.set(offlineInboxIntentKey(intent.deviceId, intent.sessionId), intent);
+    const key = offlineInboxIntentKey(intent.deviceId, intent.sessionId);
+    const current = intentsByKey.get(key);
+    const unchanged = current && (keyWriteSeq.has(key) || JSON.stringify(current) === JSON.stringify(intent));
+    next.set(key, unchanged ? current : intent);
   }
   if (
     next.size === intentsByKey.size &&
-    [...next].every(([key, value]) => JSON.stringify(intentsByKey.get(key)) === JSON.stringify(value))
+    [...next].every(([key, value]) => intentsByKey.get(key) === value)
   ) {
     return;
   }
@@ -172,10 +175,27 @@ export async function upsertMobileOfflineInboxIntent(
   }
 }
 
+const pendingOnlineWrites = new WeakMap<OfflineInboxIntent, number>();
+
+export function beginOnlineInboxWrite(userId: string, deviceId: string, sessionId: string) {
+  const intent = getMobileOfflineInboxIntent(deviceId, sessionId);
+  if (!intent || activeUserId !== userId) return;
+  pendingOnlineWrites.set(intent, (pendingOnlineWrites.get(intent) ?? 0) + 1);
+  return async (confirmed: boolean) => {
+    const remaining = (pendingOnlineWrites.get(intent) ?? 1) - 1;
+    if (remaining) pendingOnlineWrites.set(intent, remaining);
+    else pendingOnlineWrites.delete(intent);
+    if (confirmed && activeUserId === userId && getMobileOfflineInboxIntent(deviceId, sessionId) === intent) {
+      await removeMobileOfflineInboxIntent(userId, deviceId, sessionId, { confirmed: true });
+    }
+  };
+}
+
 export async function removeMobileOfflineInboxIntent(
   userId: string,
   deviceId: string,
   sessionId: string,
+  options?: { confirmed: boolean },
 ): Promise<void> {
   const epoch = writeEpoch;
   const key = offlineInboxIntentKey(deviceId, sessionId);
@@ -193,7 +213,7 @@ export async function removeMobileOfflineInboxIntent(
   try {
     await persistCurrentForUser(trimmed, epoch);
   } catch (err) {
-    if (epoch === writeEpoch && keyWriteSeq.get(key) === token) {
+    if (!options?.confirmed && epoch === writeEpoch && keyWriteSeq.get(key) === token) {
       const rolledBack = new Map(intentsByKey);
       if (previous) rolledBack.set(key, previous);
       else rolledBack.delete(key);
@@ -256,7 +276,7 @@ export async function queueMobileOfflineInboxSnooze(
     await removeMobileOfflineInboxIntent(userId, deviceId, sessionId);
     return;
   }
-  await upsertMobileOfflineInboxIntent(userId, intent);
+  await upsertMobileOfflineInboxIntent(userId, { ...intent, basedOnSnoozedAt: rawHostSession.snoozedAt ?? null });
 }
 
 export async function queueMobileOfflineInboxComplete(
@@ -267,7 +287,7 @@ export async function queueMobileOfflineInboxComplete(
   options?: { expectedCompletionToken?: string },
 ): Promise<void> {
   const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession, undefined, options);
-  await upsertMobileOfflineInboxIntent(userId, intent);
+  await upsertMobileOfflineInboxIntent(userId, { ...intent, basedOnSnoozedAt: rawHostSession.snoozedAt ?? null });
 }
 
 export type MobileAutomationCheckResult = 'active' | 'none' | 'transient' | 'unknown';
@@ -325,6 +345,12 @@ function isTransientReplayError(err: unknown): boolean {
   return isOfflineInboxTransientError(err);
 }
 
+function hasLaterReminder(intent: OfflineInboxIntent, session: RemoteSession | null | undefined): boolean {
+  if (!session?.snoozedAt || intent.basedOnSnoozedAt === undefined) return false;
+  const current = Date.parse(session.snoozedAt);
+  return Number.isFinite(current) && (intent.basedOnSnoozedAt === null || current > Date.parse(intent.basedOnSnoozedAt));
+}
+
 export function replayMobileOfflineInboxIntentsForDevice(
   deps: MobileOfflineInboxReplayDeps,
 ): Promise<void> {
@@ -337,14 +363,14 @@ export function replayMobileOfflineInboxIntentsForDevice(
     } catch {
     }
   };
-  const run = (async () => {
+  const run = Promise.resolve().then(async () => {
     const intents = deps.getIntents(deviceId);
     if (intents.length === 0) return;
 
     const isIntentCurrent = (intent: OfflineInboxIntent): boolean => {
       if (!deps.isStillCurrent()) return false;
       const current = deps.getCurrentIntent(deviceId, intent.sessionId);
-      return Boolean(current && current.createdAt === intent.createdAt && current.kind === intent.kind);
+      return current === intent && !pendingOnlineWrites.has(intent);
     };
 
     let needsReseed = false;
@@ -386,6 +412,11 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
       if (!isIntentCurrent(intent)) continue;
 
+      if (hasLaterReminder(intent, freshSession)) {
+        await safeRemoveIntent(intent.sessionId);
+        continue;
+      }
+
       const decision = evaluateOfflineInboxIntentReplay(intent, freshSession, {
         isRunning: deps.isRunning(intent.sessionId),
         nowMs: deps.nowMs?.(),
@@ -409,6 +440,10 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
 
       if (decision.action === 'apply-snooze') {
+        if (hasLaterReminder(intent, deps.getCachedFreshSession(deviceId, intent.sessionId))) {
+          await safeRemoveIntent(intent.sessionId);
+          continue;
+        }
         try {
           const updated = await deps.patchMeta(deviceId, intent.sessionId, {
             snoozedUntil: decision.snoozedUntil,
@@ -494,6 +529,10 @@ export function replayMobileOfflineInboxIntentsForDevice(
         continue;
       }
 
+      if (hasLaterReminder(intent, deps.getCachedFreshSession(deviceId, intent.sessionId))) {
+        await safeRemoveIntent(intent.sessionId);
+        continue;
+      }
       try {
         const updated = await deps.patchMeta(deviceId, intent.sessionId, { status: 'archived' });
         if (!isIntentCurrent(intent)) continue;
@@ -513,11 +552,10 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
     }
     if (needsReseed && deps.isStillCurrent()) deps.requestReseed?.(deviceId);
-  })();
-  inFlightByDevice.set(deviceId, run);
-  void run.finally(() => {
+  }).finally(() => {
     if (inFlightByDevice.get(deviceId) === run) inFlightByDevice.delete(deviceId);
   });
+  inFlightByDevice.set(deviceId, run);
   return run;
 }
 

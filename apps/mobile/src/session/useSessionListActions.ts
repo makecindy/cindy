@@ -22,7 +22,9 @@ import {
   getHomeDeviceDirectoryScopeKey,
   removeMissingHomeSession,
 } from '@/session/mobileHomeListCache';
+import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
 import {
+  beginOnlineInboxWrite,
   getMobileOfflineInboxIntent,
   isInboxActivityConflict,
   isOfflineInboxTransientError,
@@ -267,6 +269,10 @@ export function useSessionListActions(options?: {
       applied = true;
     };
     const releasePending = sessionPendingWrites.track(session.id, fields);
+    const finishInboxWrite = localPatch.snoozedUntil !== undefined
+      ? beginOnlineInboxWrite(userIdRef.current, rpcDeviceId, session.id)
+      : undefined;
+    let inboxConfirmed = false;
     const restoreSession = (reseed: boolean) => {
       const shardName = remoteSessionStore.getSessions()
         .find((s) => s.deviceLinkDeviceId === shardId)?.deviceLinkDeviceName
@@ -329,6 +335,8 @@ export function useSessionListActions(options?: {
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
+      inboxConfirmed = !!updated && deletionCurrent()
+        && (patch.snoozedUntil === undefined || updated.snoozedUntil === patch.snoozedUntil);
       if (updated && write.isLatest() && deletionCurrent()) {
         const currentUpdatedAt = remoteSessionStore.getSessions()
           .find((s) => s.id === session.id)?.updatedAt ?? null;
@@ -385,6 +393,9 @@ export function useSessionListActions(options?: {
       throw err;
     } finally {
       releasePending();
+      if (finishInboxWrite) {
+        await finishInboxWrite(inboxConfirmed && isMobileAuthOwnerCurrent(cacheOwner)).catch(notifyCacheWriteFailure);
+      }
       if (finishPreview) await updateList(finishPreview);
     }
     return write.isLatest() && deletionCurrent();
