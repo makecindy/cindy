@@ -459,7 +459,7 @@ export class CoreChannel implements PeerChannel {
     return base;
   }
 
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
       this.webrtcOverlay?.setRelayPreferred(
@@ -471,6 +471,7 @@ export class CoreChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }

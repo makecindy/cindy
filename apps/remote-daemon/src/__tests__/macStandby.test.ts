@@ -113,6 +113,19 @@ it('bounds missing job registration failures, retries after cooldown and permits
   ]);
 });
 
+it('stops retrying a failed job migration when standby is disabled during launchd teardown', async () => {
+  let authorized = true;
+  options.macStandby!.authorized = () => authorized;
+  runCommand.mockResolvedValueOnce(failed(1)).mockResolvedValueOnce(failed(2))
+    .mockResolvedValueOnce(failed(2)).mockResolvedValueOnce(ok).mockImplementationOnce(async () => {
+      authorized = false;
+      throw Object.assign(new Error('busy'), { code: 5 });
+    });
+  await installPlatformService(options);
+  expect(await installPlatformService(options)).toMatchObject({ registered: false, deferred: true });
+  expect(runCommand.mock.calls.map(([, args]) => args[0])).toEqual(['print', 'print', 'print', 'bootout', 'bootstrap']);
+});
+
 it('does not mistake unavailable launchctl state for a missing job', async () => {
   runCommand.mockRejectedValueOnce(new Error('timeout'));
   await expect(installPlatformService(options)).rejects.toThrow('REMOTE_DAEMON_JOB_QUERY_FAILED');

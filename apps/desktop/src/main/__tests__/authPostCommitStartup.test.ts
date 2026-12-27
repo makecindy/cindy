@@ -78,6 +78,7 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
       productionFunction('initialize'),
       `let authStateEpoch = 0;
        let settledLoginCommitCount = 0;
+       let localSessionBlock;
        ${productionFunction('initialize')}`,
       'return { initialize, recoverAccountFreeOwnerAtStartup, requestStableOwnerPostCommit };',
     ].join('\n'),

@@ -27,6 +27,8 @@ import {
   withSharedSkillRootsLock,
 } from '../authBoundaryQuarantine.js';
 import { configureUserDataDir } from '../userDataPath.js';
+import { createDesktopReadyInitializer } from '../desktopStartupLifecycle.js';
+import { RunMarkerStore } from '../startup-diagnostics.js';
 
 let rootDir: string;
 let userDataDir: string;
@@ -76,6 +78,87 @@ async function writeHeldLock(lockPath: string, stale: boolean): Promise<string> 
 }
 
 describe('ghost skill projection boundary lock failure diagnostics', () => {
+  it.each([
+    'stalled', 'fresh marker', 'fresh lock', 'resumed', 'suspended', 'reused pid', 'released', 'unknown',
+  ])('warns before desktop initialization only for a verified stalled holder (%s)', async (kind) => {
+    const pid = process.ppid;
+    const startedAt = Date.now() - 3_600_000;
+    const stoppedAt = new Date(Date.now() - 45_000);
+    const dir = path.join(userDataDir, 'diagnostics', 'run-markers');
+    let now = kind === 'fresh marker' ? new Date() : stoppedAt;
+    const old = new RunMarkerStore({
+      dir, pid, version: '0.1.198', processStartedAtMs: () => startedAt, now: () => now,
+    });
+    old.begin();
+    if (kind === 'suspended') old.markSuspended();
+    const file = __testing.lockPath();
+    const record = JSON.stringify({
+      pid, startedAt: stoppedAt.getTime(), state: 'held',
+      nonce: '00000000-0000-4000-8000-000000000003', processStartIdentity: `start-ms:${startedAt}`,
+    });
+    fs.writeFileSync(file, record);
+    if (kind !== 'fresh lock') fs.utimesSync(file, stoppedAt, stoppedAt);
+    const reports = new RunMarkerStore({ dir, pid: process.pid, version: 'test' }).analyzePreviousRuns();
+    expect(reports[0]?.kind).toBe('still-running');
+    lockTesting.setProcessIdentityProbeOverride(async () => {
+      if (kind === 'unknown') return { status: 'unavailable' };
+      if (kind === 'released') fs.unlinkSync(file);
+      if (kind === 'resumed') {
+        now = new Date();
+        old.heartbeat();
+      }
+      const start = kind === 'reused pid' ? startedAt + 30_000 : startedAt;
+      return { status: 'found', identity: { key: `start-ms:${start}`, startedAtMs: start } };
+    });
+    const events: string[] = [];
+    const ready = createDesktopReadyInitializer(
+      { whenReady: async () => undefined }, () => true,
+      async () => { events.push('initialize'); },
+      { reports, warn: async () => {
+        expect(fs.readFileSync(file, 'utf8')).toBe(record);
+        events.push('warn');
+        await Promise.resolve();
+        events.push('continue');
+      } },
+    );
+    await Promise.all([ready(), ready()]);
+    expect(events).toEqual(kind === 'stalled' ? ['warn', 'continue', 'initialize'] : ['initialize']);
+  });
+
+  it.each(['verified', 'unknown', 'mismatch', 'dead'])('checks a %s holder before suggesting exit', async (kind) => {
+    const file = __testing.lockPath();
+    await writeHeldLock(file, true);
+    const pid = process.ppid;
+    const startedAt = Date.now() - 120_000;
+    fs.writeFileSync(file, JSON.stringify({
+      ...JSON.parse(fs.readFileSync(file, 'utf8')), pid, startedAt: startedAt + 1000,
+      processStartIdentity: `start-ms:${startedAt}`,
+    }));
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, old, old);
+    const dir = path.join(userDataDir, 'diagnostics', 'run-markers');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `run-${pid}.json`), JSON.stringify({
+      pid, state: 'running', startedAt: new Date(kind === 'mismatch' ? 1 : startedAt).toISOString(),
+    }));
+    lockTesting.setProcessIdentityProbeOverride(async () => {
+      if (kind === 'unknown') return { status: 'unavailable' };
+      if (kind === 'dead') return { status: 'missing' };
+      return { status: 'found', identity: { key: `start-ms:${startedAt}`, startedAtMs: startedAt } };
+    });
+    const attempt = withGhostSkillProjectionOwnerCommit({
+      previousOwnerId: null, nextOwnerId: 'original', prepareTransition: async () => {}, commit: () => true,
+    });
+    if (kind === 'dead') {
+      await expect(attempt).resolves.toBe(true);
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        localSessionBlock: kind === 'verified' ? 'other-instance' : 'unavailable',
+      });
+      expect(fs.existsSync(file)).toBe(true);
+    }
+  });
+
   it('logs a fixed stage and reason when a live owner stopped refreshing the lock', async () => {
     const nonce = await writeHeldLock(__testing.lockPath(), true);
     await expect(
