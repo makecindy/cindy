@@ -4,7 +4,16 @@ import path from 'node:path';
 import type { LockedPublication } from '../maker-host/override-settings-file.js';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { withSecurityBoundaryLock } from '../device-link/crossProcessLock.js';
+import { createLogger } from '../logger.js';
 import { atomicWriteFileSync, renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+
+const log = createLogger('setup-migration');
+const SKILL_ABSENCE_ERROR_CODES = ['EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOTDIR', 'EPERM', 'SKILL_BUSY'] as const;
+
+function absenceCheckErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && (SKILL_ABSENCE_ERROR_CODES as readonly string[]).includes(code) ? code : 'UNKNOWN';
+}
 
 export type SetupCheck = (finish?: () => void, phase?: 'item') => Promise<void>;
 export type SetupWriter = {
@@ -332,7 +341,14 @@ export async function captureSetupExecution(root: () => string, current: () => v
         } catch (error) {
           if (absentAfterDownload && !published && entries.length === 1 && !entries[0].written) {
             await recheck();
-            const absent = await absentAfterDownload().catch(() => false);
+            const absent = await absentAfterDownload().catch((error: unknown) => {
+              log.warn('setup skill absence check failed', {
+                operation: 'confirmSkillAbsent',
+                stage: 'findSkill',
+                code: absenceCheckErrorCode(error),
+              });
+              return false;
+            });
             await recheck();
             if (absent && !published && !entries[0].written) {
               active = false;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,9 @@ import {
 import { answerSetupWindow, installSetupWindow, invokeSetupWindow } from '../setupWindowCore.js';
 import { snapshot } from './fixtures.js';
 import type { SetupTransferApplyDeps } from '../transferApply.js';
+
+const applyLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn(), trace: vi.fn(), fatal: vi.fn() }));
+vi.mock('../../logger.js', () => ({ createLogger: () => applyLog }));
 
 const device = (overrides: Partial<SetupDeviceFact> = {}): SetupDeviceFact => ({
   deviceId: 'dev-old',
@@ -783,6 +787,7 @@ it.each(['download', 'restart', 'checksum', 'busy', 'cancel', 'partial', 'unknow
       updateState: (edit, assertWritable, publishLocked) =>
         state.updateAtomic(({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked }),
     });
+    applyLog.warn.mockClear();
     const install = vi.mocked(deps.apply.installSkill);
     if (mode !== 'success')
       install.mockImplementationOnce(async (_name, _scope, writer) => {
@@ -792,11 +797,9 @@ it.each(['download', 'restart', 'checksum', 'busy', 'cancel', 'partial', 'unknow
         if (mode === 'partial') writer!.recordWritten(['SKILL.md']);
         if (mode === 'unknown') throw new Error('install outcome unknown');
         if (mode === 'unreadable')
-          deps.apply.findSkill = async () => {
-            throw new Error('cannot inspect skill');
-          };
+          vi.mocked(deps.apply.findSkill).mockRejectedValueOnce(Object.assign(new Error('cannot inspect skill at /private/secret'), { code: 'PRIVATE_DETAIL' }));
         if (mode === 'installed')
-          deps.apply.findSkill = async () => ({
+          vi.mocked(deps.apply.findSkill).mockResolvedValueOnce({
             absolutePath: '/s/deploy',
             enabled: true,
             version: '1.0.0',
@@ -823,7 +826,30 @@ it.each(['download', 'restart', 'checksum', 'busy', 'cancel', 'partial', 'unknow
       expect(install).toHaveBeenCalledTimes(2);
     } else {
       expect(install).toHaveBeenCalledTimes(1);
-      if (mode !== 'installed') expect(next).toBe('failed');
+      expect(next).toBe('failed');
+    }
+    if (mode === 'unreadable') {
+      expect(applyLog.warn).toHaveBeenCalledTimes(1);
+      expect(applyLog.warn).toHaveBeenCalledWith('setup skill absence check failed', {
+        operation: 'confirmSkillAbsent',
+        stage: 'findSkill',
+        code: 'UNKNOWN',
+      });
+    } else {
+      expect(applyLog.warn).not.toHaveBeenCalled();
+    }
+    if (mode === 'unreadable' || mode === 'installed') {
+      const ledger = JSON.parse(fs.readFileSync(path.join(root, 'setup-migration-apply.json'), 'utf8')) as {
+        current: { effects: unknown[] };
+        interrupted?: { effects: unknown[] };
+        outstanding?: Array<{ effects: unknown[] }>;
+      };
+      const effects = [ledger.current, ledger.interrupted, ...(ledger.outstanding ?? [])]
+        .flatMap((run) => run?.effects ?? []);
+      expect(effects).toContainEqual(expect.objectContaining({
+        key: createHash('sha256').update('skill:deploy').digest('hex'),
+        result: 'unknown',
+      }));
     }
   },
 );
