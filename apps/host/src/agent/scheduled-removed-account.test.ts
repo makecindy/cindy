@@ -135,7 +135,6 @@ async function fixture(context: TestContext) {
   setAnthropicDiscoveredModels([MODEL, SCHEDULED_MODEL].map(id => ({ id, name: id, contextWindow: 200_000, efforts: [], defaultEffort: null })));
   t.after(() => setAnthropicDiscoveredModels([]));
   await config.publicViews(true);
-  await config.claudeAccounts?.warm();
 
   const harnessRoot = path.join(profile, 'harnesses');
   const rgDir = path.join(harnessRoot, 'ripgrep-bin', `${process.platform}-${process.arch}`);
