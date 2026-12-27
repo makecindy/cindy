@@ -1,3 +1,4 @@
+import { isProviderSharePeer } from '@cindy/device-link';
 import type { ProviderShareAccessPort } from '../../../../desktop/src/main/device-link/dispatch.js';
 import type { RemoteAgentHost } from '../../../../desktop/src/main/remote-agent/host/runHost.js';
 import {
@@ -162,6 +163,7 @@ export interface OwnerDomainDeps<
     ownerDeviceId(): string | null | undefined;
     readonly models: OwnerInboundJointSessionDeps['models'];
     policyRevision(): number;
+    isProfileHeld?(): boolean;
     modelAvailable(providerId: string, model: string): boolean;
     buildAccessInput(input: {
       readonly active: TActive;
@@ -253,6 +255,24 @@ export function createProviderShareOwnerDomainCore<
 
   type IdentityScope = { readonly ownerScope: string; readonly ownerDeviceId: string };
   type AccessCacheScope = IdentityScope & { readonly lifecycle: TAccessLifecycle };
+  type ObservedScope = IdentityScope & {
+    readonly active: TActive;
+    readonly policyRevision: number;
+    readonly runtimeKey: string | null;
+  };
+  const TRANSIENT_HOLD_DENIALS = new Set([
+    'host-scope-stale',
+    'host-not-running',
+    'snapshot-not-loaded',
+  ]);
+  const DEFINITE_DELEGATION_DENIALS = new Set([
+    'delegation-revoked',
+    'delegation-expired',
+    'delegation-blocked',
+    'delegation-owner-revoked',
+    'remote-control-off',
+    'provider-not-remote',
+  ]);
   const sameIdentityScope = (a: IdentityScope | undefined, b: IdentityScope | undefined) =>
     !!a && !!b && a.ownerScope === b.ownerScope && a.ownerDeviceId === b.ownerDeviceId;
   const sameAccessScope = (a: AccessCacheScope | undefined, b: AccessCacheScope | undefined) =>
@@ -262,6 +282,7 @@ export function createProviderShareOwnerDomainCore<
   const executionCache = createActiveKeyedSourceCache<TActive, TExecutionInput, IdentityScope>();
   const journalCache = createActiveKeyedSourceCache<TActive, TJournalInput, IdentityScope>();
 
+  let lastCleanedScope: ObservedScope | null = null;
   let delegationEntry: {
     readonly active: TActive;
     readonly ownerScope: string;
@@ -291,10 +312,158 @@ export function createProviderShareOwnerDomainCore<
   }
 
   function currentLiveActive(): TActive | null {
-    if (closed) return null;
+    if (closed) {
+      lastCleanedScope = null;
+      return null;
+    }
     const active = service?.current() ?? null;
-    if (!active || active === retiringActive) return null;
+    if (!active || active === retiringActive) {
+      lastCleanedScope = null;
+      return null;
+    }
     return active;
+  }
+
+  function isActiveWritable(active: TActive | null): boolean {
+    if (!active) return false;
+    try {
+      return active.writable() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function snapshotWritableScope(active: TActive | null): ObservedScope | null {
+    if (closed || !active || active === retiringActive || service?.isAttached?.() === false) {
+      return null;
+    }
+    if (!isActiveWritable(active)) return null;
+    let identity: IdentityScope | null;
+    try {
+      identity = readIdentity();
+    } catch {
+      return null;
+    }
+    if (!identity) return null;
+    let policyRevision: number;
+    try {
+      policyRevision = deps.sources.policyRevision();
+    } catch {
+      return null;
+    }
+    if (!Number.isSafeInteger(policyRevision)) return null;
+    let runtimeKey: string | null = null;
+    try {
+      runtimeKey = active.command.lifecycle.runtimeKey();
+    } catch {
+      return null;
+    }
+    if (!runtimeKey) return null;
+    return {
+      active,
+      ownerScope: identity.ownerScope,
+      ownerDeviceId: identity.ownerDeviceId,
+      policyRevision,
+      runtimeKey,
+    };
+  }
+
+  function isTemporaryHold(active: TActive | null, needForce: boolean): boolean {
+    if (closed || needForce || !active) return false;
+    if (wiredService.isAttached?.() === false) return false;
+    if (!lastCleanedScope || lastCleanedScope.runtimeKey === null) return false;
+    if (isActiveWritable(active)) return false;
+    const hasHeldSource = typeof deps.sources.isProfileHeld === 'function';
+    const activeAliveFn = typeof (active as { alive?: unknown }).alive === 'function'
+      ? (active as unknown as { alive(): boolean }).alive
+      : null;
+    if (!hasHeldSource && !activeAliveFn) return false;
+    if (hasHeldSource) {
+      try {
+        if (deps.sources.isProfileHeld!() !== true) return false;
+      } catch {
+        return false;
+      }
+    }
+    if (activeAliveFn) {
+      try {
+        if (activeAliveFn.call(active) !== true) return false;
+      } catch {
+        return false;
+      }
+    }
+    let identity: IdentityScope | null;
+    try {
+      identity = readIdentity();
+    } catch {
+      return false;
+    }
+    if (
+      !identity
+      || lastCleanedScope.active !== active
+      || lastCleanedScope.ownerScope !== identity.ownerScope
+      || lastCleanedScope.ownerDeviceId !== identity.ownerDeviceId
+    ) {
+      return false;
+    }
+    let policyRevision: number;
+    try {
+      policyRevision = deps.sources.policyRevision();
+    } catch {
+      return false;
+    }
+    if (!Number.isSafeInteger(policyRevision) || policyRevision !== lastCleanedScope.policyRevision) {
+      return false;
+    }
+    let liveRuntimeKey: string | null = null;
+    try {
+      liveRuntimeKey = active.command.lifecycle.runtimeKey();
+    } catch {
+      return false;
+    }
+    if (liveRuntimeKey !== null && liveRuntimeKey !== lastCleanedScope.runtimeKey) {
+      return false;
+    }
+    return true;
+  }
+
+  function isDefinitelyRevokedDuringHold(
+    controller: string,
+    delegationPort: OwnerInboundJointDelegationPort | null,
+  ): boolean {
+    if (!isProviderSharePeer(controller)) return false;
+    const liveDelegation = delegationPort && !delegationPort.signal.aborted ? delegationPort : null;
+    if (liveDelegation) {
+      try {
+        if (liveDelegation.guestAccess(controller) !== null) return false;
+      } catch {}
+    }
+    const access = wiredService.guests?.admission.access;
+    if (access) {
+      try {
+        if (access.guestAccess(controller) !== null) return false;
+      } catch {}
+    }
+    if (liveDelegation?.denial) {
+      try {
+        const denial = liveDelegation.denial(controller);
+        if (denial !== null && DEFINITE_DELEGATION_DENIALS.has(denial)) return true;
+      } catch {}
+    }
+    if (access?.denial) {
+      try {
+        const denial = access.denial(controller);
+        if (denial !== null && !TRANSIENT_HOLD_DENIALS.has(denial)) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  async function enforceHoldRevocations(
+    host: RemoteAgentHost,
+    delegationPort: OwnerInboundJointDelegationPort | null,
+  ): Promise<void> {
+    await host.abortControllers(controller => isDefinitelyRevokedDuringHold(controller, delegationPort));
   }
 
   function syncDelegation(active: TActive | null | undefined): OwnerDomainDelegationHandle<TDelegation, TLease> | null {
@@ -319,12 +488,7 @@ export function createProviderShareOwnerDomainCore<
       return delegationEntry.handle;
     }
     abortDelegation();
-    let writable = false;
-    try {
-      writable = active.writable() === true;
-    } catch {
-      writable = false;
-    }
+    const writable = isActiveWritable(active);
     if (!writable) {
       return null;
     }
@@ -497,6 +661,7 @@ export function createProviderShareOwnerDomainCore<
   let completedGenerationVersion = 0;
   let requestedForceVersion = 0;
   let completedForceVersion = 0;
+  let delegationSyncPending = false;
   let forceSwappedHost = false;
   let latestReason = 'access';
   let consecutiveFailures = 0;
@@ -515,7 +680,7 @@ export function createProviderShareOwnerDomainCore<
   }
 
   function hasPendingCleanup(): boolean {
-    return hasPendingAccess() || hasPendingGeneration();
+    return hasPendingAccess() || hasPendingGeneration() || delegationSyncPending;
   }
 
   function cancelRetry(): void {
@@ -529,7 +694,7 @@ export function createProviderShareOwnerDomainCore<
     const pendingAccessChange = hasPendingAccess();
     const pendingGenerationChange = hasPendingGeneration();
     return {
-      pending: pendingAccessChange || pendingGenerationChange,
+      pending: pendingAccessChange || pendingGenerationChange || delegationSyncPending,
       pendingAccessChange,
       pendingGenerationChange,
       retryScheduled: retryTimer !== null,
@@ -551,6 +716,19 @@ export function createProviderShareOwnerDomainCore<
     }, delayMs);
   }
 
+  function syncDelegationTracked(active: TActive | null): OwnerDomainDelegationHandle<TDelegation, TLease> | null {
+    try {
+      const handle = syncDelegation(active);
+      if (handle !== null || closed || !active || !deps.factories.createDelegationSession || isActiveWritable(active)) {
+        delegationSyncPending = false;
+      }
+      return handle;
+    } catch (error) {
+      delegationSyncPending = true;
+      throw error;
+    }
+  }
+
   function runCleanup(reason: string): Promise<OwnerDomainCleanupResult> {
     if (inFlightCleanup) return inFlightCleanup;
     if (!hasPendingCleanup()) {
@@ -559,13 +737,13 @@ export function createProviderShareOwnerDomainCore<
     }
     if (!attachedRunHost) {
       try {
-        syncDelegation(currentLiveActive());
+        syncDelegationTracked(currentLiveActive());
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         deps.sources.warn(`Provider share owner delegation sync failed (${reason}): ${detail}`);
       }
       cancelRetry();
-      return Promise.resolve({ ok: true, rotated: false, pending: true, attempts: totalAttempts });
+      return Promise.resolve({ ok: true, rotated: false, pending: hasPendingCleanup(), attempts: totalAttempts });
     }
     let activeReason = reason;
     let settled = false;
@@ -577,13 +755,13 @@ export function createProviderShareOwnerDomainCore<
           const host: RemoteAgentHost | null = attachedRunHost;
           if (!host) {
             try {
-              syncDelegation(currentLiveActive());
+              syncDelegationTracked(currentLiveActive());
             } catch (error) {
               const detail = error instanceof Error ? error.message : String(error);
               deps.sources.warn(`Provider share owner delegation sync failed (${activeReason}): ${detail}`);
             }
             cancelRetry();
-            return { ok: true, rotated: rotatedAny, pending: true, attempts: totalAttempts };
+            return { ok: true, rotated: rotatedAny, pending: hasPendingCleanup(), attempts: totalAttempts };
           }
           cancelRetry();
           const targetAccess = requestedAccessVersion;
@@ -591,23 +769,67 @@ export function createProviderShareOwnerDomainCore<
           const targetForce = requestedForceVersion;
           const needForce = targetForce > completedForceVersion || forceSwappedHost;
           const needAccess = targetAccess > completedAccessVersion;
+          const needGeneration = targetGen > completedGenerationVersion || needForce;
           totalAttempts++;
+          const active = currentLiveActive();
+          let delegationError: unknown;
+          let hasDelegationError = false;
           try {
-            syncDelegation(currentLiveActive());
-            const rotated = await inbound.noteGenerationChange(host, needForce ? true : undefined);
-            if (rotated) rotatedAny = true;
+            syncDelegationTracked(active);
+          } catch (error) {
+            delegationError = error;
+            hasDelegationError = true;
+          }
+          try {
+            if (isTemporaryHold(active, needForce)) {
+              if (needAccess) {
+                await enforceHoldRevocations(host, delegationEntry?.handle.port ?? null);
+              }
+              if (attachedRunHost !== host) {
+                activeReason = latestReason;
+                continue;
+              }
+              if (
+                requestedAccessVersion > targetAccess
+                || requestedGenerationVersion > targetGen
+                || requestedForceVersion > targetForce
+              ) {
+                activeReason = latestReason;
+                continue;
+              }
+              if (hasDelegationError) {
+                throw delegationError;
+              }
+              consecutiveFailures = 0;
+              lastCleanupError = undefined;
+              cancelRetry();
+              return { ok: true, rotated: rotatedAny, pending: hasPendingCleanup(), attempts: totalAttempts };
+            }
+            const cleanedCandidate = needGeneration ? snapshotWritableScope(active) : undefined;
+            const forceGeneration = needForce || (active !== null && !isActiveWritable(active));
+            let rotated = false;
+            if (needGeneration) {
+              rotated = await inbound.noteGenerationChange(host, forceGeneration ? true : undefined);
+              if (rotated) rotatedAny = true;
+            }
             if (!rotated && needAccess) {
               await inbound.enforceAccessChange(host);
             }
             if (attachedRunHost !== host) {
-              if (rotated || needForce) forceSwappedHost = true;
+              if (rotated || forceGeneration) forceSwappedHost = true;
               activeReason = latestReason;
               continue;
+            }
+            if (needGeneration) {
+              lastCleanedScope = cleanedCandidate ?? null;
             }
             if (targetAccess > completedAccessVersion) completedAccessVersion = targetAccess;
             if (targetGen > completedGenerationVersion) completedGenerationVersion = targetGen;
             if (targetForce > completedForceVersion) completedForceVersion = targetForce;
             forceSwappedHost = false;
+            if (hasDelegationError) {
+              throw delegationError;
+            }
             consecutiveFailures = 0;
             lastCleanupError = undefined;
             activeReason = latestReason;
@@ -615,6 +837,10 @@ export function createProviderShareOwnerDomainCore<
             totalFailures++;
             consecutiveFailures++;
             lastCleanupError = error;
+            if (hasDelegationError && error !== delegationError) {
+              const delegDetail = delegationError instanceof Error ? delegationError.message : String(delegationError);
+              deps.sources.warn(`Provider share owner delegation sync failed (${activeReason}): ${delegDetail}`);
+            }
             const detail = error instanceof Error ? error.message : String(error);
             deps.sources.warn(`Provider share owner cleanup failed (${activeReason}, attempt=${consecutiveFailures}/${maxRetries + 1}): ${detail}`);
             const hostSwapped = attachedRunHost !== null && attachedRunHost !== host;
@@ -691,7 +917,13 @@ export function createProviderShareOwnerDomainCore<
       }
     },
     currentDelegation() {
-      return syncDelegation(currentLiveActive());
+      const handle = syncDelegationTracked(currentLiveActive());
+      if (!hasPendingCleanup()) {
+        cancelRetry();
+        consecutiveFailures = 0;
+        lastCleanupError = undefined;
+      }
+      return handle;
     },
     syncAccess(options) {
       return requestCleanup('access', options?.force === true);
@@ -716,6 +948,7 @@ export function createProviderShareOwnerDomainCore<
       try {
         const promise = wiredService.stop();
         started = true;
+        lastCleanedScope = null;
         abortDelegation();
         invalidateCaches();
         return await promise;
@@ -734,6 +967,7 @@ export function createProviderShareOwnerDomainCore<
       try {
         const promise = wiredService.handover(step);
         started = true;
+        lastCleanedScope = null;
         abortDelegation();
         invalidateCaches();
         return await promise;
@@ -754,6 +988,7 @@ export function createProviderShareOwnerDomainCore<
         try {
           closed = true;
           retiringActive = wiredService.current() ?? null;
+          lastCleanedScope = null;
           abortDelegation();
           invalidateCaches();
           let serviceError: unknown;

@@ -240,6 +240,9 @@ export function createProviderShareOwnerInboundCore(
       const runtimeKey = session.runtimeKey();
       const policyRevision = session.policyRevision();
       if (!runtimeKey || !Number.isSafeInteger(policyRevision)) {
+        if (isHeld() && lastSession === session && policyRevision === lastPolicyRevision) {
+          return null;
+        }
         clearActiveSession();
         return null;
       }

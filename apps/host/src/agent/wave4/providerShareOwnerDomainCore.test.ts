@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import type { ProviderShareAccessPort } from '../../../../desktop/src/main/device-link/dispatch.js';
 import type { RemoteAgentHost } from '../../../../desktop/src/main/remote-agent/host/runHost.js';
 import {
@@ -8,6 +9,7 @@ import {
   type OwnerDomainDelegationHandle,
   type OwnerDomainService,
 } from './providerShareOwnerDomainCore.js';
+import { createProviderShareOwnerInboundCore } from './providerShareOwnerInboundCore.js';
 import type {
   OwnerInboundJointActiveSession,
   OwnerInboundJointDelegationPort,
@@ -858,6 +860,7 @@ test('createProviderShareOwnerDomainCore review hardening: concurrent close/sync
   const delegHooks: { isCurrent: (() => boolean) | null } = { isCurrent: null };
   const hostCalls: Array<{ host: string; op: string; force?: boolean }> = [];
   let releaseHost1Enforce: (() => void) | null = null;
+  let pauseHost1Enforce = false;
   let host1FailAfterRelease = false;
 
   const makeHost = (name: string) => ({
@@ -968,7 +971,8 @@ test('createProviderShareOwnerDomainCore review hardening: concurrent close/sync
           async enforceAccessChange(host) {
             const name = (host as { name: string }).name;
             hostCalls.push({ host: name, op: 'enforce' });
-            if (name === 'host1' && releaseHost1Enforce === null) {
+            if (name === 'host1' && pauseHost1Enforce) {
+              pauseHost1Enforce = false;
               await new Promise<void>(resolve => { releaseHost1Enforce = resolve; });
               if (host1FailAfterRelease) throw new Error('host1-enforce-failed');
             }
@@ -1026,6 +1030,7 @@ test('createProviderShareOwnerDomainCore review hardening: concurrent close/sync
   throwOnOwnerScope = false;
 
   releaseHost1Enforce = null;
+  pauseHost1Enforce = true;
   host1FailAfterRelease = false;
   const swapSync = domain.syncAccess();
   await new Promise(resolve => setImmediate(resolve));
@@ -1039,6 +1044,7 @@ test('createProviderShareOwnerDomainCore review hardening: concurrent close/sync
 
   domain.attachRunHost(host1);
   releaseHost1Enforce = null;
+  pauseHost1Enforce = true;
   host1FailAfterRelease = true;
   const failingSync = domain.syncAccess();
   await new Promise(resolve => setImmediate(resolve));
@@ -1762,4 +1768,497 @@ test('createProviderShareOwnerDomainCore never swallows cleanup on sync attachRu
   const secondClose = await domain.close();
   assert.equal(secondClose.ok, true, 'retry close() after service close failure must not re-throw stale service error');
   assert.equal(secondClose.pending, false);
+});
+
+test('persistent createDelegationSession failures never block inbound revocation and preserve pending delegation retry state until recovery', async () => {
+  const peerValid = providerShareGuestPeer('share-1', 'member-valid', 'guest-1');
+  const peerRevoked1 = providerShareGuestPeer('share-1', 'member-revoked-1', 'guest-2');
+  const peerRevoked2 = providerShareGuestPeer('share-1', 'member-revoked-2', 'guest-3');
+  const normalPeer = 'owner-laptop-1';
+  const revokedMembers = new Set<string>([peerRevoked1]);
+  const aborted: string[] = [];
+  let revalidations = 0;
+  let throwDelegation = true;
+  let delegationAttempts = 0;
+  const warnings: string[] = [];
+  const scheduled: Array<{ fn: () => void; delayMs: number; cancelled: boolean }> = [];
+
+  const active: OwnerInboundJointActiveSession = {
+    command: {
+      lifecycle: { runtimeKey: () => 'rk-deleg-fail', loaded: () => [] },
+      owner: { capture: () => () => {} },
+    },
+    writable: () => true,
+    reconciled: () => true,
+    check() {},
+  };
+  let current: OwnerInboundJointActiveSession | null = null;
+  const access: ProviderShareAccessPort = {
+    guestAccess: controller => {
+      if (controller === peerValid || (controller === peerRevoked2 && !revokedMembers.has(peerRevoked2))) {
+        return { shareId: 'share-1', memberId: controller === peerValid ? 'member-valid' : 'member-revoked-2', providerId: 'prov-1' };
+      }
+      return null;
+    },
+    denial: controller => (revokedMembers.has(controller) ? 'member-revoked' : null),
+    revision: () => 1,
+    ensureKnown: async () => {},
+    hasShares: () => true,
+  };
+  const guests: OwnerInboundJointGuests = {
+    lifecycle: { effects: { pruneReshares: async () => {} } },
+    admission: { access, state: () => ({ phase: 'ready' }) },
+    guest: {
+      providerAccess: { resolve: async () => null, isAllowed: () => true },
+      bindGuestProviderRoute: async () => null,
+      captureGuestExecution: () => ({ current: () => true, recordGuestUsage() {} }),
+      reshare: { canUse: () => false, sync: async () => ({ entries: [] }), allows: () => false },
+    },
+  };
+  const runningControllers = new Set([peerValid, peerRevoked1, peerRevoked2, normalPeer]);
+  const host = {
+    async revalidateModelAccess() {
+      revalidations++;
+    },
+    async abortControllers(match: (controller: string) => boolean) {
+      for (const controller of [...runningControllers]) {
+        if (match(controller)) {
+          runningControllers.delete(controller);
+          aborted.push(controller);
+        }
+      }
+    },
+    async abortReshare() {},
+  } as unknown as RemoteAgentHost;
+
+  const domain = createProviderShareOwnerDomainCore({
+    factories: {
+      wireShares(buildGuests) {
+        const wired = buildGuests({}, {});
+        return {
+          current: () => current,
+          guests: wired,
+          authority: { capture: () => ({ check() {} }) },
+          usage: {
+            reader: () => ({
+              memberTokenSnapshot: () => ({ available: true, models: [], windowStart: '', windowEnd: '', nextWindowAt: 0 }),
+            }),
+          },
+          async start() { current = active; return true; },
+          async stop() { current = null; return true; },
+          async handover() { return true; },
+          async close() { current = null; },
+        };
+      },
+      createGuestRuntime(input) {
+        input.access({});
+        return guests;
+      },
+      createOwnerAccess: () => access,
+      createDelegationSession({ signal }) {
+        delegationAttempts++;
+        if (throwDelegation) throw new Error('persistent-delegation-init-error');
+        return {
+          signal,
+          delegation: { ok: true },
+          lease: { ok: true },
+          port: {
+            signal,
+            guestAccess: () => null,
+            taskAccess: () => null,
+            fence: () => 'none',
+            leases: () => [],
+            invalidate() {},
+            proof: () => null,
+            locallyProven: () => false,
+          },
+        };
+      },
+      createInbound: live => createProviderShareOwnerInboundCore(live, {
+        current: () => true,
+        assertCurrent() {},
+        refuseWhileHeld() {},
+        isControllerAuthorized: controller => controller === normalPeer,
+        pluginEngines: {
+          supportsHostToolsOnly: () => false,
+          isOffered: () => true,
+          start: async () => ({ close: async () => {} }) as never,
+        },
+        pluginRemoteUse: {
+          isOfferedToGuests: () => true,
+          isModelTurnedOff: () => false,
+        },
+      }),
+    },
+    sources: {
+      ownerScope: () => 'scope-deleg-fail',
+      ownerDeviceId: () => 'dev-deleg-fail',
+      models: {
+        read: () => ({ models: null, providerModels: null, memberBudget: null, memberTokenLimit: null, ownerTokenLimit: null }),
+        allows: () => true,
+      },
+      policyRevision: () => 1,
+      modelAvailable: () => true,
+      buildAccessInput: () => ({}),
+      buildExecutionInput: () => ({}),
+      buildJournalInput: () => ({}),
+      warn(message) { warnings.push(message); },
+    },
+    cleanup: {
+      maxRetries: 1,
+      retryDelayMs: 10,
+      scheduleTimer(fn, delayMs) {
+        const entry = { fn, delayMs, cancelled: false };
+        scheduled.push(entry);
+        return entry as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer(handle) {
+        (handle as unknown as { cancelled: boolean }).cancelled = true;
+      },
+    },
+  });
+
+  domain.attachRunHost(host);
+  assert.equal(await domain.start(), true);
+
+  const firstRes = await domain.syncAccess();
+  assert.equal(firstRes.ok, false);
+  assert.equal(firstRes.pending, true);
+  assert.deepEqual(aborted, [peerRevoked1], 'revoked guest must be aborted immediately even when createDelegationSession throws');
+  assert.equal(runningControllers.has(peerValid), true);
+  assert.equal(runningControllers.has(peerRevoked2), true);
+  assert.equal(runningControllers.has(normalPeer), true);
+  assert.ok(revalidations >= 1);
+  assert.equal(domain.cleanupState().pending, true);
+  assert.equal(domain.cleanupState().pendingAccessChange, false, 'inbound access revocation already completed');
+  assert.equal(domain.cleanupState().pendingGenerationChange, false);
+  assert.equal(domain.cleanupState().retryScheduled, true);
+
+  const retryTimer = scheduled.find(item => !item.cancelled);
+  assert.ok(retryTimer);
+  retryTimer.cancelled = true;
+  const revalidationsBeforeRetry = revalidations;
+  retryTimer.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(revalidations, revalidationsBeforeRetry, 'delegation-only retry must not redundantly re-run completed inbound revocation');
+  assert.equal(domain.cleanupState().pending, true);
+  assert.equal(domain.cleanupState().retryScheduled, false, 'retry budget exhausted while delegation failure persists');
+
+  revokedMembers.add(peerRevoked2);
+  const secondRes = await domain.syncAccess();
+  assert.equal(secondRes.ok, false);
+  assert.equal(secondRes.pending, true);
+  assert.deepEqual(aborted, [peerRevoked1, peerRevoked2], 'new revocation after retry exhaustion must still revoke immediately');
+  assert.equal(runningControllers.has(peerValid), true);
+
+  throwDelegation = false;
+  const recoverTimer = scheduled.find(item => !item.cancelled);
+  assert.ok(recoverTimer);
+  recoverTimer.cancelled = true;
+  recoverTimer.fn();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(domain.cleanupState().pending, false);
+  assert.equal(domain.cleanupState().retryScheduled, false);
+  assert.ok(domain.currentDelegation());
+  assert.ok(delegationAttempts >= 3);
+  assert.ok(warnings.some(msg => msg.includes('persistent-delegation-init-error')));
+});
+
+test('temporary profile hold preserves valid guest work while enforcing definite revocations, and real rotation/handover/stop/close still abort guests', async () => {
+  const peerOwnedValid = providerShareGuestPeer('share-1', 'member-owned-valid', 'guest-1');
+  const peerOwnedRevokedInHold = providerShareGuestPeer('share-1', 'member-owned-revoked', 'guest-2');
+  const peerOwnedDeferredRevoke = providerShareGuestPeer('share-1', 'member-owned-deferred', 'guest-3');
+  const peerDelegValid = providerShareGuestPeer('share-2', 'member-deleg-valid', 'guest-4');
+  const peerDelegRevokedInHold = providerShareGuestPeer('share-2', 'member-deleg-revoked', 'guest-5');
+  const peerDelegBlockedInHold = providerShareGuestPeer('share-2', 'member-deleg-blocked', 'guest-6');
+  const peerDelegOwnerRevoked = providerShareGuestPeer('share-2', 'member-deleg-owner-revoked', 'guest-7');
+  const normalPeer = 'owner-laptop-1';
+
+  let held = false;
+  let alive = true;
+  let policyRevision = 1;
+  let ownerScope = 'scope-hold';
+  let runtimeKey: string | null = 'rk-1';
+  let activeSeq = 0;
+  const makeActive = (): OwnerInboundJointActiveSession & { alive(): boolean } => {
+    const seq = ++activeSeq;
+    return {
+      command: {
+        lifecycle: {
+          runtimeKey: () => (held || !alive ? null : `${runtimeKey ?? 'rk'}-${seq}`),
+          loaded: () => [],
+        },
+        owner: { capture: () => () => { if (!alive) throw new Error('retired'); } },
+      },
+      alive: () => alive,
+      writable: () => alive && !held,
+      reconciled: () => alive && !held,
+      check() { if (!alive || held) throw new Error('held'); },
+    };
+  };
+  let current: (OwnerInboundJointActiveSession & { alive(): boolean }) | null = null;
+  let ownedRevokedInHold = false;
+  let ownedDeferredRevoked = false;
+  let delegRevokedInHold = false;
+  let delegBlockedInHold = false;
+  let delegOwnerRevokedInHold = false;
+
+  const access: ProviderShareAccessPort = {
+    guestAccess: controller => {
+      if (held || !alive) return null;
+      if (controller === peerOwnedValid) return { shareId: 'share-1', memberId: 'member-owned-valid', providerId: 'prov-1' };
+      if (controller === peerOwnedRevokedInHold && !ownedRevokedInHold) {
+        return { shareId: 'share-1', memberId: 'member-owned-revoked', providerId: 'prov-1' };
+      }
+      if (controller === peerOwnedDeferredRevoke && !ownedDeferredRevoked) {
+        return { shareId: 'share-1', memberId: 'member-owned-deferred', providerId: 'prov-1' };
+      }
+      return null;
+    },
+    denial: controller => {
+      if (controller === peerOwnedRevokedInHold && ownedRevokedInHold) return 'member-revoked';
+      if (held || !alive) return 'host-scope-stale';
+      if (controller === peerOwnedDeferredRevoke && ownedDeferredRevoked) return 'member-revoked';
+      if (controller === peerOwnedValid) return null;
+      return 'share-unknown';
+    },
+    revision: () => 1,
+    ensureKnown: async () => {},
+    hasShares: () => true,
+  };
+  const guests: OwnerInboundJointGuests = {
+    lifecycle: { effects: { pruneReshares: async () => {} } },
+    admission: { access, state: () => ({ phase: 'ready' }) },
+    guest: {
+      providerAccess: { resolve: async () => null, isAllowed: () => true },
+      bindGuestProviderRoute: async () => null,
+      captureGuestExecution: () => ({ current: () => true, recordGuestUsage() {} }),
+      reshare: { canUse: () => false, sync: async () => ({ entries: [] }), allows: () => false },
+    },
+  };
+
+  let running = new Set([
+    peerOwnedValid,
+    peerOwnedRevokedInHold,
+    peerOwnedDeferredRevoke,
+    peerDelegValid,
+    peerDelegRevokedInHold,
+    peerDelegBlockedInHold,
+    peerDelegOwnerRevoked,
+    normalPeer,
+  ]);
+  const aborted: string[] = [];
+  let inboundRef!: ReturnType<typeof createProviderShareOwnerInboundCore>;
+  const host = {
+    async revalidateModelAccess() {},
+    async abortControllers(match: (controller: string) => boolean) {
+      for (const controller of [...running]) {
+        if (match(controller)) {
+          running.delete(controller);
+          aborted.push(controller);
+        }
+      }
+    },
+    async abortReshare() {},
+  } as unknown as RemoteAgentHost;
+
+  const domain = createProviderShareOwnerDomainCore({
+    factories: {
+      wireShares(buildGuests) {
+        const wired = buildGuests({}, {});
+        return {
+          current: () => current,
+          guests: wired,
+          authority: { capture: () => ({ check() {} }) },
+          usage: {
+            reader: () => ({
+              memberTokenSnapshot: () => ({ available: true, models: [], windowStart: '', windowEnd: '', nextWindowAt: 0 }),
+            }),
+          },
+          async start() { alive = true; current = makeActive(); return true; },
+          async stop() { current = null; return true; },
+          async handover() { alive = true; current = makeActive(); return true; },
+          async close() { current = null; },
+        };
+      },
+      createGuestRuntime(input) {
+        input.access({});
+        return guests;
+      },
+      createOwnerAccess: () => access,
+      createDelegationSession({ signal }) {
+        return {
+          signal,
+          delegation: { ok: true },
+          lease: { ok: true },
+          port: {
+            signal,
+            guestAccess: controller => {
+              if (controller === peerDelegValid) return { shareId: 'share-2', memberId: 'member-deleg-valid', providerId: 'prov-2' };
+              if (controller === peerDelegRevokedInHold && !delegRevokedInHold) {
+                return { shareId: 'share-2', memberId: 'member-deleg-revoked', providerId: 'prov-2' };
+              }
+              if (controller === peerDelegBlockedInHold && !delegBlockedInHold) {
+                return { shareId: 'share-2', memberId: 'member-deleg-blocked', providerId: 'prov-2' };
+              }
+              if (controller === peerDelegOwnerRevoked && !delegOwnerRevokedInHold) {
+                return { shareId: 'share-2', memberId: 'member-deleg-owner-revoked', providerId: 'prov-2' };
+              }
+              return null;
+            },
+            denial: controller => {
+              if (controller === peerDelegRevokedInHold && delegRevokedInHold) return 'delegation-revoked';
+              if (controller === peerDelegBlockedInHold && delegBlockedInHold) return 'delegation-blocked';
+              if (controller === peerDelegOwnerRevoked && delegOwnerRevokedInHold) return 'delegation-owner-revoked';
+              return null;
+            },
+            taskAccess: () => null,
+            fence: () => 'none',
+            leases: () => [],
+            invalidate() {},
+            proof: () => null,
+            locallyProven: () => false,
+          },
+        };
+      },
+      createInbound: live => {
+        inboundRef = createProviderShareOwnerInboundCore(live, {
+          current: () => true,
+          assertCurrent() {},
+          refuseWhileHeld() { if (held) throw new Error('Profile held'); },
+          businessWriteHold: () => held,
+          isControllerAuthorized: controller => controller === normalPeer,
+          pluginEngines: {
+            supportsHostToolsOnly: () => false,
+            isOffered: () => true,
+            start: async () => ({ close: async () => {} }) as never,
+          },
+          pluginRemoteUse: {
+            isOfferedToGuests: () => true,
+            isModelTurnedOff: () => false,
+          },
+        });
+        return inboundRef;
+      },
+    },
+    sources: {
+      ownerScope: () => ownerScope,
+      ownerDeviceId: () => 'dev-hold',
+      isProfileHeld: () => held,
+      models: {
+        read: () => ({ models: null, providerModels: null, memberBudget: null, memberTokenLimit: null, ownerTokenLimit: null }),
+        allows: () => true,
+      },
+      policyRevision: () => policyRevision,
+      modelAvailable: () => true,
+      buildAccessInput: () => ({}),
+      buildExecutionInput: () => ({}),
+      buildJournalInput: () => ({}),
+      warn() {},
+    },
+  });
+
+  domain.attachRunHost(host);
+  assert.equal(await domain.start(), true);
+  assert.ok(domain.currentDelegation());
+  assert.equal(inboundRef.isControllerAuthorized(peerOwnedValid), true);
+  assert.equal(inboundRef.isControllerAuthorized(peerDelegValid), true);
+
+  held = true;
+  assert.equal(inboundRef.isControllerAuthorized(peerOwnedValid), false, 'inbound reads during hold remain fail-closed');
+  assert.equal(inboundRef.providerShareAccess.denial!(peerOwnedValid), 'host-scope-stale');
+  assert.equal(await domain.syncGeneration(), false, 'syncGeneration during temporary hold must not treat hold as generation loss');
+  assert.deepEqual(aborted, [], 'temporary hold alone (even after inbound reads) must not abort running guests');
+  assert.equal(domain.cleanupState().pending, true, 'cleanup stays pending until hold lifts');
+
+  ownedRevokedInHold = true;
+  delegRevokedInHold = true;
+  delegBlockedInHold = true;
+  delegOwnerRevokedInHold = true;
+  ownedDeferredRevoked = true;
+  const holdAccessRes = await domain.syncAccess();
+  assert.equal(holdAccessRes.ok, true);
+  assert.equal(holdAccessRes.pending, true);
+  assert.deepEqual(
+    [...aborted].sort(),
+    [peerDelegBlockedInHold, peerDelegOwnerRevoked, peerDelegRevokedInHold, peerOwnedRevokedInHold].sort(),
+    'definite owned and delegated revocations (including delegation-blocked/delegation-owner-revoked) must abort immediately during hold without aborting valid guests',
+  );
+  assert.equal(running.has(peerOwnedValid), true);
+  assert.equal(running.has(peerDelegValid), true);
+  assert.equal(running.has(peerOwnedDeferredRevoke), true);
+  assert.equal(running.has(normalPeer), true);
+
+  held = false;
+  const postHoldRes = await domain.syncAccess();
+  assert.equal(postHoldRes.ok, true);
+  assert.equal(postHoldRes.pending, false);
+  assert.equal(postHoldRes.rotated, false, 'inbound reads during temporary hold must not poison generationEpoch on unhold');
+  assert.equal(running.has(peerOwnedDeferredRevoke), false, 'deferred owned revocation masked by host-scope-stale must be enforced as soon as hold lifts');
+  assert.equal(running.has(peerOwnedValid), true, 'valid owned guest must stay alive across temporary hold + unhold');
+  assert.equal(running.has(peerDelegValid), true, 'valid delegated guest must stay alive across temporary hold + unhold');
+  assert.equal(running.has(normalPeer), true);
+
+  ownerScope = 'scope-rotated-before-hold';
+  assert.ok(domain.session.live(), 'read path sees rotated scope before cleanup runs');
+  held = true;
+  const uncleanedRotRes = await domain.syncGeneration();
+  assert.equal(uncleanedRotRes, true, 'uncleaned real rotation before hold must not be masked by read-path scope observation');
+  assert.equal(running.has(peerOwnedValid), false);
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true);
+
+  held = false;
+  assert.equal(await domain.syncAccess().then(r => r.ok), true);
+  running = new Set([peerOwnedValid, peerDelegValid, normalPeer]);
+  alive = false;
+  const nonHoldUnwritableRes = await domain.syncGeneration();
+  assert.equal(nonHoldUnwritableRes, true, 'non-hold active.alive() === false must not be misclassified as temporary hold');
+  assert.equal(running.has(peerOwnedValid), false);
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true);
+
+  alive = true;
+  assert.equal(await domain.syncAccess().then(r => r.ok), true);
+  running = new Set([peerOwnedValid, peerDelegValid, normalPeer]);
+  held = true;
+  alive = false;
+  const diedWhileHeldRes = await domain.syncGeneration();
+  assert.equal(diedWhileHeldRes, true, 'active.alive() becoming false while held must force generation abort');
+  assert.equal(running.has(peerOwnedValid), false);
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true);
+
+  held = false;
+  alive = true;
+  assert.equal(await domain.syncAccess().then(r => r.ok), true);
+  running = new Set([peerOwnedValid, peerDelegValid, normalPeer]);
+  held = true;
+  policyRevision = 2;
+  const policyRotRes = await domain.syncAccess();
+  assert.equal(policyRotRes.ok, true);
+  assert.equal(policyRotRes.rotated, true, 'policyRevision change during hold is a real rotation and must abort share guests');
+  assert.equal(running.has(peerOwnedValid), false);
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true, 'normal non-share peer must never be aborted');
+
+  held = false;
+  assert.equal(await domain.syncAccess().then(r => r.ok), true);
+  running = new Set([peerOwnedValid, peerDelegValid, normalPeer]);
+  held = true;
+  assert.equal(await domain.handover({ ok: true }), true);
+  assert.equal(running.has(peerOwnedValid), false, 'handover during hold must abort old-generation share guests');
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true);
+
+  held = false;
+  assert.equal(await domain.syncAccess().then(r => r.ok), true);
+  running = new Set([peerOwnedValid, peerDelegValid, normalPeer]);
+  held = true;
+  const closeRes = await domain.close();
+  assert.equal(closeRes.ok, true);
+  assert.equal(closeRes.pending, false);
+  assert.equal(running.has(peerOwnedValid), false, 'close during hold must abort all share guests');
+  assert.equal(running.has(peerDelegValid), false);
+  assert.equal(running.has(normalPeer), true);
 });
