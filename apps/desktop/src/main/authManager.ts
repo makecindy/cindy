@@ -6845,6 +6845,18 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
         const action: RefreshFailureAction = failureAction ?? { kind: 'transient-failure' };
         const code = getRefreshErrorCode(result);
         if (action.kind === 'definitive-failure') {
+          if (
+            code === 'ACCOUNT_UNAVAILABLE' &&
+            currentUser &&
+            requestedToken !== lastAcceptedRefreshToken &&
+            (refreshRealm !== activeAuthRealm ||
+              readAuthAccountVault({ allowUnreadable: true }).resources[
+                accountVaultKey(activeAuthRealm, currentUser.id)
+              ]?.refreshToken !== requestedToken)
+          ) {
+            scheduleRefreshRetryAfterTransientFailure(refreshEpoch);
+            return false;
+          }
           log.warn(
             `runtime refresh: definitive credential failure code=${code} — clearing auth, notifying session expired`,
           );
@@ -6884,7 +6896,6 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
         scheduleRefreshRetryAfterTransientFailure(refreshEpoch);
         return false;
       }
-      lastAcceptedRefreshToken = data.refreshToken;
       if (!canRestoreAuthSessionForMembership(AUTH_REGION, refreshRealm, data.membership.kind)) {
         log.warn(
           `runtime refresh rejected cross-realm personal session realm=${refreshRealm} buildRegion=${AUTH_REGION}`,
@@ -6943,6 +6954,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
             }
             accessToken = data.accessToken;
             currentUser = nextUser;
+            lastAcceptedRefreshToken = data.refreshToken;
             commitCloudAppSession(currentUser.id, authRealmChanged);
           },
         });
@@ -7003,6 +7015,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           }
           accessToken = data.accessToken;
           currentUser = nextUser;
+          lastAcceptedRefreshToken = data.refreshToken;
           commitCloudAppSession(currentUser.id, authRealmChanged);
         },
       });

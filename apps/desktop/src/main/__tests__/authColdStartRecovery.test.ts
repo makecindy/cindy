@@ -23,6 +23,7 @@ import {
   AUTH_ACCOUNT_VAULT_VERSION,
   writeResourceSessionToVault,
 } from '../authRefreshCommit';
+import { assertLifecycleWriteCurrent, withLifecycleWriteCheck } from '../accountLifecycleMutationCore.js';
 import { loggedOutAccountKeySet } from '../authAccountLogoutPolicy';
 import { reconcileSavedAccountMetadata } from '../authAccountMetadata';
 import { isDefinitiveRefreshError } from '../authRefreshError';
@@ -75,6 +76,9 @@ const names = new Set([
   'getDeviceId',
   'getRetiredDeviceIds',
   'invalidateSession',
+  'captureLifecycleSession',
+  'requireLifecycleSession',
+  'assertLifecycleSession',
   'refresh',
   'scheduleRefresh',
   'scheduleRefreshRetry',
@@ -100,6 +104,8 @@ const names = new Set([
   'replaceResourceSessionIfCurrent',
   'removeRejectedResourceSession',
   'mutateAuthAccountVault',
+  'removeVaultAccount',
+  'expireRuntimeAuth',
   'startCloudGuestReconnect',
   'cloudGuestSignedOut',
   'cloudGuestStore',
@@ -160,12 +166,14 @@ const assertLoginFlowCurrent = (epoch) => { if (epoch !== loginFlowEpoch) throw 
 ${source.statements
   .filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''))
   .map((node) => node.getText(source).replace(/^export /, '')
+    .replace('function expireRuntimeAuth(', 'function productionExpireRuntimeAuth(')
     .replace('function withAccountFreeOwnerCommit(', 'function productionAccountFreeOwnerCommit(')
     .replace('function refreshPassportSessionSingleFlight(', 'function productionRefreshPassportSessionSingleFlight(')
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('))
   .join('\n')}
 return {
   productionAccountFreeOwnerCommit,
+  productionExpireRuntimeAuth,
   fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
   manualLogin: () => runLoginAction({ type: 'discover', identifier: 'test@example.invalid' }),
   state: snapshotAuthState,
@@ -203,7 +211,12 @@ return {
     delegatedAuthState: delegatedHostAuth.state,
   }),
   invalidateSession,
-  activateRuntime: () => { accessToken = 'test-expired'; currentUser = { id: 'original' }; },
+  hasAcceptedRefreshToken: token => lastAcceptedRefreshToken === token,
+  activateRuntime: (token = null) => {
+    lastAcceptedRefreshToken = token;
+    accessToken = 'test-expired';
+    currentUser = { id: 'original' };
+  },
   backoff: refreshBackoff,
   fallback: () => { coldStartTimeoutFallbacks.record(authStateEpoch, authStateEpoch + 1); authStateEpoch++; loginFlowEpoch++; },
   changeOwner: () => {
@@ -304,7 +317,8 @@ function setup(random = 0) {
     authenticateManagedInstance: () => { throw new Error('managed instance path'); },
     assertInstanceAuthMutationAllowed: () => {},
     onStartupFallback,
-    assertLifecycleWriteCurrent: vi.fn(),
+    assertLifecycleWriteCurrent,
+    withLifecycleWriteCheck,
     isGhostSkillProjectionBoundaryStableForOwner: () => false,
     withGhostSkillProjectionOwnerCommit: async (hooks: {
       assertTransitionCurrent(): void;
@@ -367,6 +381,9 @@ function setup(random = 0) {
     invalidateCanaryFlagCache: vi.fn(),
     invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
+    clearPerAccountIntegrations: vi.fn(async () => {}),
+    reloadPerAccountIntegrationsFromDisk: vi.fn(async () => {}),
+    scheduleReplacementIntegrationReloadRetries: vi.fn(),
     commitActiveAppSession: vi.fn(),
     isOwnerChangeShellPending: vi.fn(() => false),
     isLoginFlowCommitSealed: () => false,
@@ -416,6 +433,7 @@ function setup(random = 0) {
     withAccountFreeOwnerCommit: vi.fn(async () => {}),
     notifyRenderer: vi.fn(),
     notifyAuthListeners: vi.fn(),
+    notifySessionExpired: vi.fn(),
   };
   const main = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
   deps.withAccountFreeOwnerCommit.mockImplementation(main.productionAccountFreeOwnerCommit);
@@ -1078,6 +1096,34 @@ describe('saved login recovery after startup network failure', () => {
       recoveringSession: false,
       user: { id: 'original' },
     });
+  });
+
+  it.each([401, 403])('stops cold-start recovery only for the unavailable account (%s)', async status => {
+    const h = setup();
+    const sibling = accountVaultKey('global', 'sibling');
+    h.vault.resources[sibling] = { realm: 'global', refreshToken: 'fixture-sibling' };
+    h.request.mockResolvedValue({ ok: false, status, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } });
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: false });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.request).toHaveBeenCalledOnce();
+    expect(h.clear).toHaveBeenCalledOnce();
+    expect(h.saved.session?.refreshToken).toBeFalsy();
+    expect(h.vault.resources[sibling].refreshToken).toBe('fixture-sibling');
+  });
+
+  it.each([0, 408, 429, 500, 503])('preserves credentials during transient unavailable responses (%s)', async status => {
+    const h = setup();
+    h.request.mockResolvedValue({ ok: false, status, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } });
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: true });
+    expect(h.clear).not.toHaveBeenCalled();
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
+    h.request.mockResolvedValue(h.ok);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(h.state()).toMatchObject({ isAuthenticated: true, recoveringSession: false });
   });
 
   it('notifies renderer and leaves recoveringSession if backend becomes unavailable or token is revoked after timeout', async () => {
@@ -2835,5 +2881,122 @@ describe('delegated profile avatar picker', () => {
     selection.resolve('fixture.png');
     await pending;
     expect(f.readFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('runtime refresh account isolation', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+
+  it.each(['failed switch', 'same account', 'successful switch'])(
+    'applies ACCOUNT_UNAVAILABLE to the committed runtime identity after rotation: %s',
+    async mode => {
+      const h = setup();
+      h.activateRuntime('test-refresh');
+      h.useProductionCandidates();
+      h.deps.expireRuntimeAuth.mockImplementation(h.productionExpireRuntimeAuth);
+      const otherKey = accountVaultKey('global', 'other');
+      h.vault.resources[otherKey] = { realm: 'global', refreshToken: 'fixture-B' };
+      const same = mode === 'same account';
+      const failed = mode === 'failed switch';
+      if (!same) {
+        h.saved.session = { version: 1, realm: 'global', refreshToken: 'fixture-B' };
+        h.vault.activeAccountKey = otherKey;
+      }
+      if (failed) h.deps.accountSwitchTeardown.mockRejectedValueOnce(new Error('teardown failed'));
+      const membership = same ? h.ok.data.membership : { id: 'other', kind: 'personal', passportId: 'passport-other' };
+      h.request.mockResolvedValueOnce({ ...h.ok, data: { ...h.ok.data, membership } })
+        .mockResolvedValueOnce({ ok: false, status: 403, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } });
+
+      await expect(h.runtimeRefresh()).resolves.toBe(!failed);
+      expect(h.state().user?.id).toBe(failed || same ? 'original' : 'other');
+      expect(h.saved.session.refreshToken).toBe(h.ok.data.refreshToken);
+      expect(h.vault.resources[same ? ORIGINAL_KEY : otherKey].refreshToken).toBe(h.ok.data.refreshToken);
+      if (failed) {
+        expect(h.deps.commitCloudAppSession).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(h.backoff.runtimeRemaining(0));
+      } else {
+        expect(h.hasAcceptedRefreshToken(h.ok.data.refreshToken)).toBe(true);
+        await expect(h.runtimeRefresh()).resolves.toBe(false);
+      }
+
+      expect(h.request).toHaveBeenCalledTimes(2);
+      expect(h.request.mock.calls[1]?.[0]).toBe(h.ok.data.refreshToken);
+      if (failed) {
+        expect(h.vault.resources[ORIGINAL_KEY]?.refreshToken).toBe('test-refresh');
+        expect(h.vault.resources[otherKey]?.refreshToken).toBe(h.ok.data.refreshToken);
+        expect(h.saved.session.refreshToken).toBe(h.ok.data.refreshToken);
+        expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+        expect(h.deps.expireRuntimeAuth).not.toHaveBeenCalled();
+        expect(h.backoff.runtimeRemaining(0)).toBeGreaterThan(0);
+      } else {
+        expect(h.vault.resources[same ? ORIGINAL_KEY : otherKey]).toBeUndefined();
+        expect(h.vault.resources[same ? otherKey : ORIGINAL_KEY]?.refreshToken).toBe(same ? 'fixture-B' : 'test-refresh');
+        expect(h.state()).toMatchObject({ isAuthenticated: false, user: null, recoveringSession: false });
+        expect(h.deps.notifySessionExpired).toHaveBeenCalledExactlyOnceWith('account-unavailable');
+      }
+    },
+  );
+
+  it.each(['same', 'disk-other', 'late', 'transient'])('handles ACCOUNT_UNAVAILABLE for %s', async mode => {
+    const h = setup();
+    h.activateRuntime('test-refresh');
+    h.useProductionCandidates();
+    h.deps.expireRuntimeAuth.mockImplementation(h.productionExpireRuntimeAuth);
+    const otherKey = accountVaultKey('global', 'other');
+    h.vault.resources[otherKey] = { realm: 'global', refreshToken: 'fixture-B' };
+    const switchDisk = () => {
+      h.saved.session = { version: 1, realm: 'global', refreshToken: 'fixture-B' };
+      h.vault.activeAccountKey = otherKey;
+    };
+    if (mode === 'disk-other') switchDisk();
+    h.request.mockImplementation(async () => {
+      if (mode === 'late') switchDisk();
+      return { ok: false, status: mode === 'transient' ? 503 : 403, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } };
+    });
+    await expect(h.runtimeRefresh()).resolves.toBe(false);
+    expect(h.request).toHaveBeenCalledOnce();
+    expect(h.request.mock.calls[0]?.[0]).toBe(mode === 'disk-other' ? 'fixture-B' : 'test-refresh');
+    expect(h.deps.log.error).not.toHaveBeenCalled();
+    expect(h.vault.resources[otherKey]?.refreshToken).toBe('fixture-B');
+    if (mode === 'same') {
+      expect(h.vault.resources[ORIGINAL_KEY]).toBeUndefined();
+      expect(h.state()).toMatchObject({ isAuthenticated: false, user: null });
+      expect(h.deps.notifySessionExpired).toHaveBeenCalledExactlyOnceWith('account-unavailable');
+    } else {
+      expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+      expect(h.vault.resources[ORIGINAL_KEY]?.refreshToken).toBe('test-refresh');
+      expect(h.saved.session?.refreshToken).toBe(mode === 'transient' ? 'test-refresh' : 'fixture-B');
+      expect(h.deps.expireRuntimeAuth).not.toHaveBeenCalled();
+      expect(h.backoff.runtimeRemaining(0)).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    ['passport', 'test-refresh'],
+    ['passport', 'same-account-newer'],
+    ['direct', 'same-account-newer'],
+  ] as const)('expires runtime auth on %s ACCOUNT_UNAVAILABLE for same account token %s', async (kind, stored) => {
+    const h = setup();
+    h.activateRuntime('test-refresh');
+    h.useProductionCandidates();
+    h.deps.expireRuntimeAuth.mockImplementation(h.productionExpireRuntimeAuth);
+    h.vault.activeAccountKey = ORIGINAL_KEY;
+    h.vault.resources[ORIGINAL_KEY].refreshToken = stored;
+    h.vault.resources[ORIGINAL_KEY].metadata = { membershipId: 'original', passportId: 'passport-original', kind: 'personal' };
+    h.vault.passports = { [passportVaultKey('global', 'passport-original')]: { passportId: 'passport-original' } };
+    h.saved.session = { version: 1, realm: 'global', refreshToken: stored };
+    h.authClient.exchangeAccountMembership.mockRejectedValue(new AuthApiError('ACCOUNT_UNAVAILABLE', 403, 'disabled'));
+    let n = 0;
+    h.request.mockImplementation(async () => kind === 'direct'
+      ? { ok: false, status: 403, data: { error: { code: 'ACCOUNT_UNAVAILABLE' } } }
+      : ++n === 1 ? { ok: false, status: 0, data: null }
+        : { ok: false, status: 401, data: { error: { code: 'INVALID_REFRESH_TOKEN' } } });
+    await h.runtimeRefresh();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(h.state()).toMatchObject({ isAuthenticated: false, user: null });
+    expect(h.request).toHaveBeenCalledTimes(kind === 'direct' ? 1 : 2);
+    expect(h.authClient.exchangeAccountMembership).toHaveBeenCalledTimes(kind === 'direct' ? 0 : 1);
+    expect(h.deps.notifySessionExpired).toHaveBeenCalledExactlyOnceWith('account-unavailable');
   });
 });

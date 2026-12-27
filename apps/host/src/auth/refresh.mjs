@@ -100,6 +100,18 @@ function readStoredRefreshTokenCandidates(store, realm, buildRegion) {
   ];
 }
 
+function ownsRejectedToken(store, account, realm, token) {
+  if (account.realm !== realm) return false;
+  if (account.lastAcceptedRefreshToken === token) return true;
+  try {
+    const { view } = readVault(store);
+    const resource = view.resources[accountVaultKey(realm, account.ownerId)];
+    return resource?.realm === realm && resource.metadata?.membershipId === account.ownerId && resource.refreshToken === token;
+  } catch {
+    return false;
+  }
+}
+
 async function requestRefresh(refresh, refreshToken) {
   try {
     const pair = await refresh(refreshToken);
@@ -171,6 +183,7 @@ function mirrorLegacyResourceRefreshToken(store, refreshToken, realm, buildRegio
  *   refresh(refreshToken: string): Promise<{accessToken: string, refreshToken?: string, membership?: {id: string, passportId?: string}}>,
  *   withVaultLock<T>(task: () => T | Promise<T>): Promise<T>,
  *   buildRegion: 'cn' | 'global',
+ *   expectedAccount?: { ownerId: string, realm: 'cn' | 'global', lastAcceptedRefreshToken: string | null },
  *   sleep?: (ms: number) => Promise<void>,
  * }} deps
  * @returns {Promise<RefreshResult>}
@@ -200,6 +213,10 @@ export async function refreshHostSession(deps) {
     if (latest?.realm !== realm || !run.rejectedTokens.includes(latest.refreshToken))
       throw new HostRefreshDeferredError('the stored session changed while renewing; that failure is not the current session\'s');
     const action = run.failureAction ?? { kind: 'transient-failure' };
+    if (action.kind === 'definitive-failure' && result.error?.code === 'ACCOUNT_UNAVAILABLE' && deps.expectedAccount &&
+        (latest.refreshToken !== requestedToken || !ownsRejectedToken(deps.store, deps.expectedAccount, realm, requestedToken))) {
+      throw new HostRefreshDeferredError('the rejected credential does not identify the running account');
+    }
     if (action.kind === 'definitive-failure' || action.kind === 'foreign-device') throw result.error;
     throw new HostRefreshDeferredError(`the renewal failed for now (${result.error?.code ?? result.status}): ${result.error?.message ?? 'no response'}`,
       { retryAt: result.retryAt, networkFailure: result.status === 0 });

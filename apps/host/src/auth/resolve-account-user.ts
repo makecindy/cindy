@@ -20,13 +20,14 @@ export async function resolveAccountUser(options: {
   epoch: number;
   baseUrl: string;
   expectedOwner: string | null;
+  lastAcceptedRefreshToken: string | null;
   profile: () => string;
   packageRegion: () => HostRegion;
   stale: () => boolean;
   dispatchProfile: () => number;
   clearAccount: () => void;
   mismatch: () => Error;
-  setToken: (token: string) => void;
+  setToken: (token: string, refreshToken: string | null) => void;
   setDevice: (id: string, canRegister: () => boolean) => void;
   fetch: typeof hostAuthFetch;
 }, runtime = accountRuntime) {
@@ -47,8 +48,17 @@ export async function resolveAccountUser(options: {
     baseUrl: options.baseUrl, region: realm, deviceId, clientType: 'desktop',
     fetch: (input, init) => options.fetch(input, init, init?.method === 'GET' ? onProfileDispatch : undefined),
   });
+  let renewedToken: string | null = null;
   const { sessionToken } = await runtime.refreshHostSession({
-    store, refresh: token => client.refresh(token), withVaultLock: runtime.hostAccountVaultLock(profile()), buildRegion: packageRegion(),
+    store, withVaultLock: runtime.hostAccountVaultLock(profile()), buildRegion: packageRegion(),
+    expectedAccount: options.expectedOwner
+      ? { ownerId: options.expectedOwner, realm, lastAcceptedRefreshToken: options.lastAcceptedRefreshToken }
+      : undefined,
+    async refresh(token) {
+      const pair = await client.refresh(token);
+      renewedToken = pair.refreshToken || token;
+      return pair;
+    },
   });
   if (stale()) return null;
   const me = await client.getMe(sessionToken);
@@ -64,7 +74,7 @@ export async function resolveAccountUser(options: {
   }
   if (options.expectedOwner && options.expectedOwner !== membership.id) throw options.mismatch();
   if (stale()) return null;
-  options.setToken(sessionToken);
+  options.setToken(sessionToken, renewedToken);
   options.setDevice(deviceId, () => canRegisterHostDevice(store.read(AUTH_SESSION_KEY), physical));
   return { ...mapMembershipToAuthUser(membership, me.passportId), orgSlug: decodeAccessTokenOrgSlug(sessionToken), authEpoch: options.epoch, sequence };
 }

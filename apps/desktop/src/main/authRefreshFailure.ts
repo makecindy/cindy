@@ -2,6 +2,7 @@ export const DEFINITIVE_REFRESH_FAILURE_CODES: ReadonlySet<string> = new Set([
   'REFRESH_TOKEN_EXPIRED',
   'INVALID_REFRESH_TOKEN',
   'MEMBERSHIP_DISABLED',
+  'ACCOUNT_UNAVAILABLE',
 ]);
 
 export const FOREIGN_DEVICE_REFRESH_FAILURE_CODE = 'DEVICE_MISMATCH';
@@ -12,9 +13,10 @@ export interface RefreshErrorBody {
   error?: { code?: string; message?: string };
 }
 
-export function isDefinitiveRefreshFailure(result: { ok: boolean; data: unknown }): boolean {
+export function isDefinitiveRefreshFailure(result: { ok: boolean; status?: number; data: unknown }): boolean {
   if (result.ok) return false;
   const code = (result.data as RefreshErrorBody | null)?.error?.code;
+  if (code === 'ACCOUNT_UNAVAILABLE' && result.status !== 401 && result.status !== 403) return false;
   return typeof code === 'string' && DEFINITIVE_REFRESH_FAILURE_CODES.has(code);
 }
 
@@ -68,6 +70,7 @@ export function resolveSessionExpiredReason(code: string | undefined): SessionEx
       return 'expired';
     case 'DEVICE_MISMATCH':
       return 'device-mismatch';
+    case 'ACCOUNT_UNAVAILABLE':
     case 'MEMBERSHIP_DISABLED':
       return 'account-unavailable';
     default:
@@ -84,6 +87,7 @@ export type RefreshFailureAction =
 export function resolveRefreshFailureAction(
   result: {
     ok: boolean;
+    status?: number;
     data: unknown;
   },
   requestedToken: string,
