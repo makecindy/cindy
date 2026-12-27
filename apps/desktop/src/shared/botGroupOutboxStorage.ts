@@ -32,15 +32,20 @@ export function isBotGroupOutboxSendPending(row: {
   status: BotGroupOutboxStoredEntry['status'];
   input: Pick<BotGroupSendInput, 'groupId' | 'conversationKind'>;
   files?: unknown;
+  prepared?: unknown;
   retryable?: unknown;
   retryAt?: number;
   errorKey?: unknown;
 }): boolean {
   if (row.status !== 'failed') return row.status === 'sending';
   if (requiresBotGroupOutboxManualRetry(row)) return false;
-  const rejectedGroupText = row.input.conversationKind === undefined && Array.isArray(row.files) && row.files.length === 0
-    && row.retryable === false && row.retryAt === undefined && row.errorKey === BOT_GROUP_OUTBOX_SEND_FAILED;
-  return !rejectedGroupText;
+  if (row.input.conversationKind !== undefined || !Array.isArray(row.files)
+    || row.retryable !== false || row.retryAt !== undefined) return true;
+  if (row.files.length === 0) return row.errorKey !== BOT_GROUP_OUTBOX_SEND_FAILED;
+  if (!Array.isArray(row.prepared) || !row.prepared.length) return true;
+  return row.errorKey !== 'bots.groupChat.composer.attachmentsFailed'
+    && row.errorKey !== 'bots.groupChat.errors.invalidAttachment'
+    && row.errorKey !== 'bots.groupChat.errors.attachmentTooLarge';
 }
 
 export function isExplicitBotGroupOutboxSubmission(row: Pick<BotGroupOutboxStoredEntry, 'coordinated' | 'enqueueOperationId'>): boolean {

@@ -340,10 +340,15 @@ export function createChatOutboxDelivery(deps: {
       ...(retryWaitMs !== undefined ? { retryWaitMs } : {}),
       elapsedMs: Date.now() - startedAt,
     });
+    const code = (error as { code?: string })?.code ?? message;
+    const attachmentRejected = stage === 'post' && row.enqueueStarted === true && !previouslyStarted
+      && row.chat?.input.conversationKind === undefined && !!row.chat?.input.attachments?.length
+      && (status === 400 || status === 413 || status === 422)
+      && ['INVALID_PARAMS', 'INVALID_ATTACHMENT', 'ATTACHMENT_TOO_LARGE'].includes(code);
     try {
       await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
         ...(refused && !previouslyStarted && !row.chat!.messageId
-          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined } } : {}),
+          ? { enqueueStarted: false, chat: { ...row.chat!, body: undefined, attachmentRejected: attachmentRejected || undefined } } : {}),
         ...(lost ? { suspended: true } : {}) });
     } catch { }
     try {
@@ -367,6 +372,8 @@ export function createChatOutboxDelivery(deps: {
   };
   const sendCandidate = (row: DurableOutboxRecord, progressed: Set<object>) =>
     !!row.chat && row.accountId === store.getAccountId() && !isConfirmingRow(row)
+    && !(row.state === 'failed' && !row.suspended && row.enqueueStarted === false && !row.chat.messageId
+      && row.chat.attachmentRejected === true)
     && !progressed.has(row.item)
     && !(row.chat.messageId && row.chat.shareToMain && (row.suspended || ['failed', 'unavailable'].includes(row.chat.shareToMain.state)));
 

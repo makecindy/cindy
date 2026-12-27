@@ -1313,7 +1313,7 @@ it('keeps a single optimistic message during a 429 cooldown and hands it off to 
   }
 });
 
-it('resumes queued group texts behind a rejected text after restart without retrying it', async () => {
+it.each([false, true])('resumes queued group texts behind a rejected message after restart without retrying it (attachment=%s)', async withFile => {
   vi.useFakeTimers();
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-group-text-'));
   tempRoots.push(root);
@@ -1328,7 +1328,8 @@ it('resumes queued group texts behind a rejected text after restart without retr
   mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
   mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'INVALID_PARAMS', message: 'refused' })
     .mockImplementation(async input => ({ ok: true, messageId: input.clientId }));
-  await enqueueBotGroupSend(draft({ clientId: 'rejected-text' }));
+  const files = withFile ? [{ id: 'file', name: 'a.png', url: 'cindy-media://blobs/a.png' } as AttachedFile] : [];
+  await enqueueBotGroupSend(draft({ clientId: 'rejected-text' }, { files }));
   await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: false }));
   for (const clientId of ['first-text', 'second-text']) {
     await main.command(sender, { action: 'enqueue', owner, enqueueOperationId: clientId,
