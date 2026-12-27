@@ -186,7 +186,7 @@ import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDevic
 import { explicitPorts } from './agent/explicit-ports.js';
 import { listDir, mkdirP, statPath } from '../../desktop/src/main/fsBrowse/core.js';
 import { requireObject, requireString } from '../../desktop/src/main/utils/ipcValidate.js';
-import { createHostSessionActivityTracker } from './agent/session-status-activity.js';
+import { createHostSessionActivityTracker, noteHostSessionActivity } from './agent/session-status-activity.js';
 import { getHostNewMakerDefaults, getHostNewMakerDefaultsByVendor } from './agent/remote-draft-preferences.js';
 import { applyHostNewMakerDraftPref, applyHostNewMakerWorktreePref } from './agent/remote-draft-preferences.js';
 import {
@@ -3406,11 +3406,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         break;
       case 'interaction_request':
         emit(MAKER_PUSH.INTERACTION_REQUEST, { sessionId: id, request: event.request });
-        if (event.request?.kind === 'ghost_grant_confirm') return;
-        if (event.request?.kind === 'plugin_setup' && event.request.terminal === true) {
-          activityTracker.handleEvent({ type: 'interaction_dismissed', sessionId: id, requestId: event.request.requestId });
-          return;
-        }
         break;
       case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
         reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}),
@@ -3465,7 +3460,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (id && event.event) emit(MAKER_PUSH.EVENT, { sessionId: id, event: event.event,
           persistId: event.persistId, resolvedContent: event.resolvedContent });
     }
-    activityTracker.handleEvent(event);
+    noteHostSessionActivity(activityTracker, event);
   });
   sshAccess = deps.sshAccessMachine ? createHostSshAccessTarget({
     profileDir: deps.profileDir,

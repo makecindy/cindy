@@ -57,6 +57,7 @@ import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
+import { isFencedStaleTerminalEvent } from '../../../desktop/src/main/maker-ipc/fencedStaleTerminal.ts';
 import { noteClaudeSessionTurnState } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { syncBackgroundCommandWork } from '../../../desktop/src/main/maker-host/claude-background-command-work-sync.ts';
 import { clearPendingTurnChangeSets, finalizeTurnChangeSet, noteTurnDiffEvent } from '../../../desktop/src/main/turn-change-set/store.ts';
@@ -541,7 +542,8 @@ export function createTurnExecutor(deps) {
     listActivityInTurn.delete(sessionId);
     deps.usage?.clear(sessionId);
     pendingFailedTurnAssistantPersistId.delete(sessionId);
-    const bound = bindings.get(sessionId).session;
+    const { session: bound, stopPluginEvents } = bindings.get(sessionId);
+    stopPluginEvents?.();
     silentStop?.released(sessionId, bound.instanceId);
     const turn = turns.get(sessionId);
     if (turn?.silentStopPending && !turn.terminal && turn.session === bound) {
@@ -984,6 +986,9 @@ export function createTurnExecutor(deps) {
       }
       recordTurnUsage(session, event, history, usageSlot.consumed);
     };
+    const stopPluginEvents = deps.getTaskRuntimePlugins?.()?.observeSession?.(session, {
+      isStaleTerminal: event => isFencedStaleTerminalEvent(deps.staleTerminals, sessionId, event),
+      hasPendingQueuedWork: deps.silentStopCoordinator?.hasPendingQueuedWork });
     const unsubscribe = session.onEvent(event => {
       const projected = projectScheduledGroupOutput(event, handleEvent);
       if (projected) handleEvent(projected);
@@ -1000,7 +1005,8 @@ export function createTurnExecutor(deps) {
       const stream = history.event(session, localized);
       publishAgentEvent(deps.hub, sessionId, localized, stream);
     });
-    bindings.set(sessionId, { session, unsubscribe: () => { unsubscribe(); unsubscribeStatus?.(); unsubscribeRecovery?.(); } });
+    bindings.set(sessionId, { session, stopPluginEvents,
+      unsubscribe: () => { stopPluginEvents?.(); unsubscribe(); unsubscribeStatus?.(); unsubscribeRecovery?.(); } });
     deps.productTurn?.rebind(sessionId, session);
   }
 

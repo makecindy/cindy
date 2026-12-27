@@ -477,4 +477,18 @@ describe('linked SSH resources', () => {
     await expect(api.load(f.document, { privateKeyPath: key }, f.check)).rejects.toThrow();
     expect(f.agent).not.toHaveBeenCalled();
   });
+
+  it('returns an empty list when the SSH directory is a dangling symlink', async () => {
+    const f = await setup();
+    const dangling = path.join(path.dirname(f.directory), 'dangling-ssh');
+    await symlink(path.join(path.dirname(f.directory), 'missing-target'), dangling, 'junction');
+    const api = createSshKeyOperations({
+      directory: dangling,
+      list: listLocalSshKeys,
+      captureAgent: () => () => { throw Error('fake agent offline'); },
+      generate: f.generate,
+      load: f.agent,
+    });
+    expect(await api.list(f.document, f.check)).toEqual({ keys: [] });
+  });
 });

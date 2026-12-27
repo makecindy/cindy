@@ -23942,6 +23942,7 @@
         "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
+        "hostChatNotifyPaused": "Cindy バックグラウンドサービスは、Feishu と WeCom へのメッセージ送信にまだ対応していません。自動化は予定どおり実行されます",
         "configWecomGroup": "WeCom グループ通知を設定",
         "configFeishu": "Feishu Bot を設定",
         "finishSendToGroup": "グループに送信",
@@ -25869,6 +25870,12 @@
       "scheduleRemoteAgentLocationUnsupported": "このデバイスでは、スケジュールされたタスクの Agent を別のデバイスで実行できません。",
       "scheduleDesktopNotificationUnsupported": "このデバイスはまだデスクトップ通知に対応していません",
       "scheduleBoundModelSelectionUnsupported": "このデバイスでは、既存のタスクに紐づくスケジュール済みタスクのモデル、プロバイダー、推論設定をまだ上書きできません。",
+      "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",
+      "scheduleScriptCapabilityUnsupported": "このデバイスは、タスクの開始や設定の読み取りを行う自動化スクリプトにまだ対応していません",
+      "schedulePluginAccountUnsupported": "このデバイスは、このプラグインの自動化の実行にまだ対応していません",
+      "scheduleEventTriggerUnsupported": "このデバイスは、Webhook や PR の変更による自動化の開始にまだ対応していません",
+      "scheduleLegacyRoutineUnsupported": "このデバイスは、旧バージョンの仲間のルーティンにまだ対応していません",
+      "schedulePluginNotReady": "この自動化の事前チェックを行うプラグインの準備ができていなかったため、今回は実行されませんでした",
       "hostProfileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
       "hostProfileInUseByDesktopAtStart": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、Cindy バックグラウンドサービスは起動しませんでした。そのアプリを終了し、Cindy バックグラウンドサービスを再起動してから、この Cindy ウィンドウを開き直してください。",
       "hostProfileInUseByDesktopRetry": "このデータは単独で起動している Cindy デスクトップアプリが使用中のため、今は変更できません。アプリを終了してから、もう一度お試しください。",
@@ -29362,6 +29369,10 @@
     "rendererCrashed": {
       "title": "Cindy の UI プロセスがクラッシュしました",
       "description": "メインウィンドウの UI プロセスがクラッシュし、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
+    },
+    "rendererOom": {
+      "title": "Cindy の UI プロセスがメモリ不足になりました",
+      "description": "UI プロセスがメモリ不足で終了し、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
     },
     "diagnose": "問題を診断",
     "later": "今はしない",

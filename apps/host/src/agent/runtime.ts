@@ -158,6 +158,7 @@ export interface HostAgentGraphOptions {
   getGhostRosterPrompt?: AgentDeps['getGhostRosterPrompt'];
   readInstalledPlugins?: () => readonly { id: string; enabled: boolean }[];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
+  nativeRecoveryObserver?: AgentDeps['nativeRecoveryObserver'];
   getManagedSkills?: AgentDeps['getManagedSkills'];
   harnessRoot?: string;
   appVersion?: string;
@@ -755,7 +756,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       listProviderViews: () => config.publicViews(Boolean(options.gateway?.credential)),
     }),
     getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
-    nativeRecoveryObserver: undefined,
+    nativeRecoveryObserver: options.nativeRecoveryObserver,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     getManagedSkills: options.getManagedSkills,
     get capabilityRouting() { return desktopCapabilityRoutingPolicyFor(options.readInstalledPlugins?.() ?? []); },
@@ -811,7 +812,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         get capabilityRouting() { return codexCapabilityRouting.capabilityRouting(); },
         resolveCapabilityRouting: codexCapabilityRouting.resolveCapabilityRouting,
         capabilityAdditions: availableModels('codex'),
-        nativeRecoveryObserver: undefined,
+        nativeRecoveryObserver: options.nativeRecoveryObserver,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
         runtimeConfig: Object.assign(runtimeConfigs.buildCodexRuntimeConfig(), { readNativeMemoryEnabled: nativeMemory('codex') }),
         binaryPath: codexBinaryPath,
@@ -933,7 +934,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         registerLocalAgentProcess: ({ pid, kind, role, sessionId }) =>
           registerAgentProcess(pid, kind, role, sessionId),
         toolLifecycleControl: options.toolLifecycleControl,
-        nativeRecoveryObserver: undefined,
+        nativeRecoveryObserver: options.nativeRecoveryObserver,
         getGhostRosterPrompt: options.getGhostRosterPrompt,
         getGhostRosterSnapshot: undefined,
         makerMemory: options.makerMemory,
