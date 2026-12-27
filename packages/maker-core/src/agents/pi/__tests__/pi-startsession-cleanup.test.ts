@@ -2999,6 +2999,13 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
           title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
           placeholder: JSON.stringify({ operation: 'snapshot_list', arguments_json: '{}' }) });
         await vi.waitFor(() => expect(snapshot.read).toHaveBeenCalledWith('snapshot_list', {}));
+        knobs.onEvent?.({ type: 'extension_ui_request', method: 'input', id: 'github-query',
+          title: 'cindy:project-query:' + env.CINDY_PI_TURN_TOOL_POLICY,
+          placeholder: JSON.stringify({ operation: 'github_info', arguments_json: '{}' }) });
+        await vi.waitFor(() => expect(knobs.sent).toContainEqual(expect.objectContaining({
+          type: 'extension_ui_response', id: 'github-query',
+          value: expect.stringContaining('cindy-github is installed, enabled and authorized'),
+        })));
       }
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(1);
       request('another-process');
