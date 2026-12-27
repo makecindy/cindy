@@ -666,7 +666,10 @@ export async function collectInstructionImports(
   while (queue.length) {
     const importer = queue.shift()!;
     if (importer.hops >= MAX_IMPORT_HOPS) continue;
-    const placedDir = path.resolve(importer.base === 'workspace' ? workingDir : configDir, importer.placedDir);
+    // Wire paths are case-sensitive even on Windows. Keep real ancestor names for imports via "..".
+    const baseDir = importer.base === 'workspace' ? workingDir : configDir;
+    const placementRoot = path.posix.join('/', toPosix(path.resolve(baseDir)));
+    const placedDir = path.posix.join(placementRoot, importer.placedDir);
     const replacements = new Map<string, string>();
     for (const token of new Set(importTokens(importer.text))) {
       const resolved = await resolveToken(token, importer.localDir);
@@ -699,7 +702,7 @@ export async function collectInstructionImports(
           }
         }
       }
-      const rewritten = toPosix(path.relative(placedDir, resolved.target)) || '.';
+      const rewritten = path.posix.relative(placedDir, path.posix.join(placementRoot, placed)) || '.';
       const original = resolved.consumed.replace(/\\/g, '/');
       const sameRelative = !path.isAbsolute(resolved.consumed) && !resolved.consumed.startsWith('~')
         && path.posix.normalize(original) === path.posix.normalize(rewritten);
