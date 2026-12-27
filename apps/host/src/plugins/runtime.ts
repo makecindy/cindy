@@ -245,6 +245,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const pending = new Set<Promise<unknown>>();
   const known = new Map<string, string>();
   const suspended = new Set<string>();
+  let installationStops = 0;
   const deferredRestarts = new Set<string>();
   const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
@@ -1600,6 +1601,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return next;
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
+    installationStops += 1;
     suspended.add(key);
     deviceSync.invalidate(key);
     cardDelivery.retire(key);
@@ -2429,6 +2431,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return { ownerStamp: runtimeOwner, ghost, slot, settled: false };
     },
     pauseForDesktop, resumeAfterDesktop,
+    controlPointReadiness(id: string) {
+      const signal = delivery.signal, stops = installationStops;
+      const ready = () => {
+        const ghost = findGhost(id);
+        const turnedOff = ghost?.approval.state === 'approved' && !ghost.enabled;
+        return canWritePluginProjection() && (turnedOff || !suspended.has(ghost ? installedGhostStoragePart(ghost) : id));
+      };
+      return ready() ? { isCurrent: () => !signal.aborted && stops === installationStops && ready() } : null;
+    },
     reconcileAfterMarketChange: () => reconcile(),
     noteModelAccessChanged() {
       if (!closed && !desktopPause && !restoring) options.cindyVideos?.settlement.start();

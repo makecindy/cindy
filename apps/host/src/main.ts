@@ -3312,6 +3312,17 @@ bindHostScheduleChanged(publishScheduleEvent);
 const hostScheduler = createHostScheduler({
   maintenance, automationAccount: pluginAutomationAccount,
   agentLocation: scheduleAgentLocation,
+  pluginCheck: {
+    readiness: id => plugins?.controlPointReadiness(id) ?? null,
+    screen: (...args) => {
+      if (!plugins) throw new Error('Host plugin runtime not ready');
+      return plugins.taskPlugins.screenGhostControlPoint(...args);
+    },
+    resolve: id => {
+      if (!plugins) throw new Error('Host plugin runtime not ready');
+      return plugins.taskPlugins.resolveGhostControlPointPlugin('will-schedule-run', id);
+    },
+  },
   profileHold: inputQueue.profileHoldReason,
   profileHoldGeneration: inputQueue.profileHoldGeneration,
   workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
