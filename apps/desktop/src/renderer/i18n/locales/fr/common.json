@@ -30348,6 +30348,7 @@
       "deleteMergedRouteConfirmDescription": "Les tâches déjà lancées ne sont pas affectées.",
       "delete": "Supprimer",
       "cancel": "Annuler",
+      "saveConflict": "Le routage a été modifié ailleurs. Vos modifications n’ont pas été enregistrées. Vérifiez les derniers réglages et réessayez.",
       "saveFailed": "Enregistrement impossible. Réessayez.",
       "exceptions": {
         "title": "Exceptions",

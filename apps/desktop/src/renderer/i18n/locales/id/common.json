@@ -29876,6 +29876,7 @@
       "deleteMergedRouteConfirmDescription": "Tugas yang sudah dimulai tidak terpengaruh.",
       "delete": "Hapus",
       "cancel": "Batal",
+      "saveConflict": "Pengaturan rute berubah di tempat lain. Perubahan Anda belum disimpan. Periksa pengaturan terbaru dan coba lagi.",
       "saveFailed": "Gagal menyimpan. Coba lagi.",
       "exceptions": {
         "title": "Pengecualian",
