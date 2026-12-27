@@ -13,6 +13,10 @@ const home = vi.hoisted(() => {
 });
 const session = vi.hoisted(() => ({ workingDir: '', edited: '' }));
 
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: () => home, default: { ...actual, homedir: () => home } };
+});
 vi.mock('electron', () => ({
   app: { once: vi.fn(), on: vi.fn(), getPath: () => home, getAppPath: () => home, getVersion: () => 'test' },
   ipcMain: { handle: vi.fn() }, shell: { openPath: vi.fn() }, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },

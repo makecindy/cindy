@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer, type InvokePayload } from '@cindy/device-link';
+import { getSensitiveMediaBlocklist } from '@cindy/file-browser-core';
 
 const world = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, args: unknown) => Promise<unknown>>(),
@@ -11,12 +12,26 @@ const home = vi.hoisted(() => {
   const { mkdtempSync: make, realpathSync: real } = process.getBuiltinModule('node:fs');
   const { tmpdir } = process.getBuiltinModule('node:os');
   const { join } = process.getBuiltinModule('node:path');
-  const dir = real(make(join(tmpdir(), 'guest-scope-home-')));
-  process.env.HOME = dir;
-  process.env.USERPROFILE = dir;
-  return dir;
+  return real(make(join(tmpdir(), 'guest-scope-home-')));
+});
+const canLinkFile = vi.hoisted(() => {
+  const { rmSync, symlinkSync, writeFileSync } = process.getBuiltinModule('node:fs');
+  const target = process.getBuiltinModule('node:path').join(home, 'link-probe');
+  try {
+    writeFileSync(target, 'probe');
+    symlinkSync(target, target + '-link', 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    for (const file of [target, target + '-link']) rmSync(file, { force: true });
+  }
 });
 
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, homedir: () => home, default: { ...actual, homedir: () => home } };
+});
 vi.mock('electron', () => ({
   app: { once: vi.fn(), on: vi.fn(), getPath: (name: string) => name === 'userData' ? world.profile : home, getAppPath: () => home, getVersion: () => 'test' },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
@@ -37,9 +52,6 @@ vi.mock('../../localDb/client/current.js', async (importOriginal) => ({
     query: async () => world.messages,
     drizzle: { selectDistinct: () => ({ from: () => ({ where: async () => [] }) }) },
   }),
-}));
-vi.mock('../../maker-host/runtime-configs.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../maker-host/runtime-configs.js')>(), getRipgrepBinaryPath: () => 'rg',
 }));
 vi.mock('../remote-workdir-guard.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../remote-workdir-guard.js')>(),
@@ -85,6 +97,7 @@ async function asGuest(request: object) {
   return runDeviceLinkInvokeContext({ controllerDeviceId: guestPeer, channel: FILES, sharedTask: guest },
     () => world.handlers.get(FILES)!({}, args));
 }
+const linkFolder = (target: string, link: string) => fs.symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
 const answer = (run: Promise<unknown>) => run.then(value => JSON.stringify(value), error => 'rejected ' + String(error));
 const fetchAs = (sharedTask: SharedTaskPeerCapture | undefined, file: string) => runDeviceLinkInvokeContext(
   { controllerDeviceId: guestPeer, channel: 'device-link:media:fetch', sharedTask },
@@ -98,6 +111,7 @@ beforeEach(async () => {
   world.messages = [];
   world.profile = profile;
   registerFileBrowserDeviceOp();
+  expect(getSensitiveMediaBlocklist()).toContain(ssh);
   setSharedTaskDispatchHost({ capturePeer: () => guest, peerStatus: () => 'available' } as unknown as SharedTaskHost);
   for (const file of kept) await put(file);
   await put(path.join(home, 'notes', 'plan.md'));
@@ -142,7 +156,8 @@ describe('guest file scope', () => {
     expect(await names({ op: 'listDir', relPath: '', includeIgnored: true }, asOwner)).toContain('.ssh');
     expect(await names({ op: 'listDir', relPath: rel(appData) })).toEqual([]);
     expect(await names({ op: 'listDir', relPath: rel(appData), maxEntries: 1 })).toEqual([]);
-    const all = await asGuest({ op: 'listAllFiles' }) as { files: string[] };
+    const all = await asGuest({ op: 'listAllFiles' }) as { files: string[]; error?: string };
+    expect(all.error).toBeUndefined();
     expect(all.files).toEqual(['notes/plan.md']);
     const found = await asGuest({ op: 'searchCollect', query: MARK }) as { matches: Array<{ relPath: string }> };
     expect(found).toMatchObject({ totalMatches: 1, totalFiles: 1 });
@@ -161,11 +176,10 @@ describe('guest file scope', () => {
     expect(await answer(asGuest({ op: 'createFolder', relPath: '.sshd' }))).toContain('"ok":true');
   });
 
-  it('judges a link by where it leads', async ctx => {
-    if (process.platform === 'win32') return ctx.skip();
-    await fs.symlink(ssh, path.join(home, 'notes', 'keys'));
-    await fs.symlink(kept[0]!, path.join(home, 'notes', 'data.md'));
-    for (const relPath of ['notes/keys/config', 'notes/data.md']) {
+  it('judges a link by where it leads', async () => {
+    await linkFolder(ssh, path.join(home, 'notes', 'keys'));
+    if (canLinkFile) await fs.symlink(kept[0]!, path.join(home, 'notes', 'data.md'), 'file');
+    for (const relPath of ['notes/keys/config', ...(canLinkFile ? ['notes/data.md'] : [])]) {
       expect(await answer(asGuest({ op: 'readFile', relPath }))).toContain('PERMISSION_DENIED');
       expect(await answer(fetchAs(guest, path.join(home, relPath)))).toContain('rejected');
     }
@@ -174,12 +188,11 @@ describe('guest file scope', () => {
     expect(await answer(asOwner({ op: 'listDir', relPath: 'notes' }))).toContain('keys');
   });
 
-  it('keeps a profile that is itself a link in place', async ctx => {
-    if (process.platform === 'win32') return ctx.skip();
+  it('keeps a profile that is itself a link in place', async () => {
     const legacy = path.join(appData, 'Cindy');
     const moved = path.join(home, 'notes', 'moved');
     await fs.rename(legacy, moved);
-    await fs.symlink(moved, legacy);
+    await linkFolder(moved, legacy);
     expect(await answer(asGuest({ op: 'readFile', relPath: 'notes/moved/state.json' }))).toContain('PERMISSION_DENIED');
     for (const relPath of ['notes', rel(legacy), rel(appData)]) {
       expect(await answer(asGuest({ op: 'deleteEntry', relPath })), relPath).toContain('PERMISSION_DENIED');
