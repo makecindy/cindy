@@ -60,3 +60,14 @@ jobs:
           category: /language:${{ matrix.language }}${{ github.event_name == 'schedule' && '/weekly-full' || '' }}
           upload: always
           upload-database: ${{ matrix.language != 'javascript-typescript' }}
+
+  # 发版候选取自主干上完整跑完的本工作流（scripts/get-release-ready-commit.mjs）。
+  # 打包启动检查放在同一次运行里，保证与扫描结果对应同一个提交。
+  startup:
+    if: vars.CODEQL_ADVANCED_SETUP == 'true' && github.event_name == 'push'
+    name: Packaged Desktop startup
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packaged-desktop-startup.yml
+    with:
+      targets: '["ubuntu-latest", "macos-latest", "windows-latest"]'

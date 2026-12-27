@@ -297,6 +297,7 @@ export function fullCiChanges() {
 		desktop_files_json: "[]",
 		desktop_main_typecheck: true,
 		desktop_renderer_typecheck: true,
+		desktop_startup: true,
 		desktop_companion_db: true,
 		mobile_unit: true,
 		mobile_typecheck: true,
@@ -329,6 +330,7 @@ export function docsOnlyCiChanges() {
 		desktop_files_json: "[]",
 		desktop_main_typecheck: false,
 		desktop_renderer_typecheck: false,
+		desktop_startup: false,
 		desktop_companion_db: false,
 		mobile_unit: false,
 		mobile_typecheck: false,
@@ -480,6 +482,7 @@ export function classifyCiChanges(files, options = {}) {
 	let desktopNonUnitTestTouched = false;
 	let desktopMainTypecheck = false;
 	let desktopRendererTypecheck = false;
+	let desktopStartup = false;
 	let desktopCompanionDb = false;
 
 	let mobileUnit = false;
@@ -587,6 +590,7 @@ export function classifyCiChanges(files, options = {}) {
 			}
 
 			desktopNonUnitTestTouched = true;
+			if ((!isTestFile(file) || deletedOrRenamedSet.has(file)) && !isDesktopOnlyScript(file)) desktopStartup = true;
 			desktopMainTypecheck = true;
 			desktopRendererTypecheck = true;
 			desktopCompanionDb = true;
@@ -690,6 +694,7 @@ export function classifyCiChanges(files, options = {}) {
 		if (ownerCwd === "apps/remote-daemon") {
 			requireDesktopFull();
 			requireHostFull();
+			desktopStartup = true;
 		}
 		if (ownerCwd === "packages/maker-pi-manager") {
 			piManagerIntegration = true;
@@ -713,6 +718,7 @@ export function classifyCiChanges(files, options = {}) {
 			if (dep === "apps/desktop") {
 				requireDesktopFull();
 				requireHostFull();
+				desktopStartup = true;
 			} else if (dep === "apps/mobile") {
 				requireMobileFull();
 			} else if (dep === "apps/host") {
@@ -751,6 +757,7 @@ export function classifyCiChanges(files, options = {}) {
 	if (fullClient) {
 		return {
 			...fullCiChanges(),
+			desktop_startup: desktopStartup,
 			host,
 			host_mode: hostMode,
 			host_files_json: hostFilesJson,
@@ -832,6 +839,7 @@ export function classifyCiChanges(files, options = {}) {
 		desktop_files_json: desktopFilesJson,
 		desktop_main_typecheck: desktopMainTypecheck,
 		desktop_renderer_typecheck: desktopRendererTypecheck,
+		desktop_startup: desktopStartup,
 		desktop_companion_db: desktopCompanionDb,
 		mobile_unit: mobileUnit,
 		mobile_typecheck: mobileTypecheck,

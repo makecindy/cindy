@@ -47,6 +47,7 @@ jobs:
       desktop_files_json: ${{ steps.changes.outputs.desktop_files_json }}
       desktop_main_typecheck: ${{ steps.changes.outputs.desktop_main_typecheck }}
       desktop_renderer_typecheck: ${{ steps.changes.outputs.desktop_renderer_typecheck }}
+      desktop_startup: ${{ steps.changes.outputs.desktop_startup }}
       desktop_companion_db: ${{ steps.changes.outputs.desktop_companion_db }}
       mobile_unit: ${{ steps.changes.outputs.mobile_unit }}
       mobile_typecheck: ${{ steps.changes.outputs.mobile_typecheck }}
@@ -989,6 +990,15 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: pnpm --filter @cindy/host typecheck
 
+  # 打包并启动 Desktop，拦住只在打包后才出现的启动失败；与其它检查并行，不占用它们的 runner。
+  desktop-startup:
+    name: Packaged Desktop startup
+    needs: changes
+    if: needs.changes.outputs.desktop_startup == 'true'
+    uses: ./.github/workflows/packaged-desktop-startup.yml
+    with:
+      targets: '["ubuntu-latest"]'
+
   # 保留原 required check 名 verify；各分组仅允许明确无关时跳过，分类失败或任一必需组失败均阻断。
   verify:
     name: verify
@@ -1007,6 +1017,7 @@ jobs:
       - linux-packages-unit
       - host-regressions
       - host-regressions-targeted
+      - desktop-startup
     runs-on: ubuntu-latest
     steps:
       - name: Require selected Linux checks, typechecks, unit suites and Host regressions
@@ -1033,6 +1044,8 @@ jobs:
           HOST_MODE: ${{ needs.changes.outputs.host_mode }}
           HOST_REGRESSIONS_RESULT: ${{ needs.host-regressions.result }}
           HOST_REGRESSIONS_TARGETED_RESULT: ${{ needs.host-regressions-targeted.result }}
+          DESKTOP_STARTUP_REQUIRED: ${{ needs.changes.outputs.desktop_startup }}
+          DESKTOP_STARTUP_RESULT: ${{ needs.desktop-startup.result }}
         run: |
           test "$CHANGES_RESULT" = "success"
           check_gate() {
@@ -1067,6 +1080,7 @@ jobs:
           check_gate "$MOBILE_UNIT_REQUIRED" "$LINUX_MOBILE_UNIT_RESULT" "linux-mobile-unit"
           check_gate "$PACKAGES_UNIT_REQUIRED" "$LINUX_PACKAGES_UNIT_RESULT" "linux-packages-unit"
           check_host_gate "$HOST_MODE" "$HOST_REGRESSIONS_RESULT" "$HOST_REGRESSIONS_TARGETED_RESULT"
+          check_gate "$DESKTOP_STARTUP_REQUIRED" "$DESKTOP_STARTUP_RESULT" "desktop-startup"
 
   # Linux 全绿不能覆盖 path separator、盘符、大小写和文件系统能力差异。八个
   # Windows Desktop 分片并行运行（支持全量与静态依赖图裁剪 scoped），纯 Desktop

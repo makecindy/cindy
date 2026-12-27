@@ -369,6 +369,8 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $HOST_MODE: 'full',
     $HOST_REGRESSIONS_RESULT: 'success',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $DESKTOP_STARTUP_REQUIRED: 'true',
+    $DESKTOP_STARTUP_RESULT: 'success',
   };
   const renderVerify = (overrides) =>
     Object.entries({ ...verifyDefaults, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), summary.run);
@@ -385,6 +387,7 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
       '$LINUX_MOBILE_UNIT_RESULT',
       '$LINUX_PACKAGES_UNIT_RESULT',
       '$HOST_REGRESSIONS_RESULT',
+      '$DESKTOP_STARTUP_RESULT',
     ]) {
       const aggregate = runBash(renderVerify({ [target]: result }));
       if (!aggregate) return t.skip('Git Bash is unavailable on this host');
@@ -429,6 +432,8 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $DESKTOP_STARTUP_REQUIRED: 'false',
+    $DESKTOP_STARTUP_RESULT: 'skipped',
   };
   const docsPass = runBash(renderVerify(docsOnly));
   if (!docsPass) return t.skip('Git Bash is unavailable on this host');
@@ -560,6 +565,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     'linux-packages-unit',
     'host-regressions',
     'host-regressions-targeted',
+    'desktop-startup',
   ]);
   const host = workflow.jobs['host-regressions'];
   assert.equal(host.needs, 'changes');
@@ -706,6 +712,8 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     $HOST_MODE: 'none',
     $HOST_REGRESSIONS_RESULT: 'skipped',
     $HOST_REGRESSIONS_TARGETED_RESULT: 'skipped',
+    $DESKTOP_STARTUP_REQUIRED: 'true',
+    $DESKTOP_STARTUP_RESULT: 'success',
   };
   assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
   assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);

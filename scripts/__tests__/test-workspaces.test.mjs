@@ -136,6 +136,7 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(mobileUi.desktop_unit_mode, "none");
 	assert.equal(mobileUi.desktop_main_typecheck, false);
 	assert.equal(mobileUi.desktop_renderer_typecheck, false);
+	assert.equal(mobileUi.desktop_startup, false);
 	assert.equal(mobileUi.packages_unit, false);
 	assert.equal(mobileUi.host, false);
 	assert.equal(mobileUi.windows_runner_checks, false);
@@ -171,11 +172,24 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(mobileToHost.host, true, file);
 	}
 
+	for (const [file, expected] of [
+		["apps/desktop/src/main/bootstrap-electron.ts", true],
+		["apps/desktop/forge.config.ts", true],
+		["apps/desktop/native/sqlite-vec/linux-x64/vec0.so", true],
+		["packages/maker-shared/src/bot-memory.ts", true],
+		["pnpm-lock.yaml", true],
+		["apps/desktop/scripts/ui-page/registry.mjs", false],
+		["packages/maker-shared/src/__tests__/bot-memory.test.ts", false],
+		["apps/mobile/src/plugins/pluginOauthCrypto.ts", false],
+		["scripts/__tests__/test-workspaces.test.mjs", false],
+	]) assert.equal(classifyCiChanges([file]).desktop_startup, expected, file);
+
 	const desktopMainTest = classifyCiChanges(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]);
 	assert.equal(desktopMainTest.desktop_unit_mode, "targeted");
 	assert.equal(desktopMainTest.desktop_files_json, JSON.stringify(["apps/desktop/src/main/__tests__/agentToolPath.test.ts"]));
 	assert.equal(desktopMainTest.desktop_main_typecheck, true);
 	assert.equal(desktopMainTest.desktop_renderer_typecheck, false);
+	assert.equal(desktopMainTest.desktop_startup, false);
 	assert.equal(desktopMainTest.mobile_unit, false);
 	assert.equal(desktopMainTest.packages_unit, false);
 	assert.equal(desktopMainTest.host, false);
@@ -186,6 +200,7 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(desktopRenderer.desktop_unit_mode, "scoped");
 	assert.equal(desktopRenderer.desktop_main_typecheck, true);
 	assert.equal(desktopRenderer.desktop_renderer_typecheck, true);
+	assert.equal(desktopRenderer.desktop_startup, true);
 	assert.equal(desktopRenderer.guard_workspaces, "apps/desktop");
 	assert.equal(desktopRenderer.mobile_unit, false);
 	assert.equal(desktopRenderer.packages_unit, false);
@@ -295,6 +310,7 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(remoteDaemonSrc.desktop_unit_mode, "full");
 	assert.equal(remoteDaemonSrc.desktop_main_typecheck, true);
 	assert.equal(remoteDaemonSrc.desktop_renderer_typecheck, true);
+	assert.equal(remoteDaemonSrc.desktop_startup, true);
 	assert.equal(remoteDaemonSrc.host, true);
 	assert.equal(remoteDaemonSrc.mobile_unit, false);
 
@@ -403,6 +419,7 @@ test("Host skips independent client tooling but keeps shared inputs in mixed PRs
 	for (const file of ["apps/harmony/entry/src/main/ets/pages/Index.ets", "scripts/__tests__/check-dco.test.mjs"]) {
 		assert.deepEqual(classifyCiChanges([file]), {
 			...fullCiChanges(),
+			desktop_startup: false,
 			host: false,
 			host_mode: "none",
 			host_files_json: "[]",

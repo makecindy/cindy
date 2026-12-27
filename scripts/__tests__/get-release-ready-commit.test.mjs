@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { findCandidate } from '../get-release-ready-commit.mjs';
 
@@ -6,6 +7,7 @@ const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
 const side = 'c'.repeat(40);
 const languages = ['actions', 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'rust'];
+const startupTargets = ['ubuntu-latest', 'macos-latest', 'windows-latest'];
 
 function run(sha, number, overrides) {
   return {
@@ -23,8 +25,10 @@ function fixture({ runs = [run(base, 1)], changeJobs, comparison, legacy = false
     if (path === `actions/workflows/${workflow}&per_page=100`) return { workflow_runs: runs };
     if (path === `compare/${side}...${base}?per_page=1`) return comparison;
     assert.equal(path, 'actions/runs/1/jobs?filter=latest&per_page=100');
-    const jobs = languages.map(language => ({
-      name: `Analyze (${language})`, status: 'completed', conclusion: 'success',
+    const names = languages.map(language => `Analyze (${language})`);
+    if (!legacy) names.push(...startupTargets.map(target => `Packaged Desktop startup / Startup (${target})`));
+    const jobs = names.map(name => ({
+      name, status: 'completed', conclusion: 'success',
       run_id: 1, run_attempt: 1, head_sha: base,
     }));
     changeJobs?.(jobs);
@@ -66,8 +70,32 @@ test('不允许缺少语言、重复任务、混用不同提交或批次、跳�
     ...[{ head_sha: head }, { run_id: 3 }, { run_attempt: 2 }, { conclusion: 'skipped' },
       { status: 'in_progress' }].map(override => jobs => Object.assign(jobs[0], override)),
   ]) {
-    await assert.rejects(findCandidate({}, fixture({ changeJobs })), /扫描任务不完整/);
+    await assert.rejects(findCandidate({}, fixture({ changeJobs })), /启动检查不完整/);
   }
+});
+
+test('三个平台的打包启动检查缺少、失败、取消或跳过任何一个都不能作为候选', async () => {
+  for (const target of startupTargets) {
+    const name = `Packaged Desktop startup / Startup (${target})`;
+    await assert.rejects(findCandidate({}, fixture({
+      changeJobs: jobs => jobs.splice(jobs.findIndex(job => job.name === name), 1),
+    })), /启动检查不完整/);
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) {
+      await assert.rejects(findCandidate({}, fixture({
+        changeJobs: jobs => Object.assign(jobs.find(job => job.name === name), { conclusion }),
+      })), /启动检查不完整/);
+    }
+  }
+});
+
+test('发版候选要求的启动检查与工作流实际产生的任务一致', async () => {
+  const read = name => readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8');
+  const [codeql, startup] = await Promise.all([read('codeql.yml'), read('packaged-desktop-startup.yml')]);
+  const caller = codeql.slice(codeql.indexOf('\n  startup:'));
+  assert.match(caller, /\n    name: Packaged Desktop startup\n/);
+  assert.match(caller, /uses: \.\/\.github\/workflows\/packaged-desktop-startup\.yml/);
+  assert.deepEqual(JSON.parse(caller.match(/targets: '(.+)'/)[1]), startupTargets);
+  assert.match(startup, /\n    name: Startup \(\$\{\{ matrix\.os \}\}\)\n/);
 });
 
 test('最低版本必须等于候选或已包含在候选的历史里', async () => {
