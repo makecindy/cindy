@@ -106,11 +106,18 @@ describe('workdir browse remote safety', () => {
     const project = { projectKey: 'device:studio:C:/Work/Test', sessions: [task] };
     expect(projectFilesRoute(project, 'first', [other], 'darwin')).toBe('/cc-agent/files/first?device=studio');
     expect(projectFilesRoute({ ...project, sessions: [] }, 'first', [other], 'darwin')).toBeNull();
+
+    const uncTask = { ...session({ id: 'unc-1', workingDir: '//server/share/app' }), deviceLinkDeviceId: 'studio' };
+    const uncProject = { projectKey: 'device:studio://Server/Share/App', sessions: [uncTask] };
+    const winScope = { localPlatform: 'darwin', remotePlatforms: new Map([['studio', { platform: 'win32' }]]) };
+    const linuxScope = { localPlatform: 'darwin', remotePlatforms: new Map([['studio', { platform: 'linux' }]]) };
+    expect(projectFilesRoute(uncProject, 'unc-1', [uncTask], winScope)).toBe('/cc-agent/files/unc-1?device=studio');
+    expect(projectFilesRoute(uncProject, 'unc-1', [uncTask], linuxScope)).toBeNull();
   });
 
-  it('uses project identity when listing same-project session tabs', () => {
+  it('uses project identity with platform comparison scope when listing same-project session tabs', () => {
     expect(routeSource).toContain('projectIdentityKeyForSession');
-    expect(routeSource).toContain('projectIdentityKeyForSession(s) === currentProjectKey');
+    expect(routeSource).toContain('projectKeyComparisonKey');
   });
 
   it('only offers local projects with active sessions in the doc-mode project switcher', () => {

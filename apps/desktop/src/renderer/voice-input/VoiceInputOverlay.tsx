@@ -615,6 +615,14 @@ export function VoiceInputOverlay() {
     }
   }, []);
 
+  const replaceRecordingId = useCallback(() => {
+    const previous = recordingIdRef.current;
+    const recordingId = crypto.randomUUID();
+    recordingIdRef.current = recordingId;
+    void restoreSystemAudioForRecording(previous);
+    return recordingId;
+  }, [restoreSystemAudioForRecording]);
+
   const restoreSystemAudioAndMaybePlayEndCue = useCallback((playEndCue: boolean) => {
     return restoreSystemAudioForRecording().finally(() => {
       if (playEndCue) playVoiceInputEndCue();
@@ -878,8 +886,7 @@ export function VoiceInputOverlay() {
     resetOverlayInteraction();
     const attemptId = startAttemptIdRef.current + 1;
     startAttemptIdRef.current = attemptId;
-    const recordingId = crypto.randomUUID();
-    recordingIdRef.current = recordingId;
+    const recordingId = replaceRecordingId();
     createStartReadyState(attemptId);
     suppressedStartErrorAttemptsRef.current.delete(attemptId);
     pasteAttemptIdRef.current += 1;
@@ -1154,6 +1161,7 @@ export function VoiceInputOverlay() {
     invalidateCodexRecoveryPrompt,
     muteSystemAudioForRecording,
     requestCodexSessionExpiredPrompt,
+    replaceRecordingId,
     resetOverlayInteraction,
     resolveStartReadyState,
     restoreSystemAudioForRecording,
@@ -1709,8 +1717,7 @@ export function VoiceInputOverlay() {
     resetOverlayInteraction();
     const attemptId = startAttemptIdRef.current + 1;
     startAttemptIdRef.current = attemptId;
-    const recordingId = crypto.randomUUID();
-    recordingIdRef.current = recordingId;
+    const recordingId = replaceRecordingId();
     createStartReadyState(attemptId);
     pasteAttemptIdRef.current += 1;
     const presentation = pasteAttemptIdRef.current;
@@ -1839,6 +1846,7 @@ export function VoiceInputOverlay() {
     createStartReadyState,
     formatVoiceInputStartError,
     pastePendingTextInBackground,
+    replaceRecordingId,
     resetOverlayInteraction,
     resolveStartReadyState,
     retainFailedAudioIfEligible,

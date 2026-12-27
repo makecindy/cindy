@@ -24,10 +24,12 @@ describe.each(['\n', '\r\n'])('automatic scan budget fallback owners (%j)', (new
     const view = { isActive: () => active, getSnapshot: () => ({ ready: false, error: new Error('[UNSUPPORTED_CAPABILITY] History view scan budget exceeded') }) };
     for (const current of [true, false]) {
       reconcile.mockClear();
+      const localPages = { deactivate: vi.fn() };
       callback(desktopSource, '  view.subscribe(() => {', '\n  });\n  void view.restoreCachedView',
-        ['isCurrent', 'sessions', 'sessionId', 'view', 'isHistoryViewUnavailable', 'reconcileRemoteMessages', 'persistTimer', 'writeCache', 'setState', 'mirrorScheduled', 'mirrorSnapshot', '_messagesEpoch', 'mirrorEpoch', 'mirrorLease', '_activeViewSessions'],
-        [() => current, new Set(['s']), 's', view, isHistoryViewUnavailable, reconcile, undefined, undefined, vi.fn(), false, vi.fn(), new Map(), 0, 0, new Map()]);
+        ['isCurrent', 'sessions', 'sessionId', 'view', 'localPages', 'isHistoryViewUnavailable', 'reconcileRemoteMessages', 'persistTimer', 'writeCache', 'setState', 'mirrorScheduled', 'mirrorSnapshot', '_messagesEpoch', 'mirrorEpoch', 'mirrorLease', '_activeViewSessions'],
+        [() => current, new Set(['s']), 's', view, localPages, isHistoryViewUnavailable, reconcile, undefined, undefined, vi.fn(), false, vi.fn(), new Map(), 0, 0, new Map()]);
       await Promise.resolve();
+      expect(localPages.deactivate).toHaveBeenCalledTimes(active ? 0 : 1);
       expect(reconcile).toHaveBeenCalledTimes(active && current ? 1 : 0);
       if (active && current) expect(reconcile).toHaveBeenCalledWith('s', { force: true });
     }

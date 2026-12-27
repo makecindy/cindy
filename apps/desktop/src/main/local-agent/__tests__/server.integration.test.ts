@@ -1214,4 +1214,126 @@ describe('local application authorization and lifecycle', () => {
     await f.server().revokeAll();
     expect((await poll).error).toBeDefined();
   });
+  it('persists createVisibleSessions directly from always authorization and exposes visible sessions on first open', async () => {
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'always', createVisibleSessions: true };
+      },
+      open: async (input) => ({
+        id: 'native-visible',
+        resumed: false,
+        visibleSessionId: input.visibleSession ? 'visible-1' : undefined,
+        call: async () => ({}),
+        close: async () => {},
+      }),
+    });
+    const secret = await f.connect({ id: 'org.example.notes', name: 'Notes' });
+    expect(f.server().connections()).toEqual([
+      expect.objectContaining({ name: 'Notes', createVisibleSessions: true }),
+    ]);
+    const opened = await f.start(secret);
+    expect(opened.result.cindySessionId).toBe('visible-1');
+    const stored = JSON.parse(await fs.readFile(path.join(f.directory, 'grants.json'), 'utf8'));
+    expect(stored.grants).toEqual([
+      expect.objectContaining({ name: 'Notes', createVisibleSessions: true }),
+    ]);
+  });
+  it('keeps once authorization in memory for a single session and rejects a second task', async () => {
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'once', createVisibleSessions: true };
+      },
+      open: async (input) => ({
+        id: 'native-once',
+        resumed: false,
+        visibleSessionId: input.visibleSession ? 'visible-once' : undefined,
+        call: async () => ({}),
+        close: async () => {},
+      }),
+    });
+    const secret = await f.connect();
+    expect(f.server().connections()).toEqual([]);
+    expect(await fs.readdir(f.directory)).toEqual(['discovery.json']);
+    expect((await f.rpc('models', {}, secret)).error).toBeUndefined();
+    const opened = await f.start(secret, 'first');
+    expect(opened.error).toBeUndefined();
+    expect(opened.result.cindySessionId).toBe('visible-once');
+    expect((await f.rpc('send', { sessionId: 'first', parts: [{ type: 'text', text: 'hi' }] }, secret)).error).toBeUndefined();
+    expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
+    expect((await f.start(secret, 'second')).error.code).toBe('UNAUTHORIZED');
+    expect((await f.rpc('session/close', { sessionId: 'first' }, secret)).error).toBeUndefined();
+    expect((await f.rpc('models', {}, secret)).error.code).toBe('UNAUTHORIZED');
+  });
+  it('expires unused once authorization after idle TTL and does not burn it when session open fails', async () => {
+    let failFirst = true;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode: 'once', createVisibleSessions: false };
+      },
+      open: async () => {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('temporary failure');
+        }
+        return {
+          id: 'native-retry',
+          resumed: false,
+          call: async () => ({}),
+          close: async () => {},
+        };
+      },
+    });
+    const retrySecret = await f.connect();
+    expect((await f.start(retrySecret, 'attempt-1')).error).toBeDefined();
+    expect((await f.start(retrySecret, 'attempt-2')).error).toBeUndefined();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const idleSecret = await f.connect();
+      vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+      expect((await f.rpc('models', {}, idleSecret)).error.code).toBe('UNAUTHORIZED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('keeps revokeConfirmed working when an ephemeral grant finishes during confirmation and drops ephemeral grants on close failure', async () => {
+    let mode: 'always' | 'once' = 'always';
+    let failClose = false;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register(() => true);
+        return { mode, createVisibleSessions: false };
+      },
+      open: async () => ({
+        id: 'native-close-guard',
+        resumed: false,
+        call: async () => ({}),
+        close: async () => {
+          if (failClose) throw new Error('close failed');
+        },
+      }),
+    });
+    const permanent = await f.connect({ id: 'org.example.perm', name: 'Perm' });
+    mode = 'once';
+    const ephemeral = await f.connect({ id: 'org.example.once', name: 'Once' });
+    const [firstOpen, secondOpen] = await Promise.all([
+      f.start(ephemeral, 'race-1'),
+      f.start(ephemeral, 'race-2'),
+    ]);
+    expect([firstOpen.error, secondOpen.error].filter(Boolean)).toHaveLength(1);
+    const activeId = firstOpen.error ? 'race-2' : 'race-1';
+    const authority = f.server().captureGrantAuthority(undefined);
+    expect(authority()).toBe(true);
+    failClose = true;
+    const closeResult = await f.rpc('session/close', { sessionId: activeId }, ephemeral);
+    failClose = false;
+    expect(closeResult.error.code).toBe('RUNTIME_CLOSE_UNCONFIRMED');
+    expect((await f.rpc('models', {}, ephemeral)).error.code).toBe('UNAUTHORIZED');
+    expect(authority()).toBe(true);
+    expect(await f.server().revokeConfirmed(undefined, () => {})).toBe(true);
+    expect((await f.rpc('models', {}, permanent)).error.code).toBe('UNAUTHORIZED');
+    expect(f.server().connections()).toEqual([]);
+  });
 });

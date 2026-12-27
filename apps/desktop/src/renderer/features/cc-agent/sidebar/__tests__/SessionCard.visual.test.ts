@@ -2185,6 +2185,17 @@ describe('pinned card attention dot accessible name', () => {
     expect(screen.getByText(names.awaiting).closest('.sr-only')).toBeNull();
   });
 
+  it.each(kinds)('announces the generic plugin page wait once in a pinned list row when the unread kind is %s', (kind) => {
+    mocks.attentionKindBySession.set(pinned.id, kind);
+    const card = draw('list', page('needs-interaction'), true);
+    const indicator = card.container.querySelector('[data-sidebar-right-status]');
+    expect(indicator).not.toBeNull();
+    expect(indicator?.getAttribute('data-sidebar-right-status')).toBe('awaiting');
+    expect(indicator?.getAttribute('aria-hidden')).toBe('true');
+    expect(exposedNames()).toEqual(['awaiting']);
+    expect(awaitingRows(1)).toHaveLength(1);
+  });
+
   it('shows only the running indicator when a pinned plugin page retries after an unread error', () => {
     mocks.attentionKindBySession.set(pinned.id, 'error');
     const card = draw('card', page('running'), true);

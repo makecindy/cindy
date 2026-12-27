@@ -69,6 +69,7 @@ function setup(mode: 'cloud' | 'local' | 'signed-out', passive = false) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     commitCloudAppSession: vi.fn(),
     withAccountFreeOwnerCommit: commit,
+    log: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
   };
   const compiled = transpileModule(
     [
@@ -349,7 +350,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     expect(deps.notifyAuthListeners).not.toHaveBeenCalled();
   });
 
-  it('returns through the real startup IPC while the owner task remains pending', async () => {
+  it.each(['ordinary', 'handover', 'handover-other-account'])('returns through the real startup IPC while the owner task remains pending (%s)', async (mode) => {
     const run = setup('cloud');
     const start = bootstrap.indexOf("ipcMain.handle('auth:initialize',");
     const end = bootstrap.indexOf("ipcMain.handle('auth:get-login-state',", start);
@@ -359,7 +360,9 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     let initialize!: () => Promise<unknown>;
     const deps = {
       hostClientMode: false,
-      hasManagedRetirement: () => false,
+      hasManagedRetirement: () => mode !== 'ordinary',
+      getActiveAppSession: () => ({ dataOwnerId: mode === 'handover' ? 'owner' : 'another-account' }),
+      routineHandover: { signedIn: vi.fn(async () => {}) },
       authRefreshOverride: null,
       syncHostMirrorOwner: null,
       ipcMain: {
@@ -382,6 +385,8 @@ describe('authentication does not wait for optional plugin provisioning', () => 
       expect(run.task).toHaveBeenCalledTimes(1);
       expect(deps.noteAuthColdStartState).toHaveBeenCalledWith(run.state, null);
       expect(deps.noteStructuredDiagnosticsAuthSettled).toHaveBeenCalledTimes(1);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(deps.routineHandover.signedIn).toHaveBeenCalledTimes(mode === 'handover' ? 1 : 0);
     } finally {
       run.finish();
     }

@@ -58,7 +58,9 @@ struct AccountEntity: AppEntity {
 
   var displayRepresentation: DisplayRepresentation {
     let logo = sourceLogo ?? widgetDisplayLogo(id: key.id, name: key.name, logo: key.logo)
-    let image = logo.map { DisplayRepresentation.Image(named: "logo-\($0)") }
+    let image = logo.map {
+      $0 == "route" ? DisplayRepresentation.Image(systemName: "sparkles") : DisplayRepresentation.Image(named: "logo-\($0)")
+    }
     return DisplayRepresentation(title: "\(title ?? key.name)", subtitle: subtitle.map { "\($0)" }, image: image)
   }
 }
@@ -77,7 +79,7 @@ struct AccountQuery: EntityQuery {
       let key = AccountKey(encoded: $0)
       let found = key.locate(in: sources, accounts: snapshot?.sources ?? [])
       let entry = found.flatMap { $0.node.id == $0.top.id ? $0.top : nil }
-      return AccountEntity(key: key, sourceLogo: found?.top.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
+      return AccountEntity(key: key, sourceLogo: found?.node.displayLogo, subtitle: entry?.pickerSubtitle, title: entry?.name)
     }
   }
 
@@ -133,6 +135,7 @@ protocol UsageWidgetConfiguration: WidgetConfigurationIntent {
   var computerID: String? { get }
   var pinnedAccounts: [String]? { get }
   var hiddenAccounts: [String]? { get }
+  var allSubscriptions: Bool { get }
 }
 
 struct SelectComputerIntent: UsageWidgetConfiguration {
@@ -149,13 +152,14 @@ struct SelectComputerIntent: UsageWidgetConfiguration {
   #endif
   var pinnedAccounts: [String]? { nil }
   var hiddenAccounts: [String]? { nil }
+  var allSubscriptions: Bool { false }
 }
 
 struct QuotaWidgetIntent: UsageWidgetConfiguration {
   #if os(iOS)
   static var title: LocalizedStringResource = "Data source"
   static var description = IntentDescription(
-    "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order."
+    "Choose which computer this widget shows, which accounts come first and which to hide, and whether to list every subscription instead of the combined summary. Other accounts, including ones added later, follow in that computer's order."
   )
 
   @Parameter(title: "Computer")
@@ -183,6 +187,9 @@ struct QuotaWidgetIntent: UsageWidgetConfiguration {
 
   @Parameter(title: "Hidden accounts")
   var hidden: [AccountEntity]?
+
+  @Parameter(title: "All subscriptions", default: false)
+  var allSubscriptions: Bool
 
   var pinnedAccounts: [String]? { pinned?.map(\.id) }
   var hiddenAccounts: [String]? { hidden?.map(\.id) }

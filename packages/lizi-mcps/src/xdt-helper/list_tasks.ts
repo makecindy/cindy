@@ -6,7 +6,7 @@ import type { LiziMcpSessionContext } from '../types.js';
 import type { XdtHelperHistoryDeps } from './_history_types.js';
 import {
   historyDeviceShape,
-  HISTORY_DEVICE_DESCRIPTION,
+  historyDeviceDescription,
   queryHistoryDevices,
 } from './_history_devices.js';
 import { resolveHistoryScope } from './_history_scope.js';
@@ -174,8 +174,8 @@ function boundTaskListPage(page: Record<string, unknown>, offset: number): Recor
   };
 }
 
-const DESCRIPTION = [
-  HISTORY_DEVICE_DESCRIPTION,
+const describe = (history: XdtHelperHistoryDeps): string => [
+  historyDeviceDescription(history),
   '查看收件箱「待处理 / 进行中 / 需关注 / 稍后处理 / 已归档」及各任务的实时运行状态（与侧边栏收件箱、伙伴任务栏和语音通话 list_tasks 同源同口径）。',
   '返回 counts（{ inbox, working, needsAttention, snoozed, archived }）和按优先级排好序的任务列表，每条附带 sessionUrl（可直接写成 [任务标题](sessionUrl)）、section、phase、waitingKind（permission/answer）、attention、waiting/errored/unread/following/pinned/archived/snoozedUntil、ownerBotId、idleMinutes、action 与 preview。',
   '',
@@ -209,9 +209,9 @@ export function registerListTasksTool(
   registry.register({
     name: 'list_tasks',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
-      ...historyDeviceShape,
+      ...historyDeviceShape(deps.history),
       scope: z
         .enum(['mine', 'all'])
         .optional()

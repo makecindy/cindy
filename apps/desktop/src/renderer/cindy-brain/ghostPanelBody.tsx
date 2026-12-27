@@ -388,8 +388,10 @@ export function GhostWebviewBody({
 
 export function GhostChipPanelBody({
   ghost,
+  active = true,
 }: {
   ghost: Pick<InstalledGhost, 'manifest' | 'dir' | 'namespace'> & Partial<Pick<InstalledGhost, 'approval'>>;
+  active?: boolean;
 }): ReactNode {
   const { manifest } = ghost;
   const unreadId = installedGhostStoragePart(ghost);
@@ -403,6 +405,7 @@ export function GhostChipPanelBody({
 
   return (
     <GhostWebviewBody
+      active={active}
       ghost={ghost}
       html={manifest.panel?.html}
       onHostNode={observeHost}

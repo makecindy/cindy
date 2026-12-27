@@ -457,7 +457,7 @@ describe('mobile session composer desktop-first surface', () => {
     expect(source).toContain('const canStopComposer = canStopQueue || canStopCurrentRun;');
     expect(source).toContain('canStop: canStopComposer,');
     expect(source).toContain(
-      'const composerStopDisabled = composerLayout.stop.disabled || !canUseRemoteSessionControls;',
+      'const composerStopDisabled = composerLayout.stop.disabled || remoteStopUnavailable;',
     );
     expect(source).not.toContain('canStop: canUseComposer && canStopQueue,');
     expect(source).toContain('const voiceUiAvailable = shouldShowMobileVoiceUi(Platform.OS) && !dictationBlockedByVoiceCall;');

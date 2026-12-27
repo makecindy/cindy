@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/aee6a7b6885e666e32f04ac5f849f5aa95a610a52677b4fdb022361a6ee1027d",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/7fdb59f27d5f85aa424a594bd79af98230cd2f50b01628dc449dfef76eace6ca",
   "creationInfo": {
-    "created": "2026-12-22T03:42:04Z",
+    "created": "2026-12-25T12:21:13Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-4425815f48d86074",
-      "versionInfo": "1.10.0",
+      "SPDXID": "SPDXRef-Package-bfba05aa8559ab39",
+      "versionInfo": "1.11.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7800,8 +7800,8 @@
     },
     {
       "name": "es-toolkit",
-      "SPDXID": "SPDXRef-Package-89e636352c9b3633",
-      "versionInfo": "1.49.0",
+      "SPDXID": "SPDXRef-Package-7af5078d1c8a15e0",
+      "versionInfo": "1.54.0",
       "downloadLocation": "https://github.com/toss/es-toolkit",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -7811,7 +7811,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/es-toolkit@1.49.0"
+          "referenceLocator": "pkg:npm/es-toolkit@1.54.0"
         }
       ]
     },
@@ -9177,8 +9177,8 @@
     },
     {
       "name": "hono",
-      "SPDXID": "SPDXRef-Package-f3361f194f01f8de",
-      "versionInfo": "4.13.24",
+      "SPDXID": "SPDXRef-Package-4679f78dd7b55c15",
+      "versionInfo": "4.13.27",
       "downloadLocation": "https://github.com/honojs/hono",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -9188,7 +9188,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/hono@4.13.24"
+          "referenceLocator": "pkg:npm/hono@4.13.27"
         }
       ]
     },
@@ -12373,8 +12373,8 @@
     },
     {
       "name": "node-pty",
-      "SPDXID": "SPDXRef-Package-4a60f58708d5b311",
-      "versionInfo": "1.1.0",
+      "SPDXID": "SPDXRef-Package-6037915cbbfdac63",
+      "versionInfo": "1.2.0-beta.15",
       "downloadLocation": "https://github.com/microsoft/node-pty",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -12384,7 +12384,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:npm/node-pty@1.1.0"
+          "referenceLocator": "pkg:npm/node-pty@1.2.0-beta.15"
         }
       ]
     },
@@ -16374,7 +16374,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4425815f48d86074"
+      "relatedSpdxElement": "SPDXRef-Package-bfba05aa8559ab39"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -18619,7 +18619,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-89e636352c9b3633"
+      "relatedSpdxElement": "SPDXRef-Package-7af5078d1c8a15e0"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19024,7 +19024,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-f3361f194f01f8de"
+      "relatedSpdxElement": "SPDXRef-Package-4679f78dd7b55c15"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -19964,7 +19964,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-4a60f58708d5b311"
+      "relatedSpdxElement": "SPDXRef-Package-6037915cbbfdac63"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",

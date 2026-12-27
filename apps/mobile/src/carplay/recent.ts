@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { condenseWatchConclusion } from '@/watch-voice/taskProjections';
@@ -47,7 +48,7 @@ export function carPlayTargets(
     session?.id && (session.canonicalDeviceId || session.deviceLinkDeviceId) &&
     session.status === 'active' && !('hiddenAt' in session && session.hiddenAt != null) &&
     !session.archivedAt && !session.pendingLocalCreation && !session.creationPreviewOnly &&
-    !session.taskMove && session.orcaRole !== 'worker' && !session.imChannel && !session.imAttached &&
+    !session.taskMove && isTaskListSession(session) && !session.imChannel && !session.imAttached &&
     !session.imInboxBound && session.source !== 'plugin-page',
   ).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   for (const session of sorted) {
