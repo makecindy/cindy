@@ -299,7 +299,6 @@ export function BotPanelChannelsTab({
       .sort((a, b) => (b.items[0]?.activityAt ?? 0) - (a.items[0]?.activityAt ?? 0));
   }, [activeConnectionIds, channelTasks, connections, lanesSupported, pluginConnections, settledLanes]);
 
-  const now = Date.now();
   const hasAnyChannels = connections.length > 0 || pluginConnections.length > 0 || unmappedChannelGroups.length > 0;
 
   return (
@@ -506,7 +505,6 @@ export function BotPanelChannelsTab({
                         {item.activityAt > 0 ? (
                           <BotRelativeTimestamp
                             timestampAt={item.activityAt}
-                            now={now}
                             className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]"
                           />
                         ) : null}

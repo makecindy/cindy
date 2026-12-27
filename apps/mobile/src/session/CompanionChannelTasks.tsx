@@ -63,7 +63,7 @@ export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onO
     const grouped = new Map<string, RemoteSession[]>();
     const matched = homeSessions
       .filter(session =>
-        session.deviceLinkDeviceId === deviceId
+        (session.deviceLinkDeviceId === deviceId || session.canonicalDeviceId === deviceId)
         && session.status === 'active'
         && isTeammateChannelTask(session)
         && session.companion?.id === botId,

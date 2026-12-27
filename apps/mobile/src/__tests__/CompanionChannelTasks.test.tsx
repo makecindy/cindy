@@ -221,3 +221,24 @@ it('keeps multi-connection lanes scoped per connection while rendering standalon
   await act(async () => host.querySelectorAll('button')[3]!.click());
   expect(open).toHaveBeenCalledWith('official-slack');
 });
+
+it('matches cached official channel sessions by canonicalDeviceId after computer relink', async () => {
+  h.connections = [];
+  h.homeSessions = [
+    {
+      id: 'relinked-feishu-1',
+      title: 'Feishu · Relinked Group',
+      status: 'active',
+      source: 'bot',
+      deviceLinkDeviceId: 'retired-transport-id',
+      canonicalDeviceId: 'studio',
+      updatedAt: '2026-12-27T08:00:00Z',
+      companion: { id: 'bot', role: 'channel', channel: 'feishu' },
+    },
+  ];
+  await render();
+  expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Feishu']);
+  await act(async () => host.querySelector('button')!.click());
+  await act(async () => host.querySelectorAll('button')[1]!.click());
+  expect(open).toHaveBeenCalledWith('relinked-feishu-1');
+});
