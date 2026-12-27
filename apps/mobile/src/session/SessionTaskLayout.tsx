@@ -116,7 +116,8 @@ export function SessionTaskLayout({ children }: {
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
   const focused = useIsFocused();
-  usePendingOpenArrival(params, focused);
+  const paneLayout = useSessionPaneLayout();
+  usePendingOpenArrival(params, focused, paneLayout.persistent && !paneLayout.sidebarCollapsed && !(Platform.OS === 'ios' && Platform.isPad));
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
   if (legacyHistory && deviceId) {
@@ -359,7 +360,6 @@ export function SessionTaskLayout({ children }: {
       }, false);
     }
   }, [legacyHistory, deviceId, sessionId, navigation, params.deviceName, params.focusClientId, params.taskListEntry]);
-  const paneLayout = useSessionPaneLayout();
   const adaptiveWindow = useAdaptiveWindow();
   const dimensions = useAdaptiveWindowDimensions();
   const nativeHeaderHeight = useSessionHeaderHeight(JSON.stringify([

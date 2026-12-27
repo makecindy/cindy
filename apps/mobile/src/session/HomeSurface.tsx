@@ -6923,8 +6923,7 @@ function HomeSessionRowInner({
     automationGroupSessionIds: highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
     automationGroupExpanded: groupExpanded,
   }));
-  const shown = useShownSelection(highlightSidebarSelection && isCurrent, opens);
-  const active = highlightSidebarSelection ? shown : isCurrent;
+  const active = useShownSelection(isCurrent, opens, highlightSidebarSelection);
   const groupChevronVisible = !!group && !selectionMode;
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
     || readBooleanField(item.session, 'hasPausedQueue')
@@ -7065,7 +7064,7 @@ function HomeSessionRowInner({
         ]}
         testID={group ? (groupRowTestID ?? `${testID}.automationGroup`) : testID}
       >
-        <PendingOpenFill {...opens} hidden={active}
+        <PendingOpenFill {...opens} becomesCurrent hidden={active}
           style={pinnedView === 'card' && styles.pinnedCardFill} />
         {selectionMode ? (
           <View style={[styles.selectionMark, selected && styles.selectionMarkSelected]} testID={selectionMarkTestID}>

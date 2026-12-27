@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, createElement, memo, Profiler, useContext, useEffect, useLayoutEffect, useState, type Context, type ReactNode } from 'react';
+import { act, createElement, memo, Profiler, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore, type Context, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import * as expoRouter from 'expo-router';
 import { NavigationContext } from 'expo-router/react-navigation';
+import { Platform } from 'react-native';
 import { StackRouter } from 'expo-router/build/react-navigation/routers/StackRouter';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +24,7 @@ import { forwardNavigationLock, navigationTargetKey } from '@/utils/navigationLo
 import { useNavigationReady } from '@/utils/useGuardedPush';
 import { reduceStack, stackState } from './navigationFixture';
 
-const h = vi.hoisted(() => ({ reduceMotion: false, push: vi.fn(), List: null as any, Other: null as any }));
+const h = vi.hoisted(() => ({ reduceMotion: false, collapsed: false, push: vi.fn(), List: null as any, Other: null as any }));
 vi.mock('react-native', () => ({
   Keyboard: { dismiss() {} }, Platform: { OS: 'android' }, Alert: { alert: vi.fn() },
   View: ({ children }: any) => <div>{children}</div>,
@@ -67,7 +68,7 @@ vi.mock('@/session/CindyMakeSessionGate', () => ({ CindyMakeSessionGate: ({ chil
 vi.mock('@/session/RecentMessageHistories', () => ({ MessageHistoryOverlay: ({ children }: any) => children }));
 vi.mock('@/session/NativeResidentHistory', () => ({ NativeTaskDrawerHost: null, NativeHistoryHost: null, NativeHistorySlot: null }));
 vi.mock('@/session/ResidentHomeList', () => ({ useSessionSidebarWidthPreference: () => ({ width: null }),
-  useSessionPaneLayout: () => ({ persistent: true, sidebarWidth: 320, detail: { x: 320, y: 0, width: 680, height: 800 } }) }));
+  useSessionPaneLayout: () => ({ persistent: true, sidebarCollapsed: h.collapsed, sidebarWidth: 320, detail: { x: 320, y: 0, width: 680, height: 800 } }) }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({
   useAdaptiveWindowDimensions: () => ({ width: 1000, height: 800, fontScale: 1 }),
   useAdaptiveWindow: () => ({ barEdge: 'none', width: 1000, height: 800, insets: { top: 0, left: 0, right: 0, bottom: 0 }, regions: [], regularWidth: true, reservedRegionsSupported: false }),
@@ -605,5 +606,111 @@ describe('the light itself', () => {
     };
     expect(shownFor(false)).toBe('failed');
     expect(shownFor(true)).toBe('');
+  });
+
+  describe('while the list beside learns about the new task later', () => {
+    const PlainList = h.List;
+    const chosen = { id: null as string | null, listeners: new Set<() => void>() };
+    const choose = (id: string | null) => act(() => { chosen.id = id; for (const listener of [...chosen.listeners]) listener(); });
+    const highlighted = () => Platform.OS === 'ios';
+    const TaskRow = ({ id }: { id: string }) => {
+      const { active, opens } = useRow({ session: { id, deviceLinkDeviceId: 'mac' } }, false, undefined, highlighted(), false,
+        () => useSyncExternalStore(listener => { chosen.listeners.add(listener); return () => { chosen.listeners.delete(listener); }; }, () => chosen.id) === id,
+        useShownSelection, resolveMobileSessionRowStatus);
+      return <div data-late={id} data-active={active ? 'yes' : 'no'}><PendingOpenFill {...opens} becomesCurrent hidden={active} /></div>;
+    };
+    const on = () => [...host.querySelectorAll(`[data-beside="${topKey()}"] [data-late]`)]
+      .filter(row => row.getAttribute('data-active') === 'yes' || row.querySelector('i[data-opacity="1"]'))
+      .map(row => row.getAttribute('data-late'));
+    function openFromA(id: string) {
+      openTask('a'); choose('a');
+      expect(on()).toEqual(['a']);
+      task(id);
+      expect(on()).toEqual([id]);
+      settle();
+      expect(names()).toEqual(['home', id]);
+    }
+
+    beforeEach(() => {
+      chosen.id = null;
+      h.List = function ListWithLateRows(props: any) {
+        const { key } = useContext(NavigationContext as Context<any>);
+        return <><PlainList {...props} /><aside data-beside={key}>
+          {['a', 'b', 'c'].map(id => <TaskRow key={id} id={id} />)}
+          <div data-late="topic"><PendingOpenFill kind="task" id="topic" deviceId="mac" /></div>
+        </aside></>;
+      };
+    });
+    afterEach(() => { h.List = PlainList; h.collapsed = false; Object.assign(Platform, { OS: 'android', isPad: undefined }); });
+
+    it('keeps the tapped row lit, and only that row, until the list takes over', () => {
+      openFromA('b');
+      expect(on()).toEqual(['b']);
+      advance(motionDuration.exit);
+      expect(on()).toEqual(['b']);
+      advance(400);
+      expect(on()).toEqual(['b']);
+      choose('b');
+      expect(on()).toEqual(['b']);
+      expect(host.querySelector(`[data-beside="${topKey()}"] i`)).toBeNull();
+      choose('c');
+      expect(on()).toEqual(['c']);
+    });
+
+    it('takes the next tap while the list is still behind', () => {
+      openFromA('b');
+      task('c');
+      expect(on()).toEqual(['c']);
+      settle(); advance(motionDuration.exit);
+      expect(names()).toEqual(['home', 'c']);
+      expect(on()).toEqual(['c']);
+      choose('b');
+      expect(on()).toEqual(['c']);
+      choose('c');
+      expect(on()).toEqual(['c']);
+    });
+
+    it('still fades a row that never becomes the current one, without lighting the old row again', () => {
+      openFromA('topic');
+      expect(on()).toEqual([]);
+      advance(motionDuration.exit);
+      expect(host.querySelector(`[data-beside="${topKey()}"] i`)).toBeNull();
+      expect(on()).toEqual([]);
+      choose('topic');
+      expect(on()).toEqual([]);
+    });
+
+    it('gives up two seconds after the tap when the list never takes over', () => {
+      openFromA('b');
+      advance(PENDING_OPEN_FALLBACK_MS - 1);
+      expect(on()).toEqual(['b']);
+      advance(1);
+      expect(on()).toEqual(['a']);
+    });
+
+    it('leaves nothing lit after going back or changing accounts before the list caught up', () => {
+      openTask('a');
+      expect(on()).toEqual(['a']);
+      act(() => dispatch({ type: 'POP_TO_TOP' }));
+      expect(on()).toEqual([]);
+      advance(700);
+      task('b'); settle(); advance(motionDuration.exit);
+      expect(on()).toEqual(['b']);
+      act(() => setMobileAuthOwner('second'));
+      expect(on()).toEqual([]);
+    });
+
+    it.each(['a folded-away list', 'an iPad'])('fades on arrival as before with %s', kind => {
+      if (kind === 'an iPad') Object.assign(Platform, { OS: 'ios', isPad: true });
+      else h.collapsed = true;
+      render();
+      task('b');
+      expect(on()).toEqual(['b']);
+      settle();
+      expect(names()).toEqual(['home', 'b']);
+      expect(on()).toEqual([]);
+      advance(motionDuration.exit);
+      expect(host.querySelector(`[data-beside="${topKey()}"] i`)).toBeNull();
+    });
   });
 });

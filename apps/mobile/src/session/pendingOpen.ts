@@ -14,6 +14,7 @@ export type PendingOpenPhase = 'off' | 'lit' | 'leaving';
 
 let current: RowOpen | null = null;
 let shownPage: Record<string, string> | null = null;
+let listBeside = false;
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void) {
@@ -40,6 +41,9 @@ function isShown({ kind, id, deviceId }: PendingOpenTarget) {
 export class RowOpen {
   live = true;
   sent = false;
+  held = false;
+  faded = false;
+  readonly fromBeside = listBeside;
   private released = false;
   private navigate?: () => boolean | void;
   private timer = setTimeout(() => this.cancel(), PENDING_OPEN_FALLBACK_MS);
@@ -62,14 +66,18 @@ export class RowOpen {
   arrive() {
     if (!this.live || !this.sent) return;
     this.live = false;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => { if (current === this) publish(null); }, motionDuration.exit);
+    this.held = listBeside;
+    if (!this.held) clearTimeout(this.timer);
+    setTimeout(() => {
+      this.faded = true;
+      if (current === this) publish(this.held ? this : null);
+    }, motionDuration.exit);
     publish(this);
   }
 
   cancel() {
-    if (!this.live) return;
-    this.live = false;
+    if (!this.live && !this.held) return;
+    this.live = this.held = false;
     clearTimeout(this.timer);
     if (current === this) publish(null);
   }
@@ -101,13 +109,17 @@ export function usePendingOpen() {
   }, []);
 }
 
+export function handOverPendingOpen(target: PendingOpenTarget) {
+  if (current?.held && sameTarget(current.target, target)) current.cancel();
+}
+
 export function cancelWaitingOpen() {
   if (!current?.sent) current?.cancel();
 }
 
 subscribeMobileAuthOwner(() => current?.cancel());
 
-export function usePendingOpenArrival(params: object, focused: boolean) {
+export function usePendingOpenArrival(params: object, focused: boolean, beside = false) {
   const page = JSON.stringify(Object.fromEntries(['sessionId', 'groupId', 'actorId', 'resourceId', 'botId', 'deviceId'].map(key => {
     const value = (params as Record<string, unknown>)[key];
     return [key, Array.isArray(value) ? value[0] : value];
@@ -115,20 +127,28 @@ export function usePendingOpenArrival(params: object, focused: boolean) {
   useLayoutEffect(() => {
     if (!focused) return;
     const mine = shownPage = JSON.parse(page);
+    listBeside = beside;
     current?.arrive();
-    return () => { if (shownPage === mine) shownPage = null; };
-  }, [focused, page]);
+    return () => {
+      if (shownPage !== mine) return;
+      shownPage = null;
+      listBeside = false;
+      if (current?.held) current.cancel();
+    };
+  }, [beside, focused, page]);
 }
 
-export function usePendingOpenPhase(target: PendingOpenTarget): PendingOpenPhase {
+export function usePendingOpenPhase(target: PendingOpenTarget, becomesCurrent = false): PendingOpenPhase {
   const read = useCallback((): PendingOpenPhase => {
     if (!current || !sameTarget(current.target, target)) return 'off';
-    return current.live ? 'lit' : 'leaving';
-  }, [target.deviceId, target.id, target.kind]);
+    if (current.live || becomesCurrent && current.held && shownPage?.sessionId === target.id) return 'lit';
+    return current.faded ? 'off' : 'leaving';
+  }, [becomesCurrent, target.deviceId, target.id, target.kind]);
   return useSyncExternalStore(subscribe, read, read);
 }
 
-export function useShownSelection(selected: boolean | undefined, target: PendingOpenTarget): boolean | undefined {
-  const read = () => selected && (!current || sameTarget(current.target, target));
+export function useShownSelection(selected: boolean | undefined, target: PendingOpenTarget, alwaysYields = true): boolean | undefined {
+  const read = () => selected && (!current || sameTarget(current.target, target) || !alwaysYields && !current.fromBeside
+    || current.held && shownPage?.sessionId === target.id);
   return useSyncExternalStore(subscribe, read, read);
 }

@@ -34,7 +34,7 @@ export function BotGroupPaneLayout({ children, sessionEntry }: {
   const headerHeight = useSessionHeaderHeight(JSON.stringify([width, height, geometry.insets, geometry.barEdge]));
   const drawerTop = paneLayout.persistent ? undefined : sharedStatusRowDrawerTop(headerHeight, geometry.insets.top);
   const params = useLocalSearchParams<{ groupId?: string | string[]; deviceId?: string | string[]; threadRootId?: string | string[] }>();
-  usePendingOpenArrival(params, focused);
+  usePendingOpenArrival(params, focused, paneLayout.persistent && !paneLayout.sidebarCollapsed && !(Platform.OS === 'ios' && Platform.isPad));
   const groupId = firstParam(params.groupId);
   const deviceId = firstParam(params.deviceId);
   const threadRootId = firstParam(params.threadRootId) || undefined;
