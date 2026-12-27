@@ -264,10 +264,19 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
       for (let scan = 0; ; scan++) {
         if (scannedRows >= rowBudget) { cut = true; break; }
         const rows = await read(sessionId, { limit: batchSize, ...(cursor ? { before: cursor } : {}) }, scan > 0);
-        for (const row of rows) {
+        for (let index = 0; index < rows.length; index++) {
+          const bytes = Buffer.byteLength(JSON.stringify(rows[index]), 'utf8');
+          if (scannedRows >= rowBudget || scannedBytes + bytes > MAX_HISTORY_SCAN_BYTES) {
+            // Rows arrive newest first. Keep the prefix so projection can find a complete turn.
+            if (index > 0) {
+              chunks.push(rows.slice(0, index).reverse());
+              stale = true;
+            }
+            cut = true;
+            break;
+          }
           scannedRows++;
-          scannedBytes += Buffer.byteLength(JSON.stringify(row), 'utf8');
-          if (scannedRows > rowBudget || scannedBytes > MAX_HISTORY_SCAN_BYTES) { cut = true; break; }
+          scannedBytes += bytes;
         }
         if (cut) break;
         if (rows.length === 0) {

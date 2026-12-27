@@ -52,6 +52,32 @@ describeWithDb('history pages that cannot be served', () => {
     sqlite.close();
   });
 
+  it('reuses a complete latest page and pages through large turns within the scan budget', async () => {
+    sqlite.exec("UPDATE messages SET role = 'user', agent_meta = NULL WHERE created_at % 10 = 0");
+    const importBeforeList = vi.fn(async () => {});
+    const reader = createLocalHistoryViewReader({ running: () => false, live: () => [], importBeforeList });
+    const latest = () => reader.page('oversized-task', undefined, true);
+    let page = await latest();
+    expect(page.hasMore).toBe(true);
+    vi.advanceTimersByTime(5_000);
+    expect(await latest()).toEqual(page);
+    expect(importBeforeList).toHaveBeenCalledTimes(1);
+
+    const ids: string[] = [];
+    for (;;) {
+      ids.unshift(...page.items.flatMap(item => item.type === 'messages'
+        ? item.messages.map(message => message.id)
+        : [item.summary.firstMessageId, item.summary.lastMessageId]));
+      if (!page.hasMore) break;
+      expect(page.nextCursor).toBe(ids[0]);
+      expect(ids.length).toBeLessThan(60);
+      page = await reader.page('oversized-task', page.nextCursor!, true);
+    }
+    expect(ids).toEqual(Array.from({ length: 20 }, (_, turn) =>
+      [0, 1, 9].map(offset => `m-${turn * 10 + offset}`)).flat());
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it('logs the reason once a minute for each direction', async () => {
     const reader = createLocalHistoryViewReader({ running: () => false, live: () => [] });
     const readPage = (before?: string) => expect(reader.page('oversized-task', before, true))
