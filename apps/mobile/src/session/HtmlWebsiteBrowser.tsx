@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Platform, Share, StyleSheet, View } from 'rea
 import { WebView, type WebViewNavigation } from 'react-native-webview';
 import { useWebViewLifetime } from './useWebViewLifetime';
 import * as Clipboard from 'expo-clipboard';
+import { randomUUID } from 'expo-crypto';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
@@ -16,6 +17,11 @@ import { browserViewportScrollScript, type BrowserInsets } from './htmlBrowserVi
 export interface WebsiteVisit { url: string; snapshotClosed: Promise<void> }
 
 const COPY_NOTICE_DISMISS_MS = 2500;
+const LOADING_CHECK_MS = 500;
+
+function postToBrowser(data: string): string {
+  return `window.webkit.messageHandlers.ReactNativeWebView.postMessage(${JSON.stringify(data)});`;
+}
 
 export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   visit: WebsiteVisit;
@@ -29,13 +35,18 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const [navigation, setNavigation] = useState<WebViewNavigation | null>(null);
-  const [source, setSource] = useState({ uri: visit.url });
+  const [source, setSource] = useState<{ uri: string; method?: string }>({ uri: visit.url });
   const [rendererEpoch, setRendererEpoch] = useState(0);
   const renderer = useWebViewLifetime(rendererEpoch);
   const [paintedEpoch, setPaintedEpoch] = useState<number | null>(null);
   const rendererGone = useRef(false);
   const pendingAddress = useRef<{ url: string; previous: string[] } | null>(null);
-  const address = navigation?.url ?? source.uri;
+  const ios = Platform.OS === 'ios';
+  const [openedMessage] = useState(() => randomUUID());
+  const [openedUrl, setOpenedUrl] = useState<string | null>(null);
+  const [opening, setOpening] = useState(true);
+  const startState = useRef<WebViewNavigation | null>(null);
+  const address = openedUrl ?? source.uri;
   const live = useRef(true);
   const { viewRef, measure, script, viewportStyle, obscuredContentInsets } = useHtmlBrowserViewport(insets);
   const [notice, setNotice] = useState<string | null>(null);
@@ -54,21 +65,31 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
     return () => { live.current = false; };
   }, [visit.snapshotClosed]);
   useEffect(() => { if (script && ready) webView.current?.injectJavaScript(script); }, [script, ready]);
+  useEffect(() => {
+    if (!ios || !ready || !opening) return;
+    const timer = setInterval(() => webView.current?.injectJavaScript(`${postToBrowser('')} true;`), LOADING_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [ios, ready, opening]);
+  const restartRenderer = () => {
+    rendererGone.current = false;
+    setNavigation(null);
+    setReady(true);
+    setRendererEpoch(value => value + 1);
+  };
   const navigate = (input: string) => {
     const url = normalizeBrowserAddress(input);
     if (!url) { Alert.alert(t('files.preview.browserInvalidAddress')); return false; }
     if (!ready && failed && !rendererGone.current) return false;
-    if (url === address && ready && !rendererGone.current) {
+    setOpening(true);
+    if (url === openedUrl && !opening && ready && !rendererGone.current) {
       setFailed(false);
-      setNavigation(current => current && { ...current, loading: true });
       webView.current?.reload();
       return true;
     }
     pendingAddress.current = { url, previous: [address, source.uri] };
-    setNavigation(null);
     setFailed(false);
-    setSource({ uri: url });
-    if (rendererGone.current) { rendererGone.current = false; setReady(true); setRendererEpoch(value => value + 1); }
+    setSource(old => old.uri === url && !old.method ? { uri: url, method: 'GET' } : { uri: url });
+    if (rendererGone.current) restartRenderer();
     return true;
   };
   return <View style={[styles.fill, { backgroundColor: colors.surface }]}>
@@ -89,10 +110,18 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
           contentInsetAdjustmentBehavior="never"
           obscuredContentInsets={obscuredContentInsets}
           contentInset={obscuredContentInsets}
-          injectedJavaScriptBeforeContentLoaded={script}
+          injectedJavaScriptBeforeContentLoaded={ios ? `${postToBrowser(openedMessage)} delete window.ReactNativeWebView; ${script ?? ''}` : script}
           injectedJavaScript={script}
+          onMessage={ios ? ({ nativeEvent }) => {
+            if (!renderer.isCurrent()) return;
+            if (nativeEvent.data === openedMessage && allowWebsiteNavigation(nativeEvent.url)) setOpenedUrl(nativeEvent.url);
+            if (nativeEvent.loading) return;
+            setOpening(false);
+            if (nativeEvent.data === '' && !nativeEvent.url) setFailed(true);
+          } : undefined}
           onLoadStart={event => {
             if (!renderer.isCurrent()) return;
+            startState.current = event.nativeEvent;
             if (event.nativeEvent.url === pendingAddress.current?.url) pendingAddress.current = null;
             setFailed(false);
           }}
@@ -110,10 +139,17 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
             if (pending && state.url !== pending.url && pending.previous.includes(state.url)) return;
             pendingAddress.current = null;
             setNavigation(state);
-            setSource(old => old.uri === state.url ? old : { uri: state.url });
+            if (ios && state === startState.current) {
+              setOpening(state.loading || state.url !== openedUrl);
+              return;
+            }
+            if (ios && state.loading) return;
+            setOpenedUrl(state.url);
+            setOpening(state.loading);
+            if (!ios) setSource(old => old.uri === state.url ? old : { uri: state.url });
           }}
-          onError={() => { if (renderer.isCurrent()) setFailed(true); }}
-          onContentProcessDidTerminate={() => { if (live.current) { rendererGone.current = true; setFailed(true); } }}
+          onError={() => { if (renderer.isCurrent()) { setOpening(false); setFailed(true); } }}
+          onContentProcessDidTerminate={() => { if (live.current) { rendererGone.current = true; setOpening(false); setFailed(true); } }}
           onRenderProcessGone={() => {
             if (!renderer.finish()) return;
             rendererGone.current = true;
@@ -131,13 +167,13 @@ export function HtmlWebsiteBrowser({ visit, insets, chrome, onReturn }: {
     </View>
     <HtmlBrowserChrome {...chrome}
       title={address} path={address} address={address} website
-      source={false} busy={false} notice={notice} loading={!failed && (!ready || !navigation || navigation.loading)}
+      source={false} busy={false} notice={notice} loading={!failed && (!ready || opening)}
       canGoBack canGoForward={navigation?.canGoForward === true}
       onNavigate={navigate}
       onBack={() => navigation?.canGoBack ? webView.current?.goBack() : onReturn()}
       onForward={() => webView.current?.goForward()}
       onReload={() => {
-        if (rendererGone.current) { rendererGone.current = false; setReady(true); setFailed(false); setRendererEpoch(value => value + 1); }
+        if (rendererGone.current) { setOpening(true); setFailed(false); setSource({ uri: address }); restartRenderer(); }
         else webView.current?.reload();
       }}
       onToggleSource={onReturn}
