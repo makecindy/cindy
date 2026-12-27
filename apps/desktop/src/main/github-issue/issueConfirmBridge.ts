@@ -58,6 +58,7 @@ export interface IssueConfirmInteractionSnapshot {
 
 export interface IssueConfirmBridgeDeps {
   broadcast: (channel: string, payload: unknown) => void;
+  onReceipt?: (receipt: import('../../shared/myIssues.js').IssueReceipt) => void;
   timeoutMs?: number;
   logger?: { warn: (...args: unknown[]) => void };
   onDesktopOnlyConfirmPending?: (sessionId: string) => void;
@@ -76,6 +77,10 @@ export class IssueConfirmBridge {
   private readonly pending = new Map<string, PendingConfirmEntry>();
 
   constructor(private readonly deps: IssueConfirmBridgeDeps) {}
+
+  showReceipt(receipt: import('../../shared/myIssues.js').IssueReceipt): void {
+    this.deps.onReceipt?.(receipt);
+  }
 
   request(
     sessionId: string,

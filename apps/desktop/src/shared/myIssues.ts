@@ -17,6 +17,10 @@ export function isMyIssueUrl(url: string, issueNumber: number): boolean {
   return parsed.pathname.replace(/\/+$/, '') === `/${owner}/${repo}/issues/${issueNumber}`;
 }
 
+export type IssueReceipt =
+  | { status: 'created'; number: number; identity: SubmittedIssueRecord['identity'] }
+  | { status: 'cancelled' | 'expired' | 'failed' | 'unknown' };
+
 export type MyIssueSource = 'github-account' | 'cindy-tool';
 
 export type MyIssueState = 'open' | 'closed' | 'unknown';
