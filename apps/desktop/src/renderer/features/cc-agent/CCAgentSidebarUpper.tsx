@@ -398,7 +398,7 @@ import {
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
 import { makeDialogueNewMakerRouteState, makeProjectNewMakerRouteState } from './lib/newMakerRouteState';
-import { makeGenericNewMakerRouteState } from './lib/genericNewMakerRouteState';
+import { makeGenericNewMakerRouteState, withCurrentTaskModelInheritance } from './lib/genericNewMakerRouteState';
 import {
   isNewWindowClickModifier,
   openNewTaskInNewWindow,
@@ -2774,12 +2774,12 @@ function ExpandedView({
         },
       );
       navigate('/cc-agent/new', {
-        state: makeProjectNewMakerRouteState({
+        state: withCurrentTaskModelInheritance(makeProjectNewMakerRouteState({
           deviceId: project.deviceLinkDeviceId ?? null,
           deviceName: project.deviceLinkDeviceName ?? null,
           remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
           workingDir: project.workingDir,
-        }),
+        }), location.pathname),
       });
     });
 
@@ -2880,7 +2880,7 @@ function ExpandedView({
       }
       handleClearSelection();
       navigate('/cc-agent/new', {
-        state: makeDialogueNewMakerRouteState(target),
+        state: withCurrentTaskModelInheritance(makeDialogueNewMakerRouteState(target), location.pathname),
       });
     });
 
@@ -3717,11 +3717,11 @@ function ExpandedView({
               },
             );
             navigate('/cc-agent/new', {
-              state: makeProjectNewMakerRouteState({
+              state: withCurrentTaskModelInheritance(makeProjectNewMakerRouteState({
                 deviceId: targetDeviceId,
                 deviceName: creatingProject.target?.deviceName ?? null,
                 workingDir: directory,
-              }),
+              }), location.pathname),
             });
           }}
         />

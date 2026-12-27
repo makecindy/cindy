@@ -3,7 +3,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { getLastCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { getDraft } from '@/state/newMakerDraft';
 import { newMakerDraftKeyForDevice } from '../newMakerDraftKeys';
-import { makeGenericNewMakerRouteState } from './genericNewMakerRouteState';
+import { makeGenericNewMakerRouteState, withCurrentTaskModelInheritance } from './genericNewMakerRouteState';
 import {
   makeEntryNewMakerRouteState,
   makeExplicitDialogueWorkspaceRouteState,
@@ -142,6 +142,7 @@ export function openNewTaskInProject(
     workingDir: string;
     rememberDeviceWorkspace?: boolean;
   },
+  sourcePathname?: string,
 ): void {
   const trimmedDeviceId =
     typeof target.deviceId === 'string' && target.deviceId.trim().length > 0
@@ -150,14 +151,15 @@ export function openNewTaskInProject(
   const resolvedDeviceName = trimmedDeviceId
     ? resolveRemoteDeviceDisplayName(trimmedDeviceId, target.deviceName)
     : null;
+  const state = makeProjectNewMakerRouteState({
+    deviceId: trimmedDeviceId,
+    deviceName: resolvedDeviceName,
+    remoteHostId: trimmedDeviceId ? null : target.remoteHostId,
+    workingDir: target.workingDir,
+    rememberDeviceWorkspace: target.rememberDeviceWorkspace,
+  });
   navigate(NEW_TASK_ROUTE, {
-    state: makeProjectNewMakerRouteState({
-      deviceId: trimmedDeviceId,
-      deviceName: resolvedDeviceName,
-      remoteHostId: trimmedDeviceId ? null : target.remoteHostId,
-      workingDir: target.workingDir,
-      rememberDeviceWorkspace: target.rememberDeviceWorkspace,
-    }),
+    state: sourcePathname ? withCurrentTaskModelInheritance(state, sourcePathname) : state,
   });
 }
 

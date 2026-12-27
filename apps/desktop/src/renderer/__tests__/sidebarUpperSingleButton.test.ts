@@ -72,7 +72,9 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
   it('handleCreateInProject 通过统一路由 state 切换到目标项目并进入 /cc-agent/new', () => {
     expect(sidebarSource).toContain('workingDir: project.workingDir');
     expect(sidebarSource).toContain('deviceId: project.deviceLinkDeviceId ?? null');
-    expect(sidebarSource).toContain('state: makeProjectNewMakerRouteState({');
+    expect(sidebarSource).toMatch(
+      /state: withCurrentTaskModelInheritance\(makeProjectNewMakerRouteState\(\{[^}]*workingDir: project\.workingDir,[^}]*\}\), location\.pathname\)/,
+    );
     expect(sidebarSource).not.toContain('patchNewMakerDraft');
   });
 

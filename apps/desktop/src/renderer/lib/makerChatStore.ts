@@ -10,6 +10,7 @@ import { recordSingleIndexReplacement } from './streamingArrayLineage';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
+import { registerAgentSwitchIntentReader } from '@/lib/agentSwitchIntentReader';
 import { isExecutionPausedLocks, isHiddenPendingQueueClientId, isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 import { applySessionRebalancePreferencePatch } from '@/features/provider-group/sessionRebalanceCache';
 import {
@@ -19526,6 +19527,8 @@ function mirrorSessionFields(
     );
   }
 }
+
+registerAgentSwitchIntentReader((sessionId) => builtinAgentSwitchIntent(getAgentSwitchIntent(sessionId)));
 
 export const makerChatStore = {
   isInitialHistoryLoading: (sessionId: string) => _historyFetchInFlight.has(sessionId),
