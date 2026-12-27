@@ -196,6 +196,16 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     expect(read('n0')).toEqual([]);
   });
 
+  it('大量文件参数共用一次解析上限，超出后送审', () => {
+    for (let index = 0; index < 40; index += 1) link(`r${index + 1}/r${index + 1}`, work, `r${index}`);
+    const started = performance.now();
+    expect(command(`cat ${Array(1_000).fill('r0').join(' ')} memo.txt`)).toEqual([outside]);
+    const names = Array.from({ length: 3_000 }, (_, index) => `absent-${index}/file.txt`).join(' ');
+    expect(command(`cat ${names} memo.txt`)).toHaveLength(1);
+    expect(command(`cat memo.txt ${names}`)).toHaveLength(2);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('有实际位置证据时逐次送审', () => {
     const linkedReads = [{ path: 'memo.txt', resolvedPath: outside }];
     expect(reviewAction({ kind: 'read', path: 'memo.txt' }, [work])).toBe('auto-approve');

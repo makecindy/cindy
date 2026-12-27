@@ -844,6 +844,33 @@ describe.skipIf(!canLink)('Auto-review wiring: reads are judged by their actual 
     await handle.close();
   });
 
+  it('keeps the requested path when the actual location was only inferred locally', async () => {
+    const { handle, canUseTool, seen, outsideFile, link } = await linkedWorkspace({ reviewVerdict: 'ask' });
+    await canUseTool('Read', { file_path: link }, { toolUseID: 'read' });
+    expect(permissionRequests(seen)[0]).toMatchObject({
+      input: { file_path: link }, description: `${link} \u2192 ${outsideFile}`,
+    });
+    await handle.close();
+  });
+
+  it('keeps the Grep search root when the reported location belongs to its glob', async () => {
+    const { handle, canUseTool, reviewAutoPermissionAction, workingDir } = await linkedWorkspace();
+    const target = path.join(await fs.realpath(await makeTempDir()), '.env');
+    await fs.writeFile(target, 'fixture');
+    await fs.symlink(target, path.join(workingDir, '.env'));
+    const input = { pattern: 'x', path: path.join(workingDir, 'src'), glob: '.env' };
+    for (const blockedPath of [undefined, target]) {
+      await expect(canUseTool('Grep', input, { toolUseID: 'grep', blockedPath })).resolves.toEqual({ behavior: 'allow', updatedInput: input });
+    }
+    expect(reviewedRequest(reviewAutoPermissionAction).action).toMatchObject({ linkedReads: [{ path: '.env', resolvedPath: target }] });
+    await fs.rm(path.join(workingDir, '.env'));
+    const next = path.join(path.dirname(target), 'next.env');
+    await fs.symlink(next, path.join(workingDir, '.env'));
+    await canUseTool('Grep', input, { toolUseID: 'grep-again' });
+    expect(reviewedRequest(reviewAutoPermissionAction, 1).action).toMatchObject({ linkedReads: [{ resolvedPath: next }] });
+    await handle.close();
+  });
+
   it('keeps ordinary files and links that stay in the workspace silent', async () => {
     const { handle, canUseTool, reviewAutoPermissionAction, seen, workingDir } = await linkedWorkspace();
     for (const name of ['inside.txt', 'inside-link.txt']) {

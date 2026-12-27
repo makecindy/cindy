@@ -447,10 +447,11 @@ function bindClaudeFileReadTarget(
   toolName: string,
   input: Record<string, unknown>,
   linkedReads: readonly LinkedRead[],
+  blockedPath: string | undefined,
 ): Record<string, unknown> {
   const pathField = { Read: 'file_path', NotebookRead: 'notebook_path', LS: 'path', Grep: 'path' }[toolName];
   const [linkedRead] = linkedReads;
-  return pathField && linkedRead && typeof input[pathField] === 'string'
+  return pathField && linkedRead && linkedRead.resolvedPath === blockedPath && linkedRead.path === input[pathField]
     ? { ...input, [pathField]: linkedRead.resolvedPath }
     : input;
 }
@@ -2666,7 +2667,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         resolution: opts.remoteHostId || hosted ? 'unavailable' : 'host',
         blockedPath: options.blockedPath,
       });
-      executionInput = bindClaudeFileReadTarget(toolName, input, linkedReads);
+      executionInput = bindClaudeFileReadTarget(toolName, input, linkedReads, options.blockedPath);
       if (reviewPermissionMode === 'auto' || (mcpApprovalPolicy === 'auto-approve' && !turnPolicyForcePrompt)) {
         const writableRoots = [reviewWorkingDir, ...mutableWritableDirs].filter(
           (d): d is string => typeof d === 'string' && d.length > 0,
@@ -3966,15 +3967,16 @@ export class ClaudeCodeAgent extends BaseAgent {
             let remoteAutoReviewAskReason: string | undefined;
             const reviewPermissionMode = mutablePermissionMode;
             const normalizedAction = normalizeBuiltinToolForAutoReview(remoteToolName, params.input ?? {});
+            const remoteBlockedPath = typeof params.metadata?.blockedPath === 'string' ? params.metadata.blockedPath : undefined;
             const remoteLinkedReads = findLinkedReads(normalizedAction, {
               cwd: opts.workingDir,
               workspaceRoots: [opts.workingDir, ...mutableExtraDirs, ...mutableWritableDirs],
               platform: 'linux',
               resolution: 'unavailable',
-              blockedPath: typeof params.metadata?.blockedPath === 'string' ? params.metadata.blockedPath : undefined,
+              blockedPath: remoteBlockedPath,
             });
             const remoteInput = params.input ?? {};
-            const remoteExecutionInput = bindClaudeFileReadTarget(remoteToolName, remoteInput, remoteLinkedReads);
+            const remoteExecutionInput = bindClaudeFileReadTarget(remoteToolName, remoteInput, remoteLinkedReads, remoteBlockedPath);
             const remoteAllow = {
               kind: 'permission' as const,
               behavior: 'allow' as const,

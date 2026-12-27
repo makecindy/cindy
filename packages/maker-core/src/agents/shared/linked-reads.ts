@@ -6,6 +6,7 @@ import { expandBraceAlternatives, shellCommandReadsCredentials, type LinkedRead,
 import { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
 const MAX_LOCATION_STEPS = 256;
+const MAX_REQUEST_STEPS = 4_096;
 
 type PathApi = Pick<typeof nodePath, 'relative' | 'isAbsolute' | 'sep'>;
 
@@ -17,25 +18,53 @@ export interface LinkedReadContext {
   blockedPath?: string;
 }
 
-function actualLocation(target: string, budget = { steps: MAX_LOCATION_STEPS }): string | null {
-  budget.steps -= 1;
-  if (budget.steps < 0) return null;
-  try {
-    return realpathSync.native(target);
-  } catch {
-    const parent = nodePath.dirname(target);
-    if (parent === target) return target;
-    const actualParent = actualLocation(parent, budget);
-    if (actualParent === null) return null;
-    const entry = nodePath.join(actualParent, nodePath.basename(target));
-    let link: string;
+interface Locator {
+  locate(target: string): string | null | undefined;
+  exists(target: string): boolean;
+  exhausted(): boolean;
+}
+
+function createLocator(): Locator {
+  const known = new Map<string, string | null>();
+  let requestSteps = MAX_REQUEST_STEPS;
+  const walk = (target: string, budget: { steps: number }): string | null => {
+    budget.steps -= 1;
+    requestSteps -= 1;
+    if (budget.steps < 0 || requestSteps < 0) return null;
     try {
-      link = readlinkSync(entry);
+      return realpathSync.native(target);
     } catch {
-      return entry;
+      const parent = nodePath.dirname(target);
+      if (parent === target) return target;
+      const actualParent = walk(parent, budget);
+      if (actualParent === null) return null;
+      const entry = nodePath.join(actualParent, nodePath.basename(target));
+      let link: string;
+      try {
+        link = readlinkSync(entry);
+      } catch {
+        return entry;
+      }
+      return walk(nodePath.resolve(actualParent, link), budget);
     }
-    return actualLocation(nodePath.resolve(actualParent, link), budget);
-  }
+  };
+  const exhausted = (): boolean => requestSteps <= 0;
+  return {
+    exhausted,
+    locate(target) {
+      const cached = known.get(target);
+      if (cached !== undefined) return cached;
+      if (exhausted()) return undefined;
+      const actual = walk(target, { steps: MAX_LOCATION_STEPS });
+      if (actual === null && exhausted()) return undefined;
+      known.set(target, actual);
+      return actual;
+    },
+    exists(target) {
+      requestSteps -= 1;
+      return requestSteps >= 0 && existsSync(target);
+    },
+  };
 }
 
 function pathInside(root: string, target: string, paths: PathApi): string | null {
@@ -57,9 +86,13 @@ function locationNeedsReview(target: string, roots: readonly string[], paths: Pa
   return isSensitiveCredentialPath(target) || !isAncestorDependency(target, roots, paths);
 }
 
-function hostLinkedRead(requested: string, lexical: string, actual: string | null, workspaceRoots: readonly string[]): LinkedRead | null {
+interface WorkspaceRoot {
+  root: string;
+  actual: string;
+}
+
+function hostLinkedRead(requested: string, lexical: string, actual: string | null, roots: readonly WorkspaceRoot[]): LinkedRead | null {
   if (actual === null || actual === lexical) return null;
-  const roots = workspaceRoots.map((root) => ({ root, actual: actualLocation(root) ?? root }));
   const containing = roots.find(({ root }) => pathInside(root, lexical, nodePath) !== null);
   if (containing && actual === nodePath.join(containing.actual, nodePath.relative(containing.root, lexical))) return null;
   const needsReview = containing
@@ -68,7 +101,7 @@ function hostLinkedRead(requested: string, lexical: string, actual: string | nul
   return needsReview ? { path: requested, resolvedPath: actual } : null;
 }
 
-function operandReadings(operand: string, cwd: string | undefined, platform: NodeJS.Platform): string[] {
+function operandReadings(operand: string, cwd: string | undefined, platform: NodeJS.Platform, locator: Locator): string[] {
   const values = platform === 'win32'
     ? [operand.replace(/^\/([A-Za-z])(?=\/|$)/, '$1:')]
     : [operand, operand.replace(/\\(.)/gs, '$1')];
@@ -85,37 +118,49 @@ function operandReadings(operand: string, cwd: string | undefined, platform: Nod
     };
     return glob < 0
       ? located(expanded)
-      : [...located(expanded).filter((target) => existsSync(target)),
+      : [...located(expanded).filter((target) => locator.exists(target)),
         ...located(expanded.slice(0, expanded.lastIndexOf('/', glob) + 1) || '.')];
   });
   return [...new Set(readings)];
 }
 
-function commandLinkedReads(command: string, ctx: LinkedReadContext): LinkedRead[] {
+function commandLinkedReads(command: string, ctx: LinkedReadContext, roots: readonly WorkspaceRoot[], locator: Locator): LinkedRead[] {
   const found = new Map<string, LinkedRead>();
+  const inspected = new Set<string>();
+  let unresolved: LinkedRead | undefined;
   shellCommandReadsCredentials(command, [...ctx.workspaceRoots], {
     cwd: ctx.cwd,
     platform: ctx.platform,
     fileReadRequiresConsent: ({ operand, cwd }) => {
-      for (const target of operandReadings(operand, cwd, ctx.platform)) {
-        const read = hostLinkedRead(operand, nodePath.resolve(target), actualLocation(target), ctx.workspaceRoots);
+      const key = JSON.stringify([operand, cwd]);
+      if (unresolved || inspected.has(key)) return false;
+      inspected.add(key);
+      if (locator.exhausted()) unresolved = { path: operand, resolvedPath: nodePath.resolve(cwd ?? ctx.cwd, operand) };
+      for (const target of unresolved ? [] : operandReadings(operand, cwd, ctx.platform, locator)) {
+        const lexical = nodePath.resolve(target);
+        const actual = locator.locate(target);
+        if (actual === undefined) {
+          unresolved = { path: operand, resolvedPath: lexical };
+          break;
+        }
+        const read = hostLinkedRead(operand, lexical, actual, roots);
         if (read) found.set(read.resolvedPath, read);
       }
       return false;
     },
   });
-  return [...found.values()];
+  return [...found.values(), ...(unresolved ? [unresolved] : [])];
 }
 
-function commandStatesLocation(command: string, location: string, ctx: LinkedReadContext): boolean {
+function commandStatesLocation(command: string, location: string, ctx: LinkedReadContext, locator: Locator): boolean {
   if (command.includes(location)) return true;
   const ordinary = !isSensitiveCredentialPath(location);
   return command.split(/[\s'"();|&<>]+/).filter(Boolean).some((token) =>
-    operandReadings(token, ctx.cwd, ctx.platform).some((target) => {
+    !locator.exhausted() && operandReadings(token, ctx.cwd, ctx.platform, locator).some((target) => {
       const lexical = nodePath.resolve(target);
       if (nodePath.relative(lexical, location) === '') return true;
       return ordinary && ctx.workspaceRoots.every((root) => pathInside(root, lexical, nodePath) === null)
-        && actualLocation(target) === location;
+        && locator.locate(target) === location;
     }));
 }
 
@@ -130,15 +175,17 @@ export function findLinkedReads(action: ReviewableAction, ctx: LinkedReadContext
       ? [{ ...(action.kind === 'read' ? { path: requested } : {}), resolvedPath: blockedPath }]
       : [];
   }
+  const locator = createLocator();
+  const roots = ctx.workspaceRoots.map((root) => ({ root, actual: locator.locate(root) ?? root }));
   if (action.kind === 'read') {
     const lexical = nodePath.resolve(ctx.cwd, requested);
-    const read = hostLinkedRead(requested, lexical, blockedPath ?? actualLocation(lexical), ctx.workspaceRoots);
+    const read = hostLinkedRead(requested, lexical, blockedPath ?? locator.locate(lexical) ?? null, roots);
     return read ? [read] : [];
   }
-  const reads = commandLinkedReads(requested, ctx);
+  const reads = commandLinkedReads(requested, ctx, roots, locator);
   if (!blockedPath || reads.some((read) => read.resolvedPath === blockedPath)) return reads;
-  const actualRoots = ctx.workspaceRoots.map((root) => actualLocation(root) ?? root);
-  return locationNeedsReview(blockedPath, actualRoots, nodePath) && !commandStatesLocation(requested, blockedPath, ctx)
+  return locationNeedsReview(blockedPath, roots.map((root) => root.actual), nodePath)
+    && !commandStatesLocation(requested, blockedPath, ctx, locator)
     ? [...reads, { resolvedPath: blockedPath }]
     : reads;
 }
