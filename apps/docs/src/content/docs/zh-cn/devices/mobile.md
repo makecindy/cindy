@@ -28,6 +28,8 @@ sources:
   - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/session/BotGroupComposer.tsx"
   - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/OutboxUploadStatus.tsx"
+  - "apps/mobile/src/session/outboxUploadProgress.ts"
   - "apps/mobile/src/session/confirmCancelUpload.ts"
   - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
@@ -53,7 +55,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-27
-verifiedRevision: 48baafcb256c334ecbeedab037002c50a7833be3
+verifiedRevision: d6a36f31d4c27b9595b6adcfa79f4be58a017d4d
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -105,6 +107,8 @@ verifiedRevision: 48baafcb256c334ecbeedab037002c50a7833be3
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
 
 ## 取消正在上传的消息
+
+发送单个附件后，消息下方会显示已传大小和总大小。收到第一条进度前，会显示等待上传或准备中。连续 30 秒没有新进度时，手机会保留上次的读数并提示**等待进度更新**。重新上传时读数会重新开始。传完后还要等消息发送成功。
 
 在 iPhone 或 Android 手机上，普通任务里可取消的上传消息下方会显示**取消**。群聊或私聊里，点该条消息下方的**取消发送**。如果还想单独发出说明文字，选**复制文字并取消**，然后把文字粘贴回输入框，检查后再发送。取消前后，留意后面是否还有排队的消息，它们可能接着发出。
 

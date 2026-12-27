@@ -28,6 +28,8 @@ sources:
   - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/session/BotGroupComposer.tsx"
   - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/OutboxUploadStatus.tsx"
+  - "apps/mobile/src/session/outboxUploadProgress.ts"
   - "apps/mobile/src/session/confirmCancelUpload.ts"
   - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
@@ -53,7 +55,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-27
-verifiedRevision: 48baafcb256c334ecbeedab037002c50a7833be3
+verifiedRevision: d6a36f31d4c27b9595b6adcfa79f4be58a017d4d
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -105,6 +107,8 @@ Tap **×** at the top left to return to the Cindy card. After changing the code 
 The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.
 
 ## Cancel a message while its attachment uploads
+
+After you send a single attachment, the message shows how much has uploaded and the total size. Until the first update, you’ll see a waiting or preparation status. After 30 seconds without an update, **Waiting for progress** appears alongside the last reading, if available. A new upload attempt starts its own count. The message still needs to be sent after the upload finishes.
 
 On iPhone or Android, tap **Cancel** below an upload in a task when the action is available. In a group or direct chat, tap **Cancel send** below the message. To send the caption separately, choose **Copy text and cancel**, paste it into the message field, and review it before sending. Other queued messages may go out as soon as you cancel.
 
