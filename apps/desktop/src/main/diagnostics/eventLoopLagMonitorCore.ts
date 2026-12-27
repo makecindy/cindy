@@ -156,7 +156,6 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
       windowLagEvents += 1;
       if (lagMs >= severeThresholdMs) severeLagEvents += 1;
       if (lagMs > maxObservedLagMs) maxObservedLagMs = lagMs;
-      // Recovery ticks can replace both the histogram and the operation tags before the cooldown ends.
       if (!peak || lagMs > peak.lagMs) {
         const recentTags = readTags(Math.max(15_000, lagMs + sampleIntervalMs));
         peak = { lagMs, driftMs, histogramMaxMs, p99Ms, recentTags };

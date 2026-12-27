@@ -136,8 +136,6 @@ export function projectSessionReadResult(
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
 }
 
-// Parse cold Markdown previews before entering the synchronous owner-scoped read batch.
-// Never keep that batch open across an event loop turn.
 export async function prepareSessionListPreviews(rows: readonly SessionListRow[], assertCurrent: () => void): Promise<void> {
   if (!rows.length) return;
   markMainLoopOperation('sessions:list:preview');
