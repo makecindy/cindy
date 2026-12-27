@@ -20,12 +20,13 @@ export function submitIpcQuestionAnswer(session: Session, requestId: string, dec
   return rendererAnswer.run(trustedRenderer ? { session, requestId } : null, () => session.submitAsyncQuestionAnswer(requestId, decision));
 }
 
-export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId }: {
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, noteUserAnswer }: {
   maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
   inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
     'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
   buildSessionControlInputItem(input: Input): Promise<AgentInputQueuedMessage>;
   noteAsyncQuestionReplyClientId(requestId: string, clientId: string): void;
+  noteUserAnswer(sessionId: string): void;
 }) {
   return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
@@ -75,6 +76,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       });
       if (outcome === 'steered' || outcome === 'queued') {
         noteAsyncQuestionReplyClientId(requestId, item.clientId);
+        noteUserAnswer(session.id);
         return;
       }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
@@ -82,6 +84,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     inputCoordinator.enqueue(session.id, item);
     noteAsyncQuestionReplyClientId(requestId, item.clientId);
+    noteUserAnswer(session.id);
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
       !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
   };

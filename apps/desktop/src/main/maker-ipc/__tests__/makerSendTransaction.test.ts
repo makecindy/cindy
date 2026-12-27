@@ -877,7 +877,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, noteUserAnswer() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },

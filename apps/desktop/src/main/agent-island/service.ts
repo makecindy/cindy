@@ -10,6 +10,7 @@ import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionInboxFacts, readSessionInboxFactsBatch } from '../localDb/sessionInboxFacts.js';
+import { hasAnswerableAsyncQuestion } from '../localDb/answerableAsyncQuestions.js';
 import { InboxFactsCache } from './inboxFactsCache.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -29,7 +30,6 @@ import {
 import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
-import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -1896,7 +1896,10 @@ export class AgentIslandService {
     for (const { sessionId, until } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId)) continue;
       this.restoredAwaitingQuestions.set(sessionId, until);
-      void readSessionInboxFacts(sessionId).then((facts) => { if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId); }, () => undefined);
+      void readSessionInboxFacts(sessionId).then((facts) => {
+        if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId);
+        else this.noteAskUserQuestionSettled(sessionId);
+      }, () => undefined);
     }
     this.scheduleRestoredAwaitingExpiry();
     for (const { sessionId, completionToken, completedAt } of handoff.entries) {
@@ -1947,8 +1950,15 @@ export class AgentIslandService {
     }
   }
 
-  noteAskUserFollowUp(sessionId: string, clientId: unknown): void {
-    if (this.restoredAwaitingQuestions.size > 0 && parseAskUserFollowUpClientId(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  noteUserInput(sessionId: string): void {
+    this.forgetRestoredAwaitingQuestion(sessionId);
+  }
+
+  noteAskUserQuestionSettled(sessionId: string): void {
+    if (!this.restoredAwaitingQuestions.has(sessionId)) return;
+    void hasAnswerableAsyncQuestion(sessionId).then((answerable) => {
+      if (!answerable) this.forgetRestoredAwaitingQuestion(sessionId);
+    }, (error) => log.warn('restored question check failed', { sessionId, error: String(error) }));
   }
 
   listRestoredAwaitingQuestions(): string[] {

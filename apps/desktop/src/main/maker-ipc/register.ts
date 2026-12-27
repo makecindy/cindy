@@ -3643,8 +3643,12 @@ function holdStartupImageCheck(sessionId: string): (() => void) | undefined {
   return activeStartupAutoResumeRunner?.holdWorkerForImageCheck(sessionId);
 }
 
+function noteRestoredQuestionUserInput(sessionId: string): void {
+  try { getAgentIslandService()?.noteUserInput(sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+}
+
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
-  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
+  noteRestoredQuestionUserInput(sessionId);
   const runner = activeStartupAutoResumeRunner;
   if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
     || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
@@ -18180,7 +18184,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         onQueued,
         assertDispatchCurrent,
         files: attachments?.map(toTaskFile),
-        onAccepted,
+        onAccepted: async () => {
+          if (!channelGuestInput && !toolsDisabled) noteRestoredQuestionUserInput(targetSessionId);
+          await onAccepted?.();
+        },
       }, groupAssistantTask ? 'group-assistant' : 'group'),
     prepareAttachments: botGroupAttachments.prepare,
     abortLane: async (sessionId, inputClientId) => {
@@ -27302,7 +27309,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
-    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, noteUserAnswer: noteRestoredQuestionUserInput,
   });
 
   explicitStopImpl = async (sessionId, options) => {

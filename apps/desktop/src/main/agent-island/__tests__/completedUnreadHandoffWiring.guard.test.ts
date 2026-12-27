@@ -25,13 +25,31 @@ describe('completed unread handoff wiring', () => {
     expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
   });
 
-  it('only reads the reply id on the ordinary send path and never throws or blocks it', () => {
+  it('clears a restored question on every input from the user and never throws or blocks it', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const helperStart = source.indexOf('function noteRestoredQuestionUserInput(sessionId: string): void {');
+    const helper = source.slice(helperStart, source.indexOf('\n}\n', helperStart));
+    expect(helperStart).toBeGreaterThan(0);
+    expect(helper.split('\n')[1]).toBe("  try { getAgentIslandService()?.noteUserInput(sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }");
     const start = source.indexOf('function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {');
     const body = source.slice(start, source.indexOf('\n}\n', start));
-    expect(start).toBeGreaterThan(0);
-    expect(body.split('\n')[1]).toBe("  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }");
-    expect(body.match(/noteAskUserFollowUp/g)).toHaveLength(1);
+    expect(body.split('\n')[1]).toBe('  noteRestoredQuestionUserInput(sessionId);');
     expect(body).toContain('const runner = activeStartupAutoResumeRunner;');
+    expect(source).toContain('noteAsyncQuestionReplyClientId, noteUserAnswer: noteRestoredQuestionUserInput,');
+    expect(source).toContain('if (!channelGuestInput && !toolsDisabled) noteRestoredQuestionUserInput(targetSessionId);');
+    expect(source.match(/noteRestoredQuestionUserInput\(/g)).toHaveLength(3);
+  });
+
+  it('clears on the owner\'s IM messages only, and rechecks after an async card settles', () => {
+    const runner = readFileSync(new URL('../../im/shared/turnRunner.ts', import.meta.url), 'utf8');
+    const first = runner.indexOf('afterTurnReserved: async () => {');
+    const retry = runner.indexOf('afterTurnReserved: async () => {', first + 1);
+    const owner = runner.indexOf('if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {', first);
+    expect(owner).toBeGreaterThan(first);
+    expect(owner).toBeLessThan(retry);
+    expect(runner.indexOf('getAgentIslandService()?.noteUserInput(rowId)')).toBeGreaterThan(owner);
+    expect(runner.match(/noteUserInput\(/g)).toHaveLength(1);
+    const broadcaster = readFileSync(new URL('../../messagePersistBroadcaster.ts', import.meta.url), 'utf8');
+    expect(broadcaster).toContain("if (updated && request.delivery === 'async') getAgentIslandService()?.noteAskUserQuestionSettled(sessionId);");
   });
 });

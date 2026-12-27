@@ -43,12 +43,13 @@ function harness() {
   };
   const build = vi.fn(async (params: { message: string }) => ({ ...params, text: params.message }));
   const noteAsyncQuestionReplyClientId = vi.fn();
+  const noteUserAnswer = vi.fn();
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    noteAsyncQuestionReplyClientId,
+    noteAsyncQuestionReplyClientId, noteUserAnswer,
   });
-  return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
+  return { coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -65,6 +66,17 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     'q1',
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
+  expect(h.noteUserAnswer).toHaveBeenCalledWith('task');
+});
+
+it('reports an accepted answer as user input of its task, and a refused one not at all', async () => {
+  const queued = harness();
+  await queued.run();
+  expect(queued.noteUserAnswer.mock.calls).toEqual([['task']]);
+  const refused = harness();
+  refused.coordinator.steerControlInput.mockImplementation(async () => 'rejected');
+  await expect(refused.run()).rejects.toThrow('Question answer was not accepted');
+  expect(refused.noteUserAnswer).not.toHaveBeenCalled();
 });
 
 it('enqueues an idle answer with stable identity and the task execution settings', async () => {

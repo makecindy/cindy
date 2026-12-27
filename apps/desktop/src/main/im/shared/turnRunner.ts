@@ -253,6 +253,7 @@ import {
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
+import { getAgentIslandService } from '../../agent-island/current.js';
 
 function askMultiExtras(req: InteractionRequest) {
   if (req.kind !== 'ask_user_question' || !needsAskMultiCard(req)) return undefined;
@@ -2438,6 +2439,9 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
+          if (resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {
+            try { getAgentIslandService()?.noteUserInput(rowId); } catch (err) { log.warn(`restored question reminder update failed: ${err instanceof Error ? err.message : String(err)}`); }
+          }
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
