@@ -136,7 +136,7 @@ export class VoiceConversationService {
       assertSession?(sessionId: string, allowProviderShare?: boolean): Promise<void>;
       models(): VoiceConversationModel[];
       createDialogue?(
-        selection: VoiceConversationStart & { allowProviderShare?: boolean },
+        selection: VoiceConversationStart & { allowProviderShare?: boolean; allowRemoteCompanionModel?: boolean },
         emit: (record: import('@cindy/maker-core').VoiceCallRecord) => void,
         nativeResult?: (taskId: string, text: string) => void,
         nativeProgress?: (
@@ -361,7 +361,7 @@ export class VoiceConversationService {
       await this.assertTarget(selection.botId, selection.sessionId, allowProviderShare);
       assertCurrent();
       call.dialogue = this.deps.createDialogue?.(
-        { ...selection, allowProviderShare },
+        { ...selection, allowProviderShare, allowRemoteCompanionModel: typeof sender === 'number' },
         (record) => {
           if (this.call === call && this.deps.owner() === owner)
             this.deps.emit(sender, { callId: id, event: { type: 'call-record', record } });

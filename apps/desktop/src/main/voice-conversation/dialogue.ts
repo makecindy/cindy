@@ -1,3 +1,4 @@
+import type { canUseRemoteCompanionModel } from './remoteCompanionModel.js';
 import path from 'node:path';
 import {
   VoiceCallContext,
@@ -41,6 +42,7 @@ import {
   isVoiceCompanionBindingValid,
   isVoiceSessionBindingValid,
   readVoiceCompanionBinding,
+  type RemoteCompanionRoute,
   readVoiceCompanionRoute,
   readVoiceSessionRoute,
 } from './semanticExit.js';
@@ -72,6 +74,7 @@ const log = createLogger('voice-conversation');
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
 const CHAT_SYNC_DEBOUNCE_MS = 150;
+const REMOTE_MODEL_PROBE_TIMEOUT_MS = 8_000;
 const LIVE_CONTEXT_READ_TIMEOUT_MS = 1_500;
 const ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS = 5_000;
 const PROGRESS_INITIAL_DELAY_MS = 18_000;
@@ -415,6 +418,7 @@ export class CompanionCallDialogue {
   private unsubscribeBroadcast: (() => void) | undefined;
   private unsubscribeActivity: (() => void) | undefined;
   private ended = false;
+  private remoteRoute?: RemoteCompanionRoute;
   private clearBoundary: number | null = null;
   private polling = false;
   private knownInputs = new Map<string, string>();
@@ -439,6 +443,8 @@ export class CompanionCallDialogue {
       sessionId: string;
       mode?: 'speech' | 'realtime';
       allowProviderShare?: boolean;
+      allowRemoteCompanionModel?: boolean;
+      probeRemoteModel?: typeof canUseRemoteCompanionModel;
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
@@ -461,6 +467,13 @@ export class CompanionCallDialogue {
 
   private async hasValidTargetBinding(): Promise<boolean> {
     if (this.input.botId) {
+      if (this.remoteRoute) {
+        const latest = await readVoiceCompanionBinding(this.input.botId, this.input.sessionId, true);
+        return !!latest && latest !== 'realtime-only' && 'agentDeviceId' in latest &&
+          latest.agentDeviceId === this.remoteRoute.agentDeviceId &&
+          latest.providerId === this.remoteRoute.providerId &&
+          latest.agentKind === this.remoteRoute.agentKind && latest.model === this.remoteRoute.model;
+      }
       if (typeof isVoiceCompanionBindingValid === 'function') {
         return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
       }
@@ -688,9 +701,22 @@ export class CompanionCallDialogue {
     const isCompanion = Boolean(this.input.botId);
     if (!this.db) throw new Error('call_model_unavailable');
     if (this.input.botId) {
-      const binding = await readVoiceCompanionBinding(this.input.botId, this.input.sessionId);
+      const binding = await readVoiceCompanionBinding(
+        this.input.botId, this.input.sessionId,
+        this.input.mode === 'realtime' && this.input.allowRemoteCompanionModel === true,
+      );
       this.assertActive();
       if (!binding) throw new Error('call_model_unavailable');
+      if (binding !== 'realtime-only' && 'agentDeviceId' in binding) {
+        if (!this.input.probeRemoteModel) throw new Error('call_model_unavailable');
+        this.remoteRoute = binding;
+        const ready = await withReadTimeout(
+          this.input.probeRemoteModel(binding, this.assertActive), REMOTE_MODEL_PROBE_TIMEOUT_MS,
+        ).catch(() => false);
+        this.assertActive();
+        if (ready !== true || !(await this.hasValidTargetBinding())) throw new Error('call_model_unavailable');
+        this.assertActive();
+      }
       if (binding === 'realtime-only' && this.input.mode !== 'realtime') {
         throw new CompanionSpeechUnsupportedError();
       }

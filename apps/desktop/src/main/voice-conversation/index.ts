@@ -285,6 +285,7 @@ export function registerVoiceConversationIpc(deps: {
     createDialogue: (selection, emit, nativeResult, nativeProgress, locale, nativeChatSync) =>
       new CompanionCallDialogue({
         ...selection,
+        probeRemoteModel: (deps.getRemoteTransport?.() ?? configuredRemoteVoiceTransport)?.probeRemoteModel,
         emit,
         nativeResult,
         nativeProgress,

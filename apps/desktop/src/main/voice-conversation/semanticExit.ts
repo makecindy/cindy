@@ -1,3 +1,4 @@
+import { isScopedPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { VoiceExitDecision } from '../../shared/voiceConversation.js';
 import type { AgentKind } from '@cindy/maker-core';
@@ -14,6 +15,7 @@ import {
 const log = createLogger('voice-conversation');
 const TIMEOUT_MS = 2_000;
 type Route = { providerId: string; agentKind: AgentKind; model: string };
+export type RemoteCompanionRoute = Route & { agentDeviceId: string };
 export type VoiceExitClassification = {
   callId: string;
   botId?: string;
@@ -40,6 +42,7 @@ type CompanionBindingRow = {
   agentKind: string | null;
   model: string | null;
   source: string;
+  status: string;
   remoteHostId: string | null;
   agentDeviceId: string | null;
   hiddenAt: number | null;
@@ -99,7 +102,7 @@ async function readVoiceCompanionBindingRow(
   sessionId: string,
 ): Promise<CompanionBindingRow | null> {
   const row = await getDbClient().queryOne<CompanionBindingRow>(
-    `SELECT s.provider_id AS providerId, s.agent_kind AS agentKind, s.model, s.source,
+    `SELECT s.provider_id AS providerId, s.agent_kind AS agentKind, s.model, s.source, s.status,
         s.remote_host_id AS remoteHostId, s.agent_device_id AS agentDeviceId,
         p.hidden_at AS hiddenAt, p.status AS botStatus, l.role, l.archived_at AS archivedAt
       FROM bot_session_links AS l
@@ -117,7 +120,7 @@ async function readVoiceCompanionBindingRow(
     row.botStatus === 'deleting' ||
     row.source !== 'bot' ||
     row.remoteHostId ||
-    row.agentDeviceId
+    (row.agentDeviceId && (isProviderShareAgentDeviceId(row.agentDeviceId) || isScopedPeer(row.agentDeviceId)))
   )
     return null;
   return row;
@@ -126,10 +129,12 @@ async function readVoiceCompanionBindingRow(
 export async function readVoiceCompanionBinding(
   botId: string,
   sessionId: string,
-): Promise<Route | 'realtime-only' | null> {
+  allowRemoteModel = false,
+): Promise<Route | RemoteCompanionRoute | 'realtime-only' | null> {
   const row = await readVoiceCompanionBindingRow(botId, sessionId);
   const providerId = row?.providerId?.trim();
   if (!row || !providerId) return null;
+  if (row.agentDeviceId && (!allowRemoteModel || row.status !== 'active' || row.agentKind === 'acp')) return null;
   if (row.agentKind === 'acp') return 'realtime-only';
   const model = row.model?.trim();
   const agentKind =
@@ -138,7 +143,10 @@ export async function readVoiceCompanionBinding(
       : row.agentKind === 'codex' || row.agentKind === 'pi'
         ? row.agentKind
         : null;
-  return model && agentKind ? { providerId, model, agentKind } : null;
+  if (!model || !agentKind) return null;
+  return row.agentDeviceId
+    ? { providerId, model, agentKind, agentDeviceId: row.agentDeviceId }
+    : { providerId, model, agentKind };
 }
 
 export async function isVoiceCompanionBindingValid(

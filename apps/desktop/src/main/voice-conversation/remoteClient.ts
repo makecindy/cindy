@@ -1,3 +1,4 @@
+import type { canUseRemoteCompanionModel } from './remoteCompanionModel.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_MAX_BYTES,
@@ -33,6 +34,7 @@ const MAX_SPEECH_STREAMS = 64;
 const MAX_SPEECH_STREAM_BYTES = 4 * 1024 * 1024;
 
 export type DesktopRemoteVoiceTransport = {
+  probeRemoteModel?: typeof canUseRemoteCompanionModel;
   invoke(
     deviceId: string,
     channel: string,

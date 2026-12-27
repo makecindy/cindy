@@ -1745,6 +1745,7 @@ import {
 } from './scheduler-host/index.desktop.js';
 import { createSchedulerStartupRetry } from './scheduler-host/scheduler-startup-lifecycle.js';
 import { voiceCallCoordinator } from './voice-conversation/callCoordinator.js';
+import { canUseRemoteCompanionModel } from './voice-conversation/remoteCompanionModel.js';
 import { configureDesktopRemoteVoiceTransport } from './voice-conversation/index.js';
 import { hasVoiceConversationLease } from './voice-conversation/lease.js';
 import {
@@ -3635,6 +3636,7 @@ voiceCallCoordinator.configure({
 });
 
 configureDesktopRemoteVoiceTransport({
+  probeRemoteModel: canUseRemoteCompanionModel,
   invoke: (deviceId, channel, args) =>
     remoteInvoke(deviceId, channel, args, { noResultCache: true, diagnosticSource: 'main' }),
   subscribeEvent: onRemoteVoiceCallEvent,

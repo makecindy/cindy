@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { messages, sessions } from '../../localDb/schema.js';
 import type { VoiceCallLiveSessionState } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
@@ -30,6 +30,8 @@ const h = vi.hoisted(() => ({
   windowSend: vi.fn(),
   warn: vi.fn(),
   generate: vi.fn(),
+  devices: vi.fn(),
+  invoke: vi.fn(),
   dispatch: vi.fn(),
   dispatchWithReceipt: null as ((input: VoiceTaskDispatchInput) => Promise<VoiceTaskDispatchResult>) | null,
   liveState: null as VoiceCallLiveSessionState | null,
@@ -115,6 +117,9 @@ vi.mock('../../device-link/broadcast-tap.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   requestExplicitUtilityText: h.generate,
 }));
+vi.mock('../../device-link/ipc.js', () => ({ defaultDeps: () => ({}), handleListDevices: h.devices }));
+vi.mock('../../device-link/index.js', () => ({ remoteBackgroundInvoke: h.invoke }));
+vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 vi.mock('../semanticExit.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../semanticExit.js')>(),
   readVoiceCompanionRoute: async () => h.route,
@@ -149,6 +154,7 @@ vi.mock('../taskBridge.js', () => ({
   readVoiceCallUserMemory: async () => 'Call user Dash and reply in Chinese',
   readVoiceCallUserName: () => 'Dash',
 }));
+import { canUseRemoteCompanionModel } from '../remoteCompanionModel.js';
 import { CompanionCallDialogue, CompanionSpeechUnsupportedError, classifyVoiceTaskErrorRow } from '../dialogue.js';
 import * as messageStore from '../../localDb/ipc/messages.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
@@ -287,6 +293,86 @@ async function start() {
   await call.start();
   return call;
 }
+describe('desktop realtime companion with a model on another computer', () => {
+  const device = {
+    deviceId: 'computer-b', online: true, platform: 'darwin', isSelf: false,
+    remoteControlEnabled: true, controlEnabled: true,
+  };
+  const dial = async (mode: 'realtime' | 'speech' = 'realtime', allowRemoteCompanionModel = true) => {
+    const call = new CompanionCallDialogue({
+      callId: 'call', botId: 'bot', sessionId: 'main', emit: h.emit, mode, allowRemoteCompanionModel,
+      probeRemoteModel: canUseRemoteCompanionModel,
+    });
+    calls.push(call);
+    await call.start();
+    return call;
+  };
+  beforeEach(() => {
+    h.sqlite!.exec(`UPDATE sessions SET agent_device_id = 'computer-b', agent_kind = 'claude-code',
+      provider_id = 'anthropic', model = 'sonnet'`);
+    h.devices.mockResolvedValue({ accountDirectory: true, devices: [device] });
+    h.invoke.mockResolvedValue(catalog);
+  });
+  const catalog = { ok: true, result: { providers: [{
+      id: 'anthropic', name: 'Claude', connected: true, agents: ['claude-code'],
+      remoteInvocationEnabled: true, models: { 'claude-code': [{ id: 'sonnet' }] },
+    }] } };
+
+  it('checks the exact provider on the owning computer and delegates to the canonical task', async () => {
+    const call = await dial();
+    expect(h.invoke).toHaveBeenCalledWith('computer-b', 'maker:provider:list', expect.any(Array),
+      expect.objectContaining({ liveProviderMetadata: true }));
+    const receipt = await call.nativeHandoffWithReceipt('turn', '', 'check the report', 'queue');
+    expect(receipt.accepted).toBe(true);
+    const payload = h.dispatch.mock.calls[0]![0];
+    expect(payload.targetSessionId).toBe('main');
+    await payload.authorizationGuard.validate();
+    h.sqlite!.exec("UPDATE sessions SET agent_device_id = 'computer-c'");
+    await expect(payload.authorizationGuard.validate()).rejects.toThrow('call_binding_changed');
+    expect(h.invoke).toHaveBeenCalledOnce();
+    expect(h.generate).not.toHaveBeenCalled();
+  });
+
+  it.each([[], [{ ...device, online: false }], [{ ...device, controlEnabled: false }], [{ ...device, isSelf: true }]])(
+    'rejects unavailable account devices before reading their providers %j', async (...entries) => {
+      h.devices.mockResolvedValue({ accountDirectory: true, devices: entries });
+      await expect(dial()).rejects.toThrow('call_model_unavailable');
+      expect(h.invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ accountDirectory: false }, { stale: true }, { partial: true }])(
+    'requires a current account directory %j', async (flags) => {
+      h.devices.mockResolvedValue({ accountDirectory: true, devices: [device], ...flags });
+      await expect(dial()).rejects.toThrow('call_model_unavailable');
+      expect(h.invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rechecks the binding after the live provider lookup', async () => {
+    h.invoke.mockImplementationOnce(async () => {
+      h.sqlite!.exec("UPDATE sessions SET agent_device_id = NULL");
+      return catalog;
+    });
+    await expect(dial()).rejects.toThrow('call_model_unavailable');
+    expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unadvertised model before saving a call', async () => {
+    h.sqlite!.exec("UPDATE sessions SET model = 'missing'");
+    await expect(dial()).rejects.toThrow('call_model_unavailable');
+    expect(h.invoke).toHaveBeenCalledOnce();
+    expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  it('keeps speech, remote controllers and provider shares outside this route', async () => {
+    await expect(dial('speech')).rejects.toThrow('call_model_unavailable');
+    await expect(dial('realtime', false)).rejects.toThrow('call_model_unavailable');
+    h.sqlite!.exec("UPDATE sessions SET agent_device_id = 'share:received'");
+    await expect(dial()).rejects.toThrow('call_model_unavailable');
+    expect(h.devices).not.toHaveBeenCalled();
+  });
+});
 it('persists one UI-only record and uses the selected route with read-only context', async () => {
   const call = await start();
   expect(await call.submit('input', 'Hi', false)).toBe(true);
