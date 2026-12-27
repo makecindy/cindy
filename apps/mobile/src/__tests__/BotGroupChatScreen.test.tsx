@@ -6,6 +6,8 @@ import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type BotGroupRemoteChatData, type ChatMaskState } from '@cindy/maker-shared/botGroupChat';
 import { CHAT_LOAD_MAX_BACKFILL_PAGES, chatGroupView, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
+import { enqueueChatShare, settleChatOutbox } from '@/chat/chatOutbox';
+import { createDurableOutbox } from '@/session/durableOutbox';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { clearDeviceAccessRevoked, markDeviceAccessRevoked } from '@/device-link/accessRevoked';
@@ -5520,6 +5522,46 @@ describe('mobile group threads', () => {
     await click('botGroup.thread.shared.reply');
     expect(h.replace).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', messageId: 'my-share' } });
     expect(all('botGroup.row.reply')).toHaveLength(1);
+  });
+
+  const shareOutbox = async () => {
+    const store = createDurableOutbox({ getAllKeys: async () => [], getItem: async () => null, setItem: vi.fn(), removeItem: vi.fn() });
+    await store.activate('me'); h.chat.server = true;
+    return store;
+  };
+
+  it('keeps an existing reply mounted while it is shared to the group', async () => {
+    const store = await shareOutbox();
+    const reply = message('reply', 2, { threadRootId: rootId, isSelf: false, content: 'Old reply' });
+    const data = threadGroup({ messages: [rootMessage(), reply] });
+    h.chat.shareToMain = (id: string) => enqueueChatShare(store, 'me', data.id, data.messages.find(m => m.id === id)!);
+    await render(data, 'ready', rootId, '');
+    const row = byId('botGroup.row.reply'), original = byId('botGroup.row.' + rootId);
+    expect(row?.textContent).toContain(reply.content);
+    const checkRows = async () => {
+      h.chat.pending = store.getSnapshot(); await render(data, 'ready', rootId, '');
+      expect(byId('botGroup.row.reply')).toBe(row);
+      expect(byId('botGroup.row.' + rootId)).toBe(original);
+    };
+    await openTopicMenu('reply'); await click('botGroup.thread.context.reply.action.share');
+    const share = store.getSnapshot()[0]!; expect(share?.chat?.messageId).toBe(reply.id);
+    await checkRows();
+    await store.update(share, { chat: { ...share.chat!, shareToMain: { state: 'sent', messageId: 'my-share' } } });
+    await checkRows();
+    await settleChatOutbox(store, data.id, new Set([reply.id]), new Set([reply.id]));
+    expect(store.getSnapshot()).toHaveLength(0); await checkRows();
+  });
+
+  it('keeps a restored share row mounted when its source reply loads', async () => {
+    const store = await shareOutbox();
+    const reply = message('reply', 2, { threadRootId: rootId, isSelf: false, content: 'Old reply' });
+    const data = threadGroup({ messages: [rootMessage()] });
+    await enqueueChatShare(store, 'me', data.id, reply);
+    h.chat.pending = store.getSnapshot(); await render(data, 'ready', rootId, '');
+    const row = byId('botGroup.row.local:thread-share:reply');
+    expect(row?.textContent).toContain(reply.content);
+    await render({ ...data, messages: [rootMessage(), reply] }, 'ready', rootId, '');
+    expect(byId('botGroup.row.reply')).toBe(row);
   });
 
   describe('first thread entry position', () => {

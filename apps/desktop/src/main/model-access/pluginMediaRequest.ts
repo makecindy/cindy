@@ -217,7 +217,9 @@ export function createPluginMediaRequester(deps: Dependencies) {
         if (!body || (Object.hasOwn(body, 'model') && body.model !== model)) {
           return failure('INVALID_INPUT', '请求体无效或模型字段与指定模型不一致');
         }
-        const modelBody = modelPath ? withField(body, modelPath, model) : body;
+        const modelBody = modelPath
+          ? withField(body, modelPath, model)
+          : Object.fromEntries(Object.entries(body).filter(([field]) => field !== 'model'));
         if (!modelBody) return failure('INVALID_INPUT', '请求体中的模型与指定模型不一致');
         if (operation === 'audio.transcribe') {
           wireBody = await audioForm(modelBody, request.audioHash, context);

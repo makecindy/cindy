@@ -87,7 +87,7 @@ export interface BotSettingsOpsDeps {
       getChannelSettings(): unknown;
       setCompanion(botId: string | null): Promise<unknown>;
       unbind(): Promise<unknown>;
-      cancelAuthorization(): void;
+      cancelAuthorization(): Promise<unknown>;
     } | null>;
     x: {
       summary(): Promise<{ available: boolean; visible?: boolean; enabled: boolean; connected: boolean; companionBotId: string | null }>;
@@ -396,7 +396,7 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
     },
     'channels.wechat.cancelAuthorization': async call => {
       botOf(call);
-      (await wechatOf(deps)).cancelAuthorization();
+      await (await wechatOf(deps)).cancelAuthorization();
       return null;
     },
     'channels.x.get': async call => {
