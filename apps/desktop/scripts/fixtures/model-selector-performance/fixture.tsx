@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { ModelSelector } from '../../../src/renderer/components/new-chat/ModelSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '../../../src/renderer/components/new-chat/modelFieldWidth';
 import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { addModelFavorite } from '../../../src/renderer/state/modelFavorites';
 import { agentDeviceFavoriteSource } from '@cindy/device-link';
@@ -139,9 +140,12 @@ void mountPage({
   },
   render: ctx => {
     if (ctx.case === 'opening-click') return <OpeningClickFixture />;
-    if (ctx.data.compactionSwitch) return <CompactionSwitchFixture />; const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long'); return <main className="flex h-screen items-end justify-end p-8">
-    <div data-perf-trigger>
-      <ModelSelector purpose="chat" modelId={ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0'} currentProviderId="openai"
+    if (ctx.data.compactionSwitch) return <CompactionSwitchFixture />;
+    const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long');
+    const modelId = ctx.data.openAll ? '' : ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0';
+    return <main className="flex h-screen items-end justify-end p-8">
+    <div data-perf-trigger className={ctx.data.readable ? MODEL_FIELD_MIN_WIDTH_CLASS : undefined}>
+      <ModelSelector purpose="chat" modelId={modelId} currentProviderId="openai"
         vendorKey={ctx.data.offlineFavorites ? 'codex' : undefined}
         effort="medium" onModelChange={() => {}} onEffortChange={() => {}}
         useMorphPopover={!ctx.data.readable}
