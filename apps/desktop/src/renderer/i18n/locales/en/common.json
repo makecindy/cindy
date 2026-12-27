@@ -3438,7 +3438,9 @@
         "downloadingTooltip": "Downloading in the background — restart from the main window when ready",
         "downloadingTooltipVersion": "Downloading {{version}} in the background — restart from the main window when ready",
         "readyTooltip": "Update is ready — restart from the main window to apply",
-        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply"
+        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply",
+        "downloadingProgressLabel": "Update download",
+        "downloadingProgressLabelVersion": "Downloading version {{version}}"
       },
       "hostVersionLabel": "{{name}} version (background service)",
       "hostHarnessUpdateUnavailable": "The Cindy background service manages engine updates. Updating from the desktop client is unavailable in this version.",
@@ -3649,6 +3651,7 @@
         "legacyImagesClearConfirmButton": "Clear image cache",
         "legacyImagesCleared": "Image cache cleaned up",
         "legacyImagesClearFailed": "Could not clean up the image cache. Try again.",
+        "legacyImagesClearUnavailable": "Image cache cleanup is temporarily unavailable.",
         "chatAttachmentsLabel": "Message attachment cache directory",
         "chatAttachmentsDescription": "Some attachments you send are stored here. Cindy does not scan or clean this directory automatically. Deleting files may make attachments in message history unavailable.",
         "chatAttachmentsOpenButton": "Open directory",
@@ -14870,7 +14873,13 @@
       "confirmAria": "Restart and apply the update; eligible conversation sessions will continue automatically, while background work will be stopped",
       "cancelAria": "Cancel update",
       "dismiss": "Later",
-      "dismissAria": "Dismiss update banner for now"
+      "dismissAria": "Dismiss update banner for now",
+      "downloadingTitle": "Downloading version {{version}}",
+      "downloadingTitleNoVersion": "Downloading update",
+      "downloadingSubtitle": "Restart to update when the download finishes",
+      "downloadingLabel": "Download progress",
+      "downloadingTooltip": "Downloading update",
+      "downloadingTooltipVersion": "Downloading update {{version}}"
     },
     "notice": {
       "title": "What's New",
@@ -15012,6 +15021,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "View release notes",
       "reopenUpdateBanner": "Update ready — click to review",
+      "reopenDownloadingBanner": "Update downloading — click to review",
       "downloadMobile": "Download Cindy Mobile"
     },
     "accountSwitcher": {
@@ -26197,6 +26207,8 @@
       "firstMessageSent": "The first message was sent to Lead.",
       "recheckTeam": "Review your team settings before sending on the new computer.",
       "recheckMember": "Check this member’s settings for the new computer.",
+      "recheckLeadProject": "The project changed. Review the team’s worktree settings before sending.",
+      "recheckLeadProjectMember": "The Lead project changed. Check this member’s worktree settings.",
       "teamCount_one": "Team · {{count}} member",
       "teamCount_other": "Team · {{count}} members"
     },

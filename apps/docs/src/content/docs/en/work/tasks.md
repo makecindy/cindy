@@ -194,6 +194,10 @@ Only enabled plugins with permission to open that file type appear. If the selec
 
 After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.
 
+## Merge queued messages
+
+In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.

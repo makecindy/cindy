@@ -3400,7 +3400,9 @@
         "downloadingTooltip": "새 버전을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
         "downloadingTooltipVersion": "새 버전 {{version}}을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
         "readyTooltip": "업데이트가 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
-        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다"
+        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
+        "downloadingProgressLabel": "업데이트 다운로드",
+        "downloadingProgressLabelVersion": "버전 {{version}} 다운로드 중"
       },
       "hostVersionLabel": "백그라운드 서비스의 {{name}} 버전",
       "hostHarnessUpdateUnavailable": "Cindy 백그라운드 서비스가 엔진을 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
@@ -3611,6 +3613,7 @@
         "legacyImagesClearConfirmButton": "이미지 캐시 정리",
         "legacyImagesCleared": "이미지 캐시를 정리했습니다",
         "legacyImagesClearFailed": "이미지 캐시를 정리할 수 없습니다. 다시 시도해 주세요.",
+        "legacyImagesClearUnavailable": "이미지 캐시 정리는 일시적으로 사용할 수 없습니다.",
         "chatAttachmentsLabel": "메시지 첨부 파일 캐시 디렉터리",
         "chatAttachmentsDescription": "전송하는 일부 첨부 파일은 여기에 저장됩니다. Cindy는 이 디렉터리를 자동으로 검사하거나 정리하지 않습니다. 파일을 삭제하면 메시지 기록의 첨부 파일을 열 수 없게 될 수 있습니다.",
         "chatAttachmentsOpenButton": "디렉터리 열기",
@@ -14771,7 +14774,13 @@
       "confirmAria": "다시 시작하여 업데이트 적용; 재개 조건을 충족하는 대화 작업은 자동으로 이어지지만 백그라운드 작업은 중단됩니다",
       "cancelAria": "업데이트 취소",
       "dismiss": "나중에",
-      "dismissAria": "업데이트 알림 일시 숨김"
+      "dismissAria": "업데이트 알림 일시 숨김",
+      "downloadingTitle": "버전 {{version}} 다운로드 중",
+      "downloadingTitleNoVersion": "업데이트 다운로드 중",
+      "downloadingSubtitle": "다운로드가 완료되면 재시작하여 업데이트할 수 있습니다",
+      "downloadingLabel": "다운로드 진행 상황",
+      "downloadingTooltip": "업데이트 다운로드 중",
+      "downloadingTooltipVersion": "업데이트 {{version}} 다운로드 중"
     },
     "notice": {
       "title": "업데이트 소식",
@@ -14912,6 +14921,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "릴리스 노트 보기",
       "reopenUpdateBanner": "업데이트 준비됨 — 클릭하여 확인",
+      "reopenDownloadingBanner": "업데이트 다운로드 중 — 클릭하여 확인",
       "downloadMobile": "Cindy 모바일 다운로드"
     },
     "accountSwitcher": {
@@ -26020,6 +26030,8 @@
       "createTogether": "첫 메시지를 보내면 작업과 팀이 함께 생성됩니다",
       "recheckTeam": "새 컴퓨터에서 보내기 전에 팀 설정을 확인하세요.",
       "recheckMember": "새 컴퓨터에서 이 멤버의 설정을 확인하세요.",
+      "recheckLeadProject": "프로젝트가 변경되었습니다. 보내기 전에 팀의 worktree 설정을 확인하세요.",
+      "recheckLeadProjectMember": "Lead 프로젝트가 변경되었습니다. 이 멤버의 worktree 설정을 확인하세요.",
       "teamCount_other": "팀 · {{count}}명",
       "members": "팀 멤버: {{names}}",
       "sendAndEnable": "보내고 협업 시작",

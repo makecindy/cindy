@@ -3400,7 +3400,9 @@
         "downloadingTooltip": "新版本正在后台下载，完成后可在主界面重启更新",
         "downloadingTooltipVersion": "新版本 {{version}} 正在后台下载，完成后可在主界面重启更新",
         "readyTooltip": "新版本已就绪，可在主界面重启以应用更新",
-        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新"
+        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新",
+        "downloadingProgressLabel": "更新下载进度",
+        "downloadingProgressLabelVersion": "正在下载新版本 {{version}}"
       },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，本版本暂不支持从窗口更新。",
@@ -3611,6 +3613,7 @@
         "legacyImagesClearConfirmButton": "清理图片缓存",
         "legacyImagesCleared": "图片缓存已清理",
         "legacyImagesClearFailed": "无法清理图片缓存，请重试",
+        "legacyImagesClearUnavailable": "清理图片缓存暂不可用",
         "chatAttachmentsLabel": "消息附件缓存目录",
         "chatAttachmentsDescription": "发送的部分附件会保存在这里。Cindy 不会自动扫描或清理此目录；删除文件后，历史消息中的附件可能无法打开。",
         "chatAttachmentsOpenButton": "打开目录",
@@ -14771,7 +14774,13 @@
       "confirmAria": "重启并应用更新；符合条件的对话任务会在重启后自动继续，后台工作会被中止",
       "cancelAria": "取消更新",
       "dismiss": "稍后再说",
-      "dismissAria": "关闭更新提示，稍后再决定"
+      "dismissAria": "关闭更新提示，稍后再决定",
+      "downloadingTitle": "正在下载新版本 {{version}}",
+      "downloadingTitleNoVersion": "正在下载新版本",
+      "downloadingSubtitle": "下载完成后可重启更新",
+      "downloadingLabel": "下载进度",
+      "downloadingTooltip": "正在下载更新",
+      "downloadingTooltipVersion": "正在下载更新 {{version}}"
     },
     "notice": {
       "title": "更新公告",
@@ -14912,6 +14921,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "查看更新说明",
       "reopenUpdateBanner": "有更新待重启，点击查看",
+      "reopenDownloadingBanner": "正在下载更新，点击查看",
       "downloadMobile": "下载 Cindy 移动端"
     },
     "accountSwitcher": {
@@ -26020,6 +26030,8 @@
       "createTogether": "发送第一条消息后，会创建任务和团队。",
       "recheckTeam": "任务所在电脑已更换，请检查团队成员的设置。",
       "recheckMember": "请在任务所在电脑上检查这位成员的设置。",
+      "recheckLeadProject": "任务项目已更换，请先检查团队成员的 worktree 设置。",
+      "recheckLeadProjectMember": "Lead 项目已更换，请检查这位成员的 worktree 设置。",
       "teamCount_other": "团队 · {{count}} 人",
       "members": "已配置成员：{{names}}",
       "sendAndEnable": "发送并开启协同",
