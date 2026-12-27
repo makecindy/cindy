@@ -20,6 +20,7 @@ export interface WebContentsEventSource {
   off?(event: any, listener: (...args: any[]) => void): unknown;
   listeners?(event: any): ReadonlyArray<unknown>;
   rawListeners?(event: any): ReadonlyArray<unknown>;
+  isDestroyed?(): boolean;
 }
 
 export interface WebContentsSubscribeOptions {
@@ -95,27 +96,74 @@ function reportSubscriberError(
   }
 }
 
-export function onWebContentsEvent(
-  source: WebContentsEventSource | null | undefined,
-  event: WebContentsHubEventName,
-  listener: WebContentsEventListener,
-  options?: WebContentsSubscribeOptions,
-): () => void {
-  if (!source || typeof source.on !== 'function') {
-    return () => {};
+function isSourceDestroyed(source: Partial<WebContentsEventSource> | null | undefined): boolean {
+  if (!source || typeof source.isDestroyed !== 'function') return false;
+  try {
+    return source.isDestroyed() === true;
+  } catch {
+    return true;
   }
+}
 
-  let events = channelsBySource.get(source);
-  let entry = events?.get(event);
+function teardownSourceChannels(
+  source: WebContentsEventSource,
+  events: Map<WebContentsHubEventName, WebContentsChannelEntry>,
+): void {
+  if (channelsBySource.get(source) === events) {
+    channelsBySource.delete(source);
+  }
+  const entries = [...events.entries()];
+  events.clear();
+  for (const [channelEvent, channelEntry] of entries) {
+    for (const sub of channelEntry.subscriptions) {
+      sub.disposed = true;
+    }
+    channelEntry.subscriptions.clear();
+    detachNativeListener(source, channelEvent, channelEntry.dispatch);
+  }
+}
 
+function detachChannelIfUnused(
+  source: WebContentsEventSource,
+  events: Map<WebContentsHubEventName, WebContentsChannelEntry>,
+  event: WebContentsHubEventName,
+  channel: WebContentsChannelEntry,
+): void {
+  if (channel.subscriptions.size > 0 || events.get(event) !== channel) return;
+  if (event === 'destroyed' && events.size > 1) return;
+  events.delete(event);
+  detachNativeListener(source, event, channel.dispatch);
+  if (event !== 'destroyed' && events.size === 1) {
+    const destroyedEntry = events.get('destroyed');
+    if (destroyedEntry && destroyedEntry.subscriptions.size === 0) {
+      events.delete('destroyed');
+      detachNativeListener(source, 'destroyed', destroyedEntry.dispatch);
+    }
+  }
+  if (events.size === 0 && channelsBySource.get(source) === events) {
+    channelsBySource.delete(source);
+  }
+}
+
+function ensureChannel(
+  source: WebContentsEventSource,
+  events: Map<WebContentsHubEventName, WebContentsChannelEntry>,
+  event: WebContentsHubEventName,
+): WebContentsChannelEntry {
+  let entry = events.get(event);
   if (entry && !isDispatchAttached(source, event, entry.dispatch)) {
-    events!.delete(event);
+    for (const sub of entry.subscriptions) {
+      sub.disposed = true;
+    }
+    entry.subscriptions.clear();
+    events.delete(event);
     entry = undefined;
   }
+  if (entry) return entry;
 
-  if (!entry) {
-    const subscriptions = new Set<WebContentsSubscription>();
-    const dispatch: WebContentsEventListener = (...args: unknown[]): void => {
+  const subscriptions = new Set<WebContentsSubscription>();
+  const dispatch: WebContentsEventListener = (...args: unknown[]): void => {
+    try {
       for (const sub of [...subscriptions]) {
         if (sub.disposed) continue;
         try {
@@ -124,14 +172,52 @@ export function onWebContentsEvent(
           reportSubscriberError(event, error, sub.onError);
         }
       }
-    };
-    source.on(event, dispatch);
-    if (!events) {
-      events = new Map();
+    } finally {
+      if (event === 'destroyed') {
+        teardownSourceChannels(source, events);
+      }
+    }
+  };
+  source.on(event, dispatch);
+  entry = { dispatch, subscriptions };
+  events.set(event, entry);
+  return entry;
+}
+
+export function onWebContentsEvent(
+  source: WebContentsEventSource | null | undefined,
+  event: WebContentsHubEventName,
+  listener: WebContentsEventListener,
+  options?: WebContentsSubscribeOptions,
+): () => void {
+  if (!source || typeof source.on !== 'function' || isSourceDestroyed(source)) {
+    return () => {};
+  }
+
+  let events = channelsBySource.get(source);
+  const createdMap = !events;
+  if (!events) {
+    events = new Map();
+  }
+
+  let channel: WebContentsChannelEntry;
+  try {
+    channel = ensureChannel(source, events, event);
+    if (createdMap) {
       channelsBySource.set(source, events);
     }
-    entry = { dispatch, subscriptions };
-    events.set(event, entry);
+    if (event !== 'destroyed') {
+      ensureChannel(source, events, 'destroyed');
+    }
+  } catch (error) {
+    const existing = events.get(event);
+    if (existing) {
+      detachChannelIfUnused(source, events, event, existing);
+    }
+    if (events.size === 0 && channelsBySource.get(source) === events) {
+      channelsBySource.delete(source);
+    }
+    throw error;
   }
 
   const subscription: WebContentsSubscription = {
@@ -139,21 +225,14 @@ export function onWebContentsEvent(
     disposed: false,
     onError: options?.onError,
   };
-  entry.subscriptions.add(subscription);
+  channel.subscriptions.add(subscription);
 
-  const channel = entry;
-  const channelMap = events!;
+  const channelMap = events;
   return (): void => {
     if (subscription.disposed) return;
     subscription.disposed = true;
     channel.subscriptions.delete(subscription);
-    if (channel.subscriptions.size === 0 && channelMap.get(event) === channel) {
-      channelMap.delete(event);
-      if (channelMap.size === 0 && channelsBySource.get(source) === channelMap) {
-        channelsBySource.delete(source);
-      }
-      detachNativeListener(source, event, channel.dispatch);
-    }
+    detachChannelIfUnused(source, channelMap, event, channel);
   };
 }
 
@@ -173,7 +252,7 @@ export function onceWebContentsEvent(
 ): () => void {
   let dispose: () => void = () => {};
   let fired = false;
-  if (!source) return dispose;
+  if (!source || isSourceDestroyed(source)) return dispose;
   if (!supportsOn(source)) {
     if (typeof source.once !== 'function') return dispose;
     const invoke = (...args: unknown[]) => {
@@ -206,6 +285,9 @@ export function subscribeWebContentsEvents(
   source: WebContentsEventSource,
   ...bindings: [event: WebContentsHubEventName, listener: WebContentsEventListener, mode?: 'once'][]
 ): () => void {
+  if (!source || isSourceDestroyed(source)) {
+    return () => {};
+  }
   const disposers: Array<() => void> = [];
   const dispose = () => {
     for (const off of disposers.splice(0)) off();

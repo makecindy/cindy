@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
-import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
+import {
+  onceWebContentsEvent,
+  onWebContentsEvent,
+  subscribeWebContentsEvents,
+} from '../webContentsEventHubCore.js';
 
 describe('webContentsEventHubCore', () => {
   it('mounts at most one native listener per event for 15 subscribers without triggering MaxListenersExceededWarning', () => {
@@ -91,5 +95,122 @@ describe('webContentsEventHubCore', () => {
     expect(second).toHaveBeenCalledTimes(1);
     offSecond();
     expect(emitter.listenerCount('did-navigate')).toBe(0);
+  });
+
+  it('tears down all non-destroyed channels and persistent destroyed listeners when destroyed fires', () => {
+    const emitter = new EventEmitter();
+    const onNav = vi.fn();
+    const onGone = vi.fn();
+    const onStop = vi.fn();
+    const onDestroyed = vi.fn();
+    const onceDestroyed = vi.fn();
+
+    onWebContentsEvent(emitter, 'did-start-navigation', onNav);
+    onWebContentsEvent(emitter, 'render-process-gone', onGone);
+    onWebContentsEvent(emitter, 'did-stop-loading', onStop);
+    onWebContentsEvent(emitter, 'destroyed', onDestroyed);
+    onceWebContentsEvent(emitter, 'destroyed', onceDestroyed);
+
+    expect(emitter.listenerCount('destroyed')).toBe(1);
+    emitter.emit('destroyed');
+
+    expect(onDestroyed).toHaveBeenCalledTimes(1);
+    expect(onceDestroyed).toHaveBeenCalledTimes(1);
+    expect(emitter.eventNames()).toEqual([]);
+
+    emitter.emit('did-start-navigation');
+    emitter.emit('render-process-gone');
+    emitter.emit('did-stop-loading');
+    emitter.emit('destroyed');
+
+    expect(onNav).not.toHaveBeenCalled();
+    expect(onGone).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+    expect(onDestroyed).toHaveBeenCalledTimes(1);
+    expect(onceDestroyed).toHaveBeenCalledTimes(1);
+  });
+
+  it('detaches the shared destroyed teardown hook once all non-destroyed subscriptions are disposed', () => {
+    const emitter = new EventEmitter();
+    const onNav = vi.fn();
+    const onDestroyed = vi.fn();
+
+    const offNav = onWebContentsEvent(emitter, 'did-start-navigation', onNav);
+    expect(emitter.listenerCount('did-start-navigation')).toBe(1);
+    expect(emitter.listenerCount('destroyed')).toBe(1);
+
+    const offDestroyed = onceWebContentsEvent(emitter, 'destroyed', onDestroyed);
+    expect(emitter.listenerCount('destroyed')).toBe(1);
+
+    offDestroyed();
+    expect(emitter.listenerCount('destroyed')).toBe(1);
+
+    offNav();
+    expect(emitter.eventNames()).toEqual([]);
+
+    const onStillActive = vi.fn();
+    onWebContentsEvent(emitter, 'did-navigate', onStillActive);
+    emitter.emit('destroyed');
+    expect(onDestroyed).not.toHaveBeenCalled();
+    expect(emitter.eventNames()).toEqual([]);
+    emitter.emit('did-navigate');
+    expect(onStillActive).not.toHaveBeenCalled();
+  });
+
+  it('refuses to attach listeners to an already-destroyed WebContents source', () => {
+    const emitter = Object.assign(new EventEmitter(), {
+      isDestroyed: () => true,
+    });
+    const onSpy = vi.spyOn(emitter, 'on');
+    const onceOnly = {
+      isDestroyed: () => true,
+      once: vi.fn(),
+      removeListener: vi.fn(),
+    };
+
+    const offOn = onWebContentsEvent(emitter, 'render-process-gone', vi.fn());
+    const offOnce = onceWebContentsEvent(emitter, 'destroyed', vi.fn());
+    const offBatch = subscribeWebContentsEvents(
+      emitter,
+      ['did-start-navigation', vi.fn()],
+      ['destroyed', vi.fn(), 'once'],
+    );
+    const offOnceOnly = onceWebContentsEvent(onceOnly, 'destroyed', vi.fn());
+
+    expect(onSpy).not.toHaveBeenCalled();
+    expect(emitter.eventNames()).toEqual([]);
+    expect(onceOnly.once).not.toHaveBeenCalled();
+
+    offOn();
+    offOnce();
+    offBatch();
+    offOnceOnly();
+  });
+
+  it('still tears down every channel when a destroyed subscriber throws', () => {
+    const emitter = new EventEmitter();
+    const onError = vi.fn();
+    const siblingDestroyed = vi.fn();
+    const onNav = vi.fn();
+
+    onWebContentsEvent(emitter, 'did-start-navigation', onNav);
+    onWebContentsEvent(
+      emitter,
+      'destroyed',
+      () => {
+        throw new Error('destroyed boom');
+      },
+      { onError },
+    );
+    onWebContentsEvent(emitter, 'destroyed', siblingDestroyed);
+
+    emitter.emit('destroyed');
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(siblingDestroyed).toHaveBeenCalledTimes(1);
+    expect(emitter.eventNames()).toEqual([]);
+
+    emitter.emit('did-start-navigation');
+    expect(onNav).not.toHaveBeenCalled();
   });
 });

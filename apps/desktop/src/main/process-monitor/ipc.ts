@@ -1,5 +1,5 @@
 import type { ListLocalAgentProcesses } from './localWindowsAgent.js';
-import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { BrowserWindow, app, ipcMain, webContents, type WebContents } from 'electron';
 
 import {
@@ -73,6 +73,23 @@ export interface ProcessMonitorIpcOptions {
 }
 
 let registered = false;
+let resetRegisteredState: (() => void) | null = null;
+
+function isMainFrameCrossDocumentNavigation(
+  detailsOrEvent: unknown,
+  isInPlace?: unknown,
+  isMainFrame?: unknown,
+): boolean {
+  const details =
+    detailsOrEvent && typeof detailsOrEvent === 'object'
+      ? (detailsOrEvent as { isMainFrame?: unknown; isSameDocument?: unknown })
+      : null;
+  const mainFrame =
+    typeof details?.isMainFrame === 'boolean' ? details.isMainFrame : isMainFrame === true;
+  const sameDocument =
+    typeof details?.isSameDocument === 'boolean' ? details.isSameDocument : isInPlace === true;
+  return mainFrame && !sameDocument;
+}
 
 export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): void {
   if (registered) return;
@@ -145,9 +162,32 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     });
 
   const subscribers = new Set<WebContents>();
-  const destroyDisposers = new WeakMap<WebContents, () => void>();
+  const lifecycleDisposers = new WeakMap<WebContents, () => void>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let sampling = false;
+
+  function attachSubscriberLifecycle(wc: WebContents): () => void {
+    const drop = () => dropSubscriber(wc);
+    const disposers: Array<() => void> = [];
+    const disposeAll = () => {
+      for (const dispose of disposers.splice(0)) dispose();
+    };
+    try {
+      disposers.push(onceWebContentsEvent(wc, 'destroyed', drop));
+      disposers.push(onWebContentsEvent(wc, 'render-process-gone', drop));
+      disposers.push(
+        onWebContentsEvent(wc, 'did-start-navigation', (detailsOrEvent, _url, isInPlace, isMainFrame) => {
+          if (isMainFrameCrossDocumentNavigation(detailsOrEvent, isInPlace, isMainFrame)) {
+            drop();
+          }
+        }),
+      );
+    } catch (error) {
+      disposeAll();
+      throw error;
+    }
+    return disposeAll;
+  }
 
   function samplingAllowed(wc: WebContents): boolean {
     return !opts.allowsSampling || opts.allowsSampling(wc);
@@ -185,13 +225,23 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
 
   function dropSubscriber(wc: WebContents): void {
     subscribers.delete(wc);
-    destroyDisposers.get(wc)?.();
-    destroyDisposers.delete(wc);
+    lifecycleDisposers.get(wc)?.();
+    lifecycleDisposers.delete(wc);
     if (subscribers.size === 0 && timer) {
       clearInterval(timer);
       timer = null;
     }
   }
+
+  resetRegisteredState = () => {
+    for (const wc of [...subscribers]) {
+      dropSubscriber(wc);
+    }
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
 
   async function tick(): Promise<void> {
     if (sampling || !hasActiveSubscriber()) return;
@@ -211,13 +261,17 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
   ipcMain.handle(PROCESS_MONITOR_SUBSCRIBE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
     const wc = event.sender;
+    if (wc.isDestroyed()) {
+      dropSubscriber(wc);
+      return;
+    }
     if (!samplingAllowed(wc)) {
       log.info('process monitor subscription deferred while resource window is prewarmed', {
         source: 'resource-usage-window-prewarm',
       });
     }
     if (!subscribers.has(wc)) {
-      destroyDisposers.set(wc, onceWebContentsEvent(wc, 'destroyed', () => dropSubscriber(wc)));
+      lifecycleDisposers.set(wc, attachSubscriberLifecycle(wc));
       subscribers.add(wc);
     }
     if (!timer) {
@@ -281,6 +335,8 @@ function describeRendererProcessByPid(pid: number): string | null {
 }
 
 export function _resetProcessMonitorIpcForTests(): void {
+  resetRegisteredState?.();
+  resetRegisteredState = null;
   registered = false;
   ipcMain.removeHandler(PROCESS_MONITOR_SUBSCRIBE_CHANNEL);
   ipcMain.removeHandler(PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL);
