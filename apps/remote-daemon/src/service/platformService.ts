@@ -100,6 +100,7 @@ export function classifyWindowsTaskMigrationOutput(
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) return 'UNKNOWN';
   const record = observation as Record<string, unknown>;
   if (record.state === 'missing') return 'TASK_MISSING';
+  if (record.state === 'encodingFailed') return 'OUTPUT_ENCODING_FAILED';
   if (record.state === 'unexpected') return 'TASK_UNEXPECTED';
   if (record.state !== 'single' || typeof record.execute !== 'string' || typeof record.arguments !== 'string') {
     return 'UNKNOWN';
@@ -219,7 +220,6 @@ WantedBy=default.target
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
 if ($MigrateOnly) {
-  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   try {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
     if (!$task -or @($task.Actions).Count -ne 1) { Write-Output '{"state":"unexpected"}'; return }
@@ -228,6 +228,12 @@ if ($MigrateOnly) {
     $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
     if ($directNode -or $previousLauncher) {
       Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+    }
+    try {
+      [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    } catch {
+      Write-Output '{"state":"encodingFailed"}'
+      return
     }
     $currentExecute = [string]($current.Execute)
     $currentArguments = [string]($current.Arguments)

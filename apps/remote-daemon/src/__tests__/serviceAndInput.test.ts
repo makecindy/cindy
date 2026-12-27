@@ -338,8 +338,15 @@ describe('OS service manager & NativeInputBridge', () => {
       { execute: task.nodeExecutable, arguments: `${task.taskArg} `, migrated: false },
       { execute: task.previousLauncher, arguments: task.launcherArgs, migrated: true },
       { execute: task.launcher, arguments: task.launcherArgs, migrated: false },
+      { execute: task.nodeExecutable, arguments: task.taskArg, migrated: true, denyEncoding: true },
+      { execute: task.previousLauncher, arguments: task.launcherArgs, migrated: true, denyEncoding: true },
     ];
     for (const item of cases) {
+      if (item.denyEncoding) {
+        await fs.writeFile(spec.unitPath, spec.content.replace(
+          /\[Console\]::OutputEncoding = [^\r\n]+/, "throw 'encoding denied'",
+        ));
+      }
       const result = await promisify(execFile)('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
           function New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
@@ -362,7 +369,9 @@ describe('OS service manager & NativeInputBridge', () => {
         },
       });
       const lines = result.stdout.trim().split(/\r?\n/);
-      const expectedLines = [{ state: 'single', execute: item.execute, arguments: item.arguments }];
+      const expectedLines = item.denyEncoding
+        ? [{ state: 'encodingFailed' }]
+        : [{ state: 'single', execute: item.execute, arguments: item.arguments }];
       const observations = lines.filter(line => line.startsWith('{')).map(line => JSON.parse(line));
       expect(observations).toEqual(expectedLines);
       expect(lines.includes('UPDATED')).toBe(item.migrated);
@@ -429,6 +438,7 @@ describe('OS service manager & NativeInputBridge', () => {
     const rawCases: Array<[string, string]> = [
       ['', 'UNKNOWN'],
       ['not json\n', 'UNKNOWN'],
+      ['{"state":"encodingFailed"}\n', 'OUTPUT_ENCODING_FAILED'],
       ['constructor\n', 'UNKNOWN'],
       ['__proto__\n', 'UNKNOWN'],
       ['toString\n', 'UNKNOWN'],
