@@ -1683,11 +1683,49 @@ describe('AcpSession turns', () => {
     }
   });
 
+  it('keeps links to image files in negotiated reference directories only while still authorized', async () => {
+    const ref = resolve('ref');
+    const libraryRoot = resolve('library');
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {}, sessionCapabilities: { additionalDirectories: {}, resume: {} } },
+    });
+    const { session, events } = await open(agent, { cwd: resolve('project'), extraDirs: [ref, libraryRoot], libraryRoot });
+    const files = [
+      { type: 'file' as const, path: join(ref, 'logo.svg'), mimeType: 'text/plain' },
+      { type: 'file' as const, path: join(ref, 'clip.gif'), mimeType: 'image/gif' },
+    ];
+    try {
+      expect(agent.sent.find(m => m.method === 'session/new')?.params).toMatchObject({ additionalDirectories: [ref] });
+      await session.send({ type: 'user', content: [
+        ...files,
+        { type: 'file', path: join(libraryRoot, 'library.gif') },
+        { type: 'file', path: resolve('ref-other', 'other.svg') },
+      ] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(agent.prompts[0]!.params.prompt).toEqual(expect.arrayContaining([
+        { type: 'resource_link', uri: pathToFileURL(files[0]!.path).href, name: 'logo.svg', mimeType: 'text/plain' },
+        { type: 'resource_link', uri: pathToFileURL(files[1]!.path).href, name: 'clip.gif', mimeType: 'image/gif' },
+        { type: 'text', text: expect.stringContaining('library.gif') },
+        { type: 'text', text: expect.stringContaining('other.svg') },
+      ]));
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+      const next = resolve('next');
+      await session.setExtraDirs([next]);
+      await session.send({ type: 'user', content: [...files, { type: 'file', path: join(next, 'pending.gif') }] });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      expect(agent.prompts[1]!.params.prompt).not.toContainEqual(expect.objectContaining({ type: 'resource_link' }));
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
   it('recognizes external image files beyond the inline formats by extension or MIME type', async () => {
     const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: false } } });
     const { session } = await open(agent, { cwd: 'D:\\project' });
     const names = ['photo.bmp', 'photo.HEIC', 'photo.heif', 'photo.avif', 'photo.svg', 'photo.tif',
-      'photo.tiff', 'photo.ico', 'photo.tga', 'photo.apng', 'photo.jfif'];
+      'photo.tiff', 'photo.ico', 'photo.tga', 'photo.apng', 'photo.jfif', 'photo.jxl'];
     try {
       await session.send({
         type: 'user',

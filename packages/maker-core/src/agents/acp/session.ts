@@ -4347,8 +4347,10 @@ export class AcpSession {
         const declared = block.mimeType?.split(';', 1)[0]?.trim().toLowerCase();
         const mimeType = IMAGE_MIME_BY_EXTENSION[ext] ?? (declared?.startsWith('image/') ? declared : undefined);
         if (!this.initializeResult.agentCapabilities.promptCapabilities.image
-          && (mimeType || getFileVisualKind({ name: block.path }) === 'image' || ext === '.apng' || ext === '.jfif')
-          && !isAcpAttachmentPathInsideCwd(block.path, this.cwd)) {
+          && (mimeType || getFileVisualKind({ name: block.path }) === 'image' || ['.apng', '.jfif', '.jxl'].includes(ext))
+          && !isAcpAttachmentPathInsideCwd(block.path, this.cwd)
+          && !this.boundAdditionalDirs.some(dir =>
+            this.userReferenceDirs.includes(dir) && isAcpAttachmentPathInsideCwd(block.path, dir))) {
           return {
             type: 'text',
             text: formatUnsupportedImageAttachmentText({
