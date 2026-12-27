@@ -325,7 +325,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     }
   });
 
-  async function recordOlderDaemon(rootDir: string) {
+  async function recordOlderDaemon(rootDir: string, version = '0.1.0') {
     const { WebSocketServer } = await import('ws');
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -334,30 +334,37 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     const { port } = server.address() as { port: number };
     const older = path.join(tmpRoot, 'older-release');
     await fs.mkdir(older, { recursive: true });
-    await fs.writeFile(path.join(older, 'daemon.mjs'), '// v0.1.0\n');
+    await fs.writeFile(path.join(older, 'daemon.mjs'), '// older release\n');
     const store = new VersionedDaemonStore(rootDir);
     await store.stageVersion({
-      version: '0.1.0', sourceDir: older, expectedSha256: await computeDirectorySha256(older), runningVersion: '0.0.0',
+      version, sourceDir: older, expectedSha256: await computeDirectorySha256(older), runningVersion: '0.0.0',
     });
     await store.activateStagedVersion('0.0.0');
-    await store.commitRunningVersion('0.1.0');
+    await store.commitRunningVersion(version);
     await fs.writeFile(store.paths.tokenFile, 'fake-token-'.repeat(6));
     await fs.writeFile(store.paths.endpointFile, JSON.stringify({
-      protocolVersion: 1, daemonVersion: '0.1.0', instanceId: 'older-instance', pid: process.pid,
+      protocolVersion: 1, daemonVersion: version, instanceId: 'older-instance', pid: process.pid,
       url: `http://127.0.0.1:${port}`, wsUrl: `ws://127.0.0.1:${port}/ws/upstream`,
     }));
     return { store, connections: () => connections, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
   }
 
-  it('replaces an older background service without contacting it, then attaches to the new one', async () => {
+  it.each([
+    ['0.1.0', '0.2.0'],
+    ['0.2.0', expect.stringMatching(/^0\.2\.0\.r[0-9a-f]{12}$/)],
+    ['0.3.0', '0.2.0'],
+  ])('replaces an older background service recorded as %s without contacting it, then attaches to the new one', async (recorded, installed) => {
     const mod = await import('../index.desktop.js');
     const rootDir = path.join(tmpRoot, 'older-daemon');
     const bundle = await writeBundleFixture(path.join(tmpRoot, 'bundled'));
-    const older = await recordOlderDaemon(rootDir);
+    const older = await recordOlderDaemon(rootDir, recorded);
     const restart = vi.mocked(restartPlatformService).mockImplementation(async () => {
-      expect(await older.store.readActiveVersion()).toBe(bundle.version);
+      const version = await older.store.readActiveVersion();
+      expect(version).toEqual(installed);
+      expect(await computeDirectorySha256(path.join(older.store.paths.versionsDir, version!))).toBe(bundle.sha256);
+      expect(await fs.readFile(path.join(older.store.paths.versionsDir, recorded, 'daemon.mjs'), 'utf8')).toBe('// older release\n');
       daemon = new RemoteDaemonServer({
-        rootDir, version: bundle.version,
+        rootDir, version: version!,
         adapter: { platform: process.platform, listDisplays: async () => [], canControl: async () => true },
       });
       await daemon.start();
@@ -371,8 +378,8 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       expect(restart).toHaveBeenCalledExactlyOnceWith({ daemonRoot: rootDir, brandSlug: 'cindy' });
       expect(older.connections()).toBe(0);
       expect(installPlatformService).not.toHaveBeenCalled();
-      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toBe(bundle.version);
-      expect((await older.store.readUpgradeRecord()).previousVersion).toBe('0.1.0');
+      expect(mod.getActiveRemoteDaemonBridge()?.connectedDaemonVersion).toEqual(installed);
+      expect(await older.store.readUpgradeRecord()).toMatchObject({ previousVersion: recorded, stagedVersion: null });
     } finally {
       restart.mockReset();
       restart.mockResolvedValue(false);

@@ -9,6 +9,7 @@ import {
   assertDaemonRootOutsideAppInstall,
   isPathInsideDirectory,
   resolveRemoteDaemonRoot,
+  versionDirectoryFor,
 } from '../../../../remote-daemon/src/paths.js';
 import {
   DeviceLinkError,
@@ -31,6 +32,7 @@ import type {
 } from '../../../../remote-daemon/src/protocol.js';
 import {
   compareSemver,
+  computeDirectorySha256,
   VersionedDaemonStore,
 } from '../../../../remote-daemon/src/upgrade/versionedStore.js';
 import { readDaemonRelease, type DaemonRelease } from '../../../../remote-daemon/src/service/release.js';
@@ -483,24 +485,34 @@ async function replaceUnverifiableDaemon(
   nextDaemonReplacement.set(store.paths.root, now + DAEMON_REPLACEMENT_RETRY_MS);
 
   const activeVersion = await store.readActiveVersion();
-  if (activeVersion !== bundled.version) {
+  const activeSha256 = activeVersion
+    ? await computeDirectorySha256(versionDirectoryFor(store.paths, activeVersion)).catch(() => null)
+    : null;
+  let version = bundled.version;
+  if (activeSha256 === bundled.sha256) {
+    version = activeVersion!;
+  } else {
     const runningVersion = activeVersion ?? endpoint.daemonVersion;
+    if (version === activeVersion || version === endpoint.daemonVersion) {
+      version = `${version}.r${bundled.sha256.slice(0, 12)}`;
+    }
     await store.stageVersion({
-      version: bundled.version,
+      version,
       sourceDir: bundled.sourceDir,
       expectedSha256: bundled.sha256,
       runningVersion,
+      allowSameOrOlder: true,
     });
     await store.activateStagedVersion(runningVersion);
   }
   if (options.authorized && !options.authorized()) return 'deferred';
   if (options.registerService) {
     const restarted = await restartPlatformService({ daemonRoot: store.paths.root, brandSlug: options.serviceName });
-    log.info('replaced a remote daemon that cannot confirm its identity', { version: bundled.version, restarted });
+    log.info('replaced a remote daemon that cannot confirm its identity', { version, restarted });
     return restarted ? 'restarted' : 'not-needed';
   }
   if (!isProcessRunning(endpoint.pid)) return 'not-needed';
-  log.warn('remote daemon must be restarted before the desktop can attach', { version: bundled.version });
+  log.warn('remote daemon must be restarted before the desktop can attach', { version });
   return 'deferred';
 }
 
