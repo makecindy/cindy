@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, CODEX_MODEL_ACCESS_DENIED_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

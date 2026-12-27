@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { autoReviewUnavailablePromptLine, permissionPromptDescription } from '../autoReviewUnavailablePrompt';
-import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { setMainLocale } from '../../../i18n.desktop';
 
 import {

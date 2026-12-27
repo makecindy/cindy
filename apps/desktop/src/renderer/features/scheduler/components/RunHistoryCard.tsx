@@ -22,7 +22,8 @@ import {
   scheduleFailureMessageParams,
   scheduleRunMissingPlugin,
 } from '@cindy/maker-shared/schedule-model';
-import { isCodexModelAccessDeniedMessage, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import type { RunStatus, ScheduleAgentKind, ScheduleRun } from '@cindy/maker-scheduler';
 import { readScheduleSleepCatchUpNote } from '@cindy/maker-scheduler/sleep-catch-up-note';
 import type { SessionReference } from '../../../../shared/sessionReference';

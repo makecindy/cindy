@@ -1,7 +1,6 @@
 import { nativeToolMediaFields, type NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 
 import {
-  CODEX_MODEL_ACCESS_DENIED_MESSAGE,
   UPSTREAM_SERVER_ERROR_REASON,
   REQUEST_BUDGET_EXCEEDED_REASON,
   extractNonSecretErrorSignals,
@@ -10,6 +9,7 @@ import {
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import {
   stableInternalWebCitationBoundary,
   stableStandaloneModelStopTokenBoundary,

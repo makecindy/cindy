@@ -13,13 +13,13 @@ import {
   isAcpAccountVerificationRequiredError,
   isAcpSignInRequiredStartupError,
   isAcpTransientExecutorStepErrorMessage,
-  isCodexModelAccessDeniedMessage,
   localizeUnavailableModelGroup,
   localizeSubscriptionAccountError,
   parseAgentErrorCode,
   redactSensitiveText,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import {
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,

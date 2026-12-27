@@ -20,12 +20,12 @@ import {
   isRemoteAgentResumeRejectedError,
   isResponsesLiteParallelToolCallsError,
   localizeSubscriptionAccountError,
-  isCodexModelAccessDeniedMessage,
   localizeUnavailableModelGroup,
   parseAgentErrorCode,
   isRemoteCompactEncryptedContentError,
 } from '@cindy/maker-shared/error-redaction';
 import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 import { i18n } from '@/i18n';
 import { attachmentTransferErrorI18nKey } from '@/device-link/attachmentTransferError';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';

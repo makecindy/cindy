@@ -1,4 +1,4 @@
-import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/error-redaction';
+import { isCodexModelAccessDeniedMessage } from '@cindy/maker-shared/model-access-error';
 
 export function autoReviewUnavailableGuidanceCode(sessionSource: unknown): string {
   return sessionSource === 'wechat' ? 'AUTO_REVIEW_UNAVAILABLE_WECHAT' : 'AUTO_REVIEW_UNAVAILABLE';
