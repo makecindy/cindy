@@ -417,7 +417,9 @@ export class QuotaOverviewService {
       onActiveCatalogChanged(accountsChanged),
       onMenubarRouteConfigChanged(() => this.scheduleRebuild()),
       onAppSessionStable(() => {
-        if (this.readyPeers.size) this.scheduleRebuild(0);
+        const ownerRestored = getActiveAppSession().dataOwnerId === this.usageOwnerId;
+        if (ownerRestored) this.sharedReader?.refresh();
+        if (ownerRestored || this.readyPeers.size) this.scheduleRebuild(0);
       }),
       onDeviceLinkConnectivitySignal(signal => {
         if (signal.kind === 'network-changed') return;

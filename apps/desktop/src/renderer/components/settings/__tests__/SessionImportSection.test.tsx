@@ -112,3 +112,20 @@ it('keeps the retried job when the previous result is dismissed while starting',
   act(() => progress(job('retry', 'done')));
   expect(screen.getByText('settings.sessionImport.result.retry')).toBeTruthy();
 });
+
+it('restores the latest result when an older background import reports progress during re-entry', async () => {
+  const snapshot = Promise.withResolvers<ImportJobView>();
+  const { progress } = await showSection(() => snapshot.promise);
+  const running = { ...job('latest', 'running'), startedAt: 2 };
+  const completed = { ...job('latest', 'done'), startedAt: 2, finishedAt: 3 };
+  completed.items = completed.items.map(item => ({ ...item, status: 'action', sessionId: 'imported', issue: 'missing-dir' }));
+  act(() => {
+    progress(job('background', 'running'));
+    progress(completed);
+  });
+  await act(async () => snapshot.resolve(running));
+  act(() => progress(job('background', 'running')));
+  expect(screen.queryByRole('progressbar')).toBeNull();
+  expect(screen.getByText('settings.sessionImport.result.chooseFolder')).toBeTruthy();
+  expect(screen.getByText('settings.sessionImport.result.done')).toBeTruthy();
+});

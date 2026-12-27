@@ -2150,6 +2150,25 @@ describe('chat interaction controls', () => {
       await waitFor(() => expect(onToggleLockTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root', locked: true })));
     });
 
+    it('hides quote reply actions when a topic is locked so no stale quote draft is written', async () => {
+      const draftKey = botGroupThreadDraftKey(group.id, 'root');
+      onTestFinished(() => discardDraft(draftKey));
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Locked reply text' };
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicLock: true };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, locked: true, canLock: true }, replies: [replyMsg], hasMore: false });
+      const lockedView = render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Locked reply text');
+      expect(screen.queryByRole('textbox', { name: k('replyPlaceholder') })).toBeNull();
+      expect(screen.queryAllByRole('button', { name: k('quoteReply') })).toHaveLength(0);
+      expect(getDraft(draftKey)?.botGroupQuote).toBeUndefined();
+      lockedView.unmount();
+
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, locked: false, canLock: true }, replies: [replyMsg], hasMore: false });
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Locked reply text');
+      expect(screen.getAllByRole('button', { name: k('quoteReply') })).toHaveLength(2);
+    });
+
     it('renames a topic from the ChatThreadPanel more menu, blocks empty values, handles untitled legacy topics, and hides entry without permission', async () => {
       const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Contract note' };
       mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: '合同草稿', canRenameTopic: true }, replies: [replyMsg], hasMore: false });

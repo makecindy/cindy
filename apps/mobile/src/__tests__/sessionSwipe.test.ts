@@ -359,6 +359,23 @@ describe('createPendingWriteTracker', () => {
     r2();
     expect(tracker.filterPatch('s1', { pinnedAt: null })).toEqual({ pinnedAt: null });
   });
+
+  it('release 仅在计数归零且仍有未消费的遮蔽标记时返回 true', () => {
+    const tracker = createPendingWriteTracker();
+    const rWide = tracker.track('s1', ['model', 'effort']);
+    const rNarrow = tracker.track('s1', ['effort']);
+    tracker.filterPatch('s1', { model: 'C', effort: 'max' });
+    expect(rWide()).toBe(true);
+    expect(rWide()).toBe(false);
+    expect(tracker.consumeMaskedPush('s1', ['effort'])).toBe(true);
+    expect(rNarrow()).toBe(false);
+
+    const r1 = tracker.track('s1', ['model']);
+    const r2 = tracker.track('s1', ['model']);
+    tracker.filterPatch('s1', { model: 'D' });
+    expect(r1()).toBe(false);
+    expect(r2()).toBe(true);
+  });
 });
 
 describe('writeGuardFields', () => {
