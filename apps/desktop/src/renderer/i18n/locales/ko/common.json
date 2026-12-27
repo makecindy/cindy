@@ -15563,6 +15563,7 @@
       "mention": {
         "all": "모두",
         "allHint": "사람만",
+        "peopleOnlyNotice": "@모두 알림은 사람에게만 전송돼요. 동반자를 모두 깨우려면 @모든 동반자 멘션을 사용하세요.",
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
         "groupBuddyTag": "그룹 동반자",

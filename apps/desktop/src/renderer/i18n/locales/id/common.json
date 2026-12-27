@@ -15616,6 +15616,7 @@
       "mention": {
         "all": "Semua orang",
         "allHint": "Hanya manusia",
+        "peopleOnlyNotice": "@Semua orang hanya memberi tahu manusia. Gunakan @Semua Rekan untuk membangunkan semua rekan.",
         "label": "Sebut Rekan",
         "allBots": "Semua Rekan",
         "groupBuddyTag": "Rekan grup",

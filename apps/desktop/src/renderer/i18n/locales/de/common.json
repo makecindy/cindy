@@ -15666,6 +15666,7 @@
       "mention": {
         "all": "Alle",
         "allHint": "Nur Personen",
+        "peopleOnlyNotice": "@Alle benachrichtigt nur Personen. Mit @Alle Freunde weckst du alle Freunde.",
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
         "groupBuddyTag": "Gruppenfreund",

@@ -15563,6 +15563,7 @@
       "mention": {
         "all": "諸人",
         "allHint": "僅真人",
+        "peopleOnlyNotice": "@諸人 惟告真人。欲喚諸同伴，請用 @諸同伴。",
         "label": "點名同伴",
         "allBots": "諸同伴",
         "groupBuddyTag": "群中同伴",
