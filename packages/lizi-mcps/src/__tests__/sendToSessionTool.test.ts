@@ -1645,6 +1645,35 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(receivedSignals).toEqual([active.signal]);
   });
 
+  it.each([
+    ['desk-a', undefined, 1],
+    ['local', 'desk-a', 1],
+    ['desk-a', 'desk-b', 2],
+    ['desk-b', 'desk-c', 2],
+  ] as const)('scopes create retries from %s to %s by destination computer', async (first, retry, count) => {
+    const registry = new XdtHelperToolRegistry();
+    let created = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => ({
+      ok: true,
+      targetSessionId: `task-${++created}`,
+      agentKind: 'claude-code',
+      wakeKind: 'created',
+      targetTitle: null,
+      targetLastUserSendAt: null,
+    }));
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp-a', agentKind: 'claude-code', workingDir: '/repo' }),
+      isLocalDevice: device => device === 'desk-a',
+      sendToSession,
+    });
+    const input = { message: 'run', idempotency_key: 'same-task' };
+    const create = async (device?: string) =>
+      parse(await registry.call('send_to_session', { ...input, device })).target_session_id;
+    expect(await create(first)).toBe('task-1');
+    expect(await create(retry)).toBe(`task-${count}`);
+    expect(sendToSession).toHaveBeenCalledTimes(count);
+  });
+
   it('deduplicates completed create retries by dispatcherSessionId and idempotency_key', async () => {
     let nextId = 1;
     const sendToSession = vi.fn<SendToSessionCallback>(async ({ message }) => ({
