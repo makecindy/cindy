@@ -13535,6 +13535,7 @@
     "preparing": "A preparar o início de sessão",
     "preparingSubtitle": "A carregar os métodos disponíveis para esta região",
     "localBlocked": "Dados locais indisponíveis",
+    "stalledInstance": "Outra instância do Cindy está a utilizar os dados locais e pode ter deixado de responder. Feche essa instância antes de continuar.",
     "quitOtherInstance": "Feche a outra instância do Cindy e tente de novo.",
     "localRetry": "Tente de novo dentro de instantes.",
     "recoveringTitle": "A restaurar o início de sessão",

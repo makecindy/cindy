@@ -13299,6 +13299,7 @@
     "preparing": "로그인 서비스에 연결 중",
     "preparingSubtitle": "이 지역에서 사용 가능한 방법을 불러오고 있습니다",
     "localBlocked": "로컬 데이터를 사용할 수 없습니다",
+    "stalledInstance": "로컬 데이터를 사용 중인 다른 Cindy가 응답하지 않을 수 있습니다. 다른 Cindy를 종료한 후 계속하세요.",
     "quitOtherInstance": "데이터를 사용 중인 다른 Cindy를 종료하고 다시 시도하세요.",
     "localRetry": "잠시 후 다시 시도하세요.",
     "recoveringTitle": "로그인 상태 복원 중",

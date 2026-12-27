@@ -13299,6 +13299,7 @@
     "preparing": "正在連線登入服務",
     "preparingSubtitle": "將為你載入當前區域可用的登入方式",
     "localBlocked": "本機資料暫時無法使用",
+    "stalledInstance": "另一個 Cindy 正在使用本機資料，可能已停止回應。請先結束它，再繼續啟動。",
     "quitOtherInstance": "請結束正在使用本機資料的另一個 Cindy，再重試。",
     "localRetry": "暫時無法存取本機資料，請稍後重試。",
     "recoveringTitle": "正在恢復登入狀態",

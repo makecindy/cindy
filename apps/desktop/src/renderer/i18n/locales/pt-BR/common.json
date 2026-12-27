@@ -13535,6 +13535,7 @@
     "preparing": "Conectando ao login",
     "preparingSubtitle": "Carregando os métodos disponíveis para esta região",
     "localBlocked": "Dados locais indisponíveis",
+    "stalledInstance": "Outra instância do Cindy está usando os dados locais e pode ter parado de responder. Feche essa instância antes de continuar.",
     "quitOtherInstance": "Feche a outra instância do Cindy e tente novamente.",
     "localRetry": "Tente novamente em instantes.",
     "recoveringTitle": "Restaurando seu acesso",

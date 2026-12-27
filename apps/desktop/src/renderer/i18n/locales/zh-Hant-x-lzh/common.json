@@ -13299,6 +13299,7 @@
     "preparing": "方連登入服務",
     "preparingSubtitle": "將為君載當前區域可用之登入方式",
     "localBlocked": "本機資料暫不可用",
+    "stalledInstance": "另一 Cindy 正用本機資料，或已無應。請先退之，再續啟。",
     "quitOtherInstance": "請先退佔用資料之另一 Cindy，再試。",
     "localRetry": "本機資料暫不可取，請稍後再試。",
     "recoveringTitle": "復其登入中",

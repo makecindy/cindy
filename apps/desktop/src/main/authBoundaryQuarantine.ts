@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import os from 'node:os';
 
-import { verifiedLockHolder, withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
+import { LOCK_STALE_MS, verifiedLockHolder, withSecurityBoundaryLock } from './device-link/crossProcessLock.js';
 import { createLogger } from './logger.js';
 import { getUserDataDir } from './userDataPath.js';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
@@ -270,7 +270,9 @@ function clearQuarantineState(transitionId: string): void {
 
 type StrictLock = <T>(task: () => Promise<T>) => Promise<T>;
 
-async function heldByAnotherInstance(target: string): Promise<boolean> {
+type MissedHeartbeat = { pid: number; heartbeatAt: string };
+
+async function heldByAnotherInstance(target: string, stalled?: readonly MissedHeartbeat[]): Promise<boolean> {
   try {
     const holder = await verifiedLockHolder(target);
     if (!holder) return false;
@@ -279,11 +281,20 @@ async function heldByAnotherInstance(target: string): Promise<boolean> {
     if (!bytes) return false;
     const marker = JSON.parse(bytes.toString('utf8'));
     const started = typeof marker?.startedAt === 'string' ? Date.parse(marker.startedAt) : NaN;
-    return marker?.pid === holder.pid && (marker.state === 'running' || marker.state === 'shutdown-begin')
+    const matched = marker?.pid === holder.pid && (marker.state === 'running' || marker.state === 'shutdown-begin')
       && Math.abs(holder.startedAtMs - started) <= 2_000 && started <= holder.acquiredAtMs;
+    if (!matched || !stalled) return matched;
+    if (marker.state !== 'running' || marker.suspendedAt ||
+        !stalled.some(run => run.pid === holder.pid && run.heartbeatAt === marker.heartbeatAt)) return false;
+    const stat = await fs.promises.lstat(target);
+    return stat.isFile() && Date.now() - stat.mtimeMs > LOCK_STALE_MS;
   } catch {
     return false;
   }
+}
+
+export function holdsStalledProjectionLock(runs: readonly MissedHeartbeat[]): Promise<boolean> {
+  return heldByAnotherInstance(lockPath(), runs);
 }
 
 function createStrictLock(

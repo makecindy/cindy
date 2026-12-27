@@ -12,7 +12,7 @@ import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 
 const log = createLogger('device-link:cross-process-lock');
 
-const LOCK_STALE_MS = 10_000;
+export const LOCK_STALE_MS = 10_000;
 const LOCK_WAIT_MS = 3_000;
 const LOCK_RETRY_MS = 40;
 const MAX_TAKEOVERS = 3;

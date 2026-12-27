@@ -13299,6 +13299,7 @@
     "preparing": "正在连接登录服务",
     "preparingSubtitle": "将为你加载当前区域可用的登录方式",
     "localBlocked": "本地数据暂时不可用",
+    "stalledInstance": "另一个 Cindy 正在使用本地数据，可能已无响应。请先退出它，再继续启动。",
     "quitOtherInstance": "请退出正在使用本地数据的另一个 Cindy，再重试。",
     "localRetry": "暂时无法访问本地数据，请稍后重试。",
     "recoveringTitle": "正在恢复登录状态",

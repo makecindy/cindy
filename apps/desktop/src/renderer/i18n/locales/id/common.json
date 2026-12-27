@@ -13346,6 +13346,7 @@
     "preparing": "Menghubungkan ke layanan login",
     "preparingSubtitle": "Memuat cara login yang tersedia untuk wilayah ini",
     "localBlocked": "Data lokal tidak tersedia",
+    "stalledInstance": "Cindy lain sedang menggunakan data lokal dan mungkin tidak merespons. Tutup Cindy tersebut sebelum melanjutkan.",
     "quitOtherInstance": "Tutup Cindy yang lain, lalu coba lagi.",
     "localRetry": "Coba lagi sebentar lagi.",
     "recoveringTitle": "Memulihkan status masuk",
