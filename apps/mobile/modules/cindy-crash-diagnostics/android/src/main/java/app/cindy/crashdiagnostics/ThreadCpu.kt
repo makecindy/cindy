@@ -13,7 +13,7 @@ internal data class ThreadSummary(val dominant: Int?, val jsMs: Long?)
 
 internal data class BusiestThread(val processShare: Int, val systemShare: Int)
 
-private class ThreadUsage(val process: Long, val threads: List<ThreadTicks>, val unexplained: Long)
+private class ThreadUsage(val process: Long, val threads: List<ThreadTicks>, val unexplained: Long, val missing: Long)
 
 internal object ThreadCpu {
   const val MAX_THREADS = 512
@@ -105,7 +105,7 @@ internal object ThreadCpu {
     val gap = process - spent.sumOf { it.ticks }
     if (gap < -rounding) return null
     val unexplained = maxOf(0L, gap - rounding)
-    return if (unexplained * 4 > process) null else ThreadUsage(process, spent, unexplained)
+    return if (unexplained * 4 > process) null else ThreadUsage(process, spent, unexplained, gap + rounding)
   }
 
   fun summarize(previous: ThreadSnapshot?, current: ThreadSnapshot?, tickMs: Long): ThreadSummary {
@@ -124,10 +124,12 @@ internal object ThreadCpu {
   }
 
   fun busiest(previous: ThreadSnapshot?, current: ThreadSnapshot?, kind: Int?): BusiestThread? {
-    val usage = usage(previous, current) ?: return null
-    val top = usage.threads.filter { it.kind == kind }.maxByOrNull { it.ticks } ?: return null
-    if (top.ticks <= usage.unexplained || top.system < 0 || usage.threads.any { it.ticks > top.ticks }) return null
-    return BusiestThread(quarter(top.ticks, usage.process), quarter(top.system, top.ticks))
+    val usage = usage(previous, current)?.takeIf { it.process > 0 && current?.complete == true } ?: return null
+    val most = usage.threads.maxOfOrNull { it.ticks }?.takeIf { it > usage.missing } ?: return null
+    return usage.threads.filter { it.ticks == most }.map {
+      if (it.kind != kind || it.system < 0) null
+      else BusiestThread(quarter(most, usage.process), quarter(it.system, most))
+    }.distinct().singleOrNull()
   }
 
   private fun quarter(part: Long, whole: Long): Int = (part * 4 / whole).coerceIn(0, 3).toInt()

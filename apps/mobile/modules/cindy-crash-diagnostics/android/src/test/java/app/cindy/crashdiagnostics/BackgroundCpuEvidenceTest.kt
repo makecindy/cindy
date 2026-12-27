@@ -128,6 +128,38 @@ class BackgroundCpuEvidenceTest {
     assertEquals(BusiestThread(3, 0), ThreadCpu.busiest(before, spinning, 13))
   }
 
+  @Test
+  fun reportsNoBusiestThreadWhenProcessCpuDidNotAdvanceBeyondTickRounding() {
+    val before = snapshot(100, 1 to ThreadTicks(13, 49, 1), 2 to ThreadTicks(13, 49, 2))
+    for (ticks in 1L..4L) {
+      val after = snapshot(100, 1 to ThreadTicks(13, 49, 1), 2 to ThreadTicks(13, 49 + ticks, 2))
+      assertEquals(ThreadSummary(13, 0), ThreadCpu.summarize(before, after, 10))
+      assertNull(ThreadCpu.busiest(before, after, 13))
+    }
+  }
+
+  @Test
+  fun reportsNoBusiestThreadWhenAMissedOrExitedThreadCouldOutrankIt() {
+    val quiet = (2..100).map { it to ThreadTicks(10, 0, it.toLong()) }.toTypedArray()
+    val before = snapshot(0, 1 to ThreadTicks(13, 0, 1), *quiet)
+    val missed = snapshot(30, 1 to ThreadTicks(13, 10, 1), *quiet, complete = false)
+    assertEquals(13, ThreadCpu.summarize(before, missed, 10).dominant)
+    assertNull(ThreadCpu.busiest(before, missed, 13))
+    assertNull(ThreadCpu.busiest(before, missed.copy(complete = true), 13))
+    val busy = snapshot(1_000, 1 to ThreadTicks(13, 1_000, 1), *quiet)
+    assertEquals(BusiestThread(3, 0), ThreadCpu.busiest(before, busy, 13))
+    assertNull(ThreadCpu.busiest(before, busy.copy(complete = false), 13))
+  }
+
+  @Test
+  fun reportsTiedBusiestThreadsOnlyWhenTheyAgreeRegardlessOfOrder() {
+    val user = 1 to ThreadTicks(13, 500, 1)
+    val kernel = 2 to ThreadTicks(13, 500, 2, system = 400)
+    assertNull(ThreadCpu.busiest(snapshot(0), snapshot(1_000, user, kernel), 13))
+    assertNull(ThreadCpu.busiest(snapshot(0), snapshot(1_000, kernel, user), 13))
+    assertEquals(BusiestThread(2, 0), ThreadCpu.busiest(snapshot(0), snapshot(1_000, user, 2 to ThreadTicks(13, 500, 2)), 13))
+  }
+
   private val unknown = ThreadSummary(null, null)
 
   private fun stat(tid: Int, comm: String, user: Long, system: Long, start: Long) =
@@ -309,6 +341,52 @@ class BackgroundCpuEvidenceTest {
     assertEquals("0uuuuuuu:1800000", clock.resampled.last())
     clock.update("", "")
     assertTrue(clock.tasks.isEmpty())
+  }
+
+  private inner class ThreadedSampling(vararg snapshots: ThreadSnapshot) {
+    private val pending = snapshots.toMutableList()
+    val clock = FakeScheduler()
+    val failures = ArrayList<String>()
+    val threads = ThreadSampler({ 10L }, { pending.removeAt(0) }, { failures.add(it.javaClass.simpleName) })
+    var work: String? = null
+
+    private fun publish(native: Boolean) {
+      val scene = CrashScene.encode(
+        "active>background", "home", now, 1, 100, cpuMs = 45_000, intervalMs = 60_000, threads = threads.sample(native),
+      )
+      work = CrashScene.decode(scene, now)!!.work
+    }
+
+    fun background() = clock.resampler.update("active>background", "2uuuuuuu:0", { publish(false) }, { publish(true) })
+  }
+
+  private val corrupt = snapshot(1_000, 1 to ThreadTicks(99, 1_000, 1))
+  private val recovered = snapshot(2_000, 1 to ThreadTicks(13, 1_000, 1), 2 to ThreadTicks(6, 1_000, 2))
+
+  @Test
+  fun keepsTheSceneAndTheNextResampleWhenThreadStatisticsFailOnAJsUpdate() {
+    val sampling = ThreadedSampling(snapshot(0), corrupt, recovered)
+    sampling.background()
+    sampling.background()
+    assertEquals(1, sampling.failures.size)
+    assertTrue(sampling.work!!.startsWith("cpu=15000/60000|"))
+    assertFalse(sampling.work!!.contains("thr="))
+    assertEquals(1, sampling.clock.tasks.size)
+    assertTrue(sampling.clock.runNext())
+    assertTrue(sampling.work!!.endsWith("|thr=net|js=0|by=native|top=75/0"))
+  }
+
+  @Test
+  fun keepsTheSceneAndTheNextResampleWhenThreadStatisticsFailOnANativeResample() {
+    val sampling = ThreadedSampling(snapshot(0), corrupt, recovered)
+    sampling.background()
+    assertTrue(sampling.clock.runNext())
+    assertEquals(1, sampling.failures.size)
+    assertTrue(sampling.work!!.startsWith("cpu=15000/60000|"))
+    assertFalse(sampling.work!!.contains("thr="))
+    assertEquals(1, sampling.clock.tasks.size)
+    assertTrue(sampling.clock.runNext())
+    assertTrue(sampling.work!!.endsWith("|thr=net|js=0|by=native|top=75/0"))
   }
 
   @Test

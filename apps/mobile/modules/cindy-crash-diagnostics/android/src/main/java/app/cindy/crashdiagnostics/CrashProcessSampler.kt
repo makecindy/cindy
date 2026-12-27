@@ -6,12 +6,13 @@ import android.os.Process
 import android.os.SystemClock
 import android.system.Os
 import android.system.OsConstants
+import android.util.Log
 import java.io.File
 
 internal object CrashProcessSampler {
+  private const val TAG = "CindyCrashDiag"
   private var previousElapsed: Long? = null
   private var previousCpu: Long? = null
-  private var previousThreads: ThreadSnapshot? = null
   private val tickMs: Long by lazy {
     try {
       Os.sysconf(OsConstants._SC_CLK_TCK).takeIf { it in 1..10_000 }?.let { 1000L / it } ?: 0L
@@ -20,16 +21,16 @@ internal object CrashProcessSampler {
     }
   }
 
+  private val threads = ThreadSampler(
+    { tickMs },
+    { ThreadCpu.read(File("/proc/self/task"), File("/proc/self/stat"), Process.myPid()) },
+    { error -> Log.w(TAG, "stage=thread-sample error=${error.javaClass.simpleName}") },
+  )
+
   private fun threads(background: Boolean, native: Boolean): ThreadEvidence? {
-    if (!background) {
-      previousThreads = null
-      return null
-    }
-    val current = ThreadCpu.read(File("/proc/self/task"), File("/proc/self/stat"), Process.myPid())
-    val summary = ThreadCpu.summarize(previousThreads, current, tickMs)
-    val busiest = ThreadCpu.busiest(previousThreads, current, summary.dominant)
-    previousThreads = current
-    return ThreadEvidence(summary, native, busiest)
+    if (background) return threads.sample(native)
+    threads.reset()
+    return null
   }
 
   @Suppress("DEPRECATION")
@@ -59,7 +60,7 @@ internal object CrashProcessSampler {
     if (states.isEmpty()) {
       previousElapsed = null
       previousCpu = null
-      previousThreads = null
+      threads.reset()
       return null
     }
     val elapsed = SystemClock.elapsedRealtime()
