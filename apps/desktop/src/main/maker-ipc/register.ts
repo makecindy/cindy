@@ -28870,7 +28870,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const cid = requireClientId(clientId);
       const durable = !!opts && typeof opts === 'object' && (opts as { durableDelivery?: unknown }).durableDelivery === true;
-      if (!remote) {
+      const canClearFailedLocalChoice = !remote || readDeviceLinkModelSelectionOrigin() === 'owner';
+      if (canClearFailedLocalChoice) {
         await inputCoordinator.ensureQueueRestored(sid);
         await agentSwitchPending.restore?.(sid);
         if (!owner || owner !== getCurrentDbClientSnapshot()) {
@@ -28883,7 +28884,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           && inputCoordinator.hasKnownClientId(sid, cid)))) {
         return { ...before, inputDeliveryCancelled: false };
       }
-      const clearFailedLocalChoice = !remote
+      const clearFailedLocalChoice = canClearFailedLocalChoice
         ? prepareFailedLocalModelChoiceWithdrawal(agentSwitchPending, sid, cid, before)
         : undefined;
       const cancellation = durable ? saveCancelledInputDelivery(sid, cid) : undefined;
