@@ -790,7 +790,6 @@ function resolveListMarker(
       counters.delete(deeper);
     }
   }
-  // Legal-style children can reference a parent even when it displays no number.
   const start = getEffectiveStart(instance, abstractDef, level);
   if (start !== null) {
     const prev = counters.get(level);
