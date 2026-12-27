@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, stat, utimes } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -50,9 +50,14 @@ export function createReadOnlyReviewBackend(
       admission.assertCurrent();
       if (disposed) throwIpcError('INTERNAL', 'Git review read already finished');
       const target = path.join(await (scratch ??= mkdtemp(path.join(os.tmpdir(), 'cindy-review-index-'))), name);
-      await copyFile(located.stdout.trim(), target).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
+      const source = located.stdout.trim();
+      try {
+        const { atimeMs, mtimeMs } = await stat(source);
+        await copyFile(source, target);
+        await utimes(target, Math.floor(atimeMs / 1000), Math.floor(mtimeMs / 1000));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
       return target;
     })();
     snapshots.set(key, snapshot);

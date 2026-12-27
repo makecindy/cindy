@@ -425,6 +425,26 @@ test('a split index repository keeps every file under .git unchanged while the p
   assert.deepEqual(fs.readdirSync(f.scratch), []);
 });
 
+test('a same-size edit made in the second the index was written still shows its diff', async t => {
+  const f = await fixture(t);
+  const file = path.join(f.detached, 'd.txt');
+  const index = path.join(f.detached, '.git/index');
+  const at = new Date(Math.floor(Date.now() / 1000) * 1000 - 60_000);
+  f.git(f.detached, 'config', 'core.trustctime', 'false');
+  fs.utimesSync(file, at, at);
+  f.git(f.detached, 'update-index', '--refresh');
+  fs.writeFileSync(file, 'e\n');
+  fs.utimesSync(file, at, at);
+  fs.utimesSync(index, at, at);
+  const data = await f.read('git-review:get', { sessionId: 'session-detached' });
+  assert.deepEqual(data.diffs.unstaged.map((diff: FileDiff) => diff.path), ['d.txt']);
+  assert.match(data.diffs.unstaged[0].rawPatch, /\n-d\n\+e\n/);
+  const single = await f.read('git-review:file-diff', { sessionId: 'session-detached', source: 'unstaged', path: 'd.txt' });
+  assert.match(single.diff.rawPatch, /\n-d\n\+e\n/);
+  assert.equal(fs.statSync(index).mtimeMs, at.getTime());
+  assert.deepEqual(fs.readdirSync(f.scratch), []);
+});
+
 test('the Host backend disables external diff and text conversion for text and buffer reads', async t => {
   const f = await fixture(t);
   const gitDir = path.join(f.repo, '.git');
