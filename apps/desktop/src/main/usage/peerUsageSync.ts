@@ -2,6 +2,8 @@ import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
+
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import { createLogger } from '../logger.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
@@ -20,7 +22,6 @@ const USAGE_DEVICE_ROWS_CHANNEL = MAKER_INVOKE.USAGE_DEVICE_ROWS;
 const SYNC_MIN_INTERVAL_MS = 60_000;
 const PEER_FANOUT = 3;
 const CACHE_VERSION = 2;
-const MOBILE_PLATFORMS = new Set(['ios', 'android']);
 
 export type UsageDeviceStatus =
   | 'ok'
@@ -353,7 +354,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     const selfDeviceId = deps.selfDeviceId();
     const ids = new Set([
       ...(directory ?? [])
-        .filter((device) => !device.isSelf && !MOBILE_PLATFORMS.has(device.platform ?? ''))
+        .filter((device) => !device.isSelf && !isMobilePlatform(device.platform))
         .map((device) => device.deviceId),
       ...Object.keys(peers),
     ]);
@@ -389,7 +390,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
       persistRevision += 1;
     }
     const targets = devices.filter(
-      (device) => !device.isSelf && !MOBILE_PLATFORMS.has(device.platform ?? ''),
+      (device) => !device.isSelf && !isMobilePlatform(device.platform),
     );
     for (const device of targets) {
       if (
@@ -420,7 +421,7 @@ export function createPeerUsageSync(deps: PeerUsageSyncDeps): PeerUsageSync {
     const devices: UsageDeviceSummary[] = [];
     const listed = new Set<string>();
     for (const device of directory ?? []) {
-      if (MOBILE_PLATFORMS.has(device.platform ?? '')) continue;
+      if (isMobilePlatform(device.platform)) continue;
       const isSelf = device.isSelf || device.deviceId === selfDeviceId;
       listed.add(device.deviceId);
       devices.push({

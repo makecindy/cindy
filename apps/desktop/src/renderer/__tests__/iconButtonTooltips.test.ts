@@ -317,7 +317,7 @@ describe('icon-only button tooltip coverage', () => {
     expect(source).toContain('<Tip text={moreLabel} side="right">');
     expect(source).toContain("text={t('sidebar.user.downloadMobile')}");
     expect(source).toMatch(
-      /text=\{\s*isFlameReopen\s*\? t\('sidebar\.user\.reopenUpdateBanner'\)\s*: t\('sidebar\.user\.viewReleaseNotes'\)\s*\}/,
+      /text=\{\s*isFlameReopen\s*\?\s*t\(\s*isDownloadingBannerDismissed\s*\?\s*'sidebar\.user\.reopenDownloadingBanner'\s*:\s*'sidebar\.user\.reopenUpdateBanner',?\s*\)\s*:\s*t\('sidebar\.user\.viewReleaseNotes'\)\s*\}/,
     );
   });
 

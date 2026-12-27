@@ -477,6 +477,17 @@ describe('permission ceiling', () => {
       }
     }
   });
+
+  it('reads backslashes in command names by shell rules in full mode', () => {
+    const gate = new ExecutorGate(new ExecutorWorkspace({ workingDir: project }), 'full', Date.now, {
+      confirmCredentials: true, homeDir: outside, shell: 'posix',
+    });
+    const allows = (command: string) => gate.authorize({ kind: 'exec', command, cwd: project }).ok;
+    expect(allows('\\ls')).toBe(true);
+    expect(allows('r\\m -rf build')).toBe(true);
+    expect(allows('r\\m -rf ~')).toBe(false);
+    expect(allows('ca\\t .env')).toBe(false);
+  });
 });
 
 describe('Claude Code style file tools', () => {
@@ -817,6 +828,44 @@ describe('Claude Code style file tools', () => {
     expect(text(await executor.callTool('Edit', { file_path: created, old_string: '', new_string: 'x' }))).toContain('created');
     expect(fs.readFileSync(created, 'utf8')).toBe('x');
     expect(text(await executor.callTool('Edit', { file_path: path.join(project, 'none.txt'), old_string: 'a', new_string: 'b' }))).toContain('does not exist');
+  });
+
+  it.each([
+    ['GBK', Buffer.from('6e616d650ac4e3bac30a', 'hex')],
+    ['Big5', Buffer.from('6e616d650aa741a66e0a', 'hex')],
+    ['Latin-1', Buffer.from('name\ncafé\n', 'latin1')],
+  ])('refuses to edit %s text instead of damaging it', async (_name, bytes) => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.txt');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+    expect(captured).toEqual([]);
+  });
+
+  it('refuses to edit a notebook that is not UTF-8', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'legacy.ipynb');
+    const bytes = Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 5, metadata: {},
+      cells: [{ id: 'c1', cell_type: 'markdown', source: 'café', metadata: {} }, { id: 'c2', cell_type: 'markdown', source: 'b', metadata: {} }] }), 'latin1');
+    fs.writeFileSync(file, bytes);
+    await executor.callTool('Read', { file_path: file });
+    const result = await executor.callTool('NotebookEdit', { notebook_path: file, cell_id: 'c2', new_source: 'c' });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('not valid UTF-8');
+    expect(fs.readFileSync(file).equals(bytes)).toBe(true);
+  });
+
+  it('keeps the BOM and non-ASCII text of a UTF-8 file it edits', async () => {
+    const { executor } = makeExecutor();
+    const file = path.join(project, 'bom.txt');
+    fs.writeFileSync(file, '\uFEFFname\n你好\n');
+    await executor.callTool('Read', { file_path: file });
+    expect((await executor.callTool('Edit', { file_path: file, old_string: 'name', new_string: 'title' })).isError).toBeUndefined();
+    expect(fs.readFileSync(file).equals(Buffer.from('\uFEFFtitle\n你好\n'))).toBe(true);
   });
 
   it('edits notebook cells by id', async () => {

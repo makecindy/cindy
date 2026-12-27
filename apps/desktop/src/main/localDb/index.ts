@@ -12,6 +12,7 @@ import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverDesktopWorkspaceMoves } from './workspaceMoveRecovery.js';
 import { clearWorkspaceProfile, prepareWorkspaceProfile } from '../workspace-migration/ownerRoot.js';
 
+import { getCurrentDbClientSnapshot } from './client/current.js';
 import { isSqliteCorruption } from './client/sqliteCorruption.js';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
 import {
@@ -476,7 +477,10 @@ async function openOwnerDatabase(
     }
     if (startupWriterLease) {
       assertRuntimeDbAvailable(filePath);
-      reconcileStaleAsyncAskUserRowsAtStartup(db);
+      const current = getCurrentDbClientSnapshot();
+      if (current?.userId !== userId || !current.client.isActiveWorkerFor?.(userId, filePath)) {
+        reconcileStaleAsyncAskUserRowsAtStartup(db);
+      }
     }
   } catch (err) {
     clearWorkerMigrationSnapshot();
