@@ -21,6 +21,7 @@ import {
 } from '../reviewer/reviewRunRecovery.js';
 
 type MaterializedCleanup = () => void | Promise<void>;
+export type DeferRelayCleanup = (cleanup: () => Promise<void>) => void;
 export type MaterializedAttachmentPart = { refs: string[]; cleanup: MaterializedCleanup; receipt?: QueuedAttachmentReceipt };
 
 export interface AttachmentNormalizerIO {
@@ -439,6 +440,7 @@ async function normalizeUserMessage(
   msg: UserMessageShape,
   replay?: typeof ACCEPTED_ATTACHMENT_REPLAY,
   peerDeviceId?: string,
+  deferRelayCleanup?: DeferRelayCleanup,
 ): Promise<UserMessageShape> {
   if (typeof msg === 'string') return msg;
   if (typeof msg.content === 'string') return msg;
@@ -543,7 +545,11 @@ async function normalizeUserMessage(
     rejectAttachmentTransfer(error);
   }
   if (cleanedImages) log.warn('skipped cleaned cache images during accepted input replay', { sessionId, count: cleanedImages });
-  for (const key of consumedKeys) void removeRemote(key);
+  if (deferRelayCleanup) {
+    deferRelayCleanup(async () => { await Promise.all([...consumedKeys].map(key => removeRemote(key))); });
+  } else {
+    for (const key of consumedKeys) void removeRemote(key);
+  }
   return { type: 'user', content: out };
 }
 

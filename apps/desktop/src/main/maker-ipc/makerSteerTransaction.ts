@@ -38,6 +38,7 @@ import {
   type MakerSendTransactionDeps,
 } from './makerSendTransaction.js';
 import type { createWireNoteMemory } from './wireNoteMemory.js';
+import type { DeferRelayCleanup } from './normalizeAttachments.js';
 
 type IpcUserMessage = string | { type: 'user'; content: string | Array<{ type: string; [k: string]: unknown }> };
 
@@ -48,7 +49,9 @@ export interface MakerSteerTransactionDeps {
   };
   assertInputAllowed(id: string): Promise<void>;
   assertInputCurrent(id: string, options: unknown): void;
-  prepareUserMessageForAgent(id: string, message: unknown, mode: 'steer'): Promise<IpcUserMessage>;
+  prepareUserMessageForAgent(
+    id: string, message: unknown, mode: 'steer', deferRelayCleanup: DeferRelayCleanup,
+  ): Promise<IpcUserMessage>;
   readReplyQuoteNote: typeof import('./chatReplyQuoteNote.js').readReplyQuoteNote;
   readAutoReviewHistory: NonNullable<MakerSendTransactionDeps['readAutoReviewHistory']>;
   readSessionSource(id: string): Promise<string | null>;
@@ -141,9 +144,11 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
     }
 
+    const relayCleanups: Array<() => Promise<void>> = [];
+    const deferRelayCleanup: DeferRelayCleanup = cleanup => { relayCleanups.push(cleanup); };
     let normalized: IpcUserMessage;
     try {
-      normalized = await prepareUserMessageForAgent(sessionId, message, 'steer');
+      normalized = await prepareUserMessageForAgent(sessionId, message, 'steer', deferRelayCleanup);
     } catch (err) {
       const messageText = err instanceof Error ? err.message : String(err);
       log.warn('steer: normalize message failed', {
@@ -227,7 +232,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       : null;
     const withSteerReplyQuoteNote = steerReplyQuoteNote
       ? await prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,
-        (id, input) => prepareUserMessageForAgent(id, input, 'steer'))
+        (id, input) => prepareUserMessageForAgent(id, input, 'steer', deferRelayCleanup))
       : normalized;
     const withSteerSourceNote = steerSourceNote
       ? prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)
@@ -384,6 +389,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       }
       throwIpcError('INTERNAL', messageText);
     }
+    void Promise.all(relayCleanups.map(cleanup => cleanup())).catch(() => {
+      log.warn('steer: relay cleanup failed', { sessionId });
+    });
   };
   return steerToAgentAccepted;
 }

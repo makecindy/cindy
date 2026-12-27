@@ -5616,9 +5616,10 @@ async function prepareUserMessageForAgent(
   logPrefix: 'send' | 'steer',
   replay?: Parameters<typeof normalizeUserMessage>[2],
   peerDeviceId?: string,
+  deferRelayCleanup?: Parameters<typeof normalizeUserMessage>[4],
 ): Promise<IpcUserMessage> {
   const msg = message as IpcUserMessage;
-  const normalized = await normalizeUserMessage(sessionId, msg, replay, peerDeviceId);
+  const normalized = await normalizeUserMessage(sessionId, msg, replay, peerDeviceId, deferRelayCleanup);
   const sentImageUrls = imageCacheStore.collectSessionImageUrls(msg);
   if (sentImageUrls.length > 0) {
     const mark = await imageCacheStore.markFilesCommitted(sentImageUrls);
@@ -25674,7 +25675,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       assertCurrentInputGeneration(sessionId, readExpectedInputGeneration(sendOpts));
     },
-    prepareUserMessageForAgent: (...args) => prepareUserMessageForAgent(...args),
+    prepareUserMessageForAgent: (sessionId, message, mode, deferRelayCleanup) =>
+      prepareUserMessageForAgent(sessionId, message, mode, undefined, undefined, deferRelayCleanup),
     readReplyQuoteNote: (...args) => readReplyQuoteNote(...args),
     readAutoReviewHistory: id => readAutoReviewHistory(id),
     readSessionSource: id => readSessionSource(id),
