@@ -61,6 +61,7 @@ function setup(
     },
     modelGroupsTaskDeviceId: device, modelGroupsConfig: null, sessionNavigationVersionRef: { current: 1 },
     resolveDeviceModelGroup: resolve, resolveModelGroup: resolve, setDetachedBindingKey: vi.fn(),
+    recordToolRoute: vi.fn(),
     noteSafetyRefusalModelSwitched: vi.fn(), toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() }, t: (key: string) => key,
     stageSessionModelGroup: vi.fn(async () => ({ staged: true })),
     isPluginEngineEffort: () => false, sessionManagedKey: 'original', clearStagedSafetyRefusalModelSwitch: vi.fn(),
@@ -164,6 +165,7 @@ it('stages a built-in route without switching the running plugin', async () => {
   });
   expect(await pick(selection)).toBe(true);
   expect(stageSessionModelGroup).toHaveBeenCalledExactlyOnceWith('target', selection, {});
+  expect(ctx.recordToolRoute).toHaveBeenCalledExactlyOnceWith(selection, offer.model);
   expect(ctx.pluginEngineSwitchSelectRef.current).not.toHaveBeenCalled();
   expect(ctx.toast.warning).not.toHaveBeenCalled();
   expect(bind).not.toHaveBeenCalled();
@@ -193,6 +195,7 @@ it.each([
   const { ctx, pick, bind } = setup(null, { current, target });
   expect(await pick(selection)).toBe(true);
   expect(ctx.stageSessionModelGroup).toHaveBeenCalledTimes(Number(staged));
+  expect(ctx.recordToolRoute).toHaveBeenCalledTimes(Number(staged));
   expect(ctx.pluginEngineSwitchSelectRef.current).toHaveBeenCalledTimes(Number(!staged));
   expect(bind).toHaveBeenCalledTimes(Number(!staged));
 });

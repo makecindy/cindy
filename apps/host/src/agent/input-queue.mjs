@@ -13,7 +13,7 @@ import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link
 import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
-import { holdError, releaseFailure } from './profile-hold.ts';
+import { holdError, markProfileHold, releaseFailure } from './profile-hold.ts';
 import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -554,6 +554,7 @@ export function createInputQueue(deps) {
       maybeApplySessionRuntimeFallback: deps.maybeApplySessionRuntimeFallback,
       pendingSessionRuntimeFallbackRebuilds: deps.pendingSessionRuntimeFallbackRebuilds,
       rearmScheduledModelPreparation: (id, item) => scheduleBridge.rearmModelPreparation(id, item),
+      onScheduledStartupRejected: (id, item, message) => scheduleBridge.rejectStartup(id, item, message),
       readModelGroupInputMode: deps.readModelGroupAutoSwitchMode ? (createOpts => modelGroupInputs.get(createOpts)) : undefined,
       isCurrent: () => !closing && (owner === undefined || isCurrent()),
       isProfileHeld: () => profileHold !== null,
@@ -854,12 +855,16 @@ export function createInputQueue(deps) {
       assertExpectedClearBoundary(id, check.expectedClearBoundary);
       return currentBoundary;
     }
-    function assertEditBoundary(id, boundary) {
+    function assertEditBoundary(id, boundary, checkClearBoundary = true) {
       assertCurrent();
       refuseWhileHeld();
       routeStartup.signal.throwIfAborted();
       assertTaskNotBeingRemoved(id);
-      assertControlBoundary(id, boundary);
+      if (checkClearBoundary) {
+        assertControlBoundary(id, boundary);
+      } else if (!coordinator.isGenerationCurrent(id, boundary.expectedInputGeneration)) {
+        throwIpcError('PRECONDITION_FAILED', 'REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded');
+      }
     }
     function inputRouteSignal(id, generation = coordinator.getGeneration(id)) {
       return AbortSignal.any([routeStartup.signal, coordinator.getInputAbortSignal(id, generation)]);
@@ -872,6 +877,10 @@ export function createInputQueue(deps) {
     }
     function editLocalQueue(id, opts, check, edit) {
       const boundary = parseControlBoundary(id, opts);
+      const checkRestore = () => assertLocalQueueEditAdmitted(id, () => {
+        check();
+        assertEditBoundary(id, boundary, false);
+      });
       return mutate(id, async (state, admission) => {
         const recheck = () => {
           check();
@@ -882,7 +891,7 @@ export function createInputQueue(deps) {
         await prepareLocalQueueMove(id, deps.readSession, recheck);
         recheck();
         return edit();
-      }, boundary, true);
+      }, boundary, true, { checkRestore });
     }
     async function awaitPreviousWriterSnapshot(id, state, admission, recheck) {
       if (!writerAdmission || !state.snapshotWriter || (!state.pendingSnapshotWrites && !state.persistenceError)
@@ -1478,6 +1487,7 @@ export function createInputQueue(deps) {
           try {
             const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), guarded);
             restored = !previous;
+            if (live) await deps.checkTurnProvider?.(live);
             await guarded();
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
@@ -2394,13 +2404,13 @@ export function createInputQueue(deps) {
         const mobile = isMobileControllerInvoke();
         const sessionRefDevices = sanitizeSessionRefDevices(opts?.sessionRefDevices);
         const boundary = parseControlBoundary(id, opts);
-        const assertWriteBoundary = () => {
+        const assertWriteBoundary = (checkClearBoundary = true) => {
           checkWriter?.();
           coordinator.assertQueueEditHost(expectedHost);
-          assertEditBoundary(id, boundary);
+          assertEditBoundary(id, boundary, checkClearBoundary);
           assertLearnRevisionAvailable(id);
         };
-        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, assertWriteBoundary) : undefined;
+        const checkRestore = request ? () => assertLocalQueueEditAdmitted(id, () => assertWriteBoundary(false)) : undefined;
         return mutate(id, async (state, admission) => {
           const assertBoundary = () => {
             assertWriteBoundary();
@@ -2714,6 +2724,7 @@ export function createInputQueue(deps) {
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       isActiveInputAccountScoped: id => !isSharedGuestTurnActive(id) && coordinator.isActiveInputAccountScoped(id),
+      hasQueuedWorkerUserInput: id => coordinator.hasQueuedWorkerUserInput(id),
       async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();
@@ -3001,6 +3012,7 @@ export function createInputQueue(deps) {
     deps.maintenance?.invalidate();
     if (first) {
       profileHoldGeneration++;
+      markProfileHold();
       deps.retireGoals?.();
       runtime.holdKnownTasks();
     }

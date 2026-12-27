@@ -91,7 +91,7 @@ export function mimeTypeForFilename(filename: string | undefined): string {
   return MIME_BY_EXTENSION[extension] ?? "application/octet-stream";
 }
 
-function normalizeWecomFilename(
+export function normalizeWecomFilename(
   filename: string | undefined,
   fallbackExtension = "",
 ): string {

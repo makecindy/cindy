@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { defaultPtySpawn } from '../../ptyFactory.js';
 import { PtyManager } from '../../ptyManager.js';
+import { trackImmediateStop, type ImmediateStopOutcome, type ImmediateStopTracker } from './trackImmediateStop.js';
 
 const owner = { isDestroyed: () => false, once: () => {} };
 
@@ -170,7 +171,11 @@ if (process.argv.includes('--early-dispose')) {
   const outputs = new Map<string, string>();
   const outputWaiters = new Map<string, Set<() => void>>();
   const spawned = new Map<string, unknown>();
+  const immediateStops = new Map<string, ImmediateStopTracker>();
+  const immediateStopOutcomes = new Map<string, ImmediateStopOutcome>();
+  const pendingDeadlines = new Set<ReturnType<typeof setTimeout>>();
   let lastSpawned: unknown;
+  let lastStopTracker: ImmediateStopTracker | undefined;
   let keepReady = false;
   let keepAliveSeen = false;
   let stressCompleted = false;
@@ -186,10 +191,14 @@ if (process.argv.includes('--early-dispose')) {
         promise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms);
+          pendingDeadlines.add(timer);
         }),
       ]);
     } finally {
-      if (timer) clearTimeout(timer);
+      if (timer) {
+        clearTimeout(timer);
+        pendingDeadlines.delete(timer);
+      }
     }
   }
 
@@ -226,6 +235,7 @@ if (process.argv.includes('--early-dispose')) {
     spawn: (...args) => {
       const pty = defaultPtySpawn(...args);
       lastSpawned = pty;
+      lastStopTracker = trackImmediateStop(pty);
       return pty;
     },
     sink: {
@@ -265,8 +275,27 @@ if (process.argv.includes('--early-dispose')) {
     return pty?._agent?._innerPid ?? -1;
   }
 
+  async function waitForImmediateStop(id: string, stop: ImmediateStopTracker): Promise<ImmediateStopOutcome> {
+    const deadline = performance.now() + 10_000;
+    let outcome = stop.outcome();
+    while (outcome === 'running' && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      outcome = stop.outcome();
+    }
+    assert.ok(
+      outcome === 'exited' || outcome === 'cancelled',
+      `immediate stop terminal ${id} neither exited nor was cancelled before starting: ${outcome}`,
+    );
+    return outcome;
+  }
+
   process.once('beforeExit', () => {
+    if (process.exitCode) return;
     assert.equal(stressCompleted, true, 'concurrent stress did not complete');
+    for (const [id, stop] of immediateStops) {
+      assert.equal(stop.outcome(), immediateStopOutcomes.get(id), `immediate stop terminal ${id} changed after settling`);
+      assert.equal(stop.exitCount(), 1, `final exit notification count for ${id}`);
+    }
   });
 
   void (async () => {
@@ -316,6 +345,8 @@ if (process.argv.includes('--early-dispose')) {
         spawn(stopId, {
           program: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 60000)'] },
         });
+        assert.ok(lastStopTracker, `no stop tracker for ${stopId}`);
+        immediateStops.set(stopId, lastStopTracker);
         manager.stop(stopId);
       }
 
@@ -328,8 +359,8 @@ if (process.argv.includes('--early-dispose')) {
 
     const stressIds = [...quickIds, ...startedStopIds, ...immediateStopIds];
     await waitForExit(stressIds, 'concurrent stress exits');
-    for (const id of immediateStopIds) {
-      assert.ok(innerPid(id) > 0, `immediate stop terminal ${id} was killed before its process started`);
+    for (const [id, stop] of immediateStops) {
+      immediateStopOutcomes.set(id, await waitForImmediateStop(id, stop));
     }
 
     manager.write(KEEP_ID, `echo ${keepAliveToken}\r`);
@@ -348,6 +379,8 @@ if (process.argv.includes('--early-dispose')) {
   })().catch((error) => {
     console.error(error);
     process.exitCode = 1;
+    for (const timer of pendingDeadlines) clearTimeout(timer);
+    for (const id of expectedExitIds) manager.dispose(id);
   });
 } else {
   const token = 'CINDY_PTY_OUTPUT_0123456789';

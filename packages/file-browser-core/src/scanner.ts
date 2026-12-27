@@ -33,6 +33,15 @@ function isBinaryProbe(probe: Buffer, relPath: string): boolean {
   return probe.subarray(0, PDF_SIGNATURE_WINDOW).includes(PDF_SIGNATURE);
 }
 
+function decodeText(bytes: Buffer, truncated: boolean): { content: string; notUtf8: boolean } {
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+    return { content: decoder.decode(bytes, { stream: truncated }), notUtf8: false };
+  } catch {
+    return { content: bytes.toString('utf8'), notUtf8: true };
+  }
+}
+
 function hasPdfExtension(relPath: string): boolean {
   const name = relPath.slice(relPath.lastIndexOf('/') + 1);
   const dot = name.lastIndexOf('.');
@@ -57,6 +66,7 @@ export interface FileReadResult {
   size: number;
   mtimeMs: number;
   truncated: boolean;
+  notUtf8?: boolean;
 }
 
 export interface FileStat {
@@ -382,7 +392,7 @@ export async function readFile(
     return {
       relPath: sub,
       resolvedPath: path.relative(realRoot, realAbs).split(path.sep).join('/'),
-      content: content.toString('utf8'),
+      ...decodeText(content, truncated),
       size: st.size,
       mtimeMs: st.mtimeMs,
       truncated,

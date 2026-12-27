@@ -741,9 +741,7 @@ describe('Shared create project picker', () => {
   });
 
   it('blocks send and goal creation until remote models/defaults are ready, including terminal errors', () => {
-    expect(newMakerDraftRouteSource).toContain(
-      'capabilitiesError || (deviceProvidersError && !deviceProvidersUnsupported)',
-    );
+    expect(newMakerDraftRouteSource).toContain('resolveRemoteModelListStatus({');
     expect(newMakerDraftRouteSource.match(/remoteModelListStatus !== 'ready'/g)).toHaveLength(3);
     expect(newMakerDraftRouteSource).toContain(
       "toast.error(t('newChat.modelSelector.remoteLoadFailed'))",
