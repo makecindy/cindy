@@ -2011,6 +2011,10 @@ export function createInputQueue(deps) {
                   steerTurn = expectedTurn;
                   return coordinator.steerControlInput(id, { item: steerItem }, expectedTurn);
                 },
+                steerControlInputWithOutcome: (steerItem, expectedTurn) => {
+                  steerTurn = expectedTurn;
+                  return coordinator.steerControlInputWithOutcome(id, { item: steerItem }, expectedTurn);
+                },
               });
               if (steerOutcome.kind === 'steered') {
                 accepted = true;
@@ -2822,7 +2826,7 @@ export function createInputQueue(deps) {
       },
       maintenanceWrites() {
         for (const [id, state] of states) {
-          if (state.persistenceError || (coordinator.hasPendingQueuedWork(id)
+          if (state.persistenceError || ((coordinator.hasPendingQueuedWork(id) || coordinator.getUncertainPeerSteerClientIds(id).length > 0)
               && (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot))) return null;
         }
         return maintenanceWork.size;
