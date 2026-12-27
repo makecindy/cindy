@@ -21,6 +21,8 @@ export function useAwayGuardSetting() {
   const [imageBusy, setImageBusy] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
+  // Refreshes can supersede a state snapshot without cancelling the user's image choice.
+  const appearanceRevision = useRef(0);
   const supported = ['darwin', 'linux'].includes(window.electronAPI?.platform ?? '');
 
   const applyState = useCallback((next: AwayGuardState) => {
@@ -52,6 +54,7 @@ export function useAwayGuardSetting() {
     return () => {
       mounted.current = false;
       ++generation.current;
+      ++appearanceRevision.current;
       window.removeEventListener('focus', refresh);
     };
   }, [supported, refresh]);
@@ -67,10 +70,10 @@ export function useAwayGuardSetting() {
         if (!mounted.current) return null;
         if (generation.current === current) {
           applyState(next);
-          return next;
+        } else {
+          void refresh();
         }
-        void refresh();
-        return null;
+        return next;
       } catch (error) {
         if (mounted.current) {
           toast.error(t(errorKey(error)));
@@ -84,6 +87,7 @@ export function useAwayGuardSetting() {
 
   const setEnabled = useCallback(
     async (enabled: boolean) => {
+      ++appearanceRevision.current;
       setBusy(true);
       try {
         await save(() => window.electronAPI.windowBehavior.setAwayGuardEnabled(enabled));
@@ -98,6 +102,7 @@ export function useAwayGuardSetting() {
     [save],
   );
   const chooseImage = useCallback(async () => {
+    ++appearanceRevision.current;
     setImageBusy(true);
     try {
       await save(
@@ -113,7 +118,9 @@ export function useAwayGuardSetting() {
   }, [save]);
   const setAppearance = useCallback(
     async (appearance: AwayGuardAppearance) => {
+      const revision = ++appearanceRevision.current;
       const next = await save(() => window.electronAPI.windowBehavior.setAwayGuardAppearance(appearance));
+      if (revision !== appearanceRevision.current) return;
       if (appearance === 'custom' && next && next.appearance !== 'custom' && !next.customImageDataUrl) {
         await chooseImage();
       }
@@ -121,6 +128,7 @@ export function useAwayGuardSetting() {
     [chooseImage, save],
   );
   const clearImage = useCallback(async () => {
+    ++appearanceRevision.current;
     setImageBusy(true);
     try {
       await save(() => window.electronAPI.windowBehavior.clearAwayGuardCustomImage());

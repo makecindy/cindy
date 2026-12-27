@@ -231,6 +231,47 @@ it('opens the image picker and keeps the current appearance when a cached custom
   expect(custom.getAttribute('aria-checked')).toBe('false');
 });
 
+it.each(['older save', 'window focus'])('opens the picker once if %s refreshes during the latest custom choice', async (trigger) => {
+  const api = installApi('darwin', true);
+  api.setCustomImage('data:image/webp;base64,STALE', 'black');
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const [standard, , custom] = within(control).getAllByRole('radio');
+  const first = deferred();
+  const last = deferred();
+  api.setCustomImage('', trigger === 'older save' ? 'default' : 'black');
+  const missing = api.state();
+  const stale = deferred();
+  api.setAwayGuardAppearance.mockImplementationOnce(async () => {
+    await stale.promise;
+    return missing;
+  });
+  fireEvent.click(custom);
+  if (trigger === 'older save') {
+    api.setAwayGuardAppearance.mockImplementationOnce(async () => {
+      await first.promise;
+      return api.state();
+    });
+    fireEvent.click(standard);
+  }
+  api.setAwayGuardAppearance.mockImplementationOnce(async () => {
+    await last.promise;
+    return api.state();
+  });
+  fireEvent.click(custom);
+  expect(api.setAwayGuardAppearance).toHaveBeenLastCalledWith('custom');
+  await act(async () => {
+    if (trigger === 'older save') first.resolve();
+    else fireEvent.focus(window);
+  });
+  expect(api.chooseAwayGuardCustomImage).not.toHaveBeenCalled();
+  await act(async () => last.resolve());
+  expect(api.chooseAwayGuardCustomImage).toHaveBeenCalledTimes(1);
+  await act(async () => stale.resolve());
+  expect(api.chooseAwayGuardCustomImage).toHaveBeenCalledTimes(1);
+  expect(custom.getAttribute('aria-checked')).toBe('true');
+});
+
 it('keeps the later keyboard appearance choice when switching back before custom finishes', async () => {
   const api = installApi('darwin', true);
   api.setCustomImage('data:image/webp;base64,STALE', 'black');
