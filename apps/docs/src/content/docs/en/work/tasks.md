@@ -107,7 +107,7 @@ The permission selector shows **Read-only snapshot** while a task uses the snaps
 
 For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
 
-If a local Codex or Claude Code task needs an external query over SSH or another tool, select **Insert checkout request** in the pending checkout notice. Review the draft, add the query if needed, and send it in the same task. If Cindy requests an isolated copy, confirm checkout to continue with the same project and chat history. Commands and network access still require the usual permissions.
+If a local Codex or Claude Code session needs an external query over SSH or another tool, select **Insert checkout request** in the pending checkout notice. Review the draft, add the query if needed, and send it in the same session. If Cindy requests an isolated copy, confirm checkout to continue with the same project and chat history. Commands and network access still require the usual permissions.
 
 If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
 

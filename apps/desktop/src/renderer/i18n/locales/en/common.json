@@ -20764,7 +20764,7 @@
       "dismissTitle": "Dismiss past failure notice"
     },
     "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
-    "worktreeCheckoutRecovery": "For external queries over SSH or other tools, request an isolated copy in this task and confirm checkout. Task permissions still apply.",
+    "worktreeCheckoutRecovery": "For external queries over SSH or other tools, request an isolated copy in this session and confirm checkout. Your current permissions still apply.",
     "worktreeCheckoutInsert": "Insert checkout request",
     "worktreeCheckoutRequest": "Request an isolated copy so I can continue my external query with the tools I requested.",
     "worktreeCheckoutInsertFailed": "Couldn’t insert the request. Try again when the input box is available.",
