@@ -765,11 +765,18 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
 }
 
 async function isSafeOutputsDirectory(runDir: string): Promise<boolean> {
-  try {
-    const stat = await fs.lstat(path.join(runDir, 'outputs'));
-    return !stat.isSymbolicLink() && stat.isDirectory();
-  } catch {
-    return false;
+  const outputsDir = path.join(runDir, 'outputs');
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const stat = await fs.lstat(outputsDir);
+      return !stat.isSymbolicLink() && stat.isDirectory();
+    } catch (error) {
+      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) return false;
+      await new Promise<void>((resolve) => setTimeout(
+        resolve,
+        Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS),
+      ));
+    }
   }
 }
 
@@ -2304,6 +2311,7 @@ export async function recordPiSubagentRunnerFailure(
 
   const now = Date.now();
   const error = message.slice(0, 4_000);
+  const preserveRootUsage = current?.usageSegments === undefined && parsedCurrent?.usageSegmentCount !== undefined;
   await writeAtomicJson(path.join(runDir, 'status.json'), {
     version: 1,
     runId,
@@ -2317,10 +2325,26 @@ export async function recordPiSubagentRunnerFailure(
     startedAt: current?.startedAt ?? now,
     updatedAt: now,
     endedAt: now,
+    ...(preserveRootUsage
+      ? {
+          ...(parsedCurrent.usage !== undefined ? { usage: parsedCurrent.usage } : {}),
+          ...(parsedCurrent.totalTokens !== undefined ? { totalTokens: parsedCurrent.totalTokens } : {}),
+          usageSegmentCount: parsedCurrent.usageSegmentCount,
+        }
+      : {
+          ...(current?.usage !== undefined ? { usage: current.usage } : {}),
+          ...(current?.totalTokens !== undefined ? { totalTokens: current.totalTokens } : {}),
+          ...(current?.usageSegments !== undefined ? { usageSegments: current.usageSegments } : {}),
+        }),
     tasks: configValue.tasks.map((task) => {
       const previous = current?.tasks.find((candidate) => candidate.childId === task.childId);
+      const rawPrevious = parsedCurrent?.tasks.find((candidate) => candidate.childId === task.childId);
       const taskAlreadyTerminal = previous
         && (previous.status === 'completed' || previous.status === 'failed' || previous.status === 'stopped');
+      const preserveOutputRef = typeof previous?.output !== 'string' && isSafeOutputRef(rawPrevious?.outputRef)
+        ? rawPrevious.outputRef
+        : undefined;
+      const preserveTaskUsage = previous?.usageSegments === undefined && rawPrevious?.usageSegmentCount !== undefined;
       return {
         ...(previous ?? {}),
         childId: task.childId,
@@ -2329,6 +2353,13 @@ export async function recordPiSubagentRunnerFailure(
         title: task.title,
         status: taskAlreadyTerminal ? previous.status : 'failed',
         ...(!taskAlreadyTerminal ? { error } : {}),
+        ...(preserveOutputRef ? { outputRef: preserveOutputRef } : {}),
+        ...(preserveTaskUsage
+          ? {
+              ...(rawPrevious.usage !== undefined ? { usage: rawPrevious.usage } : {}),
+              usageSegmentCount: rawPrevious.usageSegmentCount,
+            }
+          : {}),
         endedAt: previous?.endedAt ?? now,
       };
     }),

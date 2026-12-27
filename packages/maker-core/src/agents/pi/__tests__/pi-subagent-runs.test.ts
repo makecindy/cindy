@@ -94,6 +94,7 @@ const fsKnobs = vi.hoisted(() => ({
   rmFailures: null as null | { remaining: number; code: string },
   rmAttempts: 0,
   onOpen: null as null | ((file: string) => Promise<void> | void),
+  onLstat: null as null | ((file: string) => Promise<void> | void),
   onRead: null as null | ((file: string) => Promise<void> | void),
   runDirectoryHandle: null as null | { path: string; sync: () => Promise<void> },
   isolateProcfs: false,
@@ -149,7 +150,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
     return actual.rm(...args);
   };
-  return { ...actual, default: { ...actual, readFile, readdir, writeFile, open, rm }, readFile, readdir, writeFile, open, rm };
+  const lstat = ((...args: Parameters<typeof actual.lstat>) => {
+    return Promise.resolve(fsKnobs.onLstat?.(String(args[0]))).then(() => actual.lstat(...args));
+  }) as typeof actual.lstat;
+  return { ...actual, default: { ...actual, readFile, readdir, writeFile, open, lstat, rm }, readFile, readdir, writeFile, open, lstat, rm };
 });
 
 const roots: string[] = [];
@@ -211,6 +215,7 @@ afterEach(async () => {
   fsKnobs.rmFailures = null;
   fsKnobs.rmAttempts = 0;
   fsKnobs.onOpen = null;
+  fsKnobs.onLstat = null;
   fsKnobs.onRead = null;
   fsKnobs.runDirectoryHandle = null;
   fsKnobs.isolateProcfs = false;
@@ -3897,5 +3902,111 @@ describe('PI durable subagent run store', () => {
     const [complete] = await listPiSubagentRuns(root);
     expect(complete?.usage).toEqual(usage);
     expect(complete?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1', 'child-1:2', 'child-1:3']);
+  });
+
+  it('retries transient EBUSY on outputs dir stat during recordPiSubagentRunnerFailure', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174098';
+    const runDir = path.join(root, runId);
+    const outputsDir = path.join(runDir, 'outputs');
+    const completedChild = `${runId}-1`;
+    const runningChild = `${runId}-2`;
+    await mkdir(outputsDir, { recursive: true });
+    await writeFile(path.join(outputsDir, 'child-1.txt'), 'completed answer');
+    await writeFile(path.join(runDir, 'config.json'), `${JSON.stringify({
+      version: 1,
+      runId,
+      taskId: 'tool-host-failure-retry',
+      parentSessionId: 'session-1',
+      runtimeOwnerId: 'owner-a',
+      runDir,
+      cwd: root,
+      binary: '/pi',
+      tasks: [
+        { childId: completedChild, sessionId: completedChild, agent: 'scout', task: 'a', tools: 'read', profilePrompt: 'a', provider: 'cindy' },
+        { childId: runningChild, sessionId: runningChild, agent: 'scout', task: 'b', tools: 'read', profilePrompt: 'b', provider: 'cindy' },
+      ],
+    })}\n`);
+    await writeFile(path.join(runDir, 'status.json'), `${JSON.stringify({
+      ...status(runId),
+      taskId: 'tool-host-failure-retry',
+      tasks: [
+        { childId: completedChild, sessionId: completedChild, agent: 'scout', status: 'completed', outputRef: 'child-1.txt', endedAt: 30, usageSegmentCount: 0 },
+        { childId: runningChild, sessionId: runningChild, agent: 'scout', status: 'running', usageSegmentCount: 0 },
+      ],
+    })}\n`);
+
+    let busyLeft = 1;
+    fsKnobs.onLstat = (file) => {
+      if (file === outputsDir && busyLeft > 0) {
+        busyLeft -= 1;
+        throw Object.assign(new Error('EBUSY: simulated outputs stat lock'), { code: 'EBUSY' });
+      }
+    };
+
+    await recordPiSubagentRunnerFailure(runDir, 'host process exited');
+    expect(busyLeft).toBe(0);
+    const [recorded] = await listPiSubagentRuns(root);
+    expect(recorded?.state).toBe('failed');
+    expect(recorded?.tasks[0]).toMatchObject({ status: 'completed', output: 'completed answer', endedAt: 30 });
+    expect(recorded?.tasks[1]).toMatchObject({ status: 'failed', error: 'host process exited' });
+  });
+
+  it('preserves unresolved outputRef in failed status.json when outputs dir stat exhausts retries', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174099';
+    const runDir = path.join(root, runId);
+    const outputsDir = path.join(runDir, 'outputs');
+    const completedChild = `${runId}-1`;
+    const runningChild = `${runId}-2`;
+    await mkdir(outputsDir, { recursive: true });
+    await writeFile(path.join(outputsDir, 'child-1.txt'), 'completed answer');
+    await writeFile(path.join(runDir, 'config.json'), `${JSON.stringify({
+      version: 1,
+      runId,
+      taskId: 'tool-host-failure-preserve',
+      parentSessionId: 'session-1',
+      runtimeOwnerId: 'owner-a',
+      runDir,
+      cwd: root,
+      binary: '/pi',
+      tasks: [
+        { childId: completedChild, sessionId: completedChild, agent: 'scout', task: 'a', tools: 'read', profilePrompt: 'a', provider: 'cindy' },
+        { childId: runningChild, sessionId: runningChild, agent: 'scout', task: 'b', tools: 'read', profilePrompt: 'b', provider: 'cindy' },
+      ],
+    })}\n`);
+    await writeFile(path.join(runDir, 'status.json'), `${JSON.stringify({
+      ...status(runId),
+      taskId: 'tool-host-failure-preserve',
+      tasks: [
+        { childId: completedChild, sessionId: completedChild, agent: 'scout', status: 'completed', outputRef: 'child-1.txt', endedAt: 30, usageSegmentCount: 0 },
+        { childId: runningChild, sessionId: runningChild, agent: 'scout', status: 'running', usageSegmentCount: 0 },
+      ],
+    })}\n`);
+
+    let busyLeft = 5;
+    fsKnobs.onLstat = (file) => {
+      if (file === outputsDir && busyLeft > 0) {
+        busyLeft -= 1;
+        throw Object.assign(new Error('EBUSY: simulated prolonged outputs stat lock'), { code: 'EBUSY' });
+      }
+    };
+
+    await recordPiSubagentRunnerFailure(runDir, 'host process exited');
+    expect(busyLeft).toBe(0);
+
+    const raw = JSON.parse(await readFile(path.join(runDir, 'status.json'), 'utf8')) as {
+      state: string;
+      tasks: Array<{ childId: string; status: string; output?: string; outputRef?: string }>;
+    };
+    expect(raw.state).toBe('failed');
+    expect(raw.tasks[0]?.status).toBe('completed');
+    expect(raw.tasks[0]?.output).toBeUndefined();
+    expect(raw.tasks[0]?.outputRef).toBe('child-1.txt');
+
+    const [recovered] = await listPiSubagentRuns(root);
+    expect(recovered?.state).toBe('failed');
+    expect(recovered?.tasks[0]).toMatchObject({ status: 'completed', output: 'completed answer', endedAt: 30 });
+    expect(recovered?.tasks[0]?.outputRef).toBeUndefined();
   });
 });
