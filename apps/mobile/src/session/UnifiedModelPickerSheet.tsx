@@ -1795,6 +1795,8 @@ function UnifiedModelPickerSheetBody(
     const shownFavorites = all || listFilter === "favorites" ? favoriteItems : favoriteItems.filter((item) =>
       item.kind === "pluginEngine"
         ? pluginEngineFilterId(item.row.providerId, item.row.deviceId) === listFilter
+          || (!item.row.deviceId && displayProviderById.has(listFilter)
+            && pluginEngineHostProviderIdFromProviderId(item.row.providerId) === listFilter)
         : item.kind === "modelGroup"
           ? false
           : (item.row.remoteDevice
@@ -1929,6 +1931,7 @@ function UnifiedModelPickerSheetBody(
     shownFilter,
     smartRouteSubPick,
     displayProviders,
+    displayProviderById,
     p.existingSessionRoute,
     p.agentKind,
     otherChoiceActive,
@@ -3426,9 +3429,13 @@ function UnifiedModelPickerSheetBody(
           .map((group) => ({
             ...group,
             rows: group.rows.filter((item) => modelBrand({ id: item.entry.modelId })?.key === active),
-            ...(group.items ? { items: group.items.filter((item) => item.kind === "model" && modelBrand({ id: item.row.entry.modelId })?.key === active) } : {}),
+            ...(group.items ? { items: group.items.filter((item) => {
+              if (item.kind === "modelGroup") return false;
+              const id = item.kind === "model" ? item.row.entry.modelId : item.row.modelId;
+              return modelBrand({ id })?.key === active;
+            }) } : {}),
           }))
-          .filter((group) => group.rows.length > 0);
+          .filter((group) => group.rows.length > 0 || !!group.items?.length);
     return { shownGroups: filteredGroups, brandTabs: tabs, activeBrand: active };
   }, [brandFilterId, groups, subPicks]);
   const hasSmartRouteSubTabs =
