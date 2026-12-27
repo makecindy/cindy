@@ -4,6 +4,7 @@ import {
   isScopedPeer, parseRemoteAgentCaps, parseRemoteAgentRequest, REMOTE_AGENT_CHANNEL,
   REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS, type RemoteAgentRequest,
 } from '@cindy/device-link';
+import { remoteBackgroundInvoke } from '../device-link/index.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 
 type Start = Extract<RemoteAgentRequest, { op: 'text'; action: 'start' }>;
@@ -26,14 +27,11 @@ function connection(device: string, options: Deadline, timeout: number) {
     if (!release) signal.throwIfAborted();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('REMOTE_TEXT_UNAVAILABLE');
   }
-  let send: typeof import('../device-link/index.js').remoteBackgroundInvoke | undefined;
   async function invoke(request: Extract<RemoteAgentRequest, { op: 'text' | 'caps' }>) {
     const release = request.op === 'text' && request.action === 'release';
     const preSend = () => check(release);
     preSend();
-    send ??= (await import('../device-link/index.js')).remoteBackgroundInvoke;
-    preSend();
-    const reply = await send(device, REMOTE_AGENT_CHANNEL, [request], {
+    const reply = await remoteBackgroundInvoke(device, REMOTE_AGENT_CHANNEL, [request], {
       preSend, noResultCache: true,
     }).catch(() => null);
     preSend();

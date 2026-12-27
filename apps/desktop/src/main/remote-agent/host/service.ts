@@ -1,3 +1,4 @@
+import { requestExplicitUtilityText } from '../../utility-model/oneShotCandidates.js';
 import { agentNetPoolGuest, beginPoolTurn, capturePoolExecution, isAgentNetPoolGuest, poolModelAllowed } from '../../device-link/agentNetPoolGuest.js';
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
@@ -964,10 +965,7 @@ export function installRemoteAgentHost(options: {
   };
 
   host = createRemoteAgentHost({
-    getTextGenerator: () => async (prompt, options) => {
-      const { requestExplicitUtilityText } = await import('../../utility-model/oneShotCandidates.js');
-      return requestExplicitUtilityText(prompt, options);
-    },
+    getTextGenerator: () => requestExplicitUtilityText,
     runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
