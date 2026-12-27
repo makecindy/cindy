@@ -7877,4 +7877,91 @@ describe('queued one-shot explicit cross-harness and cross-device model selectio
     await acceptance;
     expect(applyQueuedModelSelection).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['nothing else happens', 0],
+    ['another automation takes the task back to its own model first', 1],
+    ['another automation switches the task to a different model first', 1],
+    ['another automation is due but the queue already moved this prompt to a fallback model', 0],
+    ['a message puts the task back on its own model', 1],
+    ['the person picks another model', 0],
+  ])('a one-off that already switched the task keeps its model until dispatch when %s', async (event, reapplied) => {
+    const own = { agentKind: 'claude-code' as const, model: 'claude-opus-4-6', providerId: null };
+    const chosen = { agentKind: 'claude-code' as const, model: 'claude-sonnet-chosen', providerId: 'chosen-source' };
+    const baseline = JSON.stringify({ ...own, scopeId: 'scope', agentDeviceId: null, effort: null, fastMode: false });
+    const { session, emit } = createSessionHarness(async () => ({ accepted: true }));
+    const moveTo = (route: { model: string; providerId: string | null }, scheduledModelBaseline: string | null) => {
+      Object.assign(session, { model: route.model });
+      mocks.getSessionProvider.mockReturnValue(route.providerId);
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'cc', model: route.model,
+        providerId: route.providerId, agentDeviceId: null, scheduledModelBaseline, userSendAt: null });
+    };
+    moveTo(own, null);
+    const other = 'claude-haiku-other';
+    let held = 0;
+    const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+      moveTo(selection, baseline);
+      return selection;
+    });
+    const queue = createQueueHarness({ busy: false });
+    const enqueue = queue.deps.enqueuePrompt;
+    queue.deps.enqueuePrompt = async request => {
+      expect(held).toBe(0);
+      return enqueue(request);
+    };
+    const { runner } = createRunnerHarness(session, queue.deps, {
+      acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+        held++;
+        const release = () => { held--; };
+        moveTo(selection ?? own, selection ? baseline : null);
+        return selection ? { release, selection } : release;
+      },
+      applyQueuedModelSelection: apply,
+    });
+    const permissions = { permissionMode: 'ask' as const, planMode: false };
+    const dispatch = async (index: number, reason?: 'model-switched') => {
+      const request = queue.enqueueCalls[index]!;
+      request.onQueuedPermissions?.(permissions);
+      try { await request.onPreparing?.(reason); }
+      catch (error) { request.onPreparationFailed?.(error); return; }
+      await Promise.resolve(request.onAccepted(permissions)).catch(error => {
+        if (!(error instanceof AcceptedCallbackDispatchCancelled)) throw error;
+      });
+    };
+    const finish = (index: number) => emit({ type: 'done', data: { text: `done ${index}` }, source: 'claude-code',
+      turnOrigin: queue.enqueueCalls[index]!.origin });
+    const first = runner.fire(heartbeatSchedule({ recurring: false, modelAgentKind: 'claude-code', modelAgentDeviceId: '', ...chosen }), createFireContext());
+    void first.catch(() => {});
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    let second: ReturnType<typeof runner.fire> | undefined;
+    if (event.startsWith('another')) {
+      second = runner.fire(heartbeatSchedule({ id: 'schedule-other', recurring: false,
+        ...(event.includes('different model') ? { modelAgentKind: 'claude-code', model: other, providerId: 'other-source' } : {}) }), { ...createFireContext(), runId: 'run-other' });
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(2));
+      expect(session.model).toBe(event.includes('different model') ? other : own.model);
+    }
+    if (event.startsWith('a message')) moveTo(own, null);
+    if (event.startsWith('the person')) moveTo({ ...own, model: 'picked-model' }, null);
+    const fallback = event.includes('fallback');
+    if (fallback) moveTo(chosen, baseline);
+
+    await dispatch(0, fallback ? 'model-switched' : undefined);
+
+    expect(apply).toHaveBeenCalledTimes(reapplied);
+    if (event.startsWith('the person')) {
+      await expect(first).rejects.toThrow('Scheduled model route changed before queued dispatch');
+      expect(session.model).toBe('picked-model');
+      return;
+    }
+    expect(session.model).toBe(chosen.model);
+    finish(0);
+    await expect(first).resolves.toMatchObject({ sessionId: SESSION_ID });
+    if (second) {
+      await dispatch(1);
+      if (event.includes('different model')) expect(session.model).toBe(other);
+      finish(1);
+      await expect(second).resolves.toMatchObject({ sessionId: SESSION_ID });
+    }
+    expect(held).toBe(0);
+  });
 });

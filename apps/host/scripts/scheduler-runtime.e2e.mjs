@@ -909,6 +909,114 @@ setInterval(() => {}, 1000);
     assert.deepEqual([task.turnsOf('automation'), task.turnsOf('follows the task')], [[['codex', 'chosen-model']], [['claude-code', 'fixture-model']]]);
     assert.deepEqual(task.route(), task.own);
   }
+  const waiting = async (id, count) => {
+    let tail = sendToSessionLocks.get(id);
+    for (let seen = 0, remaining = 400; seen < count; remaining--) {
+      assert.ok(remaining, `${id}: ${seen} of ${count} sends wait for the task`);
+      await delay(25);
+      if (sendToSessionLocks.get(id) !== tail) { tail = sendToSessionLocks.get(id); seen++; }
+    }
+  };
+  const outcomes = id => events.filter(event => event.scheduleId === id && ['completed', 'failed', 'deferred', 'skipped'].includes(event.type))
+    .map(event => event.deferReason ?? event.type);
+  const settledOnce = async id => {
+    for (let remaining = 200; remaining > 0 && !outcomes(id).length; remaining--) await delay(50);
+    return outcomes(id);
+  };
+  for (const kind of ['one-off', 'manual', 'recurring']) for (const other of ['another model', 'no model']) {
+    const label = `own-model-pair-${kind}-${other.replace(' ', '-')}`;
+    const task = await boundTask(label);
+    const second = other === 'no model' ? { modelAgentDeviceId: undefined } : chosen('claude-code');
+    const secondRoute = ['claude-code', other === 'no model' ? 'fixture-model' : 'chosen-model'];
+    const timing = { 'one-off': {}, manual: { manual: true }, recurring: { recurring: true, intervalMs: 600 } }[kind];
+    const release = await acquireSendToSessionLock(task.id);
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'first plan' }, { ...second, prompt: 'second plan' }]) {
+      const reached = waiting(task.id, 1);
+      const plan = await task.plan({ ...fields, ...timing });
+      plans.push(plan);
+      if (kind === 'manual') void invoke('run-now', plan.id);
+      await reached;
+      if (kind === 'recurring') await hostScheduler.mcp.getScheduler().update(plan.id, { intervalMs: 3_600_000 });
+    }
+    release();
+    const [first, last] = [await settledOnce(plans[0].id), await settledOnce(plans[1].id)];
+    const defers = kind === 'recurring' && other === 'another model';
+    assert.deepEqual([first, last], [['completed'], [defers ? 'session-running' : 'completed']], `${label}: both due automations are kept`);
+    if (defers) await invoke('run-now', plans[1].id);
+    assert.deepEqual([task.turnsOf('first plan'), task.turnsOf('second plan')], [[['codex', 'chosen-model']], [secondRoute]],
+      `${label}: each automation runs once with its own model`);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    for (const plan of plans) await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-overtaken');
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const plan = await task.plan(chosen('codex'));
+    await due;
+    const sent = waiting(task.id, 1);
+    await queue.enqueue(task.id, { clientId: 'own-model-overtaken-message', text: 'message in between' }, undefined, {});
+    await sent;
+    release();
+    assert.deepEqual(await settledOnce(plan.id), ['completed'], 'a message that takes the model back does not lose the automation');
+    assert.deepEqual([task.turnsOf('message in between'), task.turnsOf('automation')], [[['claude-code', 'fixture-model']], [['codex', 'chosen-model']]]);
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual(task.route(), task.own);
+    await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-line');
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-line-1', text: 'running message' }, undefined, {});
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('running message').length; remaining--) await delay(50);
+    await queue.enqueue(task.id, { clientId: 'own-model-line-2', text: 'waiting message' }, undefined, {});
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'first plan' }, { ...chosen('claude-code'), prompt: 'second plan' }, { modelAgentDeviceId: undefined, prompt: 'third plan' }]) {
+      plans.push(await task.plan(fields));
+      for (let remaining = 200; remaining > 0 && queue.projection(task.id).pendingQueue.length < plans.length + 1; remaining--) await delay(50);
+    }
+    assert.deepEqual([queue.projection(task.id).pendingQueue.length, task.route()], [4, task.own]);
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    for (const plan of plans) assert.deepEqual(await settledOnce(plan.id), ['completed']);
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]), [
+      ['claude-code', 'fixture-model'], ['claude-code', 'fixture-model'], ['codex', 'chosen-model'], ['claude-code', 'chosen-model'], ['claude-code', 'fixture-model'],
+    ], 'everything in line runs once, in order, with its own model');
+    assert.deepEqual(task.route(), task.own);
+    for (const plan of plans) await invoke('delete', plan.id);
+  }
+  {
+    const task = await boundTask('own-model-dropped');
+    const release = await acquireSendToSessionLock(task.id);
+    const due = waiting(task.id, 1);
+    const stopped = await task.plan({ ...chosen('codex'), prompt: 'stopped at the door' });
+    await due;
+    await invoke('delete', stopped.id);
+    release();
+    nativeCompletionBarrier = { sessionId: task.id, resume: Promise.withResolvers() };
+    await queue.enqueue(task.id, { clientId: 'own-model-dropped-1', text: 'running message' }, undefined, {});
+    for (let remaining = 200; remaining > 0 && !task.turnsOf('running message').length; remaining--) await delay(50);
+    const catalog = providers[1].models.codex;
+    providers[1].models.codex = [...catalog, { ...catalog[0], id: 'removed-model' }];
+    const plans = [];
+    for (const fields of [{ ...chosen('codex'), prompt: 'deleted in line' }, { ...chosen('codex'), model: 'removed-model', prompt: 'model removed' }, { ...chosen('codex'), prompt: 'last in line' }]) {
+      plans.push(await task.plan(fields));
+      for (let remaining = 200; remaining > 0 && queue.projection(task.id).pendingQueue.length < plans.length; remaining--) await delay(50);
+    }
+    assert.equal(queue.projection(task.id).pendingQueue.length, 3);
+    providers[1].models.codex = catalog;
+    await invoke('delete', plans[0].id);
+    nativeCompletionBarrier.resume.resolve();
+    nativeCompletionBarrier = undefined;
+    assert.deepEqual([await settledOnce(plans[1].id), await settledOnce(plans[2].id)], [['failed'], ['completed']]);
+    assert.deepEqual(turns.filter(turn => turn.sessionId === task.id).map(turn => [turn.agentKind, turn.model]),
+      [['claude-code', 'fixture-model'], ['codex', 'chosen-model']], 'a dropped automation runs nothing and holds nothing up');
+    assert.deepEqual(await task.say('own reply'), [['claude-code', 'fixture-model']]);
+    assert.deepEqual([task.route(), sendToSessionLocks.has(task.id)], [task.own, false]);
+    for (const plan of plans.slice(1)) await invoke('delete', plan.id);
+  }
   {
     const task = await boundTask('own-model-picked');
     const plan = await task.plan(chosen('claude-code'));
