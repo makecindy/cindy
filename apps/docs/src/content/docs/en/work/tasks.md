@@ -54,6 +54,8 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/AssistantMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/ProgressDisclosure.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
@@ -218,6 +220,12 @@ After the first reply finishes in your main one-to-one chat with a buddy, use **
 ## Merge queued messages
 
 In a local task on desktop, open a queued message’s menu and choose **Merge into previous message**. This option appears only when adjacent messages can be sent together. Replies to async questions stay queued separately, and consecutive merges do not cross them.
+
+## Collapse a long update
+
+On desktop, once the assistant finishes a long update and continues with a tool or another reply, click **Collapse** above the update. Click **Show full message** to read it in place. Updates start expanded, and the final reply stays visible. If the task stops with the update as the only reply, Cindy shows it in full.
+
+Cindy remembers collapsed updates when you switch tasks. Jumping to a message expands it. Restarting the app resets updates to their expanded state.
 
 ## Return to an earlier question
 

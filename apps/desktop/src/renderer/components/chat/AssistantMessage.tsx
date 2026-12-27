@@ -16,6 +16,8 @@ import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
+import { isDeliveryProseText } from '@cindy/maker-shared/message-render';
+import { ProgressDisclosure } from './ProgressDisclosure';
 import { cn } from '@/lib/utils';
 import { FailedSamplingNotice } from './FailedSamplingNotice';
 import { ModelMismatchNotice } from './ModelMismatchNotice';
@@ -126,6 +128,7 @@ interface AssistantMessageProps {
   cloudOnly?: boolean;
   sessionRunning?: boolean;
   showActionBar?: boolean;
+  progressDisclosure?: 'available' | 'reveal';
   simplifiedBotConversation?: boolean;
   failedSamplingAttempt?: boolean;
   botLearning?: unknown;
@@ -167,6 +170,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   cloudOnly = false,
   sessionRunning,
   showActionBar = false,
+  progressDisclosure,
   simplifiedBotConversation = false,
   botTaskResults,
   botStartedTasks,
@@ -312,6 +316,27 @@ export const AssistantMessage = memo(function AssistantMessage({
     />
   ) : null;
 
+  const disclosureKey = progressDisclosure && currentSessionId && messageClientId && !isStreaming &&
+    !ghostReplyPending && !ghostRenderCard && !hasRichAnswer(displayContent) && !hasDraftFrame(displayContent) &&
+    !displayContent.includes('![') && !/<img\b/i.test(displayContent) && isDeliveryProseText(displayContent)
+    ? `collapsed-prose:${currentSessionId}\u0000${messageClientId}`
+    : undefined;
+  const markdown = (
+    <MarkdownRenderer
+      messageSnapshot={syntaxSnapshot}
+      renderRichAnswers
+      workingDir={workingDir}
+      content={displayContent}
+      isStreaming={isStreaming}
+      streamFadeKey={streamFadeKey}
+      galleryMessageKey={messageClientId}
+      localFileRefs={localFileRefs}
+      currentSessionId={currentSessionId}
+      currentSessionTitle={currentSessionTitle}
+      allowPrivilegedLinks={allowPrivilegedLinks}
+    />
+  );
+
   return (
     <MessageActionContext.Provider value={surface}><div
       data-selection-quote-scope=""
@@ -355,21 +380,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               streamFadeKey={streamFadeKey}
               allowPrivilegedLinks={allowPrivilegedLinks}
             />
-          ) : (
-            <MarkdownRenderer
-              messageSnapshot={syntaxSnapshot}
-              renderRichAnswers
-              workingDir={workingDir}
-              content={displayContent}
-              isStreaming={isStreaming}
-              streamFadeKey={streamFadeKey}
-              galleryMessageKey={messageClientId}
-              localFileRefs={localFileRefs}
-              currentSessionId={currentSessionId}
-              currentSessionTitle={currentSessionTitle}
-              allowPrivilegedLinks={allowPrivilegedLinks}
-            />
-          ))}
+          ) : disclosureKey ? (
+            <ProgressDisclosure key={disclosureKey} blockId={disclosureKey} reveal={progressDisclosure === 'reveal'}>
+              {markdown}
+            </ProgressDisclosure>
+          ) : markdown)}
           </PluginMessageBody>
         </div>
         {pluginUi.turnFooter && !isStreaming && showActionBar && <PluginUiSlot position="turn.footer" sessionId={currentSessionId} clientId={messageClientId} role="assistant" />}
