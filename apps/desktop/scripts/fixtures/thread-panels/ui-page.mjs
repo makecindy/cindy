@@ -11,6 +11,7 @@ export default {
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
   cases: {
+    'group-recovery': { about: 'An interrupted reply waits for manual retry with the same operation ID' },
     'group-locked-card': { about: 'A locked topic keeps the AI card visible with its send button disabled' },
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
@@ -53,6 +54,19 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-recovery') {
+      const input = panel.getByRole('textbox');
+      await input.waitFor();
+      if (ui.role === 'after') await panel.getByText(await ui.t('newChat.remoteOutbox.deliveryUnconfirmed')).waitFor();
+      assert.equal(await page.evaluate(() => window.__threadSends.length), 0);
+      await ui.capture('reopened');
+      if (ui.role === 'before') return;
+      assert.equal(await input.inputValue(), '我会在周五前确认交付时间。');
+      await input.press('Enter');
+      await page.waitForFunction(() => window.__threadSends.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.__threadSends.map(i => i.clientId)), ['40000000-0000-4000-8000-000000000211']);
+      return;
+    }
     if (ui.case === 'group-locked-card') {
       const button = panel.getByRole('button', { name: '确认安排' });
       await button.waitFor();

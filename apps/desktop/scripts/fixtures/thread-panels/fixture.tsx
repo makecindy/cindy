@@ -1,3 +1,4 @@
+import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { useState } from 'react';
 import { forbid, mountPage, subscription } from '../../ui-page/harness';
 import { BotDmThreadPanel } from '../../../src/renderer/features/bots/BotDmThreadViews';
@@ -135,6 +136,13 @@ function Scenario({ kind }: { kind: string }) {
 void mountPage({
   route: '/bots/fixture-bot/session/fixture-main',
   host: ctx => {
+    if (ctx.case === 'group-recovery') {
+      setDataOwnerGeneration('thread-fixture');
+      localStorage.setItem('cindy.thread-reply.v1:thread-fixture:bot-group:fixture-group:thread:root', JSON.stringify({
+        clientId: '40000000-0000-4000-8000-000000000211', draft: '我会在周五前确认交付时间。', alsoSend: false,
+        mentions: { all: false, botIds: [] }, tracked: [], quote: null, quotes: [], files: [],
+      }));
+    }
     let following = false;
     return {
       voiceInput: {

@@ -19,6 +19,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { captureDraftDiscardToken, clearDraft, getAllDraftAttachmentUrls, getDraft, getDraftPresence, isDraftDiscardTokenCurrent, saveDraft } from '@/lib/composerDraftStore';
 import { FeatureSidebarSlotProvider, useFeatureContentHeader } from '../../feature-context';
 import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTests } from '../botReadState';
+import { discardThreadRecoveries, forgetThreadRecovery, readThreadRecovery, writeThreadRecovery } from '@/lib/threadReplyRecovery';
+import { setBotGroupThreadReplyAttempt } from '../botGroupThreadReplies';
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
 import { botGroupSendSignature, discardFailedBotGroupSend, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
@@ -2666,6 +2668,74 @@ describe('BotGroupChatView', () => {
     await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({
       rootId, quote: { messageId: rootId }, mentions: { all: false, botIds: ['mimi'] },
     })));
+  });
+
+  it('isolates recovery by owner and thread and ignores late completion of a replaced attempt', () => {
+    const first = botGroupThreadDraftKey('g1', 'one');
+    const second = botGroupThreadDraftKey('g1', 'two');
+    const unrelated = botGroupThreadDraftKey('g10', 'one');
+    writeThreadRecovery(first, { clientId: 'original' });
+    writeThreadRecovery(first, { clientId: 'replacement' });
+    forgetThreadRecovery(first, 'original');
+    writeThreadRecovery(second, { clientId: 'other' });
+    writeThreadRecovery(unrelated, { clientId: 'unrelated' });
+    const owner = mocks.ownerGeneration;
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: 2 };
+    expect(readThreadRecovery(first)).toBeUndefined();
+    discardThreadRecoveries(botGroupAttachmentScope('g1'));
+    mocks.ownerGeneration = owner;
+    expect(readThreadRecovery(first)).toEqual({ clientId: 'replacement' });
+    discardThreadRecoveries(first);
+    expect(readThreadRecovery(first)).toBeUndefined();
+    expect(readThreadRecovery(second)).toEqual({ clientId: 'other' });
+    discardThreadRecoveries(botGroupAttachmentScope('g1'));
+    expect(readThreadRecovery(second)).toBeUndefined();
+    expect(readThreadRecovery(unrelated)).toEqual({ clientId: 'unrelated' });
+  });
+
+  it.each(['retry', 'edit', 'new draft'] as const)('recovers an interrupted thread send after losing renderer memory (%s)', async mode => {
+    const rootId = '40000000-0000-4000-8000-000000000211';
+    const scope = botGroupThreadDraftKey('g1', rootId);
+    const replyId = '40000000-0000-4000-8000-000000000212';
+    mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false, root: msg({ id: rootId, content: 'Question' }),
+      replies: [msg({ id: replyId, sequence: 2, threadRootId: rootId, content: 'Original reply' })] });
+    mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_FAILED' }).mockResolvedValue({ ok: true, messageId: 'sent' });
+    const first = renderView();
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByText('Original reply');
+    const row = panel.querySelector<HTMLElement>(`[data-bot-group-message-id="${replyId}"]`)!;
+    fireEvent.click(within(row).getByRole('button', { name: 'bots.groupChat.server.quoteReply' }));
+    const input = within(panel).getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: '@咪咪 Continue' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input.value).toBe('@咪咪 Continue'));
+    first.unmount();
+    const saved = Object.entries(localStorage).filter(([key]) => key.startsWith('cindy.thread-reply.'));
+    expect(saved).toHaveLength(1);
+    setBotGroupThreadReplyAttempt(scope, null);
+    clearDraft(scope);
+    for (const [key, value] of saved) localStorage.setItem(key, value);
+    if (mode === 'new draft') saveDraft(scope, { text: botGroupDraftDoc('New draft'), attachments: [] });
+    const reopened = renderView();
+    const next = await screen.findByRole('complementary');
+    await within(next).findAllByText('Original reply');
+    const restored = within(next).getByRole('textbox') as HTMLTextAreaElement;
+    await waitFor(() => expect(restored.value).toBe(mode === 'new draft' ? 'New draft' : '@咪咪 Continue'));
+    expect(mocks.reply).toHaveBeenCalledTimes(1);
+    if (mode !== 'new draft') {
+      expect(within(next).getByTestId('bot-group-quote-preview').textContent).toContain('Original reply');
+      if (mode === 'edit') fireEvent.change(restored, { target: { value: 'Changed' } });
+      fireEvent.keyDown(restored, { key: 'Enter' });
+      await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(2));
+      if (mode === 'retry') expect(mocks.reply.mock.calls[1][0]).toEqual(mocks.reply.mock.calls[0][0]);
+      else expect(mocks.reply.mock.calls[1][0].clientId).not.toBe(mocks.reply.mock.calls[0][0].clientId);
+      await waitFor(() => expect(localStorage.getItem(saved[0]![0])).toBeNull());
+    }
+    reopened.unmount();
+    clearDraft(scope);
   });
 
   it.each(['standard', 'topic'] as const)('quotes a consecutive reply and retries in the same %s thread', async chatMode => {
@@ -8330,12 +8400,15 @@ it('reuses a rich thread reply attempt after a lost receipt and panel remount', 
   fireEvent.click(view.button);
   await within(view.panel).findByText('richAnswer.sendFailed');
   const firstId = mocks.reply.mock.calls[0]![0].clientId;
+  const cardScope = `${botGroupThreadDraftKey('g1', 'u1')}:card:rich-retry-origin`;
+  expect(readThreadRecovery(cardScope)).toMatchObject({ clientId: firstId });
   fireEvent.click(within(view.panel).getByRole('button', { name: 'bots.close' }));
   await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull());
   view = await open();
   fireEvent.click(view.button);
   await within(view.panel).findByRole('button', { name: 'richAnswer.sent' });
   expect(mocks.reply.mock.calls[1]![0].clientId).toBe(firstId);
+  expect(readThreadRecovery(cardScope)).toBeUndefined();
   expect(saved.size).toBe(1);
   fireEvent.change(within(view.panel).getByLabelText('Retry reply text'), { target: { value: 'New reply' } });
   fireEvent.click(within(view.panel).getByRole('button', { name: 'Retry rich reply' }));

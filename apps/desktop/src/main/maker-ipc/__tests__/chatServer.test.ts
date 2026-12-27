@@ -52,6 +52,7 @@ vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
   read: (key: string) => sendJournal.enabled ? sendJournal.rows.get(key) ?? null : null,
   save: (key: string, _signature: string, intent: unknown) => { if (sendJournal.enabled) sendJournal.rows.set(key, { intent: structuredClone(intent) }); },
   confirm: (key: string, _signature: string, receipt: string) => { if (sendJournal.enabled) sendJournal.rows.set(key, { receipt }); },
+  discard: (key: string) => sendJournal.rows.delete(key),
   forgetRoom: vi.fn(),
 }) }));
 beforeEach(() => { sendJournal.enabled = false; sendJournal.rows.clear(); });
@@ -1386,6 +1387,41 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.prepareAttachments).toHaveBeenCalledTimes(1);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(fixture.handle.mock.calls.filter(([route, method]) => route.endsWith('/messages') && method === 'POST')).toHaveLength(1);
+  });
+
+  it('replays the exact uploaded thread post after restart and recovers the receipt without posting again', async () => {
+    sendJournal.enabled = true;
+    const attachment = { id: 'img', name: 'photo.png', category: 'image' as const,
+      mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/photo.png', path: '/fixture/photo.png', ext: '.png' };
+    const input = { groupId: roomId, rootId: '70000000-0000-4000-8000-000000000001',
+      clientId: 'restart-thread-image', text: 'Review', mentions: { all: false, botIds: [] }, attachments: [attachment] };
+    deps.prepareAttachments = vi.fn(async () => ({ ok: true as const, attachments: [attachment], commit: vi.fn(), discard: vi.fn() }));
+    fixture.upload.mockResolvedValue([{ type: 'media', mediaId: '80000000-0000-4000-8000-000000000001', caption: 'photo.png' }]);
+    const posts: unknown[] = [];
+    const saved: unknown[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route.endsWith('/members')) return { body: [] };
+      if (route.endsWith('/messages') && method === 'POST') {
+        posts.push(structuredClone(body));
+        saved.push([...sendJournal.rows.values()][0]?.intent);
+        return posts.length === 1 ? { status: 500, body: { error: { code: 'UPSTREAM_FAILED' } } } : { body: { id: 'saved-reply' } };
+      }
+      return response(route);
+    });
+    const results = await Promise.all([service.chatServer!.reply(input), service.chatServer!.reply(input)]);
+    expect(results).toMatchObject([{ ok: false }, { ok: false }]);
+    expect(posts).toHaveLength(1);
+    service.dispose();
+    service = startServer();
+    expect(await service.chatServer!.reply(input)).toEqual({ ok: true, messageId: 'saved-reply' });
+    service.dispose();
+    service = startServer();
+    expect(await service.chatServer!.reply(input)).toEqual({ ok: true, messageId: 'saved-reply' });
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(saved).toEqual([posts[0], posts[0]]);
+    expect(deps.prepareAttachments).toHaveBeenCalledOnce();
+    expect(fixture.upload).toHaveBeenCalledOnce();
   });
 
   it('uploads image-only thread replies and settles media references on failure and retry', async () => {

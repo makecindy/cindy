@@ -3413,6 +3413,7 @@ function createChatServer(
     },
   });
   const threadWrites = createGroupThreadWrites({
+    journal: { endpoint: config.baseUrl, current: cacheCurrent },
     self: () => selfId, groupRoom, resolveGroup, recentSnapshot,
     replySnapshot: room => verifiedGroups.has(room) ? reusableSnapshot(room) : groupSnapshot(room),
     cachedSnapshot: room => snapshots.get(room)?.value, history, readMessage, publishMessages, api, writeReadState,
