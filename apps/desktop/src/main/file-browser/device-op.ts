@@ -36,6 +36,7 @@ import { pushToTopicSubscribers } from '../device-link/dispatch.desktop.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { sharedTaskFileOperation } from '../device-link/sharedTaskDispatch.js';
 import { assertSharedTaskWorkdir } from '../device-link/sharedTaskFileAccess.js';
+import { openSharedTaskPathScope } from '../device-link/sharedTaskPathScope.js';
 import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
@@ -48,6 +49,7 @@ import {
   resolveWorkdirExecution,
   runLocalFileOp,
   SEARCH_COLLECT_MAX_MATCHES,
+  type LocalFileOpPorts,
   type RemoteOpArgs,
 } from './deviceOpLocalCore.js';
 import {
@@ -184,6 +186,14 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
   if (!decoded.ok) return bad('invalid contentGz');
   const writeContent = decoded.content;
 
+  let guestLimits: Pick<LocalFileOpPorts, 'searchExclude' | 'accepts'> = {};
+  if (sharedTask && exec.kind === 'local') {
+    const scope = await openSharedTaskPathScope(workdir);
+    const relPaths = args.op === 'renameEntry' ? [args.fromRel ?? '', args.toRel ?? '']
+      : [args.op === 'listAllFiles' || args.op === 'searchCollect' ? '' : args.relPath ?? ''];
+    await scope.assertReachable(relPaths, sharedTaskOperation === 'file.write');
+    guestLimits = { searchExclude: scope.exclude, accepts: scope.accepts };
+  }
   if (sharedTask && sharedTaskEndpoint) {
     const current = await assertSharedTaskWorkdir(sharedTask, args.workdir, sharedTaskOperation!);
     if (current.remoteHostId !== sharedTaskEndpoint.remoteHostId)
@@ -430,7 +440,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
       return { ok: true as const, ...status };
     }
     default:
-      return runLocalFileOp(workdir, args, writeContent, { rgPath: getRipgrepBinaryPath, logger: log });
+      return runLocalFileOp(workdir, args, writeContent, { rgPath: getRipgrepBinaryPath, logger: log, ...guestLimits });
   }
 }
 
