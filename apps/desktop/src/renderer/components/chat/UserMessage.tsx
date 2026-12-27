@@ -77,7 +77,7 @@ import { isPluginEngineKind } from '../../../shared/pluginEngines';
 import { ImageLightbox } from './ImageLightbox';
 import {
   joinChatQuoteTextSegments,
-  formatQuoteForSend,
+  locateChatQuoteTextSegmentStarts,
   parseChatQuoteSegments,
   stripChatQuoteMarkerLines,
   type ChatQuoteSegment,
@@ -609,24 +609,7 @@ export function projectSentInlinePlainText(
     .join('');
 }
 
-export function locateChatQuoteTextSegmentStarts(
-  content: string,
-  segments: readonly ChatQuoteSegment[],
-): Array<number | null> {
-  let cursor = 0;
-  return segments.map((segment) => {
-    if (segment.kind === 'quote') {
-      const encoded = formatQuoteForSend(segment.quote);
-      const start = content.indexOf(encoded, cursor);
-      if (start >= 0) cursor = start + encoded.length;
-      return null;
-    }
-    const start = content.indexOf(segment.text, cursor);
-    if (start < 0) return null;
-    cursor = start + segment.text.length;
-    return start;
-  });
-}
+export { locateChatQuoteTextSegmentStarts };
 
 export function projectSentRanges<T extends { start: number; end: number }>(
   ranges: readonly T[],
