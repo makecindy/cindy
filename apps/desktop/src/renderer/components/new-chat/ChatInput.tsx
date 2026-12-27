@@ -724,6 +724,7 @@ interface ChatInputProps {
   onProviderDidChange?: (newProviderId: string | null) => void;
   attachmentState: {
     attachments: AttachedFile[];
+    pendingFiles?: readonly { id: string; name: string }[];
     pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
@@ -1103,7 +1104,8 @@ export function ChatInput({
   const runtimeControlsDisabled = Boolean(disabledProp);
   const disabled = runtimeControlsDisabled || modelPickerOnly;
   const pendingImages = attachmentState.pendingImages;
-  const sendBlocked = sendBlockedProp || Boolean(pendingImages?.length);
+  const hasPendingFiles = Boolean(attachmentState.pendingFiles?.length || pendingImages?.length);
+  const sendBlocked = sendBlockedProp || hasPendingFiles;
   const deviceLinkDeviceId = _deviceLinkDeviceId;
   const taskEngine = runtimeAgentKind ?? runtimeEffective?.agentKind;
   const usesDeferredCredentialCommit = taskEngine === 'claude-code' || taskEngine === 'codex';
@@ -4140,7 +4142,7 @@ export function ChatInput({
       latestAttachmentsRef.current = restoreFiles([file]);
     },
   });
-  const hasPreparedOrPendingAttachments = hasAttachments || Boolean(pendingImages?.length) || folderTransfers.hasPending;
+  const hasPreparedOrPendingAttachments = hasAttachments || hasPendingFiles || folderTransfers.hasPending;
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;

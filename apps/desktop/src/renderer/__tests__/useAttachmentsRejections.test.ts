@@ -125,8 +125,12 @@ describe('useAttachments inline rejections', () => {
       add = result.current.addFiles(fileListOf(['first.png', 'note.txt', 'second.png'].map(name => ({ name, size: 10 }))));
     });
     expect(cacheImageFromPath).toHaveBeenCalledTimes(2);
-    expect(result.current.pendingImages?.map(file => file.name)).toEqual(['first.png', 'note.txt', 'second.png']);
+    expect(result.current.pendingFiles?.map(file => file.name)).toEqual(['first.png', 'note.txt', 'second.png']);
+    expect(result.current.pendingImages?.map(file => file.name)).toEqual(['first.png', 'second.png']);
     act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    await act(async () => {});
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.pendingImages).toMatchObject([{ name: 'second.png' }]);
     await act(async () => { cache.resolve({ url: 'cindy-media://blobs/second.png' }); await add; });
     expect(result.current.pendingImages).toBeUndefined();
     expect(result.current.attachments.map(file => file.name)).toEqual(['note.txt', 'second.png']);
@@ -150,14 +154,47 @@ describe('useAttachments inline rejections', () => {
     const image = result.current.pendingImages!.find(file => file.name === 'slow.png')!;
     act(() => result.current.removeFile(image.id));
     expect(result.current.attachments).toHaveLength(0);
-    expect(result.current.pendingImages).toMatchObject([{ name: 'document.pdf' }]);
-    const documentId = result.current.pendingImages![0]!.id;
-    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); await add; });
+    expect(result.current.pendingFiles).toMatchObject([{ name: 'document.pdf' }]);
+    const documentId = result.current.pendingFiles![0]!.id;
+    expect(result.current.pendingImages).toBeUndefined();
+    await act(async () => {});
+    expect(result.current.attachments.map(file => file.name)).toEqual(['document.pdf']);
+    await act(async () => { await add; });
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/slow.png' }); });
     expect(result.current.pendingImages).toBeUndefined();
     expect(result.current.attachments).toMatchObject([{ id: documentId, name: 'document.pdf', category: 'pdf' }]);
     unmount();
     clearDraft('mixed-document');
   });
+
+  it.each(['NOEXT', 'clip.webm', 'deploy.sh', 'fallback.png'])(
+    'releases the batch while preparation of %s is still pending', async name => {
+      const slow = Promise.withResolvers<unknown>();
+      const prepare = vi.fn(() => slow.promise);
+      Object.assign(window.electronAPI, {
+        peekFileHeader: prepare, stageChatAttachment: prepare, cacheImageFromPath: async () => null,
+        readFileForAttachment: prepare,
+      });
+      const { result, unmount } = renderHook(() => useAttachments(name));
+      const onBeforeCommit = vi.fn();
+      await act(async () => {
+        void result.current.addFiles(fileListOf([name, 'doc.pdf'].map(name => ({ name, size: 10 }))), { onBeforeCommit });
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      await act(async () => { result.current.removeFile(result.current.pendingImages!.find(file => file.name === name)!.id); });
+      expect(result.current.attachments.map(file => file.name)).toEqual(['doc.pdf']);
+      expect(onBeforeCommit).toHaveBeenCalledOnce();
+      await act(async () => {
+        if (name === 'fallback.png') slow.reject(new Error('late failure'));
+        else slow.resolve({ success: true, path: '/cache/deploy.bin' });
+      });
+      if (name === 'deploy.sh') expect(cleanupStaged).toHaveBeenCalledWith(['/cache/deploy.bin']);
+      expect(onBeforeCommit).toHaveBeenCalledOnce();
+      expect(result.current.rejections).toEqual([]);
+      unmount();
+      clearDraft(name);
+    },
+  );
 
   it('does not restore a cancelled document when a later image finishes', async () => {
     const cache = deferred<{ url: string }>();
@@ -167,7 +204,7 @@ describe('useAttachments inline rejections', () => {
     await act(async () => {
       add = result.current.addFiles(fileListOf([{ name: 'note.pdf', size: 10 }, { name: 'slow.png', size: 10 }]));
     });
-    const pendingDocument = result.current.pendingImages!.find(file => file.name === 'note.pdf');
+    const pendingDocument = result.current.pendingFiles!.find(file => file.name === 'note.pdf');
     expect(pendingDocument).toBeDefined();
     act(() => result.current.removeFile(pendingDocument!.id));
     expect(result.current.pendingImages).toMatchObject([{ name: 'slow.png' }]);

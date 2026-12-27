@@ -191,11 +191,19 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
     const status = body.status === 'action' ? 'action' : body.status === 'failed' ? 'failed' : 'ready';
     return db.transaction(() => {
       const patch = (body.sessionPatch ?? {}) as Record<string, unknown>;
+      if (patch.onlyIfHidden === true) {
+        const current = db.prepare('SELECT hidden_at AS hiddenAt FROM sessions WHERE id = ?').get(sessionId) as
+          { hiddenAt: number | null } | undefined;
+        if (!current || current.hiddenAt === null) return { ok: true };
+      }
       if ('sdkSessionId' in patch) {
         db.prepare('UPDATE sessions SET sdk_session_id = ? WHERE id = ?').run(text(patch.sdkSessionId), sessionId);
       }
       if (typeof patch.workingDir === 'string') {
         db.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(patch.workingDir, sessionId);
+      }
+      if (patch.workspaceKind === 'dialogue' || patch.workspaceKind === 'project') {
+        db.prepare('UPDATE sessions SET workspace_kind = ? WHERE id = ?').run(patch.workspaceKind, sessionId);
       }
       const marker = body.marker as Record<string, unknown> | undefined;
       if (marker) {
