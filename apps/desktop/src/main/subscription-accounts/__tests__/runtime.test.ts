@@ -8933,7 +8933,8 @@ describe('native account assignment on the executing computer', () => {
       }));
       const send = vi.fn(async () => {});
       const steer = vi.fn(async () => {});
-      const startSession = vi.fn(async () => ({ id: 'legacy-codex', send, steer, close: async () => {} }));
+      const abort = vi.fn(async () => {});
+      const startSession = vi.fn(async () => ({ id: 'legacy-codex', send, steer, abort, close: async () => {} }));
       const agent = withSubscriptionAccounts({ kind: 'codex', startSession } as unknown as BaseAgent, {
         getState: async () => ({ authenticated: true, authSource: 'oauth' }),
       });
@@ -8950,6 +8951,37 @@ describe('native account assignment on the executing computer', () => {
       await handle.steer?.({ type: 'user', content: 'nudge' });
       expect(send).toHaveBeenCalledTimes(1);
       expect(steer).toHaveBeenCalledTimes(1);
+
+      let releaseUsage!: () => void;
+      const usageDeferred = new Promise<void>(resolve => { releaseUsage = resolve; });
+      let usageStarted!: () => void;
+      const started = new Promise<void>(resolve => { usageStarted = resolve; });
+      h.usage.mockImplementationOnce(async () => {
+        usageStarted();
+        await usageDeferred;
+        return {
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex',
+                updatedAt: now,
+                primary: { usedPercent: 50, windowMinutes: 300, resetsAt },
+                secondary: null,
+              },
+            },
+            webSnapshot: null,
+            nativeAccountPool: true,
+          },
+        };
+      });
+      now += 120_000;
+      const abortedSend = handle.send({ type: 'user', content: 'stopped-mid-probe' });
+      await started;
+      await handle.abort();
+      expect(abort).toHaveBeenCalledTimes(1);
+      releaseUsage();
+      await expect(abortedSend).rejects.toThrow('Turn stopped before dispatch');
+      expect(send).toHaveBeenCalledTimes(1);
 
       usedPercent = 95;
       now += 120_000;

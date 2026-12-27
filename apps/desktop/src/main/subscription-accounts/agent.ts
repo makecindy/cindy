@@ -5,6 +5,7 @@ import {
   AgentStartupStoppedError,
   AgentStartupCleanupPendingError,
   AgentNotAuthenticatedError,
+  TurnDispatchRejectedError,
   isTerminalTurnEvent,
   resolveAgentCredentialMode,
   type AuthAdapter,
@@ -441,11 +442,25 @@ function guardAccountSwitch(
   const guardLegacySteer = Boolean(initial.deviceHosted)
     && ((legacyDefaultProvider === 'anthropic' && agent.kind === 'claude-code')
       || legacyDefaultProvider === 'openai');
+  let dispatchGeneration = 0;
+  let closed = false;
   return new Proxy(handle, {
     get(target, property) {
+      if (property === 'abort')
+        return (...args: Parameters<AgentSessionHandle['abort']>) => {
+          dispatchGeneration += 1;
+          return target.abort(...args);
+        };
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           const admission = pause?.admit();
+          const generation = ++dispatchGeneration;
+          const assertNotStopped = () => {
+            admission?.throwIfAborted();
+            if (closed || generation !== dispatchGeneration) {
+              throw new TurnDispatchRejectedError('Turn stopped before dispatch');
+            }
+          };
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
             const pool = readPool(legacyDefaultProvider);
@@ -453,11 +468,11 @@ function guardAccountSwitch(
             if (pool && (pool.disconnected || !account || account.paused))
               throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is disabled; retry to switch accounts');
             await assertHostedLegacyReserve();
-            admission?.throwIfAborted();
+            assertNotStopped();
           }
           if (verifyLinkedLogin) {
             await verifyLinkedLogin();
-            admission?.throwIfAborted();
+            assertNotStopped();
           }
           return target.send(...args);
         };
@@ -465,23 +480,29 @@ function guardAccountSwitch(
         && property === 'steer' && target.steer)
         return async (...args: Parameters<AgentSessionHandle['steer']>) => {
           const admission = pause?.admit();
+          const generation = dispatchGeneration;
           if (legacyDefaultProvider) {
             assertOwnerCurrent(owner);
             await assertHostedLegacyReserve();
             admission?.throwIfAborted();
+            if (closed || generation !== dispatchGeneration) {
+              throw new TurnDispatchRejectedError('Turn stopped before dispatch');
+            }
           }
           return target.steer(...args);
         };
-      if (pause && (property === 'close' || property === 'detach')) {
+      if (property === 'close' || property === 'detach') {
         const finish = target[property];
         return finish && (async (...args: Parameters<AgentSessionHandle['close']>) => {
+          closed = true;
+          dispatchGeneration += 1;
           let completed = false;
           try {
             const result = await finish.apply(target, args);
             completed = true;
             return result;
           } finally {
-            pause.dispose(completed);
+            pause?.dispose(completed);
           }
         });
       }

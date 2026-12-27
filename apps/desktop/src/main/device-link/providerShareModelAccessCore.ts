@@ -71,7 +71,7 @@ export interface ProviderShareModelAccessPorts {
   shareLabel(providerId: string): string | undefined;
   listProviders(): Promise<readonly ProviderView[]>;
   read(providerId: string, memberId?: string): ProviderShareModelAccessRecord;
-  readInheritedReserve?(providerId: string, context?: {
+  readInheritedReserve(providerId: string, context?: {
     provider?: ProviderView;
     pluginEngine?: { providerId: string; ghostId?: string; name: string };
   }): number;
@@ -125,9 +125,9 @@ export async function executeProviderShareModelAccessCommand(
     const record = ports.read(command.providerId, command.memberId);
     const shareReserveSupported = !command.memberId;
     const inheritedReservePercent = shareReserveSupported
-      ? (ports.readInheritedReserve?.(command.providerId, engine
+      ? ports.readInheritedReserve(command.providerId, engine
         ? { pluginEngine: { providerId: command.providerId, ghostId: engine.ghostId, name: engine.name } }
-        : undefined) ?? 0)
+        : undefined)
       : undefined;
     return {
       version: 1,
@@ -187,7 +187,7 @@ export async function executeProviderShareModelAccessCommand(
   assertScope();
   const record = ports.read(command.providerId, command.memberId);
   const inheritedReservePercent = shareReserveSupported
-    ? (ports.readInheritedReserve?.(command.providerId, { provider }) ?? 0)
+    ? ports.readInheritedReserve(command.providerId, { provider })
     : undefined;
   return { version: 1, ...record,
     providerName: provider.name,

@@ -164,7 +164,7 @@ export type AutoReviewAuxiliaryFallback = (
 export interface OneShotCandidatesPorts {
   getCatalog?: typeof getActiveCatalog;
   acquireSubscriptionAccount?: typeof import('../subscription-accounts/runtime.js').acquireSubscriptionAccount;
-  readLegacySubscriptionBelowReserve?: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
+  readLegacySubscriptionBelowReserve: typeof import('../subscription-accounts/runtime.js').readLegacySubscriptionBelowReserve;
   createUsageRecorder?: (attribution: AuxiliaryAttribution) => AuxiliaryUsageRecorder;
 
   readClaudeApiKey: typeof import('../maker-host/auth-adapters.js').readClaudeApiKey;
@@ -1446,9 +1446,12 @@ async function requestBuiltinProviderText(
             [], false, { resuming: false, ...(input.reservePercent ? { reservePercent: input.reservePercent } : {}) },
           ) ?? null;
           if (signal.aborted) return cancelledUtilityTextResult(profile);
-          if (!lease && input.reservePercent
-            && await ports.readLegacySubscriptionBelowReserve?.('openai', normalizedModel, input.reservePercent) === true) {
-            return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+          if (!lease && input.reservePercent) {
+            const belowReserve = await ports.readLegacySubscriptionBelowReserve('openai', normalizedModel, input.reservePercent);
+            if (signal.aborted) return cancelledUtilityTextResult(profile);
+            if (belowReserve === true) {
+              return { ok: false, reason: 'no_candidate', attempts: [skippedAttempt(profile, 'not_authenticated')] };
+            }
           }
           if (lease) {
             lease.assertDispatchable();

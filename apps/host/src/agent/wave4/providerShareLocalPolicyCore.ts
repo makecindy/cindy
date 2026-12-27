@@ -150,7 +150,7 @@ export function createProviderShareLocalPolicy(sources: ProviderShareLocalPolicy
       shareLabel,
       listProviders,
       read: (providerId, memberId) => sources.access.read(providerId, memberId),
-      ...(sources.access.readInheritedReserve ? { readInheritedReserve: sources.access.readInheritedReserve } : {}),
+      readInheritedReserve: (providerId, context) => sources.access.readInheritedReserve(providerId, context),
       save: (...args) => sources.access.save(...args),
       afterSaved,
     };
