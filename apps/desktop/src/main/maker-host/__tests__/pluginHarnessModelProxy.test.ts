@@ -87,6 +87,19 @@ describe('pluginHarnessModelProxy', () => {
     }
   });
 
+  it.each([
+    ['plain data', 'A'.repeat(65_536)],
+    ['escaped quotes and backslashes', 'abc"def\\ghi'],
+    ['non-ASCII text', 'x中'],
+  ])('counts the UTF-8 bytes of a partial Gemini data string with %s', (_, value) => {
+    const field = '{"contents":[{"parts":[{"inlineData":{"mimeType":"image/png","data":';
+    const prefix = Buffer.from(field + JSON.stringify(value).slice(0, -1));
+    const chunks = [prefix.subarray(0, -1), prefix.subarray(-1)];
+    const boundary = 32 * 1024 * 1024 + Buffer.byteLength(value);
+    expect(geminiMediaExplainsBodyLimit(chunks, String(boundary))).toBe(true);
+    expect(geminiMediaExplainsBodyLimit(chunks, String(boundary + 1))).toBe(false);
+  });
+
   it('keeps confirmed Gemini media when tool data is cut inside a Unicode escape', () => {
     const history = { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] };
     const tool = { parts: [{ functionResponse: { name: 'preview', response: { data: '\u0001' } } }] };
@@ -99,9 +112,35 @@ describe('pluginHarnessModelProxy', () => {
     }
   });
 
+  function geminiImageTurn() {
+    return { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+  }
+
+  it.each([
+    ['text alone', () => [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['oversized text after an image', () => [geminiImageTurn(), { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }]],
+    ['serialized media in text', () => [{ role: 'user', parts: [{ text: JSON.stringify(geminiImageTurn()).repeat(33) }] }]],
+    ['media in tool response metadata', () => [{
+      role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(geminiImageTurn().parts[0]) } } }],
+    }]],
+    ['a non-PDF MIME type', () => [{
+      role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }],
+    }]],
+  ] as const)('keeps the general Gemini body limit for %s', async (_, contents) => {
+    const { proxy, request, outboundFetch } = await openGeminiTestProxy();
+    try {
+      const rejected = await request(contents());
+      expect(rejected.status).toBe(413);
+      expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it('offers text continuation only for a local Gemini body limit explained by confirmed inline media', async () => {
     const { proxy, request, outboundFetch } = await openGeminiTestProxy();
-    const media = { role: 'user', parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'A'.repeat(1024 * 1024) } }] };
+    const media = geminiImageTurn();
     try {
       const response = await request([...Array.from({ length: 33 }, () => media), { role: 'user', parts: [{ text: 'continue' }] }]);
       expect(response.status).toBe(413);
@@ -109,21 +148,10 @@ describe('pluginHarnessModelProxy', () => {
       expect(isAcpInlineMediaLimit(`ACP session/prompt failed (-32603): agent executor error: ${body.error.message}`)).toBe(true);
       expect(outboundFetch).not.toHaveBeenCalled();
 
-      for (const contents of [
-        [{ role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
-        [media, { role: 'user', parts: [{ text: 'x'.repeat(33 * 1024 * 1024) }] }],
-        [{ role: 'user', parts: [{ text: JSON.stringify(media).repeat(33) }] }],
-        [{ role: 'user', parts: [{ functionResponse: { name: 'preview', response: { parts: Array(33).fill(media.parts[0]) } } }] }],
-        [{ role: 'user', parts: [{ inlineData: { mimeType: 'application/pdfx', data: 'A'.repeat(33 * 1024 * 1024) } }] }],
-      ]) {
-        const rejected = await request(contents);
-        expect(rejected.status).toBe(413);
-        expect(await rejected.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
-      }
-      expect(outboundFetch).not.toHaveBeenCalled();
       const unknownLength = await request(Array.from({ length: 33 }, () => media), true);
       expect(unknownLength.status).toBe(413);
       expect(await unknownLength.json()).toEqual({ error: { message: 'Request body exceeds maximum allowed size' } });
+      expect(outboundFetch).not.toHaveBeenCalled();
       const resumed = await request([{ role: 'user', parts: [{ text: 'completed work; last requirement' }] }]);
       expect(resumed.status).toBe(200);
       await resumed.text();
