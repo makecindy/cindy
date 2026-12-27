@@ -1031,6 +1031,57 @@ it('isolates shared primary quota backoff by credential scope', async () => {
   }
 });
 
+it('persists shared quota by stable scope even when the cache scope epoch changes', async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-quota-scope-'));
+  try {
+    const now = 1_700_000_000_000;
+    const fetcher = vi.fn(async () =>
+      new Response(null, {
+        status: 403,
+        headers: {
+          'x-ratelimit-resource': 'core',
+          'x-ratelimit-limit': '5000',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(Math.floor((now + 600_000) / 1000)),
+        },
+      }));
+    const quotaScope = (_scope: string, token: string) => `account:${token}`;
+    const first = new GithubReadTransport(fetcher as typeof fetch, () => now, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+      quotaScope,
+    });
+    await expect(first.read('account:1:tok', 'tok', '/repos/o/r/issues/1', { ttl: 0 }))
+      .rejects.toThrow('GITHUB_HTTP_403');
+    await first.flushSharedRateLimitWrites();
+
+    const second = new GithubReadTransport(fetcher as typeof fetch, () => now + 1_000, 6, 100, {
+      sharedRateLimit: createSharedGithubRateLimitStore({ stateDir }),
+      quotaScope,
+    });
+    await second.refreshSharedRateLimit(true);
+    await expect(second.read('account:2:tok', 'tok', '/repos/o/r/issues/1', { ttl: 0 }))
+      .rejects.toThrow('GITHUB_RATE_LIMITED');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the persisted quota scope stable across db client epochs', async () => {
+  const { githubRateLimitScopeForToken, githubReadScopeForToken } = await import('../githubReadHost');
+  const previous = host.account;
+  try {
+    host.account = { userId: 'account', clientEpoch: 1, client: {} };
+    const quotaScope = githubRateLimitScopeForToken('token');
+    const cacheScope = githubReadScopeForToken('token');
+    host.account = { userId: 'account', clientEpoch: 2, client: {} };
+    expect(githubRateLimitScopeForToken('token')).toBe(quotaScope);
+    expect(githubReadScopeForToken('token')).not.toBe(cacheScope);
+  } finally {
+    host.account = previous;
+  }
+});
+
 it('preserves simultaneous GraphQL and REST observations from two stores', async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rl-writers-'));
   try {

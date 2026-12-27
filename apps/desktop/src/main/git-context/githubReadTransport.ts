@@ -25,6 +25,7 @@ export interface GithubRateLimitStatus {
 
 export interface GithubReadTransportOptions {
   sharedRateLimit?: SharedGithubRateLimitStore | null;
+  quotaScope?: (scope: string, token: string) => string;
 }
 
 interface QuotaEntry {
@@ -113,6 +114,7 @@ export class GithubReadTransport {
   private readonly maxConcurrent: number;
   private readonly maxCacheEntries: number;
   private readonly sharedRateLimit: SharedGithubRateLimitStore | null;
+  private readonly quotaScope: (scope: string, token: string) => string;
   private invalidatedAt = 0;
   constructor(
     private readonly fetchImpl: typeof fetch,
@@ -124,6 +126,7 @@ export class GithubReadTransport {
     this.maxConcurrent = Math.max(1, Math.floor(maxConcurrent));
     this.maxCacheEntries = Math.max(1, Math.floor(maxCacheEntries));
     this.sharedRateLimit = options?.sharedRateLimit ?? null;
+    this.quotaScope = options?.quotaScope ?? ((scope) => scope);
   }
 
   private putCache(
@@ -351,6 +354,7 @@ export class GithubReadTransport {
     options: { body?: unknown; ttl?: number; refresh?: boolean; signal?: AbortSignal } = {},
   ): Promise<unknown> {
     options.signal?.throwIfAborted();
+    const quotaScope = this.quotaScope(scope, token);
     const key = `${scope}:${path}:${JSON.stringify(options.body ?? null)}`;
     const cached = this.cache.get(key);
     if (!options.refresh && cached && cached.observedAt + (options.ttl ?? 60_000) > this.now()) {
@@ -369,7 +373,7 @@ export class GithubReadTransport {
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
       }
       signal.throwIfAborted();
-      if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
+      if (this.isRateLimited(quotaScope, bucket)) throw rateLimitedError();
       if (this.activeRequests < this.maxConcurrent) {
         this.activeRequests += 1;
       } else {
@@ -382,7 +386,7 @@ export class GithubReadTransport {
       try {
         signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
-        if (this.isRateLimited(scope, bucket)) throw rateLimitedError();
+        if (this.isRateLimited(quotaScope, bucket)) throw rateLimitedError();
         const response = await this.fetchImpl(`https://api.github.com${path}`, {
           method: options.body ? 'POST' : 'GET',
           redirect: 'error',
@@ -398,7 +402,7 @@ export class GithubReadTransport {
         });
         signal.throwIfAborted();
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
-        const quotaUpdate = this.recordQuota(scope, bucket, response.headers);
+        const quotaUpdate = this.recordQuota(quotaScope, bucket, response.headers);
         const effectiveBucket = quotaUpdate?.bucket ?? bucket;
         const primaryExhausted = response.headers.get('x-ratelimit-remaining')?.trim() === '0';
         const hasRetryAfter = response.headers.has('retry-after');
@@ -407,12 +411,12 @@ export class GithubReadTransport {
           response.status === 429 ||
           (response.status === 403 && hasRetryAfter);
         if (httpRateLimited) {
-          this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
+          this.recordRateLimit(quotaScope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
         } else if (quotaUpdate && response.status !== 304) {
           void this.sharedRateLimit
             ?.record({
               bucket: quotaUpdate.bucket,
-              scope,
+              scope: quotaScope,
               remaining: quotaUpdate.entry.remaining,
               limit: quotaUpdate.entry.limit,
               resetAt: quotaUpdate.entry.resetAt,
@@ -445,7 +449,7 @@ export class GithubReadTransport {
         if (generation !== this.generation) throw new Error('GITHUB_AUTH_CHANGED');
         if (bucket === 'graphql' && isGraphqlRateLimitedPayload(data)) {
           if (!httpRateLimited) {
-            this.recordRateLimit(scope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
+            this.recordRateLimit(quotaScope, effectiveBucket, response.headers, primaryExhausted, quotaUpdate?.entry);
           }
           this.cache.delete(key);
           throw rateLimitedError();

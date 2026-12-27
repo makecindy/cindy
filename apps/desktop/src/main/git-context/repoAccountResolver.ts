@@ -84,8 +84,8 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     if (!active.ok) unknown = true;
     const listed = await deps.listLogins();
     signal?.throwIfAborted();
-    if (!listed) return UNKNOWN_RECOVERY;
-    for (const login of listed.logins) {
+    if (!listed) unknown = true;
+    for (const login of listed?.logins ?? []) {
       signal?.throwIfAborted();
       const token = await deps.readTokenForLogin(login);
       signal?.throwIfAborted();
@@ -124,7 +124,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
         return { ok: true, token: active.token };
       }
     }
-    if (unknown || !listed.complete || gen !== generation) return UNKNOWN_RECOVERY;
+    if (unknown || !listed?.complete || gen !== generation) return UNKNOWN_RECOVERY;
     remember(missing, k, now() + missTtl);
     return null;
   }

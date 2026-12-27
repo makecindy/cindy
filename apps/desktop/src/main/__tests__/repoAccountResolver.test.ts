@@ -215,6 +215,21 @@ describe('repoAccountResolver', () => {
     expect(repoAccess).toHaveBeenCalledTimes(2);
   });
 
+  it('账号列表没查成时仍探测已知的活跃回退凭证', async () => {
+    const listLogins = vi.fn(async () => null);
+    const repoAccess = vi.fn(async (token: string) => token === 'app-token');
+    const resolver = createRepoAccountResolver(
+      deps({
+        readToken: async () => ({ ok: true, token: 'app-token', source: 'github-app' }),
+        listLogins,
+        repoAccess,
+      }),
+    );
+
+    expect(await resolver.recover(PR, 'stale-gh-token')).toEqual({ ok: true, token: 'app-token' });
+    expect(repoAccess).toHaveBeenCalledWith('app-token', PR, 'candidate', expect.any(AbortSignal));
+  });
+
   it('账号列表没查成时不写失败记忆', async () => {
     let reachable = false;
     const listLogins = vi.fn(async () =>

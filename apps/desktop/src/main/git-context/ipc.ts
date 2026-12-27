@@ -43,6 +43,7 @@ import {
   githubGraphqlRaw,
   githubReadScope,
   githubStatusFetch,
+  githubRateLimitScopeFromReadScope,
   githubTransport,
   resolveGithubItem,
   shouldPreferGithubRest,
@@ -434,7 +435,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
       ? GITHUB_EVENT_CACHE_TTL_MS : undefined,
     adaptiveCacheTtlMs: (query, scope) => {
       if (query.provider === 'gitlab' || !scope) return undefined;
-      const pressure = githubTransport.getCombinedRateLimitPressure(scope);
+      const pressure = githubTransport.getCombinedRateLimitPressure(githubRateLimitScopeFromReadScope(scope));
       if (pressure === 'critical' || pressure === 'exhausted') return ADAPTIVE_CRITICAL_QUOTA_TTL_MS;
       if (pressure === 'low') return ADAPTIVE_LOW_QUOTA_TTL_MS;
       return undefined;
