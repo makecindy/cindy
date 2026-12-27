@@ -553,7 +553,6 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       }
       await updateLocal(state => {
         if (state.claims[messageId]?.settlement?.operationId !== operationId) return state;
-        // A scheduled tick can reuse this inbox page before the debounced refresh.
         if (state.withdrawn.includes(messageId)) {
           const cached = messages.find(message => message.id === messageId);
           if (cached) cached.requestedAt = null;

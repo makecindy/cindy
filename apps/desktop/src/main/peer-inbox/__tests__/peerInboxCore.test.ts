@@ -202,7 +202,6 @@ describe('Cindy message inbox', () => {
     expect(h.posted('/release')).toHaveLength(1);
     expect(manual.requestedAt).toBeNull();
 
-    // The minute tick fires 100 ms after release, before the 250 ms refresh.
     h.advance(100);
     h.tick(60_000);
     await new Promise(resolve => setImmediate(resolve));
