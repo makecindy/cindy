@@ -24,6 +24,9 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({ useRemoteProjectS
 vi.mock('../lib/openSideChatTab', () => ({ canOpenSideChat: () => false, openSideChatTab: vi.fn() }));
 
 import { TabStrip } from '../TabBar';
+import { requestRevealSessionTab } from '../globalTabs';
+import { TabGroupHostProvider } from '../tabGroupHost';
+import { unregisterTabKind } from '../registry';
 import { useTabCreationMenu } from '../lib/useTabCreationMenu';
 import type { TabState } from '../types';
 
@@ -174,6 +177,81 @@ describe('TabStrip context menu · popped-out windows', () => {
 });
 
 afterEach(() => cleanup());
+
+describe('TabStrip 本机项目 PDF', () => {
+  it('缩窄或再次打开时显示当前标签，不干扰手动滚动、其他任务或远程文件', async () => {
+    await import('../plugins/file-browser');
+    const resize = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly notify: () => void) {}
+      observe(element: Element) { resize.set(element, this.notify); }
+      unobserve(element: Element) { resize.delete(element); }
+      disconnect() {
+        for (const [element, notify] of resize) if (notify === this.notify) resize.delete(element);
+      }
+    });
+    const host = {
+      sessionId: 's', workdir: '/project', isMac: false, sidebarCollapsed: false, hasRailChromeActions: false,
+    };
+    const strip = (active: string | null, path = 'A.pdf', remoteHostId: string | null = null) => (
+      <TabGroupHostProvider value={{ ...host, remoteHostId }}>
+        <TabStrip
+          sessionId="s"
+          tabs={[{ id: 'a', kind: 'file-browser', state: { selectedFilePath: path } }]}
+          activeTabId={active}
+          onActivate={vi.fn()}
+          onClose={vi.fn()}
+          onReorder={vi.fn()}
+          creationMenu={{ items: [], select: vi.fn() }}
+        />
+      </TabGroupHostProvider>
+    );
+    try {
+      const view = render(strip(null));
+      const container = screen.getByTestId('right-sidebar-tab-strip').firstElementChild as HTMLElement;
+      const pill = pillFor('A.pdf');
+      let width = 500;
+      const scrollTo = vi.fn();
+      Object.defineProperties(container, {
+        clientWidth: { get: () => width },
+        scrollWidth: { value: 480 },
+        scrollTo: { value: scrollTo },
+      });
+      vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, width, 30));
+      vi.spyOn(pill, 'getBoundingClientRect').mockReturnValue(new DOMRect(320, 0, 140, 30));
+      const measure = (next: number) => act(() => {
+        width = next;
+        resize.get(container)!();
+      });
+      measure(500);
+      view.rerender(strip('a'));
+      measure(320);
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ left: 156 }));
+      scrollTo.mockClear();
+      fireEvent.scroll(container);
+      measure(320);
+      measure(330);
+      requestRevealSessionTab('other', 'a');
+      requestRevealSessionTab('s', 'other');
+      expect(scrollTo).not.toHaveBeenCalled();
+      requestRevealSessionTab('s', 'a');
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      scrollTo.mockClear();
+      view.rerender(strip('a', 'A.pdf', 'remote'));
+      measure(310);
+      view.rerender(strip('a', 'A.txt'));
+      measure(300);
+      view.rerender(strip(null));
+      measure(290);
+      expect(scrollTo).not.toHaveBeenCalled();
+      view.unmount();
+      expect(resize.has(container)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      unregisterTabKind('file-browser');
+    }
+  });
+});
 
 describe('TabStrip 中键关闭 tab', () => {
   it('renders the collaboration tab fallback label when the plugin is not registered', () => {
