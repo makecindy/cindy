@@ -124,6 +124,7 @@ import {
   type RemoteAgentWireStartOptions,
   type RemoteAgentWireWorkspace,
 } from '../wire';
+import { createImportScanBudget } from './guestImportScan';
 import {
   GUEST_SUPPORTED_AGENTS,
   confineGuestDirs,
@@ -1866,9 +1867,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     workspaceSegments: WorkspaceSegments,
   ): Promise<{ shadowDir: string; mirrorRoot: string; shortcutLayout: ExecServerShortcutLayout; sessionRoot: string; extraDirs: string[]; writableDirs: string[]; projectText(text: string): string; controllerManagedSkills?: { claudePluginRoots: string[]; hostedManagedSkillDirs?: string[] } }> {
     const sessionRoot = shadowSessionRoot(controller, hostSessionId);
+    const importScanBudget = createImportScanBudget();
     const instructionBytes = (data: Buffer, fileDir: string): Buffer => (
       trust === 'guest'
-        ? Buffer.from(neutralizeExternalImports(data.toString('utf8'), fileDir, sessionRoot), 'utf8')
+        ? Buffer.from(neutralizeExternalImports(data.toString('utf8'), fileDir, sessionRoot, undefined, importScanBudget), 'utf8')
         : data
     );
     const mirrorRoot = path.join(sessionRoot, 'fs');
@@ -1878,9 +1880,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const shadowDir = path.join(mirrorRoot, ...segments);
     const markdownBytes = (data: Buffer, file: string): Buffer => (
       trust === 'guest' && /\.(?:md|markdown|txt)$/i.test(file)
-        ? Buffer.from(neutralizeExternalMentions(
-            instructionBytes(data, path.dirname(file)).toString('utf8'), [path.dirname(file), shadowDir], sessionRoot,
-          ), 'utf8')
+        ? instructionBytes(Buffer.from(neutralizeExternalMentions(
+            data.toString('utf8'), [path.dirname(file), shadowDir], sessionRoot,
+          ), 'utf8'), path.dirname(file))
         : data
     );
     await fsp.rm(sessionRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -13,6 +13,7 @@ import {
   type RemoteAgentWireFile,
   type RemoteAgentWireImportFile,
 } from '../wire';
+import { confineMarkdownImports, createImportScanBudget, type ImportScanBudget } from './guestImportScan';
 
 export type RemoteAgentControllerTrust = 'owner' | 'guest';
 
@@ -111,9 +112,10 @@ export function neutralizeExternalImports(
   fileDir: string,
   allowedRoot: string,
   home: string = os.homedir(),
+  budget: ImportScanBudget = createImportScanBudget(),
 ): string {
   let fence: string | null = null;
-  return text.split(/(\r?\n)/).map((line) => {
+  const confined = text.split(/(\r?\n)/).map((line) => {
     if (line === '\n' || line === '\r\n') return line;
     const marker = /^\s*(```|~~~)/.exec(line)?.[1];
     if (fence) {
@@ -128,6 +130,7 @@ export function neutralizeExternalImports(
       index % 2 === 1 ? part : neutralizeImportsInText(part, fileDir, allowedRoot, home)
     )).join('');
   }).join('');
+  return confineMarkdownImports(confined, (target) => !isInside(resolveImport(target, fileDir, home), allowedRoot), budget);
 }
 
 const MENTION_TOKEN = /(^|[\s(])@(?:"([^"\n]+)"?|(\S+))/g;

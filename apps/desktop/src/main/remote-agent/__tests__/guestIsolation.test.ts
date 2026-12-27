@@ -116,6 +116,61 @@ describe('neutralizeExternalImports', () => {
   ])('keeps quoted task imports and code: %j', (input) => {
     expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
   });
+
+  const outside = '@/srv/other/notes.md';
+
+  it.each([
+    ['bold', `see **${outside}** now`, `see **\`${outside}\`** now`],
+    ['bold with underscores', `see __${outside}__ now`, `see __\`${outside}\`__ now`],
+    ['italic', `see *${outside}* now`, `see *\`${outside}\`* now`],
+    ['nested emphasis', `**a _${outside}_ b**`, `**a _\`${outside}\`_ b**`],
+    ['struck bold', `~~**${outside}**~~`, `~~**\`${outside}\`**~~`],
+    ['link text', `see [${outside}](https://example.com)`, `see [\`${outside}\`](https://example.com)`],
+    ['reference link text', `see [${outside}][r]\n\n[r]: https://example.com`, `see [\`${outside}\`][r]\n\n[r]: https://example.com`],
+    ['inline HTML', `see <b>${outside}</b><br>${outside}`, `see <b>\`${outside}\`</b><br>\`${outside}\``],
+    ['text after a comment', `<!-- note -->${outside}`, `<!-- note -->\`${outside}\``],
+    ['text after an escape', `see \\*${outside}`, `see \\*\`${outside}\``],
+    ['heading', `# **${outside}**`, `# **\`${outside}\`**`],
+    ['list', `- a\n  - **${outside}**`, `- a\n  - **\`${outside}\`**`],
+    ['quote', `> **${outside}**`, `> **\`${outside}\`**`],
+    ['table', `| a |\n|---|\n| **${outside}** |`, `| a |\n|---|\n| **\`${outside}\`** |`],
+    ['text after a longer fence', `\`\`\`\`\n\`\`\`\n\`\`\`\`\r\n\r\nsee ${outside}`, `\`\`\`\`\n\`\`\`\n\`\`\`\`\r\n\r\nsee @ ${outside.slice(1)}`],
+    ['text after inline triple backticks', `\`\`\`a\`\`\` b\n\nsee ${outside}`, `\`\`\`a\`\`\` b\n\nsee @ ${outside.slice(1)}`],
+    ['text after frontmatter', `---\na: |\n  \`\`\`\n---\n\nsee ${outside}`, `---\na: |\n  \`\`\`\n---\n\nsee @ ${outside.slice(1)}`],
+    ['escaped backticks', `a \\\`see ${outside} now\\\` b`, `a \\\`see @ ${outside.slice(1)} now\\\` b`],
+    ['backticks in a list item', `- \`see ${outside} now\``, `- \`see @ ${outside.slice(1)} now\``],
+  ])('applies the task scope to imports in Markdown: %s', (_name, input, expected) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(expected);
+  });
+
+  it.each([
+    '**@docs/guide.md** _@docs/guide.md_ [@docs/guide.md](u) <b>@docs/guide.md</b>',
+    '- **@../workspace/guide.md**\n\n> [see @docs/guide.md](u)',
+    '**@alice** and [@bob](https://example.com/@bob), mail **someone@example.com**',
+    `**\`see ${outside} now\`** and ![${outside}](a.png)`,
+    `\`\`\`ts\nimport { cn } from '@/lib/utils';\n// **${outside}** ${outside}\n\`\`\`\n\n**@docs/guide.md** ../a`,
+    `\`\`\`\nsee ${outside}\n\`\`\`\r\n\r\n**@docs/guide.md**\r\n`,
+  ])('keeps task imports, code and ordinary text in Markdown: %j', (input) => {
+    expect(neutralizeExternalImports(input, fileDir, root, home)).toBe(input);
+  });
+
+  it('keeps the same reference in a code block while confining it in text', () => {
+    const code = `\`\`\`\nsee ${outside}\n\`\`\`\n\n`;
+    expect(neutralizeExternalImports(`${code}**${outside}**`, fileDir, root, home)).toBe(`${code}**\`${outside}\`**`);
+  });
+
+  it('treats every import as plain text when the scan budget runs out', () => {
+    const input = `**${outside}** and **@docs/guide.md**, mail someone@example.com`;
+    const expected = `**@ ${outside.slice(1)}** and **@ docs/guide.md**, mail someone@example.com`;
+    expect(neutralizeExternalImports(input, fileDir, root, home, { remainingMs: 0 })).toBe(expected);
+  });
+
+  it('bounds the time spent on one file', () => {
+    const budget = { remainingMs: 50 };
+    const out = neutralizeExternalImports(`**${outside}** ${'[a]('.repeat(16_000)}`, fileDir, root, home, budget);
+    expect(out.startsWith(`**@ ${outside.slice(1)}** `)).toBe(true);
+    expect(budget.remainingMs).toBeLessThanOrEqual(0);
+  });
 });
 
 describe('guest messages', () => {
