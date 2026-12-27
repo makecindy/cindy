@@ -35,7 +35,8 @@ function message(id: string, seq: number, extra: Partial<FakeMessage> = {}): Fak
 }
 
 function harness(options: {
-  deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult;
+  deliver?: (input: GroupReplyFollowDelivery) => GroupReplyFollowDeliveryResult | Promise<GroupReplyFollowDeliveryResult>;
+  current?: () => boolean;
   records?: GroupReplyFollowRecord[];
 } = {}) {
   let stored: GroupReplyFollowRecord[] = structuredClone(options.records ?? []);
@@ -58,11 +59,11 @@ function harness(options: {
       deliveries.push(input);
       return options.deliver ? options.deliver(input) : 'delivered';
     },
-    current: () => true,
+    current: options.current ?? (() => true),
     now: () => clock,
   });
-  const start = () => follows.follow({
-    sessionId: 'task-1', groupId: GROUP, groupName: 'xd-payroll', questionMessageId: QUESTION, askerActorId: ASKER, seq: '10',
+  const start = (groupId = GROUP, questionMessageId = QUESTION) => follows.follow({
+    sessionId: groupId === GROUP ? 'task-1' : groupId, groupId, groupName: 'xd-payroll', questionMessageId, askerActorId: ASKER, seq: '10',
   });
   return {
     follows, start, reads, deliveries, groupMessages,
@@ -74,6 +75,111 @@ function harness(options: {
 describe('group reply follow-ups', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
+
+  it('lets another group finish while the first group is reading and serializes questions within a group', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.start(GROUP, 'question-2');
+    h.start('fast');
+    h.groupMessages.push(message('one', 11), message('two', 12, { thread_root_id: 'question-2' }));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.deliveries.map(d => d.groupId)).toEqual(['fast']);
+    expect(h.reads).toHaveBeenCalledTimes(4);
+    const drained = vi.fn();
+    const flush = h.follows.flush().then(drained);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(drained).not.toHaveBeenCalled();
+    gate.resolve();
+    await flush;
+    expect(h.deliveries.map(d => [d.groupId, d.messageId])).toEqual([['fast', 'one'], [GROUP, 'one'], [GROUP, 'two']]);
+    expect(h.records().map(r => r.deliveries)).toEqual([1, 1, 1]);
+  });
+
+  it('bounds concurrent deliveries and gives a waiting group a turn before draining a busy group', async () => {
+    const gate = Promise.withResolvers<GroupReplyFollowDeliveryResult>();
+    const h = harness({ deliver: input => input.groupId === GROUP ? gate.promise : new Promise(resolve => {
+      setTimeout(() => resolve('delivered'), 100);
+    }) });
+    h.start();
+    h.start(GROUP, 'question-2');
+    for (const group of ['b', 'c', 'd', 'e']) h.start(group);
+    h.groupMessages.push(message('one', 11), message('two', 12, { thread_root_id: 'question-2' }));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deliveries.map(d => d.groupId)).toEqual([GROUP, 'b', 'c', 'd']);
+    expect(h.reads).toHaveBeenCalledTimes(8);
+    gate.resolve('delivered');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deliveries.map(d => d.groupId)).toEqual([GROUP, 'b', 'c', 'd', 'e']);
+    await vi.advanceTimersByTimeAsync(100);
+    await flush;
+    expect(h.deliveries.at(-1)).toMatchObject({ groupId: GROUP, messageId: 'two' });
+    expect(h.records().every(record => record.deliveries === 1 && !record.pending)).toBe(true);
+  });
+
+  it('coalesces queued scans without losing a newer reply behind a pending delivery', async () => {
+    const gate = Promise.withResolvers<GroupReplyFollowDeliveryResult>();
+    const h = harness({ deliver: vi.fn().mockReturnValueOnce(gate.promise).mockReturnValue('delivered') });
+    h.start();
+    h.groupMessages.push(message('first', 11));
+    await vi.advanceTimersByTimeAsync(1_500);
+    h.groupMessages.push(message('later', 12));
+    for (let index = 0; index < 3; index++) {
+      h.follows.notifyGroup(GROUP);
+      await vi.advanceTimersByTimeAsync(1_500);
+    }
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve('retry');
+    await h.follows.flush();
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['first', 'first', 'later']);
+    expect(h.deliveries[1]!.clientId).toBe(h.deliveries[0]!.clientId);
+    expect(h.reads).toHaveBeenCalledTimes(4);
+    expect(h.records()[0]).toMatchObject({ deliveries: 2, threadSeq: '12' });
+  });
+
+  it('keeps a group occupied until both reads settle even when one rejects', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(async input => {
+      await gate.promise;
+      return read(input);
+    });
+    h.start();
+    h.start(GROUP, 'question-2');
+    h.groupMessages.push(message('two', 12, { thread_root_id: 'question-2' }));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    gate.resolve();
+    await flush;
+    expect(h.deliveries.map(d => d.messageId)).toEqual(['two']);
+    expect(h.records()[0]).toMatchObject({ deliveries: 0, threadSeq: '10', mainSeq: '10' });
+  });
+
+  it.each(['dispose', 'owner change'])('drops queued and late reads on %s', async reason => {
+    let current = true;
+    const h = harness({ current: () => current });
+    const gate = Promise.withResolvers<void>();
+    const read = h.reads.getMockImplementation()!;
+    h.reads.mockImplementationOnce(async input => { await gate.promise; return read(input); });
+    h.start();
+    h.start(GROUP, 'question-2');
+    for (let i = 0; i < 101; i++) h.groupMessages.push(message('reply-' + i, 11 + i));
+    const flush = h.follows.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    if (reason === 'dispose') h.follows.dispose();
+    else current = false;
+    gate.resolve();
+    await flush;
+    expect(h.reads).toHaveBeenCalledTimes(2);
+    expect(h.deliveries).toEqual([]);
+    expect(h.records().every(r => !r.pending && r.threadSeq === '10')).toBe(true);
+  });
 
   it('uses the client id prefix that register.ts lists as a durable delivery', () => {
     expect(GROUP_REPLY_FOLLOW_CLIENT_ID_PREFIX).toBe('group-reply-follow:');
