@@ -10,6 +10,7 @@ const config = (url: string): CustomMcpConfig => ({
   id: 'custom_example', name: 'Example', transport: 'http', url, headers: {},
 });
 
+const logToMain = vi.fn();
 let server: CustomMcpConfig | null;
 let token: string | null;
 let seen: string[];
@@ -43,6 +44,7 @@ beforeEach(() => {
   seen = [];
   updates = [];
   vi.stubGlobal('electronAPI', {
+    logToMain,
     safeStorageRead: async () => token,
     safeStorageStore: store,
     safeStorageRemove: remove,
@@ -66,14 +68,15 @@ function saved(): void {
 }
 
 it.each([
-  ['returns false', async () => false],
-  ['throws', async () => { throw new Error('new-token'); }],
-])('reports a token that could not be saved when storage %s', async (_name, fail) => {
-  const error = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  ['returns false', async () => false, 'STORE_RETURNED_FALSE'],
+  ['throws', async () => { throw new Error('new-token'); }, 'STORE_THROWN'],
+])('reports a token that could not be saved when storage %s', async (_name, fail, code) => {
+  const warning = ['warn', 'customMcpServers', `storeToken {"stage":"save","code":"${code}"}`];
   store.mockImplementationOnce(fail);
   await expect(createCustomMcpServer(config(NEW_URL), 'new-token'))
     .rejects.toThrow('MCP token could not be saved');
   expect(server).toBeNull();
+  expect(logToMain.mock.calls).toEqual([warning]);
   await createCustomMcpServer(config(NEW_URL), 'new-token');
   expect(token).toBe('new-token');
 
@@ -82,8 +85,17 @@ it.each([
   await expect(updateCustomMcpServer(config(OLD_URL), 'new-token', false, OLD_URL))
     .rejects.toThrow('MCP token could not be saved');
   expect(token).toBe('old-token');
-  expect(error).not.toHaveBeenCalled();
-  error.mockRestore();
+  expect(logToMain.mock.calls).toEqual([warning, warning]);
+});
+
+it('logs a failed save and a failed rollback separately without credential details', async () => {
+  saved();
+  store.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error(`old-token ${OLD_URL} /private/example`));
+  await expect(updateCustomMcpServer(config(NEW_URL), 'new-token', false, OLD_URL)).rejects.toThrow(McpTokenRecoveryError);
+  expect(logToMain.mock.calls).toEqual([
+    ['warn', 'customMcpServers', 'storeToken {"stage":"save","code":"STORE_RETURNED_FALSE"}'],
+    ['warn', 'customMcpServers', 'storeToken {"stage":"rollback","code":"STORE_THROWN"}'],
+  ]);
 });
 
 it.each([OLD_URL, NEW_URL])('reports a token that could not be cleared when saving %s', async (url) => {

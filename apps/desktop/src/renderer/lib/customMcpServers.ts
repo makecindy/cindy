@@ -1,5 +1,7 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
+import { createLogger } from './logger';
+
 import type { CustomMcpConfig, CustomMcpListEntry, CustomMcpOAuthState } from '@/../shared/customMcp';
 
 export type CustomMcpServerEntry = CustomMcpListEntry & { oauthState?: CustomMcpOAuthState };
@@ -36,11 +38,18 @@ export async function disconnectCustomMcpServer(mcpId: string): Promise<void> {
   if (!(await disconnect(mcpId))) throw new Error('MCP_OAUTH_FAILED');
 }
 
-async function saveToken(mcpId: string, token: string): Promise<void> {
-  const saved = await window.electronAPI
-    .safeStorageStore(customMcpSecretStorageKey(mcpId), token)
-    .catch(() => false);
-  if (!saved) throw new Error('MCP token could not be saved');
+const log = createLogger('customMcpServers');
+
+async function saveToken(mcpId: string, token: string, stage: 'save' | 'rollback' = 'save'): Promise<void> {
+  let code: 'STORE_RETURNED_FALSE' | 'STORE_THROWN';
+  try {
+    if (await window.electronAPI.safeStorageStore(customMcpSecretStorageKey(mcpId), token)) return;
+    code = 'STORE_RETURNED_FALSE';
+  } catch {
+    code = 'STORE_THROWN';
+  }
+  log.warn('storeToken', { stage, code });
+  throw new Error('MCP token could not be saved');
 }
 
 async function clearSavedToken(mcpId: string): Promise<void> {
@@ -124,7 +133,7 @@ export async function updateCustomMcpServer(
         await maker.updateCustomMcpServer({ id, name, url, headers, transport });
         if ((await lookup())?.url !== original.url) throw new McpTokenRecoveryError();
       }
-      if (previous) await saveToken(id, previous);
+      if (previous) await saveToken(id, previous, 'rollback');
       else if (!moved) await clearSavedToken(id);
     } catch {
       await clearSavedToken(id).catch(() => false);
