@@ -12,7 +12,7 @@ import { readChannelToolScope } from '../../../desktop/src/main/im/shared/channe
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import { hostModelPriceOverrides } from './modelPriceOverridesCore.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { coerceStringArrayParam, createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
 import { readAgentResourceSettings } from '../../../desktop/src/main/maker-host/agent-resource-settings-store.js';
@@ -84,7 +84,7 @@ interface Options {
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
   historyDeviceLink?(): Pick<ReturnType<typeof import('../device-link.js').createHostDeviceLink>,
-    'listAccountDevices' | 'invokeHistoryRead'> | null;
+    'listAccountDevices' | 'invokeHistoryRead' | 'isStopped'> | null;
   isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
@@ -145,22 +145,15 @@ export function createHostToolService(options: Options) {
   const historyBlocked = (id: string | undefined) => !id || options.isSessionCallerBlocked?.(id)
     || options.companionHistory?.isCallerBlocked?.(id);
   const refusalForHold = (held: ProfileHold): { ok: false; errorCode: string; message: string; reason?: string } => {
-    const refusal = holdRefusal(held) as { code?: unknown; message?: unknown; reason?: unknown };
-    if (typeof refusal.code === 'string') {
-      return {
-        ok: false, errorCode: refusal.code,
-        message: typeof refusal.message === 'string' ? refusal.message : String(refusal.reason ?? ''),
-        ...(typeof refusal.reason === 'string' ? { reason: refusal.reason } : {}),
-      };
-    }
-    return { ok: false, errorCode: 'PRECONDITION_FAILED', message: String(refusal.reason ?? refusal.message ?? held) };
+    const { code, ...detail } = holdRefusal(held);
+    return { ok: false, errorCode: code, ...detail };
   };
   const authorizeCall: ToolCallAuthorizer = async call => {
     const args = call.args as { device?: unknown; session_ids?: unknown } | null;
     const device = args?.device;
     const remoteQuery = call.tool === 'list_history_devices' ||
       (HISTORY_QUERIES.has(call.tool) && typeof device === 'string' && device !== 'local');
-    const sessionIds = args?.session_ids;
+    const sessionIds = coerceStringArrayParam(args?.session_ids);
     const single = Array.isArray(sessionIds) && sessionIds.length === 1 && typeof sessionIds[0] === 'string'
       ? sessionIds[0] : undefined;
     const separator = single?.indexOf('::') ?? -1;
@@ -267,7 +260,10 @@ export function createHostToolService(options: Options) {
       listDevices: () => historyLink().listAccountDevices(historyGuard()),
       invoke: invokeHistory,
     }),
-    available: () => options.historyDeviceLink?.() != null,
+    available: () => {
+      const link = options.historyDeviceLink?.();
+      return link != null && !link.isStopped();
+    },
   } : undefined;
   const projectTools = createProjectToolCallbacks({
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),

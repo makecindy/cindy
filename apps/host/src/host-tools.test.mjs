@@ -967,27 +967,59 @@ test('Node Host remote history reports stopped Device Link and profile holds wit
   assert.equal(localChat.ok, true, JSON.stringify(localChat));
   assert.equal(localChat.messages?.[0]?.id, 'm1');
 
+  let stopped = false;
   link = { listAccountDevices: async () => ({ devices: [] }),
-    invokeHistoryRead: async () => assert.fail('unexpected remote read') };
+    invokeHistoryRead: async () => assert.fail('unexpected remote read'),
+    isStopped: () => stopped };
   const devices = await call('list_history_devices', {});
   assert.equal(devices.ok, true, JSON.stringify(devices));
 
-  for (const value of ['desktop-active', { reason: 'desktop-active' }]) {
+  for (const [value, hint] of [
+    ['desktop-active', /desktop-active/],
+    [{ code: 'PRECONDITION_FAILED', reason: 'HOST_OWNER_WRITE_DRAINING', message: 'The active account is changing' }, /The active account is changing/],
+  ]) {
     held = value;
     for (const [tool, args] of [
       ['list_history_devices', {}],
       ['list_sessions', { device: 'peer' }],
       ['list_sessions', { device: 'all' }],
       ['get_chat_history', { session_ids: ['peer::task'] }],
+      ['get_chat_history', { session_ids: 'peer::task' }],
+      ['get_chat_history', { session_ids: { item: 'peer::task' } }],
+      ['get_chat_history', { session_ids: [['peer::task']] }],
+      ['get_chat_history', { session_ids: { item: ['peer::task'] } }],
     ]) {
       const result = await call(tool, args);
-      assert.equal(result.ok, false, JSON.stringify({ value, tool, result }));
-      assert.equal(result.errorCode, 'PRECONDITION_FAILED', JSON.stringify({ value, tool, result }));
-      assert.match(result.data.hint, /desktop-active/, JSON.stringify({ value, tool, result }));
+      assert.equal(result.ok, false, JSON.stringify({ value, tool, args, result }));
+      assert.equal(result.errorCode, 'PRECONDITION_FAILED', JSON.stringify({ value, tool, args, result }));
+      assert.match(result.data.hint, hint, JSON.stringify({ value, tool, args, result }));
     }
     assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
     assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
   }
+
+  held = null;
+  stopped = true;
+  for (const [tool, args, pattern] of [
+    ['list_history_devices', {}, /跨设备发现历史设备/],
+    ['list_sessions', { device: 'peer' }, /跨设备查询历史/],
+    ['list_sessions', { device: 'all' }, /跨设备查询历史/],
+    ['get_chat_history', { session_ids: ['peer::task'] }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: 'peer::task' }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: { item: 'peer::task' } }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: [['peer::task']] }, /跨设备读取聊天记录/],
+  ]) {
+    const result = await call(tool, args);
+    assert.equal(result.ok, false, JSON.stringify({ tool, args, result }));
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, /当前宿主尚不支持作为发起端/, JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, /重连.*无效/, JSON.stringify({ tool, args, result }));
+    assert.match(result.data.hint, pattern, JSON.stringify({ tool, args, result }));
+  }
+  assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
+  assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
+  stopped = false;
+  assert.equal((await call('list_history_devices', {})).ok, true);
 });
 
 test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {

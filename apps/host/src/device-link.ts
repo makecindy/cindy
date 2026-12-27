@@ -4197,6 +4197,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         assertCurrent() { guard.assertCurrent(); access(); },
       });
     },
+    isStopped: () => closed,
     invokeGuardedProviderCatalog(peer: string, args: unknown[], guard: DeviceDirectoryReadGuard) {
       return invokeSameAccountRead(peer, 'maker:provider:list', args, guard);
     },

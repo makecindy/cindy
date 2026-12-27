@@ -375,6 +375,8 @@ test('Node Host task history discovers and queries an authorized online computer
   let enabled = true;
   let blocked = false;
   let afterDirectory = () => {};
+  let held = null;
+  let holdGen = 0;
   const connect = id => {
     const profileDir = path.join(profile, id);
     fs.mkdirSync(profileDir);
@@ -384,6 +386,7 @@ test('Node Host task history discovers and queries an authorized online computer
       invoke: async () => ({ status: 200, body: {} }), subscribe: createEventHub().subscribe,
       createWebSocket: (address, headers) => new WebSocket(address, { headers }),
       readMachineStatus: () => assert.fail('History should not read machine status'),
+      profileHold: () => held, businessWriteHold: () => held, profileHoldGeneration: () => holdGen,
       listAccountDeviceViews: async () => {
         afterDirectory();
         return { devices: [
@@ -395,7 +398,7 @@ test('Node Host task history discovers and queries an authorized online computer
   const host = connect('host');
   const peer = connect('peer');
   const confirmations = createHostConfirmations({ current: () => true });
-  const service = bindHostProfileServices({ profileHoldReason: () => null, profileHoldGeneration: () => 0 }).tools({
+  const service = bindHostProfileServices({ profileHoldReason: () => held, profileHoldGeneration: () => holdGen }).tools({
     profileDir: profile, ownerId, owner: getActiveDataOwnerPushStamp, current: () => true,
     isSessionCallerBlocked: () => blocked,
     deviceId: () => 'host', historyDeviceLink: () => host, getGhost: () => null, getSession: () => undefined,
@@ -459,11 +462,60 @@ test('Node Host task history discovers and queries an authorized online computer
   assert.equal(calls.filter(c => c === DL_HISTORY_QUERY_CHANNEL).length, 4);
   afterDirectory = () => {};
   blocked = false;
+
+  for (const sessionIds of ['peer::task', { item: 'peer::task' }, [['peer::task']], { item: ['peer::task'] }]) {
+    const messagesBefore = calls.filter(channel => channel === DL_HISTORY_MESSAGES_CHANNEL).length;
+    held = 'desktop-active'; holdGen += 1;
+    const heldResult = await call('get_chat_history', { session_ids: sessionIds });
+    assert.equal(heldResult.ok, false, JSON.stringify({ sessionIds, heldResult }));
+    assert.equal(heldResult.errorCode, 'PRECONDITION_FAILED', JSON.stringify({ sessionIds, heldResult }));
+    assert.match(heldResult.data.hint, /desktop-active/, JSON.stringify({ sessionIds, heldResult }));
+    assert.equal(calls.filter(channel => channel === DL_HISTORY_MESSAGES_CHANNEL).length, messagesBefore,
+      JSON.stringify({ sessionIds }));
+    held = null; holdGen += 1;
+    const recovered = await call('get_chat_history', { session_ids: sessionIds });
+    assert.equal(recovered.ok, true, JSON.stringify({ sessionIds, recovered }));
+    assert.equal(recovered.messages?.[0]?.sessionId, 'peer::task', JSON.stringify({ sessionIds, recovered }));
+  }
+
+  await host.setEnabled(false);
+  const disabledDevices = await call('list_history_devices', {});
+  assert.equal(disabledDevices.ok, true, JSON.stringify(disabledDevices));
+  const disabledQuery = await call('list_sessions', { device: 'peer' });
+  assert.equal(disabledQuery.ok, true, JSON.stringify(disabledQuery));
+  assert.equal(disabledQuery.groups[0].ok, false, JSON.stringify(disabledQuery));
+  assert.equal(disabledQuery.groups[0].errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(disabledQuery));
+  const disabledChat = await call('get_chat_history', { session_ids: ['peer::task'] });
+  assert.equal(disabledChat.ok, false, JSON.stringify(disabledChat));
+  assert.equal(disabledChat.errorCode, 'DEVICE_LINK_NOT_READY', JSON.stringify(disabledChat));
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && peer.state().status === 'online');
+  const reenabled = await call('list_sessions', { device: 'peer' });
+  assert.equal(reenabled.groups[0].ok, true, JSON.stringify(reenabled));
+  assert.deepEqual(reenabled.groups[0].sessions?.map(row => row.id), ['peer::task'], JSON.stringify(reenabled));
+
   await peer.revoke('host');
   const revoked = await call('list_sessions', { device: 'peer' });
   assert.equal(revoked.groups[0].ok, false);
   assert.equal(revoked.groups[0].errorCode, 'REMOTE_ACCESS_REVOKED');
   assert.equal(revoked.groups[0].sessions, undefined);
+
+  await host.stop();
+  for (const [tool, args, pattern] of [
+    ['list_history_devices', {}, /跨设备发现历史设备/],
+    ['list_sessions', { device: 'peer' }, /跨设备查询历史/],
+    ['get_chat_history', { session_ids: ['peer::task'] }, /跨设备读取聊天记录/],
+    ['get_chat_history', { session_ids: 'peer::task' }, /跨设备读取聊天记录/],
+  ]) {
+    const stoppedResult = await call(tool, args);
+    assert.equal(stoppedResult.ok, false, JSON.stringify({ tool, args, stoppedResult }));
+    assert.equal(stoppedResult.errorCode, 'REMOTE_UNSUPPORTED', JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, /当前宿主尚不支持作为发起端/, JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, /重连.*无效/, JSON.stringify({ tool, args, stoppedResult }));
+    assert.match(stoppedResult.data.hint, pattern, JSON.stringify({ tool, args, stoppedResult }));
+  }
+  assert.deepEqual((await call('list_sessions', {})).sessions?.map(row => row.id), ['task']);
+  assert.equal((await call('get_chat_history', { session_ids: ['task'] })).ok, true);
 });
 
 test('headless dispatcher serves multiple clients and enforces owner and per-device revocation', async t => {
