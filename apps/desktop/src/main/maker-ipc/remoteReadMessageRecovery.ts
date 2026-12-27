@@ -17,7 +17,7 @@ import { isFullAssistantTextBoundary } from './sessionEventStreamCore.js';
 
 type RecoveredMessage = Parameters<typeof createMessage>[1];
 type RemoteReadCursor = { runId: string; offset: number; projectionIndex?: number };
-type ExistingMessage = { clientId: string; content: unknown; remoteReadCursor?: RemoteReadCursor };
+type ExistingMessage = { clientId: string; content: unknown; remoteReadCursor?: RemoteReadCursor; hasToolOutput?: boolean };
 type Identity = {
   clientId: string;
   role: 'assistant' | 'tool_use' | 'tool_result';
@@ -44,9 +44,11 @@ async function replayRemoteReadMessages(
   agentKind: AgentKind | 'acp',
 ): Promise<RemoteRunReadCheckpoint> {
   const mapEvent = agentKind === 'acp' ? undefined : remoteAgentEventMapper(agentKind);
+  const outputClientIds = new Set<string>();
   let assistant = checkpoint.assistant;
   for (const { offset, projectionIndex, event: wireEvent } of events) {
     const eventIdentity = projectionIndex ? `${offset}:${projectionIndex}` : offset;
+    const cursor = { runId: checkpoint.runId, offset, ...(projectionIndex ? { projectionIndex } : {}) };
     const event = projectQuietScheduledOutput(mapEvent?.(wireEvent) ?? wireEvent);
     if (!event || event.hostProjection || !event.data || typeof event.data !== 'object') continue;
     const data = event.data as Record<string, unknown>;
@@ -62,7 +64,6 @@ async function replayRemoteReadMessages(
       const stored = typeof existing?.content === 'string' ? existing.content : '';
       if (sameBlock && !existing) throw new Error('Recovered assistant message is missing');
       const persistId = existing?.clientId ?? clientId;
-      const cursor = { runId: checkpoint.runId, offset, ...(projectionIndex ? { projectionIndex } : {}) };
       const previousCursor = existing?.remoteReadCursor;
       const replayed = previousCursor?.runId === cursor.runId && (previousCursor.offset > offset
         || (previousCursor.offset === offset && (previousCursor.projectionIndex ?? 0) >= (projectionIndex ?? 0)));
@@ -101,8 +102,15 @@ async function replayRemoteReadMessages(
         ? `<tool_use_error>${cleanRaw}</tool_use_error>`
         : cleanRaw;
       const content = capToolResultTextForPersist(result);
-      if (!existing || full || (typeof existing.content === 'string' && content.length > existing.content.length)) {
-        await ports.writeMessage({ role: 'tool_result', clientId: existing?.clientId ?? clientId, toolUseId, content, agentMeta }, existing);
+      const persistId = existing?.clientId ?? clientId;
+      const hasOutput = full && /\S/.test(cleanRaw);
+      if (hasOutput) outputClientIds.add(persistId);
+      const keepsOutput = Array.isArray(data.toolUseIds) && data.toolUseIds.length === 1
+        && (existing?.hasToolOutput || outputClientIds.has(persistId))
+        && typeof existing?.content === 'string' && /\S/.test(existing.content);
+      if (!existing || full || (!keepsOutput && typeof existing.content === 'string' && content.length > existing.content.length)) {
+        await ports.writeMessage({ role: 'tool_result', clientId: persistId, toolUseId, content, agentMeta }, existing,
+          hasOutput && !existing ? cursor : undefined);
       }
     }
   }
@@ -139,10 +147,12 @@ export async function persistRemoteReadMessages(input: {
       )).orderBy(desc(sql`${messages.clientId} = ${clientId}`), desc(messages.createdAt)).limit(1);
       assertCommit();
       if (!row) return undefined;
-      const remoteReadCursor = parseAgentMetaRecord(row.agentMeta)?.remoteReadCursor as Partial<RemoteReadCursor> | undefined;
+      const agentMeta = parseAgentMetaRecord(row.agentMeta);
+      const remoteReadCursor = agentMeta?.remoteReadCursor as Partial<RemoteReadCursor> | undefined;
       const cursor = typeof remoteReadCursor?.runId === 'string' && typeof remoteReadCursor.offset === 'number'
         ? { runId: remoteReadCursor.runId, offset: remoteReadCursor.offset, projectionIndex: remoteReadCursor.projectionIndex } : undefined;
-      return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor };
+      return { clientId: row.clientId, content: messageToCamel(row).content, remoteReadCursor: cursor,
+        hasToolOutput: cursor !== undefined || typeof agentMeta?.toolResultIsError === 'boolean' };
     },
     async writeMessage(message, existing, cursor) {
       assertCommit();
