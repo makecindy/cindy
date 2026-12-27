@@ -160,7 +160,7 @@ export interface GroupChatAgentService {
   listGroups(input: { query?: string; includeArchived?: boolean }): Promise<GroupToolOutcome>;
   getGroup(input: StripCaller<Parameters<GroupChatToolCallbacks['getGroup']>[0]>): Promise<GroupToolOutcome>;
   searchMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['searchMessages']>[0]>): Promise<GroupToolOutcome>;
-  readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>): Promise<GroupToolOutcome>;
+  readMessages(input: StripCaller<Parameters<GroupChatToolCallbacks['readMessages']>[0]>, purpose?: 'reply-follow'): Promise<GroupToolOutcome>;
   listThreads(input: StripCaller<Parameters<GroupChatToolCallbacks['listThreads']>[0]>): Promise<GroupToolOutcome>;
   sendMessage(input: WriteInput<Parameters<GroupChatToolCallbacks['sendMessage']>[0]>): Promise<GroupToolOutcome>;
   replyThread(input: WriteInput<Parameters<GroupChatToolCallbacks['replyThread']>[0]>): Promise<GroupToolOutcome>;
@@ -1090,7 +1090,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         };
       }),
 
-    readMessages: input =>
+    readMessages: (input, purpose) =>
       runSafe(async () => {
         await ports.ensureReady();
         const roomId = await resolveRoomId(input.groupId, input.defaultGroupId);
@@ -1211,7 +1211,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
         const visibleRoot = rootMessage
           ? ports.projection.shownMessages([rootMessage], s.members, assistantDevice)[0] ?? null
           : null;
-        return boundedGroupRead({
+        const result = {
           group_id: roomId,
           group_name: s.room.name,
           mode: normalizedRootId ? 'thread' : 'timeline',
@@ -1221,7 +1221,8 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           has_more: page.length === limit,
           oldest_seq: rawOrdered[0]?.seq ?? null,
           newest_seq: rawOrdered.at(-1)?.seq ?? null,
-        }, Boolean(afterSeq));
+        } as const;
+        return purpose === 'reply-follow' ? result : boundedGroupRead(result, Boolean(afterSeq));
       }),
 
     listThreads: input =>

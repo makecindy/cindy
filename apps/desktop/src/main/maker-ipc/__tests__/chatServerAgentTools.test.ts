@@ -9,6 +9,8 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import { createChatGroupQuote } from '../chatGroupQuote.js';
 import { ChatResponseError } from '../chatServerErrors.js';
 import { createChatGroupProjection, type ChatRequest, type Member, type Message, type Room, type Snapshot } from '../chatServerGroupCore.js';
+import { buildBotGroupQuoteCard } from '../../../shared/botGroupChat.js';
+import { createGroupReplyFollows, type GroupReplyFollowRecord } from '../groupReplyFollows.js';
 import { createChatServerAgentTools } from '../chatServerAgentTools.js';
 import { createGroupToolAuthorityRegistry, GroupToolDenial } from '../botGroupToolAuthorizationCore.js';
 import { createGroupChatToolCallbacks } from '../../mcp-integrations/groupChatToolCallbacks.js';
@@ -646,6 +648,39 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
     expect(batch.remaining_message_ids).toEqual(rows.slice(batch.messages.length).map(m => m.id));
     const rest = await read({ messageIds: batch.remaining_message_ids });
     expect(rest.messages[0]!.seq).toBe(rows[batch.messages.length]!.seq);
+  });
+
+  it.each([false, true])('delivers the last reply behind 50 long messages without another signal (thread=%s)', async inThread => {
+    const quote = buildBotGroupQuoteCard({ messageId: MSG_MAIN_USER, authorName: 'Asker', authorKind: 'user',
+      excerpt: 'Question', attachmentCount: 0, attachmentName: null, sequence: 10 });
+    const rows = Array.from({ length: 50 }, (_, i) => makeMessage({
+      id: '30000000-0000-4000-8000-' + String(i + 11).padStart(12, '0'), seq: String(i + 11),
+      authorId: i === 49 ? PEER_HUMAN_ID : SELF_ID, threadRootId: inThread ? MSG_MAIN_USER : null,
+      content: [...(!inThread && i === 49 ? [quote] : []), { type: 'text', text: '长'.repeat(8000) }],
+    }));
+    const h = createHarness({ listMessagesOverride: (_, url) => {
+      if (url.searchParams.has('threadRootId') !== inThread) return [];
+      return rows.filter(m => Number(m.seq) > Number(url.searchParams.get('after')));
+    } });
+    const tool = await h.callbacks.readMessages({ callerSessionId: 'cindy-group-session', afterSeq: '10', limit: 100,
+      ...(inThread ? { threadRootId: MSG_MAIN_USER } : {}) });
+    expect(tool).toMatchObject({ ok: true, has_more: true });
+    expect(JSON.stringify(tool).length).toBeLessThanOrEqual(64_000);
+
+    let records: GroupReplyFollowRecord[] = [];
+    const deliver = vi.fn(async () => 'delivered' as const);
+    const follows = createGroupReplyFollows({
+      load: () => records, save: next => { records = next; }, current: () => true, deliver,
+      readMessages: input => h.service.readMessages(input, 'reply-follow'),
+    });
+    follows.follow({ sessionId: 'task', groupId: ROOM_ALPHA, groupName: 'Alpha',
+      questionMessageId: MSG_MAIN_USER, askerActorId: SELF_ID, seq: '10' });
+    await follows.flush();
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: rows.at(-1)!.id }));
+    expect(inThread ? records[0]?.threadSeq : records[0]?.mainSeq).toBe('60');
+    follows.resumeAll();
+    await follows.flush();
+    expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an oversized group read instead of returning partial text or an empty looping page', async () => {
