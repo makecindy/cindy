@@ -163,6 +163,7 @@ enum StatusButtonTests {
     check(groups.running.map(\.id) == ["busy"], "running tasks are listed once")
     print("PASS: task groups")
     try checkExpiringRefreshStaysInRoute()
+    try checkSourceVisibilityClicks()
   }
 
   static func checkExpiringRefreshStaysInRoute() throws {
@@ -219,6 +220,39 @@ enum StatusButtonTests {
     store.go(.main)
     check(store.page == .main, "go(.main) leaves detail page")
     print("PASS: expiring refresh and quota alert stay in the selected route layer")
+  }
+
+  static func checkSourceVisibilityClicks() throws {
+    let store = MenubarStore()
+    func reply(hidden: Set<String>) throws {
+      let rows: [[String: Any]] = ["a", "b", "c"].map { id in
+        ["id": id, "logoSvg": "", "title": id, "subtitle": "", "value": "", "hidden": hidden.contains(id)]
+      }
+      store.apply(try view(extra: ["manage": rows]))
+    }
+    func click(_ ids: String...) -> [String] {
+      let pipe = Pipe()
+      fflush(stdout)
+      let saved = dup(STDOUT_FILENO)
+      dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO)
+      for id in ids { store.toggleHidden(store.manageRows.first { $0.id == id }!) }
+      dup2(saved, STDOUT_FILENO)
+      close(saved)
+      try? pipe.fileHandleForWriting.close()
+      return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        .split(separator: "\n").map(String.init)
+    }
+    func sent(_ id: String, _ visible: Bool) -> String {
+      "{\"id\":\"\(id)\",\"type\":\"source-visibility\",\"visible\":\(visible)}"
+    }
+    try reply(hidden: [])
+    check(click("a", "b", "c") == [sent("a", false), sent("b", false), sent("c", false)], "each click names one source")
+    try reply(hidden: ["a", "b"])
+    check(click("c").isEmpty && store.shakeId == "c", "the last visible source is not sent")
+    check(click("a") == [sent("a", true)], "a hidden source can be shown right away")
+    try reply(hidden: ["a", "b"])
+    check(store.manageRows.first { $0.id == "a" }?.hidden == true, "a reply that did not save wins over the click")
+    print("PASS: manage page sends one source per click and follows the reply")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

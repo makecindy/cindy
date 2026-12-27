@@ -1196,22 +1196,12 @@ final class MenubarStore: ObservableObject {
 
   func toggleHidden(_ row: MBManageRow) {
     guard let view else { return }
-    var hidden = Set(view.settings.hidden)
-    var shown = Set(view.settings.shown)
-    if row.hidden {
-      hidden.remove(row.id)
-      shown.insert(row.id)
-    } else {
-      let visibleCount = view.manage.filter { !$0.hidden }.count
-      if visibleCount <= 1 {
-        shakeId = row.id
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.shakeId = nil }
-        return
-      }
-      hidden.insert(row.id)
-      shown.remove(row.id)
+    if !row.hidden, view.manage.filter({ !$0.hidden }).count <= 1 {
+      shakeId = row.id
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.shakeId = nil }
+      return
     }
-    Bridge.emitSettings(["hidden": Array(hidden).sorted(), "shown": Array(shown).sorted()])
+    Bridge.emit(["type": "source-visibility", "id": row.id, "visible": row.hidden])
   }
 }
 

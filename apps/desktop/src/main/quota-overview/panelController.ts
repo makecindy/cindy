@@ -24,7 +24,9 @@ import { getActiveControllers } from '../device-link/dispatch.desktop.js';
 import { deviceName } from '../device-link/deviceName.js';
 import { getSelfDeviceId } from '../device-link/index.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
+import { OverrideSettingsError } from '../maker-host/override-settings-file.js';
 import { createLogger } from '../logger.js';
+import { workdirDiagnosticErrorCode } from '../workdirDiagnostics.js';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineKeyFromProviderId,
@@ -38,7 +40,7 @@ import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { buildMenubarActivities } from '../menubar/activity.js';
 import { menubarDeviceIconPrefs } from '../menubar/deviceIcons.js';
 import { buildMenubarDevices } from '../menubar/devices.js';
-import { buildMenubarView, isLowOnEverything, type MenubarBuildInput } from '../menubar/snapshot.js';
+import { buildMenubarView, isLowOnEverything, orderSources, type MenubarBuildInput } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild, type QuotaOverviewService } from './service.js';
@@ -222,7 +224,48 @@ export class QuotaPanelController {
       case 'settings':
         this.updateSettings(command.patch);
         return;
+      case 'source-visibility':
+      case 'source-move':
+        this.editSource(command);
+        return;
     }
+  }
+
+  private editSource(edit: Extract<QuotaPanelCommand, { type: 'source-visibility' | 'source-move' }>): void {
+    const view = this.lastView;
+    const sources = this.overview.latest()?.input.sources;
+    if (!view || view.gate || !sources) return;
+    const { settings } = this;
+    const { ordered, isHidden } = orderSources(sources, settings);
+    const ids = ordered.map(source => source.id);
+    const from = ids.indexOf(edit.id);
+    try {
+      if (from >= 0 && edit.type === 'source-visibility') {
+        if (edit.visible || ordered.some(source => source.id !== edit.id && !isHidden(source))) {
+          const hidden = settings.hidden.filter(id => id !== edit.id);
+          const shown = settings.shown.filter(id => id !== edit.id);
+          (edit.visible ? shown : hidden).push(edit.id);
+          this.updateSettings({ hidden, shown });
+        }
+      } else if (from >= 0 && edit.type === 'source-move') {
+        const to = from + edit.offset;
+        if (to >= 0 && to < ids.length) {
+          [ids[from], ids[to]] = [ids[to]!, ids[from]!];
+          this.updateSettings({ order: [...ids, ...settings.order.filter(id => !ids.includes(id))] });
+        }
+      }
+    } catch (error) {
+      log.warn('quota source setting was not saved', {
+        stage: 'source-settings-save',
+        code: sourceSettingErrorCode(error),
+      });
+    }
+    const current = orderSources(sources, this.settings);
+    const rows = new Map(view.manage.map(row => [row.id, row]));
+    this.show({ ...view, settings: this.settings, manage: current.ordered.flatMap(source => {
+      const row = rows.get(source.id);
+      return row ? [{ ...row, hidden: current.isHidden(source) }] : [];
+    }) });
   }
 
   private show(view: MenubarView): void {
@@ -384,6 +427,10 @@ export class QuotaPanelController {
 
 function showMainWindow(): void {
   if (!focusMainWindow()) app.focus({ steal: true });
+}
+
+function sourceSettingErrorCode(error: unknown): string {
+  return error instanceof OverrideSettingsError ? error.code : workdirDiagnosticErrorCode(error);
 }
 
 function errorMessage(error: unknown): string {

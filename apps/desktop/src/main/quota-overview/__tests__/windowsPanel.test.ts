@@ -49,6 +49,7 @@ const mocks = vi.hoisted(() => {
       listeners.delete(channel);
     }),
     hasSwitch: vi.fn(() => true),
+    handle: vi.fn(),
     trackIsolatedRenderer: vi.fn(),
   };
 });
@@ -174,7 +175,7 @@ vi.mock('../panelController.js', () => ({
     }
     start() {}
     stop() {}
-    handle() {}
+    handle(command: unknown) { mocks.handle(command); }
     updateSettings(patch: { enabled?: boolean }) {
       if (typeof patch.enabled === 'boolean') this.settings.enabled = patch.enabled;
     }
@@ -257,6 +258,21 @@ describe('WindowsQuotaPanel anchor pinning', () => {
       mocks.setCursor({ x: 0, y: 0 });
       vi.advanceTimersByTime(1000);
       expect(win.visible).toBe(false);
+    });
+
+    it('forwards single source changes and drops malformed ones', () => {
+      const ipc = mocks.listeners.get(TRAY_EVENT)!;
+      const event = { sender: mocks.getWin()!.webContents };
+      mocks.handle.mockClear();
+      ipc(event, 'source-visibility', 'a', false);
+      ipc(event, 'source-move', 'b', -1);
+      ipc(event, 'source-visibility', 'a', 'false');
+      ipc(event, 'source-move', 'b', 2);
+      ipc(event, 'source-move', 1, 1);
+      expect(mocks.handle.mock.calls).toEqual([
+        [{ type: 'source-visibility', id: 'a', visible: false }],
+        [{ type: 'source-move', id: 'b', offset: -1 }],
+      ]);
     });
 
     it('drops the pin when disabled and hides on blur after reopening', () => {

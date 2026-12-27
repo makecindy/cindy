@@ -350,6 +350,10 @@ export function parseHelperMessage(input: unknown): MenubarHelperMessage | null 
       return value.patch && typeof value.patch === 'object'
         ? { type: 'settings', patch: pickSettingsPatch(value.patch as Record<string, unknown>) }
         : null;
+    case 'source-visibility':
+      return typeof value.id === 'string' && value.id && typeof value.visible === 'boolean'
+        ? { type: 'source-visibility', id: value.id, visible: value.visible }
+        : null;
     default:
       return null;
   }

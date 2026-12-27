@@ -301,6 +301,8 @@ describe('QuotaTray routing UI parity with macOS', () => {
       openSession: vi.fn(),
       detailAction: vi.fn(),
       updateSettings,
+      setSourceVisible: vi.fn(),
+      moveSource: vi.fn(),
       openProviderSettings: vi.fn(),
       openDeviceManagement: vi.fn(),
       resize: vi.fn(),

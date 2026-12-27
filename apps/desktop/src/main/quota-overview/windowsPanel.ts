@@ -226,7 +226,7 @@ export class WindowsQuotaPanel {
     }
   }
 
-  private readonly onEvent = (event: IpcMainEvent, action: unknown, id: unknown) => {
+  private readonly onEvent = (event: IpcMainEvent, action: unknown, id: unknown, value: unknown) => {
     const win = this.window;
     if (!win || win.isDestroyed() || event.sender !== win.webContents || !isTrustedAppRendererEvent(event)) return;
     if (action === 'ready') {
@@ -253,6 +253,10 @@ export class WindowsQuotaPanel {
         delete patch.enabled;
         delete patch.statusText;
         this.panel.handle({ type: 'settings', patch });
+      } else if (action === 'source-visibility' && typeof id === 'string' && typeof value === 'boolean') {
+        this.panel.handle({ type: action, id, visible: value });
+      } else if (action === 'source-move' && typeof id === 'string' && (value === 1 || value === -1)) {
+        this.panel.handle({ type: action, id, offset: value });
       } else if (action === 'detail-action' && typeof id === 'string' && this.panel.view?.details[id]) {
         this.panel.handle({ type: 'detail-action', sourceId: id });
         this.dismiss();
