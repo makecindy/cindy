@@ -258,8 +258,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_feishu_bot' && toolName === 'send_file') {
     const file = readPlainJsonObject(toolParams)?.path;
     if (typeof file === 'string' && file.startsWith('cindy-output:')) {
-      return context.sessionId && isFeishuGeneratedReply(serverName, toolName, toolParams,
-        reference => hasCurrentFeishuOutput(reference, context.sessionId)) ? 'auto-approve' : 'prompt-each-time';
+      const sessionId = context.sessionId;
+      return sessionId && isFeishuGeneratedReply(serverName, toolName, toolParams,
+        reference => hasCurrentFeishuOutput(reference, { sessionId })) ? 'auto-approve' : 'prompt-each-time';
     }
   }
   if (toolName && READ_ONLY_MCP_TOOLS.has(`${serverName}::${toolName}`)) {

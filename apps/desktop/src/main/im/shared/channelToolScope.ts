@@ -180,9 +180,10 @@ export function captureFeishuOutputs(session: { sessionId?: string; sessionInsta
   return active.outputs ??= new Map();
 }
 
-export function hasCurrentFeishuOutput(reference: string, sessionId?: string): boolean {
-  for (const [id, active] of activeBySession) {
-    if (sessionId && id !== sessionId) continue;
+export function hasCurrentFeishuOutput(reference: string, origin: { sessionId: string } | { messageId: string }): boolean {
+  if ('sessionId' in origin) return activeBySession.get(origin.sessionId)?.outputs?.get(reference)?.current() === true;
+  for (const active of activeBySession.values()) {
+    if (active.scope.channel !== 'feishu' || active.scope.triggerMessageId !== origin.messageId) continue;
     if (active.outputs?.get(reference)?.current()) return true;
   }
   return false;

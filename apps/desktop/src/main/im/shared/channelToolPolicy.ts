@@ -174,13 +174,6 @@ export function isReadOnlyChannelToolName(toolName: string): boolean {
 
 export function channelForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
   if (channelForceConfirmToolCall(toolName, input)) return true;
-  if (toolName === 'mcp:cindy_feishu_bot') {
-    const call = record(input);
-    if (call?.serverName === 'cindy_feishu_bot' && call.toolName === 'send_file' &&
-        isFeishuGeneratedReply(call.serverName, call.toolName, call.toolParams, hasCurrentFeishuOutput)) return false;
-  }
-  if (toolName === 'mcp__cindy_feishu_bot__send_file' &&
-      isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', input, hasCurrentFeishuOutput)) return false;
   const inners = [...unwrapInnerCalls(toolName, input)];
   if (inners.length > 0) {
     return inners.some((inner) => !isReadOnlyChannelToolName(inner.name));
@@ -227,7 +220,21 @@ export function channelGuestForceConfirmToolCall(toolName: string, input: unknow
   return channelForceConfirmToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
 }
 
-export function channelGuestForceConfirmMutatingToolCall(toolName: string, input: unknown): boolean {
+export function channelGuestForceConfirmMutatingToolCall(
+  this: Pick<TurnPermissionPolicy, 'origin'> | void, toolName: string, input: unknown,
+): boolean {
+  const origin = this?.origin;
+  if (origin?.kind === 'im' && origin.channel === 'feishu' && origin.taskId &&
+      (toolName === 'mcp:cindy_feishu_bot' || toolName === 'mcp__cindy_feishu_bot__send_file')) {
+    const messageId = origin.taskId;
+    const call = toolName === 'mcp:cindy_feishu_bot' ? record(input) : null;
+    const params = toolName === 'mcp__cindy_feishu_bot__send_file' ? input
+      : call?.serverName === 'cindy_feishu_bot' && call.toolName === 'send_file' ? call.toolParams : null;
+    if (isFeishuGeneratedReply('cindy_feishu_bot', 'send_file', params,
+      reference => hasCurrentFeishuOutput(reference, { messageId }))) {
+      return channelGuestForceConfirmToolCall(toolName, input);
+    }
+  }
   return channelForceConfirmMutatingToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
 }
 

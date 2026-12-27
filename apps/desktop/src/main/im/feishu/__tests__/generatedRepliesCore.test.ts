@@ -64,6 +64,17 @@ it('only a live output reference removes the guest prompt and sends the generate
   expect(send).toHaveBeenCalledTimes(1);
 });
 
+it('keeps the guest confirmation for an unrelated inbound message or channel even with a live reference', () => {
+  const { capture } = setup();
+  const params = { path: capture()!(file, Buffer.from('document'))! };
+  const policy = createFeishuGroupTurnPermissionPolicy('om_other', false);
+  const other = { ...policy, origin: { kind: 'im', channel: 'telegram', taskId: 'om_request' } as const };
+  for (const unrelated of [policy, other]) {
+    expect(unrelated.forceConfirmToolCall('mcp__cindy_feishu_bot__send_file', params)).toBe(true);
+    expect(unrelated.forceConfirmToolCall('mcp:cindy_feishu_bot', { ...tool, toolParams: params })).toBe(true);
+  }
+});
+
 it.each(['revoke', 'new-grant', 'disconnect', 'owner', 'instance', 'turn', 'group', 'topic', 'input'])(
   'rejects stale captures and never sends across a changed %s', async change => {
     const { scope, im, send, capture, state } = setup();
