@@ -243,22 +243,6 @@ function registeredFunction(name: string, deps: Record<string, unknown>) {
   const js = ts.transpileModule('return (' + declaration.getText(register) + ');', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(deps), js)(...Object.values(deps));
 }
-it.each([
-  ['createScheduledModelScope', 'removedAccount', 'removedScheduledTaskAccount'],
-  ['createUpdateScheduledPreference', 'releaseRemovedAccount', 'releaseRemovedScheduledTaskAccount'],
-])('connects %s to the removed account checks', (factory, option, value) => {
-  const wired: (string | undefined)[] = [];
-  const visit = (node: ts.Node) => {
-    const [options] = ts.isCallExpression(node) && node.expression.getText(register) === factory ? node.arguments : [];
-    if (options && ts.isObjectLiteralExpression(options)) {
-      const property = options.properties.find(item => item.name?.getText(register) === option);
-      wired.push(property && ts.isPropertyAssignment(property) ? property.initializer.getText(register) : undefined);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(register);
-  expect(wired).toEqual([value]);
-});
 it.each(['same-harness', 'same-harness-staged', 'cross-harness', 'back-to-task-device'] as const)('returns the validated provider from %s production staging', async (path) => {
   const route = { agentDeviceId: null, agentKind: 'pi', model: 'saved', providerId: 'gateway', effort: null, fastMode: false };
   const apply = vi.fn(async () => path === 'same-harness-staged'

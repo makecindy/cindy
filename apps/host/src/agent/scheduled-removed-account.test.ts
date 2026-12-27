@@ -147,12 +147,14 @@ async function fixture(context: TestContext) {
   t.after(() => graph.maker.shutdown?.());
 
   const events: QueueEvent[] = [];
+  let wake = () => {};
+  const publish = (event: QueueEvent) => { events.push(event); wake(); };
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
   const persistMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
   let selection!: ReturnType<typeof createHostRuntimeSelection>;
   const queue = createInputQueue({
     getMaker: () => graph.maker,
-    hub: { publish: (event: QueueEvent) => { events.push(event); } },
+    hub: { publish },
     getOwner: getCurrentDbClientSnapshot,
     readSession: (id: string) => getSessionRowSnapshotStrict(id),
     admitLocalRoute: async () => {},
@@ -167,7 +169,7 @@ async function fixture(context: TestContext) {
   selection = createHostRuntimeSelection({
     userDataDir: profile, readProviderGroupBinding: () => null, readProviderGroup: () => null,
     getMaker: () => graph.maker, getMakerIfReady: () => graph.maker,
-    publish: (event: QueueEvent) => { events.push(event); },
+    publish,
     readOwnerStamp: () => ({ dataOwnerId: OWNER, ownerGeneration: 1 }),
     createDbMessage: (id: string, body: unknown) => persistMessage(id, body as never),
     pendingHandoff: createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot, publish() {}, log: quiet }),
@@ -195,16 +197,16 @@ async function fixture(context: TestContext) {
     .map(call => call.configDir === '' ? MAIN : IDS.find(id => id !== 'default' && directoryOf(id) === call.configDir) ?? call.configDir);
   let sent = 0;
   const settled = async (from: number, clientId: string): Promise<{ ok: boolean; error: string | null }> => {
-    for (const deadline = Date.now() + 30_000; Date.now() < deadline;) {
+    while (true) {
       const { error, pendingQueue, turnInProgress } = queue.projection(TASK);
-      const done = events.slice(from).some(event => event.sessionId === TASK && event.type === 'done');
-      if (!turnInProgress && !queue.isTurnRunning(TASK) && (error || (done && !pendingQueue.some((item: { clientId: string }) => item.clientId === clientId)))) {
+      const done = events.slice(from).some(event => event.sessionId === TASK && event.type === 'done')
+        && !pendingQueue.some((item: { clientId: string }) => item.clientId === clientId);
+      if (!turnInProgress && !queue.isTurnRunning(TASK) && (error || done)) {
         await queue.drainHistories();
         return { ok: !error, error };
       }
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await new Promise<void>(resolve => { wake = resolve; });
     }
-    throw new Error(`the message neither finished nor failed: ${JSON.stringify(queue.projection(TASK))}`);
   };
   const say = async (text: string) => {
     const [from, clientId] = [events.length, `message-${++sent}`];

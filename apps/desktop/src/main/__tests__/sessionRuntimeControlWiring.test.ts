@@ -2039,6 +2039,15 @@ describe('scheduled session bootstrap wiring', () => {
   });
 });
 
+it.each([
+  ['createScheduledModelScope({', 'removedAccount: removedScheduledTaskAccount,'],
+  ['createUpdateScheduledPreference({', 'releaseRemovedAccount: releaseRemovedScheduledTaskAccount,'],
+])('connects %s to the removed account checks', (factory, option) => {
+  const start = registerSource.indexOf(factory);
+  expect(start).toBeGreaterThan(-1);
+  expect(registerSource.slice(start, registerSource.indexOf('\n  });', start))).toContain(option);
+});
+
 async function recoveryAssembly<Result = Record<string, (...args: unknown[]) => unknown>>(bindings: Record<string, unknown>) {
   let rowReader: ts.VariableStatement | undefined;
   let assembly: ts.ExpressionStatement | undefined;
