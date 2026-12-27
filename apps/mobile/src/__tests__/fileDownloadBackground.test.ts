@@ -110,3 +110,31 @@ it('gives back a grant that arrives after the download ended', async () => {
   expect(work.end).toHaveBeenCalledOnce();
   expect(work.update).not.toHaveBeenCalled();
 });
+
+it('still asks for continued work when the app is left inside the start delay', async () => {
+  const { controller, beginContinued, work, held, leave } = setup();
+  controller.setActivity(activity);
+  await vi.advanceTimersByTimeAsync(CONTINUED_WORK_DELAY_MS - 100);
+  await leave();
+  expect(beginContinued).toHaveBeenCalledOnce();
+  expect(work.update).toHaveBeenCalledOnce();
+  expect(held()).toBe(1);
+  await vi.advanceTimersByTimeAsync(CONTINUED_WORK_DELAY_MS * 2);
+  expect(beginContinued).toHaveBeenCalledOnce();
+});
+
+it('lets the short grant go when continued work arrives later, keeping the connection held', async () => {
+  const { controller, work, lease, beginContinued, held, expireShort, leave } = setup();
+  let grant: (value: typeof work) => void = () => undefined;
+  beginContinued.mockImplementationOnce(() => new Promise(resolve => { grant = resolve; }));
+  controller.setActivity(activity);
+  await vi.advanceTimersByTimeAsync(CONTINUED_WORK_DELAY_MS - 100);
+  await leave();
+  expect(held()).toBe(1);
+  grant(work);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(lease.end).toHaveBeenCalledOnce();
+  expireShort();
+  expect(held()).toBe(0);
+  controller.setActivity(null);
+});

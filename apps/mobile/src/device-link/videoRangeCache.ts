@@ -262,14 +262,16 @@ export function adoptDownloadPrefix(key: string, uri: string): boolean {
     if (previous && previous.bytes >= received) return false;
     const file = new File(directory, key + '.part');
     const index = new File(directory, key + '.json');
-    if (previous) {
-      entries.delete(key);
-      if (index.exists) index.delete();
-      if (file.exists) file.delete();
+    // The older partial stays on disk until the new prefix is really in place, so a failed adoption never loses it.
+    if (previous) entries.delete(key);
+    try {
+      if (!makeRoom(entries, received, 1)) throw new Error('VIDEO_CACHE_NO_ROOM');
+      prefix.moveSync(file, { overwrite: true });
+      index.writeSync(JSON.stringify([[0, received]]));
+    } catch (error) {
+      if (previous && previous.file.exists) entries.set(key, previous);
+      throw error;
     }
-    if (!makeRoom(entries, received, 1)) return false;
-    prefix.moveSync(file, { overwrite: true });
-    index.writeSync(JSON.stringify([[0, received]]));
     entries.set(key, { file, index, bytes: received, contiguous: received, used: Date.now() });
     return true;
   } catch { return false; }

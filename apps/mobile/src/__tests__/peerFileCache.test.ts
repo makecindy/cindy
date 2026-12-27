@@ -631,6 +631,26 @@ it.each(['application/zip', 'video/mp4'])('continues an interrupted %s download 
   expect(sameBytes(peerMediaUri(complete!)!, body)).toBe(true);
 });
 
+it('keeps the older partial when a newer prefix cannot be adopted', async () => {
+  const cache = await createPeerFileCache('adopt-no-room');
+  const body = pattern(4 * MB);
+  const file = { ...metadata, mimeType: 'application/zip', size: body.length };
+  const key = (await cache.partialKey('mac', 'archive', file))!;
+  disk.files.set('file:///staged-first', body.slice(0, 2 * MB));
+  expect(adoptDownloadPrefix(key, 'file:///staged-first')).toBe(true);
+  disk.files.set('file:///staged-longer', body.slice(0, 3 * MB));
+  disk.available = 0;
+  expect(adoptDownloadPrefix(key, 'file:///staged-longer')).toBe(false);
+  disk.available = 10 * 1024 ** 3;
+  expect(cache.hasPartial(key)).toBe(true);
+  const asked: number[] = [];
+  await cache.resumeDownload('mac', 'archive', file, () => true, async ({ start, end }) => {
+    asked.push(start);
+    return body.slice(start, end + 1);
+  });
+  expect(asked[0]).toBe(2 * MB);
+});
+
 it('keeps nothing of a file that has since changed on the computer', async () => {
   const cache = await createPeerFileCache('adopt-changed');
   const file = { ...metadata, mimeType: 'application/zip', size: 3 * MB };

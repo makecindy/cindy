@@ -366,7 +366,7 @@ function GeneratedFileChip({
               {!botThumbnail || thumbnailFailed || (videoCover && !thumbnailLoaded) ? (
                 <FileTypeIcon name={file.name} size={19} strokeWidth={1.75} className={botThumbnail && !thumbnailFailed ? 'absolute' : undefined} aria-hidden />
               ) : videoCover ? (
-                <span className="absolute grid size-[18px] place-items-center rounded-full text-white" style={{ backgroundColor: 'var(--overlay-modal)' }} aria-hidden>
+                <span className="absolute grid size-[18px] place-items-center rounded-full bg-black/50 text-white" aria-hidden>
                   <Play size={9} fill="currentColor" strokeWidth={0} className="translate-x-[0.5px]" />
                 </span>
               ) : null}

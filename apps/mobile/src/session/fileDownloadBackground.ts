@@ -51,9 +51,9 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
       releaseHold = deps.hold();
     });
   };
-  const requestContinued = () => {
+  const requestContinued = (fromBackground = false) => {
     delay = null;
-    if (!activity || !deps.beginContinued || requested || continued || deps.isBackground()) return;
+    if (!activity || !deps.beginContinued || requested || continued || (!fromBackground && deps.isBackground())) return;
     requested = true;
     const captured = generation;
     const { title, subtitle } = deps.describe(activity);
@@ -71,6 +71,11 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
       }
       work = continued = granted;
       report();
+      // A short lease taken while this request was pending is replaced: its expiry must not drop the transfer holds.
+      if (short) {
+        short.end();
+        short = null;
+      }
       keepRunning();
     });
   };
@@ -94,15 +99,21 @@ export function createFileDownloadBackground(deps: FileDownloadBackgroundDeps) {
         drop();
         return;
       }
-      if (started) delay = setTimeout(requestContinued, CONTINUED_WORK_DELAY_MS);
+      if (started) delay = setTimeout(() => requestContinued(), CONTINUED_WORK_DELAY_MS);
       report();
       if (started) keepRunning();
     },
     setBackground(background: boolean) {
-      if (background) keepRunning();
-      else {
+      if (background) {
+        // Leaving the app inside the start delay still asks for continued work right away instead of losing it.
+        if (delay) {
+          clearTimeout(delay);
+          requestContinued(true);
+        }
+        keepRunning();
+      } else {
         drop();
-        if (activity && !continued && !delay) delay = setTimeout(requestContinued, CONTINUED_WORK_DELAY_MS);
+        if (activity && !continued && !delay) delay = setTimeout(() => requestContinued(), CONTINUED_WORK_DELAY_MS);
       }
     },
   };
