@@ -34,6 +34,7 @@ import {
   toRemoteMediaManualRetryUrl,
   toRemoteMediaPreviewUrl,
 } from '../../../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '../../../shared/imageSourcePolicy';
 import { useImageLoadFailure } from './useImageLoadFailure';
 import type { ToolMediaModelFile } from './AgentActionRow';
 
@@ -144,7 +145,8 @@ export function ChatImageView({
     void recoverImage().then(recovered => { if (recovered) localFailure.retry(); }, () => undefined)
       .finally(() => { recoveryInFlight.current = false; });
   }
-  const imageStatus = remote ? (errored ? 'unavailable' : null) : localFailure.status;
+  const loadable = isLoadableImageSource(displaySrc);
+  const imageStatus = !loadable ? 'unavailable' : remote ? (errored ? 'unavailable' : null) : localFailure.status;
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
@@ -155,7 +157,7 @@ export function ChatImageView({
       <ImageMissingPlaceholder
         filename={filename}
         status={imageStatus}
-        onRetry={remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
+        onRetry={!loadable ? undefined : remote ? retryRemote : recoverImage ? retryLocalImage : localFailure.canRetry ? localFailure.retry : undefined}
         compact={tile}
       />
     );
