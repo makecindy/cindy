@@ -2019,6 +2019,7 @@ describe('软淘汰与权威对齐后的缓存恢复边界', () => {
       const listCallsBeforeLateResolve = invoke.mock.calls.filter(
         ([, channel]) => channel === 'local-db:messages:list',
       ).length;
+      putMessages.mockClear();
       resolveStale([dbMessage(s, 'stale-m1', 'stale', '2026-01-01T00:00:00.000Z')]);
       resolveStale = () => {};
       await vi.advanceTimersByTimeAsync(0);
@@ -2026,6 +2027,7 @@ describe('软淘汰与权威对齐后的缓存恢复边界', () => {
         invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:list'),
       ).toHaveLength(listCallsBeforeLateResolve);
       expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+      expect(putMessages).not.toHaveBeenCalled();
 
       makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
       remoteListPromise = null;
@@ -2036,11 +2038,83 @@ describe('软淘汰与权威对齐后的缓存恢复边界', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(makerChatStore.getSnapshot(s).historyLoaded).toBe(true);
         expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+        expectPut(DEVICE_ID, s, remoteList);
       } finally {
         leaveSecond();
       }
     } finally {
       resolveStale([]);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('软淘汰后重开的新首拉先落盘时,早先被淘汰的迟到首拉不会覆盖新镜像快照', async () => {
+    vi.useFakeTimers();
+    let resolveStale: (rows: Message[]) => void = () => {};
+    let resolveFresh: (rows: Message[]) => void = () => {};
+    try {
+      const s = sid();
+      const staleRow = dbMessage(s, 'stale-m1', 'stale response', '2026-01-01T00:00:00.000Z');
+      const freshRow = dbMessage(s, 'fresh-m2', 'newer snapshot', '2026-01-02T00:00:00.000Z');
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [
+        dbMessage(s, 'cached-m0', 'initial cache', '2026-01-01T00:00:00.000Z') as unknown as Record<string, unknown>,
+      ]);
+      registerRemote(s);
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveStale = resolve;
+      });
+
+      const leaveFirst = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(true);
+
+      leaveFirst();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(makerChatStore.getSnapshot(s).messages).toHaveLength(0);
+      expect(makerChatStore.isInitialHistoryLoading(s)).toBe(false);
+
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteListPromise = new Promise<Message[]>((resolve) => {
+        resolveFresh = resolve;
+      });
+      putMessages.mockClear();
+      const leaveSecond = makerChatStore.enterView(s);
+      makerChatStore.ensureInitialMessages(s);
+      await vi.advanceTimersByTimeAsync(0);
+
+      resolveFresh([freshRow]);
+      resolveFresh = () => {};
+      await vi.advanceTimersByTimeAsync(0);
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+      expectPut(DEVICE_ID, s, [freshRow]);
+      cachedMessages.set(`${DEVICE_ID}::${s}`, [freshRow as unknown as Record<string, unknown>]);
+
+      putMessages.mockClear();
+      resolveStale([staleRow]);
+      resolveStale = () => {};
+      await vi.advanceTimersByTimeAsync(0);
+      expect(putMessages).not.toHaveBeenCalled();
+      expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+
+      leaveSecond();
+      makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+      remoteProjectsStore.markDeviceDisconnected(DEVICE_ID);
+      const leaveOffline = makerChatStore.enterView(s);
+      try {
+        makerChatStore.ensureInitialMessages(s);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(makerChatStore.getSnapshot(s).messages.map((m) => m.clientId)).toEqual(['client-fresh-m2']);
+      } finally {
+        leaveOffline();
+      }
+    } finally {
+      resolveStale([]);
+      resolveFresh([]);
       makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
       vi.useRealTimers();
     }

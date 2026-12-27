@@ -13813,7 +13813,7 @@ function ensureInitialMessages(sessionId: string): void {
       if (!isHistoryViewUnavailable(snapshot.error)) throw snapshot.error;
       releaseRemoteHistoryView(sessionId, view);
     }
-    return visibleHistoryRows(sessionId, await listMessagesFor(sessionId));
+    return visibleHistoryRows(sessionId, await listMessagesFor(sessionId, undefined, isCurrentHistoryLoad));
   })()
     .then(async (existing) => {
       if (existing === null) return;
@@ -14612,6 +14612,7 @@ function runRemoteReconcile(sessionId: string, opts?: {
   const existingIds = new Set(state.messages.map((m) => m.clientId));
   const rowsAtStart = new Map(state.messages.map((m) => [m.clientId, m]));
   const reconcileEpochAtStart = _messagesEpoch.get(sessionId) ?? 0;
+  let expectedReconcileEpoch = reconcileEpochAtStart;
   const originAtStart = remoteProjectsStore.getSessionDeviceId(sessionId);
   const cacheTokenAtStart = sessionCacheInvalidationToken(sessionId);
   const viewAtRead = getRemoteHistoryView(sessionId);
@@ -14627,7 +14628,14 @@ function runRemoteReconcile(sessionId: string, opts?: {
       let reachedKnownWindow = false;
       let reachedHistoryStart = false;
       for (let page = 0; page < MAX_PAGES; page++) {
-        const rows = await listMessagesFor(sessionId, { limit: 50, before });
+        const rows = await listMessagesFor(
+          sessionId,
+          { limit: 50, before },
+          () =>
+            windowApplied
+            && (_messagesEpoch.get(sessionId) ?? 0) === expectedReconcileEpoch
+            && (!opts?.hostRecovery || opts.hostRecovery.isCurrent()),
+        );
         if (opts?.hostRecovery && !opts.hostRecovery.isCurrent()) {
           windowApplied = false;
           return;
@@ -14719,6 +14727,7 @@ function runRemoteReconcile(sessionId: string, opts?: {
         }
         if (isContiguous) return { ...s, messages, historyLoaded, historyReadSource };
         invalidateMessageHistoryWindow(sessionId);
+        expectedReconcileEpoch = _messagesEpoch.get(sessionId) ?? 0;
         const oldestRow = oldestMessageRow(collected, 'newest-first');
         const newestRow = newestMessageRowForWindow(collected);
         const authoritativeClientIds = new Set(collected.map((row) => row.clientId));
