@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { parseShellInputRedirections, shellInputRedirectionParserSource } from './shell-input-redirections.js';
 
 describe('parseShellInputRedirections', () => {
   it.each([
@@ -116,5 +116,13 @@ describe('parseShellInputRedirections', () => {
       targetMayExpand: [],
       hasUnresolvedTarget: false,
     });
+  });
+
+  it('applies the same quote rules in the embedded parser source', () => {
+    const embedded = new Function(`${shellInputRedirectionParserSource()}\nreturn parseShellInputRedirections;`)() as
+      typeof parseShellInputRedirections;
+    const command = `echo $'it\\'s'; cat < notes.txt #'`;
+    expect(embedded(command)).toEqual(parseShellInputRedirections(command));
+    expect(embedded(command).targets).toEqual(['notes.txt']);
   });
 });

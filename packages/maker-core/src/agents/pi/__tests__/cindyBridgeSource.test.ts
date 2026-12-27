@@ -1638,6 +1638,17 @@ describe('cindy-bridge extension source', () => {
             command: `cd ${nestedDir} <ordinary-link.txt && cat <${nestedOrdinaryReadName}`,
           }),
         )).toEqual([]);
+        for (const command of [
+          `echo $'\\''; cat <${secretLink} #'`,
+          `echo $'\\'; cat <${secretLink} #'`,
+          `echo $$'\\''; cat <${secretLink} #'`,
+          `echo $$'\\'; cat <${secretLink} #'`,
+        ]) {
+          expect(context.bashInputReadEvidence?.({ command }), command)
+            .toEqual({ targets: [secretLink], unresolved: false });
+        }
+        expect(context.bashInputReadEvidence?.({ command: "echo $'it\\'s'; cat notes.txt" }))
+          .toEqual({ targets: [], unresolved: false });
         const readWriteSecretCommand = `cat 3<>${secretLink}`;
         expect(context.parseShellInputRedirections?.(readWriteSecretCommand)).toEqual({
           command: readWriteSecretCommand,
@@ -3222,6 +3233,8 @@ describe('cindy-bridge extension source', () => {
       "printf '%s\\0' 'pi remove npm:context-mode' | parallel",
       'find . -exec env -u PI_CODING_AGENT_DIR pi install npm:context-mode +',
       'echo safe && pi install npm:context-mode',
+      "echo $'\\''; pi install npm:context-mode #'",
+      "echo $'\\'; pi install npm:context-mode #'",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);

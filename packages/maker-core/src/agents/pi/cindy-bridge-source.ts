@@ -589,6 +589,8 @@ function bashCommandMutatesPiPackages(input: unknown): boolean {
   if (!input || typeof input !== 'object') return false;
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return false;
+  if (alternateDollarQuoteReadings(command)
+    .some((reading) => bashCommandMutatesPiPackages({ command: reading }))) return true;
   const variables = new Map<string, string>();
   for (const words of bashStaticCommandSegments(command)) {
     if (bashStaticCommandMutatesPiPackages(words, variables)) return true;
@@ -1142,6 +1144,14 @@ function bashInputReadEvidence(input: unknown): BashInputReadEvidence {
   if (!input || typeof input !== 'object') return { targets: [], unresolved: false };
   const command = (input as Record<string, unknown>).command;
   if (typeof command !== 'string') return { targets: [], unresolved: false };
+  const evidence = [command, ...alternateDollarQuoteReadings(command)].map(bashCommandInputReadEvidence);
+  return {
+    targets: [...new Set(evidence.flatMap((reading) => reading.targets))],
+    unresolved: evidence.some((reading) => reading.unresolved),
+  };
+}
+
+function bashCommandInputReadEvidence(command: string): BashInputReadEvidence {
   const parsed = parseShellInputRedirections(command);
   const globBudget = bashGlobBudget();
   let unresolved = parsed.hasUnresolvedTarget;
