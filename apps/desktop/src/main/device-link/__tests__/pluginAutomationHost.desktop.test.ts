@@ -21,7 +21,7 @@ vi.mock('../../appSessionState.js', () => ({
   onAppSessionInvalidated: () => () => {},
 }));
 
-it('loads the automation host before the desktop API is ready and uses it on the first request', async () => {
+it('loads before the desktop API is ready and resolves the official endpoint only when the first request needs it', async () => {
   const { pluginAutomationAccount } = await import('../pluginAutomationHost.desktop.js');
   api.ready = true;
   const choice = { revision: 1, selected: false, isPrimary: false, deviceName: null };
@@ -31,6 +31,8 @@ it('loads the automation host before the desktop API is ready and uses it on the
   expect(api.fetch).toHaveBeenCalledOnce();
   const [path, options] = api.fetch.mock.calls[0];
   expect(path).toBe('/api/device-link/plugin-automation-host?key=public%2Fexample');
+  expect(api.endpoint).not.toHaveBeenCalled();
   expect(options.baseUrl()).toBe('https://devices.example.test');
+  expect(api.endpoint).toHaveBeenCalledOnce();
   expect(api.endpoint).toHaveBeenCalledWith('deviceLinkApiBaseUrl');
 });
