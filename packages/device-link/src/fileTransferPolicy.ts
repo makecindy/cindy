@@ -37,6 +37,7 @@ export function createFileStreamReadWindow(path: FileTransferPath | null, rttMs:
   let budget = path === "direct" && !far
     ? FILE_PEER_STREAM_READS_DIRECT * FILE_PEER_WRITE_BATCH_BYTES
     : path === "direct" ? FILE_PEER_STREAM_READS_RELAY * NARROW_LINE_BLOCK_BYTES : STREAM_MIN_WINDOW_BYTES;
+  let completed = 0;
   const blockBytes = () => budget >= STREAM_MIN_WINDOW_BYTES ? FILE_PEER_WRITE_BATCH_BYTES : NARROW_LINE_BLOCK_BYTES;
   return {
     path,
@@ -45,7 +46,9 @@ export function createFileStreamReadWindow(path: FileTransferPath | null, rttMs:
     observe(bytes: number, elapsedMs: number, inFlight: number) {
       const whole = bytes === FILE_PEER_WRITE_BATCH_BYTES || bytes === NARROW_LINE_BLOCK_BYTES;
       if (!measured || !whole || !Number.isFinite(elapsedMs) || elapsedMs < 0) return;
-      const deliverable = bytes * inFlight * STREAM_BLOCK_BUDGET_MS / Math.max(1, elapsedMs);
+      completed++;
+      const concurrent = Math.max(1, Math.min(inFlight, completed));
+      const deliverable = bytes * concurrent * STREAM_BLOCK_BUDGET_MS / Math.max(1, elapsedMs);
       budget = deliverable < STREAM_MIN_WINDOW_BYTES / 2
         ? Math.max(NARROW_LINE_BLOCK_BYTES, deliverable)
         : Math.min(STREAM_MAX_WINDOW_BYTES, Math.max(STREAM_MIN_WINDOW_BYTES, deliverable));

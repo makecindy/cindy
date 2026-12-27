@@ -24,16 +24,31 @@ it("starts far direct routes with two small blocks so a slow line still complete
   const window = createFileStreamReadWindow("direct", 320);
   expect(budget(window)).toEqual([2, 64]);
   deliver(window, 400);
-  expect(budget(window)).toEqual([5, 256]);
+  expect(budget(window)).toEqual([2, 256]);
   deliver(window, 1100);
   expect(budget(window)).toEqual([FILE_PEER_STREAM_READS_MAX, 256]);
   deliver(window, 5000);
-  expect(budget(window)).toEqual([4, 256]);
+  expect(budget(window)).toEqual([2, 256]);
+});
+
+it("credits only blocks already seen completing, so a serialized first block cannot widen a slow line", () => {
+  const window = createFileStreamReadWindow("direct", 320);
+  window.observe(64 * KIB, 2000, 2);
+  expect(budget(window)).toEqual([2, 64]);
+  window.observe(64 * KIB, 4000, 2);
+  expect(budget(window)).toEqual([2, 64]);
+  const parallel = createFileStreamReadWindow("direct", 320);
+  parallel.observe(64 * KIB, 2000, 2);
+  parallel.observe(64 * KIB, 2000, 2);
+  expect(budget(parallel)).toEqual([2, 256]);
 });
 
 it("switches to small blocks only on lines too narrow for two full blocks, then recovers", () => {
   for (const [path, rtt] of [["direct", 10], ["relay", 320]] as const) {
     const window = createFileStreamReadWindow(path, rtt);
+    deliver(window, 1);
+    deliver(window, 1);
+    expect(budget(window)).toEqual([FILE_PEER_STREAM_READS_MAX, 256]);
     deliver(window, 7900);
     expect(budget(window)).toEqual([2, 256]);
     deliver(window, 12_000);
@@ -66,9 +81,9 @@ it("starts near direct routes with four blocks, far direct with two small blocks
 it("widens the relay window on a fast line and returns to two blocks when the line slows down", () => {
   const relay = createFileStreamReadWindow("relay", 216);
   deliver(relay, 900);
-  expect(budget(relay)).toEqual([FILE_PEER_STREAM_READS_MAX, 256]);
-  deliver(relay, 5000);
   expect(budget(relay)).toEqual([4, 256]);
+  deliver(relay, 900);
+  expect(budget(relay)).toEqual([FILE_PEER_STREAM_READS_MAX, 256]);
   deliver(relay, 9000);
   expect(budget(relay)).toEqual([2, 256]);
 });
