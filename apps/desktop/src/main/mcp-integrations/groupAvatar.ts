@@ -94,7 +94,6 @@ export async function changeGroupAvatar(
     if (!target.ok) return target;
     const blob = deps.media.parseBlobUrl(url);
     if (!blob) return invalidImage;
-    // Incoming group attachments may still be in the conversation cache, without a session ledger row.
     const readable = () => grant.deliveredImages?.().includes(url) || deps.canRead(sessionId, blob.hash);
     if (!await readable()) return invalidImage;
     check();
@@ -112,7 +111,6 @@ export async function changeGroupAvatar(
       metadata: { hostOwnedConfirmation: 'group_avatar' },
     };
     const answer = await session.runHostInteraction(request, () => requestHostInteraction(session, request, controller.signal));
-    // A generic approval (including from an older client) cannot acknowledge the picture.
     if (controller.signal.aborted || answer.kind !== 'permission' || answer.behavior !== 'allow'
       || answer.updatedInput?.groupAvatarPreview !== request.requestId) {
       return { ok: false, errorCode: 'USER_CANCELLED', message: '未收到本次预览确认，群头像未更换。' };
