@@ -809,6 +809,7 @@ import { ComposerPullThroughScrollView, useComposerPullThroughBridge, type Compo
 import { useMobileKeyboardState } from '@/session/useMobileKeyboardState';
 import { buildSessionComposerLayout } from '@/session/sessionComposerLayout';
 import { discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
+import { attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
 import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
 import { outboxUploadAdoptionKey, outboxUploadAdoptionPrefix } from '@/session/inFlightUploadAdoption';
 import {
@@ -8264,6 +8265,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!keepsTeammateComposerFocused) requestMessageListFollowLatest({ mode: 'send', sendClientId: outboxClientId });
     const useLocalOutbox = useDurableOutbox;
     if (useLocalOutbox) {
+      let attachmentPhase: 'attachment-prepare' | 'attachment-source' | 'attachment-retain' | 'outbox-save' | undefined;
       try {
         if (!dispatchBlockedAtSend && !currentSession.workingDir) {
           keepScreenForFeedback = true;
@@ -8281,6 +8283,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!isMobileAuthOwnerCurrent(ownerAtSend)) return;
         const requiresAttachmentHandoff = !independent && (!resourceRefAtSend || willHaveAttachments
           || attachmentsRef.current.length > 0 || getPendingUploadCount() > 0 || hasPastePlaceholders());
+        if (willHaveAttachments) attachmentPhase = 'attachment-prepare';
         const handoff = requiresAttachmentHandoff ? await beginOutboxAttachmentHandoff() : null;
         let record: DurableOutboxRecord | undefined;
         let committed = false;
@@ -8336,16 +8339,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             ...(!independent ? { draftHandoff: { before: documentBeforeSend, after: documentAfterOptimisticClear } } : {}),
             state: 'queued', uploads: [], clearBoundaryMs: clearedAt !== null && Number.isFinite(clearedAt) ? clearedAt : null,
           };
+          const hasAttachments = readyAttachments.length > 0 || pendingSources.length > 0;
+          if (hasAttachments) attachmentPhase = 'attachment-retain';
           for (let slot = 0; slot < readyAttachments.length; slot++) {
             const source = getUploadedSource(readyAttachments[slot].id);
             if (!source && !outboxAttachmentNeedsLocalBytes(readyAttachments[slot])) continue;
-            if (!source) throw new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
+            if (!source) {
+              attachmentPhase = 'attachment-source';
+              throw new Error(t('session.screen.attachmentsNotCarriedBack', { count: 1 }));
+            }
             record.uploads.push(await retainOutboxFile(record, item.attachmentSlots.findIndex(
                     (attachment) => attachment?.id === readyAttachments[slot].id), source));
           }
           for (const { localId, source } of pendingSources) {
             record.uploads.push(await retainOutboxFile(record, item.slotByLocalId[localId]!, source));
           }
+          if (hasAttachments) attachmentPhase = 'outbox-save';
           if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
           if (keepsTeammateComposerFocused) {
             if ((detachWebDraftAtClick || detachTeammateDraft)
@@ -8491,6 +8500,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
           committed = true;
           messageAccepted = true;
+          attachmentPhase = undefined;
           mobileDebugLog('debug', 'device-link', 'send saved on phone', {
             client: item.clientId.slice(-8), clickToSavedMs: Date.now() - clickedAt,
           });
@@ -8547,7 +8557,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       } catch (err) {
         keepScreenForFeedback = true;
-        setError(formatRemoteError(err));
+        if (attachmentPhase) {
+          if (!sendScopeStillAlive() || !isMobileAuthOwnerCurrent(ownerAtSend)) return;
+          mobileDebugLog('warn', 'device-link', 'send attempt failed', {
+            client: outboxClientId!.slice(-8), phase: attachmentPhase,
+          });
+          setAttachmentError(attachmentPhase === 'attachment-retain' ? t('composer.upload.copyFailed')
+            : attachmentPhase === 'outbox-save' ? t('session.outbox.saveFailed')
+            : attachmentPhase === 'attachment-source' ? t('session.screen.attachmentsNotCarriedBack', { count: 1 })
+            : attachmentPreparationFailureMessage(err, key => t(key)));
+        } else {
+          setError(formatRemoteError(err));
+        }
       } finally {
         sendInFlightRef.current = false;
         setSending(false);

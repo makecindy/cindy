@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import { i18n } from '@/i18n';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
@@ -22,6 +23,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  fileInfo: vi.fn(async () => ({ exists: true, isDirectory: false, size: 0 })),
   retain: vi.fn(async (_owner: string, id: string) => `file:///stage/${id}`),
   recordFailure: vi.fn(),
   deleteFile: vi.fn(async () => undefined),
@@ -52,6 +54,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
   cacheDirectory: 'file:///cache/',
+  getInfoAsync: runtime.fileInfo,
   deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
@@ -600,6 +603,48 @@ it.each(['retry', 'remove'])('keeps a failed document recoverable after a native
     expect(harness.options.onUploaded).not.toHaveBeenCalled();
   }
   expect(harness.latest().pendingUploads).toHaveLength(0);
+});
+
+it('ignores a late unreadable document after leaving the session', async () => {
+  const harness = mount('session-a');
+  runtime.pickDocument.mockResolvedValueOnce({ canceled: false, assets: [{ uri: 'file:///cache/DocumentPicker/a.pdf', name: 'a.pdf' }] });
+  runtime.fileInfo.mockImplementationOnce(async () => {
+    harness.first.discardAllPendingUploadsForScopeChange();
+    return { exists: false, isDirectory: false, size: 0 };
+  });
+  await act(async () => { await harness.first.addDocument(); });
+  expect(harness.options.onError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(runtime.uploads).toHaveLength(0);
+});
+
+it.each(['missing', 'unnamed', 'photo', 'cancelled'] as const)('records picker failures before upload without paths (%s)', async scenario => {
+  const harness = mount('session-a');
+  const sink = vi.fn();
+  setMobileDebugSink(sink);
+  try {
+    const uri = 'file:///cache/DocumentPicker/private.pdf';
+    if (scenario === 'photo') {
+      runtime.pickPhotos.mockRejectedValueOnce(new Error(i18n.t('composer.upload.noImageRead'), { cause: new Error('private.png') }));
+      await act(async () => { await harness.first.addImages('library'); });
+    } else {
+      if (scenario === 'missing') runtime.fileInfo.mockResolvedValueOnce({ exists: false, isDirectory: false, size: 0 });
+      runtime.pickDocument.mockResolvedValueOnce(scenario === 'cancelled' ? { canceled: true } : {
+        canceled: false, assets: [{ uri, name: scenario === 'unnamed' ? '' : 'private.pdf', size: 313 * 1024 }],
+      });
+      await act(async () => { await harness.first.addDocument(); });
+    }
+    expect(runtime.uploads).toHaveLength(0);
+    if (scenario === 'cancelled') {
+      expect(sink).not.toHaveBeenCalled();
+      return;
+    }
+    expect(harness.options.onError).toHaveBeenLastCalledWith(scenario === 'photo' ? i18n.t('composer.upload.noImageRead') : 'composer.upload.noFileRead');
+    expect(sink).toHaveBeenCalledExactlyOnceWith('warn', 'files', ['attachment upload failed', {
+      phase: 'picker', kind: scenario === 'photo' ? 'image' : 'file',
+    }]);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
 });
 
 it('does not present a copy error when the document picker is cancelled', async () => {

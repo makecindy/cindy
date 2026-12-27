@@ -5,14 +5,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
-import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
+import { buildPeerAttachmentRef } from '@cindy/device-link';
+import { attachmentPreparationFailureMessage } from '@/session/attachmentUploadFailure';
+import { durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes, removeOutboxFiles, retainOutboxFile } from '@/session/durableOutboxFiles';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
 import { blockedSessionModelAtSend } from '@/session/sessionModelAtSend';
 import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '@/session/outboxBackgroundSend';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { lateVoiceRefinementPatch, trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
-import { captureOutboxTimelineAnchor, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { captureOutboxTimelineAnchor, createDurableOutbox, isDurableOutboxHandedOff, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { composerDocumentProjectedText, emptyComposerDocument, normalizeComposerDocument, reconcileComposerProjectedText, serializeComposerDocument, slashCommandTextNode, textComposerDocument } from '@/session/composerDocument';
 import { captureNewSessionOwner } from '@/session/newSessionForm';
@@ -361,6 +364,76 @@ describe('new task /goal page callback', () => {
     const h = newHarness(); h.bindings.pendingGoalSkillRef.current = 'goal'; await h.run();
     expect(h.bindings.createMessageSession).toHaveBeenCalledOnce();
     expect(h.bindings.maker.goal.set).not.toHaveBeenCalled();
+  });
+});
+
+const attachmentFs = vi.hoisted(() => ({
+  documentDirectory: 'file:///documents/',
+  makeDirectoryAsync: async () => {},
+  deleteAsync: async () => {},
+  copyAsync: vi.fn(async () => {}),
+  getInfoAsync: vi.fn(async () => ({ exists: false, size: 0 })),
+}));
+vi.mock('expo-file-system/legacy', () => attachmentFs);
+vi.mock('expo-file-system', () => ({ Directory: class {} }));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getAllKeys: async () => [] } }));
+
+describe('existing task attachment send boundary', () => {
+  it.each([
+    ['ready', 'attachment-retain', 'composer.upload.copyFailed'],
+    ['pending', 'attachment-retain', 'composer.upload.copyFailed'],
+    ['ready', 'attachment-source', 'session.screen.attachmentsNotCarriedBack'],
+    ['pending', 'attachment-prepare', 'composer.upload.noImageRead'],
+    ['pending', 'attachment-prepare', 'composer.upload.noFileRead'],
+    ['ready', 'outbox-save', 'session.outbox.saveFailed'],
+  ] as const)('keeps the %s attachment and reports a safe %s failure before retry', async (state, phase, message) => {
+    const h = existingHarness();
+    const ready = state === 'ready';
+    const size = (ready ? 313 : 450) * 1024;
+    const name = ready ? 'private.pdf' : 'private.png';
+    const mimeType = ready ? 'application/pdf' : 'image/png';
+    const source = { uri: 'file:///stage/' + name, name, size, mimeType, kind: ready ? 'file' : 'image' };
+    const path = buildPeerAttachmentRef({ ticket: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sha256: 'a'.repeat(64), size, mimeType });
+    const files = ready ? [{ id: 'attached', path, name, size, mimeType, category: 'document', ext: '.pdf' }] : [];
+    const storage = { getAllKeys: async () => [], getItem: async () => null, setItem: vi.fn(async () => {}), removeItem: async () => {} };
+    const store = createDurableOutbox(storage);
+    await store.activate('owner');
+    const mobileDebugLog = vi.fn();
+    const setAttachmentError = vi.fn();
+    const release = vi.fn();
+    const prepare = vi.fn(async () => ready ? [] : [{ source, localId: 'upload' }]);
+    let sourceAvailable = phase !== 'attachment-source';
+    h.bindings.composerDocumentRef.current = emptyComposerDocument();
+    Object.assign(h.bindings, {
+      Platform: { OS: 'ios' }, getMobileAuthOwner: () => ({ accountKey: 'owner' }),
+      attachments: files, attachmentsRef: { current: files }, getUploadedSource: () => sourceAvailable ? source : undefined,
+      pendingUploads: ready ? [] : [{ localId: 'upload' }], getPendingUploadCount: () => ready ? 0 : 1,
+      beginOutboxAttachmentHandoff: async () => ({ prepare, release }),
+      formatRemoteError, mobileDebugLog, mobileDurableOutbox: store, setAttachmentError, attachmentPreparationFailureMessage,
+      retainOutboxFile, removeOutboxFiles, durableOutboxUploadUri, outboxAttachmentNeedsLocalBytes,
+    });
+    attachmentFs.getInfoAsync.mockResolvedValue({ exists: true, size });
+    const failure = new Error('Cannot write ' + source.uri);
+    if (phase === 'outbox-save') storage.setItem.mockRejectedValueOnce(failure);
+    if (phase === 'attachment-retain') attachmentFs.copyAsync.mockRejectedValueOnce(failure);
+    if (phase === 'attachment-prepare') prepare.mockRejectedValueOnce(
+      message === 'composer.upload.noImageRead' ? new Error(message) : failure,
+    );
+    await h.run();
+    expect(store.getSnapshot()).toHaveLength(0);
+    expect(release).toHaveBeenCalledWith(false);
+    expect(h.bindings.attachmentsRef.current).toEqual(files);
+    expect(h.bindings.applyComposerDocument).not.toHaveBeenCalled();
+    expect.soft(h.bindings.setError).toHaveBeenCalledExactlyOnceWith(null);
+    expect.soft(setAttachmentError).toHaveBeenLastCalledWith(message);
+    expect(mobileDebugLog).toHaveBeenCalledExactlyOnceWith('warn', 'device-link', 'send attempt failed', {
+      client: 'ordinary-message'.slice(-8), phase,
+    });
+    sourceAvailable = true;
+    await h.run();
+    expect(store.getSnapshot()).toMatchObject([{ item: { sessionId: 'existing-task' }, uploads: [{ name, size }] }]);
+    expect(setAttachmentError).toHaveBeenLastCalledWith(null);
+    expect(mobileDebugLog).toHaveBeenLastCalledWith('debug', 'device-link', 'send saved on phone', expect.anything());
   });
 });
 

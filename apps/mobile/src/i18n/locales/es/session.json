@@ -891,6 +891,7 @@
     "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
     "pluginEngineLeadOnly": "El otro equipo solo acepta mensajes para esta tarea con motor de plugin desde el equipo del Lead.",
     "taskCleared": "Esta tarea se borró después de que enviaras el mensaje. El mensaje guardado se conservó para que lo revises.",
+    "saveFailed": "No se pudo guardar el mensaje en este dispositivo. Vuelve a intentarlo.",
     "restoreFailed": "No se pudieron restaurar los mensajes guardados. No se eliminaron. Reinicia la aplicación y vuelve a intentarlo.",
     "recoveryTarget": "Conserva la computadora original mientras recuperas esta tarea. Sus mensajes posteriores siguen guardados.",
     "taskAlreadyCreated": "Esta tarea ya existe en la computadora. Sus mensajes guardados se reanudarán allí."

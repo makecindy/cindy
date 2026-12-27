@@ -891,6 +891,7 @@
     "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
     "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin enviadas a partir do computador do Lead.",
     "taskCleared": "Esta tarefa foi limpa depois de enviar a mensagem. A mensagem guardada foi mantida para que a possa rever.",
+    "saveFailed": "Não foi possível guardar a mensagem neste dispositivo. Tente novamente.",
     "restoreFailed": "Não foi possível restaurar as mensagens guardadas. Não foram eliminadas. Reinicie a aplicação e tente novamente.",
     "recoveryTarget": "Mantenha o computador original durante a recuperação desta tarefa. As mensagens seguintes continuam guardadas.",
     "taskAlreadyCreated": "Esta tarefa já existe no computador. As respetivas mensagens guardadas serão retomadas aí."

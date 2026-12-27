@@ -885,6 +885,7 @@
     "taskClearedBeforeSend": "Die Aufgabe wurde oder wird gerade geleert. Die Nachricht bleibt auf diesem Gerät gespeichert.",
     "pluginEngineLeadOnly": "Der andere Computer nimmt Nachrichten für diese Plugin-Engine-Aufgabe nur vom Computer des Lead an.",
     "taskCleared": "Diese Aufgabe wurde nach dem Senden der Nachricht geleert. Die gespeicherte Nachricht wurde zur Prüfung aufbewahrt.",
+    "saveFailed": "Die Nachricht konnte auf diesem Gerät nicht gespeichert werden. Versuche es erneut.",
     "restoreFailed": "Gespeicherte Nachrichten konnten nicht wiederhergestellt werden. Sie wurden nicht gelöscht. Starte die App neu und versuche es erneut.",
     "recoveryTarget": "Behalte beim Wiederherstellen dieser Aufgabe den ursprünglichen Computer bei. Die späteren Nachrichten sind noch gespeichert.",
     "taskAlreadyCreated": "Diese Aufgabe existiert bereits auf dem Computer. Ihre gespeicherten Nachrichten werden dort fortgesetzt."

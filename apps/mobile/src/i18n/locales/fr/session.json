@@ -891,6 +891,7 @@
     "taskClearedBeforeSend": "La tâche a été vidée ou est en cours de nettoyage. Le message reste enregistré sur cet appareil.",
     "pluginEngineLeadOnly": "L’autre ordinateur n’accepte les messages pour cette tâche avec moteur de plugin que depuis l’ordinateur du Lead.",
     "taskCleared": "Cette tâche a été effacée après l'envoi de votre message. Le message enregistré a été conservé pour que vous puissiez le consulter.",
+    "saveFailed": "Impossible d’enregistrer le message sur cet appareil. Réessayez.",
     "restoreFailed": "Impossible de restaurer les messages enregistrés. Ils n'ont pas été supprimés. Redémarrez l'application et réessayez.",
     "recoveryTarget": "Gardez l'ordinateur d'origine pendant la récupération de cette tâche. Ses messages suivants sont toujours enregistrés.",
     "taskAlreadyCreated": "Cette tâche existe déjà sur l'ordinateur. Ses messages enregistrés y reprendront."

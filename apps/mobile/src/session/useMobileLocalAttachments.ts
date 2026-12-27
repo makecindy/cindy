@@ -40,7 +40,12 @@ import {
   getSentAttachmentThumbUri,
 } from '@/session/sentAttachmentThumbStore';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { recordMediaUploadFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
+
+function logPickerFailure(kind: 'image' | 'file') {
+  mobileDebugLog('warn', 'files', 'attachment upload failed', { phase: 'picker', kind });
+}
 
 export interface UseMobileLocalAttachmentsOptions {
   upload?: MobileLocalAttachmentUploadDeps['upload'];
@@ -474,6 +479,7 @@ export function useMobileLocalAttachments(
       const alreadyLocalized = error instanceof Error && (
         ['composer.upload.noFileRead', 'composer.upload.noImageRead'] as const
       ).some(key => error.message === i18n.t(key) || error.message === t(key));
+      if (diagnostic.report) logPickerFailure('image');
       if (diagnostic.report && !alreadyLocalized) {
         recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'image', stage: 'composer' });
       }
@@ -505,6 +511,7 @@ export function useMobileLocalAttachments(
       const uri = asset?.uri?.trim();
       const name = asset?.name?.trim();
       if (!asset || !uri || !name) {
+        logPickerFailure('file');
         optionsRef.current.onError(t('composer.upload.noFileRead'));
         return;
       }
@@ -514,7 +521,9 @@ export function useMobileLocalAttachments(
       try {
         const FileSystem = await import('expo-file-system/legacy');
         const info = await FileSystem.getInfoAsync(uri);
+        if (!isAttachmentScopeActive()) return;
         if (!info.exists || info.isDirectory) {
+          logPickerFailure('file');
           optionsRef.current.onError(t('composer.upload.noFileRead'));
           return;
         }
@@ -541,6 +550,7 @@ export function useMobileLocalAttachments(
       if (!isAttachmentScopeActive()) return;
       const diagnostic = attachmentFailureDiagnostic(error, key => i18n.t(key));
       if (diagnostic.report) {
+        logPickerFailure('file');
         recordMediaUploadFailureDiagnostic({ error: diagnostic.error, uploadKind: 'file', stage: 'composer' });
       }
       optionsRef.current.onError(attachmentFailureMessage(error, key => t(key), 'composer.upload.noFileRead'));

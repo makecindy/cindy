@@ -46,6 +46,13 @@ const SILENT_ATTACHMENT_FAILURE_KEYS = [
   'composer.upload.emptyImage',
 ] as const;
 
+export function attachmentPreparationFailureMessage(error: unknown, translate: (key: string) => string): string {
+  // Preparation may reject with either a localized validation error or a native file path.
+  const known = [...SILENT_ATTACHMENT_FAILURE_KEYS, 'composer.upload.noImageRead', 'composer.upload.timeout'];
+  if (error instanceof Error && known.some(key => error.message === translate(key))) return error.message;
+  return attachmentFailureMessage(error, translate, 'composer.upload.noFileRead');
+}
+
 export type AttachmentFailureDiagnostic =
   | { report: false }
   | { report: true; error: unknown };
