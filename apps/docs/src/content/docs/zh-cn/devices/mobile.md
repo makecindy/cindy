@@ -25,6 +25,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/confirmCancelUpload.ts"
+  - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
@@ -47,8 +52,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: 48baafcb256c334ecbeedab037002c50a7833be3
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -98,6 +103,14 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 随时点左上角 **×** 返回 Cindy 卡片。电脑上的代码改好后，在演示页点游戏名打开详情，再点 **重新加载网页**。
 
 预览只使用当前作品，点赞和关注不会同步到线上。无法加载 TapTap Play 界面时，手机会直接打开游戏，左上角 **×** 仍可返回卡片，右上角可刷新。
+
+## 取消正在上传的消息
+
+在 iPhone 或 Android 手机上，普通任务里可取消的上传消息下方会显示**取消**。群聊或私聊里，点该条消息下方的**取消发送**。如果还想单独发出说明文字，选**复制文字并取消**，然后把文字粘贴回输入框，检查后再发送。取消前后，留意后面是否还有排队的消息，它们可能接着发出。
+
+直连聊天服务的群聊和私聊里，单个附件上限为 100 MB。看到超限提示后，移除附件就能继续编辑原来的文字。发往电脑的普通任务使用不同的传输方式，大小限制也可能不同。
+
+看到**发送结果未确认**时，先在对端核对历史，避免重复发送。如果聊天消息已标为**已发送**，点**隐藏本机占位**只会移除这台手机上的临时显示，聊天记录仍然保留。
 
 ## 连续查看图片、视频和文稿
 

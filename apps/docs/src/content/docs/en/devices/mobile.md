@@ -25,6 +25,11 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/session/PendingSendBubble.tsx"
+  - "apps/mobile/src/session/confirmCancelUpload.ts"
+  - "apps/mobile/src/chat/chatServerUpload.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
@@ -47,8 +52,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: 48baafcb256c334ecbeedab037002c50a7833be3
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -98,6 +103,14 @@ To send a message without losing your place, tap the down arrow at the top right
 Tap **×** at the top left to return to the Cindy card. After changing the code on your computer, tap the game title during the demo to open the details, then tap **Reload webpage**.
 
 The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.
+
+## Cancel a message while its attachment uploads
+
+On iPhone or Android, tap **Cancel** below an upload in a task when the action is available. In a group or direct chat, tap **Cancel send** below the message. To send the caption separately, choose **Copy text and cancel**, paste it into the message field, and review it before sending. Other queued messages may go out as soon as you cancel.
+
+Group and direct chats connected to the chat service accept attachments up to 100 MB each. If you see a size warning, remove the attachment to continue editing your text. Size limits for tasks sent to a computer depend on the transfer method.
+
+If you see **Delivery unconfirmed**, check the conversation on the other device before sending again. For a chat message marked **Sent**, **Hide local placeholder** clears the temporary entry on this phone. The message stays in chat history.
 
 ## Browse photos, videos, and documents
 
