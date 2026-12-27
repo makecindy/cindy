@@ -195,6 +195,28 @@ describe('AuxiliaryModelSectionView', () => {
     expect(screen.queryByText(hint)).toBeNull();
   });
 
+  it.each(['route', 'merged'] as const)('counts members for a single %s selection and updates the draft hint', kind => {
+    const hint = 'settings.auxiliaryModels.singleCandidateHint';
+    const group = option('route:r1', 'sroute:mine', 'My group');
+    const withMembers = (members: number): AuxiliaryModelOption => ({
+      ...group, route: { kind, name: group.group, members },
+    });
+    const { props, view } = renderView({ models: [group.id], options: [withMembers(3)] });
+    expect(screen.queryByText(hint)).toBeNull();
+    view.rerender(<AuxiliaryModelSectionView {...props} options={[withMembers(1)]} />);
+    expect(screen.getByText(hint)).toBeTruthy();
+    view.rerender(<AuxiliaryModelSectionView {...props} options={[withMembers(0), ...OPTIONS]} />);
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.click(screen.getByLabelText('settings.auxiliaryModels.fallback1.ariaLabel:pick'));
+    expect(screen.getByText(hint)).toBeTruthy();
+  });
+
+  it('does not assume a single candidate when the host omits route metadata', () => {
+    const group = option('route:r1', '', 'My group');
+    renderView({ models: [group.id], options: [group] });
+    expect(screen.queryByText('settings.auxiliaryModels.singleCandidateHint')).toBeNull();
+  });
+
   it('explains Auto-review billing priority and disabling Cindy AI in both modes', () => {
     renderView({ models: [PICKED_PIN] });
 

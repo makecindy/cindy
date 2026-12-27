@@ -23,6 +23,7 @@ import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibili
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
   AUTO_AUXILIARY_MODEL_CHAIN_I18N_KEYS,
+  auxiliaryRouteRefId,
 } from '../../../shared/auxiliaryModelChain';
 import type {
   AuxiliaryModelOption,
@@ -43,6 +44,22 @@ const SLOT_I18N = ['preferred', 'fallback1', 'fallback2'] as const;
 type AuxiliaryModelMode = 'automatic' | 'custom';
 type AuxiliaryTestFailure = Extract<AuxiliaryModelSettingsTestResult, { ok: false }>;
 type AuxiliarySaveOutcome = boolean | AuxiliaryTestFailure | 'stale';
+
+function hasSingleCandidate(models: readonly string[], options: readonly AuxiliaryModelOption[]): boolean {
+  let count = 0;
+  for (const ref of models) {
+    if (auxiliaryRouteRefId(ref)) {
+      const members = options.find(option => option.id === ref)?.route?.members;
+      // Cloud settings can supply a route label without its member count.
+      if (members == null) return false;
+      count += members;
+    } else {
+      count++;
+    }
+    if (count > 1) return false;
+  }
+  return count === 1;
+}
 
 export function AuxiliaryModelSection() {
   const settingsRevision = useAppSettingsRevision('auxiliary-models');
@@ -435,7 +452,7 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.autoReviewBillingHint')}
               </span>
-              {activeModels.length === 1 && (
+              {hasSingleCandidate(activeModels, options) && (
                 <span className="mb-1 block">{t('settings.auxiliaryModels.singleCandidateHint')}</span>
               )}
               <span className="mb-1 block">
