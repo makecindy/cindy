@@ -193,7 +193,6 @@ async function boot(
     finishHistory: (sessions: RemoteSession[] = []) => historyQuery.resolve({ ok: true, sessions }) };
 }
 
-// Mount Home's foreground effects with the same startup and device hydration callbacks as boot().
 function mountHomeForeground(app: Awaited<ReturnType<typeof boot>>) {
   const home = source.statements.find((node): node is ts.FunctionDeclaration =>
     ts.isFunctionDeclaration(node) && node.name?.text === 'HomeScreenContent')!;
