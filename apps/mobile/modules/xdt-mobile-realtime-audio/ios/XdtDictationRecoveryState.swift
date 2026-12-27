@@ -28,6 +28,7 @@ struct XdtDictationRecoveryState {
   private(set) var currentEngineReceivedChunk: Bool = false
   private(set) var configRecoveryAttempts: Int = 0
   private(set) var firstChunkRecoveryAttempted: Bool = false
+  private(set) var standardCaptureActive: Bool = false
   let maxConfigRecoveryAttempts: Int
 
   init(maxConfigRecoveryAttempts: Int = 2) {
@@ -40,6 +41,7 @@ struct XdtDictationRecoveryState {
     currentEngineReceivedChunk = false
     configRecoveryAttempts = 0
     firstChunkRecoveryAttempted = false
+    standardCaptureActive = false
   }
 
   mutating func recordDeliveredChunk(effectiveIndex: Int) -> Bool {
@@ -108,10 +110,17 @@ struct XdtDictationRecoveryState {
       return .ignore
     }
     guard configRecoveryAttempts < maxConfigRecoveryAttempts else {
-      return .fail(reason: reason)
+      return fallBackToStandardCapture() ? .proceed : .fail(reason: reason)
     }
     configRecoveryAttempts += 1
     return .proceed
+  }
+
+  mutating func fallBackToStandardCapture() -> Bool {
+    guard !standardCaptureActive else { return false }
+    standardCaptureActive = true
+    configRecoveryAttempts = 0
+    return true
   }
 
   func canContinueVoiceCallRecovery(
@@ -123,7 +132,7 @@ struct XdtDictationRecoveryState {
     guard isCapturing, ownedVoiceProcessing else {
       return false
     }
-    return voiceProcessingActive || allowCarRouteFallback
+    return voiceProcessingActive || allowCarRouteFallback || standardCaptureActive
   }
 
   func handleEngineConfigurationChange(

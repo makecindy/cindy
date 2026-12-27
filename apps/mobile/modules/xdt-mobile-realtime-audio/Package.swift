@@ -16,6 +16,7 @@ let package = Package(
       ],
       sources: [
         "XdtDictationRecoveryState.swift",
+        "XdtPlaybackEchoGate.swift",
       ]
     ),
     .testTarget(

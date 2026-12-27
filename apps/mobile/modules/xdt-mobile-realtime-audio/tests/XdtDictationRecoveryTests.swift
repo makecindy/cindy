@@ -176,6 +176,20 @@ final class XdtDictationRecoveryTests: XCTestCase {
       engineIsRunning: false
     )
     XCTAssertEqual(thirdAction, .recoverVoiceCall(reason: reason))
+    XCTAssertFalse(state.standardCaptureActive)
+    for expectedAttempts in 0...2 {
+      XCTAssertEqual(
+        state.beginVoiceCallRecovery(
+          isCapturing: true,
+          ownedVoiceProcessing: true,
+          reason: reason
+        ),
+        .proceed
+      )
+      XCTAssertTrue(state.standardCaptureActive)
+      XCTAssertEqual(state.configRecoveryAttempts, expectedAttempts)
+      state.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+    }
     XCTAssertEqual(
       state.beginVoiceCallRecovery(
         isCapturing: true,
@@ -187,6 +201,7 @@ final class XdtDictationRecoveryTests: XCTestCase {
     XCTAssertEqual(state.configRecoveryAttempts, 2)
 
     state.reset()
+    XCTAssertFalse(state.standardCaptureActive)
     XCTAssertEqual(
       state.beginVoiceCallRecovery(
         isCapturing: true,
@@ -277,6 +292,21 @@ final class XdtDictationRecoveryTests: XCTestCase {
         allowCarRouteFallback: false
       )
     )
+  }
+
+  func testStandardCaptureFallbackIsUsedOnceAndRunsWithoutVoiceProcessing() {
+    var state = XdtDictationRecoveryState(maxConfigRecoveryAttempts: 2)
+
+    XCTAssertTrue(state.fallBackToStandardCapture())
+    XCTAssertTrue(
+      state.canContinueVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        voiceProcessingActive: false,
+        allowCarRouteFallback: false
+      )
+    )
+    XCTAssertFalse(state.fallBackToStandardCapture())
   }
 
   func testVoiceCallEngineConfigurationChangeAfterAudioFailsWithoutRecovery() {

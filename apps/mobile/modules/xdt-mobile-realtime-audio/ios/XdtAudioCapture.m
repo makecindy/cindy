@@ -163,6 +163,13 @@ static NSError *AudioCaptureExceptionError(NSException *exception) {
                         playbackSampleRate:playbackSampleRate
                                      error:error];
   }
+  if (self.standardFullDuplexEnabled) {
+    return [self startEngineWithSampleRate:sampleRate
+                                fullDuplex:YES
+                     enableVoiceProcessing:NO
+                        playbackSampleRate:playbackSampleRate
+                                     error:error];
+  }
   NSError *vpStartError = nil;
   if ([self startEngineWithSampleRate:sampleRate
                            fullDuplex:YES

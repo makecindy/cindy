@@ -17,6 +17,7 @@ export type MobileRealtimeAudioChunk = {
 
 type NativeAudioChunkEvent = {
   resumedAfterInterruption?: boolean;
+  standardCapture?: boolean;
   interruptionReason?: number;
   captureId?: string;
   base64Pcm16: string;
@@ -971,6 +972,11 @@ export async function startMobileVoiceCallAudio(options: {
         if (lastChunkIndex === -1) {
           logMobileVoice('debug', 'voice call first audio chunk', {
             captureId, chunkIndex: event.chunkIndex, durationMs: event.durationMs,
+          });
+        }
+        if (event.standardCapture) {
+          logMobileVoice('warn', 'voice call capture fell back to standard audio', {
+            captureId, chunkIndex: event.chunkIndex,
           });
         }
         if (event.resumedAfterInterruption) {

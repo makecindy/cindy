@@ -716,6 +716,9 @@ describe('mobileRealtimeAudio', () => {
       listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 1, resumedAfterInterruption: true, interruptionReason: 0 });
       expect(onChunk).toHaveBeenCalledTimes(2);
       expect(logMobileVoice).toHaveBeenLastCalledWith('info', 'voice call capture resumed', expect.objectContaining({ interruptionReason: 0 }));
+      listeners.get('onAudioChunk')!({ ...packet, chunkIndex: 2, standardCapture: true });
+      expect(onChunk).toHaveBeenCalledTimes(3);
+      expect(logMobileVoice).toHaveBeenLastCalledWith('warn', 'voice call capture fell back to standard audio', expect.objectContaining({ chunkIndex: 2 }));
       listeners.get('onAudioError')!({ message: 'Realtime voice input was interrupted by the system.', interruptionOutcome: 'resume_denied', interruptionReason: 0 });
       expect(onError).toHaveBeenCalledWith(expect.any(Error), { canRetry: false });
       expect(logMobileVoice).toHaveBeenLastCalledWith('warn', 'voice call system interruption', expect.objectContaining({

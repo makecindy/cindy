@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL voiceProcessingActive;
 @property(nonatomic, assign) BOOL captureMuted;
 @property(nonatomic, assign) BOOL dictationStartCueEnabled;
+@property(nonatomic, assign) BOOL standardFullDuplexEnabled;
 @property(nonatomic, copy, nullable) void (^onPlaybackLevel)(NSString *itemId, double level, double playedMs);
 @property(nonatomic, copy, nullable) void (^onPlaybackFinished)(NSString *itemId, double playedMs);
 

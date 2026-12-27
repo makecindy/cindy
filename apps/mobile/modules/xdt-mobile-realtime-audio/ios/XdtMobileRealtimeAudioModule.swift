@@ -64,6 +64,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private var interruptionTimeoutWorkItem: DispatchWorkItem?
   private let voiceInterruptionMaxSeconds: TimeInterval = 15
   private var recoveryState = XdtDictationRecoveryState()
+  private var playbackEchoGate = XdtPlaybackEchoGate()
   private let firstChunkWatchdogSeconds: TimeInterval = 2.5
   private var firstChunkWatchdogWorkItem: DispatchWorkItem?
   private var deactivateWorkItem: DispatchWorkItem?
@@ -117,10 +118,18 @@ public class XdtMobileRealtimeAudioModule: Module {
       return self.sessionStateQueue.sync { () -> Bool in
         guard self.isCapturing else { return false }
         let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
+        self.recoverStoppedVoiceCallBeforePlaybackLocked()
+        guard self.isCapturing else { return false }
         guard self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done) else {
           self.emitError("Realtime audio playback failed.", playbackFailed: true)
           self.stopCaptureLocked(deactivateImmediately: true)
           return false
+        }
+        if sampleRate > 0 {
+          self.playbackEchoGate.playbackQueued(
+            atMs: Date().timeIntervalSince1970 * 1000,
+            durationMs: Double(pcmData.count / 2) / sampleRate * 1000
+          )
         }
         return true
       }
@@ -128,6 +137,7 @@ public class XdtMobileRealtimeAudioModule: Module {
 
     AsyncFunction("stopPlayback") { () -> [String: Any] in
       return self.sessionStateQueue.sync { () -> [String: Any] in
+        self.playbackEchoGate.playbackStopped(atMs: Date().timeIntervalSince1970 * 1000)
         return self.capture.stopPlayback() as? [String: Any] ?? ["playedMs": 0]
       }
     }
@@ -317,6 +327,8 @@ public class XdtMobileRealtimeAudioModule: Module {
     awaitingResumedChunk = false
     voiceCaptureMutedBeforeInterruption = false
     recoveryState.reset()
+    playbackEchoGate.reset()
+    capture.standardFullDuplexEnabled = false
 
     if let sampleRate = numericOption(options, key: "sampleRate"), sampleRate > 0 {
       targetSampleRate = sampleRate
@@ -370,6 +382,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
       allowBackgroundCapture = allowBackground
+      refreshPlaybackEchoGateLocked(session)
       installEngineConfigurationObserver()
       startDrainTimerLocked()
       if !voiceProcessing {
@@ -404,6 +417,7 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func activateAudioSessionLocked(
     _ session: AVAudioSession,
     voiceProcessing: Bool,
+    standardCapture: Bool = false,
     allowCarRouteFallback: Bool = false,
     forceReactivate: Bool = false,
     collectRouteDiagnostics: Bool = false
@@ -430,7 +444,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     if !matches {
       let previousHaptics = previousRecordingHaptics ?? session.allowHapticsAndSystemSoundsDuringRecording
       let activatedMode: AVAudioSession.Mode
-      if voiceProcessing {
+      if voiceProcessing && !standardCapture {
         let useCarFallback = allowCarRouteFallback || isCarAudioRoute(session)
         let voiceOptions: AVAudioSession.CategoryOptions = useCarFallback
           ? [bluetoothHfpOption, .defaultToSpeaker]
@@ -507,6 +521,13 @@ public class XdtMobileRealtimeAudioModule: Module {
       chunk["chunkIndex"] = effectiveIndex
       if recoveryState.recordDeliveredChunk(effectiveIndex: effectiveIndex) {
         cancelFirstChunkWatchdogLocked()
+        if recoveryState.standardCaptureActive { chunk["standardCapture"] = true }
+      }
+      if let capturedAt = chunk["capturedAt"] as? Double,
+        let durationMs = chunk["durationMs"] as? Double,
+        let base64 = chunk["base64Pcm16"] as? String,
+        playbackEchoGate.shouldSilence(capturedAtMs: capturedAt, durationMs: durationMs) {
+        chunk["base64Pcm16"] = Data(count: Data(base64Encoded: base64)?.count ?? 0).base64EncodedString()
       }
       chunk["captureId"] = captureId
       recentChunks.append(chunk)
@@ -602,6 +623,7 @@ public class XdtMobileRealtimeAudioModule: Module {
       guard let observedEngine else { return }
       self?.handleEngineConfigurationChange(for: observedEngine)
     }
+    if ownedVoiceProcessing { handleEngineConfigurationChange(for: observedEngine) }
   }
 
   private func removeAudioSessionObservers() {
@@ -682,10 +704,12 @@ public class XdtMobileRealtimeAudioModule: Module {
   private func resumeInterruptedVoiceCallLocked() {
     let session = AVAudioSession.sharedInstance()
     recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+    playbackEchoGate.playbackStopped(atMs: Date().timeIntervalSince1970 * 1000)
     do {
       try activateAudioSessionLocked(
         session,
         voiceProcessing: true,
+        standardCapture: recoveryState.standardCaptureActive,
         allowCarRouteFallback: allowBackgroundCapture,
         forceReactivate: true
       )
@@ -695,6 +719,7 @@ public class XdtMobileRealtimeAudioModule: Module {
         playbackSampleRate: voicePlaybackSampleRate,
         allowCarRouteFallback: isCarAudioRoute(session)
       )
+      refreshPlaybackEchoGateLocked(session)
       awaitingResumedChunk = true
       capture.captureMuted = voiceCaptureMutedBeforeInterruption
       engineStartedAt = Date().timeIntervalSince1970 * 1000
@@ -806,40 +831,74 @@ public class XdtMobileRealtimeAudioModule: Module {
     capture.stop()
     collectChunksLocked(emit: true)
     recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+    playbackEchoGate.playbackStopped(atMs: Date().timeIntervalSince1970 * 1000)
+    var failure = rebuildVoiceCallEngineLocked(reason: reason)
+    if failure != nil, recoveryState.fallBackToStandardCapture() {
+      failure = rebuildVoiceCallEngineLocked(reason: reason)
+    }
+    if let failure {
+      emitError(failure)
+      stopCaptureLocked(deactivateImmediately: true)
+      return
+    }
+    capture.captureMuted = muted
+    engineStartedAt = Date().timeIntervalSince1970 * 1000
+    isCapturing = true
+    refreshPlaybackEchoGateLocked(AVAudioSession.sharedInstance())
+    installEngineConfigurationObserver()
+    startDrainTimerLocked()
+  }
+
+  private func rebuildVoiceCallEngineLocked(reason: String) -> String? {
     let session = AVAudioSession.sharedInstance()
     let carRouteFallback = isCarAudioRoute(session)
+    let standardCapture = recoveryState.standardCaptureActive
     do {
       try activateAudioSessionLocked(
         session,
         voiceProcessing: true,
+        standardCapture: standardCapture,
         allowCarRouteFallback: allowBackgroundCapture,
-        forceReactivate: true
+        forceReactivate: !standardCapture || ownedSessionMode != captureSessionMode
       )
+    } catch {
+      return "Failed to configure audio session: \(error.localizedDescription)"
+    }
+    capture.standardFullDuplexEnabled = standardCapture
+    do {
       _ = try capture.start(
         withSampleRate: targetSampleRate,
         voiceProcessing: true,
         playbackSampleRate: voicePlaybackSampleRate,
         allowCarRouteFallback: carRouteFallback
       )
-      guard recoveryState.canContinueVoiceCallRecovery(
-        isCapturing: isCapturing,
-        ownedVoiceProcessing: ownedVoiceProcessing,
-        voiceProcessingActive: capture.voiceProcessingActive,
-        allowCarRouteFallback: carRouteFallback
-      ) else {
-        emitError(reason)
-        stopCaptureLocked(deactivateImmediately: true)
-        return
-      }
-      capture.captureMuted = muted
-      engineStartedAt = Date().timeIntervalSince1970 * 1000
-      isCapturing = true
-      installEngineConfigurationObserver()
-      startDrainTimerLocked()
     } catch {
-      emitError(reason)
-      stopCaptureLocked(deactivateImmediately: true)
+      return "Failed to start realtime audio engine: \(error.localizedDescription)"
     }
+    return recoveryState.canContinueVoiceCallRecovery(
+      isCapturing: isCapturing,
+      ownedVoiceProcessing: ownedVoiceProcessing,
+      voiceProcessingActive: capture.voiceProcessingActive,
+      allowCarRouteFallback: carRouteFallback
+    ) ? nil : reason
+  }
+
+  private func recoverStoppedVoiceCallBeforePlaybackLocked() {
+    while case .recoverVoiceCall(let reason) = recoveryState.handleEngineConfigurationChange(
+      isCapturing: isCapturing,
+      ownedVoiceProcessing: ownedVoiceProcessing,
+      matchesCurrentEngine: true,
+      engineIsRunning: capture.engine.isRunning
+    ) {
+      recoverVoiceCallCaptureLocked(reason: reason)
+    }
+  }
+
+  private func refreshPlaybackEchoGateLocked(_ session: AVAudioSession) {
+    let isolatedOutputs: Set<AVAudioSession.Port> = [.headphones, .bluetoothHFP, .carAudio]
+    let outputs = session.currentRoute.outputs
+    let outputIsIsolated = !outputs.isEmpty && outputs.allSatisfy { isolatedOutputs.contains($0.portType) }
+    playbackEchoGate.isEnabled = ownedVoiceProcessing && !capture.voiceProcessingActive && !outputIsIsolated
   }
 
   private func handleEngineConfigurationChange(for engine: AVAudioEngine) {
@@ -895,6 +954,7 @@ public class XdtMobileRealtimeAudioModule: Module {
     sessionStateQueue.async { [weak self] in
       guard let self else { return }
       self.emitCaptureRouteChangeLocked(routeFields, changedAt: changedAt)
+      if self.isCapturing { self.refreshPlaybackEchoGateLocked(AVAudioSession.sharedInstance()) }
       guard self.recoveryState.shouldRecoverOnRouteChange(
         isCapturing: self.isCapturing,
         ownedVoiceProcessing: self.ownedVoiceProcessing,
