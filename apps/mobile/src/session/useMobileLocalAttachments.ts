@@ -537,7 +537,6 @@ export function useMobileLocalAttachments(
         }
       } catch {
         if (!isAttachmentScopeActive()) return;
-        // The picker size can still be used when the metadata query fails.
         mobileDebugLog('warn', 'files', 'attachment metadata unavailable', { phase: 'picker', kind: 'file' });
       }
       if (getRemainingSlots() <= 0) {
