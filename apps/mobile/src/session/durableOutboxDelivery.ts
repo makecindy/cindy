@@ -1,5 +1,4 @@
 import { projectionContainsInput, type InputDeliveryProjection } from "@cindy/device-link";
-import { outboxUploadAdoptionPrefix } from "./inFlightUploadAdoption";
 import { deletedSessionCreationDraft } from "./cancelledCreationDraft";
 import { lateVoiceRefinementPatch, settleLateVoiceRefinement } from "./lateVoiceRefinement";
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from "./newSessionWorktree";
@@ -179,7 +178,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   const due = new Map<string, number>();
   const attempts = new Map<string, number>();
   const inFlight = new Set<string>();
-  const activeUploads = new Map<string, AbortController>();
+  const activeUploads = new Map<string, { accountId: string; controller: AbortController }>();
   const requireProjection = new Set<string>();
   const anchorReads = new Set<string>();
   const blockedReads = new Set<string>();
@@ -1059,8 +1058,8 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
             }
           };
           const workerCount = Math.min(MAX_CONCURRENT_OUTBOX_UPLOADS, pendingUploads.length);
-          const uploadKey = outboxUploadAdoptionPrefix(record);
-          activeUploads.set(uploadKey, uploadAbort);
+          const uploadKey = id(record);
+          activeUploads.set(uploadKey, { accountId: record.accountId, controller: uploadAbort });
           try {
             await Promise.all(Array.from({ length: workerCount }, () => worker()));
             await writeChain;
@@ -1395,7 +1394,9 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
   }
   return {
     cancelUploads(record: DurableOutboxRecord) {
-      if (activeUploads.size && !record.chat) activeUploads.get(outboxUploadAdoptionPrefix(record))?.abort();
+      if (!activeUploads.size || record.chat) return;
+      const upload = activeUploads.get(id(record));
+      if (upload && upload.accountId === record.accountId) upload.controller.abort();
     },
     stop() {
       stopped = true;
