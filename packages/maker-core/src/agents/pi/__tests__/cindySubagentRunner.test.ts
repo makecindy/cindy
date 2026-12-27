@@ -169,6 +169,8 @@ async function makeFixture(options: {
   thinkingChange?: { level: string } | { thinkingLevel: string };
   approvalIds?: string[];
   approvalMethod?: 'confirm' | 'input';
+  approvalPayload?: Record<string, unknown>;
+  approvalTitle?: string;
   modelError?: boolean;
   windowOverflow?: boolean;
   retryThenSucceed?: boolean;
@@ -433,7 +435,7 @@ process.stdin.on('data', (chunk) => {
       ${options.cacheQueries ? `cacheQuery('steer'); continue;` : ''}
       ${approvalIds.length > 0
     ? `for (const id of expectedApprovals) {
-        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: 'cindy:permission', ${approvalMethod === 'input' ? 'placeholder' : 'message'}: JSON.stringify({ toolName: 'write', input: { path: 'a.txt' } }) }) + '\\n');
+        process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id, method: ${JSON.stringify(approvalMethod)}, title: ${JSON.stringify(options.approvalTitle ?? 'cindy:permission')}, ${approvalMethod === 'input' ? 'placeholder' : 'message'}: ${JSON.stringify(JSON.stringify(options.approvalPayload ?? { toolName: 'write', input: { path: 'a.txt' } }))} }) + '\\n');
       }`
     : `${options.hangOnMessage ? `if (command.message !== ${JSON.stringify(options.hangOnMessage)}) {` : ''}
       ${options.gateFinishOnPidCount ? `waitForPidCount(${options.gateFinishOnPidCount});` : ''}
@@ -1564,6 +1566,58 @@ describe('Cindy durable PI Subagent runner', () => {
     });
     expect(completed.tasks[0]?.output).toBe('fixture result');
     await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each([
+    ['write', { path: 'a.txt', content: '界"\n'.repeat(15_000) }],
+    ['bash', { command: `echo done #${'x'.repeat(40_000)}` }],
+  ] as const)('publishes a large %s request in full', async (toolName, input) => {
+    const approvalPayload = { toolName, input, resolvedCredentialPaths: [], controlPlaneWrite: true };
+    const fixture = await makeFixture({ approval: true, approvalMethod: 'input', approvalPayload });
+    const pending = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.tasks[0]?.pendingApproval ?? null;
+    });
+    expect(JSON.parse(pending.placeholder!)).toEqual(approvalPayload);
+    await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', { approvalId: 'approval-1', value: 'allow' });
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['cindy:permission', 'cindy:turn-change-capture'])('keeps an oversized %s request readable and the run status within its limit', async (approvalTitle) => {
+    const fixture = await makeFixture({
+      approval: true, approvalTitle, tasks: 4,
+      approvalPayload: { toolName: 'write', input: { path: 'a.txt', content: '\u0001'.repeat(1_000_000) }, controlPlaneWrite: true },
+    });
+    const run = await waitFor(async () => {
+      const [status] = await listPiSubagentRuns(fixture.root);
+      return status?.tasks.length === 4 && status.tasks.every((task) => task.pendingApproval) ? status : null;
+    });
+    for (const task of run.tasks) {
+      expect(JSON.parse(task.pendingApproval!.message!)).toMatchObject({
+        toolName: 'write',
+        input: { path: 'a.txt', content: expect.stringMatching(/^\[Content omitted: showing the first \d+ of 1000000 characters\]/) },
+        controlPlaneWrite: true,
+      });
+      await controlPiSubagentRuns(fixture.root, 'tool-fixture', 'approval', {
+        childId: task.childId, approvalId: 'approval-1', confirmed: true,
+      });
+    }
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
+  it.each(['input', 'confirm'] as const)('denies a request it cannot present, without publishing it (%s)', async (approvalMethod) => {
+    const fixture = await makeFixture({
+      approval: true, approvalMethod,
+      approvalPayload: { toolName: 'write', input: { path: 'p'.repeat(600_000) } },
+    });
+    await waitForClose(fixture.child, fixture.stderr);
+    const commands = (await readCommandsIfPresent(fixture.commandsFile)) ?? [];
+    expect(commands.filter((command) => command.type === 'extension_ui_response')).toEqual([{
+      type: 'extension_ui_response', id: 'approval-1',
+      ...(approvalMethod === 'input'
+        ? { value: 'system-deny:Request too large; split it into smaller operations.' }
+        : { confirmed: false }),
+    }]);
   });
 
   it('queues concurrent child approvals instead of overwriting the earlier request', async () => {

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile as fsReadFile, realpath, rm, symlink, writeFile as fsWriteFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -310,7 +310,7 @@ describe('file browser in host client mode', () => {
     expect(fake.ipcMain._invokeHandlers.get('file-browser:remote-op')).toBeUndefined();
   });
 
-  it('keeps direct mode unchanged: no sender gate and SSH requests still reach the remote file browser', async () => {
+  it('still routes SSH requests to the remote file browser in direct mode', async () => {
     registerFileBrowserTreeIpc();
     const request = vi.fn(async () => ({ entries: [{ name: 'r.txt' }] }));
     spies.getRemoteFileBrowser.mockImplementation(() => ({ request }));
@@ -318,7 +318,23 @@ describe('file browser in host client mode', () => {
     await expect(invoke(FILE_BROWSER_INVOKE.LIST_DIR, { workdir: '/srv/project', relPath: '', remoteHostId: 'build-box' }))
       .resolves.toEqual([{ name: 'r.txt' }]);
     expect(request).toHaveBeenCalledWith('build-box', 'listDir', expect.objectContaining({ workdir: '/srv/project' }));
-    expect(spies.assertTrusted).not.toHaveBeenCalled();
+    expect(spies.assertTrusted).toHaveBeenCalledOnce();
+  });
+
+  it('checks the sender of every tree channel in direct mode before doing any work', async () => {
+    registerFileBrowserTreeIpc();
+    spies.assertTrusted.mockImplementation(() => { throw Object.assign(new Error('untrusted'), { code: 'PERMISSION_DENIED' }); });
+
+    for (const channel of TREE_CHANNELS) {
+      await expect(invoke(channel, localProbe(channel)), channel).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      await expect(invoke(channel, { ...localProbe(channel), remoteHostId: 'build-box' }), channel)
+        .rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    }
+    expect(await readdir(workdir)).toEqual(['a.txt']);
+    expect(await fsReadFile(path.join(workdir, 'a.txt'), 'utf8')).toBe('hello');
+    expect(sshRoutingCalls()).toBe(0);
+    expect(spies.watcherStart).not.toHaveBeenCalled();
+    expect(spies.putCachedContent).not.toHaveBeenCalled();
   });
 });
 
