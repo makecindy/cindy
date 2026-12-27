@@ -496,6 +496,7 @@ import {
   isNearMessageListBottom,
   measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
+  MOBILE_NATIVE_MISS_SETTLED_FRAMES,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -1221,7 +1222,7 @@ export function MessageRenderer(incomingProps: {
   const reopeningAnchorRef = useRef<{ anchor: MobileHistoryAnchor; expires: number; corrections: number; source?: 'bookmark' | 'turn-top' | 'focus';
     settle?: MobileFocusSettleSample;
     held?: boolean;
-    nativeMissed?: boolean;
+    nativeMissedFrames?: number;
   } | null>(null);
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
@@ -1788,10 +1789,14 @@ export function MessageRenderer(incomingProps: {
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
         ? Math.min(resolvedTarget, Math.max(0, state.contentLength - state.scrollLength))
         : resolvedTarget;
-      const nativeMissed = pending.nativeMissed
-        && Math.abs(scrollMetricsRef.current.offsetY - target) > MOBILE_ANCHOR_VERIFY_TOLERANCE;
-      pending.nativeMissed = false;
-      if (nativeMissed && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      if (pending.nativeMissedFrames !== undefined && Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        pending.nativeMissedFrames++;
+        if (pending.nativeMissedFrames < MOBILE_NATIVE_MISS_SETTLED_FRAMES) {
+          reopeningFrameRef.current = requestAnimationFrame(step);
+          return;
+        }
+        pending.nativeMissedFrames = undefined;
+        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
         pending.corrections++;
         markProgrammaticScroll(false);
         listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
@@ -3457,7 +3462,7 @@ export function MessageRenderer(incomingProps: {
         && historyTouchStartYRef.current === null
         && !programmaticAnimatedScrollInFlightRef.current
       ) {
-        reopening.nativeMissed = reopening.source === 'turn-top';
+        if (reopening.source === 'turn-top') reopening.nativeMissedFrames = 0;
         reconcileReopeningAnchor();
       }
     }

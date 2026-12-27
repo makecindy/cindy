@@ -395,6 +395,8 @@ describe('streaming follow yields to the reader', () => {
   it('moves on to the reply top when the native list stops partway while the list model already counts as arrived', () => {
     const h = openAtReplyTop();
     h.handleScroll(h.scrollEvent(960));
+    vi.advanceTimersByTime(32);
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
     vi.advanceTimersByTime(16);
     expect(h.nativeScrollTo).toHaveBeenCalledExactlyOnceWith({ y: 600, animated: false });
     h.handleScroll(h.scrollEvent(600));
@@ -411,10 +413,34 @@ describe('streaming follow yields to the reader', () => {
     expect(h.nativeScrollTo).not.toHaveBeenCalled();
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
-  it.each(['before', 'after'])('leaves the list where a finger lands %s it stops short of the reply top', (order) => {
+  it('does not scroll again when the position from before the jump is reported while the jump is still on its way', () => {
+    const h = openAtReplyTop();
+    h.handleScroll(h.scrollEvent(3000));
+    vi.advanceTimersByTime(32);
+    h.handleScroll(h.scrollEvent(1820));
+    vi.advanceTimersByTime(32);
+    h.handleScroll(h.scrollEvent(600));
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+  });
+  it('gives up on a missed reply top when its time runs out during the wait', () => {
+    const h = openAtReplyTop();
+    vi.advanceTimersByTime(1470);
+    h.handleScroll(h.scrollEvent(960));
+    settle();
+    expect(h.nativeScrollTo).not.toHaveBeenCalled();
+    expect(h.state.reopeningAnchorRef.current).toBeNull();
+  });
+  it.each(['before', 'after', 'a moment after'])('leaves the list where a finger lands %s it stops short of the reply top', (order) => {
     const h = openAtReplyTop();
     if (order === 'before') h.handleHistoryTouchStart(touch());
     h.handleScroll(h.scrollEvent(960));
+    if (order === 'a moment after') {
+      vi.advanceTimersByTime(32);
+      h.handleHistoryTouchStart(touch());
+    }
     if (order === 'after') h.handleHistoryTouchStart(touch());
     settle();
     expect(h.nativeScrollTo).not.toHaveBeenCalled();
