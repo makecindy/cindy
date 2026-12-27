@@ -10,7 +10,6 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 },
   ActivityIndicator: () => null,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: 'div' }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: 'div' }));
