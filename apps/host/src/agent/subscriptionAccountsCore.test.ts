@@ -87,13 +87,13 @@ async function fixture(context: TestContext, accounts: (Partial<SubscriptionAcco
     changed: () => { state.changed++; }, firstReadMs: 0 });
   const start = (taskId: string, options = {}) => core.acquire('anthropic', MODEL, [`task:${taskId}`], false, options);
   const bound = (taskId: string) => readAccountBinding(`task:${taskId}`, 'anthropic')?.accountId;
-  const openClaude = async (options: Partial<StartSessionOptions> = {}) => {
+  const openClaude = async (options: Partial<StartSessionOptions> = {}, engine: Partial<AgentSessionHandle> = {}) => {
     const sent: string[] = [];
     const queue: AgentEvent[] = [];
     let wake = deferred<void>();
     const agent = core.wrap({ kind: 'claude-code', startSession: async () => ({
       id: 'native', async send(message: string) { if (message === 'broken') throw new Error('could not send'); sent.push(message); },
-      async setModel() {}, async close() {},
+      async setModel() {}, async close() {}, ...engine,
       async *events() { for (;;) { while (queue.length) yield queue.shift()!; await wake.promise; wake = deferred<void>(); } },
     }) } as unknown as BaseAgent, { getState: async () => ({ authenticated: true, authSource: 'oauth' }) });
     const task = await agent.startSession({ sessionId: 'task', providerId: 'anthropic', model: MODEL, workingDir: '/', ...options } as StartSessionOptions);
@@ -332,6 +332,31 @@ test('a main-account task opened before any account was listed stops while its a
   await task.send('back');
 
   assert.deepEqual(task.sent, ['listed', 'back']);
+});
+
+for (const listed of [true, false]) test(`${listed ? 'an extra account' : 'a main account without an account list'} stays in use while a finished reply still waits for work that wakes the task`, async t => {
+  const f = await fixture(t, [{ ...(listed ? {} : { id: 'default' }), facts: signedIn('me') }], { listed });
+  const [id] = f.ids as [string];
+  let waiting: 'helper' | 'woken' | 'command' | 'server' | undefined;
+  const task = await f.openClaude({}, {
+    isTurnRunning: () => waiting === 'helper', countPendingWakeContinuations: () => waiting === 'woken' ? 1 : 0,
+    listBackgroundTasks: () => waiting === 'command' || waiting === 'server'
+      ? [{ taskId: waiting, backgroundCommandKind: waiting === 'server' ? 'service' : 'work' }] : [],
+  });
+  await task.send('hello');
+  await task.emit('done', {});
+
+  const occupied = () => f.core.occupied('anthropic', id);
+  assert.equal(occupied(), false);
+  for (const [state, expected] of [['helper', true], ['woken', true], ['command', true], ['server', false]] as const) {
+    waiting = state;
+    assert.equal(occupied(), expected, state);
+    assert.equal(f.core.running('anthropic', id), 0);
+  }
+  waiting = 'helper';
+  assert.equal(f.core.occupied('openai', id), false);
+  await task.close();
+  assert.equal(occupied(), false);
 });
 
 test('a task that switches source is held to the main account only while it uses it', async t => {

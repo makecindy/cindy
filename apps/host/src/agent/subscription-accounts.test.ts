@@ -73,6 +73,7 @@ if (args.includes('status')) {
       send({ type: 'system', subtype: 'init', ...base, cwd: process.cwd(), tools: [], mcp_servers: [], model: '${MODEL}', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', output_style: 'default', skills: [], plugins: [], claude_code_version: '2.0.0' });
       send({ type: 'assistant', ...base, parent_tool_use_id: null, message: { id: 'msg', type: 'message', role: 'assistant', model: '${MODEL}', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
       if (line.includes('hold the reply')) return;
+      if (line.includes('start a helper')) send({ type: 'system', subtype: 'task_started', ...base, task_id: 'helper', tool_use_id: 'helper-call', description: 'helper', task_type: 'local_agent' });
       send({ type: 'result', subtype: 'success', ...base, is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: 'ok', stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
     }
   }).on('close', () => process.exit(0));
@@ -595,6 +596,32 @@ test('the main Claude login already on this computer is connected without signin
 
   assert.deepEqual([f.calls('login'), f.launchedAs()], [[], [MAIN]]);
   assert.equal(isNativeProviderAuthBound('anthropic'), true);
+});
+
+for (const account of ['main', 'extra']) test(`the ${account} account cannot be signed in again or removed while a finished reply still waits for a helper`, unix, async t => {
+  const f = await fixture(t);
+  const accountId = account === 'main' ? 'default' : SECOND;
+  if (account === 'main') {
+    fs.rmSync(ownerScopedUserDataPath('subscription-accounts.json'));
+    readOpenAiLegacyAccountsIfReadable();
+  } else await updatePool('anthropic', pool => ({ ...pool, accounts: pool.accounts.filter(({ id }) => id === SECOND) }));
+  const task = await f.runTask('task', 'anthropic');
+  f.nextLogin('work@example.com');
+  await f.config.subscriptionAccounts.change({ action: 'add', providerId: 'anthropic', loginKey: 'one' });
+  await readDefaultSubscriptionPoolView('anthropic', { localView: true });
+  const change = (action: 'login' | 'remove') => f.config.subscriptionAccounts.change({ action, providerId: 'anthropic', accountId, loginKey: 'one' });
+
+  const replied = new Promise<void>(resolve => { task.onEvent((event: { type: string }) => { if (event.type === 'done') resolve(); }); });
+  await task.send('start a helper');
+  await replied;
+  assert.equal(task.isAwaitingBackgroundTasks(), true);
+
+  f.nextLogin('someone-else@example.com');
+  await assert.rejects(change('login'), { message: 'Account is in use' });
+  await assert.rejects(change('remove'), { message: 'Account is in use' });
+  await task.close();
+  await assert.rejects(change('login'), { message: 'account_mismatch' });
+  await change('remove');
 });
 
 test('an account signed in again as someone else keeps its task stopped until the right person signs in', unix, async t => {

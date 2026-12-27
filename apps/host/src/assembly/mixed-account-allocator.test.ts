@@ -1463,7 +1463,7 @@ test('an account a group turn holds cannot be removed from the account settings,
   const f = await ownerFixture(t);
   const [s1, s2] = f.rows as [string, string];
   const commands = createHostSubscriptionAccountCommands({
-    facts: { facts: async () => null, known: () => null, invalidate() {} }, running: () => 0, clearCooling() {}, captureCheck: () => () => {},
+    facts: { facts: async () => null, known: () => null, invalidate() {} }, occupied: () => false, clearCooling() {}, captureCheck: () => () => {},
     signIn: async () => ({}), setConnectionPaused() {}, changed: async () => {},
   });
   const remove = (accountId: string) => commands.run({ action: 'remove', providerId: 'openai', accountId });

@@ -49,7 +49,7 @@ export interface HostAccountSignIn {
 
 export interface HostSubscriptionAccountCommandPorts {
   facts: Pick<HostSubscriptionAccountFactsSource, 'facts' | 'known' | 'invalidate'>;
-  running(kind: Kind, accountId: string): number;
+  occupied(kind: Kind, accountId: string): boolean;
   clearCooling(kind: Kind, accountId: string): void;
   captureCheck(): () => void;
   signIn(request: HostAccountSignIn): Promise<{ identity?: string }>;
@@ -80,7 +80,7 @@ export function createHostSubscriptionAccountCommands(ports: HostSubscriptionAcc
   }
   const poolOf = (kind: Kind) => readPool(kind) ?? firstPool(kind);
   const accountsOf = (kind: Kind) => poolOf(kind).accounts;
-  const inUse = (kind: Kind, id: string) => ports.running(kind, id) > 0 || [...users].some(user => user.running(kind, id) > 0);
+  const inUse = (kind: Kind, id: string) => ports.occupied(kind, id) || [...users].some(user => user.running(kind, id) > 0);
   const invalidate = (kind: Kind, id: string, reason: 'login' | 'logout') => {
     ports.facts.invalidate(kind, id, reason);
     for (const user of users) user.invalidate(kind, id, reason);

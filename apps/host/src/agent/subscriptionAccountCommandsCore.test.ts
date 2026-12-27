@@ -51,7 +51,7 @@ async function fixture(context: TestContext, { kind = 'anthropic' as Subscriptio
       known: (_kind, id) => known.get(id) ?? null,
       invalidate(_kind, id, reason) { state.log.push(`${reason}:${id}`); if (id && !state.keep) known.delete(id); },
     },
-    running: (_kind, id) => state.running.get(id) ?? 0,
+    occupied: (_kind, id) => (state.running.get(id) ?? 0) > 0,
     clearCooling: (_kind, id) => { state.log.push(`cooling:${id}`); },
     captureCheck() {
       const generation = state.holds;
