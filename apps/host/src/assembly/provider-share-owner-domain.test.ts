@@ -210,6 +210,9 @@ async function createRealOwnerDomainHarness(
     isRemoteProviderInvocationAllowed: id => id === PROVIDER_NORMAL,
     modelAccess: () => models as never,
     piAgentHome: () => path.join(dir, 'pi-agent-home'),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     purge: { claudeTranscripts: async () => {}, claudeArtifacts: async () => {}, piSubagentRuns: async () => {} },
   });
 
@@ -440,6 +443,7 @@ async function createRealOwnerDomainHarness(
   });
 
   remoteAgentHost = createRemoteAgentHost({
+    checkHostedReserve: builtinHosting.checkHostedReserve,
     ...domain.inbound.remoteAgentHostDeps,
     isControllerAuthorized: domain.inbound.isControllerAuthorized,
     controllerTrust: controller => (isProviderSharePeer(controller) ? 'guest' : 'owner'),

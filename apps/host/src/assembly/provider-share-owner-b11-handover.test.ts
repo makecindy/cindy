@@ -211,6 +211,9 @@ async function createOwnerRehearsalNode(t: TestContext, opts: OwnerRehearsalOpti
     isRemoteProviderInvocationAllowed: id => id === PROVIDER_NORMAL,
     modelAccess: () => models as never,
     piAgentHome: () => path.join(profileDir, `pi-agent-home-${owner}`),
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     purge: {
       claudeTranscripts: async () => {},
       claudeArtifacts: async () => {},
@@ -385,6 +388,7 @@ async function createOwnerRehearsalNode(t: TestContext, opts: OwnerRehearsalOpti
 
   const runsRoot = path.join(profileDir, 'remote-agent');
   remoteAgentHost = createRemoteAgentHost({
+    checkHostedReserve: builtinHosting.checkHostedReserve,
     ...domain.inbound.remoteAgentHostDeps,
     purgeHostedTranscripts: async (hostSessionIds, nativeIds) => {
       state.purgedTranscripts.push({ hostSessionIds: [...hostSessionIds], nativeIds: [...nativeIds] });
