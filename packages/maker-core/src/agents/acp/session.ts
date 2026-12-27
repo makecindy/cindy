@@ -32,7 +32,7 @@ import {
   ACP_ACTION_REQUIRED_REASON,
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
-import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
+import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -878,6 +878,7 @@ interface ActiveTurn {
 
 interface AcpCompaction {
   tokensBefore: number | undefined;
+  contextWindow?: number;
   reportedUsed?: number;
   timedOut: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -1873,7 +1874,7 @@ export class AcpSession {
     };
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     await this.awaitAgentCommands();
     this.assertOpenForCompaction();
@@ -1897,7 +1898,7 @@ export class AcpSession {
     this.assertIdleForCompaction();
     const assertCurrent = beforeDispatch?.assertCurrent;
     assertCurrent?.();
-    return this.runCompaction(assertCurrent);
+    return this.runCompaction(assertCurrent, reading);
   }
 
   private assertOpenForCompaction(): void {
@@ -1924,7 +1925,13 @@ export class AcpSession {
     });
   }
 
-  private runCompaction(assertCurrent?: () => void): Promise<ManualCompactResult> {
+  private runCompaction(assertCurrent?: () => void, reading?: ManualCompactReading): Promise<ManualCompactResult> {
+    const savedTokensBefore = typeof reading?.contextTokens === 'number' && Number.isFinite(reading.contextTokens)
+      && reading.contextTokens > 0 ? Math.floor(reading.contextTokens) : undefined;
+    const savedContextWindow = typeof reading?.contextWindow === 'number' && Number.isFinite(reading.contextWindow)
+      && reading.contextWindow > 0 ? Math.floor(reading.contextWindow) : undefined;
+    const tokensBefore = this.usage.contextTokens > 0 ? this.usage.contextTokens : savedTokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : savedContextWindow;
     if (!assertCurrent) this.emit(this.translator.flushPending());
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1937,7 +1944,8 @@ export class AcpSession {
         cancelTimer: null,
         gate: null,
         compaction: {
-          tokensBefore: this.usage.contextTokens > 0 ? this.usage.contextTokens : undefined,
+          tokensBefore,
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
           timedOut: false,
           resolve,
           reject,
@@ -1968,7 +1976,7 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
-      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
+      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
@@ -1977,7 +1985,7 @@ export class AcpSession {
       const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
       if (assertCurrent) {
         this.emit(this.translator.flushPending());
-        this.pushCompactionEvent(this.compactionStatus(true));
+        this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       }
       delivery.then(
         (result) => {
@@ -2025,11 +2033,16 @@ export class AcpSession {
     const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
       ? reportedUsed
       : undefined;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction.contextWindow;
     if (tokensAfter !== undefined) {
-      this.usage = { ...this.usage, contextTokens: tokensAfter };
+      this.usage = {
+        ...this.usage,
+        contextTokens: tokensAfter,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+      };
       this.latestCompactedContext = tokensAfter;
     }
-    this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
+    this.markCompacted(tokensAfter ?? 0, contextWindow);
     this.pushCompactionEvent({
       type: 'compact_boundary',
       turnScope: 'background',
@@ -2040,15 +2053,16 @@ export class AcpSession {
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
       },
     });
-    this.pushCompactionEvent(this.compactionStatus(false));
+    this.pushCompactionEvent(this.compactionStatus(false, compaction));
     compaction.resolve({
       ...(tokensBefore !== undefined ? { tokensBefore } : {}),
       ...(tokensAfter !== undefined ? { estimatedTokensAfter: tokensAfter } : {}),
     });
   }
 
-  private compactionStatus(running: boolean): AgentEvent {
-    const { contextTokens, contextWindow } = this.usage;
+  private compactionStatus(running: boolean, compaction?: AcpCompaction): AgentEvent {
+    const contextTokens = this.usage.contextTokens > 0 ? this.usage.contextTokens : compaction?.tokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction?.contextWindow ?? 0;
     return {
       type: 'status',
       turnScope: 'background',
@@ -2056,7 +2070,7 @@ export class AcpSession {
         status: running ? COMPACTING_STATUS : 'Done',
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
-        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+        ...(contextWindow > 0 && contextTokens !== undefined && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
       },
     };
   }
@@ -2221,7 +2235,8 @@ export class AcpSession {
           }
           if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
-            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()
+              && translatedEvents.some(event => event.type === 'text')) {
               delete this.turn.pendingAutoDenial;
             }
             if (translatedEvents.length > 0) {
@@ -3513,6 +3528,7 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
+        this.translator.watchReleasedReply();
         this.turn.pendingAutoDenial = policyCause
           ? formatPermissionDenial('auto', policyCause)
           : reason?.trim()

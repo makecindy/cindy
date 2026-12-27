@@ -19776,7 +19776,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatch: async (pluginId, taskId, clientId, text, images = [], context, relay, contextItems = [], imAdmission) => {
         assertPlugin(pluginId);
         const pluginName = sanitizeSourceName(getInstalledGhostName(pluginId));
-        const sourceRelay = readMessageSourcePluginRelay(relay);
+        const sourceRelay = readMessageSourcePluginRelay(relay)
+          ?? (relay && readMessageSourcePluginRelay({ ...relay, sender: { ...relay.sender, name: relay.sender.id.slice(0, 64) } }));
+        const fromGuest = relay?.sender.isOwner === false || imAdmission?.restricted === true;
         const message = buildPluginMessage(text, context, t('newChat.pastedText.pluginContextLabel'));
         const assertDispatchCurrent = () => {
           assertPlugin(pluginId);
@@ -19797,7 +19799,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await validate();
           const outcome = await sendToSessionInternal({ targetSessionId: taskId, clientId,
             message: message.text, pastedTextRanges: message.pastedTextRanges,
-            autoReviewUserText: text, forceQueue: true, files, contextFiles,
+            ...(fromGuest ? { channelGuestInput: true as const } : { autoReviewUserText: text }), forceQueue: true, files, contextFiles,
             sourcePlugin: { pluginId, ...(pluginName ? { name: pluginName } : {}), ...(sourceRelay ? { relay: sourceRelay } : {}) },
             authorizationGuard: { validate, assertCurrent: assertDispatchCurrent }, onAccepted: validate });
           await awaitAgentInputQueueSnapshotPersistence(taskId);

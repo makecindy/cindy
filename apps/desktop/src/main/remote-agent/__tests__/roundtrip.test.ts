@@ -2884,6 +2884,30 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  it('forwards the task computer saved current reading with a native ACP compact request', async () => {
+    const received: unknown[] = [];
+    const { host } = createPluginEngineHost({ hostToolsOnly: true, decorate: handle => ({
+      ...handle,
+      async compactSession(_instructions, beforeDispatch, reading) {
+        await beforeDispatch?.();
+        received.push(reading);
+        return { tokensBefore: 120_000, estimatedTokensAfter: 30_000 };
+      },
+    }) });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 }))
+        .resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }]);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([{ contextTokens: 120_000, contextWindow: 1_000_000 }, undefined]);
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
   it('checks the current offering and budget before a remote ACP compact', async () => {
     let offered = true;
     let budgetError: Error | undefined;
@@ -8615,4 +8639,78 @@ describe('shared startup lease budget upload cancellation', () => {
     if (stage === 'upload') expect(inFlight).toBeGreaterThanOrEqual(1);
     f.client.abandon('start-cancelled');
   });
+});
+
+it.each(['authorized', 'timeout', 'cancelled'] as const)('gates send on a pending reporting renewal (%s)', async outcome => {
+  let finish!: () => void;
+  const renewal = new Promise<void>(resolve => { finish = resolve; });
+  const onSend = vi.fn(() => renewal);
+  const callId = randomUUID();
+  const signal = new AbortController();
+  const invoke = vi.fn(async () => {
+    client.onData(Buffer.from(JSON.stringify({ t: 'result', callId, ok: true }) + '\n'), false);
+    return {};
+  });
+  const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+    onSend, onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'error', error: { code: 'UNUSED', message: 'fixture' } }),
+  }, randomUUID);
+  try {
+    const sending = client.callWithId(callId, 'send', [{ content: 'work', attachments: [] }], signal.signal);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+    if (outcome === 'cancelled') {
+      signal.abort();
+      await expect(sending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(invoke).not.toHaveBeenCalled();
+    } else {
+      if (outcome === 'authorized') finish();
+      await sending;
+      expect(invoke).toHaveBeenCalledOnce();
+    }
+  } finally {
+    finish();
+    client.abandon('test-complete');
+  }
+});
+
+it.each([false, true])('rechecks reporting capability when local policy becomes available (supported=%s)', async supported => {
+  const { installExecutionReporting } = await import('../../usage/companyTokenFacts');
+  let policyReady = false;
+  const issue = vi.fn(async () => 'test-grant');
+  const redeem = vi.fn(async () => ({ receipt: randomUUID(), record: vi.fn() }));
+  installExecutionReporting({ available: () => policyReady, direct: () => true, issue, redeem,
+    challenge: nonce => ({ nonce, recipient: 'a'.repeat(64) }) });
+  const host = createHost();
+  const deps = makeDeps(host);
+  const operations: string[] = [];
+  let handle: AgentSessionHandle | undefined;
+  try {
+    handle = await startRemoteAgentSession('codex', {
+      sessionId: 'reporting-capability', workingDir: project, model: 'gpt-5',
+    }, {
+      ...deps,
+      async invoke(args, options) {
+        const { op, method } = args[0] as { op: string; method?: string };
+        if (op === 'caps' || op.startsWith('company-reporting') || method === 'send') operations.push(method ?? op);
+        const result = await deps.invoke(args, options);
+        if (op === 'caps' && !supported) delete (result as { companyTokenReporting?: true }).companyTokenReporting;
+        return result;
+      },
+    });
+    expect(operations).toEqual(['caps']);
+    policyReady = true;
+    await handle.send({ type: 'user', content: 'work' });
+    expect(operations).toEqual(supported
+      ? ['caps', 'caps', 'company-reporting-challenge', 'company-reporting-grant', 'send']
+      : ['caps', 'caps', 'send']);
+    expect(issue).toHaveBeenCalledTimes(supported ? 1 : 0);
+    expect(redeem).toHaveBeenCalledTimes(supported ? 1 : 0);
+  } finally {
+    await handle?.close();
+    host.dispose();
+    installExecutionReporting(undefined);
+  }
 });
