@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DEFAULT_MEMORY_CONFIG, MemoryError, MemoryStorage, type MakerMemoryStore } from '@cindy/maker-core';
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc/botLinkedProjectStoreCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
+import { isSeparateSkillDirectory } from '../../maker-ipc/botSkillDirectoryIdentity.js';
 import { applyBotSkillFiles, botSkillsDir, deleteBotSkill, importBotSkillDirectory, inspectSkillRestoreNames, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
@@ -1192,6 +1193,7 @@ describe('cloud skill deletions on take-over', () => {
     await writeLocal('brew');
     const { host } = fakeLocal({
       checkSkillRestore: (id, live, deleted, deletedFiles) => inspectSkillRestoreNames(target, id, live, deleted, platform, deletedFiles),
+      checkSkillSeparate: (id, deleted, live) => isSeparateSkillDirectory(target, id, deleted, live),
     });
     const readSkill = vi.fn((id: string, name: string) => readBotSkillSource(target, id, name));
     const removeSkill = vi.fn(async (id: string, name: string) => { await deleteBotSkill(target, id, name); });
@@ -1204,7 +1206,7 @@ describe('cloud skill deletions on take-over', () => {
       api: cloud(rows).api, state, host, actor, roomId: async () => ROOM, download: vi.fn(),
     });
     const names = async () => (await fs.readdir(botSkillsDir(target, actor.externalId))).filter(name => !name.startsWith('.')).sort();
-    return { dir, state, folder, writeLocal, restore, names, readSkill, removeSkill, applySkillFiles };
+    return { dir, target, host, state, folder, writeLocal, restore, names, readSkill, removeSkill, applySkillFiles };
   }
 
   it.each(['中文技能', 'make tea', 'v1.2', 'tea-'.repeat(17)])('deletes the local skill %s named by a cloud deletion', async name => {
@@ -1289,6 +1291,235 @@ describe('cloud skill deletions on take-over', () => {
     expect(host.saveSkill).not.toHaveBeenCalled();
     expect(host.removeSkill).not.toHaveBeenCalled();
     expect(applySkillFiles).not.toHaveBeenCalled();
+  });
+
+  it('logs an unreadable skill directory once, without its path', async () => {
+    const failure = Object.assign(new Error("EPERM: operation not permitted, scandir '/fake-root/fake-person/skills'"), { code: 'EPERM' });
+    const { host } = fakeLocal({ checkSkillRestore: async () => { throw failure; } });
+    Object.assign(host, { applySkillFiles: vi.fn(async () => []) });
+    const { api } = cloud([profilePref,
+      { key: 'companion.skill.v1:gone', value: null },
+      { key: 'companion.skill.v1:brew', value: { content: 'cloud' } },
+      { key: 'companion.skill.v1:tea', value: { content: 'cloud' } },
+      { key: 'companion.skill-files.v1:gone', value: null },
+    ]);
+    const { state } = memoryState();
+    const warn = vi.fn();
+    await materializeCompanion({ api, state, host, actor, roomId: async () => ROOM, resilient: true, download: vi.fn(), log: { warn } });
+    expect(warn.mock.calls).toEqual([['Companion skill directories could not be checked', { actorId: actor.id, code: 'EPERM' }]]);
+    expect(state.bot(actor.externalId)?.restoreBlockedKeys?.sort()).toEqual(
+      ['companion.skill-files.v1:gone', 'companion.skill.v1:brew', 'companion.skill.v1:gone', 'companion.skill.v1:tea']);
+  });
+
+  const bothKeys = ['companion.skill-files.v1:brew', 'companion.skill.v1:Brew', 'companion.skill.v1:brew'];
+  async function casedPair() {
+    const run = await deletionCase();
+    await fs.rm(run.folder('brew'), { recursive: true });
+    await run.writeLocal('Brew');
+    await fs.writeFile(path.join(run.folder('Brew'), 'note.txt'), 'local note');
+    const sensitive = await fs.lstat(run.folder('brew')).then(() => false, () => true);
+    run.removeSkill.mockRejectedValue(Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+    Object.assign(run.host, {
+      saveSkill: (id: string, name: string, raw: string, enabled: boolean, _fence: unknown, restore?: boolean) =>
+        saveBotSkillSource(run.target, id, name, raw, { enabled, restore }),
+    });
+    const cloudNote = path.join(run.dir, 'cloud-note.txt');
+    await fs.writeFile(cloudNote, 'cloud note');
+    const sha256 = createHash('sha256').update('cloud note').digest('hex');
+    const { api } = cloud([profilePref,
+      { key: 'companion.skill.v1:Brew', value: null },
+      { key: 'companion.skill.v1:brew', value: { content: 'cloud' } },
+      { key: 'companion.skill-files.v1:brew', value: { files: [{ path: 'note.txt', sha256, size: 10, mediaId: 'media-note' }], omitted: [] } },
+    ]);
+    const warn = vi.fn();
+    const take = () => materializeCompanion({
+      api, state: run.state, host: run.host, actor, roomId: async () => ROOM, resilient: true, log: { warn },
+      download: async () => ({ name: 'note.txt', category: 'file', mimeType: 'text/plain', size: 10, url: null, path: cloudNote }),
+    });
+    const blocked = () => run.state.bot(actor.externalId)?.restoreBlockedKeys?.sort() ?? [];
+    const local = async (folder: string) => Promise.all(['SKILL.md', 'note.txt'].map(file => fs.readFile(path.join(folder, file), 'utf8')));
+    const checkWarnings = () => warn.mock.calls.filter(call => call[0] === 'Companion skill directories could not be checked');
+    return { ...run, sensitive, take, blocked, local, warn, checkWarnings };
+  }
+
+  it.each(['renamed away while the new name is read', 'recreated after the new name read misses it', 'recreated between the two reads'] as const)(
+    'writes nothing after a failed deletion when the old folder is %s',
+    async change => {
+      const run = await casedPair();
+      const brew = run.folder('Brew');
+      const recreate = async () => {
+        await fs.mkdir(brew, { recursive: true });
+        await fs.writeFile(path.join(brew, 'SKILL.md'), 'local Brew');
+        await fs.writeFile(path.join(brew, 'note.txt'), 'local note');
+      };
+      const lstat = fs.lstat.bind(fs);
+      let changed = false;
+      const spelledAsAsked = change === 'recreated between the two reads'
+        ? vi.spyOn(fs, 'realpath').mockImplementation((async (file: string) => file) as typeof fs.realpath)
+        : null;
+      const spy = vi.spyOn(fs, 'lstat').mockImplementation((async (file: string, options?: never) => {
+        if (file !== run.folder('brew')) return lstat(file, options);
+        changed = true;
+        if (change === 'recreated between the two reads') {
+          await fs.rm(brew, { recursive: true });
+          await recreate();
+          return lstat(file, options);
+        }
+        if (change === 'renamed away while the new name is read') await fs.rename(brew, run.folder('held'));
+        else await fs.rm(brew, { recursive: true });
+        try { return await lstat(file, options); }
+        finally {
+          if (change === 'renamed away while the new name is read') await fs.rename(run.folder('held'), brew);
+          else await recreate();
+        }
+      }) as typeof fs.lstat);
+      try {
+        await run.take();
+        expect(changed).toBe(true);
+        expect(await run.local(brew)).toEqual(['local Brew', 'local note']);
+        expect(await run.names()).toEqual(['Brew']);
+        expect(run.blocked()).toEqual(bothKeys);
+      } finally { spy.mockRestore(); spelledAsAsked?.mockRestore(); await fs.rm(run.dir, { recursive: true, force: true }); }
+    },
+  );
+
+  describe.each(['junction', 'dir'] as const)('with %s links', type => {
+    it.skipIf(type === 'dir' && process.platform === 'win32').each(['both names link to one folder', 'the old name is a link'] as const)(
+      'writes nothing after a failed deletion when %s',
+      async layout => {
+        const run = await casedPair();
+        try {
+          const shared = path.join(run.dir, 'shared');
+          await fs.rename(run.folder('Brew'), shared);
+          await fs.symlink(shared, run.folder('Brew'), type);
+          if (run.sensitive) await fs.symlink(layout === 'the old name is a link' ? run.folder('Brew') : shared, run.folder('brew'), type);
+          await run.take();
+          expect(await run.local(shared)).toEqual(['local Brew', 'local note']);
+          expect(run.blocked()).toEqual(bothKeys);
+        } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+      },
+    );
+  });
+
+  it('restores a second skill after a failed deletion only when both folders are really separate', async () => {
+    const run = await casedPair();
+    try {
+      if (run.sensitive) {
+        await run.writeLocal('brew');
+        await run.take();
+        expect(run.blocked()).toEqual(['companion.skill.v1:Brew']);
+        expect(await run.local(run.folder('brew'))).toEqual(['cloud', 'cloud note']);
+      } else {
+        await run.take();
+        expect(run.blocked()).toEqual(bothKeys);
+      }
+      expect(await run.local(run.folder('Brew'))).toEqual(['local Brew', 'local note']);
+      expect(run.checkWarnings()).toEqual([]);
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it('logs once without paths or contents when the folders cannot be checked after a failed deletion', async () => {
+    const run = await casedPair();
+    const lstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, 'lstat').mockImplementation((async (file: string, options?: never) => {
+      if (file === run.folder('brew')) throw Object.assign(new Error(`EPERM: operation not permitted, lstat '${file}' local Brew`), { code: 'EPERM' });
+      return lstat(file, options);
+    }) as typeof fs.lstat);
+    try {
+      await run.take();
+      expect(run.checkWarnings()).toEqual([['Companion skill directories could not be checked', { actorId: actor.id, code: 'EPERM' }]]);
+      expect(JSON.stringify(run.warn.mock.calls)).not.toContain(run.dir);
+      expect(JSON.stringify(run.warn.mock.calls)).not.toContain('local Brew');
+      expect(await run.local(run.folder('Brew'))).toEqual(['local Brew', 'local note']);
+      expect(run.blocked()).toEqual(bothKeys);
+    } finally { spy.mockRestore(); await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  const olderFormat = (body: string) => `---\nname: Brew\ndescription: demo\nupdatedAt: 2026-01-01T00:00:00.000Z\n---\n\n${body}\n`;
+  const conflictWarnings = (first: string) => ['skill', 'skill', 'skill-files'].map((kind, index) =>
+    ['Companion content could not be restored', { actorId: actor.id, kind, code: index ? 'SKILL_DIRECTORY_CASE_CONFLICT' : first }]);
+
+  it.each(['would succeed', 'would fail'] as const)(
+    'does not read the other spelling after the old folder could not be read, when that read %s',
+    async outcome => {
+      const run = await casedPair();
+      const file = path.join(run.folder('Brew'), 'SKILL.md');
+      try {
+        await fs.writeFile(file, olderFormat('old body'));
+        const read = run.readSkill.getMockImplementation()!;
+        run.readSkill.mockImplementation(async (id, name) => {
+          if (name === 'Brew') throw new Error('EBUSY');
+          if (outcome === 'would fail') throw new Error(`EBUSY: resource busy, open '${file}'`);
+          return read(id, name);
+        });
+        await run.take();
+        expect(run.readSkill.mock.calls.map(call => call[1])).toEqual(['Brew']);
+        expect(await run.local(run.folder('Brew'))).toEqual([olderFormat('old body'), 'local note']);
+        expect(run.warn.mock.calls).toEqual(conflictWarnings('EBUSY'));
+        expect(run.blocked()).toEqual(bothKeys);
+      } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+    },
+  );
+
+  it('leaves a save made during the take-over alone after a failed deletion', async () => {
+    const run = await casedPair();
+    const file = path.join(run.folder('Brew'), 'SKILL.md');
+    const readFile = fs.readFile.bind(fs);
+    let deletionFailed = false;
+    let savedDuringRead = false;
+    run.removeSkill.mockImplementation(async () => {
+      await fs.writeFile(file, olderFormat('old body'));
+      deletionFailed = true;
+      throw new Error('EACCES');
+    });
+    const spy = vi.spyOn(fs, 'readFile').mockImplementation((async (target: string, options?: never) => {
+      const content = await readFile(target, options);
+      if (deletionFailed && !savedDuringRead && String(target).toLowerCase() === file.toLowerCase()) {
+        savedDuringRead = true;
+        await fs.writeFile(file, olderFormat('new local changes'));
+      }
+      return content;
+    }) as typeof fs.readFile);
+    try {
+      await run.take();
+      spy.mockRestore();
+      expect(run.readSkill.mock.calls.map(call => call[1])).toEqual(['Brew']);
+      expect(savedDuringRead).toBe(false);
+      expect(await fs.readFile(file, 'utf8')).toBe(olderFormat('old body'));
+      expect(run.warn.mock.calls).toEqual(conflictWarnings('EACCES'));
+      expect(run.blocked()).toEqual(bothKeys);
+    } finally { spy.mockRestore(); await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it('writes nothing when the folders stop being separate while the other spelling is read', async () => {
+    const run = await casedPair();
+    try {
+      let readDone = false;
+      run.host.checkSkillSeparate = async () => !readDone;
+      run.readSkill.mockImplementation(async (_id, name) => {
+        if (name === 'brew') readDone = true;
+        return 'local Brew';
+      });
+      await run.take();
+      expect(readDone).toBe(true);
+      expect(await run.local(run.folder('Brew'))).toEqual(['local Brew', 'local note']);
+      expect(await run.names()).toEqual(['Brew']);
+      expect(run.blocked()).toEqual(bothKeys);
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
+  });
+
+  it('restores the differently cased skill after the old one is deleted', async () => {
+    const run = await casedPair();
+    try {
+      run.removeSkill.mockImplementation(async (id, name) => { await deleteBotSkill(run.target, id, name); });
+      const separate = vi.fn(run.host.checkSkillSeparate!);
+      run.host.checkSkillSeparate = separate;
+      await run.take();
+      expect(run.blocked()).toEqual([]);
+      expect(await run.names()).toEqual(['brew']);
+      expect(await run.local(run.folder('brew'))).toEqual(['cloud', 'cloud note']);
+      expect(separate).not.toHaveBeenCalled();
+    } finally { await fs.rm(run.dir, { recursive: true, force: true }); }
   });
 
   it.each([

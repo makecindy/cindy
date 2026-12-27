@@ -60,6 +60,7 @@ export interface CompanionMaterializeHost {
     tombstoneNames: readonly string[],
     skillFileTombstoneNames?: readonly string[],
   ) => Promise<SkillRestorePlan>;
+  checkSkillSeparate?: (botId: string, deleted: string, live: string) => Promise<boolean>;
   readSkill: (botId: string, slug: string) => Promise<string | null>;
   saveSkill: (botId: string, slug: string, content: string, enabled: boolean, fence: CompanionWriteFence, restore?: boolean) => Promise<void>;
   removeSkill: (botId: string, slug: string, fence: CompanionWriteFence) => Promise<void>;
@@ -250,7 +251,11 @@ export async function materializeCompanion(input: {
       else if (parseCompanionSkillFiles(row.value)) liveSkillNames.add(slug);
     }
   }
-  let skillRestorePlanError: unknown;
+  let skillRestorePlanFailed = false;
+  const isOwnerChange = (error: unknown) => ['OWNER_CHANGED', 'MIGRATION_OWNER_CHANGED'].includes(errorCode(error))
+    || (error as { errorCode?: unknown } | null)?.errorCode === 'OWNER_SCOPE_CHANGED';
+  const logSkillCheckFailure = (error: unknown) =>
+    log?.warn('Companion skill directories could not be checked', { actorId: actor.id, code: structuredErrorCode(error) ?? 'READ_FAILED' });
   const skillRestorePlan: SkillRestorePlan = host.checkSkillRestore
     && (liveSkillNames.size || tombstoneSkillNames.size || tombstoneSkillFileNames.size)
     ? await step(() => host.checkSkillRestore!(
@@ -259,9 +264,9 @@ export async function materializeCompanion(input: {
       [...tombstoneSkillNames],
       [...tombstoneSkillFileNames],
     )).catch(error => {
-      if (['OWNER_CHANGED', 'MIGRATION_OWNER_CHANGED'].includes(errorCode(error))
-        || (error as { errorCode?: unknown } | null)?.errorCode === 'OWNER_SCOPE_CHANGED') throw error;
-      skillRestorePlanError = error ?? new Error('READ_FAILED');
+      if (isOwnerChange(error)) throw error;
+      skillRestorePlanFailed = true;
+      logSkillCheckFailure(error);
       return { conflicts: new Set<string>(), skipTombstones: new Set<string>(), skipSkillFileTombstones: new Set<string>() };
     })
     : { conflicts: new Set<string>(), skipTombstones: new Set<string>(), skipSkillFileTombstones: new Set<string>() };
@@ -286,14 +291,29 @@ export async function materializeCompanion(input: {
       skillEntries.push([key, row]);
     }
   }
-  const failedSkillTombstoneLowers = new Set<string>();
+  const failedSkillTombstones: string[] = [];
+  let separationCheckFailed = false;
+  const blockedByFailedDeletion = async (slug: string) => {
+    for (const deleted of failedSkillTombstones) {
+      if (deleted.toLowerCase() !== slug.toLowerCase()) continue;
+      try {
+        if (!host.checkSkillSeparate || !await step(() => host.checkSkillSeparate!(botId, deleted, slug))) return true;
+      } catch (error) {
+        if (isOwnerChange(error)) throw error;
+        if (!separationCheckFailed) logSkillCheckFailure(error);
+        separationCheckFailed = true;
+        return true;
+      }
+    }
+    return false;
+  };
   for (const [key, row] of skillEntries) {
     if (row.value !== null) continue;
     const slug = key.slice(COMPANION_SKILL_PREFIX.length);
     const failedBefore = failedKeys.has(key);
     await apply('skill', [key], async () => {
       if (!isRemovableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
-      if (skillRestorePlanError) throw skillRestorePlanError;
+      if (skillRestorePlanFailed) { failedKeys.add(key); return; }
       if (skillRestorePlan.skipTombstones.has(slug)) {
         applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
         return;
@@ -302,7 +322,7 @@ export async function materializeCompanion(input: {
       if (current !== null) await step(() => host.removeSkill(botId, slug, fence));
       applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
     });
-    if (!failedBefore && failedKeys.has(key)) failedSkillTombstoneLowers.add(slug.toLowerCase());
+    if (!failedBefore && failedKeys.has(key)) failedSkillTombstones.push(slug);
   }
   for (const [key, row] of skillEntries) {
     if (row.value === null) continue;
@@ -311,11 +331,10 @@ export async function materializeCompanion(input: {
     await apply('skill', [key], async () => {
       if (!isRestorableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
       if (content === undefined) return;
-      if (skillRestorePlanError) throw skillRestorePlanError;
-      if (skillRestorePlan.conflicts.has(slug) || failedSkillTombstoneLowers.has(slug.toLowerCase())) {
-        throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
-      }
+      if (skillRestorePlanFailed) { failedKeys.add(key); return; }
+      if (skillRestorePlan.conflicts.has(slug) || await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
       await host.readSkill(botId, slug);
+      if (await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
       await step(() => host.saveSkill(botId, slug, content, record(row.value)?.enabled !== false, fence, true));
       applied.set(key, { hash: valueHash(row.value), revision: row.revision });
     });
@@ -329,15 +348,14 @@ export async function materializeCompanion(input: {
       if (!list) continue;
       await apply('skill-files', [key], async () => {
         if (row.value === null ? !isRemovableSkillName(slug) : !isRestorableSkillName(slug)) throw new Error('INVALID_SKILL_DIRECTORY');
-        if (skillRestorePlanError) throw skillRestorePlanError;
+        if (skillRestorePlanFailed) { failedKeys.add(key); return; }
         if (row.value === null && skillRestorePlan.skipSkillFileTombstones.has(slug)) {
           applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
           return;
         }
-        if (row.value !== null && (skillRestorePlan.conflicts.has(slug) || failedSkillTombstoneLowers.has(slug.toLowerCase()))) {
-          throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
-        }
+        if (row.value !== null && skillRestorePlan.conflicts.has(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
         const fetch = companionSkillFileFetch(await step(() => input.roomId()), list.files, input.download!, log);
+        if (row.value !== null && await blockedByFailedDeletion(slug)) throw new Error('SKILL_DIRECTORY_CASE_CONFLICT');
         const missing = await step(() => host.applySkillFiles!(botId, slug, list.files, fetch, { removeOthers: !list.truncated, keep: list.omitted }, fence));
         const held = missing.length && host.readSkillFiles ? await step(() => host.readSkillFiles!(botId, slug)) : [];
         const stale = Object.fromEntries(held.filter(file => missing.includes(file.path)).map(file => [file.path, file.sha256]));
