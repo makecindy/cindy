@@ -78,6 +78,10 @@ vi.mock('../../maker-ipc/register.js', () => ({
   captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
   readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
+  ensureGoalInputReady: async () => true,
+  isGoalInputBlocked: () => false,
+  isSessionTurnPendingCompletion: () => false,
+  onSessionDispatchIdle: () => () => {},
   countInTurnSessions: () => 0,
   getTaskActionInputState: () => mockState.invitationInput ?? ({ key: 'owner-input', ownerInput: mockState.invitationOwner, boundary: 'runtime-1' }),
   getTaskActionSession: () => mockState.invitationSession ?? undefined,
@@ -346,8 +350,12 @@ it.each(['claude-code', 'codex', 'pi'] as const)('runs background commands only 
     const started = await start("setTimeout(() => console.log('background-report-ok'), 4100)");
     expect(started).toMatchObject({ ok: true, job: { status: 'running', id: expect.any(String) } });
     await vi.waitFor(() => expect(enqueueSchedulerPrompt).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'task', clientId: 'bgcmd:' + started.job.id, text: expect.stringContaining('background-report-ok'),
+      sessionId: 'task', clientId: 'bgcmd:' + started.job.id, text: expect.stringContaining('状态：exit 0'),
     })), { timeout: 8_000 });
+    expect(vi.mocked(enqueueSchedulerPrompt).mock.calls[0][0].text).not.toContain('background-report-ok');
+    expect((await invoke('terminal_read', { id: started.job.id })).chunks).toEqual([
+      expect.objectContaining({ data: expect.stringContaining('background-report-ok') }),
+    ]);
     expect(enqueueSchedulerPrompt).toHaveBeenCalledTimes(1);
   } finally {
     mockState.invitationSession = null;
@@ -378,11 +386,13 @@ it('recovers only background reports without a durable receipt in the originatin
     await db.exec(`INSERT INTO messages VALUES
       ('1', 'task', 'tool_result', 'call', '{"deliveryId":"bgcmd:bg-inline"}', 1, NULL),
       ('2', 'task', 'user', 'bgcmd:bg-queued', 'queued', 2, NULL),
-      ('3', 'other', 'tool_result', 'other-call', 'bgcmd:bg-missing', 3, NULL)`);
+      ('3', 'other', 'tool_result', 'other-call', 'bgcmd:bg-missing', 3, NULL),
+      ('4', 'task', 'tool_result', 'read-call', '{"generation":"bg-read","exit":{"code":1},"chunks":[],"hasMore":false,"resetRequired":false,"deliveryId":"bgcmd:bg-read"}', 4, NULL),
+      ('5', 'task', 'message_tombstone', 'bgcmd:bg-merged', 'null', 5, 5)`);
     const dir = ownerScopedUserDataPath('background-commands');
     fs.mkdirSync(dir, { recursive: true });
     const stale = new Date(Date.now() - 60_000);
-    const receipts = ['bg-inline', 'bg-queued', 'bg-missing'].map(runId => {
+    const receipts = ['bg-inline', 'bg-queued', 'bg-read', 'bg-merged', 'bg-missing'].map(runId => {
       const logPath = path.join(dir, runId + '.log');
       const file = logPath + '.meta.json';
       fs.writeFileSync(file, JSON.stringify({ sessionId: 'task', runId, logPath, command: 'test', state: 'settled',

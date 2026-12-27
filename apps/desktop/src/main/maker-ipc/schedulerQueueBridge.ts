@@ -39,6 +39,7 @@ export interface QueuedRoutinePermissions {
 export interface SchedulerQueuedPromptRequest {
   sessionId: string;
   clientId?: string;
+  mergedDeliveryClientIds?: string[];
   explicitModelRoute?: boolean;
   inheritTargetPlanMode?: boolean;
   text: string;
@@ -87,6 +88,7 @@ interface SchedulerQueueBridgeDeps<Meta> {
   discardAcceptedCallback?(clientId: string): void;
   enqueue(req: {
     targetSessionId: string; message: string; persistedContent: string; clientId: string;
+    mergedDeliveryClientIds?: string[];
     inheritTargetPlanMode?: boolean; meta: NonNullable<Meta>; dbRow: SessionRowSnapshot;
     onQueuedPermissions?: SchedulerQueuedPromptRequest['onQueuedPermissions'];
     onAccepted: SchedulerQueuedPromptRequest['onAccepted'];
@@ -233,6 +235,7 @@ export function createSchedulerQueueBridge<Meta>(deps: SchedulerQueueBridgeDeps<
           targetSessionId: req.sessionId,
           message: req.text,
           persistedContent: req.persistedContent,
+          mergedDeliveryClientIds: req.mergedDeliveryClientIds,
           inheritTargetPlanMode: req.inheritTargetPlanMode,
           clientId,
           meta,

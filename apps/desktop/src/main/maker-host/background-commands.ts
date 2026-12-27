@@ -11,13 +11,13 @@ import {
 } from 'node:fs';
 import { readFile, readdir, rename, stat, truncate, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 
 import { spawnPosixScopedProcess } from '../scheduler-host/posix-scoped-process.js';
 import { spawnWindowsBackgroundProcess } from '../scheduler-host/windows-background-process.js';
 import { ownChildProcess, type ObservedProcess, type ProcessExit } from '../utils/process-observation.js';
 import { renameSyncWithRetry, stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { awaitingInlineResult, backgroundDeliveryId, watchInlineResult } from './backgroundCommandReceipts.js';
+import { createBackgroundReportQueue, type ReportDelivery } from './backgroundReportQueue.js';
 import {
   isShellDesktopInputCommand,
   SHELL_DESKTOP_INPUT_DENIAL_CODE,
@@ -34,6 +34,7 @@ const BACKGROUND_COMMAND_FLUSH_BUDGET_MS = 1_500;
 const TERMINATION_WAIT_MS = 5_000;
 export const BACKGROUND_COMMAND_LOG_CAP_BYTES = 5 * 1024 * 1024;
 const TAIL_CAP_BYTES = 64 * 1024;
+const LOG_READ_HINT = '，可用 terminal_read 读取。';
 const REPORT_RETRY_DELAY_MS = 60_000;
 const REPORT_RETRY_MAX_DELAY_MS = 300_000;
 const LOG_RETENTION_DAYS = 14;
@@ -81,6 +82,20 @@ type ObservedExit = CommandExit & { outputCapped: boolean };
 type LogSnapshot = { tail: string; logState: 'snapshot' | 'final' | 'capped' | 'unavailable' };
 type CompletedCommand = ObservedExit & LogSnapshot & { treeUnconfirmed: boolean; hostKilled: boolean };
 type CommandReport = { text: string; persistedContent: string };
+
+function recoveredReport(text: string, persistedContent: string, logPath: string): CommandReport {
+  const legacyTail = text.indexOf('\n日志尾部：\n---\n');
+  if (legacyTail >= 0) {
+    return {
+      text: text.slice(0, legacyTail) + '\n日志文件：' + logPath,
+      persistedContent: persistedContent.split(' · 末尾「', 1)[0],
+    };
+  }
+  return {
+    text: text.endsWith(LOG_READ_HINT) ? text.slice(0, -LOG_READ_HINT.length) + '：' + logPath : text,
+    persistedContent,
+  };
+}
 type CommandIdentity = { sessionId: string; runId: string; command: string };
 
 export type BackgroundCommandStartResult =
@@ -104,6 +119,7 @@ export type BackgroundCommandReportRequest = SchedulerQueuedPromptRequest & {
 };
 
 export interface BackgroundCommandServiceDeps {
+  reportDelivery?: ReportDelivery;
   enqueueReport: (
     req: BackgroundCommandReportRequest,
   ) => Promise<{ clientId: string } | { duplicate: true } | { retry: true }>;
@@ -122,6 +138,7 @@ export interface BackgroundCommandServiceDeps {
 }
 
 export function createBackgroundCommandService(deps: BackgroundCommandServiceDeps) {
+  const reports = deps.reportDelivery && createBackgroundReportQueue(deps.reportDelivery, deps.enqueueReport);
   const running = new Map<string, {
     runId: string;
     sessionId: string;
@@ -215,23 +232,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
             : input.logTruncated
               ? `输出超限（${exitStatus}）`
               : exitStatus;
-    const head = input.command.length > 160 ? `${input.command.slice(0, 160)}…` : input.command;
-    const { tail, logState } = input.log;
-    const lastLines = tail
-      .split(/[\r\n]+/)
-      .map((line) => stripVTControlCharacters(line).trim())
-      .filter(Boolean)
-      .slice(-2)
-      .map((line) => (line.length > 100 ? `${line.slice(0, 100)}…` : line));
-    const digest = lastLines.length ? `末尾「${lastLines.join('」「')}」` : '无输出';
+    const { logState } = input.log;
     const shortHead = input.command.length > 60 ? `${input.command.slice(0, 60)}…` : input.command;
-    const plainExit =
-      !input.exit.hostTerminated &&
-      !input.exit.spawnError &&
-      !input.exit.timedOut &&
-      !input.exit.hostKilled &&
-      !input.logTruncated &&
-      input.exit.code !== null;
     const releaseUnconfirmed = input.exit.hostTerminated || input.exit.treeUnconfirmed;
     const logLabel = logState === 'final' ? '完整日志'
       : logState === 'unavailable' ? '暂时无法读取日志'
@@ -241,25 +243,15 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     const title = input.exit.hostTerminated ? '后台命令观察中断'
       : releaseUnconfirmed && rootExited ? '后台命令根进程已退出'
       : releaseUnconfirmed ? '后台命令释放未确认' : '后台命令完成';
-    const intro = input.exit.hostTerminated
-      ? `〔${title}〕宿主退出/重启/崩溃，不再观察这条命令：它可能仍在运行、可能已完成、也可能已终止。不要凭空重跑；先核实副作用（读日志尾部、查进程或产物），确认已停止且未完成才重新启动。`
-      : input.exit.treeUnconfirmed
-        ? `〔${title}〕回报时宿主仍在监管进程树，释放时不再回报。使用产物前请核实其状态，避免重复执行。`
-        : `〔${title}〕这条消息由宿主在后台命令结束时自动发来，不是用户输入。`;
-    const text =
-      `${intro}\n` +
-      `运行 ID：${input.runId}\n命令：${head}\n状态：${status}\n耗时：${duration}\n` +
-      (tail.trim() ? `日志尾部：\n---\n${tail}\n---\n` : '') +
-      `${logLabel}：${input.logPath}\n` +
-      (releaseUnconfirmed ? '资源状态：进程树终止未确认。\n' : '') +
-      (input.logTruncated && !releaseUnconfirmed ? '已确认受管理的进程树终止。\n' : '') +
-      (plainExit
-        ? `exit ${input.exit.code} 仅表示根进程的退出结果，请结合日志和产物判断任务是否成功。\n`
-        : '') +
-      `请根据结果继续推进任务；不需要用户决策时向用户简短汇报即可。`;
+    const summary = `${title} · ${status}${releaseUnconfirmed ? ' · 资源释放未确认' : ''} · ${duration}`;
+    const detail = input.exit.hostTerminated
+      ? `命令：${shortHead}。先核实进程和产物，避免重复执行。日志：${input.logPath}`
+      : logLabel + LOG_READ_HINT;
     return {
-      text,
-      persistedContent: `${title} · ${status}${releaseUnconfirmed ? ' · 资源释放未确认' : ''} · ${duration} · ${digest} · ${shortHead}`,
+      text: `〔${title}〕运行 ID：${input.runId}，状态：${status}。\n` +
+        (releaseUnconfirmed ? '资源状态：进程树终止未确认。' : '') +
+        (input.logTruncated && !releaseUnconfirmed ? '已确认受管理的进程树终止。' : '') + detail,
+      persistedContent: `${summary} · ${shortHead}`,
     };
   }
 
@@ -272,7 +264,8 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
   }
 
   function enqueueReport(identity: CommandIdentity, report: CommandReport, persisted: () => void, discarded?: () => void, assertDispatchCurrent?: () => void) {
-    return deps.enqueueReport({
+    const submit = reports && assertDispatchCurrent ? reports.retain : deps.enqueueReport;
+    return submit({
       sessionId: identity.sessionId,
       clientId: backgroundDeliveryId(identity.runId),
       ...report,
@@ -292,8 +285,14 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     snapshotBackfilled?: boolean;
   }): Promise<void> {
     let attempts = 0;
+    const clientId = backgroundDeliveryId(params.runId);
+    const stopWatching = watchInlineResult(params.sessionId, clientId, () => {
+      reports?.consume(params.sessionId, clientId);
+      releaseReceipt();
+    });
     let metaTouch: NodeJS.Timeout | undefined;
     const stopMetaTouch = (): void => {
+      stopWatching();
       if (metaTouch) clearInterval(metaTouch);
       metaTouch = undefined;
       activeDeliveryTouches.delete(stopMetaTouch);
@@ -498,7 +497,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       | { text: string; persistedContent: string }
       | undefined =
       meta.state === 'settled' && meta.report?.text && meta.report?.persistedContent
-        ? { text: meta.report.text, persistedContent: meta.report.persistedContent }
+        ? recoveredReport(meta.report.text, meta.report.persistedContent, meta.logPath)
         : undefined;
     const observationReport = preset ?? interruptedReport(meta.runId, meta.command, meta.logPath, durationMs);
     const staging = `${full}.reconcile.tmp`;
@@ -932,6 +931,7 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     dispose(): Promise<void> {
       if (disposal) return disposal;
       disposed = true;
+      reports?.close();
       if (orphanPoll) clearInterval(orphanPoll);
       for (const stop of [...activeDeliveryTouches]) stop();
       const draining = [...running.values()].map(entry => {

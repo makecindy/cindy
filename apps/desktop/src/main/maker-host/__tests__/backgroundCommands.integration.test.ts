@@ -80,7 +80,7 @@ function firstReport(capture: ReturnType<typeof vi.fn>) {
   };
 }
 
-it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler origin', async () => {
+it('命令退出后只回报一次退出状态和日志读取方式，保留 scheduler origin', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const result = await service.start({
@@ -96,11 +96,11 @@ it('命令退出后回注一次完成报告:退出码、日志尾部、scheduler
   const report = firstReport(capture);
   expect(report.sessionId).toBe('sess-1');
   expect(report.text).toContain('状态：exit 3');
-  expect(report.text).toContain('gate-output-line');
-  expect(report.text).toContain('完整日志：');
+  expect(report.text).not.toContain('gate-output-line');
+  expect(report.text).toContain('terminal_read');
   expect(report.persistedContent).toContain('后台命令完成');
   expect(report.persistedContent).toContain('exit 3');
-  expect(report.persistedContent).toContain('末尾「gate-output-line」「gate-tail-line」');
+  expect(report.persistedContent).not.toContain('末尾「');
   expect(report.persistedContent).not.toContain('\u001b');
   expect(report.origin).toMatchObject({ kind: 'scheduler', scheduleName: '后台命令' });
   expect(report.origin.scheduleId).toMatch(/^bgcmd:bg-/);
@@ -196,7 +196,7 @@ it('暂停队列时退出：遗言没进队列就不删 meta，留给下次启�
   expect(report.persistedContent).toBe(stored.persistedContent);
   expect(report.text).toBe(stored.text);
   expect(report.text).toContain('宿主请求终止');
-  expect(report.text).toMatch(/完整日志：|日志快照|暂时无法读取日志/);
+  expect(report.text).toMatch(/完整日志|日志快照|暂时无法读取日志/);
   expect(report.text).not.toContain('观察中断');
   await vi.waitFor(() => expect(access(metaPath)).rejects.toThrow(), { timeout: 5_000 });
   await revived.dispose();
@@ -225,7 +225,8 @@ it('preserves natural completion when a concurrent shutdown handoff fails', asyn
     await vi.waitFor(() => {
       const report = readSettledReport(metaPath);
       expect(report.text).toContain('exit 7');
-      expect(report.text).toContain('observed-tail');
+      expect(report.text).not.toContain('observed-tail');
+      expect(readFileSync(started.logPath, 'utf8')).toContain('observed-tail');
     }, { timeout: 10_000 });
     expect(capture).toHaveBeenCalledTimes(1);
     rejectHandoff(new Error('queue unavailable'));
@@ -270,7 +271,8 @@ it('投递责任凭证：settle 定格报告进 meta，队列受理后才删；�
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   const settled = readSettledReport(metaPath);
   expect(settled.text).toContain('exit 7');
-  expect(settled.text).toContain('ledger-tail-line');
+  expect(settled.text).not.toContain('ledger-tail-line');
+  expect(await readFile(started.logPath, 'utf8')).toContain('ledger-tail-line');
   const pendingRelease = settled.text.includes('资源状态：进程树终止未确认');
   expect(settled.persistedContent).toContain(pendingRelease ? '后台命令根进程已退出' : '后台命令完成');
   expect(settled.text).toContain(pendingRelease ? '日志快照' : '完整日志');
@@ -402,7 +404,8 @@ it('受理宽限窗：窗口内退出的命令结果同步返回，不再回注�
   notePersistedJobResult({ sessionId: 'other', role: 'tool_result', content });
   notePersistedJobResult({ sessionId: 'sess-grace', role: 'user', content });
   notePersistedJobResult({ sessionId: 'sess-grace', role: 'tool_result', content: 'echo ' + failed.deliveryId });
-  expect(readSettledReport(failed.logPath + '.meta.json').text).toContain('grace-out');
+  expect(readSettledReport(failed.logPath + '.meta.json').text).not.toContain('grace-out');
+  expect(await readFile(failed.logPath, 'utf8')).toContain('grace-out');
   notePersistedJobResult({ sessionId: 'sess-grace', role: 'tool_result', content: { text: content } });
   failed.deferInline?.();
   await vi.waitFor(() => expect(access(`${failed.logPath}.meta.json`)).rejects.toThrow(), {
@@ -427,7 +430,7 @@ it('returns responsibility to the queue once when inline delivery is cancelled',
     result.deferInline?.();
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1));
     expect(capture.mock.calls[0][0]).toMatchObject({
-      clientId: result.deliveryId, text: expect.stringContaining('inline-aborted'),
+      clientId: result.deliveryId, text: expect.stringContaining(result.runId),
     });
     await vi.waitFor(() => expect(access(result.logPath + '.meta.json')).rejects.toThrow());
   } finally {
@@ -508,7 +511,7 @@ it('根进程退出时立即回报，后代仍占名额，释放和关闭时不�
   try {
     await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 10_000 });
     const report = firstReport(capture);
-    expect(report.text).toContain('root-ready');
+    expect(report.text).not.toContain('root-ready');
     expect(report.text).toContain('状态：exit 0');
     expect(report.text).toContain('日志快照');
     expect(report.text).not.toContain('完整日志');
@@ -782,7 +785,7 @@ it('超上限的输出:体量巡检杀树,文件有界,报告标记超限(fd 直
   expect(info.size).toBeLessThan(BACKGROUND_COMMAND_LOG_CAP_BYTES * 5);
 });
 
-it('长输出命令:报告尾部取自文件末尾,结论行不丢(fd 直写后无内存尾部)', async () => {
+it('长输出保留在日志文件中，回报仅提供状态和读取方式', async () => {
   const capture = vi.fn();
   const service = buildService(capture, logDir);
   const result = await service.start({
@@ -794,8 +797,13 @@ it('长输出命令:报告尾部取自文件末尾,结论行不丢(fd 直写后�
 
   await vi.waitFor(() => expect(capture).toHaveBeenCalledTimes(1), { timeout: 30_000 });
   const report = firstReport(capture);
-  expect(report.text).toContain('final-tail-line');
-  expect(report.text).toContain('line-10000');
+  if (!result.ok) throw new Error('start should succeed');
+  const log = await readFile(result.logPath, 'utf8');
+  expect(log).toContain('final-tail-line');
+  expect(log).toContain('line-10000');
+  expect(report.text).toContain('terminal_read');
+  expect(report.text).not.toContain('final-tail-line');
+  expect(report.text).not.toContain('line-10000');
   expect(report.text).not.toContain('line-00001');
 });
 

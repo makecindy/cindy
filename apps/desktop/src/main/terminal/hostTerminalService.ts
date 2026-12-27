@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WebContents } from 'electron';
 import type { BackgroundCommandService, BackgroundJob } from '../maker-host/background-commands.js';
+import { backgroundDeliveryId } from '../maker-host/backgroundCommandReceipts.js';
 import { PtyManager, type CreateOptions, type DataPayload, type ExitPayload, type PtyEventSink, type PtyOwner, type PtySnapshot } from './ptyManager.js';
 import type { PtySpawnFn } from './ptyFactory.js';
 
@@ -61,6 +62,7 @@ function readJob(job: BackgroundJob, cursor: number, generation?: string) {
     const data = buffer.toString('utf8', 0, end);
     const next = start + end;
     return { generation: job.id, resetRequired, cursor: next, hasMore: next < size,
+      ...(job.exit && !resetRequired && next === size ? { deliveryId: backgroundDeliveryId(job.id) } : {}),
       chunks: data ? [{ sequence: next, data }] : [], exit: job.exit, released: !job.stop };
   } finally {
     closeSync(fd);

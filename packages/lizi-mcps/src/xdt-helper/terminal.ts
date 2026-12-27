@@ -20,7 +20,7 @@ export function registerTerminalTools(registry: XdtHelperToolRegistry, callbacks
       spawnError?: string; hostKilled: boolean; treeUnconfirmed: boolean;
     } | null };
     const exit = job.exit;
-    if (!exit) return okPayload({ ...result, note: '作业结束后自动回报原任务。可以结束本轮，无需轮询。' });
+    if (!exit) return okPayload({ ...result, note: '可以结束本轮，无需轮询。任务空闲时会合并回报未读取的作业结果。' });
     const release = exit.treeUnconfirmed ? '宿主仍在确认进程树释放，日志是当前快照。' : '';
     if (exit.spawnError) return errorPayload('SPAWN_FAILED', '程序启动失败。' + release, result);
     if (exit.timedOut) return errorPayload('COMMAND_TIMED_OUT', '后台作业超时，请先核实执行结果。' + release, result);
@@ -63,7 +63,7 @@ export function registerTerminalTools(registry: XdtHelperToolRegistry, callbacks
     timeoutMs: z.number().int().min(1000).max(86_400_000).optional().describe('后台作业执行时限（毫秒），默认 24 小时。'),
   } : {};
   const jobHint = callbacks.supportsJobs
-    ? '后台执行构建、测试或门禁请用 mode="job"。后台命令由宿主管理，3 秒内退出直接返回结果，否则返回后台作业 id，继续在后台运行，退出后自动回报原任务一次，无需轮询。'
+    ? '后台执行构建、测试或门禁请用 mode="job"。后台命令由宿主管理，3 秒内退出直接返回结果，否则返回后台作业 id，继续在后台运行。任务空闲时合并回报未读取的结果，无需轮询。'
     : '';
   register('terminal_start', jobHint + '在运行工具的本机启动宿主管理的交互终端或程序，返回作业 id；输出用 terminal_read。程序的 command 与 args 直接传给进程，不做 shell 拼接。省略 program 为交互 shell；命令字符串请显式指定 shell 程序及其 -c 参数。作业不随本次读取结束，断开后可按 id 续读。本工具不在 SSH 工作区对应的本机代跑远程命令。', {
     ...jobOptions,

@@ -8,9 +8,37 @@ export function awaitingInlineResult(runId: string): boolean {
   return pending.has(backgroundDeliveryId(runId));
 }
 
-export function inlineDeliveryId(content: unknown): string | undefined {
-  const text = typeof content === 'string' ? content : JSON.stringify(content);
-  return text?.match(/"deliveryId\\*"\s*:\s*\\*"(bgcmd:bg-[a-z0-9-]+)\\*"/)?.[1];
+export function inlineDeliveryId(content: unknown, depth = 0): string | undefined {
+  if (depth > 8) return;
+  if (typeof content === 'string') {
+    if (!content.includes('bgcmd:bg-')) return;
+    try {
+      return inlineDeliveryId(JSON.parse(content), depth + 1);
+    } catch {
+      return;
+    }
+  }
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const id = inlineDeliveryId(block, depth + 1);
+      if (id) return id;
+    }
+    return;
+  }
+  if (!content || typeof content !== 'object') return;
+  const value = content as Record<string, unknown>;
+  const id = value.deliveryId;
+  if (typeof id === 'string' && /^bgcmd:bg-[a-z0-9-]+$/.test(id)) {
+    if ('chunks' in value || ('generation' in value && !('id' in value))) {
+      if (!value.exit || value.hasMore !== false || value.resetRequired !== false ||
+          id !== backgroundDeliveryId(String(value.generation))) return;
+    }
+    return id;
+  }
+  for (const field of ['job', 'data', 'content', 'text', 'result']) {
+    const receipt = inlineDeliveryId(value[field], depth + 1);
+    if (receipt) return receipt;
+  }
 }
 
 export function watchInlineResult(sessionId: string, deliveryId: string, confirm: () => void) {

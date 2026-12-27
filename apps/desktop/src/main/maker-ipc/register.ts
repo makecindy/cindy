@@ -21022,6 +21022,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function enqueueSendToSessionMessage(params: {
+    mergedDeliveryClientIds?: string[];
     handoffFirstInput?: true;
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
@@ -21058,6 +21059,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const inputOwner = getCurrentDbClientSnapshot();
     await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     const queued = await buildSessionControlInputItem(params);
+    if (params.mergedDeliveryClientIds?.length) queued.mergedDeliveryClientIds = params.mergedDeliveryClientIds;
     const enqueuedPermissions = {
       permissionMode: queued.createOpts.permissionMode,
       planMode: queued.createOpts.planMode,

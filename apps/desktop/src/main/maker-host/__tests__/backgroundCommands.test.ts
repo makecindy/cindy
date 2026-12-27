@@ -72,6 +72,31 @@ it.each([false, true])('rechecks the durable receipt before recovering a result 
 });
 
 
+it.each([
+  '状态：exit 7。完整日志，可用 terminal_read 读取。',
+  '状态：exit 7\n日志尾部：\n---\nold-output\n---\n完整日志：previous-path',
+])('重启补投使用日志文件路径，不注入新旧格式中的日志内容 (%#)', async text => {
+  const logPath = path.join(logDir, 'bg-recovered.log');
+  const file = logPath + '.meta.json';
+  await writeFile(file, JSON.stringify({
+    sessionId: 'recovered', runId: 'bg-recovered', logPath, command: 'test', state: 'settled',
+    report: { text, persistedContent: 'exit 7 · 末尾「old-output」' },
+  }));
+  const stale = new Date(Date.now() - 60_000);
+  await utimes(file, stale, stale);
+  const capture = vi.fn();
+  const service = buildService(capture, logDir);
+  try {
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+    const report = capture.mock.calls[0][0];
+    expect(report.text).toContain('exit 7');
+    expect(report.text).toContain(logPath);
+    expect(report.text).not.toMatch(/old-output|terminal_read/);
+  } finally {
+    await service.dispose();
+  }
+});
+
 it('对账的新鲜记录延后复查：活写者 mtime 前进=跳过，死残留=接管补投', async () => {
   const liveLog = path.join(logDir, 'bg-freshlive.log');
   const liveMeta = `${liveLog}.meta.json`;

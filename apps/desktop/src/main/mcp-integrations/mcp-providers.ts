@@ -203,6 +203,10 @@ import {
   requestPhoneDiagnosticLogs,
   enqueueSchedulerPrompt,
   awaitSchedulerQueueSnapshotPersistence,
+  ensureGoalInputReady,
+  isGoalInputBlocked,
+  isSessionTurnPendingCompletion,
+  onSessionDispatchIdle,
 } from '../maker-ipc/register.js';
 import { onQuit } from '../lifecycle.js';
 import { createBackgroundCommandService, type BackgroundCommandService } from '../maker-host/background-commands.js';
@@ -428,6 +432,11 @@ function getBackgroundCommandService(): BackgroundCommandService {
       }
     };
     backgroundCommandService = createBackgroundCommandService({
+      reportDelivery: {
+        ready: ensureGoalInputReady,
+        busy: sessionId => isSessionInTurn(sessionId) || isSessionTurnPendingCompletion(sessionId) || isGoalInputBlocked(sessionId),
+        onIdle: onSessionDispatchIdle,
+      },
       resolveLogDir: () => logDir,
       windowsProcessJobAddon: process.platform === 'win32' ? (app.isPackaged
         ? pathJoin(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')

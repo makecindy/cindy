@@ -164,7 +164,8 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
     expect(report.origin).toMatchObject({ kind: 'scheduler', scheduleId: `bgcmd:${started.runId}` });
     expect(report.text).toContain('后台命令观察中断');
     expect(report.text).toContain('进程树终止未确认');
-    expect(report.text).toContain('before-host-crash');
+    expect(report.text).not.toContain('before-host-crash');
+    expect(report.text).toContain(started.logPath);
     expect(report.text).not.toContain('完整日志：');
     expect(report.persistedContent).toContain('资源释放未确认');
     expect(pids.filter(processAlive)).toEqual([]);

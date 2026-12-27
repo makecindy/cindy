@@ -8,6 +8,10 @@ Local tasks discover `terminal_start` through the `terminal` category of `cindy_
 
 The host waits up to three seconds for a terminal result. This budget is independent of the execution deadline. A synchronous decision assigns the result to the current tool call or to the task queue. A completed call includes the exit status and log tail, including on failure. A pending call returns a running job ID and defers delivery. The caller can finish its turn without polling.
 
+While a task is busy, the desktop retains each completed job's result outside the conversation queue. Once the task can accept input, it sends one summary for the outstanding results in that task. Each job keeps its own delivery ID across batching and recovery. The summary includes exit and release status. Use `terminal_read` for output. After restart, a recovered summary points to the log file.
+
+A `terminal_read` response includes the delivery ID when the root process has exited, the read reaches the current end of the log and the cursor needs no reset. Persisting this tool result in the originating task removes that job from the pending summary. Partial reads, cursor resets and reads of a running process leave the notification pending. If every result has been acknowledged, the task stays idle.
+
 The stable delivery ID is `bgcmd:<runId>`. The desktop retains the terminal receipt until the tool result is persisted for that task or the task queue confirms durable acceptance. Cancellation before acknowledgement returns responsibility to the queue. On startup the host checks persisted tool results and input delivery receipts before replay. These records establish delivery to Cindy. They cannot establish whether a model consumed a response before a crash.
 
 ## Process ownership
