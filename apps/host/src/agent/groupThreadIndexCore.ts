@@ -394,13 +394,13 @@ export function createHostThreadIndex(ports: {
       const unreadMention = unread.mentioned && s.mentionReadIds?.length
         ? mentions.find(m => m.threadRootId === rootId && BigInt(m.seq) > (reads.get(rootId) ?? 0n) && !s.mentionReadIds?.includes(m.id))
         : undefined;
-      const m0 = unreadMention ?? mentions[0], m0View = m0 ? input.view(m0) : null;
+      const m0 = unreadMention ?? mentions[0], m0View = m0 ? input.view(m0, ownerMembers) : null;
       const liveMention = m0 && m0View ? { messageId: m0.id, authorName: m0View.authorName, text: threadPreviewText(m0) || mediaNames(m0), createdAt: m0View.createdAt } : null;
       const cachedMentionStale = !!cached?.summary.lastMention && (knownById.has(cached.summary.lastMention.messageId)
         || (unread.mentioned && s.mentionReadIds?.includes(cached.summary.lastMention.messageId)));
       const lastMention = canMerge && cached.summary.lastMention && !cachedMentionStale && (!liveMention || cached.summary.lastMention.createdAt > liveMention.createdAt)
         ? cached.summary.lastMention : liveMention;
-      const liveResponders = dedupTake(replies, r => r.authorId, 3).map(r => { const v = input.view(r); return { id: r.id, authorBotId: v.authorBotId, authorName: v.authorName }; });
+      const liveResponders = dedupTake(replies, r => r.authorId, 3).map(r => { const v = input.view(r, ownerMembers); return { id: r.id, authorBotId: v.authorBotId, authorName: v.authorName }; });
       const responders = canMerge && cached.summary.responders?.length
         ? dedupTake([...liveResponders, ...[...cached.summary.responders].reverse()], r => r.authorBotId ?? r.authorName, 3).reverse()
         : [...liveResponders].reverse();

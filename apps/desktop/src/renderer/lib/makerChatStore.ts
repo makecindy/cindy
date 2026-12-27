@@ -16,6 +16,7 @@ import {
   hasUnpausedQueuedInput,
   resolveWorkdirBlockedQueueHeadClientId,
 } from '@/features/cc-agent/lib/queuedInputStatus';
+import { releaseRejectedLeadInputRequirement } from '@/features/cc-agent/deferredUiAssignment';
 import { isVoiceCallTaskMessage } from '../../shared/voiceConversation';
 import { isMemberTokenLimitPaused } from '../../shared/providerShareBudget';
 import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
@@ -474,14 +475,20 @@ export function decodeRemoteErrorMessage(msg: string): string {
     : msg;
 }
 
+function remoteInputRefusalForError(error: unknown) {
+  const ipcError = extractIpcError(error);
+  const message = ipcError
+    ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
+    : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
+  return remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+}
+
 function maintenanceInputRefused(error: unknown): boolean {
-  const ipc = extractIpcError(error);
-  if (!ipc) return false;
-  const prefix = `[${ipc.code}]`;
-  return remoteInputRefusal(ipc.message.startsWith(prefix) ? ipc.message : `${prefix} ${ipc.message}`) === 'maintenanceRetry';
+  return remoteInputRefusalForError(error) === 'maintenanceRetry';
 }
 
 export function remoteErrorMessageForBanner(error: unknown): string {
+  if (isAnnotationBurnInError(error)) return i18n.t('chat.media.annotateBurnFailedNotSent');
   const msg = error instanceof Error ? error.message : String(error);
   if (extractIpcError(error)?.code === 'ATTACHMENT_SOURCE_UNAVAILABLE') return msg;
   if (maintenanceInputRefused(error)) return i18n.t('newChat.remoteOutbox.maintenanceRetry');
@@ -958,6 +965,7 @@ interface RemoteOptimisticSendRecord {
   localDelivery?: RemoteQueueDelivery;
   retrySafe?: boolean;
   autoRecheckUntil?: number;
+  autoCheckDelivery?: RemoteQueueDelivery;
   needsDeliveryProof?: boolean;
   retryProofCurrent?: () => boolean;
   receiptEpoch?: number;
@@ -972,6 +980,7 @@ interface RemoteOptimisticSendRecord {
   onRemoteCleared?: SendMessageOpts['onRemoteCleared'];
   onRemoteInputRejected?: SendMessageOpts['onRemoteInputRejected'];
   onRemoteOptimisticFailure?: SendMessageOpts['onRemoteOptimisticFailure'];
+  recoveryFiles?: readonly AttachedFile[];
   attachmentUrls: string[];
   onMaterializationReady?: (queued: QueuedMessage) => void;
   composerResolvedOptimistically: boolean;
@@ -1517,6 +1526,7 @@ function registerRemoteOptimisticSend(
     onRemoteCleared: opts?.onRemoteCleared,
     onRemoteInputRejected: opts?.onRemoteInputRejected,
     onRemoteOptimisticFailure: opts?.onRemoteOptimisticFailure,
+    recoveryFiles: recoveryFiles ? [...recoveryFiles] : queued.chatMessage.retryFiles,
     attachmentUrls: [
       ...new Set([
         ...collectRemoteOptimisticAttachmentUrls(queued.files),
@@ -1556,6 +1566,9 @@ function registerRemoteOptimisticSend(
         permissionModeAtSend: queued.permissionMode,
         ...(typeof queued.createOpts.planMode === 'boolean'
           ? { planModeAtSend: queued.createOpts.planMode }
+          : {}),
+        ...(opts?.annotationBurnFailure === 'abort'
+          ? { annotationBurnFailure: 'abort' as const }
           : {}),
       },
     });
@@ -12302,6 +12315,8 @@ function remoteQueueEntry(record: RemoteOptimisticSendRecord, waiting = false): 
 function showRemoteQueueDelivery(
   sessionId: string, record: RemoteOptimisticSendRecord, delivery?: RemoteQueueDelivery,
 ): void {
+  record.autoCheckDelivery = delivery?.checking && record.autoRecheckUntil !== undefined
+    ? record.localDelivery : undefined;
   record.localDelivery = delivery;
   const clientId = record.queued.clientId;
   setState(sessionId, (state) => {
@@ -12320,7 +12335,7 @@ function invalidateRemoteQueueConfirmations(deviceId?: string): void {
       if (deviceId && record.deviceId !== deviceId) continue;
       record.receiptEpoch = (record.receiptEpoch ?? 0) + 1;
       if (record.localDelivery?.checking && !record.accepted && isRemoteOptimisticSendRegistered(sessionId, record)) {
-        showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+        showRemoteQueueDelivery(sessionId, record, record.autoCheckDelivery ?? { state: 'unconfirmed' });
       }
     }
   }
@@ -12482,8 +12497,9 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
   if (!record || !delivery || delivery.checking || record.dispatching || record.accepted
       || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   const deadline = record.autoRecheckUntil;
-  record.autoRecheckUntil = undefined;
+  if (!automatic) record.autoRecheckUntil = undefined;
   if (delivery.state === 'failed' && !record.needsDeliveryProof) {
+    record.autoRecheckUntil = undefined;
     showRemoteQueueDelivery(sessionId, record);
     await pumpRemoteOptimisticSends(sessionId);
     return;
@@ -12495,9 +12511,16 @@ async function retryRemotePendingMessage(sessionId: string, clientId: string, au
     .catch(() => 'unknown' as const);
   if (record.localDelivery !== checking || !isRemoteOptimisticSendRegistered(sessionId, record) || record.accepted) return;
   if (!confirmation.isCurrent() || (evidence !== 'missing' && evidence !== 'retry-safe')) {
-    showRemoteQueueDelivery(sessionId, record, { state: 'unconfirmed' });
+    if (automatic && deadline !== undefined && Date.now() <= deadline && evidence !== 'occupied') {
+      record.autoRecheckUntil = deadline;
+      scheduleRemoteOptimisticRetry(sessionId, record);
+    } else {
+      record.autoRecheckUntil = undefined;
+    }
+    showRemoteQueueDelivery(sessionId, record, record.autoCheckDelivery ?? { state: 'unconfirmed' });
     return;
   }
+  record.autoRecheckUntil = undefined;
   if (automatic && (!record.retrySafe || !deadline || Date.now() > deadline)) {
     showRemoteQueueDelivery(sessionId, record, { state: 'failed' });
     return;
@@ -12514,7 +12537,8 @@ function discardRemotePendingMessage(
   blockedCompanionDeviceId?: string,
 ): void {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
-  if (!record || record.localDelivery !== delivery || delivery.checking || record.dispatching
+  if (!record || (record.localDelivery !== delivery && record.autoCheckDelivery !== delivery)
+      || delivery.checking || record.dispatching
       || record.accepted || !isRemoteOptimisticSendRegistered(sessionId, record)) return;
   if (blockedCompanionDeviceId !== undefined && (blockedCompanionDeviceId !== record.deviceId
     || !record.needsDeliveryProof || !remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, record.deviceId, clientId))) return;
@@ -12614,11 +12638,7 @@ async function dispatchRemoteOptimisticSend(
       if (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED' && !record.needsDeliveryProof) {
         return { kind: 'failed', error };
       }
-      const ipcError = extractIpcError(error);
-      const message = ipcError
-        ? ipcError.message.startsWith(`[${ipcError.code}]`) ? ipcError.message : `[${ipcError.code}] ${ipcError.message}`
-        : formatRemoteError(error).replace(/^Error invoking remote method .*?: Error: /, '');
-      const refusal = remoteInputRefusal(message.replace(/^\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\]/, '[CHANNEL_NOT_ALLOWED]'));
+      const refusal = remoteInputRefusalForError(error);
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
@@ -12740,12 +12760,23 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (record?.onRemoteInputRejected && !record.accepted && !record.needsDeliveryProof
     && isDataOwnerGenerationCurrent(record.dataOwner)
-    && extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED') {
+    && (extractIpcError(error)?.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED'
+      || isAnnotationBurnInError(error)
+      || maintenanceInputRefused(error))) {
     record.onRemoteInputRejected();
   }
   if (record?.composerResolvedOptimistically && isDataOwnerGenerationCurrent(record.dataOwner)) {
     try {
-      record.onRemoteOptimisticFailure?.(clientId, error);
+      const onFailure =
+        record.onRemoteOptimisticFailure ??
+        (isAnnotationBurnInError(error)
+          ? createRecoveredRemoteOptimisticFailureHandler(
+              sessionId,
+              record.queued.text,
+              record.recoveryFiles ?? record.queued.chatMessage.retryFiles,
+            )
+          : undefined);
+      onFailure?.(clientId, error);
     } catch (restoreError) {
       log.warn('remote optimistic composer restore failed:', restoreError);
     }
@@ -12859,6 +12890,9 @@ export function createRecoveredRemoteOptimisticFailureHandler(
   content: string,
   files: readonly AttachedFile[] | undefined,
   onAfterRestore?: () => void,
+  options?: {
+    builtInSkillIntent?: composerDraftStore.RemoteOptimisticDraftFragment['builtInSkillIntent'];
+  },
 ): (clientId: string, error?: unknown) => void {
   return (clientId: string, error?: unknown) => {
     if (
@@ -12872,7 +12906,8 @@ export function createRecoveredRemoteOptimisticFailureHandler(
         ? composerDraftStore.plainTextToTiptapDoc(content)
         : null;
     const attachments = files ? [...files] : [];
-    if (text || attachments.length > 0) {
+    const builtInSkillIntent = options?.builtInSkillIntent;
+    if (text || attachments.length > 0 || builtInSkillIntent) {
       if (typeof composerDraftStore.flushDraft === 'function') {
         composerDraftStore.flushDraft(sessionId);
       }
@@ -12880,12 +12915,14 @@ export function createRecoveredRemoteOptimisticFailureHandler(
         composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
           clientId,
           text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
           attachments,
           browserComments: [],
         });
       } else {
         composerDraftStore.saveDraft(sessionId, {
           text,
+          ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
           attachments,
           browserComments: [],
         });
@@ -12965,7 +13002,10 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     dataOwner,
     nextRemoteOptimisticRecoverySequence++,
     record.expectedClearBoundaryMs,
-    { onRemoteOptimisticFailure: onRecoveredFailure },
+    {
+      onRemoteOptimisticFailure: onRecoveredFailure,
+      onRemoteInputRejected: () => releaseRejectedLeadInputRequirement(sessionId, record.clientId),
+    },
     files,
     needsMaterialize,
     true,
@@ -13003,6 +13043,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     let fellBack = false;
     void materializeAnnotatedAttachmentsForSend(files, sessionId, {
       stripAnnotationMeta,
+      burnFailure: record.queued.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
       onFallback: () => {
         fellBack = true;
       },
@@ -13029,14 +13070,24 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
         if (handedOff && fellBack) notifyAnnotationBurnFallback();
       })
       .catch((error) => {
-        const active = remoteOptimisticSendRecords(sessionId)?.get(queued.clientId);
-        if (active?.materializationPending) {
-          settleRemoteOptimisticFailure(sessionId, queued.clientId, error);
-        }
+        failRemoteOptimisticMaterialization(sessionId, queued.clientId, error);
       });
     return;
   }
   pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+}
+
+function failRemoteOptimisticMaterialization(
+  sessionId: string,
+  clientId: string,
+  error: unknown,
+): void {
+  const active = remoteOptimisticSendRecords(sessionId)?.get(clientId);
+  if (!active?.materializationPending) return;
+  settleRemoteOptimisticFailure(sessionId, clientId, error);
+  if (remoteOptimisticSendRecords(sessionId)?.size) {
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+  }
 }
 
 function runAgentDispatchProjectionOperation(
@@ -16079,6 +16130,7 @@ function runLocalAnnotatedSend(
   files: AttachedFile[] | undefined,
   burnFailure: 'abort' | undefined,
   dispatch: (prepared: AttachedFile[] | undefined) => Promise<boolean>,
+  onRejected?: () => void,
 ): Promise<boolean> {
   let fellBack = false;
   return runRemoteOptimisticMaterialization(
@@ -16098,6 +16150,7 @@ function runLocalAnnotatedSend(
   ).catch((error: unknown) => {
     if (!isAnnotationBurnInError(error)) throw error;
     toast.error(i18n.t('chat.media.annotateBurnFailedNotSent'));
+    onRejected?.();
     return false;
   });
 }
@@ -16200,6 +16253,7 @@ function sendMessage(
             let fellBack = false;
             void materializeAnnotatedAttachmentsForSend(files, sessionId, {
               stripAnnotationMeta,
+              burnFailure: opts?.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
               onFallback: () => {
                 fellBack = true;
               },
@@ -16227,10 +16281,7 @@ function sendMessage(
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
               .catch((error) => {
-                const record = remoteOptimisticSendRecords(sessionId)?.get(identity.clientId);
-                if (record?.materializationPending) {
-                  settleRemoteOptimisticFailure(sessionId, identity.clientId, error);
-                }
+                failRemoteOptimisticMaterialization(sessionId, identity.clientId, error);
               });
           },
           () => undefined,
@@ -16257,6 +16308,7 @@ function sendMessage(
             files,
             opts?.firstMessageIdentity,
           ),
+        opts?.onLocalInputRejected,
       );
     },
   ).then(
@@ -16395,9 +16447,21 @@ async function sendMessageCore(
 
   _disposedLiveErrorIntents.delete(sessionId);
 
-  if (queued.createOpts.planMode === true) {
+  const planModeRevAtSend =
+    queued.createOpts.planMode === true ? getOrCreateState(sessionId).planModeRev : undefined;
+  const clearOneShotPlanMode = () => {
+    if (queued.createOpts.planMode !== true) return;
+    if (
+      planModeRevAtSend !== undefined &&
+      getOrCreateState(sessionId).planModeRev !== planModeRevAtSend
+    ) {
+      return;
+    }
     void setPlanMode(sessionId, false).catch(() => {
     });
+  };
+  if (!(materializationPending && remoteRecord)) {
+    clearOneShotPlanMode();
   }
 
   touchSessionUserSend(sessionId, workingDir, wasFirst, queued.clientId);
@@ -16420,7 +16484,10 @@ async function sendMessageCore(
   const deferImageAutoTitle = !deviceLinkRemote && queued.createOpts.agentKind === 'codex' &&
     queued.files?.some((file) => getAgentInputAttachmentBlockType(file.category, file.ext) === 'image');
   if (materializationPending && remoteRecord) {
-    remoteRecord.onMaterializationReady = commitAutoTitle;
+    remoteRecord.onMaterializationReady = (materializedQueued) => {
+      clearOneShotPlanMode();
+      commitAutoTitle(materializedQueued);
+    };
   } else if (!deferImageAutoTitle) {
     commitAutoTitle();
   }
@@ -16634,6 +16701,7 @@ function steerMessage(
             let fellBack = false;
             void materializeAnnotatedAttachmentsForSend(files, sessionId, {
               stripAnnotationMeta,
+              burnFailure: opts?.annotationBurnFailure === 'abort' ? 'abort' : 'fallback',
               onFallback: () => {
                 fellBack = true;
               },
@@ -16661,10 +16729,7 @@ function steerMessage(
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
               .catch((error) => {
-                const record = remoteOptimisticSendRecords(sessionId)?.get(identity.clientId);
-                if (record?.materializationPending) {
-                  settleRemoteOptimisticFailure(sessionId, identity.clientId, error);
-                }
+                failRemoteOptimisticMaterialization(sessionId, identity.clientId, error);
               });
           },
           () => undefined,
@@ -16715,6 +16780,7 @@ async function steerMessageCore(
     beforeEnqueue?: () => Promise<boolean>;
     onInputCreated?: (clientId: string) => void;
     onRemoteOptimisticFailure?: (clientId: string, error?: unknown) => void;
+    annotationBurnFailure?: 'abort';
   },
   clearGenerationAtStart = 0,
   imageOwner: DataOwnerGeneration = getDataOwnerGeneration(),
