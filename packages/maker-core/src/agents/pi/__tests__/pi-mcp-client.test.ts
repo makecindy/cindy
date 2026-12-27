@@ -607,28 +607,31 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
-  it('marks an expired session for recovery while leaving authentication failures alone', async () => {
-    let status = 200;
+  it.each([404, 410])('marks an expired session for recovery on HTTP %i while leaving authentication failures alone', async (expiredStatus) => {
+    let status = expiredStatus;
     const h = gatewayWithFetch(vi.fn(async () => Response.json({ result: {} }, {
       status, headers: status === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
     })));
+    await expect(h.call()).rejects.toThrow(`HTTP ${expiredStatus}`);
+    expect(h.client.needsReconnect).toBe(false);
+    status = 200;
     await h.client.initialize();
     status = 401;
     await expect(h.call()).rejects.toThrow('HTTP 401');
     expect(h.client.needsReconnect).toBe(false);
-    status = 404;
-    await expect(h.call()).rejects.toThrow('HTTP 404');
+    status = expiredStatus;
+    await expect(h.call()).rejects.toThrow(`HTTP ${expiredStatus}`);
     expect(h.client.needsReconnect).toBe(true);
   });
 
-  it('reconnects an expired session before returning the non-replayed call error', async () => {
+  it.each([404, 410])('reconnects an expired session on HTTP %i before returning the non-replayed call error', async (expiredStatus) => {
     let status = 200;
     const h = gatewayWithFetch(vi.fn(async (_url, options) => {
       const body = JSON.parse(String(options?.body));
       if (body.method === 'initialize') {
         return Response.json({ result: {} }, { headers: { 'mcp-session-id': 'reconnected-session' } });
       }
-      return Response.json({ result: {}, ...(status === 404 ? {} : { content: [{ type: 'text', text: 'ok' }] }) }, {
+      return Response.json({ result: {}, ...(status === expiredStatus ? {} : { content: [{ type: 'text', text: 'ok' }] }) }, {
         status,
         headers: status === 200 ? { 'mcp-session-id': 'fixture-session' } : {},
       });
@@ -638,9 +641,9 @@ describe('Pi MCP request lifecycle', () => {
     } }] }));
     h.gateway.registerReconnect('cindy', reconnect);
     await h.client.initialize();
-    status = 404;
+    status = expiredStatus;
 
-    await expect(h.call()).rejects.toThrow(/HTTP 404.*not replayed/);
+    await expect(h.call()).rejects.toThrow(new RegExp(`HTTP ${expiredStatus}.*not replayed`));
 
     expect(reconnect).toHaveBeenCalledTimes(1);
     expect(h.warn).not.toHaveBeenCalled();

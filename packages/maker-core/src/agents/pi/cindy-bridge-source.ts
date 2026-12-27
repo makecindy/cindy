@@ -3318,7 +3318,7 @@ class McpHttpClient {
   private async readResponse(res: Response, id: number): Promise<any> {
     const contentType = res.headers.get('content-type') ?? '';
     if (!res.ok) {
-      if (res.status === 404 && this.sessionId) this.needsReconnect = true;
+      if ((res.status === 404 || res.status === 410) && this.sessionId) this.needsReconnect = true;
       // 远端错误体可能回显 Authorization / API key，绝不拼进 Pi stderr。
       void res.body?.cancel().catch(() => {});
       throw new McpBridgeError('HTTP ' + res.status);
