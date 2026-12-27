@@ -933,7 +933,7 @@ function PluginUiSidebarSection({ entry, sessionId, storageKey, availableHeight,
       <span className="truncate">{entry.contribution.showPluginName === false ? title : `${title} · ${entry.ghost.manifest.name}`}</span>
     </button>
     <SectionCollapse collapsed={!expanded} inert={!expanded}>
-      {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" sidebarHeight={size.height} sidebarHeightPreview={size.previewing} sidebarViewportRef={size.viewRef} ghost={entry.ghost}
+      {visible && available && <Suspense fallback={<Spinner size={16} />}><PluginUiView chrome="panel" sizing="sidebar-section" sidebarHeight={size.height} sidebarHeightPreview={size.previewing} sidebarHeightCommitVersion={size.commitVersion} sidebarViewportRef={size.viewRef} ghost={entry.ghost}
         viewId={view!.id} composerPlacement={JSON.stringify([entry.contribution.id])} sessionId={view!.scope === 'task' ? sessionId : null} input={entry.contribution.arguments} /></Suspense>}
     </SectionCollapse>
   </div>;

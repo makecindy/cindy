@@ -185,6 +185,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
   const latestKey = useRef(key);
   latestKey.current = key;
   const [preview, setPreview] = useState<number>();
+  const [commitVersion, setCommitVersion] = useState(0);
   const [measured, setMeasured] = useState(0);
   const [viewViewport, setViewViewport] = useState<HTMLDivElement | null>(null);
   const drag = useRef<{ pointer: number; start: number; height: number; hidden: number } | null>(null);
@@ -299,6 +300,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     }
     const next = pixels === undefined ? undefined : clamp(pixels) / available;
     setRatio(next);
+    if (pixels !== undefined) setCommitVersion(value => value + 1);
     try {
       if (next === undefined) localStorage.removeItem(latestKey.current);
       else localStorage.setItem(latestKey.current, String(next));
@@ -359,5 +361,5 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
       <span className="h-0.5 w-8 rounded-full bg-sidebar-border group-hover:bg-sidebar-action-icon group-focus-visible:bg-sidebar-action-icon" />
     </div>
   );
-  return { viewRef: setViewViewport, height, previewing: preview !== undefined, handle };
+  return { viewRef: setViewViewport, height, previewing: preview !== undefined, commitVersion, handle };
 }

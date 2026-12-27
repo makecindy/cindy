@@ -969,7 +969,7 @@ it.each([false, true].flatMap(retentionV2 => [false, true].map(reportInManualMod
   }
 });
 
-it('ignores plugin height reports during an uncommitted sidebar preview and restores the previous automatic height', async () => {
+it('stages plugin height reports during a sidebar preview, discards them on cancel, and keeps them on commit', async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('electronAPI', { mcpAppRetentionV2: false, maker: { mcpApps: vi.fn(async () => ({})) } });
@@ -986,9 +986,10 @@ it('ignores plugin height reports during an uncommitted sidebar preview and rest
   const container = document.body.appendChild(document.createElement('div'));
   const root = createRoot(container);
   const viewport = createRef<HTMLDivElement>();
-  const renderSidebar = (sidebarHeight?: number, preview = false) => act(async () => {
+  const renderSidebar = (sidebarHeight?: number, preview = false, commitVersion = 0) => act(async () => {
     root.render(<McpAppCard sessionId={null} clientId="plugin:preview" title="Sidebar"
       chrome="panel" sizing="sidebar-section" sidebarHeight={sidebarHeight} sidebarHeightPreview={preview}
+      sidebarHeightCommitVersion={commitVersion}
       sidebarViewportRef={viewport} source={{ instanceId: 'plugin', viewId: 'preview' }} />);
   });
   try {
@@ -1005,11 +1006,17 @@ it('ignores plugin height reports during an uncommitted sidebar preview and rest
     await renderSidebar(232, true);
     expect(viewport.current?.style.height).toBe('232px');
     await act(async () => report(232));
-    await renderSidebar();
+    await renderSidebar(undefined, false, 0);
     expect(viewport.current?.style.height).toBe('132px');
+    await renderSidebar(232, true, 0);
+    await act(async () => report(232));
+    await renderSidebar(232, false, 1);
+    expect(viewport.current?.style.height).toBe('232px');
+    await renderSidebar(undefined, false, 1);
+    expect(viewport.current?.style.height).toBe('232px');
     await act(async () => root.render(null));
-    await renderSidebar();
-    expect(viewport.current?.style.height).toBe('132px');
+    await renderSidebar(undefined, false, 1);
+    expect(viewport.current?.style.height).toBe('232px');
   } finally {
     await act(async () => root.unmount());
     container.remove();

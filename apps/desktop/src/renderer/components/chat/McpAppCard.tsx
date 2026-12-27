@@ -215,6 +215,7 @@ interface McpAppCardProps {
   sizing?: 'content' | 'fill' | 'sidebar-section';
   sidebarHeight?: number;
   sidebarHeightPreview?: boolean;
+  sidebarHeightCommitVersion?: number;
   sidebarViewportRef?: Ref<HTMLDivElement>;
   source?: McpAppResourceSource | 'session';
   pageSessionDeviceId?: string | null;
@@ -304,7 +305,7 @@ export function McpAppCard(props: McpAppCardProps) {
   return <InteractiveMcpAppCard key={ownerKey} {...props} deviceId={deviceId} targetDeviceId={explicitTargetDeviceId} retentionV2={retentionV2} />;
 }
 
-function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, targetDeviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarHeightPreview, sidebarViewportRef, retentionV2 }: McpAppCardProps & { deviceId?: string; targetDeviceId?: string; retentionV2: boolean }) {
+function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, deviceId, targetDeviceId, plugin, source, composerPlacement, contextSource, onUnavailable, petSurface, onPageReady, onManagePlugin, customMcp, initialHeight, chrome = 'card', sizing = 'content', sidebarHeight, sidebarHeightPreview, sidebarHeightCommitVersion, sidebarViewportRef, retentionV2 }: McpAppCardProps & { deviceId?: string; targetDeviceId?: string; retentionV2: boolean }) {
   const { t, i18n } = useTranslation();
   const [canFullscreen, setCanFullscreen] = useState(false);
   const appTitle = title || t('mcpApps.appName');
@@ -343,6 +344,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const manualHeight = sidebarSection && mode === 'inline' ? sidebarHeight : undefined;
   const previewHeight = manualHeight !== undefined && sidebarHeightPreview === true;
   const previewHeightRef = useRef(previewHeight); previewHeightRef.current = previewHeight;
+  const previewMeasurementRef = useRef<{ height: number; remember: boolean } | undefined>(undefined);
+  const previousPreviewRef = useRef(previewHeight);
+  const previousCommitVersionRef = useRef(sidebarHeightCommitVersion);
+  const adoptHeightRef = useRef<((height: number, remember?: boolean) => void) | undefined>(undefined);
   const fixed = sizing === 'fill' || mode === 'fullscreen';
   const fixedViewport = fixed || manualHeight !== undefined;
   const fixedRef = useRef(fixed); fixedRef.current = fixed;
@@ -487,6 +492,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       }
       setHeight(height);
     };
+    adoptHeightRef.current = adoptHeight;
     let revealedAt: number | undefined;
     let initialToolActive = false;
     let toolSettledAt: number | undefined;
@@ -655,12 +661,16 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (message.method === mcpAppSandboxNotice.sizeChanged) {
           if (initialized && resultDelivered) sizeDelivered = true;
           const value = message.params?.height;
-          if (!previewHeightRef.current && !fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
+          if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
             measuredWidth = element.clientWidth;
             const nextHeight = fixedViewportRef.current ? McpAppHeightGuard.clamp(value) : heightGuard.accept(value);
-            latestHeight = nextHeight;
-            if ((initialized && resultDelivered) || revealedFrame) {
-              adoptHeight(nextHeight, !initialized || resultDelivered);
+            if (previewHeightRef.current) {
+              previewMeasurementRef.current = { height: nextHeight, remember: !initialized || resultDelivered };
+            } else {
+              latestHeight = nextHeight;
+              if ((initialized && resultDelivered) || revealedFrame) {
+                adoptHeight(nextHeight, !initialized || resultDelivered);
+              }
             }
           }
         }
@@ -950,8 +960,25 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           shell = undefined;
         });
     }
-    return () => dispose(true);
+    return () => {
+      if (adoptHeightRef.current === adoptHeight) adoptHeightRef.current = undefined;
+      dispose(true);
+    };
   }, [sessionId, clientId, attempt, appTitle, enabled, deviceId, targetDeviceId, localPlugin, isPageSession, declaredSource?.instanceId, declaredSource?.viewId, composerActionId, composerPlacement, petSurface, sidebarSection, heights, heightKey, rememberLayout, sidebarHeights, sidebarHeightKey, navigationRecoveryKey, retentionV2]);
+
+  useLayoutEffect(() => {
+    const wasPreview = previousPreviewRef.current;
+    previousPreviewRef.current = previewHeight;
+    const committed = sidebarHeightCommitVersion !== previousCommitVersionRef.current;
+    previousCommitVersionRef.current = sidebarHeightCommitVersion;
+    if (wasPreview && !previewHeight) {
+      const pending = previewMeasurementRef.current;
+      previewMeasurementRef.current = undefined;
+      if (committed && pending) adoptHeightRef.current?.(pending.height, pending.remember);
+    } else if (!previewHeight) {
+      previewMeasurementRef.current = undefined;
+    }
+  }, [previewHeight, sidebarHeightCommitVersion]);
 
   useLayoutEffect(() => {
     const controller = controllerRef.current;
