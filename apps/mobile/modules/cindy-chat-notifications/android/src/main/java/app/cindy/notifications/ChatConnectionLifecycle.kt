@@ -36,6 +36,76 @@ internal fun submitIfActive(
   }
 }
 
+internal class ChatReconnectBackoff(
+  private val now: () -> Long,
+  private val random: () -> Double = Math::random,
+) {
+  internal class Connection {
+    internal var readyAt: Long? = null
+    internal var drained = false
+    internal var closeCode: Int? = null
+  }
+
+  private var owner: String? = null
+  private var current: Connection? = null
+  private var step = INITIAL_DELAY_MS
+  private var waiting = false
+
+  @Synchronized fun connecting(nextOwner: String): Connection {
+    if (owner != nextOwner) step = INITIAL_DELAY_MS
+    owner = nextOwner
+    waiting = false
+    return Connection().also { current = it }
+  }
+
+  @Synchronized fun ready(connection: Connection) {
+    if (connection === current && connection.readyAt == null) connection.readyAt = now()
+  }
+
+  @Synchronized fun readyConnection(): Connection? = current?.takeIf { it.readyAt != null }
+
+  @Synchronized fun drained(connection: Connection) {
+    if (connection === current) connection.drained = true
+  }
+
+  @Synchronized fun closing(connection: Connection, code: Int) {
+    if (connection === current) connection.closeCode = code
+  }
+
+  @Synchronized fun disconnected(connection: Connection): Long? {
+    if (connection !== current) return null
+    current = null
+    waiting = true
+    val stable = connection.drained && connection.readyAt?.let { now() - it >= STABLE_MS } == true
+    if (stable) step = INITIAL_DELAY_MS
+    val delay = between(step / 2, step)
+    step = minOf(step * 2, MAX_DELAY_MS)
+    return if (connection.closeCode == SERVICE_RESTART_CLOSE_CODE) {
+      maxOf(delay, between(SERVICE_RESTART_MIN_DELAY_MS, SERVICE_RESTART_MAX_DELAY_MS))
+    } else {
+      delay
+    }
+  }
+
+  @Synchronized fun resume(): Boolean {
+    if (!waiting) return false
+    waiting = false
+    step = INITIAL_DELAY_MS
+    return true
+  }
+
+  private fun between(min: Long, max: Long) = min + (random() * (max - min)).toLong()
+
+  private companion object {
+    const val INITIAL_DELAY_MS = 1_000L
+    const val MAX_DELAY_MS = 30_000L
+    const val STABLE_MS = 10_000L
+    const val SERVICE_RESTART_CLOSE_CODE = 1012
+    const val SERVICE_RESTART_MIN_DELAY_MS = 1_000L
+    const val SERVICE_RESTART_MAX_DELAY_MS = 10_000L
+  }
+}
+
 internal class ChatConnectionServiceState {
   @Volatile var configuration: ChatConnection? = null
     private set
