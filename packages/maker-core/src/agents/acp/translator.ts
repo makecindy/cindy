@@ -15,6 +15,7 @@ import {
 } from '@cindy/maker-shared/tool-process-media';
 import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
+import { AntigravityTaskNoticeFilter } from './antigravity-task-notice.js';
 import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
@@ -182,6 +183,8 @@ export class AcpUpdateTranslator {
   private lastText = '';
   private flushedAnswerSegments = 0;
   private checkingServiceNotice = false;
+  private taskNotices?: AntigravityTaskNoticeFilter;
+  private releasedAfterDenial = false;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
   private planTurnId: string | undefined;
@@ -197,11 +200,23 @@ export class AcpUpdateTranslator {
 
   beginPrompt(providerId?: string | null): void {
     this.flushedAnswerSegments = 0;
-    this.checkingServiceNotice = isAntigravityProviderId(providerId);
+    const antigravity = isAntigravityProviderId(providerId);
+    this.checkingServiceNotice = antigravity;
+    this.releasedAfterDenial = false;
+    this.taskNotices = antigravity ? new AntigravityTaskNoticeFilter() : undefined;
+  }
+
+  watchReleasedReply(): void {
+    this.releasedAfterDenial = false;
+  }
+
+  private get pendingSegment(): string {
+    return this.segmentText + (this.taskNotices?.unconfirmedText ?? '');
   }
 
   takeServiceUnavailableNotice(): boolean {
-    if (!this.checkingServiceNotice || normalizeServiceNotice(this.segmentText) !== ANTIGRAVITY_SERVICE_NOTICE) return false;
+    if (!this.checkingServiceNotice || normalizeServiceNotice(this.pendingSegment) !== ANTIGRAVITY_SERVICE_NOTICE) return false;
+    this.taskNotices?.finish();
     this.checkingServiceNotice = false;
     this.segmentText = '';
     this.segmentMessageId = undefined;
@@ -209,12 +224,12 @@ export class AcpUpdateTranslator {
   }
 
   verificationWarning(): boolean {
-    const replyText = this.idleFlushedText + this.segmentText;
+    const replyText = this.idleFlushedText + this.pendingSegment;
     return /^⚠\uFE0F?\s+Verification Required$/.test((replyText || this.lastText).trim());
   }
 
   licenseWarning(): boolean {
-    const pendingText = (this.idleFlushedText + this.segmentText).trim();
+    const pendingText = (this.idleFlushedText + this.pendingSegment).trim();
     if (this.flushedAnswerSegments + Number(pendingText.length > 0) !== 1) return false;
     const text = pendingText || this.lastText.trim();
     return text.length <= 1000 && /^⚠\uFE0F?\s+You do not have a valid license\b[\s\S]*\(#3501\)$/.test(text);
@@ -237,7 +252,7 @@ export class AcpUpdateTranslator {
   isRejectedToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);
-    return id !== undefined && this.recentPermissionRejections.has(id);
+    return id !== undefined && (this.recentPermissionRejections.has(id) || this.settledToolCalls.has(id));
   }
 
   handleUpdate(update: AcpRecord, ownsTurnPlan = true): AgentEvent[] {
@@ -248,12 +263,14 @@ export class AcpUpdateTranslator {
         if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return events;
         this.closeThinking(events);
         const messageId = asNonEmptyString(update.messageId);
-        if (messageId && this.segmentMessageId && messageId !== this.segmentMessageId) this.flushText(events);
+        if (messageId && this.segmentMessageId && messageId !== this.segmentMessageId) this.flushText(events, true);
         if (messageId) this.segmentMessageId = messageId;
-        this.segmentText += block.text;
+        const visible = this.taskNotices?.push(block.text) ?? block.text;
+        if (!visible) return events;
+        this.segmentText += visible;
         if (this.checkingServiceNotice && this.segmentText.length <= 256 &&
           ANTIGRAVITY_SERVICE_NOTICE.startsWith(normalizeServiceNotice(this.segmentText))) return events;
-        const text = this.checkingServiceNotice ? this.segmentText : block.text;
+        const text = this.checkingServiceNotice ? this.segmentText : visible;
         this.checkingServiceNotice = false;
         events.push({ type: 'text', data: { text, isFinal: false } });
         return events;
@@ -355,7 +372,7 @@ export class AcpUpdateTranslator {
 
   flushPending(): AgentEvent[] {
     const events: AgentEvent[] = [];
-    this.flushText(events);
+    this.flushText(events, true);
     this.closeThinking(events);
     return events;
   }
@@ -424,8 +441,9 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
-    const autoReviewBlocked = Boolean(outcome.denialSummary);
-    const denialSummary = result ? undefined : outcome.denialSummary;
+    const pendingDenial = this.releasedAfterDenial ? undefined : outcome.denialSummary;
+    const autoReviewBlocked = Boolean(pendingDenial);
+    const denialSummary = result ? undefined : pendingDenial;
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
     }
@@ -587,14 +605,20 @@ export class AcpUpdateTranslator {
     releaseOutput(tool);
   }
 
-  private flushText(events: AgentEvent[]): void {
+  private flushText(events: AgentEvent[], endsMessage = false): void {
+    const tail = endsMessage ? this.taskNotices?.finish() : this.taskNotices?.release();
+    if (tail) {
+      if (tail.trim()) this.releasedAfterDenial = true;
+      this.segmentText += tail;
+      if (!this.checkingServiceNotice) events.push({ type: 'text', data: { text: tail, isFinal: false } });
+    }
     if (this.checkingServiceNotice && this.segmentText) {
       events.push({ type: 'text', data: { text: this.segmentText, isFinal: false } });
       this.checkingServiceNotice = false;
     }
     const replyText = this.idleFlushedText + this.emitTextSegment(events);
     this.idleFlushedText = '';
-    this.segmentMessageId = undefined;
+    if (!this.taskNotices?.isHiding) this.segmentMessageId = undefined;
     if (replyText.trim().length > 0) {
       this.lastText = replyText;
       this.flushedAnswerSegments += 1;
