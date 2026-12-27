@@ -1921,6 +1921,28 @@ describe('BlueBubbles local ingress', () => {
     await f.im.dispose();
     expect(setTyping).toHaveBeenCalledWith(f.chat.guid, false);
   });
+
+  it('skips typing requests for group chats while keeping direct chats enabled', async () => {
+    const group = await fixture(null, undefined, false, undefined, true);
+    vi.mocked(group.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await group.im.reconcile();
+    const groupSetTyping = vi.spyOn(group.api, 'setTyping').mockResolvedValue(true);
+    await group.im.setTyping(group.chat.guid, true);
+    await group.im.setTyping(group.chat.guid, false);
+    await group.im.dispose();
+    expect(groupSetTyping).not.toHaveBeenCalled();
+
+    const direct = await fixture();
+    vi.mocked(direct.api.info).mockResolvedValue({ private_api: true, helper_connected: true });
+    await direct.im.reconcile();
+    const directSetTyping = vi.spyOn(direct.api, 'setTyping').mockResolvedValue(true);
+    await direct.im.setTyping(direct.chat.guid, true);
+    await direct.im.setTyping(direct.chat.guid, false);
+    expect(directSetTyping.mock.calls).toEqual([
+      [direct.chat.guid, true],
+      [direct.chat.guid, false],
+    ]);
+  });
 });
 
 it('does not follow credential-bearing redirects or expose failed request URLs', async () => {

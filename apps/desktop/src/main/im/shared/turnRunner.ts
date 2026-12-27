@@ -6484,6 +6484,7 @@ export function createTurnRunner(
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
       if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
+      stopTypingFor(item.turn);
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);

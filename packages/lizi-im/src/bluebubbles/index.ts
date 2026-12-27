@@ -1112,7 +1112,7 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   listChats(): BlueBubblesChat[] { return [...this.chats.values()].map(chat => structuredClone(chat)); }
   async setTyping(chatId: string, typing: boolean): Promise<void> {
     const api = this.api;
-    if (!api || !this.config?.chatGuids.includes(chatId)) return;
+    if (!api || !this.config?.chatGuids.includes(chatId) || this.isGroup(chatId)) return;
     const enhanced = api.typingAvailable === true;
     if (!enhanced && (typing || (!this.typingChats.has(chatId) && !this.typingStates.get(chatId)?.task))) return;
     await this.queueTyping(api, chatId, typing);

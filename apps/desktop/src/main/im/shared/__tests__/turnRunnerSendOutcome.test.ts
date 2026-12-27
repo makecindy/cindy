@@ -37,7 +37,7 @@ import { enqueueAskCardPatch } from '../askCardPatchQueue';
 import * as messages from '../../../localDb/ipc/messages';
 import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
 import { readImRuntimePorts } from '../runtimePorts';
-import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
+import { activateImAccountBoundary, deactivateImAccountBoundary, ImAccountScopeClosedError } from '../../accountBoundary';
 import { createMessageHandler } from '../messageHandler';
 import type { ImSlashHandlers } from '../slashCommands';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
@@ -10379,6 +10379,259 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
           resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
         });
+      }
+    });
+  });
+
+  describe('turn typing indicator lifecycle', () => {
+    const SESSION_ID = 'feishu-session';
+    const BOT_ID = 'bot-1';
+    const USER_ID = 'ou_typing';
+
+    function makeTypingAdapter(withTyping = true) {
+      const setTyping = vi.fn(async (_userId: string, _typing: boolean) => undefined);
+      const im = withTyping
+        ? ({ ...mocks.feishuIm, setTyping } as unknown as ChannelIM)
+        : (mocks.feishuIm as unknown as ChannelIM);
+      const adapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        im,
+        output: { kind: 'rich-card', im },
+      };
+      return { adapter, setTyping };
+    }
+
+    function makeStreamHandle(messageId: string) {
+      return {
+        messageId,
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+    }
+
+    it('starts typing before send and stops once on normal completion', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-typing-done'));
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'hello',
+          attachments: [],
+          userMessageId: 'msg-typing-done',
+          onTurnComplete,
+        });
+        await waitForAssertion(() => expect(harness.send).toHaveBeenCalledTimes(1));
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true]]);
+
+        harness.emit({ type: 'text', data: { text: 'done', isFinal: true } });
+        harness.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it('stops typing once when an active turn is cancelled', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-typing-cancel'));
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'cancel me',
+          attachments: [],
+          userMessageId: 'msg-typing-cancel',
+          onTurnComplete,
+        });
+        await waitForAssertion(() => expect(harness.send).toHaveBeenCalledTimes(1));
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true]]);
+
+        const stopRes = await localRunner.stopActiveTurn({ botContextId: BOT_ID, userId: USER_ID });
+        expect(stopRes.stopped).toBe(true);
+        harness.emit({ type: 'done', data: { cancelled: true } });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it('stops typing once when send is rejected', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      const harness = createSessionHarness(async () => ({ accepted: false, reason: 'send_rejected' }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'reject me',
+          attachments: [],
+          userMessageId: 'msg-typing-reject',
+          onTurnComplete,
+        });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it('stops typing once when send throws ImAccountScopeClosedError', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      const harness = createSessionHarness(async () => {
+        throw new ImAccountScopeClosedError();
+      }, SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        await expect(localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'account closed',
+          attachments: [],
+          userMessageId: 'msg-typing-account-closed',
+        })).rejects.toThrow(ImAccountScopeClosedError);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it('stops typing while waiting for overload retry, restarts on retry, and stops on completion', async () => {
+      vi.useFakeTimers();
+      try {
+        const { adapter, setTyping } = makeTypingAdapter();
+        mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-typing-overload'));
+        const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+        const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards, {
+          canSwitchAccount: vi.fn(async () => true),
+          prepareUnhealthySession: vi.fn(async () => undefined),
+        });
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'retry me',
+          attachments: [],
+          userMessageId: 'msg-typing-overload',
+          onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true]]);
+
+        harness.emit({ type: 'text', data: { text: 'partial', isFinal: false } });
+        harness.emit({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. Please try a different model.',
+            reason: 'upstream-overload',
+            isTerminal: true,
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurnComplete).not.toHaveBeenCalled();
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+
+        await vi.advanceTimersByTimeAsync(1_600);
+        expect(harness.send).toHaveBeenCalledTimes(2);
+        expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false], [USER_ID, true]]);
+
+        harness.emit({ type: 'text', data: { text: 'recovered', isFinal: true } });
+        harness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+        expect(setTyping.mock.calls).toEqual([
+          [USER_ID, true],
+          [USER_ID, false],
+          [USER_ID, true],
+          [USER_ID, false],
+        ]);
+        await localRunner.disposeAllSessions();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('stops typing once on session cleanup while a turn is active', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-typing-cleanup'));
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: 'cleanup me',
+        attachments: [],
+        userMessageId: 'msg-typing-cleanup',
+      });
+      await waitForAssertion(() => expect(harness.send).toHaveBeenCalledTimes(1));
+      expect(setTyping.mock.calls).toEqual([[USER_ID, true]]);
+
+      await localRunner.disposeAllSessions();
+      expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+    });
+
+    it('stops typing once when clearPendingSends drops a requeued turn', async () => {
+      const { adapter, setTyping } = makeTypingAdapter();
+      const busyErr = Object.assign(new Error('SESSION_RUNNING'), { code: 'SESSION_RUNNING' });
+      const harness = createSessionHarness(async () => {
+        throw busyErr;
+      }, SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: 'requeue me',
+        attachments: [],
+        userMessageId: 'msg-typing-requeue',
+      });
+      await waitForAssertion(() => expect(harness.send).toHaveBeenCalledTimes(1));
+      expect(setTyping.mock.calls).toEqual([[USER_ID, true]]);
+
+      await localRunner.disposeAllSessions();
+      expect(setTyping.mock.calls).toEqual([[USER_ID, true], [USER_ID, false]]);
+    });
+
+    it('works unchanged when im has no setTyping', async () => {
+      const { adapter } = makeTypingAdapter(false);
+      expect('setTyping' in adapter.im).toBe(false);
+      mocks.feishuIm.startStreamingText.mockResolvedValue(makeStreamHandle('stream-no-typing'));
+      const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(harness.session));
+      const localRunner = createTurnRunner(adapter, fakeRepo, fakeCards);
+      try {
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'no typing',
+          attachments: [],
+          userMessageId: 'msg-no-typing',
+          onTurnComplete,
+        });
+        await waitForAssertion(() => expect(harness.send).toHaveBeenCalledTimes(1));
+        harness.emit({ type: 'text', data: { text: 'ok', isFinal: true } });
+        harness.emit({ type: 'done', data: {} });
+        await waitForAssertion(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      } finally {
+        await localRunner.disposeAllSessions();
       }
     });
   });
