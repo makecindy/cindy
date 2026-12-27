@@ -5,6 +5,7 @@ import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 
 import { createLogger } from '../logger.js';
 import { redactLocalPathText } from '../maker-ipc/coldPiRehydrationFailure.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import type { PrepareHandoffWorktreeResult } from '../maker-ipc/handoffWorktree.js';
 import type { WorktreeMeta } from './types.js';
 import {
@@ -230,6 +231,11 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     return dir ? path.join(dir, FILE_NAME) : null;
   }
 
+  function safeProvisioningErrorCode(error: unknown): string {
+    const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : 'UNKNOWN';
+  }
+
   function ensureLoadedFromDisk(): void {
     if (loadedFromDisk) return;
     loadedFromDisk = true;
@@ -246,7 +252,13 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         if (match) lastCorruptArchiveAt = Math.max(lastCorruptArchiveAt, Number(match[1]));
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') restoredQueueHold = true;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        restoredQueueHold = true;
+        log.warn('worktree provisioning state file archive scan failed', {
+          stage: 'archive-scan',
+          code: safeProvisioningErrorCode(error),
+        });
+      }
     }
     let contents: string;
     try {
@@ -332,6 +344,22 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
     }
   }
 
+  function redactArchiveFailureError(error: unknown, file: string, backup: string): string {
+    let summary = describeErrorChain(error);
+    const knownPaths: Array<[string, string]> = [
+      [backup, '<provisioning-backup>'],
+      [file, '<provisioning-file>'],
+      [path.dirname(file), '<provisioning-directory>'],
+    ].flatMap(([value, placeholder]) => {
+      const variants = new Set([value, value.split('\\').join('/'), value.split('/').join('\\')]);
+      return [...variants].filter((variant) => variant.length > 1).map((variant) => [variant, placeholder] as [string, string]);
+    }).sort((a, b) => b[0].length - a[0].length);
+    for (const [value, placeholder] of knownPaths) {
+      summary = summary.split(value).join(placeholder);
+    }
+    return redactLocalPathText(redactSensitiveText(summary));
+  }
+
   function archiveCorruptFile(file: string): boolean {
     const stamp = now();
     const stem = `${file}.corrupt-${restoredQueueHold ? '' : 'entry-'}${stamp}-${process.pid}`;
@@ -349,7 +377,8 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         return true;
       }
       log.warn('worktree provisioning state file archive failed', {
-        error: error instanceof Error ? error.message : String(error),
+        stage: 'archive-rename',
+        error: redactArchiveFailureError(error, file, backup),
       });
       return false;
     }

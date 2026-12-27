@@ -26737,14 +26737,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   const inputCoordinator: AgentInputCoordinator = new AgentInputCoordinator({
+    sendToSessionHint: confirmedSendToSessionHint,
+    sessionReadHint: confirmedSessionReadHint,
     mayStartQueuedDispatch: (sessionId) => !handoffProvisioningHolder?.isBlocked(sessionId),
     holdRestorePausedQueue: (acceptedAtMs?: number) => handoffProvisioningHolder?.holdsRestoredQueue(acceptedAtMs) ?? false,
     resolveRestoredWorkingDir: async (sessionId) => {
       const row = await getSessionRowSnapshot(sessionId);
       return !row?.remoteHostId && row?.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null;
     },
-    sendToSessionHint: confirmedSendToSessionHint,
-    sessionReadHint: confirmedSessionReadHint,
     remoteAutoBridgeWake: {
       shouldDefer: (sessionId, item) =>
         shouldDeferRemoteAutoBridge(maker.getSession(sessionId) ?? item.createOpts),

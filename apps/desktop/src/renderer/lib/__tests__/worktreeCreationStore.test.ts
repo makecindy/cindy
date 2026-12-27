@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
+import * as worktreeCreationStoreModule from '../worktreeCreationStore';
 import { formatWorktreeCreationProgress, worktreeCreationStore } from '../worktreeCreationStore';
 
 afterEach(() => {
@@ -136,6 +139,98 @@ describe('worktreeCreationStore host provisioning sync', () => {
     );
     expect(formatWorktreeCreationProgress({ phase: 'refreshing' }, t)).toBe(
       'newChat.worktreeCreatingOverlay.progressRefreshingIndex',
+    );
+  });
+});
+
+type ActionApply = (
+  sessionId: string,
+  result: import('../../../shared/worktreeProvisioning').WorktreeProvisioningActionResult | undefined,
+) => void;
+
+const applyWorktreeProvisioningActionResult = (
+  worktreeCreationStoreModule as typeof worktreeCreationStoreModule & {
+    applyWorktreeProvisioningActionResult?: ActionApply;
+  }
+).applyWorktreeProvisioningActionResult;
+
+describe('worktree provisioning action results', () => {
+  it('clears failed preparation state and applies provisioning snapshots from action results', () => {
+    expect(applyWorktreeProvisioningActionResult).toBeTypeOf('function');
+    worktreeCreationStore.syncHostProvisioning('task-1', {
+      sessionId: 'task-1',
+      status: 'failed',
+      startedAt: 2000,
+      name: 'calm-oak',
+      error: 'worktree creation failed',
+      interruptedOnRestart: true,
+    });
+    expect(worktreeCreationStore.get('task-1')).toMatchObject({
+      status: 'failed',
+      canRetry: true,
+    });
+
+    applyWorktreeProvisioningActionResult?.('task-1', { ok: true });
+    expect(worktreeCreationStore.get('task-1')).toBeUndefined();
+
+    worktreeCreationStore.syncHostProvisioning('task-1', {
+      sessionId: 'task-1',
+      status: 'failed',
+      startedAt: 2000,
+      name: 'calm-oak',
+      error: 'worktree creation failed',
+    });
+    applyWorktreeProvisioningActionResult?.('task-1', {
+      ok: true,
+      snapshot: {
+        sessionId: 'task-1',
+        status: 'provisioning',
+        stage: 'creating',
+        startedAt: 3000,
+        name: 'calm-oak',
+      },
+    });
+    expect(worktreeCreationStore.get('task-1')).toEqual({
+      status: 'creating',
+      name: 'calm-oak',
+      startedAt: 3000,
+      stage: 'creating',
+      hostManaged: true,
+    });
+  });
+
+  it('keeps failed preparation state when an action returns an error or no snapshot', () => {
+    worktreeCreationStore.syncHostProvisioning('task-2', {
+      sessionId: 'task-2',
+      status: 'failed',
+      startedAt: 2000,
+      name: 'calm-oak',
+      error: 'worktree creation failed',
+    });
+    const failed = worktreeCreationStore.get('task-2');
+
+    applyWorktreeProvisioningActionResult?.('task-2', {
+      ok: false,
+      errorCode: 'PRECONDITION_FAILED',
+      message: 'state changed',
+    });
+    expect(worktreeCreationStore.get('task-2')).toBe(failed);
+  });
+
+  it('applies provisioning action results from the failed worktree controls', () => {
+    const source = readFileSync(
+      resolve(__dirname, '../../features/cc-agent/CCAgentSessionView.tsx'),
+      'utf8',
+    );
+    const dismissAt = source.indexOf('worktreeDismissProvisioning?.');
+    const retryAt = source.indexOf('worktreeRetryProvisioning?.');
+    expect(dismissAt).toBeGreaterThan(-1);
+    expect(retryAt).toBeGreaterThan(-1);
+    expect(source.slice(dismissAt, dismissAt + 320)).toContain(
+      'applyWorktreeProvisioningActionResult(',
+    );
+    expect(source.slice(retryAt, retryAt + 320)).toContain(
+      'applyWorktreeProvisioningActionResult(',
     );
   });
 });

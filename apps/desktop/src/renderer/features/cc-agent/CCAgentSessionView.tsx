@@ -436,6 +436,7 @@ import {
 } from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
+  applyWorktreeProvisioningActionResult,
   formatWorktreeCreationProgress,
   useWorktreeCreation,
   worktreeCreationStore,
@@ -8246,9 +8247,10 @@ function CCAgentSessionContent({
                         {worktreeCreation.canRetry && sessionId ? (
                           <button
                             type="button"
-                            onClick={(e) => {
+                            onClick={async (e) => {
                               e.stopPropagation();
-                              void window.electronAPI?.worktreeDismissProvisioning?.(sessionId);
+                              const result = await window.electronAPI?.worktreeDismissProvisioning?.(sessionId);
+                              applyWorktreeProvisioningActionResult(sessionId, result);
                             }}
                             className="order-last shrink-0 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--error-fg)] transition-colors hover:bg-foreground/10"
                           >
@@ -8258,9 +8260,10 @@ function CCAgentSessionContent({
                         {worktreeCreation.canRetry && sessionId ? (
                           <button
                             type="button"
-                            onClick={(e) => {
+                            onClick={async (e) => {
                               e.stopPropagation();
-                              void window.electronAPI?.worktreeRetryProvisioning?.(sessionId);
+                              const result = await window.electronAPI?.worktreeRetryProvisioning?.(sessionId);
+                              applyWorktreeProvisioningActionResult(sessionId, result);
                             }}
                             className="shrink-0 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--error-fg)] transition-colors hover:bg-foreground/10"
                           >

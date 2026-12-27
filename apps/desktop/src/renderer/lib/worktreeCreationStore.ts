@@ -1,5 +1,6 @@
 import type { ChatMessage } from './makerChatStore';
 import type {
+  WorktreeProvisioningActionResult,
   WorktreeProvisioningProgress,
   WorktreeProvisioningSnapshot,
   WorktreeProvisioningStage,
@@ -205,6 +206,20 @@ export const worktreeCreationStore = {
     notify();
   },
 };
+
+export function applyWorktreeProvisioningActionResult(
+  sessionId: string,
+  result: WorktreeProvisioningActionResult | null | undefined,
+): void {
+  if (!sessionId || !result) return;
+  if (result.ok) {
+    worktreeCreationStore.syncHostProvisioning(sessionId, result.snapshot ?? null);
+    return;
+  }
+  if (result.snapshot) {
+    worktreeCreationStore.syncHostProvisioning(sessionId, result.snapshot);
+  }
+}
 
 export function formatWorktreeCreationProgress(
   progress: WorktreeProvisioningProgress | undefined,
