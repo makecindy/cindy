@@ -11,7 +11,8 @@ export default {
       export function PluginUiView({ sidebarHeight, sidebarViewportRef, composerPlacement, viewId }) {
         const fixtureCase = window.__uiPage.ctx.case;
         const details = composerPlacement === JSON.stringify(['details']);
-        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase));
+        const tall = fixtureCase === 'clipped' || (details && ['multiple', 'collapse-restored', 'collapsed-sibling'].includes(fixtureCase))
+          || (composerPlacement === JSON.stringify(['tall']) && fixtureCase === 'stacked-overflow');
         const [approvalPending, setApprovalPending] = useState(fixtureCase === 'approval');
         useEffect(() => {
           const requestApproval = () => setApprovalPending(true);
@@ -20,7 +21,7 @@ export default {
         }, []);
         return <div>
           {approvalPending && <button type="button" style={{ display: 'block', height: 96 }} onClick={() => setApprovalPending(false)}>Approve tool</button>}
-          <div ref={sidebarViewportRef} data-plugin-view={viewId} data-plugin-page={details ? 'details' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : viewId === 'alternate' ? 250 : 132), overflowY: 'auto', padding: 12 }}>
+          <div ref={sidebarViewportRef} data-plugin-view={viewId} data-plugin-page={details ? 'details' : composerPlacement === JSON.stringify(['tall']) ? 'tall' : 'summary'} style={{ height: sidebarHeight ?? (tall ? 420 : viewId === 'alternate' ? 250 : 132), overflowY: 'auto', padding: 12 }}>
             <div style={{ height: 600 }}>Fixture plugin content</div>
           </div>
         </div>;
@@ -43,12 +44,47 @@ export default {
     'collapse-restored': { about: 'Collapsing a restored section leaves enough room for its resized sibling', viewport: { width: 900, height: 900 } },
     'collapsed-sibling': { about: 'An in-flow collapsed header fits between two resized sections after the window grows', viewport: { width: 900, height: 900 } },
     'headers-overflow': { about: 'Collapsed headers preserve existing scrolling on first resize', viewport: { width: 900, height: 600 } },
+    'stacked-overflow': { about: 'Sequential shrinks of siblings each return their space to the task list', viewport: { width: 900, height: 900 } },
   },
   async check(page, ui) {
     const separator = page.getByRole('separator', { name: 'Weekly plan' });
     await separator.waitFor();
     const pageEl = page.locator('[data-plugin-page="summary"]');
     await pageEl.waitFor();
+    if (ui.case === 'stacked-overflow') {
+      const detailsSeparator = page.getByRole('separator', { name: 'Plan details' });
+      const tallSeparator = page.getByRole('separator', { name: 'Plan totals' });
+      await tallSeparator.waitFor();
+      const list = () => separator.evaluate(el => {
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
+        return { height: viewport.clientHeight, content: viewport.scrollHeight };
+      });
+      const initial = await list();
+      await separator.press('ArrowDown');
+      assert.deepEqual(await list(), { height: initial.height - 8, content: initial.content - 8 });
+      await detailsSeparator.press('Home');
+      assert.deepEqual(await list(), { height: initial.height - 60, content: initial.content - 60 });
+      await detailsSeparator.press('ArrowUp');
+      assert.deepEqual(await list(), { height: initial.height - 52, content: initial.content - 52 });
+      const box = await detailsSeparator.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 8, { steps: 4 });
+      assert.deepEqual(await list(), { height: initial.height - 60, content: initial.content - 60 });
+      await page.mouse.up();
+      await separator.press('Home');
+      assert.deepEqual(await list(), { height: initial.height - 104, content: initial.content - 104 });
+      await tallSeparator.press('End');
+      const limit = await separator.evaluate(el => {
+        const viewport = el.closest('[data-sidebar-plugin-sections]');
+        const upper = viewport.previousElementSibling;
+        return Math.floor(Math.round(viewport.getBoundingClientRect().height + upper.getBoundingClientRect().height) * 0.8);
+      });
+      const capped = await list();
+      assert.equal(capped.height, limit);
+      assert.ok(capped.content > capped.height);
+      return;
+    }
     if (ui.case === 'headers-overflow') {
       const geometry = () => separator.evaluate(el => {
         const list = el.closest('[data-sidebar-plugin-sections]');
