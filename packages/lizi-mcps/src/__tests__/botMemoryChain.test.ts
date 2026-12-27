@@ -51,7 +51,7 @@ let databases: DatabaseCtor.Database[];
 let ownerAvailable = true;
 let memoryEnabled = true;
 
-function createManager(botHome = false): MakerMemoryManager {
+function createManager(botHome = false, projectDir?: string): MakerMemoryManager {
   return new MakerMemoryManager({
     basePath: root,
     resolveBasePath: () => (ownerAvailable ? root : null),
@@ -59,6 +59,9 @@ function createManager(botHome = false): MakerMemoryManager {
     reloadEnabled: () => memoryEnabled,
     initialEnabled: memoryEnabled,
     isIndependentScope: (scopeKey: string) => parseBotMemoryScopeKey(scopeKey) !== null,
+    ...(projectDir ? {
+      resolveStorageDir: (scope: string) => scope === projectDir ? path.join(projectDir, '.cindy', 'memory') : null,
+    } : {}),
     ...(botHome ? {
       resolveStorageDir: (scopeKey: string) => {
         const botId = parseBotMemoryScopeKey(scopeKey);
@@ -500,6 +503,50 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
     expect((await botMemoryList(BOT_ID)).map((r) => r.slug)).toEqual(['signed-in']);
   });
 });
+
+it.each(['edit', 'unlink', 'add', 'writeRaw', 'first search'] as const)(
+  'memory_search keeps both scopes readable during read-only native sync after %s', async (operation) => {
+    const workdir = path.join(root, 'project');
+    manager.dispose();
+    manager = createManager(false, workdir);
+    const directory = manager.getProjectMemoryDirectory(workdir)!;
+    const store = await manager.getStore(workdir);
+    const project = databases[0]!;
+    const one = { type: 'feedback' as const, name: 'one', title: 'One', description: 'One', body: 'apple' };
+    await store.write(one);
+    const two = await store.write({ ...one, name: 'two', body: 'banana' });
+    await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).write({ ...one, name: 'other' });
+    const session = await connectBotSession({ agentKind: 'codex', workingDir: workdir, memoryScopeKey: workdir });
+    const search = async (query: string) => parseEnvelope(await session.client.callTool({
+      name: 'call_tool', arguments: { name: 'memory_search', args: { query } },
+    }));
+    try {
+      const both = { ok: true, data: { count: 2, hits: expect.arrayContaining([
+        expect.objectContaining({ scope: 'project', filename: 'feedback_one.md' }),
+        expect.objectContaining({ scope: 'user', filename: 'feedback_other.md' }),
+      ]) } };
+      if (operation !== 'first search') expect(await search('apple')).toMatchObject(both);
+      project.pragma('query_only = ON');
+      const file = path.join(directory, two.filename);
+      if (operation === 'edit') await fs.writeFile(file, 'replacement');
+      if (operation === 'unlink') await fs.unlink(file);
+      if (operation === 'add') await fs.writeFile(path.join(directory, 'notes.md'), 'replacement');
+      if (operation === 'writeRaw') await store.writeRaw('MEMORY.md', 'Project notes');
+      expect(await search('apple')).toMatchObject(both);
+      const count = operation === 'edit' || operation === 'unlink' ? 0 : 1;
+      expect(await search('banana')).toMatchObject({ ok: true, data: { count } });
+      project.pragma('query_only = OFF');
+      if (operation === 'edit' || operation === 'add') {
+        const filename = operation === 'add' ? 'notes.md' : two.filename;
+        expect(await search('replacement')).toMatchObject({ ok: true, data: { hits: [{ scope: 'project', filename }] } });
+      }
+      expect(await search('banana')).toMatchObject({ ok: true, data: { count } });
+      expect(await search('apple')).toMatchObject(both);
+    } finally {
+      await session.cleanup();
+    }
+  },
+);
 
 describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
   let session: Awaited<ReturnType<typeof connectBotSession>>;

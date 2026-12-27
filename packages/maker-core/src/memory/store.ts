@@ -266,33 +266,7 @@ export class MakerMemoryStore {
     this.assertScopeOk();
     await this.init();
     if (this.deps.nativeFileEdits && !this.ftsStale) {
-      const currentStats = await this.storage.statEntries();
-      this.assertScopeOk();
-      if (!this.syncedFileStats) {
-        const records = await this.storage.list();
-        this.assertScopeOk();
-        this.ftsRebuild(records);
-        this.syncedFileStats = currentStats;
-      } else {
-        for (const filename of this.syncedFileStats.keys()) {
-          if (!currentStats.has(filename)) {
-            this.ftsDelete(filename);
-          }
-        }
-        for (const [filename, cur] of currentStats) {
-          const prev = this.syncedFileStats.get(filename);
-          if (prev && prev.mtimeMs === cur.mtimeMs && prev.size === cur.size) continue;
-          try {
-            const rec = await this.storage.read(filename);
-            this.assertScopeOk();
-            this.ftsUpsert(rec);
-          } catch (e) {
-            if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-            this.ftsDelete(filename);
-          }
-        }
-        this.syncedFileStats = currentStats;
-      }
+      await this.syncNativeFts();
     }
     const fallback = await this.repairStaleFts();
     this.assertScopeOk();
@@ -300,6 +274,38 @@ export class MakerMemoryStore {
     const results = fallback ? this.fts.filterUnchanged(hits, fallback) : hits;
     this.assertScopeOk();
     return results;
+  }
+
+  private async syncNativeFts(): Promise<void> {
+    if (!this.syncedFileStats) return this.markFtsStale();
+    const currentStats = await this.storage.statEntries();
+    this.assertScopeOk();
+    const previous = this.syncedFileStats;
+    if (!previous) return this.markFtsStale();
+    try {
+      for (const filename of previous.keys()) {
+        if (!currentStats.has(filename)) this.ftsDelete(filename);
+      }
+      for (const [filename, cur] of currentStats) {
+        const prev = previous.get(filename);
+        if (prev && prev.mtimeMs === cur.mtimeMs && prev.size === cur.size) continue;
+        let rec: MemoryRecord | undefined;
+        try {
+          rec = await this.storage.read(filename);
+        } catch (e) {
+          if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+        }
+        this.assertScopeOk();
+        if (this.syncedFileStats !== previous) return this.markFtsStale();
+        if (rec) this.ftsUpsert(rec);
+        else this.ftsDelete(filename);
+      }
+      this.syncedFileStats = currentStats;
+    } catch (e) {
+      if (!(e instanceof MemoryError && e.code === 'io-error')) throw e;
+      this.markFtsStale();
+      this.logger.warn('memory fts file sync failed, rebuilding', { code: e.code });
+    }
   }
 
   private async repairStaleFts(): Promise<MemoryRecord[] | undefined> {

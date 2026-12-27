@@ -185,6 +185,23 @@ describe('conditional memory mutations', () => {
     }
   });
 
+  it('retries a native edit when only the incremental FTS upsert fails', async () => {
+    const db = new Database(':memory:');
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const store = new MakerMemoryStore({ storageDir: dir, absWorkdir: dir, db, logger, nativeFileEdits: true });
+    try {
+      expect(await store.search('Original')).toMatchObject([{ filename }]);
+      await fs.writeFile(path.join(dir, filename), 'replacement');
+      vi.spyOn(MemoryFts.prototype, 'upsert').mockImplementationOnce(() => {
+        throw new MemoryError('io-error', 'fts unavailable');
+      });
+      expect(await store.search('replacement')).toMatchObject([{ filename }]);
+      expect(await store.search('Original')).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
   it('does not return an old snippet after a body edit while FTS is read-only', async () => {
     const db = new Database(':memory:');
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
