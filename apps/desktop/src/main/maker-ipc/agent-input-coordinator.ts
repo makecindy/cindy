@@ -4689,6 +4689,7 @@ export class AgentInputCoordinator {
           clientId,
           autoResume: automatic ? true : undefined,
           autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
+          autoResumeBatchId: automatic ? clientId : undefined,
           ...replayIdentity(recovery.item, automatic),
           chatMessage: {
             ...(retryItem ?? recovery.item).chatMessage,
@@ -4707,6 +4708,7 @@ export class AgentInputCoordinator {
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
+            autoResumeBatchId: automatic ? clientId : undefined,
             ...replayIdentity(member, automatic),
             chatMessage: { ...replaySource.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
@@ -6632,6 +6634,7 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
     delete (projected as SnapshotQueueItem).acceptedReplay;
     delete (projected as SnapshotQueueItem).pendingEdit;
+    delete projected.autoResumeBatchId;
     delete (projected as SnapshotQueueItem).orcaBatchDispatch;
     delete (projected as SnapshotQueueItem).localTaskActionAuth;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
@@ -8114,7 +8117,7 @@ export class AgentInputCoordinator {
         }
         if (head.autoResume && isIpcError(err) && (err.code === 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' || err.code === 'DEVICE_LINK_MEDIA_ACCESS_DENIED')
           && !this.pendingAutoResumeRecoveries.has(head.clientId)) {
-          for (const item of [head, ...latest.pendingQueue.filter(queued => isSameAutomaticReplay(head, queued))]) {
+          for (const item of [...latest.pendingQueue.filter(queued => isSameAutomaticReplay(head, queued)), head]) {
             if (item.autoResume && !this.pendingAutoResumeRecoveries.has(item.clientId)) convertToManualReplay(item);
           }
         }

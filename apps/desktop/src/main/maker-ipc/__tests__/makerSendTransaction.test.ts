@@ -38,6 +38,7 @@ import { buildAttachmentOssRef, buildLegacyAttachmentOssRef } from '../../../sha
 import { createRemoteAttachmentCore } from '../../device-link/remoteAttachmentCore.js';
 import { mergeManualQueueContent } from '../manualQueueMergeCore.js';
 import { createInputEditHarness } from './inputEnqueueHarness.js';
+import { noteDownloadedDraftImages } from '../draftImageOrigins.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { assertSharedTaskReferences, setSharedTaskQueueReader, sharedTaskOwnedQueueReferences, type SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
@@ -4804,10 +4805,11 @@ describe('maker SEND transaction', () => {
         cindyMediaLedger: { removeRefById: async (id: string) => { releasedCopies.push(id); } } as never,
         ingestMedia: (async ({ filePath, buffer }: { filePath: string; buffer?: Buffer }) => {
           stored += 1;
-          const url = `cindy-media://blobs/${String(stored).padStart(64, '0')}.png`;
+          const content = buffer ?? await attachmentFs.readFile(filePath);
+          const url = `cindy-media://blobs/${createHash('sha256').update(content).digest('hex')}.png`;
           const target = blobs.resolveSafe(url).absPath;
           await attachmentFs.mkdir(path.dirname(target), { recursive: true });
-          await attachmentFs.writeFile(target, buffer ?? await attachmentFs.readFile(filePath));
+          await attachmentFs.writeFile(target, content);
           return { url, refIds: [`copy-${stored}`] };
         }) as never,
         isRemoteAttachmentRef,
@@ -5093,7 +5095,7 @@ describe('maker SEND transaction', () => {
       const h = await phoneQueue(onTestFinished);
       let busy = true;
       const queue = h.createQueue({ isTurnRunning: () => busy });
-      const update = createInputEditHarness(queue, { materialize: h.normalizer.materializeQueuedOssAttachmentsDeferred });
+      const { accept, update } = createInputEditHarness(queue, { materialize: h.normalizer.materializeQueuedOssAttachmentsDeferred });
       const row = () => queue.getProjection(h.sid).pendingQueue[0]!;
       const lostCopyRetry = async () => {
         await h.failTurn(queue);
@@ -5101,7 +5103,7 @@ describe('maker SEND transaction', () => {
         await queue.retryLastError(h.sid);
       };
       return {
-        ...h, queue, row, lostCopyRetry,
+        ...h, queue, accept, row, lostCopyRetry,
         edit: (item: AgentInputQueuedMessage) => update(h.sid, item),
         send: async () => {
           busy = false;
@@ -5151,8 +5153,38 @@ describe('maker SEND transaction', () => {
       await attachmentFs.writeFile(local, bytes);
       next.files!.push({ id: 'local', name: 'local.png', path: local, ext: '.png', size: bytes.length, category: 'image', mimeType: 'image/png' });
       await h.edit(next);
-      expect(h.row().files!.map(file => file.requiredImage)).toEqual([true, undefined]);
-      expect(h.row().files![1]!.url).toMatch(/^cindy-media:/);
+      const marks = () => h.row().files!.map(file => [file.id, file.requiredImage]);
+      expect(marks()).toEqual([['image', true], ['local', undefined]]);
+      expect(h.row().files![1]!.url).toBe(h.row().files![0]!.url);
+
+      const swapped = editedInComposer(h.row(), 'Compare again');
+      swapped.files!.reverse();
+      await h.edit(swapped);
+      expect(marks()).toEqual([['local', undefined], ['image', true]]);
+      await h.edit(editedInComposer(h.row(), 'Local only', name => name === 'local.png'));
+      expect(marks()).toEqual([['local', undefined]]);
+    });
+
+    it('reports a lost phone image that was already saved with the draft', async ({ onTestFinished }) => {
+      const h = await editableQueue(onTestFinished);
+      const saved = (await h.normalizer.materializeQueuedOssAttachmentsDeferred(h.sid, phoneMessage(checkedRef))).item as AgentInputQueuedMessage;
+      const url = saved.files![0]!.url!;
+      const synced = (id: string) => {
+        const item = phoneMessage(url);
+        item.files![0]!.id = id;
+        return h.accept(item);
+      };
+      expect(synced('synced').files![0]!.requiredImage).toBeUndefined();
+      noteDownloadedDraftImages([{ id: 'synced', name: 'a.png', mimeType: 'image/png', size: bytes.length, ext: '.png',
+        category: 'image', mediaUrl: url, addedAt: 0, sourceDeviceId: 'phone' }]);
+      expect(synced('same-bytes').files![0]!.requiredImage).toBeUndefined();
+      h.queue.enqueue(h.sid, synced('synced'));
+      await h.edit(editedInComposer(h.row(), 'Look closer'));
+      await h.send();
+      expect(h.delivered).toEqual([[bytes]]);
+      await h.lostCopyRetry();
+      await vi.waitFor(() => expect(h.queue.getProjection(h.sid).error).toEqual(transferFailed));
+      expect(h.delivered).toEqual([[bytes]]);
     });
 
     describe('sent and edited by a shared task guest', () => {
@@ -5173,7 +5205,7 @@ describe('maker SEND transaction', () => {
         const item = phoneMessage(checkedRef);
         delete item.sourceDevice;
         item.sharedTaskAuthor = author as never;
-        item.files!.push({ id: 'pdf', name: 'b.pdf', path: pdfRef, url: pdfRef, ext: '.pdf', size: bytes.length, category: 'pdf', mimeType: 'application/pdf' });
+        item.files!.push({ id: 'mobile-remote-file:/work/b.pdf', name: 'b.pdf', path: pdfRef, url: pdfRef, ext: '.pdf', size: bytes.length, category: 'pdf', mimeType: 'application/pdf' });
         item.persistedContent = JSON.stringify({ ...JSON.parse(item.persistedContent), files: [{ name: 'b.pdf', path: pdfRef }] });
         h.queue.enqueue(h.sid, (await h.normalizer.materializeQueuedOssAttachmentsDeferred(h.sid, item)).item as AgentInputQueuedMessage);
         const received = (): AgentInputQueuedMessage =>
@@ -5195,11 +5227,12 @@ describe('maker SEND transaction', () => {
         const before = h.row();
         const [image, pdf] = before.files!;
         expect(pdf!.path).not.toBe(pdf!.url);
+        expect(JSON.stringify(h.received())).not.toContain('/work/b.pdf');
         await h.edit(editedInComposer(h.received(), 'Look closer'));
         expect(h.row().text).toBe('Look closer');
         expect(h.row().files).toMatchObject([
-          { url: image!.url, path: image!.path, pathOrigin: 'desktop-host', requiredImage: true },
-          { url: pdf!.url, path: pdf!.path },
+          { id: image!.id, url: image!.url, path: image!.path, pathOrigin: 'desktop-host', requiredImage: true },
+          { id: pdf!.id, url: pdf!.url, path: pdf!.path },
         ]);
         const content = JSON.parse(h.row().persistedContent);
         expect(content.images).toMatchObject([{ url: image!.url }]);
@@ -5213,7 +5246,7 @@ describe('maker SEND transaction', () => {
         expect(h.delivered).toEqual([[bytes]]);
       });
 
-      it('sends the attachments again when the guest resumes the task', async ({ onTestFinished }) => {
+      it('sends the attachments again when the host retries the edited message', async ({ onTestFinished }) => {
         const h = await guestQueue(onTestFinished);
         await h.edit(editedInComposer(h.received(), 'Look closer'));
         await h.send();
@@ -5241,17 +5274,18 @@ describe('maker SEND transaction', () => {
     it('hands back only the messages of the automatic retry whose image is missing', async ({ onTestFinished }) => {
       const h = await phoneQueue(onTestFinished);
       h.relay.clear();
-      const automatic = (clientId: string, sessionTotal: number, patch: Partial<AgentInputQueuedMessage> = {}) => ({
+      const automatic = (clientId: string, autoResumeBatchId?: string, patch: Partial<AgentInputQueuedMessage> = {}) => ({
         ...phoneMessage(olderRef, clientId), autoResume: true, retrySourceClientId: clientId + '-source',
-        autoResumeInfo: { attempt: 1, maxAttempts: 5, sessionTotal }, acceptedReplay: true, ...patch,
+        autoResumeInfo: { attempt: 1, maxAttempts: 5, sessionTotal: 0 }, autoResumeBatchId, acceptedReplay: true, ...patch,
       }) as AgentInputQueuedMessage;
       const text = { files: undefined, persistedContent: 'Then this' };
       const queue = h.createQueue({
         loadQueueSnapshot: async () => [
-          automatic('image', 1),
-          automatic('same-retry', 1, text),
-          automatic('same-retry-copy', 1, { ...text, supersedesUserClientId: 'stored-row' }),
-          automatic('other-retry', 2, { ...text, supersedesUserClientId: 'other-row' }),
+          automatic('image', 'image'),
+          automatic('same-retry', 'image', text),
+          automatic('same-retry-copy', 'image', { ...text, supersedesUserClientId: 'stored-row' }),
+          automatic('other-retry', 'other', { ...text, supersedesUserClientId: 'other-row' }),
+          automatic('older-version', undefined, text),
         ],
         persistQueueSnapshot: vi.fn(async () => {}),
       });
@@ -5263,8 +5297,9 @@ describe('maker SEND transaction', () => {
         ['same-retry', undefined, 'same-retry-source'],
         ['same-retry-copy', undefined, 'stored-row'],
         ['other-retry', true, 'other-row'],
+        ['older-version', true, undefined],
       ]);
-      expect(queue.getProjection(h.sid).pendingQueue[3]!.autoResumeInfo).toMatchObject({ sessionTotal: 2 });
+      expect(queue.getProjection(h.sid).pendingQueue[3]!.autoResumeInfo).toMatchObject({ sessionTotal: 0 });
     });
 
     it('rebuilds an unavailable remote session with the saved copy', async ({ onTestFinished }) => {

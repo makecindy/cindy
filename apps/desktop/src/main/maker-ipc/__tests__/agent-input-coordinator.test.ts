@@ -27,7 +27,7 @@ import { toRemoteInputInvokeArgs } from '../../../shared/remoteInputWire.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { dropClaimedAttachmentMarks } from '../queuedAttachmentEdits.js';
+import { stampAttachmentMarks } from '../queuedAttachmentEdits.js';
 import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
@@ -11965,6 +11965,8 @@ describe('AgentInputCoordinator send transaction', () => {
       });
       else expect(opts.retryUserClientId).toBe(failed);
       expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.retrySourceClientId)).toEqual(['a', 'b']);
+      const batchId = automatic ? opts.persistUserMessage!.clientId : undefined;
+      expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.autoResumeBatchId)).toEqual([batchId, batchId]);
     }
   });
 
@@ -23503,10 +23505,10 @@ describe('Orca report durable recovery', () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', 'dropClaimedAttachmentMarks', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'sanitizeSessionRefDevices', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', 'stampAttachmentMarks', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId, dropClaimedAttachmentMarks);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], sanitizeSessionRefDevices, () => false, sanitizeSourceMessageClientId, stampAttachmentMarks);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');

@@ -336,7 +336,7 @@ describe('shared task guests never see the owner private message sources', () =>
     const image = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
     const pdf = 'xdt-image://task-a/b.pdf';
     const files = [
-      { id: 'i', name: 'a.png', url: image, path: `${root}/a.png`, ext: '.png', size: 1, category: 'image', mimeType: 'image/png',
+      { id: `mobile-remote-file:${root}/a.png`, name: 'a.png', url: image, path: `${root}/a.png`, ext: '.png', size: 1, category: 'image', mimeType: 'image/png',
         pathOrigin: 'desktop-host', requiredImage: true, remoteStagedPath: `${root}/staged.png` },
       { id: 'p', name: 'b.pdf', url: pdf, path: `${root}/b.pdf`, ext: '.pdf', size: 1, category: 'pdf', mimeType: 'application/pdf' },
       { id: 'd', name: 'Folder', url: `${root}/folder`, path: `${root}/folder`, ext: '', size: 1, category: 'file', mimeType: 'application/x-folder' },
@@ -367,7 +367,7 @@ describe('shared task guests never see the owner private message sources', () =>
       for (const item of [...view.pendingQueue, view.recovery.item]) {
         for (const list of [item.files, item.contextFiles, item.chatMessage.retryFiles]) {
           expect(list.map(file => file && [file.id, file.name, file.url, file.path])).toEqual([
-            ['i', 'a.png', image, image], ['p', 'b.pdf', pdf, pdf], ['d', 'Folder', undefined, ''], null,
+            ['saved-attachment-1', 'a.png', image, image], ['p', 'b.pdf', pdf, pdf], ['d', 'Folder', undefined, ''], null,
           ]);
         }
         expect(item.chatMessage).toMatchObject({ images: [images[0]], files: shared });

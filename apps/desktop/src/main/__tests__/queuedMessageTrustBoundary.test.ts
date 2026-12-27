@@ -3,7 +3,8 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { sanitizeSessionRefDevices } from '../../shared/agentInputQueue.js';
-import { dropClaimedAttachmentMarks } from '../maker-ipc/queuedAttachmentEdits.js';
+import { runDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import { stampAttachmentMarks } from '../maker-ipc/queuedAttachmentEdits.js';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.Latest, true);
@@ -30,7 +31,7 @@ function validatorFor(code: string, remote: boolean) {
     isDeviceLinkInvoke: () => remote,
     requireSessionRefs: () => undefined,
     sanitizeSessionRefDevices,
-    dropClaimedAttachmentMarks,
+    stampAttachmentMarks,
     requireTrustedReferenceContexts: () => undefined,
     throwIpcError: (_code: string, message: string) => { throw new Error(message); },
   }) as (input: unknown) => Record<string, unknown>;
@@ -63,6 +64,19 @@ describe('queued IPC host policy boundary', () => {
     expect(result.files).toEqual([file, null]);
     expect(result.chatMessage).toMatchObject({ retryFiles: [file, null] });
     expect(input.files).toBe(claimed);
+  });
+
+  it('drops the file origin and retry batch claimed by a shared task guest', () => {
+    const file = { id: 'a', name: 'a.png', path: '', ext: '.png', size: 1, category: 'image', mimeType: 'image/png' };
+    const claimed = [{ ...file, pathOrigin: 'desktop-host', requiredImage: true }];
+    const input = ordinary({ files: claimed, autoResumeBatchId: 'batch', chatMessage: { clientId: 'ordinary', role: 'user', content: 'Hello', retryFiles: claimed } });
+    const validate = () => validatorFor(compiled, true)(input);
+    const guest = { controllerDeviceId: 'guest', channel: 'maker:input:enqueue', sharedTask: {} as never };
+    const result = runDeviceLinkInvokeContext(guest, validate);
+    expect(result).toMatchObject({ files: [file], chatMessage: { retryFiles: [file] } });
+    expect(JSON.stringify(result)).not.toMatch(/pathOrigin|requiredImage|autoResumeBatchId/);
+    const own = runDeviceLinkInvokeContext({ controllerDeviceId: 'own', channel: 'maker:input:enqueue' }, validate);
+    expect(own.files).toEqual([{ ...file, pathOrigin: 'desktop-host' }]);
   });
 
   it.each([false, true])('keeps only a literal true voice dictation marker with device-link=%s', (remote) => {

@@ -28,11 +28,24 @@ export function attachmentAddress(file: Row): string | undefined {
   return sharedAddress(file.url) ?? sharedAddress(file.path);
 }
 
-function guestAttachment(value: unknown, addressOf: AddressLookup): unknown {
+export function guestAttachmentIds(item: Row): ReadonlyMap<unknown, string> {
+  const chat = isRow(item.chatMessage) ? item.chatMessage : undefined;
+  const aliases = new Map<unknown, string>();
+  for (const list of [item.files, item.contextFiles, chat?.retryFiles, chat?.files, chat?.images]) {
+    for (const file of Array.isArray(list) ? list : []) {
+      if (!isRow(file) || typeof file.id !== 'string' || !/[\\/]|%2f|%5c/i.test(file.id) || aliases.has(file.id)) continue;
+      aliases.set(file.id, 'saved-attachment-' + (aliases.size + 1));
+    }
+  }
+  return aliases;
+}
+
+function guestAttachment(value: unknown, addressOf: AddressLookup, ids?: ReadonlyMap<unknown, string>): unknown {
   if (!isRow(value)) return value;
   const address = attachmentAddress(value) ?? (typeof value.path === 'string' ? addressOf(value.path) : undefined);
   const next: Row = {};
   for (const key of GUEST_ATTACHMENT_FIELDS) if (value[key] !== undefined) next[key] = value[key];
+  if (ids?.has(value.id)) next.id = ids.get(value.id);
   if ('path' in value) next.path = address ?? '';
   if (address && value.url !== undefined) next.url = address;
   const source = sharedAddress(value.annotationSourceUrl);
@@ -40,8 +53,8 @@ function guestAttachment(value: unknown, addressOf: AddressLookup): unknown {
   return next;
 }
 
-export function guestImages(images: readonly unknown[], addressOf: AddressLookup): unknown[] {
-  return images.map(image => guestAttachment(image, addressOf))
+export function guestImages(images: readonly unknown[], addressOf: AddressLookup, ids?: ReadonlyMap<unknown, string>): unknown[] {
+  return images.map(image => guestAttachment(image, addressOf, ids))
     .filter(image => !isRow(image) || image.url !== undefined || image.base64 !== undefined);
 }
 
@@ -63,11 +76,12 @@ export function redactQueuedAttachmentsForGuest(item: Row): Row {
     }
   }
   const addressOf: AddressLookup = path => addresses.get(path);
+  const ids = guestAttachmentIds(item);
   const redactLists = (row: Row, fileKeys: readonly string[]): Row => {
     const next: Row = {};
-    if (Array.isArray(row.images)) next.images = guestImages(row.images, addressOf);
+    if (Array.isArray(row.images)) next.images = guestImages(row.images, addressOf, ids);
     for (const key of fileKeys) {
-      if (Array.isArray(row[key])) next[key] = (row[key] as unknown[]).map(file => guestAttachment(file, addressOf));
+      if (Array.isArray(row[key])) next[key] = (row[key] as unknown[]).map(file => guestAttachment(file, addressOf, ids));
     }
     return next;
   };

@@ -328,6 +328,7 @@ export interface AgentInputQueuedMessage {
   bypassGhostHooks?: boolean;
   autoResume?: boolean;
   autoResumeInfo?: AutoResumeInfo;
+  autoResumeBatchId?: string;
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;

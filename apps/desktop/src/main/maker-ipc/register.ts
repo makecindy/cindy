@@ -1489,7 +1489,7 @@ import {
   restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
-import { dropClaimedAttachmentMarks, restoreEditedAttachments } from './queuedAttachmentEdits.js';
+import { restoreEditedAttachments, stampAttachmentMarks } from './queuedAttachmentEdits.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService, registerAgentIslandOrcaWorkerSource } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
@@ -27771,7 +27771,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('INVALID_PARAMS', 'queued.createOpts.agentKind invalid');
     }
     const normalized: AgentInputQueuedMessage = { ...msg };
-    dropClaimedAttachmentMarks(normalized);
+    stampAttachmentMarks(normalized);
+    delete normalized.autoResumeBatchId;
     if (normalized.origin?.kind === 'orca') {
       const origin = { ...normalized.origin };
       delete origin.autoBridge;

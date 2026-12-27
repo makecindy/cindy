@@ -26,7 +26,7 @@ import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/plugin
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
-import { dropClaimedAttachmentMarks, restoreEditedAttachments } from '../queuedAttachmentEdits.js';
+import { stampAttachmentMarks, restoreEditedAttachments } from '../queuedAttachmentEdits.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
@@ -90,6 +90,7 @@ const compiledQueueEdit = transpileModule([
   segment('  const requireQueuedMessage = (', '  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL'),
   segment('  function readQueuedEditorProvenance(', '\n  );', '    MAKER_INVOKE.INPUT_UPDATE_CONTENT,'),
   '\n  );',
+  'return requireQueuedMessage;',
 ].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
 
 export function createInputEditHarness(coordinator: AgentInputCoordinator, options: {
@@ -109,7 +110,7 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
     MAKER_INVOKE,
     ipcMain: { handle: (channel: string, fn: EditHandler) => handlers.set(channel, fn) },
     inputCoordinator: coordinator,
-    isDeviceLinkInvoke, getDeviceLinkInvokeContext, dropClaimedAttachmentMarks, restoreEditedAttachments,
+    isDeviceLinkInvoke, getDeviceLinkInvokeContext, stampAttachmentMarks, restoreEditedAttachments,
     readDeviceLinkInvokeSourceDevice: editor,
     isMobileControllerInvoke: () => false,
     stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, stampMobileClientOrigin, throwIpcError,
@@ -132,10 +133,10 @@ export function createInputEditHarness(coordinator: AgentInputCoordinator, optio
       'readClaimedUiLanguage', 'readClaimedClassicalStyle',
     ].map(name => [name, noop])),
   };
-  new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
+  const accept: (item: unknown) => AgentInputQueuedMessage = new Function(...Object.keys(bindings), compiledQueueEdit)(...Object.values(bindings));
   const update = handlers.get(MAKER_INVOKE.INPUT_UPDATE_CONTENT);
   if (!update) throw new Error('INPUT_UPDATE_CONTENT handler was not registered');
-  return (sid: string, item: AgentInputQueuedMessage) => update({}, sid, item.clientId, item);
+  return { accept, update: (sid: string, item: AgentInputQueuedMessage) => update({}, sid, item.clientId, item) };
 }
 
 export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {

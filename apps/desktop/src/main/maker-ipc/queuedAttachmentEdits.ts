@@ -1,33 +1,64 @@
 import type { AgentInputQueuedMessage, AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
+import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import {
-  attachmentAddress, guestImages, isRow, rewritePersistedAttachments, sharedAddress, type Row,
+  attachmentAddress, guestAttachmentIds, guestImages, isRow, rewritePersistedAttachments, sharedAddress, type Row,
 } from '../device-link/sharedTaskAttachments.js';
+import { isDownloadedDraftImage } from './draftImageOrigins.js';
 
-function restoreGuestAttachments(stored: readonly AgentInputSerializedFile[], next: AgentInputQueuedMessage): AgentInputQueuedMessage {
-  const storedRows = stored.filter(isRow).map(file => ({ file, address: attachmentAddress(file) }));
-  const restoreFile = <T>(value: T): T => {
-    if (!isRow(value)) return value;
-    const { pathOrigin: _pathOrigin, requiredImage: _requiredImage, path: _path, url: _url, ...rest } = value as Row;
-    const address = attachmentAddress(value);
-    const match = storedRows.find(row => address ? row.address === address : !row.address && row.file.id === value.id)?.file;
-    if (!match) return { ...rest, path: address ?? '', ...(address ? { url: address } : {}) } as T;
-    return {
-      ...rest,
-      path: match.path,
-      ...(match.url ? { url: match.url } : {}),
-      ...(match.pathOrigin ? { pathOrigin: match.pathOrigin } : {}),
-      ...(match.requiredImage ? { requiredImage: match.requiredImage } : {}),
-    } as T;
+type StoredFile = AgentInputSerializedFile & Row;
+
+function pairStoredFiles(
+  stored: readonly AgentInputSerializedFile[],
+  files: readonly unknown[],
+  idOf: (file: StoredFile) => unknown = file => file.id,
+): Array<StoredFile | undefined> {
+  const remaining = stored.filter(isRow) as StoredFile[];
+  const pairs = files.map((): StoredFile | undefined => undefined);
+  for (const matchId of [true, false]) {
+    files.forEach((file, index) => {
+      if (pairs[index] || !isRow(file)) return;
+      const address = attachmentAddress(file);
+      if (!matchId && !address) return;
+      const found = remaining.findIndex(row => attachmentAddress(row) === address && (!matchId || idOf(row) === file.id));
+      if (found >= 0) [pairs[index]] = remaining.splice(found, 1);
+    });
+  }
+  return pairs;
+}
+
+function restoreGuestAttachments(stored: AgentInputQueuedMessage | undefined, next: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const storedFiles = Array.isArray(stored?.files) ? stored.files : [];
+  const aliases = stored ? guestAttachmentIds(stored as unknown as Row) : new Map<unknown, string>();
+  const restoreFiles = <T>(values: readonly T[]): T[] => {
+    const pairs = pairStoredFiles(storedFiles, values, file => aliases.get(file.id) ?? file.id);
+    return values.map((value, index) => {
+      if (!isRow(value)) return value;
+      const { pathOrigin: _pathOrigin, requiredImage: _requiredImage, path: _path, url: _url, ...rest } = value as Row;
+      const match = pairs[index];
+      if (!match) {
+        const address = attachmentAddress(value);
+        return { ...rest, path: address ?? '', ...(address ? { url: address } : {}) } as T;
+      }
+      return {
+        ...rest,
+        id: match.id,
+        path: match.path,
+        ...(match.url ? { url: match.url } : {}),
+        ...(match.pathOrigin ? { pathOrigin: match.pathOrigin } : {}),
+        ...(match.requiredImage ? { requiredImage: match.requiredImage } : {}),
+      } as T;
+    });
   };
-  const files = next.files?.map(restoreFile);
+  const files = Array.isArray(next.files) ? restoreFiles(next.files) : undefined;
   const restoreReferences = (references: readonly unknown[]): unknown[] => {
-    const unaddressed = (files ?? []).filter(file => isRow(file) && file.path && !attachmentAddress(file));
+    const remaining = (files ?? []).filter(isRow) as StoredFile[];
     return references.map(value => {
       if (!isRow(value)) return value;
       const address = sharedAddress(value.path);
-      if (address) return { ...value, path: storedRows.find(row => row.address === address)?.file.path ?? address };
-      const index = unaddressed.findIndex(file => file.name === value.name);
-      return { ...value, path: index < 0 ? '' : unaddressed.splice(index, 1)[0]!.path };
+      const matches = (file: StoredFile) => attachmentAddress(file) === address;
+      const named = remaining.findIndex(file => matches(file) && file.name === value.name);
+      const index = named >= 0 || !address ? named : remaining.findIndex(matches);
+      return { ...value, path: index < 0 ? address ?? '' : remaining.splice(index, 1)[0]!.path };
     });
   };
   const chat = next.chatMessage as unknown as Row;
@@ -40,21 +71,26 @@ function restoreGuestAttachments(stored: readonly AgentInputSerializedFile[], ne
       ...chat,
       ...(Array.isArray(chat.images) ? { images: guestImages(chat.images, () => undefined) } : {}),
       ...(Array.isArray(chat.files) ? { files: restoreReferences(chat.files) } : {}),
-      ...(Array.isArray(chat.retryFiles) ? { retryFiles: chat.retryFiles.map(restoreFile) } : {}),
+      ...(Array.isArray(chat.retryFiles) ? { retryFiles: restoreFiles(chat.retryFiles) } : {}),
     } as unknown as AgentInputQueuedMessage['chatMessage'],
   };
 }
 
-export function dropClaimedAttachmentMarks(item: AgentInputQueuedMessage): void {
-  const drop = <T>(files: readonly T[]): T[] => files.map(file => {
-    if (!isRow(file) || !('requiredImage' in file)) return file;
-    const { requiredImage: _requiredImage, ...rest } = file as Row;
-    return rest as T;
+export function stampAttachmentMarks(item: AgentInputQueuedMessage): void {
+  const fromGuest = !!getDeviceLinkInvokeContext()?.sharedTask;
+  const stamp = <T>(files: readonly T[]): T[] => files.map(file => {
+    if (!isRow(file)) return file;
+    const required = file.category === 'image' && isDownloadedDraftImage(file.id, attachmentAddress(file));
+    if (!required && !('requiredImage' in file) && !(fromGuest && 'pathOrigin' in file)) return file;
+    const { requiredImage: _requiredImage, ...next } = file as Row;
+    if (fromGuest) delete next.pathOrigin;
+    if (required) next.requiredImage = true;
+    return next as T;
   });
-  if (Array.isArray(item.files)) item.files = drop(item.files);
+  if (Array.isArray(item.files)) item.files = stamp(item.files);
   const chat = item.chatMessage as AgentInputQueuedMessage['chatMessage'] & { retryFiles?: unknown[] };
   if (Array.isArray(chat.retryFiles)) {
-    item.chatMessage = { ...chat, retryFiles: drop(chat.retryFiles) } as AgentInputQueuedMessage['chatMessage'];
+    item.chatMessage = { ...chat, retryFiles: stamp(chat.retryFiles) } as AgentInputQueuedMessage['chatMessage'];
   }
 }
 
@@ -63,15 +99,15 @@ export function restoreEditedAttachments(
   next: AgentInputQueuedMessage,
   fromGuest: boolean,
 ): AgentInputQueuedMessage {
+  if (fromGuest) return restoreGuestAttachments(stored, next);
   const storedFiles = Array.isArray(stored?.files) ? stored.files : [];
-  if (fromGuest) return restoreGuestAttachments(storedFiles, next);
-  const required = new Set(storedFiles.flatMap(file => isRow(file) && file.requiredImage ? [attachmentAddress(file)] : []));
-  if (!required.size || !Array.isArray(next.files)) return next;
+  if (!Array.isArray(next.files) || !storedFiles.some(file => isRow(file) && file.requiredImage)) return next;
+  const pairs = pairStoredFiles(storedFiles, next.files);
   return {
     ...next,
-    files: next.files.map(file => {
-      const address = isRow(file) ? attachmentAddress(file) : undefined;
-      return address && required.has(address) ? { ...file, requiredImage: true as const } : file;
+    files: next.files.map((file, index) => {
+      const match = pairs[index];
+      return match?.requiredImage && attachmentAddress(match) ? { ...file, requiredImage: true as const } : file;
     }),
   };
 }
