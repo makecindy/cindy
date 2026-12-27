@@ -198,6 +198,7 @@ export interface HookRunRequest {
 }
 
 export interface HookRunOutcome {
+  cancelledBeforeSessionCreation?: true;
   status: 'ok' | 'error';
   finalText: string;
   errorMessage: string | null;
@@ -2148,8 +2149,9 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const next = queue?.shift();
     if (!queue || queue.length === 0) queues.delete(sessionId);
     if (next) {
-      if (task.run.isNew && !sessionPersisted) {
-        const baseDir = task.pendingWorktree?.baseDir ?? task.run.workingDir;
+      if (task.run.isNew && (!sessionPersisted || outcome.cancelledBeforeSessionCreation)) {
+        const retryWorktree = outcome.cancelledBeforeSessionCreation ? undefined : task.pendingWorktree;
+        const baseDir = retryWorktree?.baseDir ?? task.run.workingDir;
         next.run = {
           ...next.run,
           isNew: true,
@@ -2165,7 +2167,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             ? { workspaceAlias: next.run.workspaceAlias ?? task.run.workspaceAlias }
             : {}),
         };
-        if (prepareWorktree && task.pendingWorktree && baseDir) {
+        if (outcome.cancelledBeforeSessionCreation) next.cleanupWorktree = task.cleanupWorktree;
+        if (prepareWorktree && retryWorktree && baseDir) {
           next.pendingWorktree = {
             baseDir,
             handle: startWorktreePreparation(baseDir, sessionId),

@@ -152,6 +152,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    SESSION_CLOSED_MID_TURN_MESSAGE: actual.SESSION_CLOSED_MID_TURN_MESSAGE,
     buildReviewReadGrants: actual.buildReviewReadGrants,
     confineReadOnlyMessageContent: actual.confineReadOnlyMessageContent,
     withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
@@ -514,7 +515,7 @@ bindImRuntimeFixture({
 
 const log = { info: vi.fn(), warn: vi.fn() };
 
-function createMakerHookSessionRunner(options: { log: typeof log }) {
+function createMakerHookSessionRunner(options: { log: typeof log; prepareNewSession?: () => Promise<void> }) {
   return createSessionRunner({
     ...options,
     attachmentRoot: () => { throw new Error('No plain-file attachments in this fixture'); },
@@ -8046,9 +8047,76 @@ describe('IM pre-launch and retry-launch cancellation', () => {
     return {
       dispatcher,
       send,
+      acks: () => sent.filter((m) => m.type === 'task.ack').map((m) => m.payload),
       turnEnds: () => sent.filter((m) => m.type === 'turn.end').map((m) => m.payload),
     };
   }
+
+  it.each(['queued', 'cancel twice', 'already created', 'no successor'])(
+    'handles cancellation while creating an IM conversation (%s)', async scenario => {
+      const externalKey = 'telegram:dm:route-cancel';
+      const originalMeta = fakeMaker.getSessionMeta.getMockImplementation()!;
+      const prepareNewSession = vi.fn(async () => {});
+      const runner = createMakerHookSessionRunner({ log, prepareNewSession });
+      const run = vi.spyOn(runner, 'run');
+      const { dispatcher, send, turnEnds, acks } = makeCancelDispatcher(runner);
+      const sendTask = (id: string) => dispatcher.handleDispatch('conn-1', {
+        requestId: id, externalKey, workspace: 'repo', sessionId: null,
+        prompt: id, source: { im: 'telegram', userText: id },
+      }, send);
+      const count = scenario === 'no successor' ? 1 : scenario === 'cancel twice' ? 3 : 2;
+      const releases: Array<() => void> = [];
+      const pause = () => new Promise<void>(resolve => { releases.push(resolve); });
+      h.listProviders.mockImplementationOnce(async () => { await pause(); return []; });
+      if (scenario === 'cancel twice') {
+        h.listProviders.mockImplementationOnce(async () => { await pause(); return []; });
+      }
+      fakeMaker.getSessionMeta.mockImplementation(async () => prepareNewSession.mock.calls.length ? originalMeta() : null as never);
+      const sessions: ReturnType<typeof makeFakeSession>[] = [];
+      fakeMaker.createSession.mockImplementation(async opts => {
+        if (!prepareNewSession.mock.calls.length) throw new Error('Missing Host session row');
+        const session = makeFakeSession(opts.id!);
+        sessions.push(session);
+        if (scenario === 'already created' && sessions.length === 1) await pause();
+        return session;
+      });
+      try {
+        sendTask('first');
+        await vi.waitFor(() => expect(releases).toHaveLength(1));
+        if (count > 1) sendTask('second');
+        if (count > 2) sendTask('third');
+        await vi.waitFor(() => expect(acks()).toHaveLength(count));
+        const sessionId = acks()[0].sessionId;
+        for (const ack of acks().slice(1)) expect(ack).toMatchObject({ result: 'queued', sessionId });
+        if (scenario === 'already created') {
+          releases[0]();
+          await vi.waitFor(() => expect(releases).toHaveLength(2));
+        }
+        dispatcher.cancel('conn-1', 'first');
+        releases.at(-1)!();
+        if (scenario === 'cancel twice') {
+          await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+          expect(run.mock.calls[1][0].isNew).toBe(true);
+          await vi.waitFor(() => expect(releases).toHaveLength(2));
+          dispatcher.cancel('conn-1', 'second');
+          releases[1]();
+        }
+        await vi.waitFor(() => expect(turnEnds()).toHaveLength(count));
+        expect(turnEnds().map(end => end.status)).toEqual(count === 1 ? ['cancelled']
+          : count === 2 ? ['cancelled', 'ok'] : ['cancelled', 'cancelled', 'ok']);
+        expect(run.mock.calls.map(([req]) => req.isNew)).toEqual(
+          Array.from({ length: count }, (_, i) => i === 0 || scenario !== 'already created'),
+        );
+        expect(prepareNewSession).toHaveBeenCalledTimes(count === 1 ? 0 : 1);
+        expect(sessions.flatMap(session => session.send.mock.calls)).toHaveLength(count === 1 ? 0 : 1);
+        if (count > 1) expect(turnEnds().at(-1)).toMatchObject({ sessionId, requestId: count === 2 ? 'second' : 'third' });
+      } finally {
+        for (const release of releases) release();
+        fakeMaker.getSessionMeta.mockImplementation(originalMeta);
+        dispatcher.dispose();
+      }
+    },
+  );
 
   it('cancels during attachment preparation without launching the turn or processing remaining attachments', async () => {
     let releaseFirstIngest!: () => void;

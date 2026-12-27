@@ -1762,7 +1762,11 @@ export function createMakerHookSessionRunner(
         }
       }
       try {
-        if (isCancelled()) return fail(imText('imBot.text.hook.run.cancelledBeforeRun'));
+        if (isCancelled()) {
+          const cancelled = fail(imText('imBot.text.hook.run.cancelledBeforeRun'));
+          if (req.isNew) cancelled.cancelledBeforeSessionCreation = true;
+          return cancelled;
+        }
         if (await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId)) {
           createOpts.resumeSessionId = undefined;
           const recovered = await getSessionRowSnapshotStrict(req.sessionId);
