@@ -1156,6 +1156,10 @@
     "createTeammate": "Neuer Freund",
     "createMenu": "Neu",
     "awaiting": "Braucht dein OK",
+    "needsResponse_one": "{{count}} Aufgabe braucht deine Antwort",
+    "needsResponse_other": "{{count}} Aufgaben brauchen deine Antwort",
+    "expandNested": "Partneraufgaben ausklappen",
+    "collapseNested": "Partneraufgaben einklappen",
     "taskResult": "Aufgabenergebnis",
     "collapseResult": "Ergebnis ausblenden",
     "avatarStatus": {

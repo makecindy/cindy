@@ -33,7 +33,12 @@ const worktreeMetaFields = {
 } as const satisfies ResultFields<HostCreatedWorktreeMeta>;
 
 function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): HostCreatedWorktreeMeta {
-  const { activatingBranch: _activatingBranch, longPathRecovery: _longPathRecovery, ...wire } = meta;
+  const {
+    activatingBranch: _activatingBranch,
+    longPathRecovery: _longPathRecovery,
+    checkoutTimeoutRecovery: _checkoutTimeoutRecovery,
+    ...wire
+  } = meta;
   return wire;
 }
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;

@@ -3614,6 +3614,38 @@ describe('Bot canonical Session lifecycle', () => {
     } finally { await mcp.close(); }
   });
 
+  it('keeps active private topics in the profile while the companion is paused', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id as string;
+    const insert = h.sqlite!.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('own', 'own', chatId, 'user', JSON.stringify({ text: 'Own message' }), 1_000);
+    const ensured = await invoke('local-db:bots:dm-thread:ensure', { botId: 'bot-1', rootSessionId: chatId, rootClientId: 'own' });
+    expect(ensured).toMatchObject({ ok: true, created: true });
+    insert.run('topic-reply', 'topic-reply', ensured.sessionId, 'user', JSON.stringify({ text: 'Topic reply' }), 2_000);
+    const topic = { id: ensured.sessionId, role: 'thread', status: 'active' };
+    const sessionsContainTopic = (value: unknown) => (value as { sessions: unknown[] }).sessions
+      .some((session) => (session as { id?: unknown }).id === topic.id);
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject({
+      sessions: expect.arrayContaining([expect.objectContaining(topic)]),
+    });
+    h.sqlite!.prepare("UPDATE bot_profiles SET status = 'paused' WHERE id = 'bot-1'").run();
+    const local = await invoke('local-db:bots:get', 'bot-1');
+    expect(local).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(local)).toBe(true);
+    const listed = await invoke('local-db:bots:list', undefined);
+    const localProfile = listed.find((profile: { id: string }) => profile.id === 'bot-1');
+    expect(localProfile).toMatchObject({ status: 'paused' });
+    expect(sessionsContainTopic(localProfile)).toBe(true);
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ status: 'paused', dmThreadsSupported: true });
+    expect(sessionsContainTopic(remoteProfile)).toBe(true);
+    await expect(invoke('local-db:bots:dm-thread:list', { botId: 'bot-1', rootSessionId: chatId }))
+      .resolves.toMatchObject([{ sessionId: ensured.sessionId, replyCount: 1 }]);
+  });
+
   it('gives the companion the quoted message of a quote reply, re-read from its own chat', async () => {
     const created = await invoke('local-db:bots:create-canonical-session', {
       botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,

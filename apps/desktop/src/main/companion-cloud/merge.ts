@@ -10,7 +10,8 @@ import { isTransientAttachmentFailure, type CompanionApi, type CompanionLog } fr
 import { readCompanionRows, readCompanionValue, type CompanionStore } from './store.js';
 import {
   COMPANION_AUTOMATION_PREFIX, COMPANION_MEMORY_PREFIX, COMPANION_PROFILE_KEY, COMPANION_PROJECT_RULES_KEY, COMPANION_ROUTINE_PREFIX,
-  COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_WORKBENCH_KEY,
+  COMPANION_SESSION_CLEAR_KEY, COMPANION_SKILL_FILES_PREFIX, COMPANION_SKILL_PREFIX, COMPANION_WORKBENCH_KEY,
+  parseCompanionSessionClear,
 } from './uploader.js';
 
 const OWN_MEMORY_REVIEW_ID = 'teammate-memory-review';
@@ -135,6 +136,9 @@ export async function mergeCompanionsInto(input: {
     fence.assertCurrent();
     seen.set(source.id, await cloudMark(api, source, input.roomOf, input.store));
     const prefs = (await readCompanionRows(api, input.store, source.id)).filter(row => row.value !== null);
+    const sourceClearedAt = parseCompanionSessionClear(
+      prefs.find(row => row.key === COMPANION_SESSION_CLEAR_KEY)?.value,
+    );
     const suffix = source.label || (source.name && source.name !== keep.name ? source.name : source.externalId.slice(-8));
 
     for (const row of prefs.filter(candidate => candidate.key.startsWith(COMPANION_MEMORY_PREFIX))) {
@@ -197,7 +201,7 @@ export async function mergeCompanionsInto(input: {
     const workbench = prefs.find(row => row.key === COMPANION_WORKBENCH_KEY);
     if (workbench && host.applyWorkbench) await host.applyWorkbench(keep.externalId, workbench.value, fence);
 
-    summary.messages += await mergeConversation({ ...input, source, keepRoom });
+    summary.messages += await mergeConversation({ ...input, source, keepRoom, clearedAt: sourceClearedAt });
   }
   await input.importHistory();
   await input.beforeRetire?.(summary);
@@ -219,6 +223,7 @@ async function mergeConversation(input: {
   keep: CompanionMergeActor;
   source: CompanionMergeActor;
   keepRoom: string;
+  clearedAt: number | null;
   humanActorId: string;
   roomOf: (actor: CompanionMergeActor) => Promise<string>;
   media?: { upload: CompanionMediaUpload; download: (roomId: string, mediaId: string) => Promise<CompanionHistoryAttachment> };
@@ -229,6 +234,7 @@ async function mergeConversation(input: {
   const messages = await readAllRoomMessages(input.api, sourceRoom, input.source.id, { complete: true });
   const prepared: Array<{ sourceId: string; authorId: string; createdAt: string; content: Array<Record<string, unknown>> }> = [];
   for (const message of messages) {
+    if (input.clearedAt !== null && message.createdAt <= input.clearedAt) continue;
     const authorId = message.role === 'assistant' ? input.keep.id : input.humanActorId;
     const sourceId = `merge:${input.source.id}:${message.id}`;
     const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];
