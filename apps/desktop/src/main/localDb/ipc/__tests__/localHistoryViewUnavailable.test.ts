@@ -78,6 +78,46 @@ describeWithDb('history pages that cannot be served', () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('keeps the live reply when an older batch fills the budget (lazyDetails=%s)', async (lazyDetails) => {
+    const count = lazyDetails ? 1000 : 100;
+    const insert = sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+      VALUES (?, ?, 'oversized-task', ?, '"recent"', ?)`);
+    for (let i = 0; i < count; i++) {
+      insert.run(`new-${i}`, `recent-${i}`, i % (count / 4) === 0 ? 'user' : 'thinking', 2000 + i);
+    }
+    const reader = createLocalHistoryViewReader({
+      running: () => true,
+      live: () => [{
+        id: 'history-live:reply', clientId: 'reply', sessionId: 'oversized-task', role: 'assistant',
+        content: 'x'.repeat(110_000), agentMeta: null, toolUseId: null,
+        createdAt: new Date(3000).toISOString(),
+      }],
+    });
+    const page = await reader.page('oversized-task', undefined, lazyDetails);
+    expect(page.nextCursor).toBe('new-0');
+    expect(page.items).toHaveLength(9);
+    expect(page.items.at(-1)).toMatchObject({ type: 'messages', messages: [{ id: 'history-live:reply' }] });
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it('includes live thinking when the first outline batch exceeds the budget', async () => {
+    sqlite.exec("UPDATE messages SET role = 'user', agent_meta = NULL WHERE id = 'm-190'");
+    const reader = createLocalHistoryViewReader({
+      running: () => true,
+      live: () => [{
+        id: 'history-live:block', clientId: 'block', sessionId: 'oversized-task', role: 'thinking',
+        content: { kind: 'thinking', text: 'x'.repeat(110_000), durationMs: 0 },
+        agentMeta: null, toolUseId: null, createdAt: new Date(2000).toISOString(),
+      }],
+    });
+    const page = await reader.page('oversized-task', undefined, true, { workLines: true });
+    expect(page.nextCursor).toBe('m-190');
+    expect(page.items.at(-1)).toMatchObject({
+      type: 'work', summary: { firstMessageId: 'm-191', lastMessageId: 'history-live:block', isStreaming: true },
+    });
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it('logs the reason once a minute for each direction', async () => {
     const reader = createLocalHistoryViewReader({ running: () => false, live: () => [] });
     const readPage = (before?: string) => expect(reader.page('oversized-task', before, true))
