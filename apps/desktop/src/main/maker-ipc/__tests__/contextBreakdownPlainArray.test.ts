@@ -315,3 +315,49 @@ describe('contextBreakdownCore typed inline binary media fields', () => {
     expect(fileResult.result.topItems[0]?.preview).toContain('普通文字');
   });
 });
+
+describe('contextBreakdownCore deeply nested tool results', () => {
+  const breakdown = (content: string) => {
+    const result = computeContextBreakdown({
+      sessionId: 'session-deep-nesting',
+      reportedContextTokens: 0,
+      reportedContextWindow: 200_000,
+      messages: [{ id: 'tr-deep', clientId: 'client-deep', role: 'tool_result', content, createdAt: 100 }],
+    });
+    return {
+      result,
+      toolsTokens: result.categories.find((c) => c.key === 'tools')!.estimatedTokens,
+    };
+  };
+
+  it.each([4000, 50000])('handles a deeply nested array tool result (%i levels) without throwing', (depth) => {
+    const content = '['.repeat(depth) + '0' + ']'.repeat(depth);
+    const { result, toolsTokens } = breakdown(content);
+    expect(toolsTokens).toBeGreaterThan(0);
+    expect(result.topItems[0]?.preview).not.toBe('');
+  });
+
+  it('handles deeply nested alternating arrays and objects without throwing', () => {
+    let content = '0';
+    for (let i = 0; i < 2000; i += 1) content = '[{"a":' + content + '}]';
+    const { result, toolsTokens } = breakdown(content);
+    expect(toolsTokens).toBeGreaterThan(0);
+    expect(result.topItems[0]?.preview).not.toBe('');
+  });
+
+  it.each([[63, 38], [64, 39]])('does not count nested raw image data at depth %i', (depth, expectedTokens) => {
+    const asImage = (data: string) =>
+      '['.repeat(depth + 1) + JSON.stringify({ type: 'image', data }) + ']'.repeat(depth + 1);
+    const empty = breakdown(asImage(''));
+    const large = breakdown(asImage('A'.repeat(1_048_576)));
+    expect(empty.toolsTokens).toBe(expectedTokens);
+    expect(large.toolsTokens).toBe(expectedTokens);
+    expect(large.result.topItems[0]?.preview).not.toContain('AAAA');
+  });
+
+  it('keeps ordinary list and shallow nested token estimates unchanged', () => {
+    expect(breakdown(JSON.stringify([12345, true, false, null])).toolsTokens).toBe(4);
+    expect(breakdown(JSON.stringify([[1, 2], [3, [4, 5]], { a: [6, 7] }])).toolsTokens).toBe(7);
+    expect(breakdown('['.repeat(64) + '0' + ']'.repeat(64)).toolsTokens).toBe(32);
+  });
+});

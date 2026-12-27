@@ -50,10 +50,12 @@ const MEDIA_BLOCK_TYPES = new Set([
 ]);
 
 const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
+const MAX_MEDIA_STRIP_DEPTH = 64;
 
-function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false): unknown {
+function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false, depth = 0): unknown {
+  if (depth >= MAX_MEDIA_STRIP_DEPTH && (typeof value === 'object' || (typeof value === 'string' && !insideMediaBlock))) return '[nested content omitted]';
   if (typeof value === 'string') return value.startsWith('data:') ? '' : value;
-  if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock));
+  if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock, false, depth + 1));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
   const inMediaBlock =
@@ -80,7 +82,7 @@ function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFil
         sanitizedResource[resourceKey] =
           resourceKey === 'blob' && typeof resourceValue === 'string'
             ? ''
-            : stripMediaBlockData(resourceValue, inMediaBlock);
+            : stripMediaBlockData(resourceValue, inMediaBlock, false, depth + 1);
       }
       sanitized[key] = sanitizedResource;
       continue;
@@ -89,13 +91,14 @@ function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFil
       ((isFileRecord || nestedFile) && key === 'file_data') ||
       (record.type === 'image_generation_call' && key === 'result')
     ) {
-      sanitized[key] = typeof entry === 'string' ? '' : stripMediaBlockData(entry, inMediaBlock);
+      sanitized[key] = typeof entry === 'string' ? '' : stripMediaBlockData(entry, inMediaBlock, false, depth + 1);
       continue;
     }
     sanitized[key] = stripMediaBlockData(
       entry,
       isMediaDataField ? false : inMediaBlock,
       isFileRecord && key === 'file',
+      depth + 1,
     );
   }
   return sanitized;
@@ -153,7 +156,11 @@ function safeStringify(value: unknown): string {
   try {
     return JSON.stringify(value);
   } catch {
-    return String(value);
+    try {
+      return String(value);
+    } catch {
+      return '';
+    }
   }
 }
 
