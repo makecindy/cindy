@@ -6874,6 +6874,29 @@ describe('official hook plugin engine (acp) sessions', () => {
     }
   });
 
+  it('denies owner tool access for protected Feishu group turns and releases the scope', async () => {
+    const session = makeFakeSession('sess-restricted');
+    let observed: ReturnType<typeof readChannelToolScope> = null;
+    const read = () => readChannelToolScope({ sessionId: session.id, sessionInstanceId: session.instanceId });
+    session.send.mockImplementation(async (_msg: unknown, opts?: { beforeProviderStart?: () => Promise<void> | void }) => {
+      await opts?.beforeProviderStart?.();
+      observed = read();
+      queueMicrotask(() => {
+        h.eventCbs.get(session.id)?.({ type: 'text', data: { text: 'HOLD', isFinal: true } });
+        h.eventCbs.get(session.id)?.({ type: 'done', data: null });
+      });
+      return { accepted: true, sessionId: session.id };
+    });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+    const outcome = await createMakerHookSessionRunner({ log }).run(baseReq({
+      sessionId: session.id, laneKind: 'group', restrictedFeishuGroup: true, source: { im: 'feishu' },
+    }));
+    expect(outcome.status).toBe('ok');
+    expect(observed).toMatchObject({ channel: 'hook', hookSource: 'feishu', requesterIsOwner: false });
+    expect(() => observed?.assertCurrent?.()).toThrow('HOOK_TURN_RESTRICTED');
+    expect(read()).toBeNull();
+  });
+
   it('registers owner HookTurnScope, persists autoReviewUserText, and restores owner history for official Telegram hook', async () => {
     mockHookAutoReviewHistory = [
       {

@@ -2184,7 +2184,9 @@ export function createMakerHookSessionRunner(
         : undefined;
       const bindAttemptProviderHooks = (): void => {
         req.projectAccess?.assertCurrent();
-        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
+        if (req.source?.im === 'feishu') {
+          releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.restrictedFeishuGroup ? undefined : req.feishuCardCaller);
+        }
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);
@@ -2220,9 +2222,10 @@ export function createMakerHookSessionRunner(
             chatId: req.origin.externalKey,
             chatKind: req.laneKind === 'group'
               || (ownerHookSource === 'slack' && !/^(?:(?:team-)?slack:)?dm:/.test(req.origin.externalKey)) ? 'group' : 'direct',
-            requesterIsOwner: true,
+            requesterIsOwner: !req.restrictedFeishuGroup,
             companion: Boolean(req.companionBotId),
             assertCurrent: () => {
+              if (req.restrictedFeishuGroup) throw new Error('HOOK_TURN_RESTRICTED');
               assertAccount?.();
               if (req.isCancelRequested?.() || req.cancelSignal?.aborted === true) {
                 throw new Error('HOOK_TURN_CANCELLED');

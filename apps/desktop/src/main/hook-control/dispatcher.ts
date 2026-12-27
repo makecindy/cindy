@@ -1,3 +1,4 @@
+import { feishuReplyPolicy, restrictFeishuOutcome } from './feishuGroupPrivacy.js';
 import type { AttachmentUpload } from './attachmentUpload.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
@@ -140,6 +141,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  restrictedFeishuGroup?: boolean;
   telegramDownload?: { requestId: string; read: NonNullable<AttachmentUpload['download']> };
   uploadAttachment?: AttachmentUpload;
   feishuPlacementRequestId?: string;
@@ -880,10 +882,17 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
   const uploads = new Map<string, AttachmentUpload>();
-  const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
+  const liveUpload = (connectionId: string, externalKey?: string): AttachmentUpload | undefined => uploads.has(connectionId)
     ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
+      if (externalKey?.startsWith('feishu:')) {
+        const [file, progress, check, signal] = args;
+        return current(file, progress, () => {
+          check?.();
+          if (feishuReplyPolicy(externalKey)) throw new Error('STALE_UPLOAD');
+        }, signal);
+      }
       return current(...args);
     }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
@@ -1020,7 +1029,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           directMessage,
           ownerName,
           ...(locale !== undefined ? { locale } : {}),
-          getSend: () => sendForGeneration(connectionId, accountGeneration),
+          getSend: () => channel === 'feishu' && feishuReplyPolicy(externalKey, source?.feishuGroup?.chatId)
+            ? undefined : sendForGeneration(connectionId, accountGeneration),
           router: telegramOpRouter,
           log,
         };
@@ -1066,7 +1076,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           (input.attachments?.length ?? 0) === 0 &&
           (input.process?.plan?.items.length ?? 0) > 0 &&
           input.finalText.trim() === '';
-        if (!negotiated || (!isClientFinalEligible(input) && !hasFeishuPlanOnly)) {
+        if (!negotiated || (channel === 'feishu' && feishuReplyPolicy(externalKey, source?.feishuGroup?.chatId))
+          || (!isClientFinalEligible(input) && !hasFeishuPlanOnly)) {
           carrier?.finish();
           stop();
           return null;
@@ -1289,7 +1300,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     publish: (turn: TurnEndPayload) => void,
   ): void {
     if (!record.turnEnd || record.mediaReleased) return;
-    if (!record.media?.length) { publish(record.turnEnd); return; }
+    if (feishuReplyPolicy(record.turnEnd.externalKey) || !record.media?.length) {
+      publish(publicEnd(record.turnEnd));
+      return;
+    }
     if (!mediaStore) return;
     const generation = accountGeneration;
     void mediaStore.restore(record.turnEnd, record.media).then((turn) => {
@@ -1302,7 +1316,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         log.warn('hook media replay cancelled: task or media reference removed');
         return;
       }
-      publish(turn);
+      publish(publicEnd(turn));
     }).catch(() => log.warn('hook media restore failed; pending reply retained'));
   }
 
@@ -1383,7 +1397,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (pendingDeliveryTurnEnds.get(key) === pending) sendPendingDelivery(key, pending);
   }
 
+  function publicEnd(turn: TurnEndPayload): TurnEndPayload {
+    const policy = feishuReplyPolicy(turn.externalKey);
+    if (!policy) return turn;
+    const { requestId, externalKey, sessionId, status, usage, clientFinal } = turn;
+    const allowed = status === 'ok' && !turn.attachments?.length && policy.replies.includes(turn.finalText);
+    return {
+      requestId, externalKey, sessionId, status, usage,
+      ...(clientFinal ? { clientFinal } : {}),
+      finalText: status === 'cancelled' ? '' : allowed ? turn.finalText : policy.fallback,
+      errorMessage: status === 'error' ? policy.fallback : null,
+    };
+  }
+
   function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
+    const turn = publicEnd(message.payload);
+    if (turn !== message.payload) return makeTurnEnd(turn);
     const { attachments } = message.payload;
     if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) return message;
     const inline = attachments.filter(a => !a.telegramUploadId && !a.attachmentUploadId);
@@ -1574,6 +1603,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function beginContinuation(sessionId: string, clientId: string, entry: PendingReopen): void {
+    const currentPolicy = () => feishuReplyPolicy(entry.externalKey, entry.source?.feishuGroup?.chatId);
+    if (currentPolicy()) return;
     const watch = runner.watchContinuation;
     if (!watch) return;
     if (!isCurrentGeneration(entry.accountGeneration)) return;
@@ -1619,7 +1650,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
-      uploadAttachment: liveUpload(entry.connectionId),
+      uploadAttachment: liveUpload(entry.connectionId, entry.externalKey),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1646,7 +1677,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         runningByRequest.set(requestKey, { sessionId, connectionId: entry.connectionId });
       },
       onProgress: (text, meta) => {
-        if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration)) return;
+        if (revoked || !claimed || settledEarly || !isCurrentGeneration(entry.accountGeneration) || currentPolicy()) return;
         if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
         const send = sendFns.get(entry.connectionId);
         if (send) send(makeTurnProgress({ requestId, text }));
@@ -1655,6 +1686,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       onSettling: detach,
       onEnd: (outcome) => {
         void (async () => {
+        const policy = currentPolicy();
+        if (policy) outcome = restrictFeishuOutcome(policy, outcome);
         const wasCancelled = cancelRequested.has(requestKey);
         const status: 'ok' | 'error' | 'cancelled' = wasCancelled ? 'cancelled' : outcome.status;
         let clientFinal: TurnEndClientFinal | null = null;
@@ -1684,7 +1717,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         const send = sendFns.get(entry.connectionId);
         const delivered =
           send?.(
-            makeTurnEnd({
+            makeTurnEnd(publicEnd({
               requestId,
               externalKey: entry.externalKey,
               sessionId,
@@ -1696,7 +1729,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
                 ? { attachments: outcome.attachments }
                 : {}),
               ...(clientFinal ? { clientFinal } : {}),
-            }),
+            })),
           ) === true;
         if (!delivered) {
           if (messageLifecycle && finalIntent) messageLifecycle.markFinalFailed(finalIntent);
@@ -1754,6 +1787,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   async function execute(task: PendingTask): Promise<void> {
+    const policy = feishuReplyPolicy(task.externalKey, task.run.source?.feishuGroup?.chatId);
     const sessionId = task.run.sessionId;
     const requestKey = ackKey(task.connectionId, task.requestId);
     if (!isCurrentGeneration(task.accountGeneration)) {
@@ -1783,6 +1817,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     );
 
     const onProgress = (text: string, meta?: TurnProgressMeta): void => {
+      if (policy || feishuReplyPolicy(task.externalKey, task.run.source?.feishuGroup?.chatId)) return;
       if (!isCurrentGeneration(task.accountGeneration)) return;
       if (messageLifecycle && !messageLifecycle.acceptProgress()) return;
       const send = sendFns.get(task.connectionId);
@@ -1958,7 +1993,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             ? { feishuPlacementRequestId: task.requestId } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
-          uploadAttachment: liveUpload(task.connectionId),
+          uploadAttachment: policy ? undefined : liveUpload(task.connectionId, task.externalKey),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },
@@ -1994,9 +2029,16 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
               });
             },
           } : {}),
-          ...(notices ? { onQuestion: notices.open } : {}),
-          onInteraction,
-          onInteractionCancel,
+          ...(notices && !policy ? { onQuestion: notices.open } : {}),
+          ...(policy ? {
+            prompt: task.run.prompt + '\n\nRestricted group. Do not use tools, create files, change memory or contact anyone. Select one applicable approved reply by returning only REPLY_N, or HOLD for private review.\n'
+              + policy.replies.map((text, i) => 'REPLY_' + (i + 1) + ' ' + text).join('\n'),
+            restrictedFeishuGroup: true,
+            feishuCardCaller: undefined,
+            feishuPlacementRequestId: undefined,
+            sendQuestionReply: undefined,
+            onProgress: undefined,
+          } : { onInteraction, onInteractionCancel }),
           onProviderAccepted: async () => {
             providerAccepted = true;
             if (!task.commitContextCursor || pendingGroupAdmission?.cancelled) return;
@@ -2064,6 +2106,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         `hook task ${task.requestId} failed: im=${task.run.source?.im ?? 'none'} via=${runnerThrew ? 'throw' : 'outcome'} reason=${hookFailureReasonForLog(outcome.errorMessage, outcome.errorReason)}`,
       );
     }
+    const finalPolicy = feishuReplyPolicy(task.externalKey, task.run.source?.feishuGroup?.chatId) ?? policy;
+    if (finalPolicy) outcome = restrictFeishuOutcome(finalPolicy, outcome);
     let turnEnd: TurnEndPayload = {
       requestId: task.requestId,
       externalKey: task.externalKey,
@@ -3177,6 +3221,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const matches = bindings.findBySession?.(sessionId, true).filter(row => row.connectionId === connectionId) ?? [];
       if (matches.length !== 1) return;
       const key = matches[0].externalKey;
+      if (feishuReplyPolicy(key)) return;
       const config = getConnection(connectionId);
       if (!config?.enabled) return;
       if (config.companionBotId) {

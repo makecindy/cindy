@@ -32,6 +32,8 @@ import { setMainLocale } from '../../i18n.desktop';
 import {
   HOOK_FEATURE_MESSAGE_OPS,
   HOOK_FEATURE_IM_QUESTIONS,
+  HOOK_FEATURE_FEISHU_FINAL_OPS,
+  HOOK_FEATURE_FEISHU_PROGRESS_OPS,
   HOOK_FEATURE_SESSION_RESULT,
   HOOK_FEATURE_TELEGRAM_CARD_OPS,
   HOOK_FEATURE_TELEGRAM_QUESTION_OPS,
@@ -5369,6 +5371,27 @@ describe('turn.reopen: 失败任务在桌面端被续跑后接回原消息', () 
     return { cr, sig, c, d, sessionId };
   }
 
+  it('rechecks privacy when an already claimed Feishu continuation finishes', async () => {
+    const policy = vi.spyOn(await import('../feishuGroupPrivacy.js'), 'feishuReplyPolicy').mockReturnValue(null);
+    const { cr, sig, c, d, sessionId } = await failOneTask({ dispatchOverrides: {
+      externalKey: 'feishu:topic:cli_app:oc_group:om_root:ou_user:g1', source: { im: 'feishu' },
+    } });
+    try {
+      sig.retry(sessionId);
+      await tick();
+      expect(cr.watches).toHaveLength(1);
+      policy.mockReturnValue({ fallback: 'held', replies: [] });
+      cr.latest().onProgress('internal progress');
+      cr.latest().onEnd({ status: 'ok', finalText: 'internal text', errorMessage: null, durationMs: 12 });
+      await tick();
+      expect(c.last('turn.end')?.payload.finalText).toBe('held');
+      expect(JSON.stringify(c.sent)).not.toContain('internal');
+    } finally {
+      policy.mockRestore();
+      d.dispose();
+    }
+  });
+
   it('续跑信号 -> turn.reopen(新 requestId + reopenOf) -> 进度与结果都走新 id', async () => {
     const { cr, sig, c, sessionId } = await failOneTask();
 
@@ -7661,4 +7684,109 @@ it('keeps only live inbox bindings for mapped worktrees, project queries and ord
   await Promise.resolve();
   current = { ...CONFIG, enabled: false };
   expect(bound(scratch)).toBe(false);
+});
+
+describe('restricted official Feishu group', () => {
+  it('suppresses live edits and the streaming final when privacy is enabled during a turn', async () => {
+    const policy = vi.spyOn(await import('../feishuGroupPrivacy.js'), 'feishuReplyPolicy').mockReturnValue(null);
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_MESSAGE_OPS, HOOK_FEATURE_FEISHU_FINAL_OPS, HOOK_FEATURE_FEISHU_PROGRESS_OPS]);
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_group:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), c.send);
+      await tick();
+      policy.mockReturnValue({ fallback: 'held', replies: ['safe'] });
+      fr.calls[0]!.onProgress?.('internal');
+      fr.finish({ finalText: 'internal' });
+      await tick();
+      expect(c.last('turn.end')?.payload.finalText).toBe('held');
+      expect(JSON.stringify(c.sent)).not.toContain('internal');
+    } finally {
+      policy.mockRestore();
+      d.dispose();
+    }
+  });
+
+  it('drops scheduled sends to protected conversations, including old bindings', async () => {
+    const key = 'feishu:topic:cli_app:oc_group:om_root:ou_user:g1';
+    const bindings = memoryBindings();
+    bindings.findBySession = () => [{ connectionId: 'conn-1', externalKey: key, generation: 1 }];
+    const { d } = makeDispatcher({ bindings });
+    const policy = vi.spyOn(await import('../feishuGroupPrivacy.js'), 'feishuReplyPolicy').mockReturnValue(null);
+    try {
+      expect(d.boundFeishuConversation?.('conn-1', 'session', WS_DIR)).toEqual({ key, generation: 1 });
+      policy.mockReturnValue({ replies: [], fallback: 'held' });
+      expect(d.boundFeishuConversation?.('conn-1', 'session', WS_DIR)).toBeUndefined();
+    } finally {
+      policy.mockRestore();
+      d.dispose();
+    }
+  });
+
+  it.each([
+    ['REPLY_1', 'public', false],
+    ['REPLY_1 internal', 'held', false],
+    ['REPLY_99', 'held', false],
+    ['REPLY_1', 'held', true],
+    ['failed', 'held', false],
+  ] as const)('limits the terminal reply %s to %s with attachment=%s', async (text, expected, file) => {
+    const privacy = await import('../feishuGroupPrivacy.js');
+    const mock = vi.spyOn(privacy, 'feishuReplyPolicy').mockReturnValue({ fallback: 'held', replies: ['public'] });
+    const { d, fr } = makeDispatcher();
+    const c = collector();
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_IM_QUESTIONS]);
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_group:om_root:ou_user:g1',
+        source: { im: 'feishu', triggerMessageId: 'om_trigger' },
+      }), c.send);
+      await tick();
+      const req = fr.calls[0]!;
+      expect(req.restrictedFeishuGroup).toBe(true);
+      expect(req.onProgress).toBeUndefined();
+      expect(req.onInteraction).toBeUndefined();
+      expect(req.onQuestion).toBeUndefined();
+      expect(req.uploadAttachment).toBeUndefined();
+      fr.finish({
+        status: text === 'failed' ? 'error' : 'ok', finalText: text,
+        errorMessage: 'internal error details',
+        attachments: file ? [{ name: 'internal.pdf', mimeType: 'application/pdf', dataBase64: 'YQ==' }] : [],
+      });
+      await tick();
+      const result = c.last('turn.end')?.payload;
+      expect(result?.finalText).toBe(expected);
+      expect(result?.attachments).toBeUndefined();
+      expect(JSON.stringify(c.sent)).not.toContain('internal');
+    } finally {
+      mock.mockRestore();
+      d.dispose();
+    }
+  });
+});
+
+it.each([true, false])('revalidates pending Feishu replies when protection changes before reconnect (ack %s)', async ack => {
+  const privacy = await import('../feishuGroupPrivacy.js');
+  const policy = vi.spyOn(privacy, 'feishuReplyPolicy').mockReturnValue(null);
+  const { d, fr } = makeDispatcher({ terminalLedger: memoryTerminalLedger() });
+  const c = collector();
+  try {
+    d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY]);
+    await d.handleDispatch('conn-1', dispatch({
+      externalKey: 'feishu:topic:app:oc_chat:root:user:g1', source: { im: 'feishu' },
+    }), c.send);
+    await tick();
+    fr.finish({ finalText: 'internal', attachments: [{ name: 'internal.pdf', mimeType: 'application/pdf', dataBase64: 'YQ==' }] });
+    await tick();
+    expect(c.last('turn.end')?.payload.finalText).toBe('internal');
+    d.onDisconnected('conn-1');
+    policy.mockReturnValue({ replies: ['public'], fallback: 'held' });
+    d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+    expect(c.last('turn.end')?.payload.finalText).toBe('held');
+    expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
+  } finally {
+    d.dispose();
+    policy.mockRestore();
+  }
 });
