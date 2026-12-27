@@ -89,6 +89,37 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
+  it('excludes only marked Codex compaction output from discovery and imported history', async () => {
+    const codexHome = path.join(home, 'codex-compaction');
+    const threadId = '019dcd5a-6e54-7960-95e0-000000000081';
+    const internalId = '019dcd5a-6e54-7960-95e0-000000000082';
+    const rollout = (id: string) => `codex-compaction/sessions/rollout-2026-12-24T10-00-00-${id}.jsonl`;
+    const header = (id: string) => ({ type: 'session_meta', payload: { id, cwd: project(), source: 'vscode' } });
+    const reasoning = (text: string) => ({ type: 'response_item', payload: {
+      type: 'reasoning', summary: [{ type: 'summary_text', text }],
+    } });
+    const reply = (text: string) => ({ type: 'response_item', payload: {
+      type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
+    } });
+    const internal = [reasoning('working notes'), reply('summary')].map(item => ({
+      ...item, metadata: { compaction_output: true },
+    }));
+    await put(rollout(internalId), [header(internalId), ...internal]);
+    await put(rollout(threadId), [
+      header(threadId), reasoning('working notes'), reply('before'), ...internal,
+      { type: 'compacted', payload: { message: 'summary' } },
+      { ...reply('summary'), metadata: { compaction_output: false } },
+    ]);
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([codexHome]);
+    try {
+      const { messages } = await readAll(codexAdapter);
+      expect(messages[internalId]).toBeUndefined();
+      expect(brief(messages[threadId]!)).toEqual([
+        'thinking:{"text":"working notes","durationMs":0,"isRedacted":false}', 'assistant:before', 'assistant:summary',
+      ]);
+    } finally { discovery.mockRestore(); }
+  });
+
   it('reads native question replies through the Codex importer and formats them when read from history', async () => {
     const threadId = '019dcd5a-6e54-7960-95e0-000000000099';
     const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
