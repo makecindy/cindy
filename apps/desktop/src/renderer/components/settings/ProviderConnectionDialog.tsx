@@ -1110,6 +1110,7 @@ export function ProviderConnectionDialog({
       }) } }));
     }
     setDetection(null);
+    const cacheBeforeDelay = discoveryCache.current.get(agent);
     const timer = setTimeout(() => {
       if (modelFetchInFlightRef.current || !fields.baseUrl.trim() || !areProviderRequestUrlsAllowed(authMode, fields.baseUrl)) return;
       if (draft?.catalog && discoveryCache.current.get(agent)?.signature === signature) {
@@ -1130,6 +1131,11 @@ export function ProviderConnectionDialog({
             preset.runtimes[a] && followsDefaultConnection(a, rtRef.current[a], fields));
           if (!fetchAgent) return { preset: undefined, catalog: undefined };
           const runtime = preset.runtimes[fetchAgent]!;
+          const cached = discoveryCache.current.get(agent);
+          if (preset.id === 'google-vertex' && fetchAgent === agent && fields.wireProtocol === 'google-generative-ai' &&
+              cached !== cacheBeforeDelay && cached?.signature === signature) {
+            return { preset, catalog: await cached.promise };
+          }
           const catalog = await api.fetchProviderModels({ ...spec, agent: fetchAgent,
             allowEmpty: true, redirect: 'error',
             baseUrl: runtime.baseUrl, modelsUrl: fields.modelsUrl.trim() || runtime.modelsUrl, wireProtocol: runtime.wireProtocol ?? defaultWireFor(fetchAgent),
@@ -1705,7 +1711,8 @@ export function ProviderConnectionDialog({
       const identifying = simpleAdding && !draft && (cached?.signature !== detectionSignature || detection?.pending);
       const vertex = detectedVertex?.wireProtocol === 'google-generative-ai' ||
         (identifying && !rf.modelsUrl.trim() && !rf.catalogPresetId &&
-          rf.wireProtocol === defaultWireFor(agent) && !!vertexPublisherModelsUrl(baseUrl));
+          (rf.wireProtocol === defaultWireFor(agent) || rf.wireProtocol === 'google-generative-ai') &&
+          !!vertexPublisherModelsUrl(baseUrl));
       const wireProtocol = vertex ? 'google-generative-ai' : rf.wireProtocol;
       const modelsUrl = rf.modelsUrl.trim() || detectedVertex?.modelsUrl || null;
       const cachedResult = cached?.signature === detectionSignature ? await cached.promise : undefined;
@@ -2675,7 +2682,14 @@ export function ProviderConnectionDialog({
                     value={displayedBaseUrl}
                     readOnly={fixedTemplateEndpoint}
                     onChange={(v) => {
-                      if (!fixedTemplateEndpoint) patch(activeTab, (x) => ({ ...x, baseUrl: v }));
+                      if (!fixedTemplateEndpoint) patch(activeTab, (x) => {
+                        if (simpleAdding && !draft && activeTab === 'pi' && !x.catalogPresetId &&
+                            (x.wireProtocol === PI_DEFAULT_WIRE ||
+                              (x.wireProtocol === 'google-generative-ai' && vertexPublisherModelsUrl(x.baseUrl)))) {
+                          return { ...x, baseUrl: v, wireProtocol: vertexPublisherModelsUrl(v) ? 'google-generative-ai' : PI_DEFAULT_WIRE };
+                        }
+                        return { ...x, baseUrl: v };
+                      });
                     }}
                     placeholder={t('settings.providers.custom.fields.baseUrlPlaceholder')}
                   />

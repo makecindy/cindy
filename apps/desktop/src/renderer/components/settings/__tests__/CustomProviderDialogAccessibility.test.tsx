@@ -2482,6 +2482,32 @@ describe('new-connection identification', () => {
     expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl]);
     return { transport, modelsUrl, key };
   }
+  it.each(['direct', 'cached', 'retry'])('saves the Vertex Pi protocol after a %s catalog fetch without a connection test', async timing => {
+    const { transport, modelsUrl } = await enterVertex(403);
+    if (timing === 'retry') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+    if (timing === 'cached') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    await selectDiscoveredModels();
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual(timing === 'retry' ? [modelsUrl, modelsUrl] : [modelsUrl]);
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Vertex' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await act(async () => {});
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.wireProtocol).toBe('google-generative-ai');
+    expect(buildUserProvider(saved).models.pi?.[0]).toMatchObject({ id: 'gemini-new', api: 'google-generative-ai' });
+  });
+  it('retries Vertex identification after leaving and returning to a rejected endpoint', async () => {
+    const { transport, modelsUrl } = await identifyVertex(403);
+    const input = screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder');
+    fireEvent.change(input, { target: { value: 'https://unknown.example/v1' } });
+    fireEvent.change(input, { target: { value: new URL(modelsUrl).origin } });
+    transport.mockResolvedValueOnce(Response.json({ publisherModels: [{ name: 'publishers/google/models/gemini-new' }] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(transport.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl]);
+    expect(screen.queryByText('settings.providers.models.vertexCatalogUnavailable')).toBeNull();
+  });
   it.each(['before', 'during'])('uses the Vertex catalog when fetching %s identification', async timing => {
     const { transport, modelsUrl } = await enterVertex(403);
     const pending = Promise.withResolvers<Response>();

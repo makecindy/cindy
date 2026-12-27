@@ -782,12 +782,15 @@ describe('Vertex publisher model discovery', () => {
       ], nextPageToken: 'page+2',
     })).mockResolvedValueOnce(Response.json({ publisherModels: [
       { name: 'publishers/google/models/gemini-2.5-flash' },
+      { name: 'publishers/google/models/gemini' },
+      { name: 'publishers/google/models/gemma-3', displayName: 'Gemini' },
       { name: 'publishers/google/models/gemini-invalid/extra' }, null,
     ] }));
     const result = await fetchProviderModels(spec({ ...google, modelsUrl }), fetcher);
     expect(result).toMatchObject({ ok: true, models: [
       { id: 'gemini-2.5-pro', name: 'Gemini Pro' },
       { id: 'gemini-2.5-flash', name: 'gemini-2.5-flash' },
+      { id: 'gemini', name: 'gemini' },
     ] });
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([modelsUrl, modelsUrl + '&pageToken=page%2B2']);
   });

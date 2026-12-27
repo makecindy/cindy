@@ -1,4 +1,5 @@
-import { categorize } from './classification.js';
+import { categorize, isChatEligible } from './classification.js';
+import { isGeminiModel } from './modelIdentityRules.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -243,8 +244,8 @@ export function parseModelsListResponse(
     if (Array.isArray(o.publisherModels) && o.error == null) {
       return o.publisherModels.flatMap(model => {
         if (typeof model?.name !== 'string') return [];
-        const id = /^publishers\/google\/models\/(gemini-[a-zA-Z0-9._@-]+)$/.exec(model.name)?.[1];
-        if (!id || categorize(id) !== 'google') return [];
+        const id = /^publishers\/google\/models\/([a-zA-Z0-9._@-]+)$/.exec(model.name)?.[1];
+        if (!id || !isGeminiModel({ id }) || !isChatEligible({ id })) return [];
         return [{ id, display_name: model.displayName }];
       });
     }
