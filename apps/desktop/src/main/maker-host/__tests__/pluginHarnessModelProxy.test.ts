@@ -13,6 +13,7 @@ import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js
 import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
+  geminiMediaExplainsBodyLimit,
   openPluginHarnessModelProxy,
   resolveHostModelProxyRoute,
   type PluginHarnessModelProxyRoute,
@@ -83,6 +84,18 @@ describe('pluginHarnessModelProxy', () => {
       expect(outboundFetch).not.toHaveBeenCalled();
     } finally {
       await proxy.close();
+    }
+  });
+
+  it('keeps confirmed Gemini media when tool data is cut inside a Unicode escape', () => {
+    const history = { parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }] };
+    const tool = { parts: [{ functionResponse: { name: 'preview', response: { data: '\u0001' } } }] };
+    const body = JSON.stringify({ contents: [history, tool] });
+    const escapeStart = body.indexOf('\\u0001');
+    for (let length = 1; length < 6; length++) {
+      const prefix = Buffer.from(body.slice(0, escapeStart + length));
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 4))).toBe(true);
+      expect(geminiMediaExplainsBodyLimit([prefix], String(32 * 1024 * 1024 + 5))).toBe(false);
     }
   });
 

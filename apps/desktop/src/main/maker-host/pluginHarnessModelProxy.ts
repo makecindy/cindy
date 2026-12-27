@@ -151,7 +151,7 @@ function geminiInlineMediaBytes(part: GeminiMediaPart): number {
   return Buffer.byteLength(media.data, 'utf8');
 }
 
-function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | undefined): boolean {
+export function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | undefined): boolean {
   const declaredBytes = Number(contentLength);
   if (!Number.isSafeInteger(declaredBytes) || declaredBytes <= MAX_REQUEST_BODY_BYTES) return false;
   const prefix = Buffer.concat(chunks).toString('utf8');
@@ -167,14 +167,19 @@ function geminiMediaExplainsBodyLimit(chunks: Buffer[], contentLength: string | 
     const ch = prefix[i];
     if (ch === '"') {
       const start = i;
+      let stringEnd = prefix.length;
       for (i++; i < prefix.length; i++) {
-        if (prefix[i] === '\\') i++;
-        else if (prefix[i] === '"') break;
+        if (prefix[i] === '"') break;
+        if (prefix[i] === '\\') {
+          const escapeLength = prefix[i + 1] === 'u' ? 6 : 2;
+          if (i + escapeLength > prefix.length) stringEnd = i;
+          i += escapeLength - 1;
+        }
       }
       if (depth === 1 && prefix.slice(start, i + 1) === '"contents"') contentsKeyEnd = i + 1;
       if (contentsDepth && depth <= maxInlineDataDepth) {
         if (i >= prefix.length && dataKeyEnd >= 0 && prefix.slice(dataKeyEnd, start).trim() === ':') {
-          end = i > prefix.length ? prefix.length - 1 : prefix.length;
+          end = stringEnd;
           suffix = '"' + closers;
         }
         dataKeyEnd = prefix.slice(start, i + 1) === '"data"' ? i + 1 : -1;
