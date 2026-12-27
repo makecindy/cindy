@@ -41,7 +41,7 @@ import {
 } from '../precheck-transient.js';
 import { isLegalPhaseTransition } from './attemptLifecycle.js';
 import type { InterruptedRunClaim, ScheduleStorage } from '../interfaces/schedule-storage.js';
-import { ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
+import { omitScheduleRemoteSource, ScheduleQueueInterruptedError, TASK_MOVING_DEFER_REASON } from '../interfaces/schedule-runner.js';
 import type {
   ChildRunInput,
   FireContext,
@@ -351,7 +351,7 @@ export interface SchedulerOptions {
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean | 'sleep-catch-up';
-  assertScheduleAvailable?: (schedule: Schedule) => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create') => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
@@ -1761,7 +1761,7 @@ export class Scheduler extends EventEmitter {
       if (!timed && recovery && !dispatch.isTurnAccepted() && !this.abandonedRuns.has(runId)) throw err;
       runError = err instanceof Error ? err.message : String(err);
       queueInterrupted = err instanceof ScheduleQueueInterruptedError;
-      if (timed) this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: runError });
+      if (timed) this.logger?.warn?.('schedule fire failed', { scheduleId: schedule.id, runId, error: omitScheduleRemoteSource(runError) });
     } finally {
       knownSessionId = this.resolveTerminalSessionId(runId, sessionId, schedule.targetSessionId);
       this.unregisterInflight(schedule.id, runId);
@@ -2572,7 +2572,7 @@ export class Scheduler extends EventEmitter {
     if (schedule.targetSessionId) {
       await this.validateTargetSession?.(schedule.targetSessionId, 'create', schedule);
     }
-    this.assertScheduleAvailable?.(schedule);
+    this.assertScheduleAvailable?.(schedule, 'create');
     await this.validateModelSelection?.(schedule);
     this.assertWorkingDirNotFenced(schedule);
     const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));

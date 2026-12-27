@@ -128,6 +128,7 @@ vi.mock('../index', () => ({
   remoteSubscribe: vi.fn(),
   remoteUnsubscribe: vi.fn(),
   disconnectAllControllers: vi.fn(),
+  disconnectOneController: vi.fn(),
   revokeController: vi.fn(),
   restoreController: vi.fn(),
   broadcast: vi.fn(),
@@ -192,6 +193,7 @@ import {
   revokeController,
   restoreController,
   disconnectAllControllers,
+  disconnectOneController,
   remoteInvoke,
 } from '../index';
 import { setDeviceControlEnabled } from '../settings-store.desktop';
@@ -539,6 +541,7 @@ describe('local control authorization IPC boundary', () => {
     [DEVICE_LINK_INVOKE.RESTORE, { deviceId: 'peer' }, restoreController],
     [DEVICE_LINK_INVOKE.REVOKE, { deviceId: 'peer' }, revokeController],
     [DEVICE_LINK_INVOKE.DISCONNECT_ALL, undefined, disconnectAllControllers],
+    [DEVICE_LINK_INVOKE.DISCONNECT_ALL, { deviceId: 'peer' }, disconnectOneController],
   ] as const;
 
   it.each(calls)(

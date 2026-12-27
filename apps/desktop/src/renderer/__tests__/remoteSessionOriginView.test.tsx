@@ -523,6 +523,82 @@ it('requests a model group switch only after automatic retries end', async () =>
   }
 });
 
+it('prefers persisted ACP usageResetAt over relative text when reopening an active quota error', async () => {
+  const errorAt = Date.UTC(2030, 0, 2, 12, 0);
+  const reopenAt = Date.UTC(2030, 0, 2, 12, 15);
+  const structuredResetAt = Date.UTC(2030, 0, 2, 14, 0);
+  const driftedResetAt = reopenAt + 3_600_000;
+  const message = 'Individual quota reached. Try again in 1h';
+  const persistId = 'persisted-acp-quota';
+  const acpProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const row: Session = { ...session('Reopened ACP quota'), id: 'reopened-acp-quota', source: 'desktop', workspaceKind: 'dialogue', workingDir: null, providerId: 'openai' };
+  const savedError = {
+    id: 'stored-acp-quota',
+    sessionId: row.id,
+    clientId: persistId,
+    role: 'error',
+    content: { message, reason: 'acp-usage-limit', providerId: acpProviderId, usageResetAt: structuredResetAt },
+    createdAt: new Date(errorAt).toISOString(),
+  };
+  installSessionViewApi({ platform: 'win32', row, detail: Promise.resolve(row), message: savedError as never });
+  const unsubscribe = () => () => {};
+  const projections = new Set<(projection: AgentInputProjection) => void>();
+  const failedProjection: AgentInputProjection = {
+    ...await window.electronAPI.maker.input.getProjection(row.id),
+    error: message,
+    errorReason: 'acp-usage-limit',
+    errorInstanceId: 'acp-quota-instance',
+    errorPersistId: persistId,
+    errorRetryText: 'hello',
+  };
+  Object.assign(window.electronAPI, { hostClientMode: true });
+  Object.assign(window.electronAPI.modelGroups, { switchOffer: vi.fn(async () => null) });
+  Object.assign(window.electronAPI.maker, {
+    onEvent: unsubscribe,
+    onInputProjection: (listener: (projection: AgentInputProjection) => void) => {
+      projections.add(listener);
+      return () => projections.delete(listener);
+    },
+    onStatusChanged: unsubscribe,
+    persistTurnErrorDeferred: vi.fn(async () => undefined),
+    input: {
+      ...window.electronAPI.maker.input,
+      getProjection: async () => failedProjection,
+    },
+  });
+  Object.assign(window.electronAPI.localDb, { onMessagesDeleted: unsubscribe, onSessionErrorPersisted: unsubscribe });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(reopenAt);
+  makerChatStore.__teardownGlobalListeners();
+  makerChatStore.initGlobalListeners();
+  try {
+    await i18n.changeLanguage('zh-CN');
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const expected = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(structuredResetAt);
+    const drifted = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(driftedResetAt);
+    await waitFor(() => expect(makerChatStore.getSnapshot(row.id).messages.some(item => item.clientId === persistId)).toBe(true));
+    act(() => { for (const notify of projections) notify(failedProjection); });
+    const notice = await waitFor(() => {
+      const banner = Array.from(document.querySelectorAll('[data-notice-tone="error"]'))
+        .find(el => el.getAttribute('data-testid') !== 'error-message-card');
+      expect(banner?.textContent).toMatch(/2030/);
+      return banner!;
+    });
+    expect(notice.textContent).toContain(expected);
+    expect(notice.textContent).not.toContain(drifted);
+    expect(notice.textContent).not.toContain('OpenAI');
+  } finally {
+    vi.useRealTimers();
+    cleanup();
+    makerChatStore.purgeSession(row.id);
+    makerChatStore.__teardownGlobalListeners();
+  }
+});
+
 it.each([
   { status: 'active', orcaRemoteLead: { ...remoteLead, releasedAt: 0 } },
   { status: 'archived', orcaRemoteLead: remoteLead },
