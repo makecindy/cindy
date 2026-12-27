@@ -301,7 +301,7 @@ export function createChatOutboxDelivery(deps: {
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
+      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
     if (message === 'SLOWMODE_LIMITED') {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'

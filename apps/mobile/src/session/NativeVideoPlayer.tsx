@@ -13,6 +13,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { Text } from "@/components/AppText";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
 import { createForegroundWait } from "@/debug/foregroundWait";
 import { recordMobileHealth } from "@/debug/structuredDiagnosticEvents";
@@ -20,15 +21,29 @@ import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
 import type { MessageImageOpen } from "./messageImageOpen";
 import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
 import { createMediaPlayerWebViewLifecycle } from "@/session/mediaPlayerWebViewLifecycle";
+import { transferPercent } from "@/session/transferProgress";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
-import { radius, spacing } from "@/theme/tokens";
+import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
 const BUFFERING_HINT_DELAY_MS = 400;
+const BUFFER_SAMPLE_MS = 500;
+const STALLED_PLAYBACK_MS = 3000;
+const MAX_START_ESTIMATE_SECONDS = 600;
 const HINT_SPINNER = "#FFFFFF";
 
 export interface SlowVideoStart {
   needed(): boolean;
   playRequested(): boolean;
+  startAt(): number;
+}
+
+type BufferProgress = { percent: number; seconds: number | null };
+
+function estimateSeconds(ms: number | null | undefined) {
+  if (ms == null) return null;
+  const seconds = Math.ceil(ms / 1000);
+  const rounded = seconds > 10 ? Math.ceil(seconds / 5) * 5 : seconds;
+  return rounded <= MAX_START_ESTIMATE_SECONDS ? rounded : null;
 }
 
 export function NativeVideoPlayer({
@@ -38,6 +53,7 @@ export function NativeVideoPlayer({
   url,
   visible,
   autoPlay = false,
+  startAt = 0,
   nativeControls = true,
   onVideoSize,
   onFullscreenChange,
@@ -52,9 +68,10 @@ export function NativeVideoPlayer({
   url: string;
   visible: boolean;
   autoPlay?: boolean;
+  startAt?: number;
   nativeControls?: boolean;
   onFullscreenChange?(active: boolean): void;
-  onSlowStart?(start: SlowVideoStart): void;
+  onSlowStart?(start: SlowVideoStart): Promise<void> | void;
   preview?: VideoPreviewOptions;
   onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
@@ -80,6 +97,7 @@ export function NativeVideoPlayer({
   const player = useVideoPlayer(url, player => {
     if (localStream)
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
+    if (startAt > 0) player.currentTime = startAt;
   });
   const pendingPlay = useRef(false);
   const playRequested = useRef(false);
@@ -87,7 +105,15 @@ export function NativeVideoPlayer({
   const slowStart = useRef(onSlowStart);
   slowStart.current = onSlowStart;
   const previewing = !!preview;
-  const checkStart = useRef<(() => void) | undefined>(undefined);
+  const startWatch = useRef<ReturnType<typeof watchPeerPlaybackStart> | undefined>(undefined);
+  const interrupted = useRef(false);
+  const [switching, setSwitching] = useState(false);
+  const requestSmaller = useRef((start: SlowVideoStart) => {
+    const request = slowStart.current?.(start);
+    if (!request) return;
+    setSwitching(true);
+    void request.finally(() => setSwitching(false));
+  }).current;
   useLayoutEffect(() => { displayed.current = false; }, [player]);
   useLayoutEffect(() => {
     pendingPlay.current = autoPlay;
@@ -111,13 +137,14 @@ export function NativeVideoPlayer({
       return true;
     }, () => {
       if (!waiting() || fullscreen.current) return false;
-      slowStart.current?.({
+      requestSmaller({
         needed: () => waiting() && !fullscreen.current && !!start?.waitingLong(),
         playRequested: () => playRequested.current,
+        startAt: () => 0,
       });
       return true;
     }) : undefined;
-    checkStart.current = start?.check;
+    startWatch.current = start;
     const wait = localStream && autoPlay ? createForegroundWait(10_000, durationMs => {
       if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
         recordMobileHealth({
@@ -144,13 +171,13 @@ export function NativeVideoPlayer({
       }
     });
     return () => {
-      checkStart.current = undefined;
+      startWatch.current = undefined;
       wait?.dispose();
       lifecycle?.remove();
       start?.stop();
       subscription.remove();
     };
-  }, [autoPlay, localStream, player, previewing, timing, url, visible]);
+  }, [autoPlay, localStream, player, previewing, requestSmaller, timing, url, visible]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
@@ -161,7 +188,33 @@ export function NativeVideoPlayer({
       player.play();
     }
   }, [autoPlay, player, status, visible]);
+  useEffect(() => {
+    interrupted.current = false;
+    const subscription = player.addListener("playingChange", event => {
+      interrupted.current = !event.isPlaying && player.status === "loading";
+    });
+    return () => subscription.remove();
+  }, [player]);
+  useEffect(() => {
+    if (!visible || !localStream || Platform.OS !== "ios" || status !== "loading") return;
+    const stalled = () => active.current && interrupted.current && !fullscreen.current && AppState.currentState === "active"
+      && player.status === "loading" && !player.playing && player.currentTime > 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (stalled()) requestSmaller({ needed: stalled, playRequested: () => true, startAt: () => player.currentTime });
+      }, STALLED_PLAYBACK_MS);
+    };
+    if (AppState.currentState === "active") arm();
+    const lifecycle = AppState.addEventListener("change", next => {
+      clearTimeout(timer);
+      if (next === "active") arm();
+    });
+    return () => { clearTimeout(timer); lifecycle.remove(); };
+  }, [localStream, player, requestSmaller, status, visible]);
   const [buffering, setBuffering] = useState(false);
+  const [progress, setProgress] = useState<BufferProgress | null>(null);
 
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -192,10 +245,34 @@ export function NativeVideoPlayer({
     return () => clearTimeout(timer);
   }, [status, visible]);
 
+  useEffect(() => {
+    if (!visible || !buffering) return;
+    const sample = () => {
+      const received = player.duration > 0 && player.bufferedPosition > 0
+        ? { loaded: player.bufferedPosition, total: player.duration }
+        : startWatch.current?.received();
+      setProgress(received ? {
+        percent: transferPercent(received),
+        seconds: playRequested.current ? estimateSeconds(startWatch.current?.startsInMs()) : null,
+      } : null);
+    };
+    sample();
+    const timer = setInterval(sample, BUFFER_SAMPLE_MS);
+    return () => { clearInterval(timer); setProgress(null); };
+  }, [buffering, player, visible]);
+
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) player.pause();
   }, [player, visible]);
+
+  const label = switching
+    ? t("files.preview.videoSwitchingToSmooth")
+    : !progress
+      ? t("files.preview.videoBuffering")
+      : progress.seconds === null
+        ? t("files.preview.videoBufferingPercent", { percent: progress.percent })
+        : t("files.preview.videoBufferingEstimate", { percent: progress.percent, seconds: progress.seconds });
 
   return (
     <View style={[styles.stage, style]} testID={testID}>
@@ -218,7 +295,7 @@ export function NativeVideoPlayer({
             });
             timing?.record("firstFrame");
           }
-          checkStart.current?.();
+          startWatch.current?.check();
           const size = player.videoTrack?.size;
           if (size && Number.isFinite(size.width) && Number.isFinite(size.height)
             && size.width > 0 && size.height > 0) onVideoSize?.(size);
@@ -227,13 +304,13 @@ export function NativeVideoPlayer({
         style={StyleSheet.absoluteFill}
       />
       {preview && visible ? <VideoPreviewControls {...preview} player={player}
-        onPlay={() => { playRequested.current = true; checkStart.current?.(); }}
+        onPlay={() => { playRequested.current = true; startWatch.current?.check(); }}
         fullscreen={() => setSystemFullscreen(true)} /> : null}
       {visible && buffering ? (
         <View
           accessible
           accessibilityRole="progressbar"
-          accessibilityLabel={t("files.preview.videoBuffering")}
+          accessibilityLabel={label}
           pointerEvents="none"
           style={[styles.hintAnchor, preview && styles.previewHint]}
           testID="filePreview.videoBuffering"
@@ -245,10 +322,12 @@ export function NativeVideoPlayer({
               style={styles.hintPill}
             >
               <ActivityIndicator color={HINT_SPINNER} size="small" />
+              <Text style={styles.hintText}>{label}</Text>
             </GlassView>
           ) : (
             <View style={[styles.hintPill, styles.hintPillFallback]}>
               <ActivityIndicator color={HINT_SPINNER} size="small" />
+              <Text style={styles.hintText}>{label}</Text>
             </View>
           )}
         </View>
@@ -263,6 +342,7 @@ const styles = StyleSheet.create({
   hintAnchor: {
     alignItems: "center",
     left: 0,
+    paddingHorizontal: spacing.md,
     position: "absolute",
     right: 0,
     top: spacing.lg,
@@ -270,12 +350,23 @@ const styles = StyleSheet.create({
   hintPill: {
     alignItems: "center",
     borderRadius: radius.pill,
+    flexDirection: "row",
+    gap: spacing.sm,
+    maxWidth: "100%",
     overflow: "hidden",
-    padding: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
   },
   hintPillFallback: {
     backgroundColor: "rgba(0, 0, 0, 0.6)",
     borderColor: "rgba(255, 255, 255, 0.22)",
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  hintText: {
+    color: "rgba(255, 255, 255, 0.85)",
+    flexShrink: 1,
+    fontSize: typeScale.footnote,
+    fontVariant: ["tabular-nums"],
+    lineHeight: lineHeight.caption,
   },
 });

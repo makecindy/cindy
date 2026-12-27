@@ -682,6 +682,15 @@ export function buildPiNativeProvidersFromConfigs(
           (modelApi === 'openai-completions' || modelApi === 'anthropic-messages')) {
           spec.compat = { ...spec.compat, sendSessionAffinityHeaders: true };
         }
+        if (
+          savedRuntime.catalogPresetId === 'vllm' &&
+          modelApi === 'openai-completions' &&
+          spec.reasoning &&
+          spec.compat?.thinkingTokenBudgetField === undefined &&
+          spec.compat?.supportsThinkingTokenBudget === undefined
+        ) {
+          spec.compat = { ...spec.compat, thinkingTokenBudgetField: 'thinking_token_budget' };
+        }
         return managedOllama && shouldApplyQwen38Overlay(m.id)
           ? applyQwen38NativeOverlay(spec, resolved?.reasoningOverride)
           : spec;

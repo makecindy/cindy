@@ -1,7 +1,7 @@
-export type StallWork = { storeNotifyMs: number; storeRebuildMs: number; homeBuildMs: number };
+export type StallWork = { frameHandleMs: number; messageBuildMs: number; cryptoMs: number };
 
 function emptyWork(): StallWork {
-  return { storeNotifyMs: 0, storeRebuildMs: 0, homeBuildMs: 0 };
+  return { frameHandleMs: 0, messageBuildMs: 0, cryptoMs: 0 };
 }
 
 let active: ReturnType<typeof createWindow> | undefined;
@@ -25,15 +25,15 @@ export function startStallWork(now: () => number) {
   };
 }
 
-export function timedStallWork<T, A = void>(key: keyof StallWork, work: (arg: A) => T) {
-  return (arg: A): T => {
+export function timedStallWork<A extends unknown[], T>(key: keyof StallWork, work: (...args: A) => T) {
+  return (...args: A): T => {
     const window = active;
-    if (!window) return work(arg);
+    if (!window) return work(...args);
     const { parent, totals, now } = window;
     const started = now();
     window.parent = key;
     try {
-      return work(arg);
+      return work(...args);
     } finally {
       const elapsed = now() - started;
       window.parent = parent;

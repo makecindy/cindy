@@ -1,4 +1,5 @@
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
+import { SESSION_RECAP_CHANNEL, parseSessionRecapRequest, type SessionRecapResult } from '../../../shared/sessionRecap.js';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
@@ -163,7 +164,7 @@ import { broadcastMessageRow, rebroadcastAgentSwitchBoundary } from './messages'
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
 import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
 import { isScopedPeer } from '@cindy/device-link';
-import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke } from '../../device-link/invoke-context.js';
 import { readRemoteTaskPage } from './remoteTaskPage.js';
 import {
   assertTrustedAppRendererEvent,
@@ -1024,6 +1025,7 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
   }
   void recomputePrRefsForSession(sessionId).catch(() => undefined);
   if (isOwnerScopeCurrent(ownerScope)) {
+    notifyAgentIslandSessionPatch(sessionId, { clearedAt: effectiveClearedAt });
     broadcastSessionPatched(
       sessionId,
       {
@@ -1482,16 +1484,24 @@ export function registerSessionIpc(
   });
 
   ipcMain.handle(SESSION_DELETE_STATUS_CHANNEL, (_e, ...args: unknown[]) => readRemoteSessionDeletionStatus(args));
-  ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
+  ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown, titleOptions?: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
     const completion = resolveInboxCompletionIntent(p, getDeviceLinkInvokeContext(), opts.completeInbox);
     if (completion) return completion.complete(sid);
     if ('archiveSideChatParentId' in p && !isDeviceLinkInvoke()) assertTrustedAppRendererEvent(_e);
+    let remoteTitle: { repeatsInput?: boolean } | undefined;
+    if (isDeviceLinkInvoke() && typeof p.title === 'string') {
+      const repeatsInput = titleOptions === undefined ? undefined : requireObject(titleOptions, 'titleOptions').titleRepeatsInput;
+      if (repeatsInput !== undefined && typeof repeatsInput !== 'boolean') {
+        throwIpcError('INVALID_PARAMS', 'titleRepeatsInput must be a boolean');
+      }
+      if (repeatsInput !== undefined || !isMobileControllerInvoke()) remoteTitle = { repeatsInput };
+    }
     const updated = await patchSessionMetaInDb(
       sid,
       p as Parameters<typeof patchSessionMetaInDb>[1],
-      { isBusyForArchive },
+      { isBusyForArchive, remoteTitle },
     );
     return updated;
   });
@@ -1524,6 +1534,8 @@ export function registerSessionIpc(
     },
   );
 
+  const loadSessionTaskSummary = () => import('../../sessionTaskSummary.js');
+
   ipcMain.handle(
     'local-db:sessions:set-pinned-card-summaries',
     async (event, enabled: unknown): Promise<void> => {
@@ -1531,8 +1543,17 @@ export function registerSessionIpc(
       if (typeof enabled !== 'boolean') {
         throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
       }
-      const m = await import('../../sessionTaskSummary.js');
-      m.setPinnedSectionCardMode(enabled);
+      (await loadSessionTaskSummary()).setPinnedSectionCardMode(enabled);
+    },
+  );
+
+  ipcMain.handle(
+    SESSION_RECAP_CHANNEL,
+    async (event, body: unknown): Promise<SessionRecapResult> => {
+      assertTrustedAppRendererEvent(event);
+      const request = parseSessionRecapRequest(body);
+      if (!request) throwIpcError('INVALID_PARAMS', 'invalid session recap request');
+      return (await loadSessionTaskSummary()).requestSessionRecap(request);
     },
   );
 }
@@ -1749,6 +1770,7 @@ export async function updateSessionInDb(
             ...(setObj.projectDir !== undefined ? { projectDir: updated.projectDir } : {}),
             ...(p.pinnedAt !== undefined ? { pinnedAt: updated.pinnedAt } : {}),
             ...(p.status !== undefined ? { status: broadcastStatus, archivedAt: broadcastArchivedAt } : {}),
+            ...(p.status === 'active' ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
             ...(p.pinnedAt !== undefined && updated.pinnedAt === null ? { summary: null } : {}),
             ...(p.pinnedAt !== undefined && updated.pinnedAt !== null
               ? { status: broadcastStatus }
@@ -2313,26 +2335,15 @@ export async function deleteBotProfileAndDetachSessionsInDb(
 }
 
 async function removeHookAttachmentDir(sessionId: string, status: unknown, isCurrent: () => boolean): Promise<void> {
-  if (status === 'deleted') void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
-  if (status !== 'deleted' && status !== 'archived') return;
-  if (status === 'deleted') {
-    await removeTurnChangeSetsForSession(sessionId).catch((err) => {
-      log.warn('turn change-set cleanup failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }
-  if (!isCurrent()) return;
-  const attachRoot = path.join(app.getPath('userData'), 'hook-attachments');
-  const attachDir = path.join(attachRoot, sessionId);
-  if (!attachDir.startsWith(attachRoot + path.sep)) return;
-  await fs.rm(attachDir, { recursive: true, force: true }).catch((err) => {
-    log.warn('hook attachment dir cleanup failed', {
+  if (status !== 'deleted') return;
+  void recoverGeneratedImagesForHistory(sessionId).catch(() => undefined);
+  await removeTurnChangeSetsForSession(sessionId).catch((err) => {
+    log.warn('turn change-set cleanup failed', {
       sessionId,
       err: err instanceof Error ? err.message : String(err),
     });
   });
+  await removeHookAttachmentsIfStillDeleted(sessionId, isCurrent);
 }
 
 async function piSubagentLauncherProvenStopped(sessionId: string): Promise<boolean> {
@@ -2485,30 +2496,49 @@ function removeImAttachmentsIfStillDeleted(sessionId: string, isCurrent?: () => 
   });
 }
 
-function cleanupSessionTerminalArtifacts(sessionId: string, status: unknown): void {
-  if (status !== 'deleted' && status !== 'archived') return;
-  if (status === 'deleted') {
-    try { removeSessionModelInterface(sessionId); } catch (error) {
-      log.warn('session interface snapshot cleanup failed', { sessionId, error: String(error) });
-    }
-    void removeTurnChangeSetsForSession(sessionId).catch((err) => {
-      log.warn('turn change-set cleanup failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
-    scheduleDeletedPiSubagentCleanup(sessionId);
-    void removeImAttachmentsIfStillDeleted(sessionId).catch((err) => {
-      log.warn('IM session attachment cleanup failed', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
-    });
-  }
+function removeHookAttachmentsIfStillDeleted(sessionId: string, isCurrent?: () => boolean): Promise<void> {
+  const ownerScope = captureOwnerScope();
   const attachRoot = path.join(app.getPath('userData'), 'hook-attachments');
   const attachDir = path.join(attachRoot, sessionId);
-  if (!attachDir.startsWith(attachRoot + path.sep)) return;
-  void fs.rm(attachDir, { recursive: true, force: true }).catch((err) => {
+  if (!attachDir.startsWith(attachRoot + path.sep)) return Promise.resolve();
+  return withSessionRouteLock(sessionId, async () => {
+    if (isCurrent?.() === false || !isOwnerScopeCurrent(ownerScope)) return;
+    let row: SessionRowSnapshot | null;
+    try {
+      row = await getSessionRowSnapshotStrict(sessionId);
+    } catch {
+      return;
+    }
+    if (row && row.status !== 'deleted') return;
+    if (isCurrent?.() === false || !isOwnerScopeCurrent(ownerScope)) return;
+    await fs.rm(attachDir, { recursive: true, force: true }).catch((err) => {
+      log.warn('hook attachment dir cleanup failed', {
+        sessionId,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    });
+  });
+}
+
+function cleanupSessionTerminalArtifacts(sessionId: string, status: unknown): void {
+  if (status !== 'deleted') return;
+  try { removeSessionModelInterface(sessionId); } catch (error) {
+    log.warn('session interface snapshot cleanup failed', { sessionId, error: String(error) });
+  }
+  void removeTurnChangeSetsForSession(sessionId).catch((err) => {
+    log.warn('turn change-set cleanup failed', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  });
+  scheduleDeletedPiSubagentCleanup(sessionId);
+  void removeImAttachmentsIfStillDeleted(sessionId).catch((err) => {
+    log.warn('IM session attachment cleanup failed', {
+      sessionId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  });
+  void removeHookAttachmentsIfStillDeleted(sessionId).catch((err) => {
     log.warn('hook attachment dir cleanup failed', {
       sessionId,
       err: err instanceof Error ? err.message : String(err),
@@ -2589,6 +2619,8 @@ function selectSessionUsageRows(
       | 'contextWindow'
       | 'contextWindowRuntime'
       | 'agentKind'
+      | 'agentDeviceId'
+      | 'remoteHostId'
       | 'userSendAt'
       | 'updatedAt'
     >
@@ -2605,6 +2637,8 @@ function selectSessionUsageRows(
       contextWindow: sessions.contextWindow,
       contextWindowRuntime: sessions.contextWindowRuntime,
       agentKind: sessions.agentKind,
+      agentDeviceId: sessions.agentDeviceId,
+      remoteHostId: sessions.remoteHostId,
       userSendAt: sessions.userSendAt,
       updatedAt: sessions.updatedAt,
     })

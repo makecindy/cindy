@@ -178,6 +178,9 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
     fun entry(encoded: String, sources: List<WidgetSource>, accounts: List<WidgetSource>): WidgetSource? =
       matches(decode(encoded), sources, accounts).firstOrNull()?.takeIf { it.first === it.second }?.first
 
+    fun matched(encoded: String, sources: List<WidgetSource>, accounts: List<WidgetSource>): WidgetSource? =
+      matches(decode(encoded), sources, accounts).firstOrNull()?.second
+
     fun matching(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<WidgetSource> =
       keys.mapNotNull { matches(decode(it), sources, accounts).firstOrNull()?.first }.distinctBy { it.id }
 

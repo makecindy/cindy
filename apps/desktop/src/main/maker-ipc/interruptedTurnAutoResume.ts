@@ -80,6 +80,10 @@ export function isAcceptedTurnContinuationOnlyReason(reason: unknown): boolean {
   );
 }
 
+export function isMalformedToolMarkupReason(reason: unknown): boolean {
+  return reason === 'malformed-tool-markup' || reason === 'unexecuted-tool-markup';
+}
+
 export function isUnexpectedWorkerStreamEnd(signals: InterruptedTurnErrorSignals): boolean {
   return signals.reason === 'session_event_loop_crashed'
     && signals.message === 'Session event loop stopped unexpectedly without a terminal event';
@@ -342,7 +346,7 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
     reason === UPSTREAM_OVERLOAD_REASON ||
     reason === 'acp-overloaded' ||
     reason === 'empty-response' ||
-    reason === 'malformed-tool-markup' ||
+    isMalformedToolMarkupReason(reason) ||
     isAcceptedTurnContinuationOnlyReason(reason)
   ) {
     return true;
@@ -640,7 +644,7 @@ export class InterruptedTurnAutoResumeGuard {
   noteAttemptSettled(sessionId: string, attemptToken: number, terminalReason?: string): boolean {
     const s = this.sessions.get(sessionId);
     if (!s || s.currentAttemptToken !== attemptToken) return false;
-    if (terminalReason === 'malformed-tool-markup') {
+    if (isMalformedToolMarkupReason(terminalReason)) {
       s.consecutiveAttempts = Math.max(s.consecutiveAttempts, s.attemptsAtDispatch);
     }
     s.currentAttemptToken = null;

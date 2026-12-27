@@ -8,7 +8,9 @@ export default {
   notCovered: 'Real Model Access API traffic, main/preload IPC, and native mail client launch',
   cases: {
     default: { about: 'Personal self-service invoice request form with prefilled email' },
-    company: { about: 'Company tab showing stamped reimbursement statement policy and mail action' },
+    company: { about: 'Company self-service form with required tax ID and prefilled email' },
+    'company-overseas': { about: 'USD company invoice with registered address and optional tax ID' },
+    sent: { about: 'Issuing status with the three-business-day delivery estimate' },
     requested: { about: 'REQUESTED invoice status detail view with withdraw button' },
     issued: { about: 'ISSUED invoice status detail view with invoice number and copy button' },
   },
@@ -27,7 +29,28 @@ export default {
     assert.deepEqual(headerColors, ['rgb(12, 34, 56)', 'rgb(65, 43, 21)']);
     if (ui.case === 'company') {
       await dialog.getByRole('radio', { name: await ui.t('billing.orders.invoice.selfService.companyTab'), exact: true }).click();
-      assert.equal(await dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.sendAction'), exact: true }).count(), 1);
+      await dialog.getByLabel(await ui.t('billing.orders.invoice.selfService.companyName'), { exact: true }).fill('Example Test Company');
+      const taxId = dialog.getByLabel(await ui.t('billing.orders.invoice.fields.taxId'), { exact: true });
+      assert.equal(await taxId.getAttribute('aria-required'), 'true');
+      assert.equal(await dialog.getByLabel(await ui.t('billing.orders.invoice.selfService.deliveryEmail'), { exact: true }).inputValue(), 'user@example.com');
+      const submit = dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.selfService.submitAction'), exact: true });
+      assert.equal(await submit.isDisabled(), true);
+      await ui.capture('missing-tax-id');
+      await taxId.fill('91310000MA1K4ABC2X');
+      assert.equal(await submit.isEnabled(), true);
+    }
+    if (ui.case === 'company-overseas') {
+      await dialog.getByRole('radio', { name: await ui.t('billing.orders.invoice.selfService.companyTab'), exact: true }).click();
+      await dialog.getByLabel(await ui.t('billing.orders.invoice.selfService.companyName'), { exact: true }).fill('Example Test Company');
+      const taxId = dialog.getByLabel(await ui.t('billing.orders.invoice.selfService.taxIdOptional'), { exact: true });
+      assert.equal(await taxId.getAttribute('maxlength'), '64');
+      const submit = dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.selfService.submitAction'), exact: true });
+      assert.equal(await submit.isDisabled(), true);
+      await dialog.getByLabel(await ui.t('billing.orders.invoice.fields.companyAddress'), { exact: true }).fill('1 Test Street');
+      assert.equal(await submit.isEnabled(), true);
+    }
+    if (ui.case === 'sent') {
+      await dialog.getByText(await ui.t('billing.orders.invoice.selfService.statusHints.SENT'), { exact: true }).waitFor();
     }
     if (ui.case === 'requested') {
       assert.equal(await dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.selfService.cancelAction'), exact: true }).count(), 1);

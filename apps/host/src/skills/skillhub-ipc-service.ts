@@ -30,9 +30,11 @@ import { isExistingSkillPathGranted, readSkillRawFile, renameLocalSkill, scanAll
 import { isPathWithin } from '../../../desktop/src/main/skillhub/skillPathPolicy.js';
 import { physicalIdentity, physicalIdentityFromDevIno, prepareSkillScanGrants, projectRootKey, validateRequestedProjects, type SkillScanGrantInput, type SkillScanGrants } from '../../../desktop/src/main/skillhub/skillScanGrants.js';
 import { listUninstallCleanups } from '../../../desktop/src/main/skillhub/uninstallJournal.js';
+import { findIdleSkills } from '../../../desktop/src/main/skillhub/idleSkillsCore.js';
 import { reconcileMineRegistry, type ReconcileMineRegistryItem } from '../../../desktop/src/main/skillhub/reconcileMineRegistry.js';
 import { skillhubCatalogKey } from '../../../desktop/src/shared/skillhubCatalog.js';
 import { getLocalSkillUsageDiagnosisContext, getLocalSkillUsageSummary, refreshLocalSkillUsageAnalytics, requestLocalSkillUsageAnalyticsRefresh, type SkillUsageRefreshOptions } from '../../../desktop/src/main/skillhub/usageIndexer.js';
+import { joinSharedSkillPreparation } from '../../../desktop/src/main/skillhub/sharedSkillPreparation.js';
 
 import type { NativeTrashRequest } from '../../../desktop/src/main/skillhub/nativeTrash.js';
 export type NativeUninstallInput = NativeTrashRequest;
@@ -59,6 +61,7 @@ interface SkillhubPorts {
   onUsageRefreshed(owner: HostIpcHandlerContext['owner']): void;
   onLocalStateChanged(owner: HostIpcHandlerContext['owner']): void;
   getBuiltInSkills?: () => ReturnType<typeof builtInSkillDescriptors>;
+  prepareSharedSkills?(): Promise<void>;
   getProjectRoots?: typeof listAllowedSkillhubProjectRoots;
   getProjectRootsSync?: typeof listAllowedSkillhubProjectRootsSync;
   usageDiscovery?: SkillUsageRefreshOptions;
@@ -443,10 +446,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   }
 
   async function scanInto(ctx: HostIpcHandlerContext, revision: Scan, params?: { projects?: ProjectInput[] }) {
-    const builtInSkills = getBuiltInSkills();
     const managedSkillRoots = ports.getManagedSkillRoots();
     const { projects, sources } = await validateRequestedProjects(params?.projects, getProjectRoots);
     assertLatest(ctx, revision);
+    await joinSharedSkillPreparation(ports.prepareSharedSkills, 'scan');
+    assertLatest(ctx, revision);
+    const builtInSkills = getBuiltInSkills();
     const approvedPluginSnapshots: NonNullable<SkillScanGrantInput['approvedPluginSnapshots']>[number][] = [];
     const scanned = await runWithManagedSkillsRequestScope(() =>
       scanAllSkills({ projects }, ports.getMaker(), managedSkillRoots, builtInSkills),
@@ -1052,16 +1057,13 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     }
   }
 
-  async function usage(ctx: HostIpcHandlerContext, params: { name: string; mdPath?: string }, diagnosis: boolean) {
+  function openUsage(ctx: HostIpcHandlerContext) {
     assertCurrent(ctx);
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) {
       throwIpcError('PRECONDITION_FAILED', 'Skill usage is unavailable');
     }
     const { client } = snapshot;
-    const source = params.mdPath ? await readGrant(ctx, params.mdPath) : undefined;
-    const raw = source ? await readSkillRawFile({ filePath: source.source, ...source.access }) : null;
-    const input = { skillName: params.name, currentSkillContent: raw?.content ?? null, client };
     const holdGeneration = ports.profileHoldGeneration();
     const writable = () => {
       try { ports.assertWritable(); return true; } catch { return false; }
@@ -1073,6 +1075,27 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       assertCurrent(ctx);
       if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Skill usage database changed; retry');
     };
+    const schedule = () => canWrite() && scheduleUsageRefresh(client, canWrite, () => {
+      if (isSnapshotCurrent()) ports.onUsageRefreshed(ctx.owner);
+    });
+    return { client, canWrite, assertSnapshot, schedule };
+  }
+
+  async function idleSkills(ctx: HostIpcHandlerContext) {
+    const { client, assertSnapshot, schedule } = openUsage(ctx);
+    const revision = await settledSnapshot(ctx);
+    assertSnapshot();
+    if (!revision?.grants) throwIpcError('PRECONDITION_FAILED', 'Refresh the Skill list and retry');
+    const result = await findIdleSkills({ client, records: revision.grants.records, refreshing: schedule(), check: assertSnapshot });
+    assertSnapshot();
+    return result;
+  }
+
+  async function usage(ctx: HostIpcHandlerContext, params: { name: string; mdPath?: string }, diagnosis: boolean) {
+    const { client, canWrite, assertSnapshot, schedule } = openUsage(ctx);
+    const source = params.mdPath ? await readGrant(ctx, params.mdPath) : undefined;
+    const raw = source ? await readSkillRawFile({ filePath: source.source, ...source.access }) : null;
+    const input = { skillName: params.name, currentSkillContent: raw?.content ?? null, client };
     assertSnapshot();
     if (diagnosis && canWrite()) {
       try { await refreshUsage(client, canWrite, ctx.signal); }
@@ -1091,10 +1114,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const result = await getLocalSkillUsageSummary(input);
     if (source) await requireSameReadGrant(ctx, source);
     assertSnapshot();
-    const refreshing = canWrite() && scheduleUsageRefresh(client, canWrite, () => {
-      if (isSnapshotCurrent()) ports.onUsageRefreshed(ctx.owner);
-    });
-    return { ...result, refreshing };
+    return { ...result, refreshing: schedule() };
   }
 
   const retryUninstall = (ctx: HostIpcHandlerContext, token: string) => removal.retry(ctx, token, async source => {
@@ -1104,5 +1124,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       throwIpcError('PERMISSION_DENIED', 'Skill cannot be confirmed in this window');
     }
   });
-  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall, installation };
+  return { assertCurrent, authorizePublish, beginWrite, isPublicationSourceCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, idleSkills, usage, writeFile, uninstall, retryUninstall, installation };
 }

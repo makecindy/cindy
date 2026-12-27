@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
-import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
+import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler, withWechatDeliveryNotice } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
 import { deviceScope, isLocalDevice, remoteUnsupported, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
@@ -123,7 +123,7 @@ export function registerScheduleUpdateTool(
             .array(z.string().min(1).max(100))
             .max(32)
             .optional()
-            .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
+            .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 保留原有筛选（新建或更换发送方类型时为全部），传 [] = 响应全部'),
           source: webhookSourceSchema,
           maxRuns: z
             .number()
@@ -341,7 +341,8 @@ export function registerScheduleUpdateTool(
           ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
-        return attachPrWarnings(scheduler, updated);
+        const saved = await attachPrWarnings(scheduler, updated);
+        return withWechatDeliveryNotice(saved, deps, getSessionContext?.(), updated.targetSessionId);
       });
     },
   });

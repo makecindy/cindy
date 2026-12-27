@@ -9,6 +9,7 @@
   "sessionOffline": "Der Computer, der diese Seite bereitstellt, ist offline.",
   "sharedTaskReadOnly": "Nur der Besitzer der Aufgabe kann mit dieser Karte interagieren.",
   "retry": "Neu laden",
+  "loading": "Wird geladen…",
   "viewLimit": "Zu viele Seiten sind geöffnet. Scrolle eine andere Seite aus dem sichtbaren Bereich oder klappe sie ein. Diese Seite öffnet sich dann automatisch.",
   "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
   "loadFailed": "Die App konnte nicht geladen werden. Prüfe die Verbindung und lade sie neu.",

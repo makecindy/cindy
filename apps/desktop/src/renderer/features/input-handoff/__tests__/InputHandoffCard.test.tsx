@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InputHandoffSnapshot } from '@cindy/device-link';
 
@@ -452,5 +452,259 @@ describe('InputHandoffCard', () => {
       expect(screen.queryByRole('button', { name: 'inputHandoff.action.openRemoteDesktop' })).toBeNull();
       expect(screen.getByLabelText('Email')).toBeTruthy();
     });
+  });
+});
+
+describe('reopening an input handoff', () => {
+  const snapshot = step({
+    controls: [
+      { id: 'c0', kind: 'text', label: 'Project name', contentType: 'text' },
+      { id: 'c1', kind: 'text', label: 'Password', contentType: 'password' },
+      { id: 'c2', kind: 'text', label: 'Code', contentType: 'one-time-code' },
+    ],
+  });
+  const field = (label = 'Project name') => screen.getByLabelText(label) as HTMLInputElement;
+  const enter = () => fireEvent.change(field(), { target: { value: 'April notes' } });
+  const close = () => fill('inputHandoff.action.close');
+
+  it('keeps the same dialog when the step or fields change', () => {
+    const view = render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    const panel = screen.getByRole('dialog');
+    enter();
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, stepNumber: 2 }} />);
+    expect(screen.getByRole('dialog')).toBe(panel);
+    expect(field().value).toBe('');
+    enter();
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, stepNumber: 2, controls: snapshot.controls.slice(0, 1) }} />);
+    expect(screen.getByRole('dialog')).toBe(panel);
+    expect(field().value).toBe('');
+  });
+
+  it('keeps the same dialog when switching to picture input', async () => {
+    const view = render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    const panel = screen.getByRole('dialog');
+    fill('inputHandoff.action.picture');
+    await waitFor(() => expect(mocks.resolve).toHaveBeenCalledWith('req1', expect.objectContaining({ action: 'picture' })));
+    mocks.openPicture.mockResolvedValueOnce({ picture: { mime: 'image/png', data: 'AA==' }, close: mocks.close });
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, revision: 5, picture: true, controls: [] }} />);
+    await waitFor(() => expect(mocks.openPicture).toHaveBeenCalledOnce());
+    expect(screen.getByRole('dialog')).toBe(panel);
+    expect(screen.queryByLabelText('Project name')).toBeNull();
+  });
+
+  const cardAt = (origin: string, revision = 4) => (
+    <InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, revision, source: { app: 'Browser', origin } }} />
+  );
+
+  it('keeps the password and caret when the origin changes while typing', () => {
+    const view = render(cardAt('https://a.example'));
+    fill();
+    const password = field('Password');
+    password.focus();
+    fireEvent.change(password, { target: { value: 'x' } });
+    password.setSelectionRange(1, 1);
+    view.rerender(cardAt('https://b.example', 5));
+    expect(field('Password').value).toBe('x');
+    expect(document.activeElement).toBe(password);
+    expect(password.selectionStart).toBe(1);
+    expect(password.selectionEnd).toBe(1);
+    const active = document.activeElement as HTMLInputElement;
+    fireEvent.change(active, { target: { value: active.value + 'y' } });
+    expect(field('Password').value).toBe('xy');
+    expect(field().value).toBe('');
+  });
+
+  it('clears an accepted draft when the origin changes during submission', async () => {
+    const pending = Promise.withResolvers<{ accepted: boolean }>();
+    mocks.submit.mockReturnValueOnce(pending.promise);
+    const view = render(cardAt('https://a.example'));
+    fill();
+    enter();
+    fill('inputHandoff.action.continue');
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    view.rerender(cardAt('https://b.example', 5));
+    expect(field().value).toBe('April notes');
+    close();
+    await act(async () => { pending.resolve({ accepted: true }); });
+    fill();
+    expect(field().value).toBe('');
+  });
+
+  it('forgets the draft when the origin changes while closed, even on return', () => {
+    const view = render(cardAt('https://a.example'));
+    fill();
+    enter();
+    close();
+    view.rerender(cardAt('https://b.example', 5));
+    fill();
+    expect(field().value).toBe('');
+    close();
+    view.rerender(cardAt('https://a.example', 6));
+    fill();
+    expect(field().value).toBe('');
+  });
+
+  function holdClosingPanel() {
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    const getStyle = window.getComputedStyle.bind(window);
+    return vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
+      const style = getStyle(element);
+      if (element.classList.contains('modal-panel') || element.classList.contains('modal-scrim')) {
+        Object.defineProperty(style, 'animationName', { configurable: true, get: () =>
+          element.getAttribute('data-state') === 'closed' ? 'modal-fade-out' : 'modal-panel-in' });
+      }
+      return style;
+    });
+  }
+
+  it('keeps the same form during the closing animation', () => {
+    const style = holdClosingPanel();
+    try {
+      render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+      fill();
+      const panel = screen.getByRole('dialog');
+      const form = field().form!;
+      fireEvent.animationStart(panel, { animationName: 'modal-panel-in' });
+      close();
+      expect(panel.getAttribute('data-state')).toBe('closed');
+      expect(panel.isConnected).toBe(true);
+      expect(panel.querySelector('form')).toBe(form);
+      const end = new Event('animationend', { bubbles: true });
+      Object.defineProperty(end, 'animationName', { value: 'modal-fade-out' });
+      fireEvent(panel, end);
+      expect(panel.isConnected).toBe(false);
+    } finally {
+      style.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears transient values before the fade finishes and keeps ordinary text on rapid reopen', () => {
+    const style = holdClosingPanel();
+    try {
+      const mixed = step({ controls: [
+        ...snapshot.controls,
+        { id: 'c3', kind: 'text', label: 'Account', contentType: 'username' },
+        { id: 'c4', kind: 'text', label: 'Email', contentType: 'email' },
+      ] });
+      render(<InputHandoffCard sessionId="s1" snapshot={mixed} />);
+      const opener = screen.getByRole('button', { name: 'inputHandoff.action.fill' });
+      fill();
+      enter();
+      const inputs = ['Password', 'Code', 'Account', 'Email'].map(field);
+      for (const input of inputs) fireEvent.change(input, { target: { value: 'fixture' } });
+      fill('inputHandoff.action.showPassword');
+      const panel = screen.getByRole('dialog');
+      fireEvent.animationStart(panel, { animationName: 'modal-panel-in' });
+      close();
+      expect(panel.isConnected).toBe(true);
+      for (const input of inputs) expect(input.value).toBe('');
+      fireEvent.click(opener);
+      expect(field().value).toBe('April notes');
+      expect(field('Password').type).toBe('password');
+      expect(mocks.submit).not.toHaveBeenCalled();
+    } finally {
+      style.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains only unsent plain text across close and a same-step revision', async () => {
+    const view = render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    enter();
+    fireEvent.change(field('Password'), { target: { value: 'synthetic-pass' } });
+    fill('inputHandoff.action.showPassword');
+    fireEvent.change(field('Code'), { target: { value: '123456' } });
+    close();
+    expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
+    expect(mocks.submit).not.toHaveBeenCalled();
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, revision: 5 }} />);
+    fill();
+    expect(field('Password').value).toBe('');
+    expect(field('Code').value).toBe('');
+    expect(field().value).toBe('April notes');
+    fill('inputHandoff.action.continue');
+    await waitFor(() => expect(field().value).toBe(''));
+    expect(mocks.submit).toHaveBeenCalledWith('s1', expect.objectContaining({
+      submission: expect.objectContaining({ values: { c0: 'April notes' }, expectedRevision: 5 }),
+    }));
+    close();
+    fill();
+    expect(field().value).toBe('');
+  });
+
+  it('clears an unsent terminal confirmation when the same prompt reopens', async () => {
+    const prompt = step({
+      purpose: 'Continue (yes/no)?',
+      source: { app: 'ssh' },
+      command: 'ssh example.test',
+      controls: [{ id: 'answer', kind: 'text', label: '', contentType: 'text', placeholder: 'yes / no' }],
+    });
+    render(<InputHandoffCard sessionId="s1" snapshot={prompt} />);
+    const answer = () => screen.getByPlaceholderText('yes / no') as HTMLInputElement;
+    fill();
+    fireEvent.change(answer(), { target: { value: 'no' } });
+    expect(answer().value).toBe('no');
+    close();
+    fill();
+    expect(mocks.submit).not.toHaveBeenCalled();
+    expect(answer().value).toBe('');
+    fireEvent.change(answer(), { target: { value: 'yes' } });
+    fill('inputHandoff.action.continue');
+    await waitFor(() => expect(mocks.submit).toHaveBeenCalledWith('s1', expect.objectContaining({
+      submission: expect.objectContaining({ values: { answer: 'yes' } }),
+    })));
+  });
+
+  it.each([
+    ['session', 's2', snapshot],
+    ['request', 's1', { ...snapshot, requestId: 'req2' }],
+    ['step', 's1', { ...snapshot, stepNumber: 2 }],
+  ] as const)('discards unsent text when the %s changes', (_, sessionId, next) => {
+    const view = render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    enter();
+    close();
+    view.rerender(<InputHandoffCard sessionId={sessionId} snapshot={next} />);
+    fill();
+    expect(field().value).toBe('');
+    close();
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    expect(field().value).toBe('');
+  });
+
+  it('does not clear the next step when the previous submission is accepted late', async () => {
+    const pending = Promise.withResolvers<{ accepted: boolean }>();
+    mocks.submit.mockReturnValueOnce(pending.promise);
+    const view = render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    enter();
+    fill('inputHandoff.action.continue');
+    expect(mocks.submit).toHaveBeenCalledOnce();
+    view.rerender(<InputHandoffCard sessionId="s1" snapshot={{ ...snapshot, stepNumber: 2, revision: 5 }} />);
+    fireEvent.change(field(), { target: { value: 'May notes' } });
+    await act(async () => { pending.resolve({ accepted: true }); });
+    close();
+    fill();
+    expect(field().value).toBe('May notes');
+  });
+
+  it.each([true, false])('clears a draft submitted before close only if accepted (%s)', async (accepted) => {
+    const pending = Promise.withResolvers<{ accepted: boolean }>();
+    mocks.submit.mockReturnValueOnce(pending.promise);
+    render(<InputHandoffCard sessionId="s1" snapshot={snapshot} />);
+    fill();
+    enter();
+    fill('inputHandoff.action.continue');
+    close();
+    expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
+    pending.resolve({ accepted });
+    await waitFor(() => expect((screen.getByRole('button', { name: 'inputHandoff.action.fill' }) as HTMLButtonElement).disabled).toBe(false));
+    fill();
+    expect(field().value).toBe(accepted ? '' : 'April notes');
   });
 });

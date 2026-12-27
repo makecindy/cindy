@@ -17,9 +17,11 @@ import {
   pruneCompanionHotWindowTick,
 } from '../hotWindowPrune.js';
 import { createCompanionHomeRegistry } from '../homes.js';
-import { MIRROR_ATTACHMENT_MAX_BYTES } from '../mirror.js';
+import { materializeCompanion } from '../materialize.js';
+import { createCompanionMirror, MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorRow } from '../mirror.js';
 import { startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../runtime.js';
 import { createCompanionCloudState } from '../state.js';
+import { fakeApi, fakeLocal } from './fakes.js';
 
 const DRIZZLE_DIR = path.resolve(__dirname, '../../../../drizzle');
 const DAY_MS = 24 * 60 * 60_000;
@@ -742,6 +744,64 @@ describe('pruneCompanionHotWindowTick & runtime wiring', () => {
       maxBatchesPerTick: 5,
     })).rejects.toThrow('OWNER_CHANGED');
     expect(state.bot('bot-b')?.localPrunedBefore).toBeUndefined();
+  });
+
+  it('never deletes a message written here while another computer was home before it is uploaded', async () => {
+    const db = createPruneSchemaDb();
+    try {
+      const now = 1_800_000_000_000;
+      const session = 'session-1';
+      const actor = { id: 'actor-1', externalId: 'bot-a', name: 'Mia', avatar: null };
+      const uploaded = new Set<string>(['sent']);
+      const { api } = fakeApi((route, method, data) => {
+        if (route === '/preferences') return [{ key: 'companion.profile.v1', value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' }, revision: 1 }];
+        if (route.includes('/messages?')) return [];
+        if (route.endsWith('/import')) {
+          for (const message of (data as { messages: Array<{ sourceId: string }> }).messages) uploaded.add(message.sourceId.split(':').at(-1)!);
+          return {};
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      });
+      const add = (id: string, daysAgo: number, role = 'user') =>
+        seedMessage(db, { id, sessionId: session, role, content: id, createdAt: now - daysAgo * DAY_MS });
+      const columns = "SELECT id, client_id AS clientId, role, content, agent_meta AS agentMeta, created_at AS createdAt FROM messages WHERE role IN ('user', 'assistant')";
+      const latest = (limit: number) => db.prepare(`${columns} ORDER BY created_at DESC, id DESC LIMIT ?`).all(limit) as CompanionMirrorRow[];
+      const remaining = () => (db.prepare("SELECT id FROM messages WHERE role = 'user' ORDER BY created_at").all() as Array<{ id: string }>).map(row => row.id);
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run(session);
+      add('sent', 60); add('offline-1', 50); add('offline-2', 45); add('offline-3', 40);
+
+      const state = createMemoryState();
+      state.update(actor.externalId, actor.id, entry => {
+        entry.roomId = 'room-a';
+        entry.demoted = true;
+        entry.mirror = { sessionId: session, createdAt: now - 60 * DAY_MS, id: 'sent', recent: ['sent'] };
+        entry.backfill = { sessionId: session, createdAt: now - 60 * DAY_MS, id: 'sent', done: true };
+      });
+      const local = fakeLocal({ latestRows: vi.fn(async (_session: string, limit: number) => latest(limit)) });
+      local.setProfile({ status: 'active', displayName: 'Mia', description: '' });
+      await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => 'room-a' });
+      add('rebuild', 39, 'context_rebuild'); add('recent-1', 2); add('recent-2', 1);
+
+      const prune = () => pruneCompanionHotWindowTick({
+        live: () => true, assertCurrent: () => undefined, candidates: () => [{ botId: actor.externalId, actorId: actor.id }],
+        state, isEligible: () => true, canonicalSession: async () => session, syncSince: () => undefined,
+        pruneBatch: async args => runPruneCompanionHotWindow(db, args), publish: () => undefined, lastPrunedAt: new Map(),
+        now: () => now, keepVisibleMessages: 2, yieldBetweenBatches: async () => undefined,
+      });
+      await prune();
+      expect(remaining()).toEqual(expect.arrayContaining(['offline-1', 'offline-2', 'offline-3']));
+
+      const mirror = createCompanionMirror({ api, state, humanActorId: () => 'human', canonicalSession: async () => session,
+        rowsAfter: async (_session, cursor, limit) => db.prepare(`${columns} AND (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?`)
+          .all(cursor.createdAt, cursor.id, limit) as CompanionMirrorRow[],
+        latestRows: async (_session, limit) => latest(limit) });
+      await mirror.syncBot(actor.externalId, actor.id, 'Mia');
+      await prune();
+      expect(remaining()).toEqual(['recent-1', 'recent-2']);
+      expect([...uploaded]).toEqual(['sent', 'offline-1', 'offline-2', 'offline-3', 'recent-1', 'recent-2']);
+    } finally {
+      db.close();
+    }
   });
 
   it('wires pruneHotWindowNow in startCompanionCloud and skips cloud-off or non-home companions', async () => {
