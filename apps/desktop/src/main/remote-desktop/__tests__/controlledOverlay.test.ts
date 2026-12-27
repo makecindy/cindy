@@ -2,6 +2,8 @@
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { beforeEach, expect, it, vi, type Mock } from 'vitest';
+import type { WebContents } from 'electron';
+import { getTrackedIsolatedRendererDescription } from '../../isolatedRendererRegistry';
 
 interface Bounds {
   x: number;
@@ -287,6 +289,9 @@ it('drops the filter if the renderer dies and recreates on the next sync', async
   const { overlay, excluded } = fixture();
   overlay.update(phone);
   await settle();
+  expect(
+    getTrackedIsolatedRendererDescription(state.windows[0].webContents as unknown as WebContents),
+  ).toBe('Remote desktop controlled overlay');
   state.windows[0].webContents.emit('render-process-gone');
   expect(excluded).toHaveBeenLastCalledWith([]);
   overlay.update(phone);
@@ -312,6 +317,9 @@ it('renders the viewing device name as escaped markup and skips unchanged target
   expect(window.loadURL).toHaveBeenCalledTimes(1);
   clickDisconnect(window);
   await settle();
+  expect(
+    getTrackedIsolatedRendererDescription(state.windows[1].webContents as unknown as WebContents),
+  ).toBe('Remote desktop disconnect confirm');
   answer(state.windows[1], 'revoke');
   await settle();
   expect(revoke).toHaveBeenCalledExactlyOnceWith('p&1');

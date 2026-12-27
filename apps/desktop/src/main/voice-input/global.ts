@@ -31,6 +31,7 @@ import { openMainWindowVoiceSettings } from '../deepLink.js';
 import { createSecureWebPreferences } from '../security/secureWebPreferences.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { onQuit } from '../lifecycle.js';
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry.js';
 import {
   assertTrustedAppRendererEvent,
   guardTrustedAppRendererIpcOnEvent,
@@ -2334,6 +2335,7 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     }),
   });
 
+  trackIsolatedRenderer(window.webContents, 'Global voice input overlay');
   markAppearanceSettingsReaderWindow(window);
   markMicrophonePermissionReaderWindow(window);
   overlayWindow = window;
@@ -2349,7 +2351,11 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     }
   });
   window.once('closed', () => {
-    if (overlayWindow === window) overlayWindow = null;
+    if (overlayWindow === window) {
+      overlayWindow = null;
+      overlayPresentationActive = false;
+      overlayPresentationAwaitingShow = false;
+    }
     overlayLoaded = false;
     pendingOverlayStart = null;
     overlayPasteTarget = null;
@@ -2357,6 +2363,17 @@ function createOverlayWindow(shortcutInvokedAt: number): BrowserWindow {
     overlayPasteTargetPromise = null;
     unregisterOverlayCancelShortcut();
     scheduleMainAppPresenceRestore('global-voice-overlay-closed');
+  });
+  window.webContents.once('render-process-gone', (_event, details) => {
+    log.warn('global overlay renderer exited', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+    if (overlayWindow === window) {
+      destroyOverlayWindow();
+      return;
+    }
+    if (!window.isDestroyed()) window.destroy();
   });
   window.webContents.once('did-finish-load', () => {
     log.debug('global overlay renderer loaded', {
@@ -2457,6 +2474,7 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
     }),
   });
 
+  trackIsolatedRenderer(window.webContents, 'Voice input dictionary toast');
   markAppearanceSettingsReaderWindow(window);
   markMicrophonePermissionReaderWindow(window);
   window.once('closed', () => {
@@ -2466,6 +2484,17 @@ function createDictionaryToastWindow(payload: DictionaryToastPayload): BrowserWi
       dictionaryToastCloseTimer = null;
     }
     scheduleMainAppPresenceRestore('voice-dictionary-toast-closed');
+  });
+  window.webContents.once('render-process-gone', (_event, details) => {
+    log.warn('voice dictionary toast renderer exited', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+    if (dictionaryToastWindow === window) {
+      closeDictionaryToastWindow();
+      return;
+    }
+    if (!window.isDestroyed()) window.destroy();
   });
   window.webContents.once('did-finish-load', () => {
     if (window.isDestroyed()) return;

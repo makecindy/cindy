@@ -10,6 +10,7 @@ import {
 import type { Rectangle, WebContents } from 'electron';
 
 import { markAppearanceSettingsReaderWindow } from '../appearance-settings-reader.js';
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry.js';
 import { scheduleMainAppPresenceRestore } from '../appPresence.js';
 import { getResolvedMainLocale } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
@@ -895,6 +896,7 @@ export async function showComputerPermissionGuideWindow(
       spellcheck: false,
     },
   });
+  trackIsolatedRenderer(backdrop.webContents, 'Computer permission guide backdrop');
   markAppearanceSettingsReaderWindow(backdrop);
   backdropWindow = backdrop;
   backdrop.setIgnoreMouseEvents(true, { forward: true });
@@ -917,6 +919,17 @@ export async function showComputerPermissionGuideWindow(
     ) {
       backdropWindow = null;
     }
+  });
+  backdrop.webContents.on('render-process-gone', (_event, details) => {
+    log.warn('computer permission guide backdrop renderer exited', { reason: details.reason });
+    if (
+      !isGuideLifecycleActive(generation)
+      || backdropWindow !== backdrop
+    ) {
+      return;
+    }
+    closeComputerPermissionGuideWindow();
+    broadcastPermissionGuideCancelled();
   });
   void loadPermissionView(backdrop, 'computer-permission-backdrop').catch((error) => {
     log.warn('computer permission guide backdrop failed to load', {
@@ -965,6 +978,7 @@ export async function showComputerPermissionGuideWindow(
       spellcheck: false,
     },
   });
+  trackIsolatedRenderer(guide.webContents, 'Computer permission guide');
   markAppearanceSettingsReaderWindow(guide);
   guideWindow = guide;
   preventPermissionGuideNavigation(guide.webContents);

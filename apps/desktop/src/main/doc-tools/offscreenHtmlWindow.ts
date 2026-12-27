@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { BrowserWindow, app } from 'electron';
 
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry.js';
+
 export interface OffscreenRequestPolicy {
   entryFileUrl?: string;
   allowedOrigin?: string;
@@ -58,7 +60,7 @@ export function createOffscreenRenderWindow(
   partition: string,
   viewport: { width: number; height: number },
 ): BrowserWindow {
-  return new BrowserWindow({
+  const win = new BrowserWindow({
     show: false,
     width: viewport.width,
     height: viewport.height,
@@ -81,6 +83,8 @@ export function createOffscreenRenderWindow(
       backgroundThrottling: false,
     },
   });
+  trackIsolatedRenderer(win.webContents, 'Offscreen HTML renderer');
+  return win;
 }
 
 export function isAllowedOffscreenResourceUrl(

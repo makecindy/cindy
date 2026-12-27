@@ -8,6 +8,7 @@ import {
   type Rectangle,
 } from 'electron';
 import { createLogger } from '../logger';
+import { trackIsolatedRenderer } from '../isolatedRendererRegistry';
 import { createSecureWebPreferences } from '../security/secureWebPreferences';
 import { t } from '../i18n.desktop';
 import { resolveAppThemeIsDark } from '../resolved-app-theme';
@@ -404,6 +405,7 @@ export class ControlledOverlay {
         return;
       }
       this.confirmWindow = window;
+      trackIsolatedRenderer(window.webContents, 'Remote desktop disconnect confirm');
       let settled = false;
       let revokeSelected = false;
       const finish = (choice: DisconnectChoice | null) => {
@@ -537,6 +539,7 @@ export class ControlledOverlay {
       return;
     }
     this.window = window;
+    trackIsolatedRenderer(window.webContents, 'Remote desktop controlled overlay');
     this.passThrough = false;
     const relayout = () => {
       if (this.window === window && this.shown && !window.isDestroyed()) this.layout(window);

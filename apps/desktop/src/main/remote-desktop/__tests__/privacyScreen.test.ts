@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { release } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import { getTrackedIsolatedRendererDescription } from '../../isolatedRendererRegistry';
 import sharp from 'sharp';
 
 const state = vi.hoisted(() => ({
@@ -367,6 +369,9 @@ it.each(['watcher', 'renderer', 'closed', 'hide', 'minimize', 'unresponsive', 'l
     await run;
     f.monitor.stop.mockReturnValue(new Promise(() => {}));
     const win = state.windows[0];
+    expect(
+      getTrackedIsolatedRendererDescription(win.webContents as unknown as WebContents),
+    ).toBe('Remote desktop privacy screen');
     if (reason === 'watcher') f.lose();
     else if (reason === 'renderer') win.webContents.emit('render-process-gone');
     else if (reason === 'display') void f.masks.extend();
