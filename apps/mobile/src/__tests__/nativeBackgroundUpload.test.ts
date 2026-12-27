@@ -232,6 +232,35 @@ describe('nativeBackgroundUpload adapter', () => {
     expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('mobile-uploads/recovered.jpg');
   });
 
+  it('resets byte progress when a restored background upload needs a new PUT', async () => {
+    setMobileAuthOwner('alice', 'cn');
+    const mock = createMockNativeModule();
+    mock.getUploadResult.mockResolvedValueOnce({ state: 'active', transferId: 'old' });
+    mock.attachUpload.mockImplementationOnce(async transferId => {
+      mock.emitProgress({ transferId, totalBytesSent: 3, totalBytesExpectedToSend: 4 });
+      return null;
+    });
+    mock.startUpload.mockImplementationOnce(async ({ transferId }) => {
+      mock.emitProgress({ transferId, totalBytesSent: 1, totalBytesExpectedToSend: 4 });
+      return { transferId, status: 200 };
+    });
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: mock.module });
+    const previous = vi.fn();
+    const retry = vi.fn();
+    await uploadMobileAttachmentFromFile({ name: 'clip.mp4', size: 4, mimeType: 'video/mp4' }, 'file:///clip.mp4', {
+      token: 'tok',
+      pendingTransfer: { transferId: 'old', kind: 'oss', key: 'mobile-uploads/clip.mp4', sha256: 'a'.repeat(64), mimeType: 'video/mp4' },
+      onProgress: previous, restartProgress: () => retry, onPendingTransfer: vi.fn(),
+      deps: {
+        apiFetch: vi.fn(async () => ({ putUrl: 'https://oss.example.invalid/put', key: 'mobile-uploads/clip.mp4' })) as never,
+        snapshotFile: async uri => ({ uri, size: 4 }),
+        readFileChunk: async () => 'AQIDBA==',
+      },
+    });
+    expect(previous).toHaveBeenCalledExactlyOnceWith(3, 4);
+    expect(retry).toHaveBeenCalledExactlyOnceWith(1, 4);
+  });
+
   it('recovers completed Chat Server background upload by sealing directly without re-uploading', async () => {
     const mock = createMockNativeModule();
     mock.getUploadResult.mockResolvedValueOnce({

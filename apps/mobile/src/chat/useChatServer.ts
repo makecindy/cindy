@@ -297,10 +297,11 @@ export function useChatClient() {
     }), session.identity);
     const upload = createChatServerUpload({ request: session.request, current: session.current,
       operationId: () => `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      put: async (url, uri, type, signal, onTransferAttempt, assertCurrent) => {
+      put: async (url, uri, type, signal, onTransferAttempt, assertCurrent, progress) => {
         const { putMobileAttachmentUploadFromFile } = await import('@/session/mobileAttachmentUpload');
         await putMobileAttachmentUploadFromFile(url, uri, type, {}, {
           signal,
+          ...progress,
           signedHeaders: { 'Content-Type': type },
           onTransferAttempt,
           assertCurrent,
@@ -1719,6 +1720,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!enabled || !valid() || page.current?.identity !== identity) throw new Error('OWNER_CHANGED');
     try {
       return await api.upload(groupId, candidate, uri, options.signal, {
+        onProgress: options.onProgress,
+        restartProgress: options.restartProgress,
         isCurrent: () => options.isAdopted?.() === true || (valid() && generation === accessGeneration.current),
       });
     } catch (error) {

@@ -1,3 +1,4 @@
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
@@ -545,7 +546,8 @@ export function createChatOutboxDelivery(deps: {
                 };
                 let attachment: RemoteSerializedAttachment | undefined;
                 try {
-                  const adopted = claimAdoptedInFlightUpload(outboxUploadAdoptionKey(row, upload.slot));
+                  const key = outboxUploadAdoptionKey(row, upload.slot);
+                  const adopted = claimAdoptedInFlightUpload(key);
                   if (adopted) {
                     const onAbort = () => adopted.abort();
                     if (signal.aborted) adopted.abort();
@@ -559,6 +561,7 @@ export function createChatOutboxDelivery(deps: {
                     }
                   }
                   if (!attachment) {
+                    const progress = beginOutboxUpload(key, signal);
                     attachment = await waitForRemoteSync(signal, () => deps.upload!(
                       room,
                       upload,
@@ -577,8 +580,10 @@ export function createChatOutboxDelivery(deps: {
                             }
                           : {}),
                         onPendingTransfer,
+                        onProgress: progress.onProgress,
+                        restartProgress: progress.restartProgress,
                       },
-                    ));
+                    )).finally(progress.finish);
                   }
                 } catch (error) {
                   if (firstFailure === null) firstFailure = error;

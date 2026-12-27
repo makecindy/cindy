@@ -147,6 +147,7 @@ export interface MobileOutboxDisplayItem {
   replyQuote?: ChatReplyQuote;
   attachmentCount: number;
   uploadedCount: number;
+  uploadKey?: string;
   thumbnails: MobileOutboxThumb[];
   fileCount: number;
   fileNames?: string[];

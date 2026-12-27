@@ -841,6 +841,7 @@ export async function uploadMobileAttachmentFromFile(
         });
         if (recoveredAttachment) return await retain(recoveredAttachment);
       }
+      restartProgress();
       await options.onPendingTransfer?.(null);
       await acknowledgeNativeBackgroundUpload(pending.transferId);
     }

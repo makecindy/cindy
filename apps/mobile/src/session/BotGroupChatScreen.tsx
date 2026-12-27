@@ -1,3 +1,5 @@
+import { OutboxUploadStatus } from './OutboxUploadStatus';
+import { outboxUploadAdoptionKey } from './inFlightUploadAdoption';
 import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { CHAT_LOAD_MAX_BACKFILL_PAGES, type ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { activeBotGroupSlowmodeSeconds, botGroupThreadShareOperationId, canPostNewBotGroupTopic, canStopBotGroupSpeaker, resolveBotGroupTimelineEntryModes, type BotGroupChatMode, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
@@ -3194,9 +3196,12 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
                 },
               }} />
             </> : tooLarge ? <Text style={styles.pendingText}>{t('groupChat.errors.attachmentTooLarge')}</Text>
-              : missingUploads > 0 ? <Text style={styles.pendingText}>{online ? t('message.queue.uploadingAttachments', {
-                uploaded: queued.uploads.length - missingUploads, total: queued.uploads.length,
-              }) : t('message.queue.waitingForNetwork')}</Text>
+              : missingUploads > 0 ? <Text style={styles.pendingText}>{!online ? t('message.queue.waitingForNetwork')
+                : queued.item.attachmentSlots.length === 1
+                  ? <OutboxUploadStatus uploadKey={outboxUploadAdoptionKey(queued, queued.uploads[0]!.slot)} />
+                  : t('message.queue.uploadingAttachments', {
+                      uploaded: queued.item.attachmentSlots.length - missingUploads, total: queued.item.attachmentSlots.length,
+                    })}</Text>
               : <Text style={styles.pendingText}>{t(queued.enqueueStarted && queued.state !== 'sending' ? 'message.queue.deliveryUnconfirmed'
                 : queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>}
             {queued.state === 'failed' && !queued.suspended && !tooLarge ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}

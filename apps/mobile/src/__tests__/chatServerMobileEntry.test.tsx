@@ -79,7 +79,8 @@ import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsMana
 import { clearMobileBotGroupSlowmodeCooldown, useMobileBotGroupSlowmodeCooldown } from '@/session/botGroupSlowmode';
 import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
-import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
+import { readOutboxUpload } from '@/session/outboxUploadProgress';
+import { outboxUploadAdoptionKey, clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
 import { incomingShareSlotOrder, type MobileAttachmentHandoffReleaseOptions } from '@/session/mobileLocalAttachmentUpload';
 const id = '00000000-0000-4000-8000-000000000001';
 const self = '00000000-0000-4000-8000-000000000002';
@@ -1217,7 +1218,9 @@ it.each([
   });
   showChat = true; threadRootId = topic ? self : undefined; await render();
   expect(chat.state).toMatchObject({ kind: 'ready', group: { supportsAttachments: true } });
-  const attachment = await chat.uploadAttachment!({ name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 }, 'file:///photo', { token: 'fixture' });
+  const onProgress = vi.fn();
+  const restartProgress = () => onProgress;
+  const attachment = await chat.uploadAttachment!({ name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 }, 'file:///photo', { token: 'fixture', onProgress, restartProgress });
   const input = { clientId: 'same-media-send', text, mentions: { all: false, botIds: [] }, attachments: [attachment] };
   await act(async () => { await send(input); });
   const posts = h.auth.apiFetch.mock.calls.filter(([path]) => path.endsWith('/messages'));
@@ -1226,7 +1229,7 @@ it.each([
     ...(topic ? { threadRootId: self } : {}),
     content: [...(text ? [{ type: 'text', text }] : []), { type: 'media', mediaId, caption: 'photo.jpg' }] });
   expect(h.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///photo', 'image/jpeg', {},
-    { signal: undefined, signedHeaders: { 'Content-Type': 'image/jpeg' }, assertCurrent: expect.any(Function) });
+    { signal: undefined, sizeBytes: 42, onProgress, restartProgress, signedHeaders: { 'Content-Type': 'image/jpeg' }, assertCurrent: expect.any(Function) });
   expect(h.link.invoke).not.toHaveBeenCalled(); expect(h.link.openLink).not.toHaveBeenCalled();
 });
 
@@ -1406,10 +1409,16 @@ it('aborts a slow chat outbox PUT and releases the next text even before the PUT
   });
   expect(h.put).toHaveBeenCalledOnce();
   expect(chat.server && chat.pendingBlocker?.clientId).toBe('slow');
-  const { signal } = h.put.mock.calls[0]![4] as { signal: AbortSignal };
+  const { signal, onProgress } = h.put.mock.calls[0]![4] as { signal: AbortSignal; onProgress(loaded: number, total: number): void };
+  const key = outboxUploadAdoptionKey(mobileDurableOutbox.getSnapshot().find(row => row.item.clientId === 'slow')!, 0);
   expect(sent).not.toHaveBeenCalled();
   try {
+    onProgress(21, 42);
+    expect(readOutboxUpload(key)?.bytes).toEqual({ loaded: 21, total: 42 });
     await act(async () => chat.pendingAction!('slow', 'cancel'));
+    onProgress(42, 42);
+    expect(readOutboxUpload(key)).toBeUndefined();
+    expect.soft(h.put.mock.calls[0]![4]).toMatchObject({ sizeBytes: 42, onProgress: expect.any(Function), restartProgress: expect.any(Function) });
     expect.soft(signal.aborted).toBe(true);
     expect(sent).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'next' }]);
   } finally {

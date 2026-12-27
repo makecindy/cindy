@@ -7295,6 +7295,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : !entry && record.state === 'failed' && hasUncreatedHostSession(record);
       return { ...outboxDisplayItem(first ? { ...item,
         phase: entry.status === 'create-failed' ? 'failed' : 'uploading', enqueueError: entry.error } : item),
+        ...(record.uploads.length === 1 && { uploadKey: outboxUploadAdoptionKey(record, record.uploads[0]!.slot) }),
         ...(maintenanceDraft && { maintenanceDraft: record }),
         sentAt: record.createdAt, pendingDelivery: isPendingDeliveryAfterLeaving(record),
         deliveryAccepted: record.state === 'host-owned' && isDurableOutboxHandedOff(record),

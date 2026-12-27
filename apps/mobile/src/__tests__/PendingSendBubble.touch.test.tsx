@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { GestureResponderEvent } from 'react-native';
 import type { MenuAction } from '@react-native-menu/menu';
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { PendingSendBubble, type PendingSendBubbleActions } from '@/session/PendingSendBubble';
 import { MessageBodyText } from '@/session/ShareMessageCheckbox';
 import { buildQueueRowPresentation, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
@@ -338,9 +339,49 @@ it('reveals the pending delivery explanation and drops it after acknowledgement'
   show({ ...awaiting, pendingDelivery: false }, 'a');
   expect(host.textContent).not.toContain('message.queue.pendingDelivery');
 });
+it('shows real bytes through stalls, cancellation, late callbacks and a new video attempt', () => {
+  const key = 'test-video';
+  const total = 225 * 1024 ** 2;
+  const controller = new AbortController();
+  const first = beginOutboxUpload(key, controller.signal);
+  const video = { actions: null, phase: 'uploading' as const, queueIndex: null, attachmentCount: 1,
+    fileCount: 1, fileNames: ['video.mp4'], uploadKey: key };
+  show(video);
+  expect(host.textContent).toContain('composer.attachments.preparing');
+  expect(host.textContent).not.toContain('MB');
+  act(() => first.onProgress(90 * 1024 ** 2, total));
+  expect(host.textContent).toContain('90.0 MB / 225.0 MB');
+  show({ ...video, uploadKey: 'other-chat' });
+  expect(host.textContent).not.toContain('90.0 MB');
+  show(video);
+  act(() => { vi.advanceTimersByTime(30_000); });
+  expect(host.textContent).toContain('message.queue.awaitingProgress');
+  expect(host.textContent).toContain('90.0 MB / 225.0 MB');
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).not.toBeNull();
+  act(() => controller.abort());
+  expect(host.textContent).not.toContain('90.0 MB');
+  let retry!: ReturnType<typeof beginOutboxUpload>;
+  act(() => { retry = beginOutboxUpload(key); });
+  act(() => {
+    first.onProgress(total, total);
+    retry.onProgress(2 * 1024 ** 2, total);
+    first.finish();
+  });
+  expect(host.textContent).toContain('2.0 MB / 225.0 MB');
+  act(() => {
+    retry.onProgress(total, total);
+    vi.advanceTimersByTime(250);
+  });
+  expect(host.textContent).toContain('composer.attachments.processing');
+  expect(host.textContent).not.toContain('message.queue.sent');
+  act(() => retry.finish());
+  show({ ...video, attachmentCount: 2, uploadedCount: 1 });
+  expect(host.textContent).toContain('message.queue.uploadingAttachments');
+});
+
 it('offers cancellation for an uploading video without selecting the bubble first', () => {
   show({ actions: null, phase: 'uploading', queueIndex: null, attachmentCount: 1, fileCount: 1, fileNames: ['video.mp4'] });
-  expect(host.textContent).toContain('message.queue.uploadingAttachments');
+  expect(host.textContent).toContain('message.queue.awaitingUpload');
   const cancel = host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]');
   expect(cancel).not.toBeNull();
   act(() => cancel!.click());

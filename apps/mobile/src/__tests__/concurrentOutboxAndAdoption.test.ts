@@ -34,6 +34,8 @@ import {
   outboxUploadAdoptionPrefix,
   registerAdoptedInFlightUpload,
 } from '@/session/inFlightUploadAdoption';
+import { readOutboxUpload } from '@/session/outboxUploadProgress';
+import * as transport from '@/session/mobileAttachmentUpload';
 import { uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { createAttachmentBackgroundContinuation } from '@/session/attachmentBackgroundContinuation';
 import { buildOutboxItem } from '@/session/sessionOutbox';
@@ -81,6 +83,32 @@ afterEach(() => {
 });
 
 describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
+  it('connects a retained 225 MiB video to byte progress on a fresh queue upload', async () => {
+    const file = { ...makeUpload(0, 'movie.mp4'), kind: 'file' as const, fileName: 'slot-0.mp4',
+      mimeType: 'video/mp4', size: 225 * 1024 ** 2 };
+    const record: DurableOutboxRecord = {
+      version: 1, accountId: 'alice:cn', deviceId: 'pc', createdAt: 1, state: 'queued',
+      enqueueStarted: false, uploads: [file],
+      item: buildOutboxItem({ clientId: 'video', sessionId: 'task', text: 'caption',
+        permissionModeAtSend: 'default', readyAttachments: [],
+        claimedUploads: [{ localId: 'movie', kind: 'file', name: file.name, failed: false }] }),
+    };
+    const send = vi.spyOn(transport, 'uploadMobileAttachmentFromFile').mockImplementation(async (_, _uri, options) => {
+      expect(options.onProgress).toBeTypeOf('function');
+      expect(options.restartProgress).toBeTypeOf('function');
+      options.onProgress!(90 * 1024 ** 2, file.size);
+      expect(readOutboxUpload(outboxUploadAdoptionKey(record, 0))?.bytes).toEqual({ loaded: 90 * 1024 ** 2, total: file.size });
+      return makeAttachment('uploaded', file.name);
+    });
+    try {
+      await uploadRetainedAttachment(record, file, async () => 'tok', () => true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(readOutboxUpload(outboxUploadAdoptionKey(record, 0))).toBeUndefined();
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   it.each(['cancel', 'retry'])('keeps a 225 MiB task video and its follow-up in order through reconnect and %s', async action => {
     const storage = memoryStorage();
     const store = createDurableOutbox(storage);
@@ -258,6 +286,8 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     let markUploadStarted!: () => void;
     const uploadStarted = new Promise<void>((resolve) => { markUploadStarted = resolve; });
     let uploadSignal: AbortSignal | undefined;
+    let report!: (loaded: number, total: number) => void;
+    let restart!: () => typeof report;
     const onConsumed = vi.fn();
     const onAbandoned = vi.fn();
     const discarded = vi.fn();
@@ -268,6 +298,9 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
       assertSize: () => undefined,
       upload: async (_candidate, _uri, opts) => {
         uploadSignal = opts.signal;
+        report = opts.onProgress!;
+        restart = opts.restartProgress!;
+        report(32, 128);
         markUploadStarted();
         return new Promise<RemoteSerializedAttachment>((resolve) => {
           resolveUpload = resolve;
@@ -328,16 +361,24 @@ describe('concurrent outbox uploads and in-flight pre-upload adoption', () => {
     expect(uploadSignal?.aborted).toBe(false);
     expect(controller.isRetainingUri('file:///picked-1.jpg')).toBe(true);
 
+    const key = outboxUploadAdoptionKey(record, 0);
+    expect(readOutboxUpload(key)?.bytes?.loaded).toBe(32);
     const adoptedPromise = uploadRetainedAttachment(
       record,
       record.uploads[0]!,
       async () => 'tok',
       () => true,
     );
+    const nextRoute = restart();
+    report(127, 128);
+    expect(readOutboxUpload(key)?.bytes).toBeUndefined();
+    nextRoute(16, 128);
+    expect(readOutboxUpload(key)?.bytes?.loaded).toBe(16);
     resolveUpload(makeAttachment('att-adopted', 'picked-1.jpg'));
 
     const result = await adoptedPromise;
     expect(result.id).toBe('att-adopted');
+    expect(readOutboxUpload(key)).toBeUndefined();
     expect(onConsumed).toHaveBeenCalledOnce();
     expect(onAbandoned).not.toHaveBeenCalled();
     expect(discarded).not.toHaveBeenCalled();

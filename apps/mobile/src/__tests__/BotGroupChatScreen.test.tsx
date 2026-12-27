@@ -7223,16 +7223,30 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
 });
 
 it('distinguishes a local upload from a receipt outside the chat page', async () => {
+  const { buildOutboxItem } = await import('@/session/sessionOutbox');
+  const { beginOutboxUpload } = await import('@/session/outboxUploadProgress');
+  const { outboxUploadAdoptionKey } = await import('@/session/inFlightUploadAdoption');
   h.chat.server = true;
   h.chat.pendingAction = vi.fn(async () => {});
-  const row = { item: { clientId: 'video', attachmentSlots: [null] }, createdAt: 10, state: 'queued',
+  const item = buildOutboxItem({ sessionId: 'room', clientId: 'video', text: 'caption',
+    permissionModeAtSend: 'default', readyAttachments: [],
+    claimedUploads: [{ localId: 'movie', kind: 'file', name: 'movie.mp4', failed: false }] });
+  const row = { accountId: 'a', deviceId: 'd', item, createdAt: 10, state: 'queued',
     uploads: [{ slot: 0, name: 'movie.mp4', kind: 'file', mimeType: 'video/mp4', size: 42 }],
     chat: { after: 1, input: { text: 'caption', mentions: { all: false, botIds: [] } } } };
   h.chat.pending = [row];
   const data = group({ serverBacked: true, messages: [] });
   await render(data, 'ready', undefined, '');
   const status = () => byId('botGroup.pending.video')!.textContent;
-  expect(status()).toContain('message.queue.uploadingAttachments');
+  expect(status()).toContain('message.queue.awaitingUpload');
+  const key = outboxUploadAdoptionKey(row, 0);
+  let upload!: ReturnType<typeof beginOutboxUpload>;
+  await act(async () => {
+    upload = beginOutboxUpload(key);
+    upload.onProgress(21, 42);
+  });
+  expect(status()).toContain('21 B / 42 B');
+  await act(async () => upload.finish());
   expect(status()).toContain('message.queue.cancelSend');
   h.chat.pending = [{ ...row, state: 'failed', error: 'ATTACHMENT_TOO_LARGE' }];
   await render(data, 'ready', undefined, '');

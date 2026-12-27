@@ -1,3 +1,4 @@
+import { beginOutboxUpload } from '@/session/outboxUploadProgress';
 import { i18n } from '@/i18n';
 import { nextFileTrace } from '@/debug/fileDiagnostics';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
@@ -166,6 +167,7 @@ interface UploadTask {
   uploadPromise?: Promise<RemoteSerializedAttachment>;
   uploadToken?: string | null;
   adopted?: boolean;
+  outboxProgress?: ReturnType<typeof beginOutboxUpload>;
   delivering?: boolean;
   abandonNotified?: boolean;
   resolvedSource?: MobileLocalAttachmentUploadCandidate;
@@ -363,6 +365,7 @@ export function createMobileLocalAttachmentUploadController(
     let reportingProgress = false;
     let progressSegment = 0;
     const progressReporter = (segment: number) => (loaded: number, total: number) => {
+      if (task.outboxProgress && segment === progressSegment) return task.outboxProgress.onProgress(loaded, total);
       if (segment !== progressSegment || !reportingProgress || disposed || task.discarded || signal.aborted) return;
       const next = { loaded: Math.min(loaded, total), total };
       const percent = pendingUploadProgressPercent(next);
@@ -376,6 +379,7 @@ export function createMobileLocalAttachmentUploadController(
         task.progress = undefined;
         if (!disposed && !task.discarded && !task.claimed) notifyPending();
       }
+      if (task.outboxProgress) task.outboxProgress.onProgress = task.outboxProgress.restartProgress();
       return progressReporter(progressSegment);
     };
     task.progress = undefined;
@@ -522,6 +526,9 @@ export function createMobileLocalAttachmentUploadController(
               task.discarded = true;
               const uploadPromise = task.uploadPromise;
               const token = task.uploadToken;
+              const progress = task.outboxProgress = beginOutboxUpload(target.key, task.abort.signal);
+              if (task.progress) progress.onProgress(task.progress.loaded, task.progress.total);
+              void uploadPromise.then(progress.finish, progress.finish);
               registerAdoptedInFlightUpload(target.key, target.prefix, {
                 promise: uploadPromise,
                 abort: () => task.abort.abort(),

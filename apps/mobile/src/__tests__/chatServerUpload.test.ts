@@ -22,7 +22,8 @@ describe('mobile direct private media upload', () => {
       [`/conversations/${room}/media`, 'POST', { operationId: 'media:upload-operation', name: file.name, type: mimeType, size: 42 }],
       [`/conversations/${room}/media/${media}/complete`, 'POST', { operationId: `seal:${media}` }],
     ]);
-    expect(f.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///picked', mimeType, undefined, undefined, expect.any(Function));
+    expect(f.put).toHaveBeenCalledWith('https://upload.example.invalid/signed', 'file:///picked', mimeType, undefined, undefined, expect.any(Function),
+      { sizeBytes: file.size, onProgress: undefined, restartProgress: undefined });
     expect(result).toMatchObject({ id: media, name: file.name, path: '', ext: '.pdf', category: mimeType.startsWith('image/') ? 'image' : 'file' });
     expect(JSON.stringify(result)).not.toContain('https:');
   });

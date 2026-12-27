@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { OutboxUploadStatus } from './OutboxUploadStatus';
 import { useTranslation } from 'react-i18next';
 import { humanizeOutboxFailureError } from '@/device-link/remoteStatus';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
@@ -610,12 +611,13 @@ export function PendingSendBubble({
             </View>
             </MessageBodyTapBoundary>
           ) : null}
-          {(item.fileCount > 0 && !item.fileNames?.length) || (uploadsPending && item.thumbs.length === 0) ? (
+          {(item.fileCount > 0 && !item.fileNames?.length) || (uploadsPending && (item.thumbs.length === 0 || item.attachmentCount === 1)) ? (
             <View style={styles.attachmentLine}>
               <Paperclip color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
               <Text style={styles.attachmentLineText}>
-                {uploadsPending
-                  ? t('message.queue.uploadingAttachments', {
+                {uploadsPending && item.attachmentCount === 1
+                  ? <OutboxUploadStatus uploadKey={item.uploadKey} />
+                  : uploadsPending ? t('message.queue.uploadingAttachments', {
                       uploaded: item.uploadedCount,
                       total: item.attachmentCount,
                     })
@@ -899,7 +901,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.bodyLarge,
   },
   attachmentLine: { alignItems: 'center', flexDirection: 'row', gap: 4 },
-  attachmentLineText: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+  attachmentLineText: { flexShrink: 1, fontVariant: ['tabular-nums'], color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   attachmentStrip: { alignItems: 'flex-end', marginBottom: spacing.xs, maxWidth: '100%' },
   attachmentStripLetter: { alignItems: 'flex-start' },
   thumbStrip: { alignItems: 'flex-end', maxWidth: '100%' },
