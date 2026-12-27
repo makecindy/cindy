@@ -22816,6 +22816,85 @@ describe('worker auto-bridge report yield after model routing failure', () => {
   const persistedIds = (h: ReturnType<typeof createHarness>) =>
     h.onUserMessagePersisted.mock.calls.map(call => (call[1] as { clientId: string }).clientId);
 
+  const beginBlockedDurableReport = async () => {
+    const write = vi.fn(async () => {});
+    const h = createHarness({ awaitQueuePersistence: write });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockRejectedValueOnce(routeUnavailable());
+    await h.coordinator.enqueueDurably(sid, workerReport('report-1', 'first report'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'report-1' });
+    return { h, write };
+  };
+
+  it.each(['only durable lock', 'second interaction lock'])('rearms the quota-blocked report after durable admission (%s)', async lock => {
+    const { h, write } = await beginBlockedDurableReport();
+    const disk = deferred<void>();
+    const entered = deferred<void>();
+    write.mockImplementationOnce(async () => {
+      entered.resolve();
+      await disk.promise;
+    });
+    const otherLock = lock === 'second interaction lock';
+    if (otherLock) h.coordinator.setInteractionLock(sid, 'outer', true);
+    const followup = { ...workerReport('report-2', 'second report'), effort: 'high' as const };
+    const admission = h.coordinator.enqueueDurably(sid, followup);
+    await entered.promise;
+    expect(h.coordinator.getProjection(sid).queueInteractionLocks).toContain('durable-input:report-2');
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['report-1', 'report-2']);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    disk.resolve();
+    await admission;
+    await flush();
+    if (otherLock) {
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.coordinator.setInteractionLock(sid, 'outer', false);
+      await flush();
+    }
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['report-1', 'report-1']);
+    expect(persistedIds(h)).toEqual(['report-1']);
+    finishTurn(h, sid);
+    await flush();
+    expect(persistedIds(h)).toEqual(['report-1', 'report-2']);
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+      .toEqual(['report-1', 'report-1', 'report-2']);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
+  it.each(['manual pause', 'owner changed'])('keeps the queue blocked after durable admission when %s', async boundary => {
+    const { h } = await beginBlockedDurableReport();
+    let ownerIsCurrent = true;
+    h.coordinator.setInteractionLock(sid, 'outer', true, { preserveOnStop: true });
+    await h.coordinator.enqueueDurably(sid, workerReport('report-2', 'second report'), () => ownerIsCurrent);
+    if (boundary === 'manual pause') h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    else ownerIsCurrent = false;
+    h.coordinator.setInteractionLock(sid, 'outer', false);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(persistedIds(h)).toEqual([]);
+    const projection = h.coordinator.getProjection(sid);
+    if (boundary === 'manual pause') expect(projection.queuePaused).toBe(true);
+    expect(projection.pendingQueue.map(item => item.clientId)).toEqual(['report-1', 'report-2']);
+  });
+
+  it.each(['rejected receipt', 'duplicate report'])('does not rearm from durable admission of a %s', async boundary => {
+    const { h, write } = await beginBlockedDurableReport();
+    if (boundary === 'rejected receipt') {
+      write.mockRejectedValueOnce(new Error('snapshot unavailable'));
+      await expect(h.coordinator.enqueueDurably(sid, workerReport('report-2', 'second report')))
+        .rejects.toThrow('snapshot unavailable');
+    } else {
+      await h.coordinator.enqueueDurably(sid, workerReport('report-1', 'first report'));
+    }
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(persistedIds(h)).toEqual([]);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['report-1']);
+  });
+
   it('lets a new user message pass a quota-blocked report and delivers reports in order exactly once', async () => {
     const h = createHarness();
     await h.coordinator.ensureQueueRestored(sid);

@@ -1403,6 +1403,7 @@ export class AgentInputCoordinator {
     instanceId: string; generation: number;
   }>();
   private readonly undispatchedQueueHeadRecoveries = new WeakSet<object>();
+  private readonly reportRetryAfterUnlock = new WeakMap<NonNullable<AgentInputRecovery>, () => boolean>();
   private readonly undispatchedActiveTurnRecoveries = new WeakSet<object>();
   private readonly directInputReceipts = new WeakMap<object, DirectInputReceipt>();
   private readonly providerGroupOnlyDirectInputs = new WeakSet<AgentInputQueuedMessage>();
@@ -2519,6 +2520,7 @@ export class AgentInputCoordinator {
     this.setInteractionLock(sessionId, lock, true);
     let admitted: AgentInputQueuedMessage | undefined;
     try {
+      const recovery = state.recovery;
       let duplicate = false;
       this.enqueue(sessionId, item, { beforeNewInput: options?.beforeNewInput, onDuplicate: () => { duplicate = true; } });
       const queued = state.pendingQueue.find(entry => entry.clientId === item.clientId);
@@ -2530,6 +2532,11 @@ export class AgentInputCoordinator {
       if (!current() || options?.inputIsCurrent?.() === false
         || !state.pendingQueue.some(queued => queued.clientId === item.clientId)) {
         throw new Error('Durable input was cancelled');
+      }
+      const isRetryCurrent = () => current() && state.generation === generation && options?.inputIsCurrent?.() !== false;
+      if (admitted?.origin?.kind === 'orca' && admitted.orcaReportDelivery && !admitted.orcaReportDelivery.recoveryBlocked
+        && state.recovery === recovery && isRetryCurrent()) {
+        this.retryQuotaBlockedReportHead(sessionId, state, isRetryCurrent);
       }
     } catch (error) {
       if (current() && admitted && state.pendingQueue.includes(admitted)) {
@@ -2690,19 +2697,7 @@ export class AgentInputCoordinator {
         if (nextHead?.orcaReportDelivery) deferredReportHead = this.takeQueuedOrcaReportHead(state, nextHead.clientId);
       }
     }
-    if (currentQueueHeadRecovery?.kind === 'queue-head' && (automaticOrigin || schedulerOrigin)
-      && state.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]')
-      && this.undispatchedQueueHeadRecoveries.has(currentQueueHeadRecovery)) {
-      const head = this.drainRowAtFront(sessionId, state, currentQueueHeadRecovery.clientId);
-      if (head?.orcaReportDelivery
-        && this.explainDrainBlockGate(sessionId, state, currentQueueHeadRecovery, head) === null) {
-        state.error = null;
-        clearErrorProjectionSignals(state);
-        state.stickyError = null;
-        state.recovery = null;
-        log.info('automatic input retries quota-blocked report head', { sessionId, clientId: head.clientId });
-      }
-    }
+    if (automaticOrigin || schedulerOrigin) this.retryQuotaBlockedReportHead(sessionId, state);
     if (!deferredReportHead && wasRestorePaused && opts?.resumeRestorePausedQueue
       && yieldsToUserInput && !reportsWereStopped) {
       const restoredHead = this.queueDispatchHead(state);
@@ -5336,6 +5331,12 @@ export class AgentInputCoordinator {
   ): AgentInputProjection {
     const state = this.getState(sessionId);
     updateInteractionLock(state, lockId, locked, opts?.preserveOnStop);
+    const recovery = state.recovery;
+    if (!locked && state.queueInteractionLocks.length === 0 && recovery) {
+      const isRetryCurrent = this.reportRetryAfterUnlock.get(recovery);
+      this.reportRetryAfterUnlock.delete(recovery);
+      if (isRetryCurrent?.()) this.retryQuotaBlockedReportHead(sessionId, state);
+    }
     this.emit(sessionId);
     if (!locked) {
       this.scheduleDrain(sessionId, 'interaction-unlock');
@@ -6854,6 +6855,24 @@ export class AgentInputCoordinator {
 
   private isTurnSteerable(sessionId: string, state: SessionInputState): boolean {
     return state.activeTurn !== null || this.deps.isTurnRunning(sessionId);
+  }
+
+  private retryQuotaBlockedReportHead(
+    sessionId: string, state: SessionInputState, isRetryCurrent?: () => boolean,
+  ): void {
+    const recovery = state.recovery;
+    if (recovery?.kind !== 'queue-head' || !state.error?.startsWith('[MODEL_SELECTION_UNAVAILABLE]')
+      || !this.undispatchedQueueHeadRecoveries.has(recovery)) return;
+    const head = this.drainRowAtFront(sessionId, state, recovery.clientId);
+    if (!head?.orcaReportDelivery) return;
+    const gate = this.explainDrainBlockGate(sessionId, state, recovery, head);
+    if (gate === 'interaction-lock' && isRetryCurrent) this.reportRetryAfterUnlock.set(recovery, isRetryCurrent);
+    if (gate !== null) return;
+    state.error = null;
+    clearErrorProjectionSignals(state);
+    state.stickyError = null;
+    state.recovery = null;
+    log.info('automatic input retries quota-blocked report head', { sessionId, clientId: head.clientId });
   }
 
   private explainDrainBlockGate(
