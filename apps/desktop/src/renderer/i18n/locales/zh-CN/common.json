@@ -23942,6 +23942,7 @@
         "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
+        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不发送飞书和企业微信消息，自动化照常运行",
         "configWecomGroup": "配置企业微信群通知",
         "configFeishu": "配置飞书机器人",
         "finishSendToGroup": "发到群聊",
@@ -25869,6 +25870,12 @@
       "scheduleRemoteAgentLocationUnsupported": "这台设备暂不支持在其他设备上运行定时任务的 Agent",
       "scheduleDesktopNotificationUnsupported": "这台设备暂不支持桌面通知",
       "scheduleBoundModelSelectionUnsupported": "这台设备暂不支持覆盖绑定任务的模型、供应商或推理设置",
+      "schedulePluginEngineUnsupported": "这台设备暂不支持用插件引擎运行自动化",
+      "scheduleScriptCapabilityUnsupported": "这台设备暂不支持会派发任务或读取设置的脚本自动化",
+      "schedulePluginAccountUnsupported": "这台设备暂不支持运行这个插件的自动化",
+      "scheduleEventTriggerUnsupported": "这台设备暂不支持由 Webhook 或 PR 变化触发的自动化",
+      "scheduleLegacyRoutineUnsupported": "这台设备暂不支持旧版的伙伴例行任务",
+      "schedulePluginNotReady": "负责前置检查的插件还没有准备好，这次没有运行",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
       "hostProfileInUseByDesktopAtStart": "这份数据正被单独运行的 Cindy 电脑端使用，Cindy 后台服务没有启动。请先退出它，重新启动 Cindy 后台服务，然后重新打开当前这个 Cindy 窗口。",
       "hostProfileInUseByDesktopRetry": "这份数据正被单独运行的 Cindy 电脑端使用，暂时不能修改。请先退出它，再试一次。",
@@ -29365,6 +29372,10 @@
     "rendererCrashed": {
       "title": "Cindy 上次的界面进程崩溃了",
       "description": "主窗口的界面进程崩溃，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
+    },
+    "rendererOom": {
+      "title": "Cindy 上次的界面进程内存不足了",
+      "description": "界面进程因内存不足退出，导致 Cindy 关闭。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
     },
     "diagnose": "诊断问题",
     "later": "暂不处理",

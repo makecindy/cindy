@@ -1101,10 +1101,20 @@ function UnifiedModelPanelContent({
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
     if (!providerId?.startsWith('byok-')) return null;
+    const resolved = resolvePluginFavorite?.(item);
+    if (
+      resolved
+      && resolved.engine.boundByokModels === undefined
+      && entries.some(entry =>
+        entry.providerId === providerId
+        && entry.candidates.includes('claude-code')
+        && entryMatchesModelId(entry, item.modelId),
+      )
+    ) return null;
     const provider = providers.find(candidate => candidate.id === providerId);
     const model = provider?.byokPluginModels?.find(candidate => candidate.id === item.modelId);
     return boundPluginDisplayEntry(providerId, item.modelId, model);
-  }, [deviceId, selectionPolicy, providers]);
+  }, [deviceId, selectionPolicy, providers, resolvePluginFavorite, entries]);
   const routeAllResolvableEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
     [routeSub, resolvableEntries],
@@ -2434,7 +2444,7 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
@@ -2949,7 +2959,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}

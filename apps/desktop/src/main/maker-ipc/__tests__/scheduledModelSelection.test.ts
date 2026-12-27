@@ -1125,6 +1125,30 @@ describe('scheduled baseline permissionMode preservation', () => {
     expect(profile.permissionMode).toBe('acceptEdits');
   });
 
+  it.each([
+    ['studio', 'studio', 'studio'],
+    ['studio', undefined, 'studio'],
+    [null, 'studio', 'studio'],
+    ['studio', 'mini', 'mini'],
+    ['studio', null, null],
+  ] as const)('routes scheduled ACP from %s with device %s to %s', async (current, requested, expected) => {
+    const route = { agentKind: 'acp' as const, providerId: 'acp-plugin:fixture:engine', model: 'test' };
+    const switchHarness = vi.fn(async (_route: ScheduledModelSelection) => ({ engineReady: true }));
+    await applyScheduledModelSelection({ ...route, agentDeviceId: requested, fastMode: false, effort: null }, {
+      getTarget: async () => ({ agentKind: 'codex', status: 'active', agentDeviceId: current }),
+      isBusy: () => false,
+      resolveSelection: createScheduledModelSelectionResolver({
+        readRemoteProviders: async () => [],
+        readSshCodexProviders: async () => [],
+        resolveLocalSelection: async value => value,
+        resolvePluginEngineSelection: async value => value,
+      }),
+      switchHarness,
+      applyModel: vi.fn(),
+    });
+    expect(switchHarness).toHaveBeenCalledWith(expect.objectContaining({ ...route, agentDeviceId: expected }));
+  });
+
   it('switches a remote plugin-engine task to local built-in and restores remote ACP with device and permissionMode', async () => {
     const REMOTE_ENGINE = 'acp-plugin:antigravity:agy';
     let profile: ScheduledModelSelection = {

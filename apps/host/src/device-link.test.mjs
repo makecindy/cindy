@@ -53,6 +53,7 @@ import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
+import { hostScheduleGapMessage } from './agent/hostScheduleGapCore.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.ts';
 import { GhostSetupInteractionBridge } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.ts';
@@ -1082,10 +1083,13 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     ...draft, name: 'Must not persist bound model override', targetSessionId: 'task',
     modelAgentKind: 'pi', model: 'fixture-model',
   });
+  const hostI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
+  const gapRefusal = gap => ({ ok: false, error: { code: 'IPC_ERROR',
+    message: `[INVALID_PARAMS] ${hostScheduleGapMessage(gap, key => hostI18n.t(key))}` } });
   assert.deepEqual([notificationDenied, remoteAgentDenied, boundModelDenied], [
     { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['desktop-notifications'] } },
-    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['agent-location'] } },
-    { ok: false, error: { code: 'IPC_ERROR', message: scheduleUnsupportedReceipts['bound-model-selection'] } },
+    gapRefusal('agent-location'),
+    gapRefusal('bound-model-selection'),
   ]);
   const { result: schedulesAfterRefusals } = await scheduleCall(clients[0], 'list');
   assert.equal(schedulesAfterRefusals.some(row => row.name === 'Must not persist desktop notifications'), false);

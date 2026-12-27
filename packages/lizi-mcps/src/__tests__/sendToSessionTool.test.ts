@@ -1849,6 +1849,42 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(sendToSession).toHaveBeenCalledTimes(5);
   });
 
+  it.each([
+    [undefined, 'desk-a', 1],
+    ['desk-a', 'local', 1],
+    [undefined, 'desk-b', 2],
+    ['desk-b', 'desk-c', 2],
+  ] as const)('matches aborted creates by physical target when retrying %s as %s', async (device, retryDevice, expectedCalls) => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    let calls = 0;
+    const sendToSession = vi.fn<SendToSessionCallback>(async () => {
+      const id = ++calls;
+      await pending;
+      return {
+        ok: true, targetSessionId: `task-${id}`, agentKind: 'codex', wakeKind: 'created',
+        targetTitle: 'deploy', targetLastUserSendAt: null,
+      };
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'disp', agentKind: 'codex', workingDir: '/repo' }),
+      isLocalDevice: (id) => id === 'desk-a',
+      sendToSession,
+    });
+    const args = { message: 'deploy', idempotency_key: 'deploy-once' };
+    const controller = new AbortController();
+    const first = registry.call('send_to_session', { ...args, device }, controller.signal);
+    await Promise.resolve();
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(parse(await first)).toMatchObject({ errorCode: 'REQUEST_CANCELLED' });
+    const retry = registry.call('send_to_session', { ...args, device: retryDevice });
+    finish();
+    expect(parse(await retry)).toMatchObject({ ok: true, target_session_id: `task-${expectedCalls}` });
+    expect(sendToSession).toHaveBeenCalledTimes(expectedCalls);
+  });
+
   it('retains the in-flight create slot after full abort until execution settles and reuses late success or recovery receipts', async () => {
     let resolveLateSuccess!: (result: SendResult) => void;
     let resolveLateRecovery!: (result: SendResult) => void;

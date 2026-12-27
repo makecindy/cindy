@@ -568,6 +568,7 @@ import {
 } from '@/session/mobileMarkdownRenderMetrics';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
+import { MobileTurnChangesCard } from '@/session/MobileTurnChangesCard';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
@@ -1090,6 +1091,9 @@ export function MessageRenderer(incomingProps: {
     if (expanding === null) {
       disclosureResizePendingRef.current.delete(disclosureKey);
       disclosureUnmeasuredRef.current.delete(disclosureKey);
+      if (disclosureResizePendingRef.current.size === 0) {
+        disclosureViewportRef.current = null;
+      }
       return;
     }
     disclosureResizePendingRef.current.set(disclosureKey, expanding);
@@ -4023,6 +4027,7 @@ export function MessageRenderer(incomingProps: {
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
         disclosureUnmeasuredRef.current.clear();
+        disclosureViewportRef.current = null;
       } else {
         for (const [key, value] of disclosureResizePendingRef.current) {
           if (!value) disclosureResizePendingRef.current.delete(key);
@@ -4967,6 +4972,9 @@ const RenderItemView = memo(function RenderItemView({
       break;
     case 'subagent_group':
       node = <SubagentCard item={item} actions={actions} />;
+      break;
+    case 'turn_changes':
+      node = <MobileTurnChangesCard summary={item.summary} />;
       break;
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
