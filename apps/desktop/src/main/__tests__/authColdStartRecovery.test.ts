@@ -23,6 +23,7 @@ import {
   AUTH_ACCOUNT_VAULT_VERSION,
   writeResourceSessionToVault,
 } from '../authRefreshCommit';
+import { assertLifecycleWriteCurrent, withLifecycleWriteCheck } from '../accountLifecycleMutationCore.js';
 import { loggedOutAccountKeySet } from '../authAccountLogoutPolicy';
 import { reconcileSavedAccountMetadata } from '../authAccountMetadata';
 import { isDefinitiveRefreshError } from '../authRefreshError';
@@ -75,6 +76,9 @@ const names = new Set([
   'getDeviceId',
   'getRetiredDeviceIds',
   'invalidateSession',
+  'captureLifecycleSession',
+  'requireLifecycleSession',
+  'assertLifecycleSession',
   'refresh',
   'scheduleRefresh',
   'scheduleRefreshRetry',
@@ -313,7 +317,8 @@ function setup(random = 0) {
     authenticateManagedInstance: () => { throw new Error('managed instance path'); },
     assertInstanceAuthMutationAllowed: () => {},
     onStartupFallback,
-    assertLifecycleWriteCurrent: vi.fn(),
+    assertLifecycleWriteCurrent,
+    withLifecycleWriteCheck,
     isGhostSkillProjectionBoundaryStableForOwner: () => false,
     withGhostSkillProjectionOwnerCommit: async (hooks: {
       assertTransitionCurrent(): void;
