@@ -114,7 +114,7 @@ export interface ModelGroupResolverDeps {
   config(): ModelGroupsConfig;
   views(): Promise<ProviderView[]>;
   pluginEngines?(): readonly PluginEngineView[];
-  refreshPluginEngineModels?(providerId: string): Promise<void> | undefined;
+  refreshPluginEngineModels?(providerId: string, model: string): Promise<void> | undefined;
   remotePluginEngines?(agentDeviceId: string): Promise<readonly PluginEngineView[]>;
   remoteInvocable?(providerId: string, model?: string): boolean;
   agents(): readonly string[];
@@ -870,7 +870,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           };
         };
         const refresh = sourceEligible && !agentDeviceId && !refreshed && engine?.accounts
-          ? deps.refreshPluginEngineModels?.(candidate.providerId) : undefined;
+          ? deps.refreshPluginEngineModels?.(candidate.providerId, candidate.model) : undefined;
         if (refresh) {
           const unavailable = { ...buildFact(false), available: false };
           const ready = refresh.then(() => true, () => false);
