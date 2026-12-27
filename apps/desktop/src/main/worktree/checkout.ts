@@ -7,6 +7,7 @@ import { gitExec, GitExecError, readCommittedGitResult } from './gitExec';
 import { gitPathOutput } from './gitPathOutput';
 import { CONSECUTIVE_STATUS_TIMEOUT_LIMIT, createConsecutiveTimeoutBreaker } from './gitProbeBreaker';
 import { fetchCheckoutSource, withBranchMutation } from './branchSync';
+import { hasDirtySubmodule } from './checkoutCore';
 import type {
   CheckoutStatus,
   CheckoutSession,
@@ -541,14 +542,6 @@ export function createCheckoutService(
       return computeStatus(repo, undefined, true, undefined, undefined, readOnly);
     });
   }
-  async function hasDirtySubmodule(repo: string) {
-    const { stdout } = await gitExec(
-      ['status', '--porcelain=v2', '--ignore-submodules=none', '--untracked-files=normal'],
-      repo,
-      scanOpts,
-    );
-    return /^[12u] \S{2} S[.C](?:M[.U]|\.U) /m.test(stdout);
-  }
   async function preflight(repo: string, target?: string) {
     return computeStatus(repo, target, true);
   }
@@ -571,7 +564,7 @@ export function createCheckoutService(
         const target = localBranch(branch);
         let fetchedCommits = 0;
         if (branch.startsWith('refs/remotes/origin/')) {
-          if (strategy === 'stash' && before.files.length && await hasDirtySubmodule(repo))
+          if (strategy === 'stash' && before.files.length && await hasDirtySubmodule(repo, gitExec, scanOpts))
             return { status: before, blocked: 'dirtySubmodule' };
           assertScope();
           const fetched = await fetchCheckoutSource({ baseRepo: repo, branch });
@@ -606,7 +599,7 @@ export function createCheckoutService(
             : undefined;
         let stash: string | undefined;
         if (strategy === 'stash' && before.files.length) {
-          if (await hasDirtySubmodule(repo)) return { status: before, blocked: 'dirtySubmodule' };
+          if (await hasDirtySubmodule(repo, gitExec, scanOpts)) return { status: before, blocked: 'dirtySubmodule' };
           assertScope();
           const previousStash = await optional(repo, 'rev-parse', '--verify', 'refs/stash');
           await write(
