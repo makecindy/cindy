@@ -45,14 +45,24 @@ class TunnelAgent extends http.Agent {
 
 export function createWebProxy(connect: () => TunnelSocket, route: () => WebProxyRoute, events: WebProxyEvents) {
   const agent = new TunnelAgent(connect);
-  const siteCookies = new Set<string>();
+  const fallbackCookieNames = new Map<string, string>();
 
   function cookieHeader(value: string): string {
     const { gatewayCookie, isolatedCookies } = route();
-    return value.split(';').map((pair) => pair.trim()).filter((pair) => {
-      const name = pair.split('=', 1)[0]!;
-      return pair !== '' && name !== gatewayCookie && (isolatedCookies || siteCookies.has(name));
-    }).join('; ');
+    const pairs: string[] = [];
+    for (const part of value.split(';')) {
+      const pair = part.trim();
+      const separator = pair.indexOf('=');
+      if (separator <= 0) continue;
+      const name = pair.slice(0, separator).trim();
+      if (name === gatewayCookie) continue;
+      if (isolatedCookies) pairs.push(pair);
+      else {
+        const original = fallbackCookieNames.get(name);
+        if (original) pairs.push(original + pair.slice(separator));
+      }
+    }
+    return pairs.join('; ');
   }
 
   function toRemote(value: string): string {
@@ -77,9 +87,20 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
     return headers;
   }
 
-  function siteCookie(value: string): string {
-    siteCookies.add(value.split('=', 1)[0]!.trim());
-    return value.split(';').filter((part, index) => index === 0 || !/^\s*domain\s*=/i.test(part)).join(';');
+  function siteCookie(value: string): string | null {
+    const { gatewayCookie, isolatedCookies } = route();
+    const parts = value.split(';').filter((part, index) => index === 0 || !/^\s*domain\s*=/i.test(part));
+    if (!isolatedCookies) {
+      const pair = parts[0]!;
+      const separator = pair.indexOf('=');
+      if (separator <= 0) return null;
+      const name = pair.slice(0, separator).trim();
+      if (!name || name === gatewayCookie) return null;
+      const scoped = `${name}__${gatewayCookie}`;
+      fallbackCookieNames.set(scoped, name);
+      parts[0] = scoped + pair.slice(separator);
+    }
+    return parts.join(';');
   }
 
   function location(value: string, requestUrl: string): string | null {
@@ -105,7 +126,10 @@ export function createWebProxy(connect: () => TunnelSocket, route: () => WebProx
         const moved = location(value, requestUrl);
         if (moved === null) return null;
         headers.push(name, moved);
-      } else headers.push(name, key === 'set-cookie' ? siteCookie(value) : value);
+      } else if (key === 'set-cookie') {
+        const cookie = siteCookie(value);
+        if (cookie !== null) headers.push(name, cookie);
+      } else headers.push(name, value);
     }
     return headers;
   }

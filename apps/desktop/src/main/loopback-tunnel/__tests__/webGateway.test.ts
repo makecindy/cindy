@@ -154,18 +154,38 @@ it('sends the site its own host, origin and cookies, and streams uploads', async
   expect(seen?.headers).toMatchObject({ host: new URL(siteUrl).host, origin: siteUrl, referer: `${siteUrl}/form`, cookie: 'sid=9' });
 });
 
-it('keeps cookies of other local sites back when the private host name does not resolve', async () => {
+it('isolates same-name cookies across local sites and fallback gateways, including logout', async () => {
   isolated = false;
-  const seen: Array<string | undefined> = [];
   handler = (req, res) => {
-    seen.push(req.headers.cookie);
-    res.setHeader('Set-Cookie', 'sid=1');
-    res.end();
+    if (req.url === '/login') res.setHeader('Set-Cookie', [
+      'sid=remote==; Domain=localhost; Path=/; HttpOnly; SameSite=Lax',
+      '__Host-pref=dark; Secure; Path=/',
+    ]);
+    if (req.url === '/logout') res.setHeader('Set-Cookie', 'sid=; Path=/; Max-Age=0');
+    res.end(req.headers.cookie ?? '');
   };
-  const { origin, cookie } = await openPage();
-  expect(new URL(origin).hostname).toBe('127.0.0.1');
-  for (let i = 0; i < 2; i += 1) await request(origin, { headers: { Cookie: `${cookie}; sid=1; other_app=secret` } });
-  expect(seen).toEqual([undefined, 'sid=1']);
+  const first = await openPage();
+  const second = await openPage('/', 'task-2');
+  expect(new URL(first.origin).hostname).toBe('127.0.0.1');
+  const local = 'sid=local; other_app=private';
+  const visit = (page: typeof first, path: string, extra = '') => request(page.origin + path, {
+    headers: { Cookie: [page.cookie, local, extra].filter(Boolean).join('; ') },
+  });
+  const login = await visit(first, '/login');
+  expect(login.body).toBe('');
+  const [sid, pref] = login.headers['set-cookie']!;
+  expect(sid).toMatch(/^[^=]+?=remote==; Path=\/; HttpOnly; SameSite=Lax$/);
+  expect(sid).not.toMatch(/^sid=/);
+  expect(pref).toMatch(/^__Host-[^=]+=dark; Secure; Path=\/$/);
+  const stored = [sid, pref].map((value) => value!.split(';')[0]).join('; ');
+  expect((await visit(first, '/')).body).toBe('');
+  expect((await visit(first, '/', stored)).body).toBe('sid=remote==; __Host-pref=dark');
+  const other = await visit(second, '/login', stored);
+  expect(other.body).toBe('');
+  expect(other.headers['set-cookie']![0]).not.toBe(sid);
+  expect((await visit(second, '/', stored)).body).toBe('');
+  const logout = await visit(first, '/logout', stored);
+  expect(logout.headers['set-cookie']).toEqual([`${sid!.split('=')[0]}=; Path=/; Max-Age=0`]);
 });
 
 it('follows redirects on the same server and stops those to another local port', async () => {
