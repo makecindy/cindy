@@ -1856,7 +1856,7 @@ export class AgentInputCoordinator {
 
   private observeIdleHead(sessionId: string, state: SessionInputState) {
     const previous = this.idleHeads.get(state);
-    const head = state.pendingQueue[0];
+    const head = this.drainQueueHead(sessionId, state);
     const gate = head && this.explainDrainBlockGate(sessionId, state, undefined, head);
     const eligible = head && (gate === null || gate === 'credential-switch-gate' || gate === 'recovery-pending'
       || gate === 'bot-capability-refresh' || gate === 'bot-route-busy')

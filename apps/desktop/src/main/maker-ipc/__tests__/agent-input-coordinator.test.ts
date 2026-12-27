@@ -5866,6 +5866,169 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('reports queue stall and dispatches on resume for a user message behind a held head during refresh wait', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness();
+      const sid = 'companion-refresh-stall-behind-held';
+      let calls = 0;
+      h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+        calls += 1;
+        if (calls <= 3) throw new BotCapabilityRefreshDeferredError();
+        sendOpts.onVendorTurnReserved?.(0);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        h.setRunning(true);
+        return sendSuccess();
+      });
+      const resume = () => runSessionExecutionAction(
+        { targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => ({}) },
+      );
+
+      h.coordinator.enqueue(sid, makeItem('keep', 'held first user message'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+      h.coordinator.hold(sid, 'keep');
+
+      h.coordinator.enqueue(sid, makeItem('probe', 'waiting user message behind held head'));
+      h.coordinator.enqueue(sid, makeItem('second', 'later queued user message'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.coordinator.getQueueInspection(sid).map(item => [item.queuedMessageId, item.held, item.consuming])).toEqual([
+        ['keep', true, false],
+        ['probe', false, false],
+        ['second', false, false],
+      ]);
+      expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'probe',
+        reason: 'dispatch_blocked',
+      });
+
+      await resume();
+      await resume();
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(4);
+      expect(h.sendToAgent.mock.calls[3][3].persistUserMessage?.clientId).toBe('probe');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getQueueInspection(sid).map(item => [item.queuedMessageId, item.held])).toEqual([
+        ['keep', true],
+        ['second', false],
+      ]);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports queue stall and dispatches on resume for a user message behind a held head during deferred model route', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness();
+      const sid = 'companion-route-stall-behind-held';
+      let routeIdle = false;
+      h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+        if (!routeIdle) throw new BotRouteWaitingForIdleError(() => routeIdle);
+        sendOpts.onVendorTurnReserved?.(0);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        h.setRunning(true);
+        return sendSuccess();
+      });
+
+      h.coordinator.enqueue(sid, makeItem('keep', 'held first user message'));
+      await flush();
+      h.coordinator.hold(sid, 'keep');
+
+      h.coordinator.enqueue(sid, makeItem('route-waiting', 'user message during deferred model route'));
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'route-waiting',
+        reason: 'dispatch_blocked',
+      });
+
+      routeIdle = true;
+      await runSessionExecutionAction(
+        { targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => ({}) },
+      );
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.sendToAgent.mock.calls[2][3].persistUserMessage?.clientId).toBe('route-waiting');
+      expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+      expect(h.coordinator.getQueueInspection(sid).map(item => [item.queuedMessageId, item.held])).toEqual([
+        ['keep', true],
+      ]);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports queue stall and dispatches on resume behind a deferred auto-bridge report', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const h = createHarness({
+        remoteAutoBridgeWake: {
+          shouldDefer: () => true,
+          subscribeAwake: () => () => {},
+        },
+      });
+      const sid = 'companion-refresh-stall-behind-auto-bridge';
+      let deferredRefresh = true;
+      h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+        if (deferredRefresh) throw new BotCapabilityRefreshDeferredError();
+        sendOpts.onVendorTurnReserved?.(0);
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        h.setRunning(true);
+        return sendSuccess();
+      });
+
+      h.coordinator.enqueue(sid, makeItem('bridge', 'deferred report', {
+        origin: { kind: 'orca', displayText: 'deferred report', senderLabel: 'Worker', autoBridge: true },
+      }));
+      h.coordinator.enqueue(sid, makeItem('probe', 'waiting user message behind deferred report'));
+      await flush();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.coordinator.getQueueStall(sid)).toEqual({
+        queuedMessageId: 'probe',
+        reason: 'dispatch_blocked',
+      });
+
+      deferredRefresh = false;
+      await runSessionExecutionAction(
+        { targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+        { coordinator: h.coordinator, persist: async () => {}, compact: async () => ({}) },
+      );
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.sendToAgent.mock.calls[2][3].persistUserMessage?.clientId).toBe('probe');
+      expect(h.coordinator.getQueueInspection(sid).map(item => item.queuedMessageId)).toEqual(['bridge']);
+      expect(h.coordinator.getQueueStall(sid)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['deferred', 'blocked'])('dispatches the original input once after interaction timeout (%s fallback)', async (fallback) => {
     vi.useFakeTimers();
     try {
