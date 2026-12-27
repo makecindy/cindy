@@ -1,5 +1,6 @@
 import type { createHostCompanionAssembly } from '../../agent/companion-assembly.js';
 import type { HostCompanionProfilePorts } from '../../agent/companion-local.js';
+import type { HostCompanionPackagePorts } from '../../agent/companion-packages.js';
 import type { createHostGroupEntry } from '../../agent/group-entry.js';
 import type { createHostModelGroups } from '../../agent/model-groups.ts';
 import type { HostOrca } from '../../agent/orca.js';
@@ -14,14 +15,16 @@ import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
 
 export interface GroupChatServices extends Pick<SharedWiringServices,
-  'agentGraph' | 'currentGateway' | 'insertSessionMessage'
+  'agentGraph' | 'captureOwnerCredentials' | 'currentGateway' | 'insertSessionMessage'
   | 'listProviders' | 'runtime' | 'taskWriteAdmission'
 > {
+  readonly companionAutomations: Pick<HostCompanionPackagePorts, 'automationLoader' | 'automationScheduler'>;
   readonly companionAssembly: ReturnType<typeof createHostCompanionAssembly> | null;
   readonly companionCloudReads: ReturnType<typeof createHostCompanionCloudReadPort>;
   readonly companionProfilePorts: Omit<HostCompanionProfilePorts, 'onChanged'> & Pick<CompanionProfileIpcPorts, 'ensureExecutionAuthority'>;
   readonly groupEntry: ReturnType<typeof createHostGroupEntry> | null;
   readonly hostModelGroups: ReturnType<typeof createHostModelGroups>;
+  readonly layout: { readonly botPackagesDir: string };
   readonly isHostCompanionModelVisible: (provider: ProviderView, agent: AgentKind, modelId: string) => boolean;
   readonly memberCatalogAccess: NonNullable<HostAssemblySources['memberCatalogAccess']>;
   readonly orca: HostOrca | null;
@@ -34,6 +37,12 @@ export function wireGroupChat(ports: GroupChatServices) {
     memberCatalogAccess: () => ports.memberCatalogAccess(),
     groupMessageEditor: () => ports.groupEntry,
     companionCloudReads: () => ports.companionCloudReads,
+    companionPackages: {
+      ...ports.companionAutomations,
+      packageRoot: () => ports.layout.botPackagesDir,
+      memory: () => ports.agentGraph?.maker.makerMemory,
+      credentials: authorize => ports.captureOwnerCredentials('codec', authorize),
+    },
     companionProfile: {
       ...ports.taskWriteAdmission, ...ports.companionProfilePorts,
       insertMessage: ports.insertSessionMessage,

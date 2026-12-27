@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy tidak dapat memverifikasi folder profil atau layanan latar belakang. Simpan berkas, periksa lokasi profil, lalu kirim kode di bawah ke tim dukungan.",
     "HOST_OFFLINE": "Layanan latar belakang Cindy tidak terhubung. Jalankan layanan di komputer ini, lalu buka Cindy.",
     "HOST_BUSY": "Layanan latar belakang Cindy sedang dimulai atau sibuk. Coba lagi sebentar lagi. Jika tetap tidak merespons, kirim kode di bawah ke tim dukungan.",
-    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual."
+    "HANDOVER_PENDING": "Serah terima profil belum selesai. Jalankan layanan latar belakang Cindy dengan versi yang sama atau lebih baru untuk melanjutkan. Jangan kembali ke versi lama atau menghapus berkas secara manual.",
+    "ROUTINES_WAITING": "Beberapa Rekan masih memiliki Rutinitas lama yang belum diubah menjadi Otomasi, sehingga Cindy belum beralih ke layanan latar belakang. Rutinitas dan data Anda tidak berubah. Buka kembali Cindy untuk mencoba lagi. Jika pesan ini muncul lagi, kirim nama Rekan di bawah ini ke tim dukungan."
   },
   "antigravityVerification": {
     "title": "Verifikasi akun Google-mu",

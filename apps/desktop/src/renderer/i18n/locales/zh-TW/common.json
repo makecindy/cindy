@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "無法確認設定檔目錄或背景服務的身分。請保留原始檔案、確認設定檔位置，並將下方代碼提供給支援團隊。",
     "HOST_OFFLINE": "無法連線至 Cindy 背景服務。請先啟動本機的 Cindy 背景服務，再開啟 Cindy。",
     "HOST_BUSY": "Cindy 背景服務正在啟動或忙碌中。請稍後再試，若仍無回應，請將下方代碼提供給支援團隊。",
-    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。"
+    "HANDOVER_PENDING": "設定檔切換尚未完成。請啟動相同或更新版本的 Cindy 背景服務以繼續切換。請勿降版或手動刪除檔案。",
+    "ROUTINES_WAITING": "部分夥伴的舊版例行任務尚未轉成自動化，Cindy 暫未切換到背景服務，任務與資料都保留在原處。請重新開啟 Cindy 再試一次。若仍看到這則提示，請將下方的夥伴名單傳給支援團隊。"
   },
   "antigravityVerification": {
     "title": "驗證 Google 帳戶",

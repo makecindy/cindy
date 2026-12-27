@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "Cindy n’a pas pu vérifier le dossier du profil ou le service en arrière-plan. Conservez les fichiers, vérifiez leur emplacement et envoyez le code ci-dessous au support.",
     "HOST_OFFLINE": "Le service en arrière-plan de Cindy est inaccessible. Lancez-le sur cet ordinateur, puis ouvrez Cindy.",
     "HOST_BUSY": "Le service en arrière-plan de Cindy démarre ou est occupé. Réessayez dans un instant. Si le problème persiste, envoyez le code ci-dessous au support.",
-    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement."
+    "HANDOVER_PENDING": "Le transfert du profil est inachevé. Lancez la même version du service en arrière-plan de Cindy ou une version plus récente pour continuer. Ne revenez pas à une version antérieure et ne supprimez aucun fichier manuellement.",
+    "ROUTINES_WAITING": "Certains Amis ont encore d’anciennes routines qui n’ont pas été converties en automatisations. Cindy n’est donc pas passé à son service en arrière-plan. Vos routines et vos données restent intactes. Rouvrez Cindy pour réessayer. Si ce message réapparaît, envoyez à l’assistance les noms des Amis ci-dessous."
   },
   "antigravityVerification": {
     "title": "Validez votre compte Google",

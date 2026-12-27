@@ -40,7 +40,8 @@
     "HANDOVER_UNVERIFIED": "配置所在或背景服務身分未明。請留原件，核其所在，以下碼告客服。",
     "HOST_OFFLINE": "未接 Cindy 背景服務。請先啟本機背景服務，再開 Cindy。",
     "HOST_BUSY": "Cindy 背景服務初啟或正忙。請稍候再試，若仍未應，以下碼告客服。",
-    "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。"
+    "HANDOVER_PENDING": "配置交接未竟。請啟同版或新版 Cindy 背景服務以續之。勿退舊版，勿自行刪檔。",
+    "ROUTINES_WAITING": "有同伴之舊常務未轉為自運，Cindy 故未移至背景服務，諸務與資料皆存原處。請重開 Cindy 再試。若仍見此示，請將下列同伴之名送交支援。"
   },
   "antigravityVerification": {
     "title": "驗 Google 帳戶",
