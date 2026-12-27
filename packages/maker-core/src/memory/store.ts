@@ -141,7 +141,6 @@ export class MakerMemoryStore {
     try {
       return await mutate();
     } catch (error) {
-      // The shard can already be committed when rebuilding MEMORY.md fails, before FTS sync.
       if (this.storage.isIndexDirty()) this.markFtsStale();
       throw error;
     }
