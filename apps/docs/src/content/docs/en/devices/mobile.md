@@ -7,6 +7,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
   - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
+  - "apps/harmony/entry/src/main/ets/pages/TaskContent.ets"
+  - "apps/harmony/entry/src/main/ets/services/homeManagement.js"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
@@ -49,7 +51,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-26
-verifiedRevision: 3a86df1d4820f621afe381413ddfe1d4bf423412
+verifiedRevision: ee2764b810c016c605d0d2b609db45071d8e0b80
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
