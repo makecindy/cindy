@@ -382,6 +382,7 @@
     "saveImage": "Simpan gambar",
     "imageSaved": "Gambar tersimpan",
     "saveFailed": "Gambar tidak dapat disimpan. Coba lagi.",
+    "cachedOriginal": "Salinan dari cache yang ditampilkan mungkin bukan versi terbaru.",
     "originalUnavailable": "Gambar asli belum tersedia",
     "retryOriginal": "Coba gambar asli lagi",
     "loadingOriginal": "Memuat gambar asli…",

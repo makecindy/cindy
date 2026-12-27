@@ -1607,7 +1607,7 @@ it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-
     'attempt',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const command = h.owner.send.mock.calls[0][1];
   expect(command).toMatchObject({
     op: 'offer',
@@ -1676,6 +1676,38 @@ it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), lockedCommand.id, 'answer');
   await locked;
 });
+
+it.each(['unknown', 'active'] as const)(
+  'starts a new locked Windows lease on native capture when Electron reports %s and still lists the display',
+  async (idleState) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+    const settings = { fps: 30, quality: 'auto', audio: false } as const;
+    const start = async () => {
+      const caps = await h.deps.capabilities();
+      const pending = h.deps.offer(
+        { lease: h.lease, display: { id: '1' } }, 'sdp', settings, caps.cursorOverlay, h.lease,
+      );
+      h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+      await waitForHostOffer();
+      const command = h.owner.send.mock.lastCall[1];
+      h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+      await expect(pending).resolves.toBe('answer');
+      return command;
+    };
+
+    expect(await start()).toMatchObject({ sourceId: 'screen:1', gpuCapture: true });
+    h.deps.stopVideo();
+    h.powerHandlers.get('lock-screen')!();
+    h.idleState = idleState;
+    h.lockState.mockResolvedValue('locked');
+    h.lease = 'locked-lease';
+    const locked = await start();
+    expect(locked.nativeCapture).toBe(true);
+    expect(locked.sourceId).toBeUndefined();
+    expect(locked.gpuCapture).toBeUndefined();
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true)).resolves.toBe('frame');
+  },
+);
 
 it('holds native video across a display change and resumes it on the new display', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
@@ -4208,6 +4240,108 @@ it('pauses NATIVE_FRAME while macOS privacy screen prepares and logs structured 
       enabled: true,
       code: 'DESKTOP_VIDEO_UNAVAILABLE',
     });
+  } finally {
+    h.deps.stopPrivacyScreen();
+    h.deps.stopVideo();
+    maskSetSpy.mockRestore();
+    maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'getSystemVersion', {
+      value: getSystemVersion,
+      configurable: true,
+    });
+  }
+});
+
+it('keeps NATIVE_FRAME paused and defers capture-reset until the latest overlapping macOS privacy toggle finishes', async () => {
+  const platform = process.platform;
+  const getSystemVersion = process.getSystemVersion;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'getSystemVersion', {
+    value: () => '26.0',
+    configurable: true,
+  });
+  let nextMaskId = 4242;
+  const maskSetSpy = vi
+    .spyOn(PrivacyScreen.prototype, 'set')
+    .mockImplementation(async function (this: PrivacyScreen, enabled: boolean) {
+      const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+      excluded(enabled ? [nextMaskId++] : []);
+    });
+  const maskStopSpy = vi
+    .spyOn(PrivacyScreen.prototype, 'stop')
+    .mockImplementation(function (this: PrivacyScreen) {
+      const excluded = (this as unknown as { excluded: (ids: number[]) => void }).excluded;
+      excluded([]);
+    });
+  try {
+    h.nativeFrame.mockClear();
+    h.source = Promise.resolve([{ id: 'screen:1', display_id: '1' }]);
+    const offer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      { fps: 30, quality: 'auto', audio: false },
+      false,
+      'overlapping-privacy-toggle',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await vi.waitFor(() =>
+      expect(
+        h.owner.send.mock.calls.some(
+          ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'offer',
+        ),
+      ).toBe(true),
+    );
+    const offerCmd = h.owner.send.mock.calls.at(-1)[1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCmd.id, 'answer');
+    await offer;
+
+    let rejectFirstPrepare!: (error: Error) => void;
+    let resolveSecondPrepare!: () => void;
+    h.preparePrivacy
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirstPrepare = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecondPrepare = resolve;
+          }),
+      );
+
+    let firstCurrent = true;
+    const firstEnable = h.deps.privacyScreen(true, () => firstCurrent);
+    await vi.waitFor(() => expect(h.preparePrivacy).toHaveBeenCalledTimes(1));
+
+    firstCurrent = false;
+    await h.deps.privacyScreen(false, () => true);
+
+    const secondEnable = h.deps.privacyScreen(true, () => true);
+    await vi.waitFor(() => expect(h.preparePrivacy).toHaveBeenCalledTimes(2));
+
+    rejectFirstPrepare(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+    await expect(firstEnable).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+
+    const resetsWhileSecondPreparing = h.owner.send.mock.calls.filter(
+      ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
+    );
+    expect(resetsWhileSecondPreparing).toHaveLength(0);
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBeNull();
+    expect(h.nativeFrame).not.toHaveBeenCalled();
+
+    resolveSecondPrepare();
+    await secondEnable;
+
+    const resetsAfterSecond = h.owner.send.mock.calls.filter(
+      ([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'capture-reset',
+    );
+    expect(resetsAfterSecond).toHaveLength(1);
+    expect(resetsAfterSecond[0]?.[1]).toMatchObject({ op: 'capture-reset', lease: h.lease });
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBe('frame');
+    expect(h.nativeFrame).toHaveBeenCalledTimes(1);
   } finally {
     h.deps.stopPrivacyScreen();
     h.deps.stopVideo();

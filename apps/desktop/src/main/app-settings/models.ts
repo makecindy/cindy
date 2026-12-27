@@ -9,7 +9,7 @@ import { providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaG
 import { mediaGuideModel } from '../cindy-brain/customMediaConnection.js';
 import { createLogger } from '../logger.js';
 import { ServerApiError } from '../serverApiClient.desktop.js';
-import { manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
+import { customRoutePluginEngineSelection, manageCustomRoutes, type CustomRouteSources } from './customRoutes.js';
 import { fullModelCatalog, projectModelCatalog } from './modelCatalogProjection.js';
 
 const log = createLogger('appSettings.models');
@@ -60,11 +60,17 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
         return { ok: false, errorCode: 'ROUTE_CATALOG_UNAVAILABLE', message: '未能刷新路由目录，未保存任何改动。' };
       }
     }
-    const catalog = await api.list(false);
+    const selection = customRoutePluginEngineSelection(input.change);
+    const [catalog, pluginEngines] = await Promise.all([
+      api.list(false),
+      selection === false || !routeSources?.pluginEngines
+        ? null
+        : routeSources.pluginEngines(selection),
+    ]);
     await guard();
     return manageCustomRoutes(input.change, {
       providers: catalog.providers,
-      pluginEngines: routeSources?.pluginEngines ? routeSources.pluginEngines() : null,
+      pluginEngines,
       broadcastChanged: () => api.broadcastChanged?.(),
     });
   }

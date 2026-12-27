@@ -1,8 +1,9 @@
-import { activeOwnerScopeKey, type getActiveDataOwnerPushStamp } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending, type getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import {
   getNewMakerModelTuning, getRemoteNewMakerDefaults, getSelectedNewMakerPluginEngine, getSelectedNewMakerRoute,
 } from '../maker-host/newMakerDefaultsCache.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { listImportPluginEngineViews } from './pluginEngineSelection.js';
 import type { ImportTargetHarness, NativeHarness, SourceAdapter, ImportJobView } from './types.js';
 
 type Agent = Parameters<typeof getRemoteNewMakerDefaults>[0];
@@ -11,7 +12,7 @@ type Stamp = ReturnType<typeof getActiveDataOwnerPushStamp>;
 type AppPath = 'userData' | 'appData';
 
 interface RuntimePorts<Codex, Media> {
-  listPluginEngineViews(): PluginEngineView[];
+  listPluginEngineViews: typeof import('../maker-ipc/pluginEnginesIpc.js').listPluginEngineViewsForAdmission;
   preferred(agent: Agent, providerId: string | null, model: string): Promise<Route>;
   fallback(agent: Agent): Promise<Route>;
   codex(): Codex;
@@ -49,13 +50,18 @@ export function createSessionImportRuntimeCore<Codex, Media>(ports: RuntimePorts
   }> {
     const owner = activeOwnerScopeKey();
     if (!native) {
+      const lifetime = getDataOwnerLifetime();
+      const selected = getSelectedNewMakerPluginEngine(owner);
       let views: PluginEngineView[] = [];
       try {
-        views = ports.listPluginEngineViews();
+        views = await listImportPluginEngineViews(ports.listPluginEngineViews, preferredPluginEngine, selected);
       } catch {
         views = [];
       }
-      const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, getSelectedNewMakerPluginEngine(owner), views);
+      if (owner !== activeOwnerScopeKey() || lifetime !== getDataOwnerLifetime() || isAppSessionBoundaryPending()) {
+        throw new Error('Account changed during model lookup');
+      }
+      const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, selected, views);
       if (pluginRoute) return pluginRoute;
     }
 

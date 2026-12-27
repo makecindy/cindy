@@ -3,6 +3,7 @@ import type { createProviderGroupBindings } from '../../../../desktop/src/main/p
 import type { createProviderGroupStore } from '../../../../desktop/src/main/provider-group/storeCore.js';
 import type { createHostAuxiliaryModels } from '../../agent/auxiliary-models.js';
 import type { createByokProjection } from '../../agent/byok-projection.js';
+import type { HostByokSurface } from '../../agent/byok-runtime.js';
 import { installHostByokMediaRuntime } from '../../agent/byok-media.js';
 import { bindHostPriceProviders } from '../../agent/modelPriceOverridesCore.js';
 import type { createHostProviderConfig } from '../../agent/provider-config.js';
@@ -22,7 +23,7 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'hostLog' | 'inputQueue'
   | 'ownerBoundary' | 'profileDir' | 'serverApi' | 'taskWriteAdmission'
 > {
-  readonly byokProjection: ReturnType<typeof createByokProjection> | null;
+  readonly byokProjection: ReturnType<typeof createByokProjection> | HostByokSurface | null;
   readonly claudeStartupProbe: { owner: string; done: Promise<void> } | undefined;
   readonly currentSessionToken: string | null;
   readonly hostAuxiliaryModels: ReturnType<typeof createHostAuxiliaryModels>;
