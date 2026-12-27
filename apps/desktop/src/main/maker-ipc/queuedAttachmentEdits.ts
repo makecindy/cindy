@@ -3,7 +3,8 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import {
   attachmentAddress, guestAttachmentIds, guestImages, isRow, rewritePersistedAttachments, sharedAddress, type Row,
 } from '../device-link/sharedTaskAttachments.js';
-import { isDownloadedDraftImage } from './draftImageOrigins.js';
+import { draftImageKey } from '../maker-host/composerDraftsCore.js';
+import { readDownloadedDraftImages } from './draftImageOrigins.js';
 
 type StoredFile = AgentInputSerializedFile & Row;
 
@@ -19,7 +20,8 @@ function pairStoredFiles(
       if (pairs[index] || !isRow(file)) return;
       const address = attachmentAddress(file);
       if (!matchId && !address) return;
-      const found = remaining.findIndex(row => attachmentAddress(row) === address && (!matchId || idOf(row) === file.id));
+      const found = remaining.findIndex(row => attachmentAddress(row) === address
+        && (matchId ? idOf(row) === file.id : !row.id || !file.id));
       if (found >= 0) [pairs[index]] = remaining.splice(found, 1);
     });
   }
@@ -78,9 +80,16 @@ function restoreGuestAttachments(stored: AgentInputQueuedMessage | undefined, ne
 
 export function stampAttachmentMarks(item: AgentInputQueuedMessage): void {
   const fromGuest = !!getDeviceLinkInvokeContext()?.sharedTask;
+  let downloaded: ReadonlySet<string> | undefined;
+  const isDownloaded = (file: Row) => {
+    const address = file.category === 'image' ? attachmentAddress(file) : undefined;
+    if (!address?.startsWith('cindy-media://')) return false;
+    downloaded ??= readDownloadedDraftImages();
+    return downloaded.has(draftImageKey(file.id, address));
+  };
   const stamp = <T>(files: readonly T[]): T[] => files.map(file => {
     if (!isRow(file)) return file;
-    const required = file.category === 'image' && isDownloadedDraftImage(file.id, attachmentAddress(file));
+    const required = isDownloaded(file);
     if (!required && !('requiredImage' in file) && !(fromGuest && 'pathOrigin' in file)) return file;
     const { requiredImage: _requiredImage, ...next } = file as Row;
     if (fromGuest) delete next.pathOrigin;

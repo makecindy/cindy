@@ -47,6 +47,8 @@ import { ingestChatImageBuffer } from '../../cindy-media/chatAttachments.js';
 import { getDbClient } from '../../localDb/client/current.js';
 import { materializeRemoteAttachment, parseRemoteAttachmentRef } from '../../device-link/remoteAttachment.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { draftImageKey } from '../../maker-host/composerDraftsCore.js';
+import { readDownloadedDraftImages } from '../draftImageOrigins.js';
 import { clearDesktopComposerDraftForLifecycle } from '../composerDraftLifecycle.js';
 import {
   DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL,
@@ -224,15 +226,14 @@ it('enforces trusted renderer auth on remote outbox and rejects scoped Device Li
   ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
 });
 
-it('remembers phone images it downloaded for a draft, also when the draft is read after a restart', async () => {
+it('remembers phone images it downloaded for a draft, also after the draft was sent and the app restarted', async () => {
   const mediaUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
   vi.mocked(getDbClient).mockReturnValue({ drizzle: {} } as never);
   vi.mocked(parseRemoteAttachmentRef).mockReturnValue({ ossKey: 'draft/a.png', mimeType: 'image/png', originalName: 'a.png' } as never);
   vi.mocked(materializeRemoteAttachment).mockImplementation(async (_ref, file) => { await fs.writeFile(file, 'image'); });
   vi.mocked(ingestChatImageBuffer).mockResolvedValue({ url: mediaUrl, filename: 'a.png' } as never);
   const attachment = { name: 'a.png', mimeType: 'image/png', size: 5, ext: '.png', category: 'image' };
-  const origins = await import('../draftImageOrigins.js');
-  const known = (module: typeof origins) => ['phone', 'desktop'].map(id => module.isDownloadedDraftImage(id, mediaUrl));
+  const known = () => ['phone', 'desktop'].map(id => readDownloadedDraftImages().has(draftImageKey(id, mediaUrl)));
   const ref = buildAttachmentOssRef({ ossKey: 'draft/a.png', mimeType: 'image/png', originalName: 'a.png' });
   await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone-device', channel: COMPOSER_DRAFT_MUTATE_CHANNEL }, () => invoke({
     op: 'addAttachment', sessionKey: 'task', updatedAt: Date.now() + 1, attachment: { ...attachment, id: 'phone', remoteRef: ref },
@@ -240,13 +241,16 @@ it('remembers phone images it downloaded for a draft, also when the draft is rea
   await invoke({
     op: 'addAttachment', sessionKey: 'task', updatedAt: Date.now() + 2, attachment: { ...attachment, id: 'desktop', mediaUrl },
   }, fixture.owner);
-  expect(known(origins)).toEqual([true, false]);
+  expect(known()).toEqual([true, false]);
 
-  vi.resetModules();
-  const restarted = await import('../composerDraftSync.js');
-  const restartedOrigins = await import('../draftImageOrigins.js');
-  restarted.registerComposerDraftIpc({ broadcastToAllWindows });
-  expect(known(restartedOrigins)).toEqual([false, false]);
-  await invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task');
-  expect(known(restartedOrigins)).toEqual([true, false]);
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone-device', channel: COMPOSER_DRAFT_MUTATE_CHANNEL }, () => invoke({
+    op: 'clear', sessionKey: 'task', updatedAt: Date.now() + 3, reason: 'sent',
+  }));
+  resetDesktopComposerDraftCaches();
+  await expect(invokeChannel(COMPOSER_DRAFT_GET_CHANNEL, 'task')).resolves.toMatchObject({ draft: null });
+  expect(known()).toEqual([true, false]);
+
+  fixture.owner = { dataOwnerId: 'other', ownerGeneration: 3 };
+  await fs.mkdir(path.join(fixture.root, 'other'));
+  expect(known()).toEqual([false, false]);
 });

@@ -38,7 +38,8 @@ import { buildAttachmentOssRef, buildLegacyAttachmentOssRef } from '../../../sha
 import { createRemoteAttachmentCore } from '../../device-link/remoteAttachmentCore.js';
 import { mergeManualQueueContent } from '../manualQueueMergeCore.js';
 import { createInputEditHarness } from './inputEnqueueHarness.js';
-import { noteDownloadedDraftImages } from '../draftImageOrigins.js';
+import { draftImageKey } from '../../maker-host/composerDraftsCore.js';
+import { setDownloadedDraftImageReader } from '../draftImageOrigins.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { assertSharedTaskReferences, setSharedTaskQueueReader, sharedTaskOwnedQueueReferences, type SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import { redactInputProjectionForSharedGuest } from '../../device-link/sharedTaskMessageOrigin.js';
@@ -5165,6 +5166,16 @@ describe('maker SEND transaction', () => {
       expect(marks()).toEqual([['local', undefined]]);
     });
 
+    it('treats a desktop image with the same bytes as new when it replaces the phone image', async ({ onTestFinished }) => {
+      const h = await editableQueue(onTestFinished);
+      h.queue.enqueue(h.sid, phoneMessage(checkedRef));
+      await h.edit(editedInComposer(h.row(), 'Look closer'));
+      const next = editedInComposer(h.row(), 'Mine instead');
+      next.files![0]!.id = 'local';
+      await h.edit(next);
+      expect(h.row().files!.map(file => [file.id, file.requiredImage])).toEqual([['local', undefined]]);
+    });
+
     it('reports a lost phone image that was already saved with the draft', async ({ onTestFinished }) => {
       const h = await editableQueue(onTestFinished);
       const saved = (await h.normalizer.materializeQueuedOssAttachmentsDeferred(h.sid, phoneMessage(checkedRef))).item as AgentInputQueuedMessage;
@@ -5175,8 +5186,8 @@ describe('maker SEND transaction', () => {
         return h.accept(item);
       };
       expect(synced('synced').files![0]!.requiredImage).toBeUndefined();
-      noteDownloadedDraftImages([{ id: 'synced', name: 'a.png', mimeType: 'image/png', size: bytes.length, ext: '.png',
-        category: 'image', mediaUrl: url, addedAt: 0, sourceDeviceId: 'phone' }]);
+      setDownloadedDraftImageReader(() => new Set([draftImageKey('synced', url)]));
+      onTestFinished(() => setDownloadedDraftImageReader(null));
       expect(synced('same-bytes').files![0]!.requiredImage).toBeUndefined();
       h.queue.enqueue(h.sid, synced('synced'));
       await h.edit(editedInComposer(h.row(), 'Look closer'));

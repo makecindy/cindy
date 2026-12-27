@@ -42,7 +42,7 @@ import { activeDataOwnerId, hasCommittedOwner, ownerScopedPath } from '../ownerC
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { setDesktopComposerDraftLifecycleClearer } from './composerDraftLifecycle.js';
-import { noteDownloadedDraftImages } from './draftImageOrigins.js';
+import { setDownloadedDraftImageReader } from './draftImageOrigins.js';
 
 export const DESKTOP_REMOTE_OUTBOX_LIST_CHANNEL = 'desktop:remote-outbox:list';
 export const DESKTOP_REMOTE_OUTBOX_UPSERT_CHANNEL = 'desktop:remote-outbox:upsert';
@@ -217,28 +217,30 @@ export function registerComposerDraftIpc(deps: {
     deps.broadcastToAllWindows(COMPOSER_DRAFT_CHANGED_CHANNEL, event, ownerScope);
   };
   setDesktopComposerDraftLifecycleClearer(clearDesktopComposerDraftForLifecycle);
-
-  ipcMain.handle(COMPOSER_DRAFT_GET_CHANNEL, async (event, sessionKey: unknown) => {
-    assertDraftCallerAuthorized(event);
-    const result = await getComposerDraftStore().get(sessionKey);
-    noteDownloadedDraftImages(result.draft?.attachments);
-    return result;
-  });
-
-  ipcMain.handle(COMPOSER_DRAFT_LIST_CHANNEL, async (event) => {
-    assertDraftCallerAuthorized(event);
-    const result = await getComposerDraftStore().list();
-    noteDownloadedDraftImages(result.drafts.flatMap(draft => draft.attachments));
-    return result;
-  });
-
-  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, async (event, mutation: unknown, owner: unknown) => {
-    const context = assertDraftCallerAuthorized(event);
-    if (context.caller === 'remote') {
-      const result = await getComposerDraftStore().mutate(mutation, context);
-      noteDownloadedDraftImages([...(result.draft?.attachments ?? []), result.attachment]);
-      return result;
+  setDownloadedDraftImageReader(() => {
+    try {
+      return getComposerDraftStore().getDownloadedImagesSync();
+    } catch (error) {
+      log.warn('failed to read the source of draft images', {
+        code: (error as { code?: unknown } | null)?.code ?? 'unknown',
+      });
+      return new Set();
     }
+  });
+
+  ipcMain.handle(COMPOSER_DRAFT_GET_CHANNEL, (event, sessionKey: unknown) => {
+    assertDraftCallerAuthorized(event);
+    return getComposerDraftStore().get(sessionKey);
+  });
+
+  ipcMain.handle(COMPOSER_DRAFT_LIST_CHANNEL, (event) => {
+    assertDraftCallerAuthorized(event);
+    return getComposerDraftStore().list();
+  });
+
+  ipcMain.handle(COMPOSER_DRAFT_MUTATE_CHANNEL, (event, mutation: unknown, owner: unknown) => {
+    const context = assertDraftCallerAuthorized(event);
+    if (context.caller === 'remote') return getComposerDraftStore().mutate(mutation, context);
     const assertCurrent = () => {
       const current = getActiveDataOwnerPushStamp();
       if (isAppSessionBoundaryPending() || !current.dataOwnerId || !matchesHostIpcOwnerStamp(owner, current)) {

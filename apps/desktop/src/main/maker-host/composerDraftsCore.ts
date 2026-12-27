@@ -73,12 +73,33 @@ export interface ComposerDraftStoreDeps {
   log?: { warn: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
+const SENT_DRAFT_IMAGE_MAX_ENTRIES = 1000;
+
+export function draftImageKey(id: unknown, url: unknown): string {
+  return JSON.stringify([id, url]);
+}
+
+function downloadedImageKeys(attachments: readonly ComposerDraftAttachment[]): string[] {
+  return attachments.flatMap(item => item.sourceDeviceId && item.mediaUrl && item.category === 'image'
+    ? [draftImageKey(item.id, item.mediaUrl)] : []);
+}
+
+function liveSentImages(raw: unknown, nowMs: number): Record<string, number> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const live = Object.entries(raw)
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && nowMs - entry[1] <= COMPOSER_DRAFT_TTL_MS)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SENT_DRAFT_IMAGE_MAX_ENTRIES);
+  return live.length ? Object.fromEntries(live) : undefined;
+}
+
 interface PersistedDraftFile {
   version: 1;
   nextRevision: number;
   drafts: Record<string, ComposerDraftRecord>;
   clearedAt: Record<string, number>;
   clearedRevision: Record<string, number>;
+  sentImages?: Record<string, number>;
 }
 
 function emptyFile(): PersistedDraftFile {
@@ -188,6 +209,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       : 1;
   const nextRevision = Math.max(rawNextRev, maxSeenRevision + 1);
   if (nextRevision !== rawNextRev) dirty = true;
+  const sentImages = liveSentImages(raw.sentImages, nowMs);
 
   return {
     state: {
@@ -196,6 +218,7 @@ function normalizePersistedFile(raw: unknown, nowMs: number): {
       drafts,
       clearedAt,
       clearedRevision,
+      ...(sentImages ? { sentImages } : {}),
     },
     dirty,
     evictedAttachments,
@@ -1386,6 +1409,11 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       const clearTimestamp = Math.max(currentNow, opUpdatedAt, (existingClearedAt ?? 0) + 1);
       const hadExisting = existing !== null;
       const revision = state.nextRevision++;
+      const sentImageKeys = clearReason === 'sent' && existing ? downloadedImageKeys(existing.attachments) : [];
+      if (sentImageKeys.length) {
+        state.sentImages = liveSentImages(
+          { ...state.sentImages, ...Object.fromEntries(sentImageKeys.map(key => [key, currentNow])) }, currentNow);
+      }
       delete state.drafts[sessionKey];
       state.clearedAt[sessionKey] = clearTimestamp;
       state.clearedRevision[sessionKey] = revision;
@@ -1452,23 +1480,17 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return resolveDraftScope(scope);
   }
 
-  function getAllProtectedMediaUrlsSync({ requireOwner = false } = {}): string[] {
-    const target = resolveProtectionScope();
-    if (!target) {
-      if (requireOwner) throwIpcError('PRECONDITION_FAILED', 'Draft media protection requires an active account');
-      return [];
-    }
+  function readDraftFileSync(target: DraftScope): unknown {
     let descriptor: number;
     try {
       descriptor = fs.openSync(target.filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         adoptRead(target, { state: emptyFile(), file: null });
-        return [];
+        return null;
       }
       throw error;
     }
-    let referenced: Set<string>;
     try {
       const file = fs.fstatSync(descriptor, { bigint: true });
       adoptRead(target, { state: emptyFile(), file });
@@ -1479,9 +1501,29 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         current.ctimeNs !== file.ctimeNs || current.mtimeNs !== file.mtimeNs || current.size !== file.size) {
         throwIpcError('PRECONDITION_FAILED', 'Composer drafts file changed');
       }
-      referenced = composerDraftMediaUrls(JSON.parse(raw));
+      return JSON.parse(raw);
     } finally { fs.closeSync(descriptor); }
-    return [...referenced].filter(isValidComposerDraftBlobUrl);
+  }
+
+  function getAllProtectedMediaUrlsSync({ requireOwner = false } = {}): string[] {
+    const target = resolveProtectionScope();
+    if (!target) {
+      if (requireOwner) throwIpcError('PRECONDITION_FAILED', 'Draft media protection requires an active account');
+      return [];
+    }
+    const raw = readDraftFileSync(target);
+    return raw === null ? [] : [...composerDraftMediaUrls(raw)].filter(isValidComposerDraftBlobUrl);
+  }
+
+  function getDownloadedImagesSync(): ReadonlySet<string> {
+    const target = resolveProtectionScope();
+    const raw = target && readDraftFileSync(target);
+    if (!raw) return new Set();
+    const { state } = normalizePersistedFile(raw, now());
+    return new Set([
+      ...Object.keys(state.sentImages ?? {}),
+      ...Object.values(state.drafts).flatMap(draft => downloadedImageKeys(draft.attachments)),
+    ]);
   }
 
   function getProtectedDraftSessionKeysSync({ requireOwner = false } = {}): string[] {
@@ -1588,6 +1630,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     mutate,
     clearForLifecycle,
     getAllProtectedMediaUrlsSync,
+    getDownloadedImagesSync,
     getProtectedDraftSessionKeysSync,
     resetCache,
   };
