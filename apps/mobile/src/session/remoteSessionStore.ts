@@ -6018,17 +6018,20 @@ export const remoteSessionStore = {
     const current = inputProjections.get(sessionId);
     if (!current) return false;
     const pendingQueue = current.pendingQueue.filter((item) => item.clientId !== clientId);
+    const unsentInputs = current.unsentInputs?.filter(({ item }) => item.clientId !== clientId);
+    const removedUnsent = unsentInputs?.length !== current.unsentInputs?.length;
     const alreadyWithdrawn = current.withdrawnQueueClientIds?.includes(clientId) === true;
-    if (pendingQueue.length === current.pendingQueue.length && alreadyWithdrawn) return false;
+    if (pendingQueue.length === current.pendingQueue.length && !removedUnsent && alreadyWithdrawn) return false;
     const withdrawnQueueClientIds = alreadyWithdrawn
       ? current.withdrawnQueueClientIds
       : [...(current.withdrawnQueueClientIds ?? []), clientId];
-    const { queueReceipt: _queueReceipt, ...rest } = current;
+    const { queueReceipt: _queueReceipt, unsentInputs: _unsentInputs, ...rest } = current;
     bumpInputProjectionAuthorityEpoch(sessionId);
     commitInputProjection(sessionId, {
       ...rest,
       ...(rest.clearBoundary ? { clearBoundary: { ...rest.clearBoundary } } : {}),
       pendingQueue,
+      ...(unsentInputs?.length ? { unsentInputs } : {}),
       withdrawnQueueClientIds,
     });
     return true;

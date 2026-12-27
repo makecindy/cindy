@@ -494,11 +494,10 @@ export function MobileOutboxBridge() {
             : { durableDelivery: true },
         ]);
         const cancelled = result.inputDeliveryCancelled === true;
-        const cancelledQueue = cancelled && result.sessionId === r.item.sessionId && Array.isArray(result.pendingQueue);
-        if (isCurrent() && (unsentGeneration || cancelledQueue)) {
+        const cancelledProjection = cancelled && result.sessionId === r.item.sessionId && Array.isArray(result.pendingQueue);
+        if (isCurrent() && (unsentGeneration || cancelledProjection)) {
           const applied = apply(result);
-          if (applied === undefined && !unsentGeneration && cancelledQueue
-            && connectionEpochFor(r.deviceId) === epoch) {
+          if (applied === undefined && cancelledProjection && connectionEpochFor(r.deviceId) === epoch) {
             remoteSessionStore.withdrawInputProjectionClientId(
               r.item.sessionId, r.item.clientId, { deviceId: r.deviceId },
             );
