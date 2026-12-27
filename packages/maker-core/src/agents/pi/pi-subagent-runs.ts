@@ -737,6 +737,7 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
   if (rawText === null) return null;
   const all: PiSubagentUsageSegmentStatus[] = [];
   const byChild = new Map<string, PiSubagentUsageSegmentStatus[]>();
+  const seenIds = new Set<string>();
   for (const line of rawText.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -752,6 +753,9 @@ async function readUsageSegmentsSidecar(runDir: string): Promise<{
     const valid = parseUsageSegments([parsed.segment]);
     if (!valid || valid.length === 0) continue;
     const segment = valid[0]!;
+    const key = `${parsed.childId}\0${segment.id}`;
+    if (seenIds.has(key)) continue;
+    seenIds.add(key);
     all.push(segment);
     const list = byChild.get(parsed.childId);
     if (list) list.push(segment);

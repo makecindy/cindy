@@ -339,9 +339,28 @@ function enqueueUsageSegment(state, childId, segment) {
   state.pendingUsageSegments.push({ childId: childId, segment: segment });
 }
 
+function rollbackUsageSegmentsFile(state) {
+  try {
+    const stat = fs.statSync(state.usageSegmentsPath);
+    if (stat.size > state.usageSegmentsBytes) {
+      fs.truncateSync(state.usageSegmentsPath, state.usageSegmentsBytes);
+    }
+    state.usageSegmentsNeedsRollback = false;
+    return true;
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      state.usageSegmentsNeedsRollback = false;
+      return true;
+    }
+    state.usageSegmentsNeedsRollback = true;
+    return false;
+  }
+}
+
 function flushPendingUsageSegments(state) {
   if (state.pendingUsageSegments.length === 0) return true;
   if (state.usageSegmentsTruncated) return false;
+  if (state.usageSegmentsNeedsRollback && !rollbackUsageSegmentsFile(state)) return false;
   const linesToWrite = [];
   let bytesToWrite = 0;
   let fitCount = 0;
@@ -362,6 +381,7 @@ function flushPendingUsageSegments(state) {
       state.usageSegmentsBytes += bytesToWrite;
       state.pendingUsageSegments.splice(0, fitCount);
     } catch (_) {
+      rollbackUsageSegmentsFile(state);
       return false;
     }
   }
@@ -486,6 +506,7 @@ function main() {
     usageSegmentsPath: usageSegmentsPath,
     usageSegmentsBytes: 0,
     usageSegmentsTruncated: false,
+    usageSegmentsNeedsRollback: false,
     pendingUsageSegments: [],
     state: 'queued',
     stopRequested: false,
@@ -586,6 +607,8 @@ function main() {
       transcriptPath: transcriptPath,
       resultPath: state.resultWritten ? resultPath : undefined,
       tasks: tasks.map(function (task) {
+        const isTaskTerminal = task.status !== 'running' && task.status !== 'queued';
+        const inlineTaskOutput = includeLargeFields || (isTaskTerminal && task.outputDirty);
         return {
           childId: task.childId,
           stepId: task.stepId,
@@ -603,10 +626,10 @@ function main() {
           usageSegmentCount: includeUsageSegmentsInline ? undefined : task.usageSegments.length,
           // Intermediate commentary is useful progress, not a final result.
           // Publish its readiness separately so controls never infer it from text.
-          output: includeLargeFields
-            ? (task.output || (task.status === 'running' || task.status === 'queued' ? undefined : ''))
+          output: inlineTaskOutput
+            ? (task.output || (isTaskTerminal ? '' : undefined))
             : undefined,
-          outputRef: !includeLargeFields && task.outputFileName ? task.outputFileName : undefined,
+          outputRef: !inlineTaskOutput && task.outputFileName ? task.outputFileName : undefined,
           resultReady: task.resultReady,
           outputTruncated: task.outputTruncated || undefined,
           error: task.error,

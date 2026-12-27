@@ -611,12 +611,19 @@ function hydrateDurableStatus(runDir, status) {
       if (rawSegments !== null) {
         const all = [];
         const byChild = new Map();
+        const seenIds = new Set();
         for (const line of rawSegments.split('\n')) {
           const trimmed = line.trim();
           if (!trimmed) continue;
           let entry;
           try { entry = JSON.parse(trimmed); } catch (err) { continue; }
           if (!entry || typeof entry.childId !== 'string' || !entry.segment || typeof entry.segment !== 'object') continue;
+          const segId = typeof entry.segment.id === 'string' ? entry.segment.id.trim() : '';
+          if (segId) {
+            const key = entry.childId + '\0' + segId;
+            if (seenIds.has(key)) continue;
+            seenIds.add(key);
+          }
           all.push(entry.segment);
           const list = byChild.get(entry.childId);
           if (list) list.push(entry.segment);

@@ -2556,4 +2556,292 @@ process.stdin.on('data', (chunk) => {
       }).catch(() => undefined);
     }
   });
+
+  it('inlines completed-child output when sibling is running and output sidecar rename fails, then slims back after recovery', async () => {
+    const outRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-pi-runner-out-inline-'));
+    roots.push(outRoot);
+    const outRunId = '55555555-6666-4777-8888-999999999999';
+    const outRunDir = path.join(outRoot, outRunId);
+    const childConfigHome = path.join(outRunDir, 'pi-home');
+    const sessions = path.join(outRunDir, 'sessions');
+    const blockMarker = path.join(outRunDir, 'block-output-rename');
+    await mkdir(childConfigHome, { recursive: true });
+    await mkdir(sessions, { recursive: true });
+
+    const wrappedRunner = path.join(outRoot, 'cindy-subagent-runner.cjs');
+    const patchHeader = `
+const __fsPatch = require('node:fs');
+const __origRenameSync = __fsPatch.renameSync.bind(__fsPatch);
+__fsPatch.renameSync = function (oldPath, newPath) {
+  if (
+    typeof newPath === 'string'
+    && newPath.includes('outputs')
+    && newPath.endsWith('child-1.txt')
+    && __fsPatch.existsSync(${JSON.stringify(blockMarker)})
+  ) {
+    throw Object.assign(new Error('EBUSY: simulated locked output sidecar'), { code: 'EBUSY' });
+  }
+  return __origRenameSync(oldPath, newPath);
+};
+`;
+    await writeFile(wrappedRunner, patchHeader + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
+
+    const bridgeFile = path.join(outRunDir, 'cindy-bridge.ts');
+    const permissionFile = path.join(outRunDir, 'permission.json');
+    await writeFile(bridgeFile, 'export default function () {}\n');
+    await writeFile(permissionFile, '{"mode":"ask"}\n');
+    const fakePi = path.join(outRoot, 'fake-pi-two-children.cjs');
+    await writeFile(fakePi, `
+'use strict';
+const fs = require('node:fs');
+const role = process.argv.includes('--session-id') ? process.argv[process.argv.indexOf('--session-id') + 1] : '';
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  for (;;) {
+    const nl = buf.indexOf('\\n');
+    if (nl < 0) break;
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === 'get_state') {
+      process.stdout.write(JSON.stringify({ type: 'response', id: cmd.id, command: 'get_state', success: true, data: { thinkingLevel: 'low' } }) + '\\n');
+    } else if (cmd.type === 'prompt' && role === 'sess-child-1') {
+      process.stdout.write(JSON.stringify({
+        type: 'message_end',
+        message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'working...' }] },
+      }) + '\\n');
+      const timer = setInterval(() => {
+        if (fs.existsSync(${JSON.stringify(blockMarker)})) {
+          clearInterval(timer);
+          process.stdout.write(JSON.stringify({
+            type: 'message_end',
+            message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'final-answer' }] },
+          }) + '\\n');
+          process.stdout.write(JSON.stringify({ type: 'agent_end' }) + '\\n');
+          process.stdout.write(JSON.stringify({ type: 'agent_settled' }) + '\\n');
+        }
+      }, 50);
+    }
+  }
+});
+`, { mode: 0o700 });
+    const configFile = path.join(outRunDir, 'config.json');
+    await writeFile(configFile, JSON.stringify({
+      version: 1,
+      runId: outRunId,
+      runDir: outRunDir,
+      taskId: 'out-inline-task',
+      parentSessionId: 'parent-out-inline',
+      concurrency: 2,
+      cwd: outRoot,
+      binary: process.execPath,
+      binaryPrefixArgs: [fakePi],
+      bridgeExtension: bridgeFile,
+      permissionFile,
+      childConfigHome,
+      tasks: [
+        {
+          childId: 'child-1',
+          stepId: 'step-1',
+          agent: 'scout',
+          task: 'finish-first',
+          tools: 'read',
+          profilePrompt: 'finish-first',
+          provider: 'anthropic',
+          sessionId: 'sess-child-1',
+          sessionDir: sessions,
+        },
+        {
+          childId: 'child-2',
+          stepId: 'step-2',
+          agent: 'scout',
+          task: 'keep-running',
+          tools: 'read',
+          profilePrompt: 'keep-running',
+          provider: 'anthropic',
+          sessionId: 'sess-child-2',
+          sessionDir: sessions,
+        },
+      ],
+    }));
+
+    try {
+      await launchRunnerWithNode({ runnerFile: wrappedRunner, configFile, cwd: outRoot, env: process.env });
+      await waitFor(async () => {
+        try {
+          const text = await readFile(path.join(outRunDir, 'outputs', 'child-1.txt'), 'utf8');
+          return text === 'working...' ? text : null;
+        } catch {
+          return null;
+        }
+      });
+
+      await writeFile(blockMarker, '1');
+      const whileBlocked = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(outRoot);
+        const child = run?.tasks.find((task) => task.childId === 'child-1');
+        return child?.status === 'completed' ? child : null;
+      });
+      expect(whileBlocked.output).toBe('final-answer');
+
+      const rawWhileBlocked = JSON.parse(await readFile(path.join(outRunDir, 'status.json'), 'utf8')) as {
+        tasks: Array<{ childId: string; status: string; output?: string; outputRef?: string }>;
+      };
+      const rawChildBlocked = rawWhileBlocked.tasks.find((task) => task.childId === 'child-1');
+      expect(rawChildBlocked?.status).toBe('completed');
+      expect(rawChildBlocked?.output).toBe('final-answer');
+      expect(rawChildBlocked?.outputRef).toBeUndefined();
+
+      await rm(blockMarker, { force: true });
+      const recoveredSidecar = await waitFor(async () => {
+        try {
+          const text = await readFile(path.join(outRunDir, 'outputs', 'child-1.txt'), 'utf8');
+          return text === 'final-answer' ? text : null;
+        } catch {
+          return null;
+        }
+      });
+      expect(recoveredSidecar).toBe('final-answer');
+
+      const slimmedRaw = await waitFor(async () => {
+        const raw = JSON.parse(await readFile(path.join(outRunDir, 'status.json'), 'utf8')) as {
+          tasks: Array<{ childId: string; output?: string; outputRef?: string }>;
+        };
+        const child = raw.tasks.find((task) => task.childId === 'child-1');
+        return child && child.output === undefined && child.outputRef === 'child-1.txt' ? child : null;
+      });
+      expect(slimmedRaw.outputRef).toBe('child-1.txt');
+    } finally {
+      await rm(blockMarker, { force: true }).catch(() => undefined);
+      await controlPiSubagentRuns(outRoot, outRunId, 'stop').catch(() => undefined);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(outRoot);
+        return run && isPiSubagentTerminal(run.state) ? run : null;
+      }).catch(() => undefined);
+    }
+  });
+
+  it('rolls back partial usage-segments.jsonl append before retrying batch so segments are never duplicated', async () => {
+    const rbRoot = await mkdtemp(path.join(os.tmpdir(), 'cindy-pi-runner-usage-rb-'));
+    roots.push(rbRoot);
+    const rbRunId = '66666666-7777-4888-9999-aaaaaaaaaaaa';
+    const rbRunDir = path.join(rbRoot, rbRunId);
+    const childConfigHome = path.join(rbRunDir, 'pi-home');
+    const sessions = path.join(rbRunDir, 'sessions');
+    await mkdir(childConfigHome, { recursive: true });
+    await mkdir(sessions, { recursive: true });
+
+    const wrappedRunner = path.join(rbRoot, 'cindy-subagent-runner.cjs');
+    const patchHeader = `
+const __fsPatch = require('node:fs');
+const __origAppendFileSync = __fsPatch.appendFileSync.bind(__fsPatch);
+let __injectedPartial = false;
+__fsPatch.appendFileSync = function (file, data, options) {
+  if (!__injectedPartial && typeof file === 'string' && file.endsWith('usage-segments.jsonl')) {
+    __injectedPartial = true;
+    const text = String(data);
+    const firstNewline = text.indexOf('\\n');
+    if (firstNewline >= 0) {
+      __origAppendFileSync(file, text.slice(0, firstNewline + 1), options);
+    }
+    throw Object.assign(new Error('ENOSPC: simulated partial append failure'), { code: 'ENOSPC' });
+  }
+  return __origAppendFileSync(file, data, options);
+};
+`;
+    await writeFile(wrappedRunner, patchHeader + CINDY_SUBAGENT_RUNNER_SOURCE, { mode: 0o700 });
+
+    const bridgeFile = path.join(rbRunDir, 'cindy-bridge.ts');
+    const permissionFile = path.join(rbRunDir, 'permission.json');
+    await writeFile(bridgeFile, 'export default function () {}\n');
+    await writeFile(permissionFile, '{"mode":"ask"}\n');
+    const fakePi = path.join(rbRoot, 'fake-pi-usage-batch.cjs');
+    await writeFile(fakePi, `
+'use strict';
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buf += chunk;
+  for (;;) {
+    const nl = buf.indexOf('\\n');
+    if (nl < 0) break;
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.type === 'get_state') {
+      process.stdout.write(JSON.stringify({ type: 'response', id: cmd.id, command: 'get_state', success: true, data: { thinkingLevel: 'low' } }) + '\\n');
+    } else if (cmd.type === 'prompt') {
+      for (const input of [1, 2, 3]) {
+        process.stdout.write(JSON.stringify({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'turn-' + input }], usage: { input: input, output: 1, cost: { total: 0.001 } } },
+        }) + '\\n');
+      }
+    }
+  }
+});
+`, { mode: 0o700 });
+    const configFile = path.join(rbRunDir, 'config.json');
+    await writeFile(configFile, JSON.stringify({
+      version: 1,
+      runId: rbRunId,
+      runDir: rbRunDir,
+      taskId: 'rb-usage-task',
+      parentSessionId: 'parent-rb-usage',
+      cwd: rbRoot,
+      binary: process.execPath,
+      binaryPrefixArgs: [fakePi],
+      bridgeExtension: bridgeFile,
+      permissionFile,
+      childConfigHome,
+      tasks: [{
+        childId: 'rb-1',
+        stepId: 'step-1',
+        agent: 'scout',
+        task: 'usage-rollback',
+        tools: 'read',
+        profilePrompt: 'usage-rollback',
+        provider: 'anthropic',
+        sessionId: 'sess-rb-usage',
+        sessionDir: sessions,
+      }],
+    }));
+
+    try {
+      await launchRunnerWithNode({ runnerFile: wrappedRunner, configFile, cwd: rbRoot, env: process.env });
+      const slimmedStatus = await waitFor(async () => {
+        try {
+          const raw = JSON.parse(await readFile(path.join(rbRunDir, 'status.json'), 'utf8')) as {
+            usageSegments?: unknown;
+            usageSegmentCount?: number;
+          };
+          return raw.usageSegments === undefined && raw.usageSegmentCount === 3 ? raw : null;
+        } catch {
+          return null;
+        }
+      });
+      expect(slimmedStatus.usageSegmentCount).toBe(3);
+
+      const sidecarLines = (await readFile(path.join(rbRunDir, 'usage-segments.jsonl'), 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as { segment: { id: string; input: number } });
+      expect(sidecarLines.map((entry) => entry.segment.id)).toEqual(['rb-1:1', 'rb-1:2', 'rb-1:3']);
+      expect(sidecarLines.reduce((sum, entry) => sum + entry.segment.input, 0)).toBe(6);
+
+      const [hydrated] = await listPiSubagentRuns(rbRoot);
+      expect(hydrated?.usage?.input).toBe(6);
+      expect(hydrated?.usageSegments?.map((seg) => seg.id)).toEqual(['rb-1:1', 'rb-1:2', 'rb-1:3']);
+    } finally {
+      await controlPiSubagentRuns(rbRoot, rbRunId, 'stop').catch(() => undefined);
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(rbRoot);
+        return run && isPiSubagentTerminal(run.state) ? run : null;
+      }).catch(() => undefined);
+    }
+  });
 });

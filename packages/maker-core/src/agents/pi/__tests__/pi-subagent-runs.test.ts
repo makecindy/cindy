@@ -3853,4 +3853,49 @@ describe('PI durable subagent run store', () => {
     expect(afterRetry?.tasks[0]?.usage).toEqual(usage);
     expect(afterRetry?.tasks[0]?.usageSegments).toEqual([seg1]);
   });
+
+  it('deduplicates repeated segment ids in usage-segments.jsonl and withholds usage until unique count matches', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174097';
+    const childId = `${runId}-1`;
+    const runDir = path.join(root, runId);
+    const segmentsFile = path.join(runDir, 'usage-segments.jsonl');
+    const seg1 = { id: 'child-1:1', model: 'claude-haiku-4-5', input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.001 };
+    const seg2 = { id: 'child-1:2', model: 'claude-haiku-4-5', input: 2, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.002 };
+    const seg3 = { id: 'child-1:3', model: 'claude-haiku-4-5', input: 3, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.003 };
+    const usage = { input: 6, output: 3, cacheRead: 0, cacheWrite: 0, cost: 0.006 };
+
+    await writeStatus(root, {
+      ...status(runId, { updatedAt: Date.now(), usage, totalTokens: 9 }),
+      usageSegmentCount: 3,
+      tasks: [{ ...status(runId).tasks[0]!, usage, usageSegmentCount: 3 }],
+    } as unknown as PiSubagentRunStatus);
+    await writeFile(
+      segmentsFile,
+      [
+        JSON.stringify({ childId, segment: seg1 }),
+        JSON.stringify({ childId, segment: seg1 }),
+        JSON.stringify({ childId, segment: seg2 }),
+      ].join('\n') + '\n',
+    );
+
+    const [withDuplicates] = await listPiSubagentRuns(root);
+    expect(withDuplicates?.usage).toBeUndefined();
+    expect(withDuplicates?.totalTokens).toBeUndefined();
+    expect(withDuplicates?.usageSegments).toBeUndefined();
+
+    await writeFile(
+      segmentsFile,
+      [
+        JSON.stringify({ childId, segment: seg1 }),
+        JSON.stringify({ childId, segment: seg1 }),
+        JSON.stringify({ childId, segment: seg2 }),
+        JSON.stringify({ childId, segment: seg3 }),
+      ].join('\n') + '\n',
+    );
+
+    const [complete] = await listPiSubagentRuns(root);
+    expect(complete?.usage).toEqual(usage);
+    expect(complete?.usageSegments?.map((seg) => seg.id)).toEqual(['child-1:1', 'child-1:2', 'child-1:3']);
+  });
 });
