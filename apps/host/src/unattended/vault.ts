@@ -1,6 +1,6 @@
 import type { BootIdentity } from '../../../desktop/src/main/unattendedHostCore.js';
 import { createCipheriv, createDecipheriv, createSecretKey, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -41,6 +41,59 @@ function bootCodec(bytes: Buffer, scope: string) {
   };
 }
 
+export interface LinuxCredentialFs {
+  lstat: (target: string) => { isDirectory(): boolean; uid: number; mode: number };
+  open: (target: string, flags: number) => number;
+  fstat: (fd: number) => { isFile(): boolean; uid: number; mode: number; nlink: number; size: number };
+  read: (fd: number) => Buffer;
+  close: (fd: number) => void;
+}
+
+const defaultLinuxCredentialFs: LinuxCredentialFs = {
+  lstat: target => lstatSync(target),
+  open: (target, flags) => openSync(target, flags),
+  fstat: fd => fstatSync(fd),
+  read: fd => readFileSync(fd),
+  close: fd => closeSync(fd),
+};
+
+export function readLinuxSystemCredential(
+  id: BootIdentity,
+  directory: string | undefined,
+  fsOps: LinuxCredentialFs = defaultLinuxCredentialFs,
+) {
+  if (!directory || !/^\/run\/credentials\/[a-zA-Z0-9._:-]+\.service$/.test(directory))
+    throw new Error('Use sudo ./bin/cindy-boot login or enable to start the system service.');
+  for (const parent of ['/run', '/run/credentials']) {
+    const parentStat = fsOps.lstat(parent);
+    if (!parentStat.isDirectory() || parentStat.uid !== 0 || (parentStat.mode & 0o022))
+      throw new Error('Unsafe system credential');
+  }
+  const dirStat = fsOps.lstat(directory);
+  if (
+    !dirStat.isDirectory()
+    || (dirStat.uid !== 0 && dirStat.uid !== id.uid)
+    || (dirStat.mode & 0o227)
+  ) {
+    throw new Error('Unsafe system credential');
+  }
+  const file = path.join(directory, 'cindy-host-' + id.region + '-' + id.uid + '-' + id.username + '.key');
+  const fd = fsOps.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fsOps.fstat(fd);
+    if (
+      !st.isFile()
+      || (st.uid !== 0 && st.uid !== id.uid)
+      || (st.mode & 0o227)
+      || st.nlink !== 1
+      || st.size !== 32
+    ) {
+      throw new Error('Unsafe system credential');
+    }
+    return fsOps.read(fd);
+  } finally { fsOps.close(fd); }
+}
+
 function osKey(id: BootIdentity) {
   if (id.platform === 'darwin') {
     const result = spawnSync(path.join(id.bin, 'cindy-boot'), ['read'], {
@@ -51,16 +104,7 @@ function osKey(id: BootIdentity) {
   }
   const directory = process.env.CREDENTIALS_DIRECTORY;
   delete process.env.CREDENTIALS_DIRECTORY;
-  if (!directory || !/^\/run\/credentials\/[a-zA-Z0-9._:-]+\.service$/.test(directory))
-    throw new Error('Use sudo ./bin/cindy-boot login or enable to start the system service.');
-  const file = path.join(directory, 'cindy-host-' + id.region + '-' + id.uid + '-' + id.username + '.key');
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.uid !== 0 || (st.mode & 0o227) || st.nlink !== 1 || st.size !== 32)
-      throw new Error('Unsafe system credential');
-    return readFileSync(fd);
-  } finally { closeSync(fd); }
+  return readLinuxSystemCredential(id, directory);
 }
 
 export function openBootVault(id: BootIdentity, readKey = osKey) {

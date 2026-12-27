@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { SharedTaskOwnedItem } from '@cindy/device-link';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -8,11 +9,12 @@ import { toast } from '@/lib/toast';
 import { remoteProjectsStore } from './remoteProjectsStore';
 import { sharedTaskErrorKey } from './sharedTaskCompatibility';
 import { closeOwnedSharedTask } from './closeOwnedSharedTask';
+import { recordOwnedShareClosures } from './sharedTaskVisibility';
 import { notifySharedTaskMembershipChanged } from './useSharedTaskTasks';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 export type SharedTaskExitTarget =
-  | { kind: 'close'; sharedTaskId: string; title: string; hostDeviceId?: string }
+  | { kind: 'close'; sharedTaskId: string; title: string; hostDeviceId?: string; owned?: SharedTaskOwnedItem }
   | { kind: 'leave'; sharedTaskId: string; title: string; peer: string };
 
 export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
@@ -52,6 +54,7 @@ export function SharedTaskExitDialog({ target, onDismiss, onComplete }: {
         }
       }
       if (!current()) return;
+      if (target.kind === 'close' && target.owned) recordOwnedShareClosures([target.owned]);
       window.dispatchEvent(new Event('cindy:shared-task-owned-changed'));
       onComplete();
       if (target.kind === 'leave') {

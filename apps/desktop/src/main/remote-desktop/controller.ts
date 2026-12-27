@@ -177,7 +177,13 @@ export interface DesktopControllerDeps {
   handoffEnded?(requestId: string): void;
   liveScreens?: {
     list(): Promise<RemoteLiveScreen[]>;
-    open(plugin: string, id: string, ended: () => void, identity?: string): Promise<DesktopLiveScreen>;
+    open(
+      plugin: string,
+      id: string,
+      ended: () => void,
+      identity?: string,
+      options?: { resume?: boolean },
+    ): Promise<DesktopLiveScreen>;
     close(): void;
   };
   input(
@@ -965,6 +971,7 @@ export class RemoteDesktopController {
       for (const item of allActive) {
         item.controlling = false;
         item.controlGeneration++;
+        item.controlRevocation++;
       }
       this.controlRevocation++;
       this.controlGeneration++;
@@ -2337,9 +2344,14 @@ export class RemoteDesktopController {
         if (this.locking || this.leases.size > 0) throw new Error('DESKTOP_BUSY');
       }
       const leaseId = randomUUID();
-      const opened = await this.deps.liveScreens.open(target.plugin, target.id, () => {
+      const onEnded = () => {
         if (this.leases.has(leaseId)) void this.stop(undefined, false, 'screen-ended');
-      }, target.pluginIdentity);
+      };
+      const opened = request.resume
+        ? await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity, {
+            resume: true,
+          })
+        : await this.deps.liveScreens.open(target.plugin, target.id, onEnded, target.pluginIdentity);
       if (!current() || this.leases.size > 0) {
         this.deps.liveScreens.close();
         throw new Error('DESKTOP_LEASE_EXPIRED');

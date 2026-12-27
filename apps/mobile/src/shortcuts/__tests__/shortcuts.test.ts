@@ -346,6 +346,20 @@ describe('iOS Shortcuts & Action Button', () => {
       expect(cleanupAttachments).toHaveBeenCalledWith('req-1');
     });
 
+    it.each([
+      ['the fixed default', async () => 'bypassPermissions' as const, 'bypassPermissions'],
+      ['auto without a fixed default', async () => null, 'auto'],
+      ['auto when the setting cannot be read', async () => { throw new Error('storage'); }, 'auto'],
+    ])('starts a shortcut task with %s', async (_label, readDefaultPermission, permissionMode) => {
+      const maker = makeMaker();
+      await executeShortcutBackgroundRequest(
+        { id: 'req-permission', kind: 'send_task', prompt: 'task' },
+        makeDeps({ makerFor: () => maker, readDefaultPermission }),
+        { untilMs: 1_700_000_020_000 },
+      );
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({ permissionMode }));
+    });
+
     it('cleans up attachments and fails closed on signed-out, empty, offline, and timeout errors', async () => {
       const cleanup = vi.fn();
       expect(

@@ -41,6 +41,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -139,3 +142,13 @@ Windows 被控端默认关闭这项功能。如果电脑不支持在连接前遮
 4. 在任务里说明验收步骤，例如「先报告电脑名和实际提交号，再构建扩展，检查安装后能否打开弹窗。逐项写出结果、失败信息和产物路径」。在 Mac 打开这个任务就能看回复。路径指向 Windows 上的文件。
 
 如果需要 Cindy 在 Windows 上点击或输入，在那台电脑的 **设置 → 自动操作** 中开启 **自动操作电脑**，按提示完成驱动安装，让要测试的窗口保持可见。暂时不启用也能先跑命令行测试，再通过远程桌面自己检查界面。
+
+## 打开另一台电脑上的本地网页
+
+Cindy 在另一台电脑上启动网页服务后，会在回复里给出 `http://localhost:3000` 这样的地址。在手边的电脑上打开这个任务，直接点链接，网页就会在本机打开，远程桌面可以保持关闭。
+
+1. 两台电脑登录同一账号，都更新到支持此功能的 Cindy，并在运行网页服务的电脑上开启 **允许同账号设备控制本机**。
+2. 等回复写完，点其中以 `http://localhost` 或 `http://127.0.0.1` 开头的链接。提示会写明正在打开哪台电脑上的网页。
+3. 看到 **页面已关闭** 时，回到任务再点一次链接。任务关闭、设备断开、远程控制被关闭，或网页闲置 30 分钟后，连接都会自动收回。
+
+每次点击只打开这一个地址。网页如果还要访问另一个本地端口，那部分内容可能加载不出来。暂不支持 `https://localhost` 地址、手机，以及在 SSH 远程主机上运行的任务。

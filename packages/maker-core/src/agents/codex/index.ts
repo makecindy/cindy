@@ -8430,6 +8430,9 @@ assertRouteCurrent();
             appliedSessionMcpFingerprints = extractCodexSessionMcpFingerprints(workspaceConfig.config ?? {});
             subscription = host.subscribeThread(threadId, handlers, threadOwner);
             registerRootCodexMcpContext();
+            for (const descendantThreadId of descendantMcpThreadIds) {
+              registerCodexMcpContext(descendantThreadId, 'descendant');
+            }
             resetAcceptedUsageCursors('context settings refresh');
             if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
           } catch (error) {
@@ -11678,6 +11681,9 @@ assertRouteCurrent();
           || tag === 'responseTooManyFailedAttempts') ? Object.values(info)[0] : undefined;
       const httpStatus = httpInfo?.httpStatusCode ?? textStatus;
       const rejectionStatuses = [400, 404, 405, 422, 500, 501, 502, 503];
+      const proxyBodyTooLarge = /"type"\s*:\s*"proxy_error"\s*,\s*"reason"\s*:\s*"request_body_too_large"/i.test(text)
+        || /\brequest body too large:\s*>?\d+ bytes exceeds proxy limit of \d+ bytes\b/i.test(text);
+      if (proxyBodyTooLarge) rejectionStatuses.push(413);
       const rejectedRequest = rejectionStatuses.includes(httpStatus ?? 0);
       const responseStatuses = [...explicitStatuses, ...contextualStatuses, ...embeddedStatuses, httpStatus]
         .filter((status): status is number => status !== undefined);

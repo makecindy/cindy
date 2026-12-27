@@ -1,3 +1,4 @@
+import type { ProviderShareAccessPort } from '../../../desktop/src/main/device-link/dispatch.js';
 import {
   createShareRecoveryRetry,
   type ShareRecoveryRetryOptions,
@@ -84,7 +85,7 @@ export type ConnectedGuests = ShareGuestGateView & { refresh(reason?: string): P
 
 export interface BoundGuests {
   lifecycle: { effects: ShareMemberEffects };
-  admission: { view: ShareGuestGateView; state(): { phase: string }; recover(): Promise<void> };
+  admission: { view: ShareGuestGateView; readonly access?: ProviderShareAccessPort; state(): { phase: string }; recover(): Promise<void> };
   guest: Required<Pick<RemoteAgentHostDeps, 'providerAccess' | 'bindGuestProviderRoute' | 'captureGuestExecution' | 'reshare'>>;
   bind(gate: { lifecycle: ConnectedGuests; open(): boolean; readSequence(): number }): void;
   settled(): Promise<void>;
