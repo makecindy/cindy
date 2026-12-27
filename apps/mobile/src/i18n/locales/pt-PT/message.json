@@ -158,6 +158,10 @@
   "renderer": {
     "sourcePeer": "Do Cindy de {{name}}",
     "sourcePeerUnnamed": "Uma mensagem do Cindy",
+    "turnChanges": {
+      "title": "{{count}} ficheiros alterados",
+      "partial": "São mostradas apenas as alterações registadas com exatidão"
+    },
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
     "sourceLocalAppId": "ID da aplicação: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",
@@ -379,6 +383,7 @@
     "saveImage": "Guardar imagem",
     "imageSaved": "Imagem guardada",
     "saveFailed": "Não foi possível guardar a imagem. Tente novamente.",
+    "cachedOriginal": "Está a ver uma cópia em cache que pode estar desatualizada.",
     "originalUnavailable": "Imagem original indisponível",
     "retryOriginal": "Recarregar imagem original",
     "loadingOriginal": "A carregar a imagem original…",

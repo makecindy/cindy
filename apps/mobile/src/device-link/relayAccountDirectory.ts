@@ -32,11 +32,15 @@ export class RelayAccountJoinError extends Error {
 }
 
 async function readPreference(request: ChatRequest, key: string, signal?: AbortSignal): Promise<{ value: unknown; revision: number }> {
-  const rows = await request<Array<{ key?: unknown; value?: unknown; revision?: unknown }>>(
+  const rows = await request<unknown>(
     `/preferences?key=${encodeURIComponent(key)}`, 'GET', undefined, undefined, signal,
   );
-  const row = Array.isArray(rows) ? rows.find((item) => item?.key === key) : undefined;
-  return { value: row?.value ?? null, revision: typeof row?.revision === 'number' ? row.revision : 0 };
+  if (!Array.isArray(rows)) throw new Error('INVALID_RESPONSE');
+  const row = (rows as Array<{ key?: unknown; value?: unknown; revision?: unknown } | null>).find((item) => item?.key === key);
+  if (!row) return { value: null, revision: 0 };
+  const revision = row.revision as number;
+  if (row.value === undefined || !Number.isSafeInteger(revision) || revision < 0) throw new Error('INVALID_RESPONSE');
+  return { value: row.value, revision };
 }
 
 async function editJoinBoard(request: ChatRequest, change: (board: RelayAccountJoinBoard) => boolean): Promise<void> {

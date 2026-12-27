@@ -9956,6 +9956,39 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       }),
     );
   });
+
+  it('invokes onMarked before publishing manual unread session activity snapshots', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const order: string[] = [];
+    const focusedWindow = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      webContents: { id: 902 },
+    } as unknown as BrowserWindow;
+    const service = new AgentIslandService({
+      getMainWindow: () => focusedWindow,
+      nativeHost: { failed: false, publish: () => true, playSound: () => true },
+      onSessionActivityChange: (activity) => {
+        if (activity.some((item) => item.sessionId === 's-order' && item.attention)) {
+          order.push('publish-activity');
+        }
+      },
+    });
+    service.setEnabled(true);
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Order Test',
+      archivedAt: null,
+    } as never);
+
+    const marked = await service.handleManualUnreadMarked('s-order', (result) => {
+      order.push(`marked:${result.completionToken}`);
+    });
+
+    expect(marked.marked).toBe(true);
+    expect(marked.completionToken).toMatch(/^manual:/);
+    expect(order).toEqual([`marked:${marked.completionToken}`, 'publish-activity']);
+  }, 20_000);
 });
 
 describe('restored unread results in the phone share', () => {
