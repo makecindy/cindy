@@ -36,7 +36,7 @@ function fixture(context: TestContext) {
   t.after(() => { clearCurrentDbClient(client); configureHostOwner({ userDataDir: root, ownerId: null }); sqlite.close(); });
   const sent: string[] = [];
   const warnings: string[] = [];
-  const state = { writable: true, owner: 'ou_owner' as string | null, connected: true, feishuError: null as unknown, wecomError: null as unknown };
+  const state = { writable: true, checksLeft: Infinity, owner: 'ou_owner' as string | null, connected: true, feishuError: null as unknown, wecomError: null as unknown };
   const deliver = (label: string, markdown: string, error: unknown) => {
     sent.push(`${label}: ${markdown.split('\n')[0]}`);
     if (error) throw error;
@@ -52,7 +52,7 @@ function fixture(context: TestContext) {
   };
   const create = () => createHostScheduleNotifier({
     ports: () => ports,
-    assertWritable() { if (!state.writable) throw new Error('profile held'); },
+    assertWritable() { if (!state.writable || state.checksLeft-- <= 0) throw new Error('profile held'); },
     hasUnrecoveredMatchingFailure: async run => run.errorMsg === 'known',
     logger: { warn: message => { warnings.push(message); } },
   });
@@ -142,10 +142,24 @@ test('an unreadable record still allows one message per run in this process', as
   await f.create().notify(schedule({ feishu: true }), run('one'));
   fs.writeFileSync(ownerScopedUserDataPath('scheduled-run-notifications.json'), '{broken');
   const notifier = f.create();
-  await notifier.notify(schedule({ feishu: true }), run('two'));
+  await Promise.all([notifier.notify(schedule({ feishu: true }), run('two')), notifier.notify(schedule({ feishu: true }), run('two'))]);
   await notifier.notify(schedule({ feishu: true }), run('two'));
   assert.equal(f.sent.length, 2);
   assert.ok(f.warnings.length > 0);
+});
+
+test('a message stopped by a hold before it was recorded can still be sent afterwards', async t => {
+  const f = fixture(t);
+  const notifier = f.create();
+  for (const passing of [0, 1, 2]) {
+    f.sent.length = 0;
+    f.state.checksLeft = passing;
+    await notifier.notify(schedule({ feishu: true }), run(`stopped-${passing}`)).catch(() => undefined);
+    assert.deepEqual(f.sent, [], `stopped after ${passing} checks`);
+    f.state.checksLeft = Infinity;
+    await notifier.notify(schedule({ feishu: true }), run(`stopped-${passing}`));
+    assert.equal(f.sent.length, 1, `sent after a stop at check ${passing}`);
+  }
 });
 
 test('a task already answering in Feishu, a muted task and a repeated quiet failure send no extra Feishu message', async t => {

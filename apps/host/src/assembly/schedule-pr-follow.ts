@@ -10,6 +10,7 @@ import type { ReceiverPorts } from './maintenance-services.js';
 export const PR_FOLLOW_NOTES = [
   'The reader reports every status it sees, whoever asked, so a window polling a pull request also feeds the watcher.',
   'Nothing is remembered before automations can run, so the first status read afterwards is the one compared with the past.',
+  'Watching starts with the scheduler, and again in the same step that ends a hold: anything later leaves a gap in which a new automation looks like an older one.',
   'A hold or an account change resets the watcher together with the cached statuses; what it had deferred is found again by the next comparison.',
 ] as const;
 
@@ -18,7 +19,6 @@ const startComparisonGraceMs = 10_000;
 
 export function createHostPrFollow(ctx: HostAssemblyContext, ports: {
   scheduler: Pick<ReturnType<typeof createHostScheduler>, 'getSchedulerIfInitialized' | 'prFollow' | 'onStarted'>;
-  writable: Pick<Set<() => void>, 'add'>;
   isSessionBusy(sessionId: string): boolean;
   log: PrFollowRuntimePorts['log'];
 }) {
@@ -34,14 +34,15 @@ export function createHostPrFollow(ctx: HostAssemblyContext, ports: {
     canPrecheckBusyPrWatch: (schedule: Schedule) => ports.scheduler.prFollow.canPrecheckBusyPrWatch(schedule),
     statuses: () => statuses,
     scope: async () => JSON.stringify([ctx.github.owner(), ctx.profileHoldGeneration()]),
-    onWritesOpen(listener) { ports.scheduler.onStarted(listener); ports.writable.add(listener); },
     isSessionBusy: ports.isSessionBusy,
     catchUpGraceMs: startComparisonGraceMs,
     log: ports.log,
   });
+  ports.scheduler.onStarted(follow.open);
   watchAssembledPullRequests(ctx, { observe: follow.observe, reset: () => follow.watch.reset() });
   const { refreshSchedulePr, readPrMergedAt, readCachedPrMergedAt } = follow;
   return {
+    writesReopening: follow.open,
     catchUp: follow.catchUp,
     sessionIdle: (sessionId: string) => follow.watch.notifySessionIdle(sessionId),
     schedulerDeps: { refreshSchedulePr, readPrMergedAt, readCachedPrMergedAt } satisfies Partial<SchedulerHostStartDeps>,

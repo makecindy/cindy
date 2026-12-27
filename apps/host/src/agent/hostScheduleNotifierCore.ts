@@ -16,7 +16,7 @@ export const HOST_SCHEDULE_NOTIFIER_NOTES = [
   'Text, mute rules and failure dedup are the desktop ScheduleNotifier; the Host adds the once-per-run claim and the stored outcome.',
   'The Host answers no Feishu reply request for automations, so only a task whose output already goes to Feishu skips the owner message.',
   'WeCom group messages are plain outbound posts, so they need no regional handover: a Host with no window attached still sends them.',
-  'An unreadable ledger does not silence notifications: the in-process claim still limits a run to one message.',
+  'An unreadable ledger does not silence notifications: the in-process claim, taken before the ledger is asked, still limits a run to one message.',
 ] as const;
 
 export interface HostFeishuNotificationPort {
@@ -57,17 +57,21 @@ export function createHostScheduleNotifier(deps: {
   hasUnrecoveredMatchingFailure: NonNullable<ScheduleNotifierDeps['hasUnrecoveredMatchingFailure']>;
   logger: ScheduleNotifierDeps['logger'];
 }): Notifier {
-  const unrecorded = new Set<string>();
+  const claimed = new Set<string>();
   async function once(run: ScheduleRun, channel: RunNotificationChannel, send: () => Promise<unknown>) {
     deps.assertWritable();
     const key = `${channel}:${run.id}`;
-    if (unrecorded.has(key)) return;
+    if (claimed.has(key)) return;
+    claimed.add(key);
+    let unrecorded = false;
     try {
       if (!await claimRunNotification(run.id, channel, deps.assertWritable)) return;
     } catch (error) {
       deps.assertWritable();
-      unrecorded.add(key);
+      unrecorded = true;
       deps.logger.warn?.('scheduled run notification could not be recorded', error);
+    } finally {
+      if (!unrecorded) claimed.delete(key);
     }
     let outcome: RunNotificationOutcome = 'sent';
     try {

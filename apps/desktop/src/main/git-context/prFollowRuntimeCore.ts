@@ -23,7 +23,6 @@ export interface PrFollowRuntimePorts extends Pick<PrFollowWatchDeps, 'isSession
   storage(): Pick<DrizzleScheduleStorage, 'hasSuccessfulPrRunSince' | 'lastSuccessfulMrObservation'> | null;
   statuses(): Pick<PrStatusService, 'getStatuses' | 'cachedStatuses'> | null;
   scope(): Promise<unknown>;
-  onWritesOpen?(listener: () => void): void;
   log: Required<NonNullable<PrFollowWatchDeps['log']>>;
 }
 
@@ -102,7 +101,6 @@ export function createPrFollowRuntime(ports: PrFollowRuntimePorts) {
     },
     log,
   });
-  ports.onWritesOpen?.(() => watch.open());
 
   async function refreshSchedulePr(url: string, schedule?: Schedule): Promise<number | null> {
     const service = ports.statuses();
@@ -135,6 +133,7 @@ export function createPrFollowRuntime(ports: PrFollowRuntimePorts) {
 
   return {
     watch,
+    open: () => watch.open(),
     observe(query: PrStatusQuery, result: PrStatusResult) { if (autoRunAllowed()) watch.observe(query, result); },
     refreshSchedulePr,
     readPrMergedAt: (url: string) => readMergedAt(url, 'getStatuses'),

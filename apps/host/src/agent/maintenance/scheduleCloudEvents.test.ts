@@ -134,10 +134,8 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
     unresolvedCount: status.unresolved, conflicts: false, metadata: { updated_at: `${status.failed}-${status.unresolved}${status.updated}` },
   } as unknown as PrStatusResult));
   const seen = new Map<string, PrStatusResult>();
-  let opened = () => {};
   const follow = createPrFollowRuntime({
     scheduler: () => account.scheduler, storage: () => account.storage, scope: async () => account.owner, catchUpGraceMs: graceMs,
-    onWritesOpen(listener) { opened = listener; },
     statuses: () => ({
       async getStatuses(queries) {
         if (state.offline) throw new Error('fixture GitHub is offline');
@@ -186,7 +184,7 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
   return {
     cloud, fires, skipped, state, status, maintenance, follow, create, existing,
     account: () => account,
-    start() { opened(); started!(); },
+    start() { follow.open(); started!(); },
     waiting: () => (follow.watch as unknown as { pending: Map<string, unknown> }).pending,
     connected: () => until(() => cloud.live().length === 1, 'the cloud connection'),
     healthy: () => until(() => maintenance.githubEventsHealthy(PR), 'pull request delivery'),
@@ -196,7 +194,8 @@ async function fixture(t: TestContext, { graceMs = 30 } = {}) {
       follow.watch.reset();
       await maintenance.retire();
     },
-    async release() { state.held = false; opened(); started!(); },
+    reopen() { follow.open(); state.held = false; },
+    async release() { this.reopen(); started!(); },
     async switchOwner(owner: string) {
       state.held = true;
       follow.watch.reset();
@@ -509,6 +508,24 @@ test('an automation made on the desktop while the Host was held is compared once
   await f.follow.refreshSchedulePr(PR);
   await quiet();
   assert.deepEqual(f.fires.map(fire => fire.scheduleId), [ci.id], `${fresh.id} follows only later changes`);
+});
+
+test('an automation made as soon as a hold ends is not run for what the pull request already showed', deadline, async t => {
+  const f = await fixture(t);
+  await f.create({ webhookTrigger: {} });
+  f.start();
+  await f.connected();
+  await f.hold();
+  const older = await f.create({ prTrigger: { url: PR, change: 'ci' } });
+  f.status.failed = 1;
+  await new Promise(resolve => setTimeout(resolve, 5));
+  f.reopen();
+  await f.create({ prTrigger: { url: PR, change: 'ci' }, name: 'Made while the rest resumes' });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  await f.maintenance.retire();
+  await until(() => f.fires.length > 0, 'the comparison after the hold');
+  await quiet();
+  assert.deepEqual(f.fires.map(fire => fire.scheduleId), [older.id]);
 });
 
 test('a pull request that cannot be read at start is compared the next time it is read', deadline, async t => {
