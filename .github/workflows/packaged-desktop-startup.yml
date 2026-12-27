@@ -38,7 +38,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.targets || '["ubuntu-latest", "macos-26-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     concurrency:
       group: packaged-startup-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.os }}
       cancel-in-progress: true
@@ -85,6 +85,8 @@ jobs:
           NODE_ENV: production
           NODE_OPTIONS: ${{ runner.os == 'macOS' && '--max-old-space-size=10240' || '--max-old-space-size=12288' }}
           CINDY_FORGE_CI_ARTIFACT: '1'
+          # 与正式打包一样把 macOS 签名留到打包之后；x64 的 Electron 没有自带签名，单独补签主程序会失败。
+          CINDY_FORGE_DEFER_MAC_SIGNING: '1'
         run: pnpm --filter desktop package
 
       - name: Open the database with the packaged app
