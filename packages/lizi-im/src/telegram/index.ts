@@ -1193,10 +1193,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async sendCompleteCommand(
     target: { chat_id: string; message_thread_id?: number },
     spec: InteractiveCardSpec,
-  ): Promise<(() => void) | undefined> {
-    const complete = buildCompleteCommand(spec);
-    if (!complete) return undefined;
+  ): Promise<() => void> {
     const assertLive = this.captureOutboundGuard();
+    const complete = buildCompleteCommand(spec);
+    if (!complete) return assertLive;
     let sent: TgMessage;
     if ('html' in complete) {
       sent = await this.callSend<TgMessage>('sendMessage', {

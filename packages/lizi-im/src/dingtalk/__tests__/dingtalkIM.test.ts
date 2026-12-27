@@ -1599,6 +1599,19 @@ describe("DingTalkIM rich output", () => {
       } finally { await im.dispose(); }
     });
 
+    it("完整命令发出后所属用户换了, 就不再发卡片", async () => {
+      const api = richApi({ send: () => {
+        im.presetOwnerUserId("owner-2");
+        return null;
+      } });
+      const im = await setup(api);
+      try {
+        await expect(im.sendInteractiveCard("g/cid-1", cardSpec("x".repeat(1500)), { deliverToOwnerDm: true })).rejects.toThrow();
+        expect(api.sent()).toHaveLength(1);
+        expect(api.cards("instances/createAndDeliver")).toEqual([]);
+      } finally { await im.dispose(); }
+    });
+
     it.each(["rm -rf **/dist/** `date`", "cat <<E\n```\n**a** `b`\n```\nE"])("卡片和处理后的卡片都原样显示命令 %#", async (command) => {
       const api = richApi();
       const im = await setup(api);

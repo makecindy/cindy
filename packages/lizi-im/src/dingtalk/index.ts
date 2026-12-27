@@ -834,8 +834,9 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     { title, verbatim }: InteractiveCardSpec,
   ): Promise<void> {
     if (!verbatim || verbatim.full === verbatim.text) return;
+    const ownerUserId = this.ownerUserId;
     const assertDelivery = () => {
-      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+      if (this.api !== api || this.ownerUserId !== ownerUserId) throw new Error("DINGTALK_NOT_CONNECTED");
     };
     const text = [title?.trim(), verbatim.full].filter(Boolean).join("\n\n");
     if (text.length <= OUTBOUND_CHUNK_SIZE) {

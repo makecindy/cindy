@@ -949,6 +949,20 @@ describe('TelegramIM', () => {
       expect(sends()).toHaveLength(1);
     });
 
+    it.each([
+      ['g/-100200/77', { deliverToOwnerDm: true }],
+      [OWNER_ID, undefined],
+    ])('准备发卡片时所属用户换了, 就不再发给原来的用户 %#', async (lane, opts) => {
+      await connectQuietly();
+      const sending = im.sendInteractiveCard(lane, {
+        ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+      }, opts);
+      const rebound = im.setConfig({ ownerUserId: '200' });
+      await expect(sending).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
+      await rebound;
+      expect(sends().filter((c) => c.params.reply_markup)).toEqual([]);
+    });
+
     it('字符转义后卡片放不下时也发完整命令', async () => {
       await connectQuietly();
       const command = '&'.repeat(800);

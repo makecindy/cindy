@@ -1356,7 +1356,9 @@ async function sendCardWithCompleteCommand(
   spec: InteractiveCardSpec,
 ): Promise<{ messageId: string }> {
   if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
+    const owner = ownerGuard.firstAllowed();
     await sendCompleteCommand(target, spec, spec.verbatim.full);
+    if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
   }
   return createMessage(target, 'interactive', JSON.stringify(buildInteractiveCardV1(spec)));
 }

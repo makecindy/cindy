@@ -606,6 +606,19 @@ describe('feishu outbound lane routing', () => {
       expect(larkMocks.create).not.toHaveBeenCalled();
     });
 
+    it('完整命令发出后所属用户换了, 就不再发卡片', async () => {
+      const { firstAllowed } = await import('../ownerGuard.js');
+      const owner = vi.mocked(firstAllowed);
+      larkMocks.create.mockImplementationOnce(async () => {
+        owner.mockReturnValue('ou_other');
+        return { data: { message_id: 'om_full' } };
+      });
+      try {
+        await expect(outbound.sendInteractive('g/oc_g', cardSpec('x'.repeat(1500)), { deliverToOwnerDm: true })).rejects.toThrow();
+        expect(larkMocks.create).toHaveBeenCalledTimes(1);
+      } finally { owner.mockReturnValue('ou_owner'); }
+    });
+
     it('命令能完整显示时只发卡片', async () => {
       await outbound.sendInteractive('ou_owner', {
         ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
