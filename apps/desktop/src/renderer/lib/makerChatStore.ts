@@ -4752,6 +4752,28 @@ function getOrCreateState(sessionId: string): SessionChatState {
   return state;
 }
 
+function transientBannerErrorPatch(message: string): Partial<SessionChatState> {
+  return {
+    error: message,
+    usageLimitRecovery: null,
+    errorSourceProviderId: undefined,
+    errorReason: null,
+    actionRequired: undefined,
+    reconnectHandoff: undefined,
+    toolLoop: null,
+    outputLimit: null,
+    recoverableError: null,
+    hiddenFailure: undefined,
+    projectedFailureId: undefined,
+    errorRetryText: null,
+    errorPersistId: null,
+    errorInstanceId: undefined,
+    hostErrorTailRecoveryId: undefined,
+    usageLimitWait: null,
+    networkRecoveryWait: null,
+  };
+}
+
 function setState(
   sessionId: string,
   updater: (prev: SessionChatState) => SessionChatState,
@@ -4769,11 +4791,36 @@ function setState(
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
   }
-  if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
-    next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
-  }
-  if (!next.error && next.errorSourceProviderId) {
-    next = { ...next, errorSourceProviderId: undefined };
+  if (!next.error) {
+    if (
+      next.errorInstanceId !== undefined ||
+      next.hostErrorTailRecoveryId !== undefined ||
+      next.errorSourceProviderId !== undefined ||
+      next.actionRequired !== undefined ||
+      next.reconnectHandoff !== undefined ||
+      next.toolLoop !== null ||
+      next.outputLimit !== null ||
+      next.errorPersistId !== null
+    ) {
+      next = {
+        ...next,
+        errorInstanceId: undefined,
+        hostErrorTailRecoveryId: undefined,
+        errorSourceProviderId: undefined,
+        actionRequired: undefined,
+        reconnectHandoff: undefined,
+        toolLoop: null,
+        outputLimit: null,
+        errorPersistId: null,
+      };
+    }
+    if (!next.recoverableError && (next.errorReason !== null || next.usageLimitRecovery !== null)) {
+      next = {
+        ...next,
+        errorReason: null,
+        usageLimitRecovery: null,
+      };
+    }
   }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
@@ -7307,7 +7354,9 @@ export function handleStreamEvent(
             ? null
             : typeof event.persistId === 'string' && event.persistId
                 ? event.persistId
-                : state.errorPersistId,
+                : state.error && liveErrorTextMatchesRow(state.error, errMsg, reason)
+                  ? state.errorPersistId
+                  : null,
         isStreaming: false,
         activeTurnRetryText: null,
         continuationTurnClientId: null,
@@ -12858,16 +12907,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
       (message) => !(message.clientId === clientId && message.isPendingPersist),
     ),
     ...(error !== undefined
-      ? {
-          error: remoteErrorMessageForBanner(error),
-          usageLimitRecovery: null,
-          errorReason: null,
-          reconnectHandoff: undefined,
-          toolLoop: null,
-          outputLimit: null,
-          recoverableError: null,
-          errorRetryText: null,
-        }
+      ? transientBannerErrorPatch(remoteErrorMessageForBanner(error))
       : {}),
   }));
 }
@@ -16603,13 +16643,7 @@ async function sendMessageCore(
       }
       setState(sessionId, (s) => ({
         ...s,
-        ...(!imageUnsupported && {
-          error: remoteErrorMessageForBanner(err),
-          usageLimitRecovery: null,
-          errorReason: null,
-          recoverableError: null,
-          errorRetryText: null,
-        }),
+        ...(!imageUnsupported && transientBannerErrorPatch(remoteErrorMessageForBanner(err))),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
@@ -16660,10 +16694,7 @@ function compactSession(
         const message = remoteErrorMessageForBanner(err);
         setState(sessionId, (s) => ({
           ...s,
-          error: message,
-          usageLimitRecovery: null,
-          recoverableError: null,
-          errorRetryText: null,
+          ...transientBannerErrorPatch(message),
         }));
         return false;
       })
@@ -16998,10 +17029,7 @@ async function steerMessageCore(
       if (imageUnsupported) return false;
       setState(sessionId, (s) => ({
         ...s,
-        error: remoteErrorMessageForBanner(err),
-        usageLimitRecovery: null,
-        recoverableError: null,
-        errorRetryText: null,
+        ...transientBannerErrorPatch(remoteErrorMessageForBanner(err)),
       }));
       return false;
     });
@@ -17137,10 +17165,7 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
           );
           setState(sessionId, (s) => ({
             ...s,
-            error: message,
-            usageLimitRecovery: null,
-            recoverableError: null,
-            errorRetryText: null,
+            ...transientBannerErrorPatch(message),
           }));
           return false;
         });
@@ -17295,11 +17320,19 @@ function matchesRetriedInput(
 }
 
 function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<boolean> {
+  const dataOwner = getDataOwnerGeneration();
   setState(sessionId, (s) =>
     s.disposedErrorPersistId === clientId ? s : { ...s, disposedErrorPersistId: clientId },
   );
+  const incarnation = sessionIncarnations.get(sessionId);
   return dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
-    if (!persisted && sessions.get(sessionId)?.disposedErrorPersistId === clientId) {
+    if (
+      !persisted &&
+      isDataOwnerGenerationCurrent(dataOwner) &&
+      sessions.has(sessionId) &&
+      sessionIncarnations.get(sessionId) === incarnation &&
+      sessions.get(sessionId)?.disposedErrorPersistId === clientId
+    ) {
       setState(sessionId, (s) =>
         s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
       );
@@ -17359,8 +17392,11 @@ function disposedIntentCoversLiveError(sessionId: string, state: SessionChatStat
 function claimDisposedLiveErrorRow(sessionId: string, persistId: string): void {
   const intent = _disposedLiveErrorIntents.get(sessionId);
   if (!intent) return;
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
   void listMessagesFor(sessionId)
     .then((rows) => {
+      if (!isDataOwnerGenerationCurrent(dataOwner) || sessionIncarnations.get(sessionId) !== incarnation) return;
       if (_disposedLiveErrorIntents.get(sessionId) !== intent) return;
       const row = rows.find((m) => m.clientId === persistId);
       const mapped = row ? mapServerMessages([row])[0] : undefined;
@@ -17557,20 +17593,34 @@ function continueAfterSilentStop(sessionId: string): void {
 
 function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<boolean> {
   if (!sessionId || !clientId) return Promise.resolve(false);
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
   const setDismissed = (dismissed: boolean): void => {
-    setState(sessionId, (s) => ({
-      ...s,
-      messages: s.messages.map((m) =>
-        m.clientId === clientId && m.role === 'error' ? { ...m, errorDismissed: dismissed } : m,
-      ),
-    }));
+    if (!sessions.has(sessionId)) return;
+    setState(sessionId, (s) => {
+      let changed = false;
+      const nextMessages = s.messages.map((m) => {
+        if (m.clientId === clientId && m.role === 'error' && m.errorDismissed !== dismissed) {
+          changed = true;
+          return { ...m, errorDismissed: dismissed };
+        }
+        return m;
+      });
+      return changed ? { ...s, messages: nextMessages } : s;
+    });
   };
   setDismissed(true);
   return dismissErrorMessageFor(sessionId, clientId).then(
     () => true,
     (err: unknown) => {
       log.warn('persist error dismiss failed, rolling back optimistic dismiss:', err);
-      setDismissed(false);
+      if (
+        isDataOwnerGenerationCurrent(dataOwner) &&
+        sessions.has(sessionId) &&
+        sessionIncarnations.get(sessionId) === incarnation
+      ) {
+        setDismissed(false);
+      }
       return false;
     },
   );
@@ -17731,6 +17781,9 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
   }
 
   _lastViewedAt.delete(sessionId);
+  _pendingErrorClearOnLeave.delete(sessionId);
+  _deferredTurnErrorPersist.delete(sessionId);
+  _staleDeferredErrorPersistIds.delete(sessionId);
   discardPendingTextDelta(sessionId);
   const closePromise = clearOperation.api
     .closeSession(sessionId, { preserveWorkspace: true })
@@ -17767,12 +17820,21 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       error: null,
       usageLimitRecovery: null,
       errorReason: null,
+      actionRequired: undefined,
       reconnectHandoff: undefined,
       toolLoop: null,
       outputLimit: null,
       recoverableError: null,
+      hiddenFailure: undefined,
+      projectedFailureId: undefined,
       activeTurnRetryText: null,
       errorRetryText: null,
+      errorPersistId: null,
+      disposedErrorPersistId: null,
+      inputRecovery: null,
+      usageLimitWait: null,
+      networkRecoveryWait: null,
+      credentialSwitchWait: null,
       ...permissionCards([]),
       pendingAppPermissions: [],
       pendingAskUser: null,

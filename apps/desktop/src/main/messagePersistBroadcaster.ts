@@ -825,6 +825,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): void {
     const ownerScope = captureOwnerScope();
     const label = `turn_error:${sessionId}:${persistId}`;
+    createTurnErrorWaiter(sessionId, persistId);
     writeChain = writeChain
       .then(async () => {
         try {
