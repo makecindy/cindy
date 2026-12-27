@@ -247,6 +247,42 @@ describe('contextBreakdownCore typed inline binary media fields', () => {
     expect(result.topItems[0]?.preview).not.toContain('RRRR');
   });
 
+  it.each([
+    ['file', true],
+    ['input_file', true],
+    ['file', false],
+  ] as const)('keeps file metadata without counting or previewing %s file_data (nested=%s)', (type, nested) => {
+    const content = (file_data: string) => {
+      const file = { file_data, filename: 'a.pdf', file_url: 'https://example.test/a.pdf' };
+      return JSON.stringify([nested ? { type, file } : { type, ...file }]);
+    };
+    const { result, toolsTokens } = breakdown(content('V'.repeat(4000)));
+    expect.soft(toolsTokens).toBe(breakdown(content('')).toolsTokens);
+    expect.soft(result.topItems[0]?.preview).not.toContain('VVVV');
+    expect(result.topItems[0]?.preview).toContain('a.pdf');
+  });
+
+  it.each(['image_url', 'input_image', 'input_audio'])('already excludes nested %s payloads', (type) => {
+    const content = (data: string) => JSON.stringify([
+      type === 'input_audio'
+        ? { type, input_audio: { data, format: 'wav' } }
+        : { type, image_url: { url: data && 'data:image/png;base64,' + data, detail: 'high' } },
+    ]);
+    const { result, toolsTokens } = breakdown(content('W'.repeat(4000)));
+    expect(toolsTokens).toBe(breakdown(content('')).toolsTokens);
+    expect(result.topItems[0]?.preview).not.toContain('WWWW');
+    expect(result.topItems[0]?.preview).toContain(type === 'input_audio' ? 'wav' : 'high');
+  });
+
+  it.each([
+    { file: { file_data: 'ordinary' } },
+    { type: 'file', metadata: { file_data: 'ordinary' } },
+    { type: 'file', file: { file_data: { label: 'ordinary' } } },
+  ])('keeps ordinary fields outside string file payloads (%#)', (record) => {
+    const { result } = breakdown(JSON.stringify([record]));
+    expect(result.topItems[0]?.preview).toContain('ordinary');
+  });
+
   it('excludes an image_generation_call result payload from text tokens', () => {
     const { result, toolsTokens } = breakdown(
       JSON.stringify([

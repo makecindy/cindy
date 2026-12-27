@@ -51,7 +51,7 @@ const MEDIA_BLOCK_TYPES = new Set([
 
 const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
 
-function stripMediaBlockData(value: unknown, insideMediaBlock = false): unknown {
+function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false): unknown {
   if (typeof value === 'string') return value.startsWith('data:') ? '' : value;
   if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock));
   if (!value || typeof value !== 'object') return value;
@@ -61,6 +61,7 @@ function stripMediaBlockData(value: unknown, insideMediaBlock = false): unknown 
   const sanitized: Record<string, unknown> = {};
   const isTextRecord = record.type === 'text';
   const isResourceRecord = record.type === 'resource';
+  const isFileRecord = record.type === 'file' || record.type === 'input_file';
   for (const [key, entry] of Object.entries(record)) {
     const isMediaDataField = inMediaBlock && !isTextRecord && MEDIA_DATA_FIELDS.has(key);
     if (isMediaDataField && typeof entry === 'string') {
@@ -85,13 +86,17 @@ function stripMediaBlockData(value: unknown, insideMediaBlock = false): unknown 
       continue;
     }
     if (
-      (record.type === 'input_file' && key === 'file_data') ||
+      ((isFileRecord || nestedFile) && key === 'file_data') ||
       (record.type === 'image_generation_call' && key === 'result')
     ) {
       sanitized[key] = typeof entry === 'string' ? '' : stripMediaBlockData(entry, inMediaBlock);
       continue;
     }
-    sanitized[key] = stripMediaBlockData(entry, isMediaDataField ? false : inMediaBlock);
+    sanitized[key] = stripMediaBlockData(
+      entry,
+      isMediaDataField ? false : inMediaBlock,
+      isFileRecord && key === 'file',
+    );
   }
   return sanitized;
 }
