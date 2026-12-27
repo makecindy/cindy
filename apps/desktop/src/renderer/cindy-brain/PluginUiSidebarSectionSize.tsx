@@ -1,17 +1,20 @@
 import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
-export type SetSectionBudget = (key: string, budget?: number) => void;
+type SectionBudget = { extent: number; requested: number };
+export type SetSectionBudget = (key: string, budget?: SectionBudget) => void;
 const AUTOMATIC_MAX_HEIGHT = '45%';
 const MIN_SECTION_HEIGHT = 80;
-const SECTION_CHROME = 32 + 12 + 8;
+const SECTION_HEADER = 32 + 12;
+const LIST_PADDING = 8;
 
 export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | undefined, owner: string | null) {
   const list = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState(0);
-  const [budgets, setBudgets] = useState(() => new Map<string, number>());
+  const [budgets, setBudgets] = useState(() => new Map<string, SectionBudget>());
   const setSectionBudget = useCallback<SetSectionBudget>((key, budget) => {
     setBudgets(current => {
-      if (current.get(key) === budget) return current;
+      const previous = current.get(key);
+      if (previous?.extent === budget?.extent && previous?.requested === budget?.requested) return current;
       const next = new Map(current);
       if (budget === undefined) next.delete(key);
       else next.set(key, budget);
@@ -34,9 +37,14 @@ export function useSidebarSpace(upperRef: RefObject<HTMLDivElement | null> | und
     return () => observer.disconnect();
   }, [upperRef, owner]);
   const limit = Math.floor(available * 0.8);
-  const requestedHeight = Math.max(MIN_SECTION_HEIGHT + SECTION_CHROME, ...budgets.values());
+  let manualExtent = LIST_PADDING;
+  let requestedHeight = 0;
+  for (const budget of budgets.values()) {
+    manualExtent += budget.extent;
+    requestedHeight = Math.max(requestedHeight, budget.requested);
+  }
   const maxHeight = budgets.size && available
-    ? `${Math.min(limit, requestedHeight)}px`
+    ? `${Math.min(limit, Math.max(requestedHeight, Math.ceil(manualExtent)))}px`
     : AUTOMATIC_MAX_HEIGHT;
   return { list, available, limit, maxHeight, setSectionBudget };
 }
@@ -83,7 +91,7 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     setReservedHeight(undefined);
     cancel();
   }, [key, cancel]);
-  const maximum = Math.max(1, limit - SECTION_CHROME);
+  const maximum = Math.max(1, limit - SECTION_HEADER - LIST_PADDING);
   const minimum = Math.min(MIN_SECTION_HEIGHT, maximum);
   const clamp = (value: number) => Math.max(minimum, Math.min(maximum, Math.round(value)));
   const height = available ? preview ?? (ratio === undefined ? undefined : clamp(available * ratio)) : undefined;
@@ -98,21 +106,23 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     }
   };
   const remainder = drag.current?.reservedHeight ?? reservedHeight;
-  const budget = height === undefined || remainder === undefined ? limit : Math.round(height + remainder + chromeHeight);
+  const extent = height === undefined ? undefined : height + chromeHeight + SECTION_HEADER;
+  const requested = height === undefined || remainder === undefined ? limit : Math.round(height + remainder + chromeHeight);
   useLayoutEffect(() => {
-    if (!active || !viewViewport || autoHeight || !setSectionBudget) return;
-    setSectionBudget(key, budget);
+    if (!active || !viewViewport || extent === undefined || !setSectionBudget) return;
+    setSectionBudget(key, { extent, requested });
     return () => setSectionBudget(key);
-  }, [active, autoHeight, budget, key, setSectionBudget, viewViewport]);
+  }, [active, extent, requested, key, setSectionBudget, viewViewport]);
   useLayoutEffect(() => {
     if (!active || !viewViewport) {
       cancel();
       return;
     }
     const viewport = viewportRef?.current;
+    const measureVisible = () => setMeasured(visibleBodyHeight(viewViewport, viewport));
     const measure = () => {
       setChromeHeight(cardChromeHeight(viewViewport));
-      if (autoHeight) setMeasured(visibleBodyHeight(viewViewport, viewport));
+      if (autoHeight) measureVisible();
     };
     measure();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
@@ -120,11 +130,11 @@ export function useSidebarSectionSize(key: string, available: number, limit: num
     if (viewViewport.parentElement) observer?.observe(viewViewport.parentElement);
     if (autoHeight && viewport) {
       observer?.observe(viewport);
-      viewport.addEventListener('scroll', measure, { passive: true });
+      viewport.addEventListener('scroll', measureVisible, { passive: true });
     }
     return () => {
       observer?.disconnect();
-      viewport?.removeEventListener('scroll', measure);
+      viewport?.removeEventListener('scroll', measureVisible);
     };
   }, [active, autoHeight, key, viewViewport, viewportRef, cancel]);
 

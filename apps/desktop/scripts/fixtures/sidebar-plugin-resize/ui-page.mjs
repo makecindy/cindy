@@ -168,6 +168,25 @@ export default {
       await expectHeight(140);
       assert.equal(Math.round(await list()), Math.round(automatic + 8));
       await ui.capture('multiple-sections');
+
+      await separator.press('Enter');
+      await page.setViewportSize({ width: 900, height: 900 });
+      await page.waitForFunction(() => document.querySelector('[role="separator"][aria-label="Weekly plan"]')?.getAttribute('aria-valuemax') === '74');
+      await separator.press('ArrowDown');
+      await page.getByRole('separator', { name: 'Plan details' }).press('ArrowDown');
+      const heightOf = async element => Math.round((await element.boundingBox()).height);
+      const first = await heightOf(pageEl);
+      const second = await heightOf(details);
+      assert.equal(first, 124);
+      assert.equal(second, 169);
+      await page.setViewportSize({ width: 900, height: 1100 });
+      await page.waitForFunction(() => document.querySelector('[data-plugin-page="summary"]').getBoundingClientRect().height > 124);
+      assert.ok(await heightOf(details) > second);
+      const listGeometry = await separator.evaluate(el => {
+        const viewport = el.parentElement.parentElement;
+        return { height: viewport.clientHeight, content: viewport.scrollHeight };
+      });
+      assert.equal(listGeometry.height, listGeometry.content);
       return;
     }
     if (ui.case === 'clipped' || ui.case === 'approval') {
