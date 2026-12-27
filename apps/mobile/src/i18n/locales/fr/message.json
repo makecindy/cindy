@@ -445,6 +445,8 @@
     "steerUnsupportedNotice": "Ce moteur ne permet pas de réorienter. Les messages en attente seront envoyés à la fin du tour en cours.",
     "moveUp": "Avancer",
     "moveDown": "Reculer",
+    "editResend": "Modifier et renvoyer",
+    "finishDraft": "Envoyez ou effacez le brouillon en cours avant de modifier le message non envoyé.",
     "cancelSend": "Annuler l'envoi",
     "hold": "Mettre en pause l’envoi",
     "releaseHold": "Reprendre l’envoi",

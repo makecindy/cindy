@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "이 엔진은 끼어들기를 지원하지 않습니다. 대기 중인 메시지는 현재 턴이 끝난 후 전송됩니다.",
     "moveUp": "한 칸 앞으로",
     "moveDown": "한 칸 뒤로",
+    "editResend": "수정 후 다시 보내기",
+    "finishDraft": "전송되지 않은 메시지를 수정하려면 현재 초안을 먼저 보내거나 지워 주세요.",
     "cancelSend": "전송 취소",
     "hold": "전송 일시 정지",
     "releaseHold": "전송 다시 시작",

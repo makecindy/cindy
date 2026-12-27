@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "Mesin ini tidak mendukung penyelaan. Pesan dalam antrean dikirim setelah giliran saat ini.",
     "moveUp": "Maju satu posisi",
     "moveDown": "Mundur satu posisi",
+    "editResend": "Edit dan kirim ulang",
+    "finishDraft": "Kirim atau hapus draf saat ini sebelum mengedit pesan yang belum terkirim.",
     "cancelSend": "Batalkan kirim",
     "hold": "Jeda pengiriman",
     "releaseHold": "Lanjutkan pengiriman",

@@ -25,6 +25,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/chat/chatOutbox.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
@@ -47,8 +50,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: cfb40cef66fe448e66bda6771ae37cf67cae66d8
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -120,6 +123,12 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 点文件右侧的分享按钮可单独保存或转发。要一起保存，点**全部分享 / 保存**，等下载完成后，在系统菜单里选择保存位置或目标应用。如果按钮标有 **ZIP**，收到的是压缩包，解压后可取得每份原件。
 
 如果下载失败，确认运行任务的电脑在线且原文件还在，再点分享按钮重试。伙伴对话里已同步到云端的附件，在电脑离线时也可以打开。
+
+## 修改未发出的群聊消息
+
+在 iPhone 或 Android 手机上，如果未发出的消息下方有 **编辑后重发**，点它可把消息放回输入框。检查正文、话题标题、附件、引用和 @ 的成员，修改后再点发送。如果输入框里已有草稿，先发送或清空这份草稿，再回来编辑。
+
+点输入框上方的 **取消** 可退出编辑，原来的失败消息仍会保留。消息下方的 **取消发送** 会移除这条消息。如果只看到 **重试**，可以按原内容重试。
 
 ## 在手机上保存群聊附件
 

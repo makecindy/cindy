@@ -1516,6 +1516,32 @@ it.each(['refresh', 'read-event', 'reconnect'] as const)('refreshes personal rea
   }
   expect(unread()).toBe(false);
 });
+it('retains a refused draft until the replacement is durable and rejects stale edits without an extra post', async () => {
+  const storage = (await import('@react-native-async-storage/async-storage')).default;
+  showChat = true;
+  await render();
+  const target = '00000000-0000-4000-8000-000000000003';
+  const draft = { text: '@Ann hello ', tracked: [{ botId: target, start: 0, label: 'Ann' }] };
+  await act(async () => {
+    await send({ text: '@Ann hello', clientId: 'old', mentions: { all: false, botIds: [target] }, draft });
+  });
+  const original = mobileDurableOutbox.getSnapshot()[0]!;
+  expect(original).toMatchObject({ state: 'failed', error: 'MENTION_UNAVAILABLE', chat: { draft }, enqueueStarted: false });
+  const edited = { clientId: 'edited', text: 'hello', mentions: { all: false, botIds: [] }, replaces: original };
+  await act(async () => {
+    vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('disk full'));
+    await expect(chat.act('send', edited)).rejects.toThrow('disk full');
+    expect(mobileDurableOutbox.getSnapshot()).toEqual([original]);
+    await Promise.all([
+      send(edited),
+      expect(chat.act('send', { ...edited, clientId: 'duplicate' })).rejects.toThrow('OUTBOX_STALE_WRITE'),
+    ]);
+  });
+  expect(mobileDurableOutbox.getSnapshot().some(row => row.item.clientId === 'old')).toBe(false);
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/messages') && options.method === 'POST');
+  expect(posts.map(([, options]) => options.body)).toEqual([{ operationId: 'edited', content: [{ type: 'text', text: 'hello' }], mentions: [] }]);
+});
+
 it('resolves everyone using authorized members at send time instead of the displayed snapshot', async () => {
   const joined = '00000000-0000-4000-8000-000000000003';
   const invited = '00000000-0000-4000-8000-000000000004';

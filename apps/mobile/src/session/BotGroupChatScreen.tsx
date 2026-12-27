@@ -23,7 +23,7 @@ import { BotGroupTopicImageShare } from './BotGroupTopicImageShare';
 import { ShareMessageCheckbox } from './ShareMessageCheckbox';
 import { ShareSelectAllButton } from './ShareSelectAllButton';
 import { shareSelectionStore, useShareSelectionActive, useShareSelectionRevision } from './shareSelectionStore';
-import { pendingChatMessage } from '@/chat/chatOutbox';
+import { canEditFailedChat, pendingChatMessage } from '@/chat/chatOutbox';
 import { useDelayedConnectionNotice } from '@/components/ConnectionNoticeOverlay';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import type { DurableOutboxRecord } from './durableOutbox';
@@ -331,6 +331,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     catchupOwner.current = catchupScope;
   }, [focused, catchupScope]);
 
+  const [editingFailed, setEditingFailed] = useState<DurableOutboxRecord | null>(null);
   const [replyTo, setReplyTo] = useState<BotGroupQuoteView | null>(null);
   const [imageShareBusy, setImageShareBusy] = useState(false);
   const [olderError, setOlderError] = useState(false);
@@ -554,6 +555,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   );
   const previewVisibility = start !== null ? readingPreviewVisibility : latestPreviewVisibility;
   const viewportOwner = `${user?.id ?? ''}:${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? 'main'}`;
+  useLayoutEffect(() => {
+    setEditingFailed(null);
+    setReplyTo(null);
+  }, [viewportOwner]);
   const mentionScope = JSON.stringify([user?.id, accountGeneration, deviceId, groupId]);
   const dismissedMentions = useSyncExternalStore(mobileMentionDismissals.subscribe, () => mobileMentionDismissals.get(mentionScope));
   const freshMentions = mask.mentions.filter(mention => !dismissedMentions.has(mention.messageId));
@@ -1366,6 +1371,16 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const pendingAction = useCallback((id: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     void chat.pendingAction?.(id, action).catch(error => report(error, 'groupChat.composer.sendFailed'));
   }, [chat.pendingAction, report]);
+  const editFailed = useCallback((row: DurableOutboxRecord) => {
+    if (!row.chat || !chat.pending.includes(row) || !canEditFailedChat(row)) return;
+    if (!composerRef.current?.editFailed(row)) {
+      presentNativeInformationalAlert(t('message.queue.finishDraft'));
+      return;
+    }
+    setEditingFailed(row);
+    const quote = row.chat.quote ?? row.chat.input.quote;
+    setReplyTo(quote ? { authorName: '', authorKind: 'user', excerpt: '', attachmentCount: 0, attachmentName: null, sequence: null, ...quote } : null);
+  }, [chat.pending, t]);
   const updateDraftQuote = useCallback((quote: BotGroupQuoteView | null) => {
     setReplyTo(quote);
   }, []);
@@ -1558,7 +1573,10 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(!threadRootId && input.title ? { title: input.title } : {}),
         mentions: input.mentions,
         clientId: input.clientId,
+        ...(input.replaces ? { replaces: input.replaces } : {}),
+        ...(input.draft ? { draft: input.draft } : {}),
         ...(quote ? { quote: threadRootId && chat.server ? quote : { messageId: quote.messageId } } : {}),
+        ...(quote && !threadRootId && chat.server && !direct ? { draftQuote: quote } : {}),
         ...(threadRootId && !topicMode && input.alsoSendToMain ? { alsoSendToMain: true } : {}),
         ...(input.division ? { division: true } : {}),
         ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
@@ -1567,6 +1585,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         ...(input.onUploadsCommitted ? { onUploadsCommitted: input.onUploadsCommitted } : {}),
       });
       if (viewportIntent.current === intent) followSentMessageRef.current(waitingForRead);
+      if (input.replaces) setEditingFailed(null);
       if (quote) setReplyTo(current => current === quote ? null : current);
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
@@ -2040,6 +2059,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       retainMentionId: personalLocate.current === jumpTarget ? jumpTarget : highlightIsMention ? highlightId : undefined,
       onLocateMessage: locateMessage,
       onPendingAction: pendingAction,
+      onEditFailed: chat.server && !direct && composerEditable && focused && foreground && !imageSelectionActive ? editFailed : undefined,
+      editingFailed,
       onReply: groupExecutionAvailable && !rootLocked && (threadRootId ? !direct && !rootDeleted : !topicMode) && (chat.server || group.serverBacked) && !group.archived && !group.dissolvedAt ? reply : undefined,
       resolveMedia,
       resolveServerMedia: chat.media,
@@ -2212,6 +2233,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         {row.chat!.shareToMain!.state === 'unavailable' || row.suspended ? <MainWindowActionButton density="compact" action={{ label: t('groupChat.thread.dismiss'), onPress: () => { void chat.pendingAction?.(row.item.clientId, 'dismiss-share').catch(error => report(error, 'groupChat.thread.shareFailed')); } }} /> : null}
       </View>)}
       </ScrollView> : null}
+      {!imageSelectionActive && editingFailed ? <View style={styles.replyDraft}>
+        <Text style={[styles.replyDraftBody, styles.pendingText]}>{t('message.queue.editingInComposer')}</Text>
+        <MainWindowActionButton density="compact" action={{ label: t('devices.common.cancel'), testID: 'botGroup.cancelEdit', onPress: () => {
+          if (!composerRef.current?.cancelEdit()) return;
+          setEditingFailed(null);
+          setReplyTo(null);
+        } }} />
+      </View> : null}
       {!imageSelectionActive && replyTo ? <View style={styles.replyDraft}>
         <View style={styles.replyDraftBody}><BotGroupQuote surface="inline" display={resolveBotGroupQuote(replyTo, group.messages.map(mobileGroupQuoteSource), threadRootId)} onPress={() => locateMessage(replyTo.messageId)} /></View>
         <Pressable accessibilityRole="button" accessibilityLabel={t('message.quote.remove')}
@@ -2659,12 +2688,14 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
-  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
+  onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onEditFailed, editingFailed, onOpenDiagram, onChooseComputer, active = true,
   onOpenTopic, onRevealShare, onShare, onRenameTopic, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
   pending?: readonly DurableOutboxRecord[];
+  onEditFailed?: (row: DurableOutboxRecord) => void;
+  editingFailed?: DurableOutboxRecord | null;
   onPendingAction?: (id: string, action: 'retry' | 'cancel' | 'dismiss-share') => void;
   deviceId: string;
   online: boolean;
@@ -2896,6 +2927,11 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
       const stepStartedAt = stepSpeakers.length === 1 ? stepSpeakers[0].startedAt : undefined;
       const runningSince = stepStartedAt !== undefined && Number.isFinite(stepStartedAt) && stepStartedAt > 0 ? stepStartedAt : null;
       const queued = pendingById.get(message.id);
+      const editableFailure = queued && canEditFailedChat(queued);
+      const offerEdit = editableFailure && onEditFailed && !editingFailed
+        && (!queued.chat?.input.title || group.chatMode === 'topic')
+        && (!queued.chat?.input.alsoSendToMain || group.chatMode !== 'topic')
+        && (!queued.chat?.input.attachments?.length || group.supportsAttachments);
       const timelineMark = timelineMarks.get(message.id);
       const dateDivider = timelineMark?.dateDivider ?? null;
       const inlineDate = timelineMark?.inlineDate ?? false;
@@ -3110,8 +3146,9 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
         {isRoot ? threadBoundary : null}
         {queued ? <View style={styles.pendingRow} testID={`botGroup.pending.${queued.item.clientId}`}>
           <Text style={styles.pendingText}>{t(queued.state === 'failed' ? 'message.queue.notSent' : 'message.queue.queued')}</Text>
-          {queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
-          {!queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
+          {offerEdit ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.editResend'), testID: `botGroup.pending.edit.${queued.item.clientId}`, onPress: () => onEditFailed(queued) }} /> : null}
+          {!editableFailure && queued.state === 'failed' && !queued.suspended ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.retry'), onPress: () => onPendingAction?.(queued.item.clientId, 'retry') }} /> : null}
+          {queued !== editingFailed && !queued.enqueueStarted && queued.state !== 'sending' ? <MainWindowActionButton density="compact" action={{ label: t('message.queue.cancelSend'), onPress: () => onPendingAction?.(queued.item.clientId, 'cancel') }} /> : null}
         </View> : null}
 
       </>;

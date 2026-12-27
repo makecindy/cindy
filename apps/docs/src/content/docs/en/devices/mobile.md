@@ -25,6 +25,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
+  - "apps/mobile/src/session/BotGroupComposer.tsx"
+  - "apps/mobile/src/chat/chatOutbox.ts"
   - "apps/mobile/src/session/DeliveredFiles.tsx"
   - "apps/mobile/src/session/shareDeliveredFiles.ts"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
@@ -47,8 +50,8 @@ sources:
   - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-22
-verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
+verified: 2026-12-27
+verifiedRevision: cfb40cef66fe448e66bda6771ae37cf67cae66d8
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -120,6 +123,12 @@ On the same device, video and file cards share cached copies of the original. Wh
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
 If the download fails, check that the computer running the task is online and the original files are still there, then tap share again. Companion attachments already synced to the cloud remain available when that computer goes offline.
+
+## Edit an unsent group message
+
+On iPhone or Android, tap **Edit and resend** below an unsent message when this option appears. Review the text, topic title, attachments, quotes, and mentions, then make your changes and tap send. If you already have a draft, send or clear it first.
+
+Tap **Cancel** above the input box to leave the editor and keep the original unsent message. **Cancel send** below the message removes it. If you only see **Retry**, tap it to try sending the original message again.
 
 ## Save a group chat attachment on your phone
 

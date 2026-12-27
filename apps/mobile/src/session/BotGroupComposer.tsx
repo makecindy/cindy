@@ -19,7 +19,7 @@ import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, parseBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { useTopicTitleInput } from './useTopicTitleInput';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
@@ -77,12 +77,15 @@ import type {
   MobileAttachmentHandoffReleaseOptions,
   PreparedOutboxAttachment,
 } from './mobileLocalAttachmentUpload';
+import type { DurableOutboxRecord } from './durableOutbox';
 
 const CONTROL_SIZE = 34;
 const CONTROL_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 } as const;
 const PICKER_VISIBLE_ROWS = BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS;
 
 export interface BotGroupSendInput {
+  draft?: NonNullable<DurableOutboxRecord['chat']>['draft'];
+  replaces?: DurableOutboxRecord;
   text: string;
   title?: string;
   mentions: BotGroupMention;
@@ -108,6 +111,8 @@ const mentionHintKeys = {
 } as const;
 
 export interface BotGroupComposerHandle {
+  editFailed(row: DurableOutboxRecord): boolean;
+  cancelEdit(): boolean;
   mentionMember(botId: string): void;
   replyToAuthor(authorId: string | null): void;
   addSelectionQuote(quote: BotGroupSelectionQuote): void;
@@ -214,6 +219,7 @@ export function BotGroupComposer({
   }, [allowAlsoSend]);
   const selectionRef = useRef({ start: 0, end: 0 });
   const sendingRef = useRef(false);
+  const editing = useRef<DurableOutboxRecord | null>(null);
   const stoppingRef = useRef(false);
   const attemptRef = useRef<BotGroupSendAttempt | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -386,6 +392,39 @@ export function BotGroupComposer({
   };
 
   useImperativeHandle(ref, () => ({
+    editFailed(row) {
+      if (!row.chat || !online || editing.current || sendingRef.current || textRef.current || titleRef.current
+        || quoteMessageId || selectionQuotes.length || alsoSendToMain || tray.count || tray.attachmentsRef.current.length
+        || tray.getPendingUploadCount() || sheetOpen) return false;
+      const { input, draft } = row.chat;
+      const { body, quotes } = parseBotGroupSelectionQuotes(input.text);
+      const value = draft?.text ?? body;
+      editing.current = row;
+      attemptRef.current = null;
+      if (showTopicTitleControls) updateTopicComposerOpen(true);
+      updateTitle(input.title ?? '');
+      applyTextAndCaret({ text: value, caret: value.length });
+      trackedMentions.current = draft?.tracked ?? [];
+      setSelectionQuotes(quotes);
+      setAlsoSendToMain(!!input.alsoSendToMain);
+      tray.restoreAttachments(input.attachments ?? []);
+      focusInput();
+      return true;
+    },
+    cancelEdit() {
+      if (!editing.current || sendingRef.current) return false;
+      editing.current = null;
+      attemptRef.current = null;
+      updateTitle('');
+      updateTopicComposerOpen(false);
+      applyTextAndCaret({ text: '', caret: 0 });
+      trackedMentions.current = [];
+      setSelectionQuotes([]);
+      setAlsoSendToMain(false);
+      for (const attachment of tray.attachmentsRef.current) tray.removeAttachment(attachment.id);
+      for (const upload of tray.pendingUploads) tray.removePendingUpload(upload.localId);
+      return true;
+    },
     addSelectionQuote(quote) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       setSelectionQuotes(current => [...current, quote]);
@@ -513,6 +552,13 @@ export function BotGroupComposer({
       };
       await onSend({
         text: attempt.text,
+        ...(editing.current ? { replaces: editing.current } : {}),
+        ...(supportsOutboxUploadHandoff && conversationKind !== 'direct' && (draft !== draft.trim() || draftTracked.length) ? {
+          draft: {
+            ...(draft !== draft.trim() ? { text: draft } : {}),
+            ...(draftTracked.length ? { tracked: draftTracked } : {}),
+          },
+        } : {}),
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
         mentions,
         clientId: attempt.clientId,
@@ -528,6 +574,7 @@ export function BotGroupComposer({
         } : {}),
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
+      editing.current = null;
       if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
       setAlsoSendToMain(false);

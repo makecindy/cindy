@@ -444,6 +444,8 @@
     "steerUnsupportedNotice": "此引擎不受插話，待遣之訊俟此輪畢乃遣。",
     "moveUp": "前移一位",
     "moveDown": "後移一位",
+    "editResend": "改而復發",
+    "finishDraft": "請先發或清其稿，再改未發之信。",
     "cancelSend": "罷遣",
     "hold": "暫止發送",
     "releaseHold": "續發送",
