@@ -46,15 +46,17 @@ vi.mock('../../ownerContext.js', () => ({
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => {
   const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
-  return { desktopMakerLogger: logger };
+  return { desktopMakerLogger: logger, createMakerLogger: () => logger };
 });
 vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../maker-host/override-settings-file.js')>(),
-  createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T; normalize: (raw: unknown) => T }) => {
-    const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(options.defaults));
+  createOverrideSettingsFile: <T,>(options: { filePath: () => string; defaults: T | (() => T); normalize: (raw: unknown) => T }) => {
+    const readDefault = (): T => (typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
+    const read = (): T => options.normalize(h.files.get(options.filePath()) ?? structuredClone(readDefault()));
     return {
       read,
       invalidateIfChanged() {},
+      onChanged: () => () => {},
       async updateAtomic(updater: (state: { value: T }) => Partial<T> | null) {
         const value = read();
         const patch = updater({ value });
@@ -105,6 +107,7 @@ const {
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
+  readBoundPluginEngineBelowReserve,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
@@ -3701,5 +3704,32 @@ describe('plugin engine account model snapshots', () => {
       expect(getCachedPluginHarnessModels(ENGINE)).toEqual([]);
     });
     expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+  });
+
+  it('skips plugin engine accounts at or below reservePercent and detects bound below-reserve accounts', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const now = Date.now();
+    const future = now + 3_600_000;
+    h.usage.set(A, { updatedAt: now, windows: [{ label: '5h', remainingPercent: 5, windowMinutes: 300, resetsAt: future }] });
+    h.usage.set(B, { updatedAt: now, windows: [{ label: '5h', remainingPercent: 50, windowMinutes: 300, resetsAt: future }] });
+
+    const picked = await acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-pick'], { reservePercent: 10 });
+    expect(picked?.accountId).toBe(B);
+    await picked!.bind(['task:reserve-pick']);
+    picked!.release();
+
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(false);
+
+    h.usage.set(B, { updatedAt: now + 1, windows: [{ label: '5h', remainingPercent: 8, windowMinutes: 300, resetsAt: future }] });
+    h.invalidateUsage.mockClear();
+    resetPluginEngineAccountsRuntimeForTests();
+
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', ['task:reserve-all'], { reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    await expect(acquirePluginEngineAccount(PROVIDER, 'flash', [], { routedAccountId: A, reservePercent: 10 }))
+      .rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE.*belowReserve/);
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 10)).resolves.toBe(true);
+    await expect(readBoundPluginEngineBelowReserve(PROVIDER, 'reserve-pick', 'flash', 0)).resolves.toBe(false);
   });
 });

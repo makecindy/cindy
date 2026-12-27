@@ -672,7 +672,17 @@
       "loadFailed": "No se pudo cargar el acceso al modelo. Vuelve a abrir esta configuración.",
       "saveFailed": "No se pudo guardar el acceso al modelo. Inténtalo de nuevo.",
       "needsUpdate": "Actualiza Cindy en la computadora del proveedor para administrar el acceso al modelo.",
-      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí."
+      "followsPool": "Esta conexión se fusionó con «{{pool}}», así que sus modelos remotos siguen a «{{pool}}». Cámbialos allí. Los límites de miembros de abajo se pueden seguir ajustando aquí.",
+      "shareReserve": {
+        "title": "Reserva mínima de cuota para uso remoto y compartido",
+        "followRouting": "Seguir Enrutamiento inteligente",
+        "followRoutingValue": "Seguir Enrutamiento inteligente · {{percent}}%",
+        "hintFollowActive": "Por defecto sigue Enrutamiento inteligente local (bloquea de inmediato llamadas remotas y compartidas con ≤ {{percent}}% restante, sin cola ni reintentos). El uso local directo no cambia.",
+        "hintFollowOff": "Por defecto sigue Enrutamiento inteligente local (actualmente 0% / desactivado; con 1–99% bloquea de inmediato al alcanzar el umbral sin cola). El uso local directo no cambia.",
+        "hintOff": "Establecido en 0% (desactivado). Las llamadas remotas y compartidas no se bloquean y pueden usar toda la cuota.",
+        "hintCustom": "Bloquea de inmediato las llamadas remotas y compartidas de una cuenta con ≤ {{percent}}% restante (devuelve error sin cola ni reintentos si no hay alternativa). El uso local directo no cambia.",
+        "presetsAria": "Niveles de reserva mínima de cuota compartida"
+      }
     },
     "entry": {
       "label": "Remoto y compartido",
@@ -31107,8 +31117,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este equipo ha desactivado el control remoto para el equipo de destino. Vuelve a activarlo en la configuración de Cindy en este dispositivo.",
     "localRevoked": "Este equipo ha revocado el acceso remoto para el equipo de destino. Vuelve a autorizarlo en la configuración de Cindy en este dispositivo."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Cerrar",
     "message": "La ventana se recuperó automáticamente después de quedarse sin memoria. Las tareas en curso se conservaron.",

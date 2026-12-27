@@ -17,6 +17,7 @@ import {
 } from '@cindy/maker-core';
 import { CHATGPT_MODEL_PREFIX } from '@cindy/model-providers/classification';
 import type { ProviderGroupBinding } from '../provider-group/bindings.js';
+import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
 import { readModelGroupReserveForDispatch } from '../model-groups/sessionBindings.js';
 import { assertOpenAiDefaultAvailable, watchOpenAiPause } from './openAiPause.js';
 import { codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged } from './accountServiceError.js';
@@ -72,10 +73,14 @@ interface SubscriptionAccountRouting extends Pick<AuthAdapter, 'getState'> {
 function assertLegacyClaudeQuotaAvailable(
   auth: SubscriptionAccountRouting | undefined,
   model: string | undefined,
+  reservePercent?: number,
 ): void {
   const snapshot = auth?.peekClaudeSubscriptionUsage?.();
   if (!snapshot) return;
   const usage = providerGroupUsageState(snapshot, model, Date.now());
+  if (reservePercent && reservePercent > 0 && (usage.limited || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
+    throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+  }
   if (!usage.limited) return;
   const reset = usage.resetAtMs;
   throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
@@ -548,7 +553,14 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             try {
               if (codexDefault) assertOpenAiDefaultAvailable();
               if (legacyDefaultProvider === 'anthropic' && target.kind === 'claude-code') {
-                assertLegacyClaudeQuotaAvailable(auth, options.model);
+                const legacyReserve = options.deviceHosted
+                  ? resolveDesktopHostedReservePercent({
+                      providerId: options.providerId?.trim() || 'anthropic',
+                      controllerReserve: options.subscriptionReservePercent,
+                      guest: Boolean(options.deviceHosted.guest),
+                    })
+                  : undefined;
+                assertLegacyClaudeQuotaAvailable(auth, options.model, legacyReserve);
               }
             } catch (error) {
               throw new AgentStartupStoppedError(error);
@@ -633,7 +645,11 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           const poolProvider = provider;
           const group = options.sessionId && !options.deviceHosted ? auth?.readProviderGroupBinding?.(options.sessionId) : null;
           const reservePercent = options.deviceHosted
-            ? (!options.deviceHosted.guest ? options.subscriptionReservePercent : undefined)
+            ? resolveDesktopHostedReservePercent({
+                providerId: options.providerId?.trim() || poolProvider,
+                controllerReserve: options.subscriptionReservePercent,
+                guest: Boolean(options.deviceHosted.guest),
+              })
             : options.sessionId && options.model
               ? await readModelGroupReserveForDispatch(
                 options.sessionId, group?.providerId ?? (options.providerId?.trim() || poolProvider), options.model,

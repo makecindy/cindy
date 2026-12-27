@@ -342,6 +342,16 @@ export interface RemoteAgentHostDeps {
     model: string;
     nativeSessionId?: string;
   }): Promise<boolean>;
+  checkHostedReserve?(input: {
+    controller: string;
+    trust: RemoteAgentControllerTrust;
+    kind: Run['kind'];
+    providerId: string;
+    hostSessionId: string;
+    model: string;
+    nativeSessionId?: string | null;
+    controllerReservePercent?: number;
+  }): Promise<'ok' | 'below-reserve'>;
   groupContinuity?(): boolean;
   directGuestExecution?: {
     ownerScope(): string;
@@ -561,6 +571,7 @@ interface Run {
   pushParts: Map<string, string>;
   providerId?: string;
   authorizedModel?: string;
+  controllerReservePercent?: number;
   guestRoute?: GuestProviderRouteBinding;
   ownerRoute?: OwnerProviderRouteBinding;
   contextWindowBudget?: { requested: number | null; applied: number | null };
@@ -2641,7 +2652,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       }
       run.switchTrace?.record('startup', 'failed');
       run.switchTrace?.record('terminal', 'failed');
-      append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
+      const startError = run.trust === 'guest'
+        ? (relayErrorForGuest(remoteAgentErrorInfo(error)) ?? remoteAgentErrorInfo(error))
+        : remoteAgentErrorInfo(error);
+      append(run, { t: 'start-failed', error: startError });
       await finishRun(run, 'start-failed', 'navigation', !!run.handle);
     } finally {
       if (run.startupAbort === startupAbort) run.startupAbort = undefined;
@@ -4055,6 +4069,27 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (access && (method === 'send' || method === 'steer') && run.providerId
         && !access.isAllowed(run.providerId, run.controller, run.authorizedModel, run.sessionId)) {
         failProviderNotAllowed();
+      }
+      if ((method === 'send' || method === 'steer') && deps.checkHostedReserve && run.providerId && run.hostSessionId) {
+        const reserveModel = pluginEngineRun
+          ? (currentPluginEngineModel(run, handle) ?? run.authorizedModel ?? '')
+          : (run.authorizedModel ?? '');
+        const reserveStatus = await deps.checkHostedReserve({
+          controller: run.controller,
+          trust: run.trust,
+          kind: run.kind,
+          providerId: run.providerId,
+          hostSessionId: run.hostSessionId,
+          model: reserveModel,
+          nativeSessionId: run.resumeSessionId ?? handle.id,
+          controllerReservePercent: run.controllerReservePercent,
+        }).catch(() => 'ok' as const);
+        if (reserveStatus === 'below-reserve') {
+          if (run.trust === 'guest') {
+            fail('REMOTE_AGENT_UNAVAILABLE', 'The shared provider has reached its owner quota reserve.');
+          }
+          fail('MODEL_SELECTION_UNAVAILABLE', 'Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        }
       }
       if (run.groupRouted && method === 'steer' && run.providerId
         && deps.groupRelay?.isMemberAllowed?.(run.providerId, PROVIDER_GROUP_LOCAL_MEMBER_KEY) === false) {
@@ -5707,6 +5742,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
+          ...(trust === 'owner' && payload.options.subscriptionReservePercent
+            ? { controllerReservePercent: payload.options.subscriptionReservePercent }
+            : {}),
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
             && request.agentKind === 'pi' && !relayKey && !payload.options.localApplication && !!deps.nativeHistory,

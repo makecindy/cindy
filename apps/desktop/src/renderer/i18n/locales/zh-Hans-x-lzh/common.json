@@ -666,7 +666,17 @@
       "loadFailed": "不能读模型范围，请重启此设置。",
       "saveFailed": "不能存模型范围，请再试。",
       "needsUpdate": "请先更新供方所在之机的 Cindy，而后设模型范围。",
-      "followsPool": "此连接已并入「{{pool}}」，远程可用之模随「{{pool}}」，请于彼处改之。下列各成员之模型限制仍可于此设之。"
+      "followsPool": "此连接已并入「{{pool}}」，远程可用之模随「{{pool}}」，请于彼处改之。下列各成员之模型限制仍可于此设之。",
+      "shareReserve": {
+        "title": "分享与远程最低留额",
+        "followRouting": "随智能路由",
+        "followRoutingValue": "随智能路由 · {{percent}}%",
+        "hintFollowActive": "默认随本机智能路由（余 ≤ {{percent}}% 达限即拦，不候队重试），本机直选不碍。",
+        "hintFollowOff": "默认随本机智能路由（今为 0% 闭；设 1–99% 后达限即拦，不候队重试），本机直选不碍。",
+        "hintOff": "已设 0% 闭，不拦远程与分享，可尽用其额。",
+        "hintCustom": "订阅余 ≤ {{percent}}% 达限即拦远程与分享（无备则直报，不候队重试），本机直选不碍。",
+        "presetsAria": "分享最低留额档位"
+      }
     },
     "entry": {
       "label": "远程与分享",
@@ -30510,8 +30520,7 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "闭之",
     "message": "窗口因内存不足已自动恢复，正在运行的任务已保留。",

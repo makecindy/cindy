@@ -666,7 +666,17 @@
       "loadFailed": "Could not load model access. Reopen these settings.",
       "saveFailed": "Could not save model access. Try again.",
       "needsUpdate": "Update Cindy on the provider’s computer to manage model access.",
-      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here."
+      "followsPool": "This connection was merged into “{{pool}}”, so its remote models follow “{{pool}}”. Change them there. Member limits below can still be set here.",
+      "shareReserve": {
+        "title": "Minimum quota reserve for remote & sharing",
+        "followRouting": "Follow Smart routing",
+        "followRoutingValue": "Follow Smart routing · {{percent}}%",
+        "hintFollowActive": "Defaults to local Smart routing (blocks remote & shared calls immediately at ≤ {{percent}}% remaining; no queueing or retry). Direct local use is unaffected.",
+        "hintFollowOff": "Defaults to local Smart routing (currently 0% / off; when set to 1–99%, calls are blocked immediately at the threshold with no queueing). Direct local use is unaffected.",
+        "hintOff": "Set to 0% (off). Remote and shared calls are not blocked and can use the full quota.",
+        "hintCustom": "Blocks remote & shared calls on an account immediately at ≤ {{percent}}% remaining (errors when no fallback is available; no queueing or retry). Direct local use is unaffected.",
+        "presetsAria": "Share quota reserve presets"
+      }
     },
     "entry": {
       "label": "Remote & Sharing",
@@ -30717,8 +30727,7 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
-  }
-,
+  },
   "rendererOomRecovery": {
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",

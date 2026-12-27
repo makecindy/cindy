@@ -63,6 +63,7 @@ function makeHost(
     sharedImage?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'generateSharedImage' | 'groupRelay' | 'sharedImageMemberAllowed' | 'reshare'>;
     decisions?: Pick<Parameters<typeof createRemoteAgentHost>[0], 'decisions' | 'groupRelay' | 'decisionMemberAllowed' | 'reshare'>;
     readLimits?: Parameters<typeof createRemoteAgentHost>[0]['readLimits'];
+    checkHostedReserve?: Parameters<typeof createRemoteAgentHost>[0]['checkHostedReserve'];
     onClose?: () => Promise<void>;
     isGuest?: (controller: string) => boolean;
   } = {},
@@ -75,6 +76,7 @@ function makeHost(
     directGuestExecution: options.directGuestExecution,
     isAgentAvailable: () => true,
     ...(options.readLimits ? { readLimits: options.readLimits } : {}),
+    ...(options.checkHostedReserve ? { checkHostedReserve: options.checkHostedReserve } : {}),
     startHosted: async (input) => {
       const record: Started = { input, sends: [], calls: [] };
       started.push(record);
@@ -2157,5 +2159,41 @@ describe('purgeController under a share write guard', () => {
         await host2.dispose();
       }
     } finally { vi.restoreAllMocks(); await host.dispose(); }
+  });
+
+  it('blocks live hosted send and steer turns when checkHostedReserve reports below-reserve, redacting guest errors', async () => {
+    const started: Started[] = [];
+    const checkHostedReserve = vi.fn(async () => 'below-reserve' as const);
+    const host = makeHost(started, { checkHostedReserve });
+    try {
+      await host.handle(GUEST, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload('reserve-guest') } });
+      await waitForStarted(host, GUEST, RUN_1);
+      await host.handle(GUEST, { op: 'call', runId: RUN_1, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"t":"result"');
+        expect(stream).toContain('"ok":false');
+        expect(stream).toContain('"code":"REMOTE_AGENT_UNAVAILABLE"');
+        expect(stream).toContain('owner quota reserve');
+        expect(stream).not.toContain('MODEL_SELECTION_UNAVAILABLE');
+      });
+      expect(started[0].sends).toHaveLength(0);
+
+      await host.handle(OWNER, { op: 'open', runId: RUN_2, agentKind: 'claude-code', payload: { json: openPayload('reserve-owner') } });
+      await waitForStarted(host, OWNER, RUN_2);
+      await host.handle(OWNER, { op: 'call', runId: RUN_2, callId: CALL_1, method: 'send', payload: { json: [{ content: 'hi', attachments: [] }] } });
+      await vi.waitFor(async () => {
+        const poll = await host.handle(OWNER, { op: 'poll', runs: [{ runId: RUN_2, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const stream = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        expect(stream).toContain('"t":"result"');
+        expect(stream).toContain('"ok":false');
+        expect(stream).toContain('"code":"MODEL_SELECTION_UNAVAILABLE"');
+      });
+      expect(started[1].sends).toHaveLength(0);
+      expect(checkHostedReserve).toHaveBeenCalledTimes(2);
+    } finally {
+      await host.dispose();
+    }
   });
 });
