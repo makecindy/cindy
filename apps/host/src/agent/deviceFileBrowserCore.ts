@@ -18,6 +18,7 @@ import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/b
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
+import { createDeviceFileExports, type DeviceFileUpload } from './deviceFileExportCore.js';
 import { captureDeviceController, type DeviceReviewAuthority } from './deviceGitReviewCore.js';
 import { foldProfilePath, isInsideProfilePath, isProfileWorkspaceDir, resolveKnownProfileDirs, resolveRealTarget } from './deviceProfileBoundary.js';
 
@@ -27,10 +28,11 @@ export const DEVICE_FILE_BROWSER_NOTES = {
   paths: 'The checks read a relative path exactly as the file operation does, so a backslash cannot mean one file here and another there. A read is judged by where the file really is; a change also by where the entry itself is, since renaming or deleting a link changes the folder that holds it. The requested folder is resolved once, and that same folder is checked and opened. Whole-folder lists and searches ignore relPath, run ripgrep with --no-config --no-follow so inherited RIPGREP_CONFIG_PATH cannot follow symlinks, and apply one path-acceptance filter before counting so protected files, links or totals never leak and nearby siblings are kept. System names for the same disk, such as /System/Volumes/Data on macOS or a share of this computer on Windows, are refused because they hide where a file really is. A home folder that is itself a blocked system folder, such as /root, does not hide the workspaces in it.',
   profile: 'Every known Cindy profile directory on this machine (Desktop, legacy brand, and both Host regions) holds sign-ins and databases. Inside any of them, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, im-working-dir/<name>, chat-workspaces/<name>) belonging to the active account when under owners/ and backed by a session can be reached, also through a linked profile path. Folders holding any profile or hidden companion folder cannot be renamed or deleted.',
   watches: 'A change watch belongs to the sign-in it started under and survives a hold. When that sign-in is replaced it sends nothing more, and the next subscription starts a new one. Access and the names it may send are checked again for every batch of changes, so a folder that is hidden later stops at once. While the account database is briefly closed, changes are left out and the watch stays.',
-  transfers: 'fileUrl and exports need the media transfer that Host does not serve yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED.',
+  transfers: 'Large and binary files are uploaded for the device that asked, after the same checks as a read. Uploads from this Host are not end-to-end encrypted and go through the official relay storage, so they are refused, and a running one stops, while the user requires encryption or uses a private relay. fileUrl and folder exports are not served yet, so caps does not offer them and they answer REMOTE_UNSUPPORTED, as uploads do for shared task guests.',
 };
 
-const TRANSFER_OPS = new Set(['fileUrl', 'exportFileStart', 'exportFileStatus', 'exportDirStart', 'exportDirStatus']);
+const TRANSFER_OPS = new Set(['fileUrl', 'exportDirStart', 'exportDirStatus']);
+const EXPORT_OPS = new Set(['exportFileStart', 'exportFileStatus']);
 const WHOLE_FOLDER_OPS = new Set(['listAllFiles', 'searchCollect']);
 type Transport = Pick<PeerLinks, 'onFrame'>;
 type Operation = NonNullable<ReturnType<typeof sharedTaskFileOperation>>;
@@ -44,6 +46,8 @@ export interface DeviceFilePorts {
   assertWritable(): void;
   holdGeneration(): number;
   rgPath(): string;
+  upload: DeviceFileUpload;
+  assertUploadAllowed(): void;
   push(channel: string, payload: unknown, owner: PushOwnerStamp): void;
 }
 
@@ -72,12 +76,18 @@ function captureArrival(ports: DeviceFilePorts, peer: string) {
     try { controller.assertInvocation(); } catch { deny(); }
     if (!current() || (shared && !shared.authorize(operation))) deny();
   }
+  function assertNotHeld() {
+    ports.assertWritable();
+    if (ports.holdGeneration() !== generation) throwIpcError('PRECONDITION_FAILED', 'The profile was handed over after this request arrived');
+  }
   return {
-    ownerId, shared, assertCurrent,
-    assertWritable() {
-      assertCurrent('file.write');
-      ports.assertWritable();
-      if (ports.holdGeneration() !== generation) throwIpcError('PRECONDITION_FAILED', 'The profile was handed over after this request arrived');
+    ownerId, peer, shared, assertCurrent,
+    assertWritable() { assertCurrent('file.write'); assertNotHeld(); },
+    assertTransfer() {
+      try { controller.assertCurrent(); } catch { deny(); }
+      if (!current()) deny();
+      assertNotHeld();
+      ports.assertUploadAllowed();
     },
   };
 }
@@ -179,6 +189,7 @@ async function createFolderScanPolicy(workdir: string, profileDir: string) {
 export function createDeviceFileBrowser(ports: DeviceFilePorts) {
   const arrivals = new AsyncLocalStorage<Arrival | null>();
   const watches = new Map<string, { sameOwner(): boolean; stop(): void }>();
+  const exports = createDeviceFileExports(ports);
   let closed = false;
 
   function admit<T>(peer: string, channel: string | undefined, run: () => T): T {
@@ -194,11 +205,14 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
       return bad('invalid remote-op args');
     const arrival = arrivals.getStore() ?? deny();
     arrival.assertCurrent('file.read');
-    if (TRANSFER_OPS.has(input.op)) return bad('REMOTE_UNSUPPORTED');
-    const operation = sharedTaskFileOperation(input.op);
+    const exporting = EXPORT_OPS.has(input.op);
+    if (TRANSFER_OPS.has(input.op) || (exporting && arrival.shared)) return bad('REMOTE_UNSUPPORTED');
+    const assertTransfer = () => { if (closed) deny(); arrival.assertTransfer(); };
+    if (input.op === 'exportFileStatus') return exports.status(arrival.peer, input.transferId);
+    const operation = exporting ? 'file.read' : sharedTaskFileOperation(input.op);
     if (!operation) return bad(`unknown op: ${input.op}`);
     const write = operation === 'file.write';
-    const admitted = () => write ? arrival.assertWritable() : arrival.assertCurrent(operation);
+    const admitted = () => { if (exporting) assertTransfer(); return write ? arrival.assertWritable() : arrival.assertCurrent(operation); };
     admitted();
     if (input.op === 'caps') return { ok: true as const, gzip: true as const, showIgnoredDirs: true as const,
       completeDirectoryListing: true as const, fileRead: false as const, dirExport: false as const, folderAttachment: false as const };
@@ -214,6 +228,7 @@ export function createDeviceFileBrowser(ports: DeviceFilePorts) {
     const policy = whole || input.op === 'listDir' ? await createFolderScanPolicy(workdir, ports.profileDir) : null;
     await sharedWorkdir();
     admitted();
+    if (exporting) return exports.start(arrival.peer, workdir, input, assertTransfer);
     const result = await runLocalFileOp(policy ? policy.root : workdir, input, decoded.content, {
       rgPath: ports.rgPath,
       logger: ports.logger,
