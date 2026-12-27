@@ -677,7 +677,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         const relay = (event: string, value?: unknown, binary?: boolean, date?: string | null) => {
           if (!this.closed) this.worker.postMessage({ type: 'ws-event', id: message.id, event, value, binary, ...(date ? { date } : {}) });
         };
-        let opened = false;
+        let opened = false, openedAt = 0;
         ws.once('upgrade', (response) => {
           const date = extractDateHeader(response?.headers);
           if (date) this.client.syncClockOffsetFromDate?.(date);
@@ -685,6 +685,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         });
         ws.on('open', () => {
           opened = true;
+          openedAt = performance.now();
           if (this.renewalRefusal?.wsIds.has(message.id)) this.renewalRefusal.code = null;
           this.relayCounted(1);
           this.options.log?.info(`agent-net relay connection opened (${this.network.size} open)`);
@@ -717,6 +718,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
             this.options.log?.info(`agent-net relay connection ${opened ? 'closed' : 'failed'} code=${code} reason=${category}`);
             this.options.onRelayClosed?.(code, category, undefined, grant);
             this.emit('relay-closed', code, category);
+          }
+          if (opened && !this.closed && this.relayOpen === 0) {
+            this.emit('relay-dropped', { closeCode: current ? code : null,
+              unanswered: this.unansweredRelays.has(ws), onlineForMs: Math.round(performance.now() - openedAt) });
           }
           relay('close', code);
         });
@@ -799,6 +804,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (typeof data === 'string') queue.sendControl(data);
     else queue.sendDatagram(Buffer.from(data));
   }
+  private readonly unansweredRelays = new WeakSet<WebSocket>();
   private watchRelayConnection(ws: WebSocket): void {
     if (typeof ws.ping !== 'function') return;
     const { intervalMs, timeoutMs } = this.options.uplinkKeepalive ?? AGENT_NET_UPLINK_KEEPALIVE;
@@ -819,6 +825,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
         clearInterval(timer);
         this.options.log?.warn(`agent-net relay connection is not answering (no pong for ${Math.round(silentMs)}ms,`
           + ` ${ws.bufferedAmount} bytes waiting to be sent); reconnecting`);
+        this.unansweredRelays.add(ws);
         ws.terminate();
         return;
       }

@@ -7672,10 +7672,13 @@ describe('DeviceLinkClient', () => {
     [1012, 'service restart', 'service-restart'],
     [1013, 'congested', 'congestion'],
     [1006, '', 'closed-without-frame'],
-    [1006, 'peer recovery', 'peer-recovery'],
+    [1006, 'peer recovery', 'peer-recovery', true],
+    [1006, 'peer recovery', 'closed-without-frame'],
+    [1000, 'peer recovery', 'closed-by-remote', true],
+    [4400, 'protocol version mismatch', 'version-mismatch'],
     [1011, 'private text', 'closed-by-remote'],
-  ])('keeps the cause of an online connection drop: %s %s', async (code, reason, cause) => {
-    const h = makeHarness({ timing: { pingIntervalMs: 60_000 } });
+  ] as [number, string, string, boolean?][])('keeps the cause of an online connection drop: %s %s %s', async (code, reason, cause, encrypted = false) => {
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000 }, reliablePeerTransport: () => encrypted });
     try {
       h.client.start();
       await tick();
@@ -7684,8 +7687,10 @@ describe('DeviceLinkClient', () => {
       const seen = h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] })
         .catch(() => h.client.getLastDrop());
       h.current().emit('close', code, reason);
-      expect(await seen).toMatchObject({ cause, closeCode: code, encrypted: false });
+      expect(await seen).toMatchObject({ cause, closeCode: code, encrypted });
       expect(JSON.stringify(h.client.getLastDrop())).not.toContain('private text');
+      h.client.stop();
+      expect(h.client.getLastDrop()).toBeNull();
     } finally { h.client.stop(); }
   });
 

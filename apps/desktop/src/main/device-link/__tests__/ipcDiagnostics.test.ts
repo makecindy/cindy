@@ -239,7 +239,7 @@ describe('device-link IPC diagnostics', () => {
   it('attaches the relay state only to not-connected failures, once per bucket', async () => {
     const onFailure = vi.fn();
     const drop = { cause: 'heartbeat-lost' as const, closeCode: null, onlineForMs: 60_000, encrypted: false, agoMs: 5 };
-    const observeRelay = vi.fn(() => ({ state: 'offline' as const, drop }));
+    const observeRelay = vi.fn(() => ({ state: 'dropped' as const, layer: 'session' as const, drop }));
     const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), onFailure, observeRelay);
     const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
     const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
@@ -250,7 +250,7 @@ describe('device-link IPC diagnostics', () => {
     await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toThrow();
     expect(observeRelay).toHaveBeenCalledExactlyOnceWith('private-peer');
     expect(onFailure.mock.calls.map(([failure]) => [failure.code, failure.relay])).toEqual([
-      ['NOT_CONNECTED', { state: 'offline', drop }], ['BACKPRESSURE', undefined],
+      ['NOT_CONNECTED', { state: 'dropped', layer: 'session', drop }], ['BACKPRESSURE', undefined],
     ]);
     diagnostics.flush();
     observeRelay.mockImplementation(() => { throw new Error('client replaced'); });

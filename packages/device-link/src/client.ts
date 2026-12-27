@@ -571,13 +571,14 @@ export function classifyRemoteDrop(
   code?: number,
   reason?: string,
   socketErrorMessage?: string | null,
+  encrypted = false,
 ): DeviceLinkDropCause {
   if (code !== undefined && isReplacedByAnotherConnection(code, reason)) return 'replaced';
   const issue = classifyConnectionIssue(code, reason, socketErrorMessage);
   if (issue && issue !== 'unstable') return issue;
   if (code === RELAY_RESTART_CLOSE_CODE) return 'service-restart';
   if (code === RELAY_TRY_AGAIN_LATER_CLOSE_CODE) return 'congestion';
-  if (reason === PEER_RECOVERY_CLOSE_REASON) return 'peer-recovery';
+  if (encrypted && code === 1006 && reason === PEER_RECOVERY_CLOSE_REASON) return 'peer-recovery';
   if (socketErrorMessage) return 'socket-error';
   return code === undefined || code === 1005 || code === 1006 ? 'closed-without-frame' : 'closed-by-remote';
 }
@@ -1464,6 +1465,7 @@ export class DeviceLinkClient {
       })`,
     );
     this.onlineSinceAt = null;
+    this.lastDrop = null;
     this.shortLivedStreak = 0;
     this.setConnectionIssue(null);
     this.setStatus('stopped');
@@ -3574,7 +3576,8 @@ export class DeviceLinkClient {
     );
     this.trackShortLivedConnection(onlineForMs, code, reason);
     if (localCause) this.recordDrop(localCause, null);
-    else this.recordDrop(classifyRemoteDrop(code, reason, this.lastSocketErrorMessage), code ?? null);
+    else this.recordDrop(classifyRemoteDrop(code, reason, this.lastSocketErrorMessage,
+      this.opts.reliablePeerTransport?.() === true), code ?? null);
     this.onlineSinceAt = null;
     this.clearTimers();
     this.ws = null;

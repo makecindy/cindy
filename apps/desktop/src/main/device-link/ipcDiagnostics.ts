@@ -1,7 +1,8 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { REMOTE_INVOKE_ALLOWLIST, diagnosticResourceCollection } from '@cindy/device-link';
 import type { DeviceLinkIpcDeps } from './ipc';
-import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic, type RelayDropObservation } from '../log-upload/diagnosticSink';
+import type { RelayDropObservation } from './relayDropObservation';
+import { isDeviceLinkDiagnosticCode, recordSyncDiagnostic } from '../log-upload/diagnosticSink';
 
 function errorCode(error: unknown): string {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;

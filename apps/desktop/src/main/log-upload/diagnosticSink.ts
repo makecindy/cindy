@@ -1,4 +1,4 @@
-import type { DeviceLinkDrop, DeviceLinkDropCause, DeviceLinkErrorCode } from '@cindy/device-link';
+import type { DeviceLinkDropCause, DeviceLinkErrorCode } from '@cindy/device-link';
 import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from '@cindy/maker-shared/device-link-contract';
 import {
   bucketMediaSizeBytes,
@@ -9,6 +9,7 @@ import {
   type TurnErrorInput,
 } from '@cindy/maker-shared/diagnostic-events';
 import { agentNetMediaFailureReason } from '../device-link/agentNetMediaFailure.js';
+import type { RelayDropObservation } from '../device-link/relayDropObservation.js';
 
 const ERROR_CODES = {
   DEVICE_OFFLINE: true,
@@ -92,11 +93,6 @@ function syncFailureCause(code: string, channel: string, rawError?: string): str
   return tokens.find(token => IPC_CAUSE_CODES.has(token)) ?? 'OTHER';
 }
 
-export type RelayDropObservation =
-  | { state: 'delegated' }
-  | { state: 'unavailable' }
-  | { state: 'online' | 'offline'; drop: DeviceLinkDrop | null };
-
 const RELAY_DROP_CODES: Record<DeviceLinkDropCause, string> = {
   'heartbeat-lost': 'RELAY_HEARTBEAT_LOST',
   'heartbeat-slow': 'RELAY_HEARTBEAT_SLOW',
@@ -119,10 +115,8 @@ const RELAY_DROP_CODES: Record<DeviceLinkDropCause, string> = {
 };
 
 const RELAY_CLOSE_CODES: ReadonlySet<number> = new Set([
-  1000, 1001, 1002, 1005, 1006, 1008, 1009, 1011, 1012, 1013, 4401, 4403, 4406, 4408, 4409, 4410, 4429,
+  1000, 1001, 1002, 1005, 1006, 1008, 1009, 1011, 1012, 1013, 4400, 4401, 4403, 4406, 4408, 4409, 4410, 4429,
 ]);
-
-const RECENT_RELAY_DROP_MS = 30_000;
 
 function relayOnlineStage(onlineForMs: number): string {
   if (onlineForMs < 10_000) return 'ONLINE_UNDER_10S';
@@ -132,18 +126,23 @@ function relayOnlineStage(onlineForMs: number): string {
   return 'ONLINE_OVER_300S';
 }
 
+const RELAY_STATE_CODES: Record<Exclude<RelayDropObservation['state'], 'dropped'>, string> = {
+  delegated: 'RELAY_DELEGATED',
+  unavailable: 'RELAY_UNAVAILABLE',
+  stopped: 'RELAY_STOPPED',
+  online: 'RELAY_ONLINE',
+  'never-online': 'RELAY_NEVER_ONLINE',
+};
+
 function relayDropMeta(relay: RelayDropObservation): Record<string, string> {
-  if (relay.state === 'delegated') return { code: 'RELAY_DELEGATED' };
-  if (relay.state === 'unavailable') return { code: 'RELAY_UNAVAILABLE' };
-  const { drop } = relay;
-  if (relay.state === 'online' && (!drop || drop.agoMs > RECENT_RELAY_DROP_MS)) return { code: 'RELAY_ONLINE' };
-  if (!drop) return { code: 'RELAY_NEVER_ONLINE' };
+  if (relay.state !== 'dropped') return { code: RELAY_STATE_CODES[relay.state] };
+  const { drop, layer } = relay;
   return {
     code: Object.hasOwn(RELAY_DROP_CODES, drop.cause) ? RELAY_DROP_CODES[drop.cause] : 'RELAY_OTHER',
     connection: drop.closeCode === null ? 'CLOSE_LOCAL'
       : RELAY_CLOSE_CODES.has(drop.closeCode) ? `CLOSE_${drop.closeCode}` : 'CLOSE_OTHER',
     stage: relayOnlineStage(drop.onlineForMs),
-    transport: drop.encrypted ? 'encrypted' : 'relay',
+    transport: layer === 'uplink' ? 'encrypted_uplink' : drop.encrypted ? 'encrypted' : 'relay',
   };
 }
 

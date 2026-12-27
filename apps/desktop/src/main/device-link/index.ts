@@ -225,7 +225,7 @@ import { createDesktopSshAccessController } from '../ssh-access/sshAccessControl
 import { createDesktopWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
 import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
-import type { RelayDropObservation } from '../log-upload/diagnosticSink.js';
+import { selectRelayDrop, type RelayDropObservation } from './relayDropObservation.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
@@ -343,7 +343,7 @@ import { createLinkedShareUpgradeController, type LinkedShareUpgradeController }
 import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes, agentNetSupportsPeer, agentNetKnowsPeer, lastAgentNetAttestationRejection, onAgentNetAttestationAccepted, onAgentNetColdStartAttestationFailed, onAgentNetDirectoryChange,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   refreshAgentNetLocalCandidates,
-  agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
+  agentNetPeerRoute, agentNetRelayStalled, agentNetDirectStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, agentNetUplink, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import {
   ensureInvokeLinkReady,
@@ -1004,7 +1004,10 @@ export function observeRelayDrop(deviceId: string): RelayDropObservation {
   if (isDelegatedToLiveDaemon()) return { state: 'delegated' };
   const connection = client?.connectionFor(deviceId);
   if (!connection) return { state: 'unavailable' };
-  return { state: connection.getStatus() === 'online' ? 'online' : 'offline', drop: connection.getLastDrop() };
+  const status = connection.getStatus();
+  if (status === 'stopped') return { state: 'stopped' };
+  return selectRelayDrop({ online: status === 'online', drop: connection.getLastDrop() },
+    primaryUsesEncryptedTransport && connection === client ? agentNetUplink() : null);
 }
 
 export function isPeerControlAvailable(deviceId: string): boolean {

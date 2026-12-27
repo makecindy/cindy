@@ -230,7 +230,7 @@ import {
 import { createLogger } from '../logger';
 import { onQuit } from '../lifecycle';
 import { createDeviceLinkIpcDiagnostics } from './ipcDiagnostics';
-import type { RelayDropObservation } from '../log-upload/diagnosticSink';
+import type { RelayDropObservation } from './relayDropObservation';
 import { getAppCapabilities } from '../appCapabilities.js';
 
 const log = createLogger('device-link:ipc');

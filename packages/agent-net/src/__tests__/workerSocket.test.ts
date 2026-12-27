@@ -96,9 +96,11 @@ async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { inte
 it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only a fixed relay close category (%s)', async reason => {
   const { server, infos, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
   const closed = once(socket, 'relay-closed');
+  const dropped = once(socket, 'relay-dropped');
   server.close(4410, reason);
   const category = reason === 'access unavailable' ? reason : 'other';
   expect(await closed).toEqual([4410, category]);
+  expect(await dropped).toEqual([{ closeCode: 4410, unanswered: false, onlineForMs: expect.any(Number) }]);
   expect(infos).toContain(`agent-net relay connection closed code=4410 reason=${category}`);
   expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
 });
@@ -172,9 +174,11 @@ parentPort.on('message', message => {
 });
 
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
-  const { server, warnings } = await openAgainstRelay({ autoPong: false });
+  const { server, warnings, socket } = await openAgainstRelay({ autoPong: false });
+  const dropped = once(socket, 'relay-dropped');
   await new Promise<void>((resolve) => { server.on('close', () => resolve()); });
   expect(warnings).toEqual([expect.stringMatching(/^agent-net relay connection is not answering \(no pong for \d+ms, \d+ bytes waiting to be sent\); reconnecting$/)]);
+  expect(await dropped).toMatchObject([{ unanswered: true }]);
 });
 
 it('logs only a local relay close reason received from the worker', async () => {

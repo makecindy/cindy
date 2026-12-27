@@ -2,12 +2,12 @@ import { StructuredDiagnosticsReporter } from '@cindy/maker-shared/diagnostic-ev
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { DeviceLinkDrop } from '@cindy/device-link';
+import type { RelayDropObservation } from '../../device-link/relayDropObservation';
 import {
   recordMediaUploadDiagnostic,
   recordStructuredDiagnostic,
   recordSyncDiagnostic,
   recordTurnDiagnostic,
-  type RelayDropObservation,
   setStructuredDiagnosticRecorder,
 } from '../diagnosticSink';
 
@@ -144,18 +144,21 @@ describe('diagnosticSink', () => {
     ({ cause: 'heartbeat-lost', closeCode: null, onlineForMs: 60_000, encrypted: false, agoMs: 20, ...over });
 
   it.each<[string, RelayDropObservation, Record<string, string>]>([
-    ['local heartbeat', { state: 'offline', drop: drop() },
+    ['local heartbeat', { state: 'dropped', layer: 'session', drop: drop() },
       { code: 'RELAY_HEARTBEAT_LOST', connection: 'CLOSE_LOCAL', stage: 'ONLINE_50S_TO_75S', transport: 'relay' }],
-    ['replacement', { state: 'offline', drop: drop({ cause: 'replaced', closeCode: 4409, onlineForMs: 9_999 }) },
+    ['replacement', { state: 'dropped', layer: 'session', drop: drop({ cause: 'replaced', closeCode: 4409, onlineForMs: 9_999 }) },
       { code: 'RELAY_REPLACED', connection: 'CLOSE_4409', stage: 'ONLINE_UNDER_10S', transport: 'relay' }],
-    ['just reconnected', { state: 'online', drop: drop({ cause: 'peer-recovery', closeCode: 1006, encrypted: true, agoMs: 30_000 }) },
+    ['encrypted session', { state: 'dropped', layer: 'session', drop: drop({ cause: 'peer-recovery', closeCode: 1006, encrypted: true }) },
       { code: 'RELAY_PEER_RECOVERY', connection: 'CLOSE_1006', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted' }],
-    ['unlisted close code', { state: 'offline', drop: drop({ cause: 'closed-by-remote', closeCode: 4999, onlineForMs: 300_000 }) },
+    ['unlisted close code', { state: 'dropped', layer: 'session', drop: drop({ cause: 'closed-by-remote', closeCode: 4999, onlineForMs: 300_000 }) },
       { code: 'RELAY_CLOSED_BY_REMOTE', connection: 'CLOSE_OTHER', stage: 'ONLINE_OVER_300S', transport: 'relay' }],
-    ['unlisted cause', { state: 'offline', drop: drop({ cause: 'PRIVATE_ALICE' as DeviceLinkDrop['cause'], onlineForMs: 10_000 }) },
+    ['unlisted cause', { state: 'dropped', layer: 'session', drop: drop({ cause: 'PRIVATE_ALICE' as DeviceLinkDrop['cause'], onlineForMs: 10_000 }) },
       { code: 'RELAY_OTHER', connection: 'CLOSE_LOCAL', stage: 'ONLINE_10S_TO_50S', transport: 'relay' }],
-    ['old drop', { state: 'online', drop: drop({ agoMs: 30_001 }) }, { code: 'RELAY_ONLINE' }],
-    ['never online', { state: 'offline', drop: null }, { code: 'RELAY_NEVER_ONLINE' }],
+    ['encrypted uplink', { state: 'dropped', layer: 'uplink', drop: drop({ cause: 'version-mismatch', closeCode: 4400, encrypted: true }) },
+      { code: 'RELAY_VERSION_MISMATCH', connection: 'CLOSE_4400', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted_uplink' }],
+    ['online', { state: 'online' }, { code: 'RELAY_ONLINE' }],
+    ['stopped', { state: 'stopped' }, { code: 'RELAY_STOPPED' }],
+    ['never online', { state: 'never-online' }, { code: 'RELAY_NEVER_ONLINE' }],
     ['delegated', { state: 'delegated' }, { code: 'RELAY_DELEGATED' }],
     ['no client', { state: 'unavailable' }, { code: 'RELAY_UNAVAILABLE' }],
   ])('projects relay drops onto fixed values: %s', async (_name, relay, expected) => {
