@@ -24,7 +24,6 @@ export function resolveSidebarFileTarget({
   if (!target || !ctx.workingDir || isCindyPackageFilePath(filePath)) return null;
   const rel = target === ctx.sessionId ? toWorkdirRel(ctx.workingDir, filePath) : null;
   if (isSafetyDowngradedAttachment({ name, path: filePath })) {
-    // Project scripts can be viewed as text without opening an attachment or its cached copy.
     if (!rel || name !== basename(rel) || attachmentPreviewKind(rel) !== 'text') return null;
   }
   if (!rel && (!localPath || !isDroppedFilePreviewSupported(localPath))) return null;
