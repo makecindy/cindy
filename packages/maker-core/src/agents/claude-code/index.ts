@@ -80,7 +80,7 @@ import {
 } from '../base-agent.js';
 import { preparePinnedClaudeSkillInvocation } from './pinned-skill-invocation.js';
 import { isBotMcpServerAllowed } from '../shared/bot-runtime-policy.js';
-import { SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
+import { ORCA_DISCOVERY_PROMPT, SYSTEM_PROMPT_APPEND as MAKER_SYSTEM_PROMPT_APPEND } from './system-prompt-append.js';
 import { loadMemoryContext } from '../../memory/context.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import type {
@@ -1898,6 +1898,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return token;
     };
+    const localToolSearch = () => opts.remoteHostId || hosted || opts[LOCAL_AGENT_CLIENT]
+      ? undefined : env.ENABLE_TOOL_SEARCH;
     const buildMcpProviderContext = (liveBuiltinPolicy: boolean): McpProviderContext => {
       const effectiveVendorOptions = liveBuiltinPolicy
         && !isolatedBotProfile(opts.botRuntimeProfile)
@@ -1910,6 +1912,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         : vo;
       const context: McpProviderContext = {
         agentKind: 'claude-code' as const,
+        claudeToolSearch: localToolSearch(),
         workingDir: opts.workingDir,
         ...((makerMemoryEnabled || opts.makerMemoryScopeKey) ? { memoryScopeKey } : {}),
         vendorOptions: effectiveVendorOptions,
@@ -1945,7 +1948,10 @@ export class ClaudeCodeAgent extends BaseAgent {
           continue;
         }
         const previous = appliedHostMcpServers.get(provider.name);
-        const explicitFingerprint = provider.getConfigFingerprint?.(context);
+        const explicitFingerprint = provider.getConfigFingerprint?.(context)
+          ?? (provider.compactWhenClaudeToolSearchDisabled
+            ? `sdk:${provider.name}:${providerIdentity(provider)}:${context.claudeToolSearch === 'false' ? 'hybrid' : 'full'}`
+            : undefined);
         if (
           previous
           && explicitFingerprint !== undefined
@@ -4373,6 +4379,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...thinkingOpts,
           pathToClaudeCodeExecutable: binaryPath,
           systemPrompt: (() => {
+            const compactOrcaLead = vo.orcaRole === 'lead' && localToolSearch() === 'false'
+              && appliedHostMcpServers.get('cindy_orca')?.provider.compactWhenClaudeToolSearchDisabled;
             const appendParts = {
               answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
               makerMemoryRules,
@@ -4383,7 +4391,10 @@ export class ClaudeCodeAgent extends BaseAgent {
               botProfileContextPrompt:
                 reviewMode ? undefined : opts.botProfileContextPrompt,
               botUserProfilePrompt: reviewMode ? undefined : opts.botUserProfilePrompt,
-              userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined : opts.userPrompt,
+              userPrompt: reviewMode || isolatedBotProfile(opts.botRuntimeProfile) ? undefined
+                : compactOrcaLead
+                  ? [opts.userPrompt, ORCA_DISCOVERY_PROMPT].filter(Boolean).join('\n')
+                  : opts.userPrompt,
               ...(hosted ? { deviceHostedNote: deviceHostedClaudeNote(hosted, opts.workingDir) } : {}),
             };
             const appendText = buildClaudeSystemPromptAppend(appendParts);
