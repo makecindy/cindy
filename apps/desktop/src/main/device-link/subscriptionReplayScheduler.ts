@@ -1,4 +1,4 @@
-import { DeviceLinkError, PeerRecoveryScheduler, shortDeviceRef } from '@cindy/device-link';
+import { DeviceLinkError, PeerRecoveryScheduler, shortDeviceRef, type PeerRecoveryResult } from '@cindy/device-link';
 
 const PERMANENT_SUBSCRIPTION_REPLAY_CODES: ReadonlySet<string> = new Set([
   'VERSION_MISMATCH',
@@ -49,25 +49,42 @@ type SubscriptionReplaySchedulerOptions = {
 export function createSubscriptionReplayScheduler(
   options: SubscriptionReplaySchedulerOptions,
 ): SubscriptionReplayScheduler {
-  const scheduler = new PeerRecoveryScheduler(async (deviceId) => {
+  const releaseRunning = new Map<string, () => void>();
+  const subscribeUntilCancelled = (deviceId: string, topics: string[]) => new Promise<PeerRecoveryResult>((resolve, reject) => {
+    const release = (): void => settle({ retry: false });
+    const isCurrent = (): boolean => releaseRunning.get(deviceId) === release;
+    const settle = (result: PeerRecoveryResult): void => {
+      if (!isCurrent()) return;
+      releaseRunning.delete(deviceId);
+      resolve(result);
+    };
+    const subscribe = async (): Promise<void> => {
+      try {
+        await options.remoteSubscribe(deviceId, topics);
+        release();
+      } catch (error) {
+        if (!isCurrent()) return;
+        const retry = !options.isPermanentError(error, deviceId);
+        options.log.warn(
+          `device-link replay subscriptions failed for ${shortDeviceRef(deviceId)}, ` +
+          `${retry ? 'retrying with backoff' : 'permanent, giving up'}: ${String(error)}`,
+        );
+        settle({ retry });
+      }
+    };
+    releaseRunning.set(deviceId, release);
+    subscribe().catch(reject);
+  });
+  const skipped: PeerRecoveryResult = { retry: false };
+  const scheduler = new PeerRecoveryScheduler((deviceId) => {
     const retained = options.hasOfflineDirectPath?.(deviceId) === true;
-    if (options.isLinkTornDown() || (!options.isRelayOnline(deviceId) && !retained)) return { retry: false };
-    if (options.isDeviceUnresponsive(deviceId)) return { retry: false };
-    if (options.getPresenceAvailability(deviceId) === false && !retained) return { retry: false };
+    if (options.isLinkTornDown() || (!options.isRelayOnline(deviceId) && !retained)) return Promise.resolve(skipped);
+    if (options.isDeviceUnresponsive(deviceId)) return Promise.resolve(skipped);
+    if (options.getPresenceAvailability(deviceId) === false && !retained) return Promise.resolve(skipped);
     const current = options.snapshotSubscriptions(deviceId)
       .find((ref) => ref.deviceId === deviceId);
-    if (!current || current.topics.length === 0) return { retry: false };
-    try {
-      await options.remoteSubscribe(deviceId, current.topics);
-      return { retry: false };
-    } catch (error) {
-      const retry = !options.isPermanentError(error, deviceId);
-      options.log.warn(
-        `device-link replay subscriptions failed for ${shortDeviceRef(deviceId)}, ` +
-        `${retry ? 'retrying with backoff' : 'permanent, giving up'}: ${String(error)}`,
-      );
-      return { retry };
-    }
+    if (!current || current.topics.length === 0) return Promise.resolve(skipped);
+    return subscribeUntilCancelled(deviceId, current.topics);
   }, {
     unrefRetryTimers: true,
     retryBaseMs: options.retryBaseMs ?? 3_000,
@@ -84,7 +101,10 @@ export function createSubscriptionReplayScheduler(
       );
       scheduler.requestMany(refs.map((ref) => ref.deviceId));
     },
-    cancel(deviceId) { scheduler.cancel(deviceId); },
+    cancel(deviceId) {
+      scheduler.cancel(deviceId);
+      releaseRunning.get(deviceId)?.();
+    },
     teardown() { scheduler.clear(); },
   };
 }

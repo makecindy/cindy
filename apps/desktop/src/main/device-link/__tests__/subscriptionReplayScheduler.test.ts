@@ -270,6 +270,108 @@ describe('subscription replay scheduler', () => {
     expect(remoteSubscribe).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['resolves', 'rejects'] as const)(
+    'replays right after a cancel and ignores the old request when it later %s', async (outcome) => {
+      const deviceId = 'device-a';
+      const requests: Array<ReturnType<typeof deferred<unknown>>> = [];
+      const warn = vi.fn();
+      const remoteSubscribe = vi.fn<(id: string, topics: string[]) => Promise<unknown>>().mockImplementation(() => {
+        const request = deferred<unknown>();
+        requests.push(request);
+        return request.promise;
+      });
+      const scheduler = createSubscriptionReplayScheduler({
+        snapshotSubscriptions: () => [{ deviceId, topics: ['sessions'] }],
+        remoteSubscribe,
+        isLinkTornDown: () => false,
+        isRelayOnline: () => true,
+        isDeviceUnresponsive: () => false,
+        getPresenceAvailability: () => true,
+        isPermanentError: () => false,
+        log: { debug: vi.fn(), warn },
+      });
+
+      scheduler.replay('ws-online');
+      scheduler.cancel(deviceId);
+      scheduler.replay('link-accept');
+      await vi.waitFor(() => expect(remoteSubscribe).toHaveBeenCalledTimes(2));
+
+      if (outcome === 'resolves') requests[0].resolve(undefined);
+      else requests[0].reject(new Error('late timeout'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      scheduler.replay('presence-online');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(remoteSubscribe).toHaveBeenCalledTimes(2);
+      expect(warn).not.toHaveBeenCalled();
+
+      requests[1].resolve(undefined);
+      await vi.waitFor(() => expect(remoteSubscribe).toHaveBeenCalledTimes(3));
+      scheduler.teardown();
+    },
+  );
+
+  it('logs a synchronous permanent rejection once and does not retry it', async () => {
+    vi.useFakeTimers();
+    try {
+      const warn = vi.fn();
+      const remoteSubscribe = vi.fn<(id: string, topics: string[]) => Promise<unknown>>().mockImplementation(() => {
+        throw new Error('[ACCESS_REVOKED] denied');
+      });
+      const scheduler = createSubscriptionReplayScheduler({
+        snapshotSubscriptions: () => [{ deviceId: 'device-a', topics: ['sessions'] }],
+        remoteSubscribe,
+        isLinkTornDown: () => false,
+        isRelayOnline: () => true,
+        isDeviceUnresponsive: () => false,
+        getPresenceAvailability: () => true,
+        isPermanentError: (error) => isPermanentSubscriptionReplayError(error, true),
+        log: { debug: vi.fn(), warn },
+      });
+      scheduler.replay('ws-online');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(remoteSubscribe).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      scheduler.teardown();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('frees exactly one slot when a running peer is cancelled at the concurrency limit', async () => {
+    const requests = new Map<string, ReturnType<typeof deferred<unknown>>>();
+    const remoteSubscribe = vi.fn<(id: string, topics: string[]) => Promise<unknown>>().mockImplementation((id) => {
+      const request = deferred<unknown>();
+      requests.set(id, request);
+      return request.promise;
+    });
+    const refs = Array.from({ length: 8 }, (_, index) => ({ deviceId: `peer-${index}`, topics: ['sessions'] }));
+    const scheduler = createSubscriptionReplayScheduler({
+      snapshotSubscriptions: (id) => refs.filter((ref) => !id || id === ref.deviceId),
+      remoteSubscribe,
+      isLinkTornDown: () => false,
+      isRelayOnline: () => true,
+      isDeviceUnresponsive: () => false,
+      getPresenceAvailability: () => true,
+      isPermanentError: () => false,
+      log: { debug: vi.fn(), warn: vi.fn() },
+    });
+    scheduler.replay('ws-online');
+    expect(remoteSubscribe).toHaveBeenCalledTimes(6);
+
+    scheduler.cancel('peer-0');
+    await vi.waitFor(() => expect(remoteSubscribe).toHaveBeenCalledTimes(7));
+    expect(remoteSubscribe).toHaveBeenLastCalledWith('peer-6', ['sessions']);
+
+    requests.get('peer-0')!.resolve(undefined);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(remoteSubscribe).toHaveBeenCalledTimes(7);
+
+    requests.get('peer-1')!.resolve(undefined);
+    await vi.waitFor(() => expect(remoteSubscribe).toHaveBeenCalledTimes(8));
+    expect(remoteSubscribe).toHaveBeenLastCalledWith('peer-7', ['sessions']);
+    scheduler.teardown();
+  });
+
   it('bounds reconnect replay and rechecks subscriptions when queued peers get a slot', async () => {
     let refs = Array.from({ length: 8 }, (_, index) => ({ deviceId: `peer-${index}`, topics: ['sessions'] }));
     const pending = deferred<unknown>();

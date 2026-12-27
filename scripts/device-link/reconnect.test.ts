@@ -586,4 +586,44 @@ describe("Device Link over real loopback WebSockets (contract fixture)", () => {
     );
     expect(calls).toBe(2);
   });
+
+  it("replays a Desktop list subscription promptly after closing an unlinked peer that never answered", async () => {
+    const relay = await createRelayFixture();
+    cleanups.push(() => relay.close());
+    const silent = createClient(relay.url, "silent", true);
+    const desktop = createClient(relay.url, "desktop", false, { desktop: true });
+    cleanups.push(() => silent.close(), () => desktop.close());
+    silent.client.onFrame((env) => {
+      if (env.kind === "link-open") {
+        silent.client.sendLinkAccept(env.src!, env.id!, { appVersion: "test", allowlistHash: "fixture" });
+      }
+    });
+    const subscribesOnWire = () =>
+      relay.frames.filter((frame) => frame.src === "desktop" && frame.kind === "invoke").length;
+    const scheduler = createSubscriptionReplayScheduler({
+      snapshotSubscriptions: () => [{ deviceId: "silent", topics: ["sessions"] }],
+      remoteSubscribe: (id, topics) =>
+        desktop.client.invoke(id, { channel: "device-link:subscribe", args: [{ topics }] }, 10_000),
+      isLinkTornDown: () => false,
+      isRelayOnline: () => desktop.client.getStatus() === "online",
+      isDeviceUnresponsive: () => false,
+      getPresenceAvailability: () => true,
+      isPermanentError: () => false,
+      log: { debug() {}, warn() {} },
+    });
+    cleanups.push(() => scheduler.teardown());
+    silent.client.start();
+    desktop.client.start();
+    await until(() => {
+      expect(silent.client.getStatus()).toBe("online");
+      expect(desktop.client.getStatus()).toBe("online");
+    });
+    scheduler.replay("ws-online");
+    await until(() => expect(subscribesOnWire()).toBe(1));
+    scheduler.cancel("silent");
+    desktop.client.closeLink("silent", "user");
+    await desktop.client.openLink("silent", { controllerName: "desktop", protocolVersion: 1, appVersion: "test" });
+    scheduler.replay("link-accept");
+    await vi.waitFor(() => expect(subscribesOnWire()).toBe(2), { timeout: 2_000, interval: 10 });
+  });
 });
