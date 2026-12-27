@@ -251,7 +251,11 @@ function parseSlackChannelsFromResult(
     let lastEntryIndex = -1;
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!trimmed || /^[-=]{3,}$/.test(trimmed)) {
+      if (!trimmed) {
+        lastEntryIndex = -1;
+        continue;
+      }
+      if (/^[-=]{3,}$/.test(trimmed)) {
         pendingName = null;
         lastEntryIndex = -1;
         continue;
@@ -380,7 +384,11 @@ function parseSlackUsersFromResult(
     let lastEntryIndex = -1;
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!trimmed || /^[-=]{3,}$/.test(trimmed)) {
+      if (!trimmed) {
+        lastEntryIndex = -1;
+        continue;
+      }
+      if (/^[-=]{3,}$/.test(trimmed)) {
         pendingName = null;
         lastEntryIndex = -1;
         continue;

@@ -7,7 +7,11 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { registerImOutboundBridge, unregisterImOutboundBridge, type ImOutboundBridge } from '../../hook-control/imOutboundBridge.js';
-import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
+import {
+  registerSlackToolBridge,
+  unregisterSlackToolBridge,
+  type SlackToolBridge,
+} from '../../hook-control/slackToolBridge.js';
 import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
@@ -1699,6 +1703,131 @@ describe('Slack adapter for cindy_im', () => {
     const filteredChannels: Parameters<typeof helper.listTargets>[1] = [];
     await helper.listTargets(filteredTargets, filteredChannels, { query: 'private' }, true, noop);
     expect(filteredTargets.map((t) => t.chat_id)).toEqual(['C02222222']);
+  });
+
+  it('preserves channel and user names across blank lines and passes @mention/email matches through outer listTargets', async () => {
+    const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
+      if (tool === 'listTools') {
+        return {
+          ok: true as const,
+          result: {
+            tools: [
+              {
+                name: 'slack_search_channels',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 20 },
+                  },
+                  required: ['query'],
+                },
+              },
+              {
+                name: 'slack_search_users',
+                inputSchema: {
+                  properties: {
+                    query: { type: 'string' },
+                    limit: { type: 'integer', maximum: 20 },
+                  },
+                  required: ['query'],
+                },
+              },
+              { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' } } } },
+            ],
+          },
+        };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_channels') {
+        const q = (args.arguments as Record<string, unknown> | undefined)?.query;
+        if (q === 'eng') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: 'Channel Name: #eng-alerts\n\nChannel ID: C01234567\n\n### 2. #eng-ops\n\n- **Channel ID:** `C07654321`\n',
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: 'No channels found.' }] } };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_search_users') {
+        const q = (args.arguments as Record<string, unknown> | undefined)?.query;
+        if (q === '郭智鹏') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: '### 1. 郭智鹏\n\n- **User ID:** `U02PL6UB7UJ`\n',
+              }],
+            },
+          };
+        }
+        if (q === 'guozhipeng@xd.com') {
+          return {
+            ok: true as const,
+            result: {
+              content: [{
+                type: 'text',
+                text: JSON.stringify({
+                  users: [{
+                    id: 'U02PL6UB7UJ',
+                    name: 'guozhipeng',
+                    real_name: '郭智鹏',
+                    profile: { email: 'guozhipeng@xd.com' },
+                  }],
+                }),
+              }],
+            },
+          };
+        }
+        return { ok: true as const, result: { content: [{ type: 'text', text: 'No users found.' }] } };
+      }
+      return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
+    });
+
+    const bridge: SlackToolBridge = {
+      authorizeUpload: vi.fn(async () => 'authorized' as const),
+      availability: () => ({
+        connected: true,
+        bound: true,
+        serverSupportsTools: true,
+        binding: null,
+        multiTeam: true,
+        bindings: [{ teamId: 'T02AYQYFS', teamName: 'XD Inc.' }],
+      }),
+      callTool,
+    };
+
+    registerSlackToolBridge(bridge);
+    try {
+      const adapter = createDesktopImOutboundAdapter(vi.fn());
+      const noop = () => {};
+
+      const channelsRes = await adapter.listTargets({ channel: 'slack', query: 'eng' }, noop);
+      expect(channelsRes.targets.map((t) => ({ id: t.chat_id, name: t.name }))).toEqual([
+        { id: 'C01234567', name: '#eng-alerts' },
+        { id: 'C07654321', name: '#eng-ops' },
+      ]);
+
+      const mentionRes = await adapter.listTargets({ channel: 'slack', query: '@郭智鹏' }, noop);
+      expect(mentionRes.targets).toHaveLength(1);
+      expect(mentionRes.targets[0]).toMatchObject({
+        target_id: 'official:slack:T02AYQYFS:dm:U02PL6UB7UJ',
+        name: '郭智鹏',
+      });
+
+      const emailRes = await adapter.listTargets({ channel: 'slack', query: 'guozhipeng@xd.com' }, noop);
+      expect(emailRes.targets).toHaveLength(1);
+      expect(emailRes.targets[0]).toMatchObject({
+        target_id: 'official:slack:T02AYQYFS:dm:U02PL6UB7UJ',
+        name: '郭智鹏 (@guozhipeng)',
+      });
+    } finally {
+      unregisterSlackToolBridge();
+    }
   });
 });
 
