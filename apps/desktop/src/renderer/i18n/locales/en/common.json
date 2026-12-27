@@ -20507,6 +20507,7 @@
       "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
+      "codexCompactProxyLimit": "The Codex compaction request ({{observed}} bytes) exceeded the local proxy limit ({{limit}} bytes). When you continue, Cindy will rebuild the context from saved history.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
       "requestStillTooLarge": "The request still exceeds the size limit after compaction or rebuild. Shorten the message or remove large attachments before trying again; nothing was resent.",
       "compactAndRecoverCompanion": "Compact and resume buddy",
