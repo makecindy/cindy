@@ -10209,7 +10209,7 @@ export function messageAttachmentPages(
     const videoCompat = videoCompatForPlatform(source, Platform.OS) ?? videoCompatForPlatform(previewName, Platform.OS);
     return [attachmentDocumentPage(key, {
       name: previewName,
-      mediaKind: audio || kind === 'audio' ? 'audio' : kind === 'video' ? 'video' : undefined,
+      mediaKind: audio || kind === 'audio' ? 'audio' : undefined,
       onClose,
       onAudioPhaseChange: entry.onAudioPhaseChange,
       resolve: (signal, force) => entry.preparedAudioSource && !force && entry.preparedAudioSource.isAvailable?.() !== false
@@ -10395,7 +10395,7 @@ function MessagePayloadModalContent({
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
         name={previewName}
-        mediaKind={audio || previewKind === 'audio' ? 'audio' : previewKind === 'video' ? 'video' : undefined}
+        mediaKind={audio || previewKind === 'audio' ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
         resolve={(signal, forceRefresh) => {

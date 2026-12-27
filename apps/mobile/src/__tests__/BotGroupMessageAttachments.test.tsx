@@ -23,7 +23,17 @@ vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
-vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+vi.mock('@/session/NativeVideoPlayer', async () => {
+  const { createElement } = await import('react');
+  return { NativeVideoPlayer: ({ url }: { url?: string }) => createElement('div', { 'data-testid': 'nativeVideoPlayer', 'data-url': url }) };
+});
+vi.mock('@/session/AudioAttachmentPlayer', async () => {
+  const { createElement } = await import('react');
+  return {
+    AudioAttachmentPlayer: ({ name, source }: { name: string; source: { url: string; mimeType?: string } | null }) =>
+      createElement('div', { 'data-testid': 'audioAttachmentPlayer', 'data-name': name, 'data-url': source?.url ?? '', 'data-mime': source?.mimeType ?? '' }),
+  };
+});
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -291,6 +301,48 @@ it('resolves image and document previews from source paths when attachment title
     onResolveRemoteMedia: resolveMedia,
   })));
   expect(host.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-kind')).toBe('markdown');
+});
+
+it('lets resolved audio/webm MIME refine WebM file previews in modals and attachment pages', async () => {
+  const audioWebmUrl = 'xdt-file://open?path=%2Faudio%2Fvoice.webm';
+  const videoWebmUrl = 'xdt-file://open?path=%2Fvideo%2Fclip.webm';
+  host = document.createElement('div');
+  root = createRoot(host);
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-titled.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('voice.webm', audioWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-titled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/voice-untitled.webm', ossKey: '', mimeType: 'audio/webm; codecs=opus', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('语音留言', 'xdt-file://open?path=%2Faudio%2Fnote.webm'),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-name')).toBe('note.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/voice-untitled.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
+
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/clip.webm', ossKey: '', mimeType: 'video/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(createElement(MessagePayloadModal, {
+    payload: buildFilePayload('演示片段', videoWebmUrl),
+    onClose: vi.fn(),
+    onResolveRemoteMedia: resolveMedia,
+  })));
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/clip.webm');
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')).toBeNull();
+
+  const pages = messageAttachmentPages([buildFilePayload('语音留言', audioWebmUrl)], [], resolveMedia, vi.fn());
+  expect(pages[0]?.renderDocument).toBeTypeOf('function');
+  resolveMedia.mockResolvedValueOnce({ url: 'file:///tmp/page-voice.webm', ossKey: '', mimeType: 'audio/webm', size: 10, expiresAt: '', previewable: true });
+  await act(async () => root!.render(pages[0]!.renderDocument!()));
+  expect(host.querySelector('[data-testid="audioAttachmentPlayer"]')?.getAttribute('data-url')).toBe('file:///tmp/page-voice.webm');
+  expect(host.querySelector('[data-testid="nativeVideoPlayer"]')).toBeNull();
 });
 
 describe('group image attachments outside LegendList (#5278)', () => {
