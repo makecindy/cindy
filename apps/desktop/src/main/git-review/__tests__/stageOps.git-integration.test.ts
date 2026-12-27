@@ -652,6 +652,137 @@ describe('git-review stageOps', () => {
     expect((await status()).files.find((file) => file.path === 'crlf.txt')?.indexStatus).toBe('added');
   });
 
+  describe('partial patch bytes', () => {
+    const name = 'café.txt';
+    const bytes = (value: string) => Buffer.from(value, 'latin1');
+    const index = async () => (await runLocalGitBuffer(['show', ':' + name], { cwd: repoPath })).stdout;
+
+    async function seed(before: Buffer, after: Buffer, staged = false) {
+      const file = path.join(repoPath, name);
+      await fs.writeFile(file, before);
+      await runGit(['add', '--', name], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed bytes'], { cwd: repoPath });
+      await fs.writeFile(file, after);
+      if (staged) await runGit(['add', '--', name], { cwd: repoPath });
+      return file;
+    }
+
+    for (const ignoreWhitespace of [false, true]) {
+      it.each(['stage', 'unstage', 'discard'] as const)(
+        '%s preserves Latin-1, GBK, invalid UTF-8, mixed EOL and unterminated bytes (ignoreWhitespace=' + ignoreWhitespace + ')',
+        async (action) => {
+          const first = bytes('caf\xe9\r\n');
+          const selected = bytes('\xd6\xd0\xce\xc4\n\xc3(\r\n');
+          const last = bytes('keep\xff\nend\xe8');
+          const other = bytes('other\xf8\r\n');
+          const reverse = action !== 'stage';
+          const before = Buffer.concat([first, ...(reverse ? [selected] : []), last]);
+          const after = Buffer.concat([first, ...(reverse ? [] : [selected]), bytes('keep\xff\n'), other, bytes('end\xe8')]);
+          const file = await seed(before, after, action === 'unstage');
+          const current = await status();
+          const source = action === 'unstage' ? 'staged' : 'unstaged';
+          const options = { ignoreWhitespace };
+          const diff = await readFileDiff(scope(), source, current.files[0]!, options);
+          expect(diff.hunks[0].selectableLines).toHaveLength(3);
+          await applyHunkSelection(scope(), current, action, diff, selectLines(diff, 2), options);
+          const result = Buffer.concat([first, selected, ...(reverse ? [bytes('keep\xff\n'), other, bytes('end\xe8')] : [last])]);
+          expect(await index()).toEqual(action === 'discard' ? before : result);
+          expect(await fs.readFile(file)).toEqual(action === 'discard' ? result : after);
+        },
+      );
+    }
+
+    for (const [label, separator] of [['LS', '\u2028'], ['PS', '\u2029'], ['CR', '\r']] as const) {
+      for (const encoding of ['latin1', 'utf8'] as const) {
+        const contents = (first: string, second: string) => Buffer.concat([
+          Buffer.from('Alpha' + separator + 'Beta\n  2\n  3\n  4\n'),
+          Buffer.from(first + '-café\n', encoding),
+          Buffer.from('  6\n  7\n  8\nSection\n  10\n  11\n  12\n' + second + '-second\n  14\n  15\n  16\n'),
+        ]);
+        for (const ignoreWhitespace of [false, true]) {
+          it.each(['stage', 'unstage', 'discard'] as const)(
+            '%s targets line 13 with ' + label + ' in a hunk header (' + encoding + ', ignoreWhitespace=' + ignoreWhitespace + ')',
+            async (action) => {
+              const before = contents('old', 'old');
+              const after = contents('new', 'new');
+              const file = await seed(before, after, action === 'unstage');
+              const current = await status();
+              const options = { ignoreWhitespace };
+              const source = action === 'unstage' ? 'staged' : 'unstaged';
+              const diff = await readFileDiff(scope(), source, current.files[0]!, options);
+              expect(diff.hunks.map((hunk) => hunk.oldStart)).toEqual([2, 10]);
+              const lines = diff.hunks.map((hunk) => ({
+                hunkIndex: hunk.index,
+                lineIndices: hunk.lines.filter((line) => line.selectable && line.originalLineNumber === 13)
+                  .map((line) => line.index),
+              })).filter((entry) => entry.lineIndices.length);
+              expect(lines).toEqual([{ hunkIndex: 1, lineIndices: [3, 4] }]);
+              await applyHunkSelection(scope(), current, action, diff, { lines }, options);
+              const expected = action === 'stage' ? contents('old', 'new') : contents('new', 'old');
+              expect(await index()).toEqual(action === 'discard' ? before : expected);
+              expect(await fs.readFile(file)).toEqual(action === 'discard' ? expected : after);
+            },
+          );
+        }
+      }
+    }
+
+    it.each(['', '\ufeff'])('preserves UTF-8 with prefix %j and an unselected edit', async (prefix) => {
+      const before = Buffer.from(prefix + '初始\r\n中间\n末尾');
+      const after = Buffer.from(prefix + '初始\r\n写入😀\n中间\n其他\n末尾');
+      const file = await seed(before, after);
+      const current = await status();
+      const diff = await readFileDiff(scope(), 'unstaged', current.files[0]!);
+      await applyHunkSelection(scope(), current, 'stage', diff, selectLines(diff));
+      expect(await index()).toEqual(Buffer.from(prefix + '初始\r\n写入😀\n中间\n末尾'));
+      expect(await fs.readFile(file)).toEqual(after);
+    });
+
+    it('hydrates ignored spacing from the original index bytes', async () => {
+      const file = await seed(bytes('caf\xe9\nkeep\n'), bytes('  caf\xe9\nnew\xf8\nkeep\nextra\n'));
+      const current = await status();
+      const options = { ignoreWhitespace: true };
+      const diff = await readFileDiff(scope(), 'unstaged', current.files[0]!, options);
+      await applyHunkSelection(scope(), current, 'stage', diff, selectLines(diff), options);
+      expect(await index()).toEqual(bytes('caf\xe9\nnew\xf8\nkeep\n'));
+      expect(await fs.readFile(file)).toEqual(bytes('  caf\xe9\nnew\xf8\nkeep\nextra\n'));
+    });
+
+    it('rejects forced-text UTF-16 before writing but lets Git unstage the whole file', async () => {
+      const before = Buffer.from('\ufeffabc\n', 'utf16le');
+      const after = Buffer.from('\ufeffabc\nxyz\n', 'utf16le');
+      const file = await seed(before, after, true);
+      await fs.writeFile(path.join(repoPath, '.git', 'info', 'attributes'), '*.txt diff\n');
+      const current = await status();
+      const diff = await readFileDiff(scope(), 'staged', current.files[0]!);
+      expect(diff.kind).toBe('text');
+      await expect(applyHunkSelection(scope(), current, 'unstage', diff, selectLines(diff)))
+        .rejects.toThrow('partial unstage is not supported for binary files');
+      expect(await index()).toEqual(after);
+      expect(await fs.readFile(file)).toEqual(after);
+      expect((await applyFileBatch(scope(), current, 'unstage', [target(diff)])).failed).toEqual([]);
+      expect(await index()).toEqual(before);
+    });
+
+    it('rejects a byte change during refresh even when both bytes display as a replacement character', async () => {
+      const before = bytes('one\n');
+      const file = await seed(before, bytes('one\ncaf\xe9\n'));
+      const current = await status();
+      const diff = await readFileDiff(scope(), 'unstaged', current.files[0]!);
+      const changed = bytes('one\ncaf\xe8\n');
+      await expect(withGitExecutionBackend({
+        run: runLocalGit,
+        runBuffer: async (args, opts) => {
+          if (args.includes('--patch-with-raw')) await fs.writeFile(file, changed);
+          return runLocalGitBuffer(args, opts);
+        },
+      }, () => applyHunkSelection(scope(), current, 'stage', diff, selectLines(diff))))
+        .rejects.toMatchObject({ kind: 'stale' });
+      expect(await index()).toEqual(before);
+      expect(await fs.readFile(file)).toEqual(changed);
+    });
+  });
+
   describe('ignoreWhitespace partial hunk operations', () => {
     async function seedAndApply(
       relPath: string,
