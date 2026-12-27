@@ -635,7 +635,7 @@ test('every known Cindy profile dir is blocked across phone, writable guest and 
   }
 });
 
-test('inside a profile only the four workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
+test('inside a profile only the workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
   const w = setup(t);
   const { call } = routed(t, w);
   const myKey = dataOwnerStorageKey('A');
@@ -654,6 +654,9 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['sess-im-root', path.join(w.profileDir, 'im-working-dir')],
     ['sess-chat-root', path.join(w.profileDir, 'chat-workspaces')],
     ['sess-arbitrary', path.join(w.profileDir, 'workspaces', 'arbitrary')],
+    ['sess-copy-records', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'records')],
+    ['sess-copy-other-owner', path.join(w.profileDir, 'owners', otherKey, 'task-copies', 'project-one')],
+    ['sess-group-root', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-1')],
   ] as const;
   for (const [id, dir] of forbidden) {
     fs.mkdirSync(dir, { recursive: true });
@@ -677,6 +680,8 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['ok-owner-bot', path.join(w.profileDir, 'owners', myKey, 'bots', 'helper', 'workspace')],
     ['ok-owner-im', path.join(w.profileDir, 'owners', myKey, 'im-working-dir', 'slack-1')],
     ['ok-owner-chat', path.join(w.profileDir, 'owners', myKey, 'chat-workspaces', 'room-2')],
+    ['ok-owner-received', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'project-one')],
+    ['ok-owner-group', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-2', 'files')],
   ] as const;
   for (const [id, dir] of allowed) {
     fs.mkdirSync(dir, { recursive: true });

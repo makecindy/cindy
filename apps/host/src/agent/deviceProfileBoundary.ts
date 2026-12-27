@@ -1,25 +1,23 @@
 import { realpath } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { isPathAllowedAgainst, stripWinNamespace } from '@cindy/file-browser-core';
 import { legacyBrandUserDataDirNames } from '@cindy/maker-shared/brand-identity';
 import { dataOwnerStorageKey, getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { resolveOfficialUserDataDirs } from '../../../desktop/src/main/devCliFlags.js';
 import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { resolveHostAppDataDir } from '../profile-path.mjs';
 
 export const DEVICE_PROFILE_BOUNDARY_NOTES = {
   profiles: 'Every known Cindy profile directory on this machine is protected together (current profile, official Desktop profiles, legacy brand profiles, and both Host regions), including targets that do not exist yet.',
-  workspaces: 'Inside any Cindy profile directory, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, im-working-dir/<name>, chat-workspaces/<name>) are eligible, and anything under owners/ must belong to the active account.',
+  workspaces: 'Inside any Cindy profile directory, only Cindy workspace layouts (dialogues/<date>/<task>, bots/<bot>/workspace, bot-groups/<group>/files, im-working-dir/<name>, chat-workspaces/<name>, task-copies/project-<id>) are eligible, and anything under owners/ must belong to the active account.',
 };
 
 const CASE_INSENSITIVE = process.platform === 'darwin' || process.platform === 'win32';
-const PROFILE_WORKSPACE_MIN_DEPTH = new Map<string, number>([
-  ['dialogues', 3],
-  ['bots', 3],
-  ['im-working-dir', 2],
-  ['chat-workspaces', 2],
-]);
+const PROFILE_WORKSPACE = /^(?:dialogues\/[^/]+\/[^/]+|bots\/[^/]+\/workspace|bot-groups\/[^/]+\/files|(?:im-working-dir|chat-workspaces)\/[^/]+|task-copies\/project-[^/]+)(?:\/|$)/;
+export const SYSTEM_ALIASES = process.platform === 'darwin' ? ['/System/Volumes', '/.nofollow', '/.resolve', '/.vol'] : [];
+export const OWN_SHARE = process.platform === 'win32' ? new RegExp(`^\\\\\\\\(localhost|127\\.[\\d.]+|${hostname()}(\\.[^\\\\]+)?|[^\\\\]+\\.ipv6-literal\\.net)\\\\`, 'i') : null;
 
 function canonicalPath(file: string): string {
   return path.resolve(process.platform === 'win32' ? stripWinNamespace(file) : file);
@@ -145,8 +143,14 @@ export function isProfileWorkspaceDir(
   dir: string,
   ownerId: string | null = getActiveAppSession().dataOwnerId,
 ): boolean {
-  const { parts } = placeInProfile(profile, dir, ownerId);
-  const minDepth = PROFILE_WORKSPACE_MIN_DEPTH.get(parts[0] ?? '');
-  if (minDepth === undefined || parts.length < minDepth) return false;
-  return parts[0] !== 'bots' || parts[2] === 'workspace';
+  return PROFILE_WORKSPACE.test(placeInProfile(profile, dir, ownerId).parts.join('/'));
+}
+
+export function storedAncestors(file: string): string[] {
+  const found: string[] = [];
+  for (let dir = file; ; dir = path.dirname(dir)) {
+    const stored = normalizeWorkingDirForStorage(dir);
+    if (stored) found.push(stored);
+    if (path.dirname(dir) === dir) return found;
+  }
 }
