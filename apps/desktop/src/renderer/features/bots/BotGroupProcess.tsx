@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useTranslation } from 'react-i18next';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { isScopedPeer, SESSION_SYNC_CHANNEL } from '@cindy/device-link';
-import { projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
+import { getBotGroupProcessTiming, projectBotGroupProcess, readBotGroupProcessMessages, type BotGroupProcessRef, type BotGroupProcessMessage, type BotGroupMemberView } from '../../../shared/botGroupChat';
 import { WorkGroupBlock, TeammateWorkSegment, type WorkGroupChild } from '@/components/chat/WorkGroupBlock';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
@@ -160,7 +160,7 @@ function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
           const next = { messages, failed: false };
           resultRef.current = next;
           setResult(next);
-          onResult(next, closed, projectBotGroupProcess(messages, false).durationMs);
+          onResult(next, closed, getBotGroupProcessTiming(messages).durationMs);
           setLoading(false);
         }
       }).catch(() => {
@@ -235,7 +235,8 @@ function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
       stopUpdates();
     };
   }, [process.sessionId, process.clientId, deviceId, attempt, revoked, onResult]);
-  const projection = useMemo(() => projectBotGroupProcess(result?.messages ?? [], false), [result]);
+  const messages = result?.messages;
+  const projection = useMemo(() => messages && projectBotGroupProcess(messages, false), [messages]);
   const failed = result?.failed || subscriptionFailed;
   return <>
     {loading && <Spinner size={14} />}
@@ -243,14 +244,19 @@ function BotGroupProcessContent({ cacheKey, process, deviceId, onResult }: {
       <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.unavailable')}</p>
       <Button variant="secondary" tone="quiet" size="sm" onClick={() => retry(v => v + 1)}>{t('chat.errorBanner.retry')}</Button>
     </>}
-    {projection.segments.length
-      ? <BotGroupProcessEntries messages={result?.messages ?? []} id={`group-process:${process.executionId}`} />
+    {projection?.segments.length
+      ? <BotGroupProcessSegments projection={projection} id={`group-process:${process.executionId}`} />
       : !failed && !loading && <p className="text-14 text-[var(--text-secondary)]">{t('chat.teammateProcess.empty')}</p>}
   </>;
 }
 
 export function BotGroupProcessEntries({ messages, id, running = false }: { messages: readonly BotGroupProcessMessage[]; id: string; running?: boolean }) {
   const projection = useMemo(() => projectBotGroupProcess(messages, running), [messages, running]);
+  return <BotGroupProcessSegments projection={projection} id={id} />;
+}
+
+function BotGroupProcessSegments({ projection, id }: { projection: ReturnType<typeof projectBotGroupProcess>; id: string }) {
+  const { running } = projection;
   return <div data-testid="bot-group-process-notes" className="flex min-w-0 flex-col gap-3">
     {projection.segments.map((segment, index) => segment.kind === 'content'
       ? <MarkdownRenderer key={segment.key} content={segment.item.text ?? ''} workingDir="" />

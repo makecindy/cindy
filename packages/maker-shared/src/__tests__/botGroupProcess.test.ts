@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectWorkActivities, summarizeTeammateWork, teammateWorkSummaryText } from '../workActivityProjection.js';
 import { compactAcpToolInput } from '../toolUseDescriptor.js';
-import { projectBotGroupProcess, botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
+import { getBotGroupProcessTiming, projectBotGroupProcess, botGroupProcessCard, readBotGroupProcessCard, readBotGroupProcessNotes, type BotGroupProcessMessage } from '../botGroupChat.js';
 const ref = { groupId: 'group', executionId: 'execution', sessionId: 'lane', clientId: 'bot-group:group:execution:bot' };
 const row = (clientId: string, role: string, content: unknown, agentMeta?: BotGroupProcessMessage['agentMeta']): BotGroupProcessMessage => ({ clientId, role, content, agentMeta });
 const progress = (id: string, text: unknown) => row(id, 'assistant', text, { assistantPhase: 'commentary' });
@@ -105,6 +105,27 @@ it.each(['Write', 'Edit', 'Change file'])('keeps the compacted ACP %s target in 
 });
 
 const FAILED_COMMAND_RESULT = '<tool_use_error>Command failed: exit code 1</tool_use_error>';
+
+it('uses only valid visible timestamps for both the collapsed title and the expanded process', () => {
+  const messages = [
+    { ...row('last', 'tool_result', 'result'), createdAt: '2026-01-01T00:00:08Z' },
+    { ...row('private', 'assistant', '', { botPrivateReply: true }), createdAt: '2025-01-01T00:00:00Z' },
+    { ...row('ignored', 'assistant', '', { failedSamplingAttempt: true }), createdAt: '2027-01-01T00:00:00Z' },
+    { ...row('invalid', 'thinking', ''), createdAt: 'invalid' },
+    { ...row('first', 'user', 'Request'), createdAt: '2026-01-01T00:00:03Z' },
+  ];
+  const expected = { startedAtMs: Date.parse('2026-01-01T00:00:03Z'), durationMs: 5000 };
+  expect(getBotGroupProcessTiming(messages)).toEqual(expected);
+  expect(projectBotGroupProcess(messages, false)).toMatchObject(expected);
+  expect(getBotGroupProcessTiming(messages.slice(1, 4))).toEqual({ startedAtMs: undefined, durationMs: undefined });
+});
+
+it('measures long histories without spreading every timestamp onto the call stack', () => {
+  const first = { ...row('first', 'user', ''), createdAt: '2026-01-01T00:00:00Z' };
+  const messages = new Array<BotGroupProcessMessage>(160_000).fill(first);
+  messages.push({ ...first, clientId: 'last', createdAt: '2026-01-01T00:01:00Z' });
+  expect(projectBotGroupProcess(messages, false).durationMs).toBe(60_000);
+});
 
 it('keeps thinking and tool summaries between their original stage notes', async () => {
   const { readBotGroupProcessMessages, projectBotGroupProcess } = await import('../botGroupProcess.js');

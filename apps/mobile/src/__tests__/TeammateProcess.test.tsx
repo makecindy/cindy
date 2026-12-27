@@ -74,6 +74,8 @@ vi.mock('@/session/MessageRenderer', async () => {
   };
 });
 import { SESSION_SYNC_CHANNEL, type Topic } from '@cindy/device-link';
+import * as botGroupChat from '@cindy/maker-shared/botGroupChat';
+import { formatLocalizedDuration } from '@/session/sessionDurationFormat';
 import { i18n } from '@/i18n';
 import { SubscriptionAcknowledgements } from '@/device-link/subscriptionAcknowledgements';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -235,6 +237,23 @@ it('keeps already-read notes when a refresh and the explicit retry both fail', a
   await act(async () => Array.from(node.querySelectorAll('button')).find(button => button.textContent === 'Retry')!.click());
   expect(node.textContent).toContain('Already read note');
   expect(node.textContent).toContain('Retry');
+});
+
+it('shows elapsed time without projecting group work until expansion', async ({ onTestFinished }) => {
+  const project = vi.spyOn(botGroupChat, 'projectBotGroupProcess');
+  onTestFinished(() => project.mockRestore());
+  history.invoke.mockResolvedValue([
+    { ...source, createdAt: '2026-01-01T00:00:01Z' },
+    { clientId: 'note', role: 'assistant', content: 'Stage note', agentMeta: { assistantPhase: 'commentary' } },
+    { ...final, createdAt: '2026-01-01T00:00:07Z' },
+  ]);
+  await act(async () => root.render(group()));
+  expect(header().getAttribute('aria-expanded')).toBe('false');
+  expect(header().textContent).toContain(i18n.t('chat.teammateProcess.took', { duration: formatLocalizedDuration(6000) }));
+  expect(project).not.toHaveBeenCalled();
+  await act(async () => header().click());
+  expect(node.textContent).toContain('Stage note');
+  expect(project).toHaveBeenCalledTimes(1);
 });
 
 it('waits for the complete group read before explaining final-only history', async () => {
