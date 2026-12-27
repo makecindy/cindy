@@ -100,6 +100,21 @@ export function inlineFlowchartColors(svg: SVGSVGElement): void {
   }
 }
 
+export function standaloneMermaidSvg(svg: string): string {
+  if (![...flowchartTokens].some((token) => svg.includes(`var(${token})`))) return svg;
+  const template = document.createElement('template');
+  template.innerHTML = svg;
+  const diagram = template.content.querySelector('svg');
+  if (!diagram?.classList.contains('flowchart')) return svg;
+  inlineFlowchartColors(diagram);
+  // HTML parsing leaves Mermaid's XHTML namespace as a plain attribute.
+  // XMLSerializer supplies the declaration itself for foreignObject labels.
+  for (const label of diagram.querySelectorAll('foreignObject [xmlns]')) {
+    if (label.getAttribute('xmlns') === label.namespaceURI) label.removeAttribute('xmlns');
+  }
+  return new XMLSerializer().serializeToString(diagram);
+}
+
 function shouldStyleFlowchart({ diagramType, config }: ParseResult): boolean {
   return (
     (diagramType === 'flowchart-v2' ||

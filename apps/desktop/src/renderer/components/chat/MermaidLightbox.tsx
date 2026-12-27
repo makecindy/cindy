@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy, Minus, Pen, Plus, Maximize } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
+import { standaloneMermaidSvg } from '@/lib/mermaidDiagram';
 import { resolveExportBackground, svgToPngBlob } from '@/lib/rasterizeToImage';
 import { blobToDataUrl } from '@/lib/annotationBurnIn';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -341,7 +342,7 @@ function MermaidLightboxContent({ svg, source, menu, onAnnotate, onClose }: Merm
                   .saveMediaAs({ url: reader.result })
                   .catch(() => toast.error(t('chat.media.saveFailed')));
             };
-            reader.readAsDataURL(new Blob([svg], { type: 'image/svg+xml' }));
+            reader.readAsDataURL(new Blob([standaloneMermaidSvg(svg)], { type: 'image/svg+xml' }));
           }}
           menu={
             source ? (
