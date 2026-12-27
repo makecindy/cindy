@@ -404,6 +404,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     textRevision: number;
     plain: string;
     richKey: string;
+    textUpdatedAt?: number;
     updatedAt?: number;
     fromHost?: boolean;
     retained?: { richKey: string; edit: number };
@@ -617,18 +618,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     richKey: string,
     retained?: { richKey: string; edit: number },
     hostProjection?: { updatedAt: number; applied: boolean; attachmentOnly?: boolean },
+    textUpdatedAt?: number,
   ): void {
     const previous = syncedTextByHostKey.get(revKey);
     if (revision >= (previous?.revision ?? 0)) {
       const textRevision = hostProjection?.attachmentOnly || retained
         ? (previous?.textRevision ?? 0)
         : Math.max(previous?.textRevision ?? 0, revision);
+      const nextTextUpdatedAt = hostProjection?.attachmentOnly || retained
+        ? previous?.textUpdatedAt
+        : textUpdatedAt;
       syncedTextByHostKey.set(revKey, {
         revision,
         textRevision,
         plain,
         richKey,
         retained,
+        ...(nextTextUpdatedAt !== undefined ? { textUpdatedAt: nextTextUpdatedAt } : {}),
         ...(hostProjection ? { updatedAt: hostProjection.updatedAt, fromHost: hostProjection.applied } : {}),
       });
     }
@@ -849,17 +855,32 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     const migratingLegacyDraft = legacyRemoteDeviceByKey.get(key)?.deviceId === deviceId;
-    const updatedAt = overrideUpdatedAt ?? dirty?.updatedAt ?? pendingClear?.clearedAt ?? Date.now();
+    const revKey = hostRevisionKey(key, deviceId);
+    const synced = syncedTextByHostKey.get(revKey);
+    const richKey = JSON.stringify(textDoc ?? null);
+    const matchesSyncedText = Boolean(synced && synced.richKey === richKey);
+    const updatedAt =
+      overrideUpdatedAt ??
+      dirty?.updatedAt ??
+      pendingClear?.clearedAt ??
+      (matchesSyncedText && synced?.textUpdatedAt !== undefined
+        ? Math.max(Date.now(), synced.textUpdatedAt)
+        : Date.now());
     const gestureAt =
       dirty && dirty.gestureAt !== undefined && (overrideUpdatedAt === undefined || overrideUpdatedAt === dirty.updatedAt)
         ? dirty.gestureAt
         : undefined;
-    const lastRevision = lastRevisionByKey.get(hostRevisionKey(key, deviceId)) ?? 0;
+    const lastRevision = lastRevisionByKey.get(revKey) ?? 0;
     const dirtyBaseRevision = dirty?.baseRevision;
     const snapshotRevision =
       dirtyBaseRevision !== undefined
         ? Math.max(dirtyBaseRevision, removedIds.length > 0 ? lastRevision : 0)
         : lastRevision;
+    const textBaseRevision = dirty
+      ? dirtyBaseRevision
+      : hasText
+        ? (matchesSyncedText ? synced!.textRevision : (pendingClear?.baseRevision ?? 0))
+        : undefined;
     const written = writePersistedRemoteComposerDraft(key, {
       v: 1,
       deviceId,
@@ -868,8 +889,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       updatedAt,
       ...(gestureAt !== undefined ? { gestureAt } : {}),
       revision: snapshotRevision,
-      ...(dirtyBaseRevision !== undefined && dirtyBaseRevision !== snapshotRevision
-        ? { textBaseRevision: dirtyBaseRevision }
+      ...(textBaseRevision !== undefined && textBaseRevision !== snapshotRevision
+        ? { textBaseRevision }
         : {}),
       ...(dirty ? { dirtyText: true } : {}),
       ...(pendingClear
@@ -1568,6 +1589,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         remoteDeviceId
           ? undefined
           : { updatedAt: record.updatedAt, applied: appliedFromHost, attachmentOnly: attachmentOnlyHydrate },
+        remoteDeviceId ? record.updatedAt : undefined,
       );
     }
 
@@ -2082,9 +2104,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const retired = retireConfirmedRemoteText(key, sent);
 
-    rememberSyncedText(revKey, response.revision, plain, richKey);
     const remaining = dirtyRemoteTextByKey.get(key);
     const confirmedAt = retired && dirtyBefore ? Math.max(updatedAt, dirtyBefore.updatedAt) : updatedAt;
+    rememberSyncedText(
+      revKey,
+      response.revision,
+      plain,
+      richKey,
+      undefined,
+      undefined,
+      Math.max(confirmedAt, response.draft?.updatedAt ?? 0),
+    );
     persistRemoteSnapshot(
       key,
       localKey,
@@ -2126,7 +2156,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     const text = { plain: draft?.text ?? '', richKey: JSON.stringify(draft ? docFromDraftRecord(draft) : null) };
     if (!matchesDraftText(dirty, text)) return;
-    rememberSyncedText(revKey, revision, text.plain, text.richKey);
+    rememberSyncedText(
+      revKey,
+      revision,
+      text.plain,
+      text.richKey,
+      undefined,
+      undefined,
+      draft?.updatedAt !== undefined ? Math.max(dirty.updatedAt, draft.updatedAt) : dirty.updatedAt,
+    );
     if (retireConfirmedRemoteText(key, text)) {
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, undefined, undefined, {
         revision,
