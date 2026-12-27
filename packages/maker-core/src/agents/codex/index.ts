@@ -278,7 +278,7 @@ import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, 
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
-import { isNetworkishErrorMessage, parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
+import { parseReconnectAttemptMessage, type ReconnectAttempt } from '../shared/network-error.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 import {
   extractNonSecretErrorSignals,
@@ -288,7 +288,7 @@ import {
 import { codexCompactProxyLimit } from '@cindy/maker-shared/context-overflow-error';
 import { isAudioOnlyWebm, WEBM_HEADER_PEEK_BYTES } from '@cindy/maker-shared/webm-audio';
 import { AppServerHost, CodexNativeInitializationStoppedError, type ThreadEventHandlers, type ThreadSubscription } from './app-server/host.js';
-import { AppServerRequestTimeoutError, AppServerResponseError, detectAuthInvalidationReason, type RequestProgressDeadline } from './app-server/client.js';
+import { AppServerRequestTimeoutError, AppServerResponseError, type RequestProgressDeadline } from './app-server/client.js';
 import { useCodexHistoryHome, type CodexExternalAuth } from './app-server/external-auth.js';
 import {
   isTerminalRateLimitRetryExhaustion,
@@ -1009,16 +1009,14 @@ function isExactArchivedThreadResumeError(error: unknown, threadId: string): boo
     `codex app-server thread/resume error -32600: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`);
 }
 
-function isSummaryForkRejection(error: unknown): boolean {
-  if (!(error instanceof AppServerResponseError) || error.method !== Method.ThreadFork) return false;
-  const { code, detail, data } = error;
-  if (code !== JSONRPC_ERROR_CODE.INVALID_REQUEST && code !== JSONRPC_ERROR_CODE.METHOD_NOT_FOUND
-    && code !== JSONRPC_ERROR_CODE.INVALID_PARAMS && code !== JSONRPC_ERROR_CODE.INTERNAL_ERROR) return false;
-  const signals = extractNonSecretErrorSignals(detail);
-  return !signals.errorStatus && !signals.usageLimit
-    && !detectAuthInvalidationReason({ code, message: detail, data }, error.method)
-    && !isAuthRelatedErrorMessage(detail) && !isNetworkishErrorMessage(detail)
-    && !/\b(?:unauthorized|forbidden|timeout|timed out)\b/i.test(detail);
+function isSummaryForkRejection(error: unknown, threadId: string, summaryProvider: string | null | undefined): boolean {
+  if (!(error instanceof AppServerResponseError) || error.method !== Method.ThreadFork || error.data !== undefined) return false;
+  if (error.code === JSONRPC_ERROR_CODE.METHOD_NOT_FOUND) return error.detail === 'Method not found';
+  return error.code === JSONRPC_ERROR_CODE.INVALID_REQUEST && (
+    error.detail === `no rollout found for thread id ${threadId}`
+    || isExactArchivedThreadForkError(error, threadId)
+    || (!!summaryProvider && error.detail === `failed to load configuration: Model provider \`${summaryProvider}\` not found`)
+  );
 }
 
 function isExactArchivedThreadForkError(error: unknown, threadId: string): boolean {
@@ -11614,7 +11612,8 @@ assertRouteCurrent();
               threadModelProvider = previousProvider;
               threadUsesWebSocket = previousWebSocket;
               await host.selectModelProvider?.(previousProvider);
-              if (isSummaryForkRejection(error) || (error instanceof Error && error.message === SUMMARY_PROVIDER_MISMATCH)) {
+              if (isSummaryForkRejection(error, previousThread, localSummaryProvider)
+                || (error instanceof Error && error.message === SUMMARY_PROVIDER_MISMATCH)) {
                 recoveryLimitMessage = state.compactProxyMessage;
               }
             }

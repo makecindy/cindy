@@ -14376,6 +14376,27 @@ describe('CodexAgent MCP thread context hooks', () => {
       'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
       'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
       new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'currently overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'at capacity' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'overloaded_error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 500 Internal Server Error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'broken pipe' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'Cannot fork thread', data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Cannot fork thread',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      ...[-32600, -32601, -32602, -32603].map(code =>
+        new AppServerResponseError(Method.ThreadFork, { code, message: 'Cannot fork thread' })),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: `no rollout found for thread id ${nativeId}`,
+        data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'no rollout found for thread id 0199ae4e-d6b0-7755-a755-66754cd7a848' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'failed to load configuration: Model provider `other` not found' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found: connection refused' }),
       new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
       new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
       new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
@@ -14401,7 +14422,13 @@ describe('CodexAgent MCP thread context hooks', () => {
         expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
       } finally { await handle.close(); }
     });
-    it.each([-32600, -32601, -32602, -32603, 'mismatch', 'start', 'rpc-start', 'response', 'completion'] as const)(
+    it.each([
+      { code: -32601, message: 'Method not found' },
+      { code: -32600, message: `no rollout found for thread id ${nativeId}` },
+      { code: -32600, message: `session ${nativeId} is archived. Run \`codex unarchive ${nativeId}\` to unarchive it first.` },
+      { code: -32600, message: 'failed to load configuration: Model provider `cindy_summary` not found' },
+      'mismatch', 'start', 'rpc-start', 'response', 'completion',
+    ] as const)(
       'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
         const { agent, host } = setup();
         const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
@@ -14416,9 +14443,9 @@ describe('CodexAgent MCP thread context hooks', () => {
           const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
           host.request.mockImplementation(async (method, params) => {
             if (method === Method.ThreadFork) {
-              if (typeof stage === 'number') {
+              if (typeof stage === 'object') {
                 const transport = new MockCodexTransport();
-                transport.setMockResponse(method, { error: { code: stage, message: 'Cannot fork thread' } });
+                transport.setMockResponse(method, { error: stage });
                 const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
                 client.start();
                 try { return await client.request(method, params); }
@@ -14437,7 +14464,7 @@ describe('CodexAgent MCP thread context hooks', () => {
           compact(host);
           fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
           const threadId = 'fork-thread-id';
-          const forkFailed = typeof stage === 'number' || stage === 'mismatch';
+          const forkFailed = typeof stage === 'object' || stage === 'mismatch';
           if (!forkFailed) {
             await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
               .toMatchObject({ threadId, input: [] }));
