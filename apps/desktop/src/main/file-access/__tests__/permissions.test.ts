@@ -21,6 +21,7 @@ vi.mock('node:fs/promises', async (importOriginal) => ({
 import {
   beginProtectedFolderCheck,
   detectProtectedFolderEperm,
+  detectProtectedFolderEperms,
   endProtectedFolderCheck,
   markEpermGuidanceShown,
   openFolderPrivacySettings,
@@ -91,6 +92,40 @@ describe('protected folder permission guidance', () => {
     ['node EACCES', `Error: EACCES: permission denied, open '${path.join(homedir(), 'Documents', 'secret.txt')}'`],
   ])('does not misclassify ordinary POSIX permission denied output (%s)', (_label, output) => {
     expect(detectProtectedFolderEperm(output, 'darwin')).toBeNull();
+  });
+
+  it('prefers the protected folder on the EPERM line over an earlier unrelated folder mention', () => {
+    const output = [
+      `Scanning ${path.join(homedir(), 'Desktop')}:`,
+      `EPERM: operation not permitted, scandir '${path.join(homedir(), 'Documents')}'`,
+    ].join('\n');
+    expect(detectProtectedFolderEperm(output, 'darwin')).toBe('Documents');
+    expect(detectProtectedFolderEperms(output, 'darwin')).toEqual(['Documents', 'Desktop']);
+
+    const wrappedCopy = [
+      `copy from '${path.join(homedir(), 'Desktop', 'a')}'`,
+      `  to '${path.join(homedir(), 'Documents', 'b')}': Operation not permitted`,
+    ].join('\n');
+    expect(detectProtectedFolderEperms(wrappedCopy, 'darwin')).toEqual(['Documents', 'Desktop']);
+  });
+
+  it('returns all candidate protected folders when multiple folders fail or share an EPERM line', () => {
+    const multiLine = [
+      `ls: ${path.join(homedir(), 'Desktop')}: Operation not permitted`,
+      `ls: ${path.join(homedir(), 'Documents')}: Operation not permitted`,
+    ].join('\n');
+    expect(detectProtectedFolderEperms(multiLine, 'darwin')).toEqual(['Desktop', 'Documents']);
+
+    const sameLine = `cp ${path.join(homedir(), 'Desktop', 'a.txt')} ${path.join(homedir(), 'Documents', 'b.txt')}: Operation not permitted`;
+    expect(detectProtectedFolderEperms(sameLine, 'darwin')).toEqual(['Documents', 'Desktop']);
+  });
+
+  it('still matches a wrapped cross-line EPERM when the error line itself has no protected path', () => {
+    const output = [
+      'Error: EPERM: operation not permitted',
+      `  path: ${path.join(homedir(), 'Documents', 'blocked.txt')}`,
+    ].join('\n');
+    expect(detectProtectedFolderEperm(output, 'darwin')).toBe('Documents');
   });
 
   it.each(['DesktopBackup', 'Documents (Archive)', 'Downloads-old'])(
