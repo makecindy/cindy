@@ -2,8 +2,14 @@ import path from 'node:path';
 import { app } from 'electron';
 import { configurePreRunPosixLauncher, configurePreRunWindowsJobAddon } from './process-scope-paths.js';
 
-const appRoot = app.isPackaged ? process.resourcesPath : app.getAppPath();
-if (typeof appRoot === 'string' && appRoot.length > 0) {
+const readAppRoot = (): string | null => {
+  if (app.isPackaged) return process.resourcesPath;
+  if (typeof app.getAppPath !== 'function') return null;
+  const value: unknown = app.getAppPath();
+  return typeof value === 'string' && value.length > 0 ? value : null;
+};
+const appRoot = readAppRoot();
+if (appRoot !== null) {
   if (process.platform === 'win32') {
     configurePreRunWindowsJobAddon(app.isPackaged
       ? path.join(appRoot, 'windows-process-job', 'cindy-windows-process-job.node')
