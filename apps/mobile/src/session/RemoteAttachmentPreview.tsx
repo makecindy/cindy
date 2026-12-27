@@ -144,9 +144,9 @@ export function RemoteAttachmentGallery({ items, selectedId, annotation, imageOp
       const item = byUrl.get(media.url);
       await shareItem(uri, item?.name ?? media.title ?? initial.title, mimeType);
     }}
-    onSaveFile={saveAvailable ? async (media, uri, mimeType) => {
+    onSaveFile={saveAvailable ? async (media, uri, mimeType, signal) => {
       const item = byUrl.get(media.url);
-      await saveMediaUrlToPhone(uri, mimeType ?? item?.mimeType, item?.name ?? media.title ?? initial.title);
+      await saveMediaUrlToPhone(uri, mimeType ?? item?.mimeType, item?.name ?? media.title ?? initial.title, signal);
     } : undefined}
     onClose={onClose}
   />;
@@ -228,8 +228,8 @@ export function RemoteAttachmentPreview(props: RemoteAttachmentProps) {
         onShareImage={async (_image, uri, mimeType) => {
           await shareItem(uri, props.name, mimeType);
         }}
-        onSaveFile={nativeFileSave() ? async (_image, uri, mimeType) => {
-          await saveMediaUrlToPhone(uri, mimeType, props.name);
+        onSaveFile={nativeFileSave() ? async (_image, uri, mimeType, signal) => {
+          await saveMediaUrlToPhone(uri, mimeType, props.name, signal);
         } : undefined}
         onClose={props.onClose}
       />

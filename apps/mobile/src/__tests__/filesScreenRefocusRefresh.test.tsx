@@ -702,14 +702,17 @@ describe('Android files screen save to phone', () => {
     await act(async () => { cell!.click(); });
     const props = state.lightboxProps as { onSaveFile?: (...args: unknown[]) => Promise<void> } | null;
     expect(props?.onSaveFile).toBeDefined();
+    const { signal } = new AbortController();
     await act(async () => {
       await props!.onSaveFile!(
         { kind: 'image', url: 'xdt-file://open?path=pic.png', title: 'pic.png', previewable: false },
         'file:///cache/pic.png',
         'image/png',
+        signal,
       );
       for (let i = 0; i < 6; i++) await Promise.resolve();
     });
+    expect(state.downloadShare).toHaveBeenCalledExactlyOnceWith('file:///cache/pic.png', 'image/png', 'pic.png', signal);
     expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/pic.png', 'pic.png', 'image/png');
   });
 });

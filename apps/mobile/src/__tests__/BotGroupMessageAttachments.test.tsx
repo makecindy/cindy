@@ -1149,6 +1149,22 @@ describe('Android group file save to phone', () => {
     expect(vi.mocked(shareAsync)).not.toHaveBeenCalled();
   });
 
+  it('passes the lightbox cancellation signal when saving a standalone image attachment', async () => {
+    const { RemoteAttachmentPreview } = await import('@/session/RemoteAttachmentPreview');
+    platformState.os = 'android';
+    platformState.saveFileAs = vi.fn().mockResolvedValue('saved');
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset().mockResolvedValueOnce('file:///cache/share/photo.png');
+    const url = 'https://example.invalid/photo.png';
+    root = createRoot(document.createElement('div'));
+    await act(async () => root!.render(createElement(RemoteAttachmentPreview, {
+      name: 'photo.png', resolve: async () => ({ url, mimeType: 'image/png' }), onClose: vi.fn(),
+    })));
+    const { signal } = new AbortController();
+    await act(async () => { await platformState.lightboxOnSaveFile!({}, url, 'image/png', signal); });
+    expect(download.mock.calls[0]![3]).toBe(signal);
+    expect(platformState.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/photo.png', 'photo.png', 'image/png');
+  });
+
   it('passes a save-to-phone handler for group image lightbox originals', async () => {
     platformState.os = 'android';
     const save = vi.fn().mockResolvedValue('saved');
@@ -1168,12 +1184,14 @@ describe('Android group file save to phone', () => {
     await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
     await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); });
     expect(platformState.lightboxOnSaveFile).toBeDefined();
+    const { signal } = new AbortController();
     await act(async () => {
       await platformState.lightboxOnSaveFile!({
         kind: 'image', url: 'attachment:photo', title: 'photo.png', previewable: false,
-      }, 'file:///cache/photo-original.png', 'image/png');
+      }, 'file:///cache/photo-original.png', 'image/png', signal);
     });
-    expect(download).toHaveBeenCalledWith('file:///cache/photo-original.png', 'image/png', 'photo.png', undefined);
+    expect(download.mock.calls[0]![3]).toBe(signal);
+    expect(download).toHaveBeenCalledWith('file:///cache/photo-original.png', 'image/png', 'photo.png', signal);
     expect(save).toHaveBeenCalledExactlyOnceWith('file:///cache/share/photo.png', 'photo.png', 'image/png');
   });
 });

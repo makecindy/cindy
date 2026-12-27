@@ -2188,6 +2188,44 @@ describe("image viewer actions", () => {
     expect(runtime.savePreviewImage).toHaveBeenCalledWith(props.initialUrl, undefined, "Image");
   });
 
+  it('keeps the displayed cache file protected through a pending save and releases it on failure', async () => {
+    const cache = await import('@/session/remoteMediaDiskCache');
+    const release = vi.fn();
+    const retain = vi.spyOn(cache, 'retainProtectedRemoteMediaFile').mockReturnValueOnce(release);
+    const pending = Promise.withResolvers<void>();
+    try {
+      const { props } = mount({ onSaveFile: () => pending.promise });
+      press('message.imageLightboxSaveFile');
+      expect(retain).toHaveBeenCalledExactlyOnceWith(props.initialUrl);
+      expect(release).not.toHaveBeenCalled();
+      await act(async () => { pending.reject(new Error('disk full')); });
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      retain.mockRestore();
+    }
+  });
+
+  it('cancels an unfinished image save download when the lightbox closes', async () => {
+    const pending = Promise.withResolvers<void>();
+    const onSaveFile = vi.fn<NonNullable<ImageLightboxProps['onSaveFile']>>(() => pending.promise);
+    mount({ onSaveFile });
+    press('message.imageLightboxSaveFile');
+    await act(async () => { await Promise.resolve(); });
+    const signal = onSaveFile.mock.calls[0]![3];
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signal?.aborted).toBe(true);
+    await act(async () => { pending.resolve(); });
+  });
+
+  it('does not report an account change during image save as a write failure', async () => {
+    mount({ onSaveFile: vi.fn().mockRejectedValue(new Error('FILE_SAVE_CANCELLED')) });
+    await act(async () => { press('message.imageLightboxSaveFile'); });
+    expect(runtime.alerts).toEqual([]);
+    expect(runtime.nodes.get('message.imageLightboxSaveFile').disabled).toBe(false);
+  });
+
   it("shows save-to-phone busy state on the lightbox button and alerts inside the lightbox on failure", async () => {
     let reject!: (error: Error) => void;
     const onSaveFile = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));

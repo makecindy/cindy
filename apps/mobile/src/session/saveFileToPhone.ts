@@ -25,11 +25,13 @@ export async function saveMediaUrlToPhone(
   url: string,
   mimeType: string | undefined,
   fileName: string,
-  signal?: AbortSignal,
+  // Android Save As accepts remote-media-share/<id>/<name>. Without a signal,
+  // HTTP shares use an extra direct-downloads directory.
+  signal: AbortSignal = new AbortController().signal,
 ): Promise<NativeFileSaveOutcome> {
   const saveMethod = nativeFileSave();
   if (!saveMethod) throw new Error('FILE_SAVE_UNAVAILABLE');
-  if (signal?.aborted) return 'cancelled';
+  if (signal.aborted) return 'cancelled';
   const owner = getMobileAuthOwner();
   const checkOwner = () => {
     if (owner.switching || !isMobileAuthOwnerCurrent(owner)) throw new Error('FILE_SAVE_CANCELLED');
@@ -40,7 +42,7 @@ export async function saveMediaUrlToPhone(
   let localUri: string | null = null;
   try {
     localUri = await downloadRemoteMediaShareTemp(url, mime, name, signal);
-    if (signal?.aborted) return 'cancelled';
+    if (signal.aborted) return 'cancelled';
     if (!localUri) throw new Error('FILE_DOWNLOAD_FAILED');
     checkOwner();
     const outcome = await saveMethod(localUri, name, mime);

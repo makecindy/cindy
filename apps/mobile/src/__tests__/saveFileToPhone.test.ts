@@ -55,7 +55,7 @@ it('downloads with the safe original name and MIME fallback, then removes the te
     'https://example.invalid/release.crx',
     'application/octet-stream',
     'a_b_release.crx',
-    undefined,
+    expect.any(AbortSignal),
   );
   expect(mocks.saveFileAs).toHaveBeenCalledExactlyOnceWith(
     'file:///cache/share/tmp/release.crx',

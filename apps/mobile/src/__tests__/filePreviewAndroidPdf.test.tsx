@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   shareAsync: vi.fn(),
   saveFileAs: undefined as undefined | ((sourceUri: string, fileName: string, mimeType?: string) => Promise<'saved' | 'cancelled'>),
   deletedFiles: [] as string[],
+  lightboxSignal: new AbortController().signal,
   lightboxSaveResult: '',
   pager: null as any,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf', absPath: '' },
@@ -168,7 +169,7 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: ({ onClose, onSaveFil
     <button data-testid="lightbox.close" onClick={onClose} />
     {onSaveFile ? <button data-testid="lightbox.save" onClick={() => {
       const media = images?.[0]?.payload?.media ?? { kind: 'image', url: initialUrl, title: 'image', previewable: false };
-      Promise.resolve(onSaveFile(media, initialUrl, media.mimeType)).then(
+      Promise.resolve(onSaveFile(media, initialUrl, media.mimeType, state.lightboxSignal)).then(
         () => { state.lightboxSaveResult = 'resolved'; },
         (error: unknown) => { state.lightboxSaveResult = error instanceof Error ? error.message : String(error); },
       );
@@ -429,7 +430,7 @@ describe('Android PDF preview', () => {
     const button = host.querySelector<HTMLButtonElement>('[data-testid="lightbox.save"]');
     expect(button).not.toBeNull();
     await act(async () => { button!.click(); for (let i = 0; i < 6; i++) await Promise.resolve(); });
-    expect(state.shareTemp).toHaveBeenCalledWith('file:///embedded.png', 'image/png', 'diagram.png', undefined);
+    expect(state.shareTemp).toHaveBeenCalledWith('file:///embedded.png', 'image/png', 'diagram.png', state.lightboxSignal);
     expect(state.saveFileAs).toHaveBeenCalledExactlyOnceWith('file:///cache/share/img/diagram.png', 'diagram.png', 'image/png');
     expect(state.deletedFiles).toContain('file:///cache/share/img/diagram.png');
   });

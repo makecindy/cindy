@@ -447,10 +447,11 @@ function RemoteFileBrowserContent() {
   const saveLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
-    mimeType?: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
   ) => {
     const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-    await saveMediaUrlToPhone(displayUri, mime, media.title || 'image');
+    await saveMediaUrlToPhone(displayUri, mime, media.title || 'image', signal);
   }, []);
 
   const openItem = useCallback((item: FileBrowserGridItem) => {

@@ -176,8 +176,8 @@ export interface ImageLightboxProps<T extends LightboxEntry = MobileMessageGalle
   onSaveFile?: (
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
-    mimeType?: string,
-    sizeBytes?: number,
+    mimeType: string | undefined,
+    signal: AbortSignal,
   ) => void | Promise<void>;
   extraActions?: readonly ImageLightboxAction[];
   showFileHeader?: boolean;
@@ -702,21 +702,30 @@ export const ImageLightbox = memo(function ImageLightbox({
   const saveFileVisible = !!onSaveFile && !!activeImage && !activeIsVideo && !isAnnotating;
   const saveFileEnabled = saveFileVisible && activeActionsReady && !sharing && !annotationSubmitting;
 
+  const saveAbort = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => saveAbort.current?.abort(), []);
   const handleSaveFile = useCallback(() => {
     if (!saveFileEnabled || !activeImage || !activeUri || !onSaveFile || sharingRef.current || submittingRef.current) return;
     const state = resolveMap[activeImage.url];
     const mimeType = (state?.status === 'ready' ? state.media.mimeType : undefined)
       ?? activeImage.payload.media.mimeType;
-    const sizeBytes = state?.status === 'ready' ? state.media.size : undefined;
+    const releaseFile = retainProtectedRemoteMediaFile(activeUri);
+    const request = new AbortController();
+    saveAbort.current = request;
     const page = sharePageEpoch.current;
     sharingRef.current = true;
     setSharing(true);
     void Promise.resolve()
-      .then(() => onSaveFile(activeImage.payload.media, activeUri, mimeType, sizeBytes))
-      .catch(() => {
+      .then(() => {
+        if (!request.signal.aborted) return onSaveFile(activeImage.payload.media, activeUri, mimeType, request.signal);
+      })
+      .catch((error) => {
+        if (request.signal.aborted || (error instanceof Error && error.message === 'FILE_SAVE_CANCELLED')) return;
         if (sharePageEpoch.current === page) Alert.alert(t('files.preview.saveFailed'));
       })
       .finally(() => {
+        releaseFile?.();
+        saveAbort.current = null;
         sharingRef.current = false;
         setSharing(false);
       });

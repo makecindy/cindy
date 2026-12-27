@@ -760,11 +760,12 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const saveMarkdownLightboxImage = useCallback(async (
     media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
-    mimeType?: string,
+    mimeType: string | undefined,
+    signal: AbortSignal,
   ) => {
     const fileName = media.title || pathDisplayName(media.url.split('?')[0]) || 'image.png';
     const mime = mimeType || media.mimeType || shareMimeForFileName(fileName);
-    await saveMediaUrlToPhone(displayUri, mime, fileName);
+    await saveMediaUrlToPhone(displayUri, mime, fileName, signal);
   }, []);
 
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
