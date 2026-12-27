@@ -66,14 +66,14 @@ const group: ProviderGroupConfig = {
   members: [{ key: 'local', kind: 'local', agentDeviceId: null, providerId: 'openai', weight: 1, limit: 1, paused: false }],
 };
 
-function resume() {
+function resume(providerId = 'openai', previous = group) {
   return createLegacyOpenAiPoolImport({
     ownerKey: () => 'fixture',
     captureScope: () => () => {},
     withMutation: task => task(),
-    readStoredGroup: () => group,
+    readStoredGroup: () => previous,
     listBindings: () => ({}),
-  }).prepare('openai');
+  }).prepare(providerId);
 }
 
 function setProgress(ids: string[]) {
@@ -149,6 +149,95 @@ it('preserves edited settings when only the completion marker was missing', asyn
   expect(h.pool.accounts[1]).toEqual(edited);
   const done = structuredClone([h.files, h.pool]);
   await resume();
+  expect([h.files, h.pool]).toEqual(done);
+});
+
+it.each(['fixture-key only', 'another subscription'] as const)(
+  'recovers the destination own account settings from empty progress with %s',
+  async mode => {
+    const mixed = mode === 'another subscription';
+    const previous: ProviderGroupConfig = {
+      ...group,
+      members: [{ ...group.members[0]!, providerId: source }],
+      localAccountIds: mixed ? [other, 'fixture-key'] : ['fixture-key'],
+      localAccountSettings: { weights: { [source]: 7 }, limits: { [source]: 4 }, paused: [source] },
+    };
+    const data = h.files.get(placement) as { accounts: Record<string, string> };
+    data.accounts['openai:' + second] = mixed ? source : other;
+    if (mixed) data.accounts['openai:default'] = source;
+    const edited = { id: second, weight: 19, limit: 8, limitSet: true, paused: false };
+    h.pool.accounts[2] = { ...edited };
+    h.files.set(membership, {
+      members: { 'fixture-key': { providerId: source, weight: 1 } },
+      pendingNativeImports: { [source]: { [source]: [], ...(mixed ? { [other]: ['default'] } : {}) } },
+    });
+    const keyId = apiKeyPoolMembers(source)[0]!.id;
+    const expected = { id: first, weight: 7, limit: 4, limitSet: true, paused: true };
+
+    h.interrupt = 'before';
+    await expect(resume(source, previous)).rejects.toThrow('interrupted');
+    expect(migratedLocalAccountGroup(source)).toBe(false);
+    expect(pendingNativePoolImport(source)).toBeDefined();
+    expect(h.pool.accounts[1]).toEqual(expected);
+    expect(h.pool.accounts[2]).toEqual(edited);
+
+    h.interrupt = '';
+    await resume(source, previous);
+    expect(migratedLocalAccountGroup(source)).toBe(true);
+    expect(pendingNativePoolImport(source)).toBeUndefined();
+    expect(h.pool.accounts[1]).toEqual(expected);
+    expect(h.pool.accounts[2]).toEqual(edited);
+    expect(apiKeyPoolMembers(source)[0]!.id).toBe(keyId);
+    const done = structuredClone([h.files, h.pool]);
+    await resume(source, previous);
+    expect([h.files, h.pool]).toEqual(done);
+  },
+);
+
+it.each([
+  ['before', [], []],
+  ['after', [], []],
+  ['before', [first], [second]],
+  ['before', [], [second]],
+  ['before', [first], []],
+] as const)('preserves an unclaimed account %s placement with progress %j and %j', async (stop, a, b) => {
+  const third = 'cindy-0123456789ab-44444444-4321-4abc-b123-0123456789ab';
+  const previous: ProviderGroupConfig = {
+    ...group,
+    members: [{ ...group.members[0]!, providerId: source }],
+    localAccountIds: [other, 'fixture-key'],
+    localAccountSettings: { weights: { [source]: 7, [other]: 5 }, limits: { [source]: 4, [other]: 3 }, paused: [source] },
+  };
+  const data = h.files.get(placement) as { accounts: Record<string, string> };
+  data.accounts['openai:' + second] = source;
+  data.accounts['openai:' + third] = source;
+  const edited = { id: third, weight: 19, limit: 8, limitSet: true, paused: false };
+  h.pool.accounts.push({ ...edited });
+  h.files.set(membership, {
+    members: { 'fixture-key': { providerId: source, weight: 1 } },
+    pendingNativeImports: { [source]: { [source]: a, [other]: b } },
+  });
+  const keyId = apiKeyPoolMembers(source)[0]!.id;
+
+  h.interrupt = stop;
+  await expect(resume(source, previous)).rejects.toThrow('interrupted');
+  const progress = pendingNativePoolImport(source)!;
+  const interrupted = structuredClone(h.pool.accounts[3]);
+  h.interrupt = '';
+  await resume(source, previous);
+  const retried = structuredClone(h.pool.accounts[3]);
+  expect(migratedLocalAccountGroup(source)).toBe(true);
+  expect(pendingNativePoolImport(source)).toBeUndefined();
+  const done = structuredClone([h.files, h.pool]);
+  await resume(source, previous);
+
+  expect([interrupted, retried, h.pool.accounts[3]]).toEqual([edited, edited, edited]);
+  expect(Object.values(progress).flat()).not.toContain(third);
+  expect(h.pool.accounts[1]).toEqual({ id: first, weight: 7, limit: 4, limitSet: true, paused: true });
+  expect(h.pool.accounts[2]).toEqual({ id: second, weight: 1 });
+  const members = [...apiKeyPoolMembers(source), ...providerAccounts('openai', h.pool.accounts, source)];
+  expect(poolDispatchOrder(source, members).map(member => member.id))
+    .toEqual(a.length && !b.length ? [first, second, third, keyId] : [first, third, second, keyId]);
   expect([h.files, h.pool]).toEqual(done);
 });
 
