@@ -121,7 +121,7 @@ function readRequestBodyError(body: string): { type?: string; reason?: string; m
 
 export function codexCompactProxyLimit(message: string, compacting = false): { observed: string; limit: string } | undefined {
   const text = message.trim();
-  const prefix = /^Error running remote compact task:\s*/i;
+  const prefix = /^Error running remote compact task(?::|\r?\n)\s*/i;
   if (!compacting && !prefix.test(text)) return;
   const status = /^(?:unexpected status|HTTP)\s+413(?: Payload Too Large)?(?:\s*:\s*|\s+)/i.exec(text.replace(prefix, ''));
   if (!status) return;

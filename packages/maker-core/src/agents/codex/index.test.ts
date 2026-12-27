@@ -14327,10 +14327,16 @@ describe('CodexAgent MCP thread context hooks', () => {
     const budgetBody = JSON.stringify({ error: { type: 'request_too_large', message: budgetMessage } });
     const compactPrefix = 'Error running remote compact task: unexpected status 413 Payload Too Large: ';
     const trailer = ', url: http://127.0.0.1:50626/responses';
+    const splitBudgetError = {
+      message: 'Error running remote compact task',
+      additionalDetails: 'unexpected status 413 Payload Too Large: ' + budgetBody + trailer,
+      codexErrorInfo: 'other' as const,
+    };
     it.each([
       { partial: false, error: failure },
       { partial: true, error: failure },
       { partial: true, error: proxy413 },
+      { partial: true, error: splitBudgetError },
       { partial: true, error: { message: compactPrefix + budgetMessage + trailer, codexErrorInfo: 'other' as const } },
       { partial: true, error: { message: compactPrefix + budgetBody + trailer, codexErrorInfo: 'other' as const } },
       { partial: true, error: { message: 'unexpected status 413 Payload Too Large', additionalDetails: budgetBody, codexErrorInfo: 'other' as const } },
@@ -14360,15 +14366,22 @@ describe('CodexAgent MCP thread context hooks', () => {
       expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
       await handle.close();
     });
+    const statusError = (body: string) => ({
+      message: 'unexpected status 413 Payload Too Large',
+      additionalDetails: body + trailer,
+      codexErrorInfo: 'other' as const,
+    });
     it.each([
-      { completedOnly: false, body: budgetMessage, observed: '>33554432', limit: '33554432' },
-      { completedOnly: true, body: budgetBody, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
+      { completedOnly: false, error: statusError(budgetMessage), observed: '>33554432', limit: '33554432' },
+      { completedOnly: true, error: statusError(budgetBody), observed: '>33554432', limit: '33554432' },
       ...[false, true].map(completedOnly => ({
         completedOnly, observed: '>322142586', limit: '44040192',
-        body: JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
-          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } }),
+        error: statusError(JSON.stringify({ error: { type: 'proxy_error', reason: 'attachment_recovery_unavailable',
+          message: 'request body too large: >322142586 bytes exceeds proxy limit of 44040192 bytes' } })),
       })),
-    ])('keeps proxy limit $limit when summary compaction also fails (completed only=$completedOnly)', async ({ completedOnly, body, observed, limit }) => {
+    ])('keeps proxy limit $limit when summary compaction also fails with $error.message (completed only=$completedOnly)', async ({ completedOnly, error, observed, limit }) => {
       const { host, handle, events } = await start();
       try {
         compact(host);
@@ -14380,11 +14393,6 @@ describe('CodexAgent MCP thread context hooks', () => {
         await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
         const threadId = 'fork-thread-id';
         compact(host, 'turn-2', threadId);
-        const error = {
-          message: 'unexpected status 413 Payload Too Large',
-          additionalDetails: body + trailer,
-          codexErrorInfo: 'other' as const,
-        };
         if (completedOnly) {
           host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
         } else fail(host, 'turn-2', error, threadId);
