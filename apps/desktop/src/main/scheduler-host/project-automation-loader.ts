@@ -1,4 +1,5 @@
 import { lstatSync, promises as fs } from 'node:fs';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -481,7 +482,7 @@ export class ProjectAutomationLoader {
       const promise = this.readProjectAutomationsFromDisk(workingDir);
       entry = { promise, token };
       const current = entry;
-      if (!options.force && !scoped) this.inflight.set(key, current);
+      if (!scoped) this.inflight.set(key, current);
       const release = () => {
         if (this.inflight.get(key) === current) this.inflight.delete(key);
         const readers = this.activeReads.get(key);
@@ -566,14 +567,14 @@ export class ProjectAutomationLoader {
       if ((restoreErr as NodeJS.ErrnoException).code === 'ENOENT') return;
       this.deps.logger.warn?.('[project-automation] restore after rejected save failed', {
         workingDir,
-        error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+        error: describeErrorChain(restoreErr),
       });
     } finally {
       this.invalidateCache(workingDir);
       if (tmpPath && !renamed) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
         this.deps.logger.warn?.('[project-automation] restore temp cleanup failed', {
           workingDir,
-          error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          error: describeErrorChain(cleanupErr),
         });
       });
     }
@@ -638,7 +639,7 @@ export class ProjectAutomationLoader {
           await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
             this.deps.logger.warn?.('[project-automation] write temp cleanup failed', {
               workingDir,
-              error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+              error: describeErrorChain(cleanupErr),
             });
           });
         }

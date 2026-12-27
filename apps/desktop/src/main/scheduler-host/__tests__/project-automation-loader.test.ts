@@ -1087,6 +1087,47 @@ describe('project automation read cache and atomic write boundaries', () => {
     }
   });
 
+  it('coalesces concurrent loadProjectSchedules onto an in-flight non-scoped forced reconcile read', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-force-first-'));
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    const { loader } = createSimpleLoader();
+    const v2 = projectConfig({ id: 'v2', name: 'Version 2' });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [v2] }), 'utf8');
+
+    const realReadFile = fs.readFile.bind(fs);
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    let reads = 0;
+    const readSpy = vi.spyOn(fs, 'readFile').mockImplementation((async (target, options) => {
+      if (path.resolve(String(target)) === path.resolve(file)) {
+        reads += 1;
+        if (reads === 1) {
+          readStarted.resolve();
+          await releaseRead.promise;
+        }
+      }
+      return realReadFile(target, options as never);
+    }) as typeof fs.readFile);
+    try {
+      const reconciling = loader.reconcile(dir);
+      await readStarted.promise;
+
+      const concurrentRead = loader.loadProjectSchedules(dir);
+      releaseRead.resolve();
+
+      const [reconciled, loaded] = await Promise.all([reconciling, concurrentRead]);
+      expect(reconciled.pendingImport?.schedules.map((item) => item.id)).toEqual(['v2']);
+      expect(loaded?.map((item) => item.id)).toEqual(['v2']);
+      expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual(['v2']);
+      expect(reads).toBe(1);
+    } finally {
+      releaseRead.resolve();
+      readSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('recovers immediately after a transient unreadable file or corrupt JSON without caching the failure', async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-transient-read-'));
     const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
@@ -1147,7 +1188,11 @@ describe('project automation read cache and atomic write boundaries', () => {
         Object.assign(new Error('rename blocked'), { code: 'EPERM' }),
       );
       const rmFailSpy = vi.spyOn(fs, 'rm').mockImplementationOnce(async () => {
-        throw Object.assign(new Error('cleanup busy'), { code: 'EBUSY' });
+        const inner = new AggregateError(
+          [Object.assign(new Error('handle locked'), { code: 'EACCES' })],
+          'unlink failed',
+        );
+        throw Object.assign(new Error('cleanup busy\nsecond line', { cause: inner }), { code: 'EBUSY' });
       });
       await expect(loader.upsertSchedule(dir, projectConfig({ id: 'rename-fail' }), { keepUnreadable: true }))
         .rejects.toMatchObject({ code: 'EPERM' });
@@ -1155,8 +1200,15 @@ describe('project automation read cache and atomic write boundaries', () => {
       rmFailSpy.mockRestore();
       expect(logger.warn).toHaveBeenCalledWith(
         '[project-automation] write temp cleanup failed',
-        expect.objectContaining({ workingDir: dir }),
+        expect.objectContaining({
+          workingDir: dir,
+          error: expect.stringMatching(/cleanup busy second line \(EBUSY\).*handle locked \(EACCES\)/),
+        }),
       );
+      const cleanupMeta = logger.warn.mock.calls.find(
+        (call) => call[0] === '[project-automation] write temp cleanup failed',
+      )?.[1] as { error?: string } | undefined;
+      expect(cleanupMeta?.error).not.toContain('\n');
 
       const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
         if (String(target).includes('.tmp.')) {
