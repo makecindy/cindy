@@ -327,6 +327,11 @@ describe('cloud provider setup with the local wizard', () => {
         .value,
     ).toBe('https://gateway.example.test/v1');
     expect(invoke.mock.calls.map((call) => call[2][0].op)).toContain('provider-view');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() =>
+      expect(invoke.mock.calls.find((call) => call[2][0].op === 'custom-update')?.[2][0].options)
+        .toStrictEqual({ source: 'manual-settings' }),
+    );
   });
 });
 

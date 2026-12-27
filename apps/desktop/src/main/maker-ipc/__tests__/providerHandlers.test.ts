@@ -21,6 +21,7 @@ import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, ProviderPreset, ProviderView } from '@cindy/model-providers';
 import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
+import { customProviderEndpoints } from '../../../shared/customProviderUpdate.js';
 
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra.js';
 import type { ProviderImportPreview } from '../../../shared/providerImport.js';
@@ -6846,7 +6847,8 @@ it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
     const presets: ProviderPreset[] = [{ id: 'minimax-api', name: 'MiniMax API', runtimes: {
       codex: { baseUrl: 'https://api.minimax.io/v1', modelsUrl: 'https://api.minimax.io/v1/current-models', models: [] },
     } }];
-    registerProviderHandlers(harness, makeDeps({ listPresets: () => presets }));
+    const deps = makeDeps({ listPresets: () => presets });
+    registerProviderHandlers(harness, deps);
     await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
     const projected = buildUserProvider(config, { presets });
     const request = providerViewToCustomProviderConfig({ ...projected, connected: true } as ProviderView);
@@ -6859,6 +6861,7 @@ it.each([undefined, 'https://api.minimax.io/v1/old-models'])(
     expect((await getCustomProvider(config.id))?.runtimes.codex).toEqual({
       ...config.runtimes.codex, models: [...config.runtimes.codex!.models, ...request.runtimes.codex!.models],
     });
+    expect(deps.removeCustomProviderKey).not.toHaveBeenCalled();
   },
 );
 
@@ -7766,4 +7769,162 @@ it('reads and clears a manual route context override through the model tools', a
     await call('set_model_configuration', { target, change: { setting: 'contextLimit', value: null } });
     await check(null);
   } finally { await server.close(); }
+});
+
+describe('saving a connection keeps the addresses the user did not edit', () => {
+  const official = BUNDLED_CATALOG.presets!.find((item) => item.id === 'deepseek')!.runtimes.codex!;
+  const relay = 'https://relay.example.test/v1';
+  const stored = (catalogPresetId: string | undefined, baseUrl: string, modelsUrl?: string) => ({
+    baseUrl, ...(modelsUrl ? { modelsUrl } : {}), ...(catalogPresetId ? { catalogPresetId } : {}),
+    models: [{ id: 'my-model', name: 'My model' }],
+  });
+  const ownRelay = stored('deepseek', relay, `${relay}/models`);
+
+  async function openEditor(runtime: ReturnType<typeof stored>) {
+    mountDb();
+    const keys = new Map<string, string>([['codex', 'fake-old-key']]);
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      listPresets: () => BUNDLED_CATALOG.presets!,
+      readCustomProviderKeyForMutation: vi.fn((_id, agent) => keys.get(agent) ?? null),
+      storeCustomProviderKey: vi.fn((_id, agent, key) => { keys.set(agent, key); return true; }),
+      removeCustomProviderKey: vi.fn((_id, agent) => { keys.delete(agent); return { success: true }; }),
+    }));
+    await createCustomProvider({ id: 'mine', name: 'Mine', runtimes: { codex: runtime } });
+    const view = buildUserProvider((await getCustomProvider('mine'))!, { presets: BUNDLED_CATALOG.presets });
+    const opened = providerViewToCustomProviderConfig({ ...view, connected: true } as ProviderView);
+    const save = (
+      edit: Partial<NonNullable<CustomProviderConfig['runtimes']['codex']>> = {},
+      newKeys: Record<string, string> = {},
+      originals: unknown = customProviderEndpoints(opened),
+    ) => {
+      const request = structuredClone(opened);
+      request.name = 'Renamed';
+      Object.assign(request.runtimes.codex!, edit);
+      return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
+        { source: 'manual-settings', ...(originals ? { originalEndpoints: originals } : {}) });
+    };
+    const saved = async () => (await getCustomProvider('mine'))!;
+    return { harness, keys, opened, save, saved };
+  }
+
+  it.each([
+    ['preset relay with its own models URL', ownRelay],
+    ['preset relay without a models URL', stored('deepseek', relay)],
+    ['preset address without a models URL', stored('deepseek', official.baseUrl)],
+    ['preset address with a trailing slash', stored('deepseek', `${official.baseUrl}/`, official.modelsUrl)],
+    ['both addresses equal to the preset', stored('deepseek', official.baseUrl, official.modelsUrl)],
+    ['relay without a preset', stored(undefined, relay, `${relay}/models`)],
+  ])('keeps the key and both addresses on rename: %s', async (_name, runtime) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await expect(save()).resolves.toEqual({ ok: true });
+    const after = await saved();
+    expect(after.name).toBe('Renamed');
+    expect(after.runtimes.codex!.baseUrl).toBe(runtime.baseUrl);
+    expect(after.runtimes.codex!.modelsUrl).toBe(runtime.modelsUrl);
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
+  it('treats a trailing slash typed by the user as the same address', async () => {
+    const { keys, opened, save, saved } = await openEditor(ownRelay);
+    await save({ baseUrl: `${opened.runtimes.codex!.baseUrl}/` });
+    expect((await saved()).runtimes.codex!.baseUrl).toBe(relay);
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
+  it.each([
+    ['baseUrl', 'https://other.example.test/v1'],
+    ['modelsUrl', 'https://other.example.test/v1/models'],
+  ] as const)('still removes the old key after a real %s edit', async (field, url) => {
+    const { keys, save, saved } = await openEditor(ownRelay);
+    await save({ [field]: url });
+    expect((await saved()).runtimes.codex![field]).toBe(url);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it('keeps an address and key saved elsewhere while this editor was open', async () => {
+    const { harness, keys, save, saved } = await openEditor(ownRelay);
+    const moved = stored('deepseek', 'https://moved.example.test/v1', 'https://moved.example.test/v1/models');
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', runtimes: { codex: moved } }, { codex: 'fake-new-key' });
+    await save();
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: moved.baseUrl, modelsUrl: moved.modelsUrl });
+    expect(keys.get('codex')).toBe('fake-new-key');
+  });
+
+  it.each([
+    ['own relay', ownRelay],
+    ['preset address with its own models URL', stored('deepseek', `${official.baseUrl}/`, `${relay}/models`)],
+  ])('keeps both addresses when only the key is replaced: %s', async (_name, runtime) => {
+    const { keys, save, saved } = await openEditor(runtime);
+    await save({}, { codex: 'fake-typed-key' });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: runtime.baseUrl, modelsUrl: runtime.modelsUrl });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('uses the shown addresses for a new key when the base URL was changed elsewhere', async () => {
+    const { harness, keys, opened, save, saved } = await openEditor(ownRelay);
+    const moved = stored('deepseek', 'https://moved.example.test/v1', 'https://moved.example.test/v1/models');
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+      { id: 'mine', name: 'Mine', runtimes: { codex: moved } }, { codex: 'fake-other-key' });
+    await save({}, { codex: 'fake-typed-key' });
+    const { baseUrl, modelsUrl } = opened.runtimes.codex!;
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl, modelsUrl });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('saves the normalised template address with a new key and keeps the models URL', async () => {
+    const host = 'https://relay.example.test';
+    const { keys, opened, save, saved } = await openEditor(stored('sub2api', host, `${host}/own-models`));
+    expect(opened.runtimes.codex!.baseUrl).toBe(`${host}/v1`);
+    await save({}, { codex: 'fake-typed-key' });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: `${host}/v1`, modelsUrl: `${host}/own-models` });
+    expect(keys.get('codex')).toBe('fake-typed-key');
+  });
+
+  it('does not copy a new Gemini key to a runtime moved onto Gemini elsewhere', async () => {
+    mountDb();
+    const binding = await import('../../maker-host/gemini-image-connection.js');
+    const selected = vi.spyOn(binding, 'geminiImageConnectionId').mockReturnValue('google');
+    const keys = new Map<string, string>();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: (_id, agent) => keys.get(agent) ?? null,
+      storeCustomProviderKey: (_id, agent, key) => { keys.set(agent, key); return true; },
+      removeCustomProviderKey: (_id, agent) => { keys.delete(agent); return { success: true }; },
+    }));
+    const rt = { baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', wireProtocol: 'openai-chat' as const, models: [] };
+    const shown = { ...rt, baseUrl: 'https://proxy.example.test/v1' };
+    const opened = { id: 'google', name: 'Google', runtimes: { codex: rt, pi: shown } };
+    try {
+      await createCustomProvider(opened);
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE,
+        { ...opened, runtimes: { codex: rt, pi: { ...rt, modelsUrl: 'https://elsewhere.example.test/models' } } });
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, opened, { codex: 'fake-typed-key' },
+        { originalEndpoints: customProviderEndpoints(opened) });
+      const { pi } = (await getCustomProvider('google'))!.runtimes;
+      expect(pi).toMatchObject({ baseUrl: shown.baseUrl });
+      expect(pi!.modelsUrl).toBeUndefined();
+      expect(keys.get('pi')).toBeUndefined();
+    } finally {
+      selected.mockRestore();
+    }
+  });
+
+  it('leaves a request without original addresses as before', async () => {
+    const { keys, opened, save, saved } = await openEditor(ownRelay);
+    await expect(save({}, {}, null)).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex!.modelsUrl).toBe(opened.runtimes.codex!.modelsUrl);
+    expect(keys.has('codex')).toBe(false);
+  });
+
+  it.each([
+    'codex', [], { unknown: { baseUrl: relay } }, { codex: relay }, { codex: {} },
+    { codex: { baseUrl: relay, headers: 'x' } }, { codex: { baseUrl: relay, modelsUrl: 1 } },
+  ])('rejects malformed original addresses without saving: %j', async (originals) => {
+    const { keys, save, saved } = await openEditor(ownRelay);
+    await expect(save({}, {}, originals)).rejects.toThrow(/INVALID_PARAMS/);
+    expect((await saved()).name).toBe('Mine');
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
 });

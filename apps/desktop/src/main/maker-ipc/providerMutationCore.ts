@@ -21,6 +21,7 @@ import { appendSpeechModels, missingSpeechReference } from '../../shared/speechP
 import {
   PROVIDER_CREDENTIALS_NOT_WRITTEN,
   type CodexImageGenerationRestartPolicy,
+  type CustomProviderEndpoints,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../shared/customProviderUpdate.js';
@@ -63,7 +64,13 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
   }
   const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts'))
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'originalEndpoints'))
+    return null;
+  const originals = (input as Record<string, unknown>).originalEndpoints;
+  if (originals !== undefined && (creating || !originals || typeof originals !== 'object' || Array.isArray(originals)
+    || Object.entries(originals).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
+      || !value || typeof value !== 'object' || typeof (value as { baseUrl?: unknown }).baseUrl !== 'string'
+      || Object.entries(value).some(([key, url]) => (key !== 'baseUrl' && key !== 'modelsUrl') || typeof url !== 'string'))))
     return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
@@ -102,7 +109,27 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
       .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
     ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
+    ...(originals ? { originalEndpoints: originals as CustomProviderEndpoints } : {}),
   };
+}
+
+function keepUneditedEndpoints(
+  config: CustomProviderConfig, previous: CustomProviderConfig, originals: CustomProviderEndpoints, keys: RuntimeKeys,
+): CustomProviderConfig {
+  const next = structuredClone(config);
+  const written = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
+  const agents = VALID_AGENTS as readonly AgentKind[];
+  const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
+  for (const agent of agents) {
+    const runtime = next.runtimes[agent], saved = previous.runtimes[agent], original = originals[agent];
+    if (!runtime || !saved || !original) continue;
+    const receivesKey = keys[agent]?.trim() || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
+    if (receivesKey && written(saved.baseUrl) !== written(original.baseUrl)) continue;
+    for (const key of ['baseUrl', 'modelsUrl'] as const) {
+      if (written(runtime[key]) === written(original[key])) runtime[key] = saved[key] as string;
+    }
+  }
+  return next;
 }
 
 export interface ProviderMutationDeps {
@@ -951,8 +978,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           const validation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!validation.ok) throwIpcError(validation.code, validation.message);
           separated = splitCustomProviderHeaders(config);
-        } else if (resolveLatest) {
-          config = resolveLatest(previous);
+        } else if (resolveLatest || options.originalEndpoints) {
+          config = resolveLatest?.(previous) ?? keepUneditedEndpoints(config, previous, options.originalEndpoints!, keys);
           const latestValidation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!latestValidation.ok) throwIpcError(latestValidation.code, latestValidation.message);
           separated = splitCustomProviderHeaders(config);

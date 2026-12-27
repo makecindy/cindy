@@ -1,10 +1,12 @@
-import type { AgentKind } from '@cindy/model-providers';
+import type { AgentKind, CustomProviderConfig } from '@cindy/model-providers';
 
 import { extractIpcError } from './ipcError';
 
 export type CodexImageGenerationRestartPolicy = 'interrupt';
 
+export type CustomProviderEndpoints = Partial<Record<AgentKind, { baseUrl: string; modelsUrl?: string }>>;
 export interface CustomProviderUpdateOptions {
+  originalEndpoints?: CustomProviderEndpoints;
   bindGeminiImages?: true;
   source?: 'manual-settings';
   appendSpeechModelsOnly?: true;
@@ -13,6 +15,11 @@ export interface CustomProviderUpdateOptions {
   codexImageGenerationRestartPolicy?: CodexImageGenerationRestartPolicy;
   removeWithdrawnModels?: WithdrawnModelTarget[];
   listingReceipts?: Partial<Record<AgentKind, string>>;
+}
+
+export function customProviderEndpoints(config: CustomProviderConfig): CustomProviderEndpoints {
+  return Object.fromEntries(Object.entries(config.runtimes).map(([agent, runtime]) =>
+    [agent, { baseUrl: runtime!.baseUrl, ...(runtime!.modelsUrl ? { modelsUrl: runtime!.modelsUrl } : {}) }]));
 }
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';

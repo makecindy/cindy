@@ -89,8 +89,9 @@ function installProviderIpc(busyCodexTasks: string[]) {
   });
 }
 
-async function chooseChatCompletions() {
+async function chooseChatCompletions(shownModelsUrl?: string) {
   const provider = { ...buildUserProvider(stored), connected: true } as ProviderView;
+  if (shownModelsUrl) provider.routing.codex!.modelsUrl = shownModelsUrl;
   const model = provider.models.codex![0]!;
   render(
     <MemoryRouter>
@@ -149,6 +150,14 @@ it('saves the protocol without asking when no Codex task is running', async () =
   expect(hostReloads).toBe(1);
   expect(screen.queryByText(CONFIRM_TITLE)).toBeNull();
   expect(screen.queryByText(SAVE_FAILED)).toBeNull();
+});
+
+it('keeps a saved models URL that the view showed differently', async () => {
+  installProviderIpc([]);
+  stored.runtimes.codex!.modelsUrl = 'https://relay.example/v1/models';
+  await chooseChatCompletions('https://supplier.example/v1/models');
+  await waitFor(() => expect(savedProtocol()).toBe('openai-completions'));
+  expect(stored.runtimes.codex!.modelsUrl).toBe('https://relay.example/v1/models');
 });
 
 it.each([

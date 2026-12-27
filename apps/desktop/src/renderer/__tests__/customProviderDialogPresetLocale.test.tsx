@@ -559,6 +559,16 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     return vi.mocked(updateCustomProvider).mock.calls[0];
   }
 
+  it('sends the addresses it opened with, without headers or keys', async () => {
+    await open();
+    save();
+    expect((await saved())[2]).toStrictEqual({ source: 'manual-settings', originalEndpoints: {
+      'claude-code': { baseUrl: 'https://fixture.example/anthropic' },
+      codex: { baseUrl: 'https://fixture.example/responses' },
+      pi: { baseUrl: 'https://fixture.example/chat' },
+    } });
+  });
+
   it.each(['timeout', 'empty'] as const)('saves the correct chat and image outputs after an editor refresh with an image catalog %s', async phase => {
     const baseUrl = 'https://openrouter.ai/api/v1';
     const row = (id: string, output: string[]) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });

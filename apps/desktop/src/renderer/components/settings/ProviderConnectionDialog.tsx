@@ -56,6 +56,7 @@ import {
   type RuntimeFillDialogState,
 } from '@/components/settings/CustomProviderRuntimeFillOverlay';
 import { extractIpcError } from '@/utils/ipcError';
+import { customProviderEndpoints } from '@/../shared/customProviderUpdate';
 import {
   customProviderPartialSaveMessage,
   customProviderWireProtocolForSave,
@@ -1924,7 +1925,7 @@ export function ProviderConnectionDialog({
     if (initial?.auth?.native) {
       setSaving(true);
       try {
-        await api.updateCustomProvider({ ...initial, name: trimmedName }, {});
+        await api.updateCustomProvider({ ...initial, name: trimmedName }, {}, { originalEndpoints: customProviderEndpoints(initial) });
         onSaved();
       } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
       finally { setSaving(false); }
@@ -2201,7 +2202,7 @@ export function ProviderConnectionDialog({
     setSaving(true);
     try {
       if (editing) {
-        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings' });
+        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings', originalEndpoints: initial && customProviderEndpoints(initial) });
         if (result?.ok === false) {
           setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
           savingRef.current = false;
@@ -2262,6 +2263,7 @@ export function ProviderConnectionDialog({
         const options = {
           source: 'manual-settings' as const,
           codexImageGenerationRestartPolicy: policy,
+          ...(editing && initial && { originalEndpoints: customProviderEndpoints(initial) }),
         };
         const result = editing
           ? await api.updateCustomProvider(pending.config, pending.keys, options)
@@ -2289,7 +2291,7 @@ export function ProviderConnectionDialog({
         setSaving(false);
       }
     },
-    [editing, onSaved, t],
+    [editing, initial, onSaved, t],
   );
 
   const detectionAuthFailed = !editing && detection?.signature === detectionSignature &&
