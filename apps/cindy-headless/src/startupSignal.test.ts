@@ -66,3 +66,69 @@ it('records termination when session creation fails just after SIGTERM', async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it.each(['SIGTERM', 'SIGINT'] as const)('stops waiting for native startup on %s and closes a late session', async signal => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'native-start-'));
+  const home = process.env.HOME;
+  const previous = process.listeners(signal);
+  const other = signal === 'SIGTERM' ? 'SIGINT' : 'SIGTERM';
+  const previousOther = process.listeners(other);
+  const pending = Promise.withResolvers<Awaited<ReturnType<Maker['createSession']>>>();
+  const close = vi.fn(async () => {});
+  const send = vi.fn();
+  let isolated: string | undefined;
+  let startup: AbortSignal | undefined;
+  const interrupted = Promise.withResolvers<void>();
+  const shuttingDown = Promise.withResolvers<void>();
+  const release = () => pending.resolve({
+    close, send, abort: async () => {}, getUsageSnapshot: () => ({ tokenUsage: 0, costUsd: 0 }),
+  } as unknown as Awaited<typeof pending.promise>);
+  let task: ReturnType<typeof runTask> | undefined;
+  try {
+    vi.spyOn(Maker.prototype, 'createSession').mockImplementationOnce((_opts, cancellation) => {
+      isolated = process.env.HOME;
+      startup = cancellation;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      process.listeners(signal).find(fn => !previous.includes(fn))!(signal);
+      process.listeners(other).find(fn => !previousOther.includes(fn))!(other);
+      interrupted.resolve();
+      return pending.promise;
+    });
+    const shutdown = vi.spyOn(Maker.prototype, 'shutdown').mockImplementationOnce(async () => {
+      shuttingDown.resolve();
+      await pending.promise;
+      return { sessionFailures: [] };
+    });
+    const resolved = {
+      profile: {
+        agentBackend: 'codex', agentBinaryPath: process.execPath, supportedModelIds: ['offline'],
+        model: { requestedId: 'offline', provider: 'test' }, makerMemory: false, nativeMemory: false,
+      },
+    } as Parameters<typeof runTask>[0];
+    task = runTask(resolved, 'offline', dir, dir, null);
+    await Promise.race([interrupted.promise, task]);
+    expect(startup?.aborted).toBe(true);
+    await shuttingDown.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await task;
+    expect(close).not.toHaveBeenCalled();
+    expect(shutdown).toHaveBeenCalledOnce();
+    expect(process.env.HOME).toBe(home);
+    expect(process.listeners(signal)).toEqual(previous);
+    expect(process.listeners(other)).toEqual(previousOther);
+    await expect(stat(isolated!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(JSON.parse(await readFile(path.join(dir, 'result.json'), 'utf8'))).toMatchObject({
+      status: 'infra-terminated-signal', error: 'HEADLESS_TERMINATED_' + signal, sessionId: null,
+    });
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(close).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    release();
+    await task;
+    vi.restoreAllMocks();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

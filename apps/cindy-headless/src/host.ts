@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,12 +31,16 @@ const HEADLESS_CLEANUP_RESERVE_MS = 10_000;
 const CLOSE_DEADLINE_MS = 5_000;
 
 export async function closeSessionWithDeadline(session: { close(): Promise<void> }): Promise<void> {
+  await cleanupWithDeadline(() => session.close(), CLOSE_DEADLINE_MS);
+}
+
+async function cleanupWithDeadline(cleanup: () => Promise<unknown>, timeoutMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      session.close(),
+      cleanup(),
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, CLOSE_DEADLINE_MS);
+        timer = setTimeout(resolve, timeoutMs);
       }),
     ]);
   } catch {
@@ -187,7 +192,7 @@ export function piProjectSkillsEvidence(snapshot: PiProjectTrustSnapshot) {
   };
 }
 
-function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workingDir: string, piProjectTrust: PiProjectTrustSnapshot, piSkillDenials: readonly string[]): { maker: Maker; makerMemory: MakerMemoryManager; sessionStorage: SqliteSessionStorage; shutdownBridge(): Promise<void> } {
+function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workingDir: string, piProjectTrust: PiProjectTrustSnapshot, piSkillDenials: readonly string[], startup: AbortSignal): { maker: Maker; makerMemory: MakerMemoryManager; sessionStorage: SqliteSessionStorage; shutdownBridge(): Promise<void> } {
   const profile = resolved.profile;
   const logger = jsonLogger();
   const makerMemory = new MakerMemoryManager({
@@ -224,11 +229,33 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
     profile.model.contextLimit && profile.supportedModelIds.includes(modelId) ? profile.model.contextLimit : null;
   let bridge: CodexMemoryBridge | undefined;
   let bridgePromise: Promise<CodexMemoryBridge> | undefined;
+  const trackStartup = ({ pid, child }: { pid: number; child?: ChildProcess }) => {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    const send = (signal: NodeJS.Signals) => {
+      try {
+        return child ? child.kill(signal) : process.kill(pid, signal);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') logger.warn('headless startup process stop failed', { signal });
+        return false;
+      }
+    };
+    let escalation: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      if (send('SIGTERM')) escalation = setTimeout(() => send('SIGKILL'), 500);
+    };
+    if (startup.aborted) stop();
+    else startup.addEventListener('abort', stop, { once: true });
+    return () => {
+      startup.removeEventListener('abort', stop);
+      clearTimeout(escalation);
+    };
+  };
   let agent: BaseAgent;
   if (profile.agentBackend === 'claude-code') {
-    agent = new ClaudeCodeAgent({ auth: claudeAuth(), runtimeConfig, binaryPath: profile.agentBinaryPath, logger, mcpProviders, makerMemory, capabilityAdditions, resolveModelContextLimit });
+    agent = new ClaudeCodeAgent({ registerLocalAgentProcess: trackStartup, auth: claudeAuth(), runtimeConfig, binaryPath: profile.agentBinaryPath, logger, mcpProviders, makerMemory, capabilityAdditions, resolveModelContextLimit });
   } else if (profile.agentBackend === 'codex') {
     agent = new CodexAgent({
+      registerLocalCodexAppServerProcess: trackStartup,
       auth: codexAuth(stateDir),
       runtimeConfig,
       binaryPath: profile.agentBinaryPath,
@@ -257,6 +284,7 @@ function createHeadlessMaker(resolved: ResolvedProfile, stateDir: string, workin
     });
   } else {
     agent = new PiAgent({
+      registerLocalAgentProcess: trackStartup,
       auth: piAuth(profile),
       runtimeConfig,
       binaryPath: profile.agentBinaryPath,
@@ -542,12 +570,15 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   let terminationSignal: NodeJS.Signals | undefined;
   let terminalError: AgentEvent | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const startup = new AbortController();
   let rejectTermination!: (cause: Error) => void;
   const termination = new Promise<never>((_, reject) => { rejectTermination = reject; });
   const terminate = (signal: NodeJS.Signals) => {
     if (terminationSignal) return;
     terminationSignal = signal;
-    rejectTermination(new Error(`HEADLESS_TERMINATED_${signal}`));
+    const cause = new Error(`HEADLESS_TERMINATED_${signal}`);
+    rejectTermination(cause);
+    if (!session) startup.abort(cause);
     void session?.abort().catch(() => undefined);
   };
   onSigterm = () => terminate('SIGTERM');
@@ -572,8 +603,14 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
     preparing = false;
     await prepare(mkdir(stateDir, { recursive: true }));
     await prepare(access(profile.agentBinaryPath));
-    runtime = createHeadlessMaker(resolved, stateDir, absoluteWorkingDir, piProjectTrust, piSkillDenials);
-    session = await runtime.maker.createSession({ agentKind: profile.agentBackend, workingDir: absoluteWorkingDir, model: profile.model.requestedId, providerId: profile.model.provider, effort: profile.model.effort, permissionMode: profile.permissionMode, makerMemoryEnabled: profile.makerMemory, userPrompt: projectContext.content, vendorOptions: { onStderrLine: (line: string) => { void appendFile(path.join(absoluteOutputDir, 'stderr.log'), `${line}\n`, 'utf8'); } }, id: `headless-${Date.now()}` });
+    runtime = createHeadlessMaker(resolved, stateDir, absoluteWorkingDir, piProjectTrust, piSkillDenials, startup.signal);
+    const creation = runtime.maker.createSession({ startupSignal: startup.signal, agentKind: profile.agentBackend, workingDir: absoluteWorkingDir, model: profile.model.requestedId, providerId: profile.model.provider, effort: profile.model.effort, permissionMode: profile.permissionMode, makerMemoryEnabled: profile.makerMemory, userPrompt: projectContext.content, vendorOptions: { onStderrLine: (line: string) => { void appendFile(path.join(absoluteOutputDir, 'stderr.log'), `${line}\n`, 'utf8'); } }, id: `headless-${Date.now()}` }, startup.signal);
+    try {
+      session = await prepare(creation);
+    } catch (cause) {
+      if (startup.signal.aborted) void creation.then(closeSessionWithDeadline, () => {});
+      throw cause;
+    }
     if (terminationSignal) await termination;
     let resolveTerminal: (() => void) | undefined;
     let terminal = Promise.resolve();
@@ -651,7 +688,12 @@ async function runTaskWithIsolatedEnvironment(resolved: ResolvedProfile, task: s
   };
   const identity = { schemaVersion: 2, runId, cellId, attemptId, manifestDigest, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, profileId: profile.id, profileDigest: resolved.profileDigest, systemPromptDigest: resolved.systemPromptDigest, agentBackend: profile.agentBackend, agentBinaryVersion: profile.agentBinaryVersion, cindyCliVersion: CINDY_HEADLESS_VERSION, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, harborVersion: process.env.HARBOR_VERSION ?? null, litellmVersion: process.env.LITELLM_VERSION ?? null, requestedModelId: profile.model.requestedId, actualModelId, provider: profile.model.provider, actualEndpoint, upstreamProvider, routeId: profile.model.routeId ?? null, observedModels, requestIds, identityEvidence, containerSandbox: profile.containerSandbox ?? false, projectContext: profile.projectContext, projectContextInjected: projectContext.injected, projectContextDigest: projectContext.digest, makerMemory: profile.makerMemory, nativeMemory: profile.nativeMemory, attachments: profile.inputPolicy?.attachments ?? false, customMcpServers: profile.mcpServers?.map((server) => server.id) ?? [], nativeProviders: profile.nativeProviders?.map((provider) => provider.id) ?? [], piProjectSkills: profile.piProjectSkills?.enabled ?? false, piProjectSkillsRevision: piSkillsEvidence.revision, piProjectSkillsCount: piSkillsEvidence.count, piProjectResources: piResourcesEvidence };
   const result = { schemaVersion: 2, status, resultClass: standard, reward, runId, cellId, attemptId, manifestDigest, cindyUpstreamCommit: CINDY_UPSTREAM_COMMIT, benchmark, benchmarkRevision: process.env.CINDY_BENCHMARK_REVISION ?? null, taskId, repetition, sessionId: session?.id ?? null, turnsCount: turns.length > 0 ? turns.length : 1, durationMs: Date.now() - startedAt, timedOut: deadlineKilled, timeoutOwner, timeoutMs, timeoutReachedAtMs, error: effectiveError ?? null, terminalError: terminalError?.data ?? null, eventsCount: events.length, retries: Number(process.env.CINDY_RETRY_COUNT ?? '0') || 0, replacesAttemptId: process.env.CINDY_REPLACES_ATTEMPT_ID ?? null };
-  try { await runtime?.maker.shutdown(); } catch { }
+  if (runtime && startup.signal.aborted) {
+    const { maker } = runtime;
+    await cleanupWithDeadline(() => maker.shutdown(), 1_000);
+  } else {
+    try { await runtime?.maker.shutdown(); } catch { }
+  }
   try { await runtime?.shutdownBridge(); } catch { }
   try { runtime?.sessionStorage.close(); } catch { }
   const normalizedEvents = normalizeTraceEvents(events);
