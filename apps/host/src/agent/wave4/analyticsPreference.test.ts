@@ -243,7 +243,7 @@ test('analytics revocation at the authenticated dispatch boundary blocks the sen
   assert.equal(attempts, 1);
 });
 
-for (const event of ['close', 'disconnect', 'hold', 'generation', 'account', 'late-hold', 'late-switch']) {
+for (const event of ['close', 'disconnect', 'hold', 'generation', 'account', 'late-hold', 'late-switch', 'late-close', 'late-disconnect']) {
   test('analytics process checks original document and admission at ' + event, async t => {
     const f = await fixture(t);
     const late = event.startsWith('late');
@@ -256,7 +256,7 @@ for (const event of ['close', 'disconnect', 'hold', 'generation', 'account', 'la
     const result = await f.send(event);
     assert.deepEqual(f.calls, ['close', 'disconnect', 'hold', 'account'].includes(event) ? ['drain', 'apply'] : ['drain', 'apply', 'finish']);
     assert.equal(result.ok, event === 'late-hold');
-    assert.equal(result.published, Number(result.ok));
+    assert.equal(result.published, Number(result.ok || event === 'late-close' || event === 'late-disconnect'));
     assert.equal(result.armed, 0);
     assert.equal(f.generation(), late ? undefined : baseline);
     assert.equal(f.read(), late ? '{}' : '{"old":true}');

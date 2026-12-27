@@ -116,6 +116,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
 import { CompanionMessageCard } from '@/session/CompanionMessageCard';
+import { getEffectiveAppState, noteUserForegroundInteraction } from '@/platform/appForegroundState';
 import { SessionQuickSendProvider, useSessionQuickSend } from '@/session/SessionQuickSendContext';
 import { SessionPluginCallProvider, useSessionPluginCall } from '@/session/SessionPluginCallContext';
 import { _clearRemotePathVerdictCache } from '@/session/remotePathVerdict';
@@ -1221,4 +1222,21 @@ it('keeps no duration timer in the background and catches up from the clock on r
   await advance(1);
   expect(durationCalls(MINUTES)).toBe(minutes + 2);
   expect(lastDurationArgs(MINUTES)).toEqual({ n: 3 });
+});
+
+it('keeps counting after a stuck background AppState is reconciled to the foreground', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(T0);
+  await renderRunning(61_000);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 1 });
+  await setAppState('background');
+  await advance(600);
+  await act(async () => {
+    expect(noteUserForegroundInteraction('touch')).toBe(true);
+    await Promise.resolve();
+  });
+  expect(h.appState).toBe('background');
+  expect(getEffectiveAppState()).toBe('active');
+  await advance(59_000);
+  expect(lastDurationArgs(MINUTES)).toEqual({ n: 2 });
 });

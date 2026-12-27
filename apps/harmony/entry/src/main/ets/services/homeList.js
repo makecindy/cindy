@@ -1,5 +1,5 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
-  sessionTaskProjectIconDirectory, automationGroupKey, inboxAutoRunStartedAt, deviceDisplayName } from './protocol.generated';
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskInboxWakeAt, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+  sessionTaskProjectIconDirectory, automationGroupKey, deviceDisplayName } from './protocol.generated';
 import { managementText } from './homeManagement';
 
 const MINUTE_MS = 60000;
@@ -57,7 +57,6 @@ export function activityFields(signal, interrupted, schedule) {
   const scheduleUnreadCount = schedule?.unreadCount || 0;
   const scheduleHasUnreadFailedRun = schedule?.hasUnreadFailedRun === true;
   const pendingInteractionCount = phase === 'needs-interaction' ? 1 : 0;
-  const autoRunStartedAtMs = inboxAutoRunStartedAt(schedule, signal ? { phase, autoRunStartedAtMs: signal.autoRunStartedAtMs } : undefined);
   const rightStatus = interrupted ? 'error' : resolveMobileSessionRightStatus({
     livePhase: cleared ? undefined : phase, liveAttention: attention,
     running, pendingInteractionCount, scheduleUnreadCount, scheduleHasUnreadFailedRun,
@@ -68,7 +67,6 @@ export function activityFields(signal, interrupted, schedule) {
     ...(scheduleUnreadCount > 0 ? { scheduleUnreadCount } : {}),
     ...(scheduleHasUnreadFailedRun ? { scheduleHasUnreadFailedRun: true } : {}),
     ...(signal?.turnInboxPolicy ? { turnInboxPolicy: signal.turnInboxPolicy } : {}),
-    ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
   };
 }
 
@@ -101,6 +99,7 @@ export function homeTask(row, signal, schedule) {
     ...(schedule?.latestRunAt ? { scheduleLatestRunAt: schedule.latestRunAt } : {}),
     ...(schedule?.unreadRunIds?.length ? { scheduleUnreadRunIds: schedule.unreadRunIds } : {}),
     ...(schedule?.allStopped ? { scheduleStopped: true } : {}),
+    ...(schedule?.autoRuns?.length ? { autoRuns: schedule.autoRuns } : {}),
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
     ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
     ...(row.lastTurnInboxPolicy === 'silent' || row.lastTurnInboxPolicy === 'notify' ? { lastTurnInboxPolicy: row.lastTurnInboxPolicy } : {}),
@@ -379,17 +378,23 @@ const archivedActivity = row => getSessionArchivedActivityAt({
   userSendAt: row.userSendAt,
   updatedAt: row.updated || '',
 }) || row.updated || '';
+export function scheduleInboxRefresh(rows, now, refresh) {
+  let next = Infinity;
+  for (const row of rows) next = Math.min(next, taskInboxWakeAt(row, row.autoRuns, now));
+  if (!Number.isFinite(next)) return -1;
+  return setTimeout(refresh, Math.min(0x7fffffff, Math.max(0, next - Date.now())));
+}
 export function inboxGroups(rows, now) {
   const sections = new Map(['inbox', 'working', 'snoozed', 'archived'].map(kind =>
     [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], total: 0 }]));
   const pinned = [];
   for (const row of rows) {
     if (row.pinnedAt) pinned.push(row);
-    const kind = taskInboxSection({ ...row, createdAt: row.created, orcaRole: row.lead ? 'lead' : undefined }, {
+    const kind = taskInboxSection(row, {
       waiting: waiting(row), running: row.running === true, unread: unread(row),
       following: row.followingSchedule === true, teammate: row.teammate,
       projectMuted: row.projectMuted === true, turnInboxPolicy: row.turnInboxPolicy,
-      autoRunStartedAtMs: row.autoRunStartedAtMs,
+      autoRuns: row.autoRuns,
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }

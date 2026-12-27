@@ -2125,6 +2125,59 @@ it('keeps an uncertain send frozen and uncancellable when a later attempt is rej
   await expect(chat.pendingAction!('uncertain-first', 'cancel')).rejects.toThrow('MESSAGE_ALREADY_SENDING');
 });
 
+it('locates a blocked room across threads and drains in order only after the original retry gets a receipt', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const otherRoom = '00000000-0000-4000-8000-000000000003';
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  const posts: { operationId: string }[] = [];
+  let accepted = false;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/messages') && options?.method === 'POST') {
+      posts.push(options.body);
+      if (posts.length === 1) throw new Error('response lost');
+      if (options.body.operationId === 'first' && !accepted) throw Object.assign(new Error('Rejected later'), { status: 400 });
+      return { id: `receipt-${options.body.operationId}` };
+    }
+    return original(path, options);
+  });
+  const enqueue = (clientId: string, roomId = id, thread?: string) => enqueueChatMessage(mobileDurableOutbox, account, roomId,
+    { clientId, text: 'Fixture message', threadRootId: thread, mentions: { all: false, botIds: [] } }, 0);
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+  await enqueue('first');
+  await runner.send(false);
+  await enqueue('second');
+  await enqueue('reply', id, self);
+  await runner.send(false);
+  expect(posts).toEqual([posts[0], posts[0]]);
+  await mobileDurableOutbox.activate('');
+  await mobileDurableOutbox.activate(account);
+  function Mounted() {
+    useChatOutboxDelivery(account);
+    chat = useBotGroupChat(host, id, threadRootId);
+    return null;
+  }
+  threadRootId = self;
+  await render(Mounted);
+  expect(chat.pending.map(row => row.item.clientId)).toEqual(['reply']);
+  expect(chat.server && chat.pendingBlocker).toEqual({ clientId: 'first', threadRootId: undefined });
+  await act(async () => { await enqueue('independent', otherRoom); });
+  expect(posts.map(post => post.operationId)).toEqual(['first', 'first', 'independent']);
+  threadRootId = undefined;
+  await render(Mounted);
+  expect(chat.pending.map(row => row.item.clientId)).toEqual(['first', 'second']);
+  await act(async () => { await chat.pendingAction!('first', 'retry'); });
+  expect(posts[3]).toEqual(posts[0]);
+  expect(chat.pending[0]).toMatchObject({ state: 'failed', enqueueStarted: true });
+  await expect(chat.pendingAction!('first', 'cancel')).rejects.toThrow('MESSAGE_ALREADY_SENDING');
+  accepted = true;
+  await act(async () => { await chat.pendingAction!('first', 'retry'); });
+  expect(posts[4]).toEqual(posts[0]);
+  expect(posts.map(post => post.operationId)).toEqual(['first', 'first', 'independent', 'first', 'first', 'second', 'reply']);
+  expect(chat.server && chat.pendingBlocker).toBeUndefined();
+  expect(mobileDurableOutbox.getSnapshot().every(row => row.chat?.messageId)).toBe(true);
+});
+
 
 it('keeps main history in memory and on disk when only the thread root is missing', async () => {
   showChat = true; await render();

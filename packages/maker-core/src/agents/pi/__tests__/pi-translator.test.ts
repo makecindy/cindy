@@ -1547,6 +1547,25 @@ describe('pi translator', () => {
       .not.toHaveProperty('silentStop');
   });
 
+  it.each([false, true])('reports local window rejection once unless the user stopped (stop: %s)', stopped => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    ctx.requestWindowExceeded = true;
+    if (stopped) markPiHostAbortRequested(ctx);
+    translatePiEvent(ev({
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'Request aborted' },
+    }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(e => e.type === 'error');
+    expect(errors).toHaveLength(stopped ? 0 : 1);
+    if (!stopped) expect(errors[0]?.data).toMatchObject({ reason: 'context-overflow', isTerminal: true });
+    expect(events.find(e => e.type === 'done')?.data).toMatchObject({ status: stopped ? 'cancelled' : 'failed' });
+    expect(ctx.requestWindowExceeded).toBe(false);
+  });
+
   it('tags a terminal xAI prompt-length error as context-overflow', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
@@ -1883,6 +1902,19 @@ describe('pi translator', () => {
         segments: [expect.objectContaining({ id: 'pi-compact:1', model: 'claude-sonnet-4-6', modelConfirmed: true })],
       },
     });
+  });
+
+  it('marks a valid zero from idle manual compaction as authoritative', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      ctx.contextTokens = 180_000;
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'manual' }), queue, ctx);
+      translatePiEvent(ev({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: 0 } }), queue, ctx);
+      expect(events.filter(event => event.type === 'status').at(-1)).toMatchObject({
+        turnScope: 'background', data: { isRunning: false, status: 'Done', contextTokens: 0, contextSnapshotAuthoritative: true },
+      });
+    } finally { disposePiTranslateContext(ctx); }
   });
 
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {

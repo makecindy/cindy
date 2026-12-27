@@ -71,6 +71,7 @@ export function hostRuntimeLayout() {
     configDir: release ? resource('config') : path.join(root, 'config'),
     drizzleDir: release ? resource('drizzle') : path.join(desktop, 'drizzle'),
     systemSkillsDir: release ? resource('system-skills') : path.join(desktop, 'resources', 'system-skills'),
+    botPackagesDir: release ? resource('bot-packages') : path.join(desktop, 'resources', 'bot-packages'),
     builtinGhostsDir: release ? resource(builtinGhostsResource) : path.join(desktop, 'resources', builtinGhostsResource),
     sqliteVecPath: release ? resource('native', vec) : path.join(desktop, 'native', 'sqlite-vec', `${process.platform}-${process.arch}`, vec),
     webDir: release ? resource('web') : path.join(desktop, '.vite', 'renderer', 'main_window'),

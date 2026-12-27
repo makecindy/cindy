@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
-import { PROVIDER_MODEL_CATALOG, buildUserProvider, providerModelRecord } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG, buildUserProvider, providerModelRecord } from '@cindy/model-providers';
 import { invocationModelRecord, NATIVE_BRIDGE_SESSION_HEADER } from '../pi-provider-transport.js';
 import { claudeProviderReasoningNamespace, createClaudeProviderBridge } from '../claude-provider-bridge.js';
 
@@ -405,5 +405,29 @@ describe('OpenCode Go session identity through the native Claude bridge (#5325)'
     expect(result.status).toBe(200);
     expect(sent?.get(NATIVE_BRIDGE_SESSION_HEADER)).toBeNull();
     expect(sent?.get('x-opencode-session')).toBeNull();
+  });
+
+  it('sets reasoning_effort to none for GPT-6 Luna Chat tool requests in both native and fallback paths', async () => {
+    const provider = buildUserProvider({ id: 'custom-luna', name: 'Custom Luna', runtimes: {
+      'claude-code': { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-chat', models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna' }] },
+    } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    const row = invocationModelRecord(provider.models['claude-code']![0], 'https://supplier.example/v1', 'openai-completions')!;
+    expect(row.efforts).toContain('max');
+    const requestBody = {
+      model: 'gpt-6-luna',
+      tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { q: { type: 'string' } } } }],
+    };
+    for (const extras of [
+      { model: row, nativeUpstream: 'https://supplier.example/v1', efforts: row.efforts },
+      { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] as const },
+    ]) {
+      let sentBody: Record<string, unknown> | undefined;
+      const result = await runBridge('openai-chat', true, chatStream, (_url, init) => {
+        sentBody = JSON.parse(String(init?.body));
+      }, extras, 'max', false, {}, requestBody);
+      expect(result.status).toBe(200);
+      expect(sentBody?.reasoning_effort).toBe('none');
+      expect(sentBody?.tools).toEqual([expect.objectContaining({ type: 'function' })]);
+    }
   });
 });

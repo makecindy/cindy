@@ -17,6 +17,7 @@ import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { isSessionSharedTaskActive } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
 import { SharedTaskHost } from '../../../desktop/src/main/device-link/sharedTaskHost.js';
+import { PREPARE_SHARED_TASKS_FOR_SESSION_SQL } from '../../../desktop/src/main/localDb/sharedTaskClosureSql.js';
 import { createSharedTaskJournal } from '../../../desktop/src/main/localDb/sharedTasks.js';
 import { createSharedTaskClientHandoff } from '../../../desktop/src/main/device-link/sharedTaskClientHandoff.js';
 import { createHostSharedTaskApi } from '../shared-tasks.js';
@@ -396,3 +397,70 @@ test('stop retains the Host lease while the disconnect is unconfirmed', async t 
   await runtime.stop();
   assert.deepEqual(f.state.events.slice(-2), ['confirmed', 'lease-released']);
 });
+
+for (const status of ['active', 'archived'] as const) {
+  test('cutover reconciles a pending local-close with its own authority when session is ' + status, async t => {
+    const f = fixture(t);
+    const { profile, owner, deviceId, db, network } = f.input;
+    const baseRequest = network.legacyRequest;
+    network.legacyRequest = async (url, options) => {
+      if (url.endsWith('/share/close')) {
+        f.state.calls.push(url);
+        return { sharedTaskId: 'share', status: 'closed' };
+      }
+      return baseRequest(url, options);
+    };
+    const journal = createSharedTaskJournal(db);
+    await journal.recordAuthority({
+      sharedTaskId: 'share', sessionId: 'session', ownerAccountId: owner, hostDeviceId: deviceId,
+      revision: 1, status: 'active',
+      guests: [{ memberId: 'm', accountId: 'bob', version: 2, deviceIds: ['phone'] }],
+    });
+    const sql = new Database(path.join(profile, 'owner.sqlite'));
+    try {
+      sql.prepare(PREPARE_SHARED_TASKS_FOR_SESSION_SQL).run(7, 'session');
+      if (status !== 'active') sql.prepare('UPDATE sessions SET status=? WHERE id=?').run(status, 'session');
+      const [latest] = await journal.latest();
+      assert.deepEqual([latest.terminal, latest.snapshot], [false, null]);
+
+      await f.start();
+
+      const markers = sql.prepare("SELECT terminal FROM shared_task_events WHERE kind='local-close'").pluck().all();
+      assert.deepEqual(markers, status === 'active' ? [] : [1]);
+      assert.equal(isSessionSharedTaskActive('session'), status === 'active');
+      assert.equal(f.state.calls.some(url => url.endsWith('/share/close')), status === 'archived');
+    } finally {
+      sql.close();
+    }
+  });
+}
+
+for (const [name, rows] of [
+  ['an orphan pending local-close', [['orphan', 'session', 0, 'local-close', null]]],
+  ['a pending local-close for another account', [['foreign', 'session', 1, 'authority', 'eve'], ['foreign', 'session', 0, 'local-close', null]]],
+  ['a pending local-close for another device', [['foreign', 'session', 1, 'authority', 'laptop'], ['foreign', 'session', 0, 'local-close', null]]],
+  ['a non-terminal authority row without a snapshot', [['share', 'session', 9, 'authority', null]]],
+] as const) {
+  test('cutover refuses ' + name, async t => {
+    const f = fixture(t);
+    const sql = new Database(path.join(f.input.profile, 'owner.sqlite'));
+    try {
+      const insert = sql.prepare(
+        'INSERT INTO shared_task_events (shared_task_id, session_id, revision, kind, terminal, snapshot, recorded_at) VALUES (?,?,?,?,0,?,1)',
+      );
+      for (const [task, session, revision, kind, who] of rows) {
+        const snapshot = who && JSON.stringify({
+          sharedTaskId: task, sessionId: session, revision, status: 'active', guests: [],
+          ownerAccountId: who === 'eve' ? who : f.input.owner,
+          hostDeviceId: who === 'laptop' ? who : f.input.deviceId,
+        });
+        insert.run(task, session, revision, kind, snapshot);
+      }
+      await assert.rejects(f.start(), /journal cannot be transferred/);
+      assert.deepEqual(f.state.events, []);
+      assert.ok(f.writer.isHeld());
+    } finally {
+      sql.close();
+    }
+  });
+}

@@ -36,6 +36,7 @@ const ARC_HEIGHT = 78;
 const ROW_MAX_WIDTH = 520;
 const BUBBLE_MAX_WIDTH = 640;
 const BUBBLE_MAX_HEIGHT = 240;
+const BUBBLE_MARGIN_HORIZONTAL = 16;
 const PANEL_HEIGHT_ESTIMATE = 184;
 const BUBBLE_MARGIN_BOTTOM = 6;
 const BUBBLE_OVERLAP = 24;
@@ -153,6 +154,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
   }, []);
 
   const arcTotalHeight = ARC_HEIGHT + insets.bottom;
+  const bubbleWidth = Math.min(Math.max(0, windowWidth - BUBBLE_MARGIN_HORIZONTAL * 2), BUBBLE_MAX_WIDTH);
   const solidHeight = panelHeight + (state.tapMode && state.minimizeSupported && !transcriptEmpty
     ? Math.max(0, bubbleHeight + BUBBLE_MARGIN_BOTTOM - BUBBLE_OVERLAP) : 0);
   const veilOpacity = mode === 'dark' ? 0.6 : 0.5;
@@ -202,7 +204,7 @@ function MobileVoiceOverlaySurface({ state }: { state: MobileVoiceOverlayState }
                 bubbleFrameRef.current = { x, y, width, height };
                 setBubbleHeight(Math.round(height));
               }}
-              style={[styles.bubble, cancelling && styles.bubbleCancelling]}
+              style={[styles.bubble, { width: bubbleWidth }, cancelling && styles.bubbleCancelling]}
               testID="mobileVoiceOverlay.bubble"
             >
               <View style={[styles.transcriptWrap, cancelling && styles.transcriptCancelling]}>
@@ -421,13 +423,13 @@ function makeStyles(colors: ThemeColors) {
       minHeight: 44,
     },
     bubble: {
-      alignSelf: 'stretch',
+      alignSelf: 'center',
       backgroundColor: colors.surfaceElevated,
       borderColor: colors.border,
       borderRadius: radius.container,
       borderWidth: StyleSheet.hairlineWidth,
       marginBottom: BUBBLE_MARGIN_BOTTOM,
-      marginHorizontal: 16,
+      marginHorizontal: BUBBLE_MARGIN_HORIZONTAL,
       maxWidth: BUBBLE_MAX_WIDTH,
       overflow: 'hidden',
     },

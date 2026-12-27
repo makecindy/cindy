@@ -302,7 +302,10 @@ export class LiveScreenHost {
     }
   }
 
-  private listProvider(ghost: InstalledGhost): Promise<RemoteLiveScreen[]> {
+  private listProvider(
+    ghost: InstalledGhost,
+    options?: { bypassBackoff?: boolean },
+  ): Promise<RemoteLiveScreen[]> {
     const plugin = installedGhostStoragePart(ghost);
     const logical = pluginStoragePart(installedGhostLogicalIdentity(ghost));
     const fingerprint = providerFingerprint(ghost);
@@ -312,7 +315,10 @@ export class LiveScreenHost {
     if (backoff) {
       if (backoff.fingerprint !== fingerprint) {
         this.listBackoffs.delete(plugin);
-      } else if (backoff.suspended || (currentNow >= backoff.failedAt && currentNow < backoff.retryAt)) {
+      } else if (
+        !options?.bypassBackoff &&
+        (backoff.suspended || (currentNow >= backoff.failedAt && currentNow < backoff.retryAt))
+      ) {
         return Promise.resolve([]);
       }
     }
@@ -389,13 +395,24 @@ export class LiveScreenHost {
     return result;
   }
 
-  async list(): Promise<RemoteLiveScreen[]> {
+  async list(options?: { bypassBackoffFor?: string }): Promise<RemoteLiveScreen[]> {
     const providers = this.providers();
     const activePlugins = new Set(providers.map((ghost) => installedGhostStoragePart(ghost)));
     for (const plugin of [...this.listBackoffs.keys()]) {
       if (!activePlugins.has(plugin)) this.listBackoffs.delete(plugin);
     }
-    const results = await Promise.all(providers.map((ghost) => this.listProvider(ghost)));
+    const bypassPlugin = options?.bypassBackoffFor;
+    const targets =
+      bypassPlugin !== undefined
+        ? providers.filter((ghost) => installedGhostStoragePart(ghost) === bypassPlugin)
+        : providers;
+    const results = await Promise.all(
+      targets.map((ghost) =>
+        this.listProvider(ghost, {
+          bypassBackoff: bypassPlugin === installedGhostStoragePart(ghost),
+        }),
+      ),
+    );
     return results.flat().slice(0, MAX_SCREENS);
   }
 

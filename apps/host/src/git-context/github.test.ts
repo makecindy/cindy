@@ -40,6 +40,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
+import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
 import { createHostPullRequestReader } from './github-pr-read.js';
 
@@ -1628,4 +1629,95 @@ test('PR status changes emit deduplicated statusChanged pushes and stay silent w
   assert.equal(afterHold.result[0].status, 'merged');
   assert.equal(pushed.length, 2);
   assert.equal((pushed[1].status as { status: string }).status, 'merged');
+});
+
+test('readLocalToken allows anonymous and gh-only reads without account sign-in, enforces owner/abort/hold fences, never reads App or plugin credentials, and keeps other GitHub endpoints signed-in only', async t => {
+  let activeOwner: { dataOwnerId: string | null; ownerGeneration: number } = { dataOwnerId: null, ownerGeneration: 1 };
+  let held = false;
+  let holdGen = 0;
+  let credentialCalls = 0;
+  let readGhImpl: () => Promise<{ ok: true; token: string } | { ok: false; reason: 'gh-missing' }> =
+    async () => ({ ok: false, reason: 'gh-missing' });
+
+  const host = await fixture(t, {
+    github: {
+      owner: () => activeOwner,
+      held: () => held,
+      profileHoldGeneration: () => holdGen,
+      assertWritable: () => {
+        if (held) throw new Error('Profile held');
+      },
+      credentials: async () => {
+        credentialCalls++;
+        throw new Error('App and plugin credentials must not be read without cloud sign-in');
+      },
+      readGhToken: () => readGhImpl(),
+    },
+  });
+
+  for (const stamp of [
+    { dataOwnerId: null, ownerGeneration: 1 },
+    { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 2 },
+  ]) {
+    activeOwner = stamp;
+    readGhImpl = async () => ({ ok: false, reason: 'gh-missing' });
+    assert.equal(await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }), null);
+
+    readGhImpl = async () => ({ ok: true, token: 'gho_local_cli_fake_token' });
+    assert.equal(
+      await host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal }),
+      'gho_local_cli_fake_token',
+    );
+    assert.equal(credentialCalls, 0);
+
+    const ghStarted = Promise.withResolvers<void>();
+    const ghGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      ghStarted.resolve();
+      await ghGate.promise;
+      return { ok: true, token: 'gho_stale_owner_token' };
+    };
+    const pendingSwitch = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await ghStarted.promise;
+    activeOwner = { dataOwnerId: 'other-account', ownerGeneration: stamp.ownerGeneration + 1 };
+    ghGate.resolve();
+    await assert.rejects(pendingSwitch, HostIpcOwnerScopeChangedError);
+
+    activeOwner = stamp;
+    const abortCtrl = new AbortController();
+    const abortStarted = Promise.withResolvers<void>();
+    const abortGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      abortStarted.resolve();
+      await abortGate.promise;
+      return { ok: true, token: 'gho_aborted_token' };
+    };
+    const pendingAbort = host.github.readLocalToken({ owner: stamp, signal: abortCtrl.signal });
+    await abortStarted.promise;
+    abortCtrl.abort(new Error('cancelled'));
+    abortGate.resolve();
+    await assert.rejects(pendingAbort, /cancelled/);
+
+    const holdStarted = Promise.withResolvers<void>();
+    const holdGate = Promise.withResolvers<void>();
+    readGhImpl = async () => {
+      holdStarted.resolve();
+      await holdGate.promise;
+      return { ok: true, token: 'gho_held_token' };
+    };
+    const pendingHold = host.github.readLocalToken({ owner: stamp, signal: new AbortController().signal });
+    await holdStarted.promise;
+    held = true;
+    holdGen++;
+    holdGate.resolve();
+    await assert.rejects(pendingHold, /Profile held/);
+    held = false;
+  }
+
+  activeOwner = { dataOwnerId: null, ownerGeneration: 9 };
+  const anonCtx = { owner: activeOwner, signal: new AbortController().signal };
+  await assert.rejects(async () => host.github.connection(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.appStatus(anonCtx), /Sign in to Cindy to use GitHub/);
+  await assert.rejects(async () => host.github.starCheck(anonCtx), /Sign in to Cindy to use GitHub/);
+  assert.equal(credentialCalls, 0);
 });

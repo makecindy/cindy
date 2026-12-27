@@ -33,9 +33,9 @@ function splitTextNode(node: Text, matches: PathMatch[]): PhrasingContent[] {
 
 const remarkLocalPathLinks: Plugin<[], Root> = () => {
   return (tree) => {
-    visit(tree, 'text', (node: Text, index, parent) => {
-      if (!parent || index == null) return;
-      if (parent.type === 'link') return;
+    visit(tree, (node, index, parent) => {
+      if (node.type === 'link' || node.type === 'linkReference') return SKIP;
+      if (node.type !== 'text' || !parent || index == null) return;
       if (!node.value || (!node.value.includes('/') && !node.value.includes('\\'))) return;
 
       const matches = findPathMatches(node.value).filter((match) => looksLikeFilePath(splitLocalLineSuffix(match.value).href));
