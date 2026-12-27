@@ -11,6 +11,7 @@ import {
   schedulesDiffer,
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
+import { maskPath } from '../../logger';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
 import { schedules, sessions } from '../../localDb/schema';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
@@ -1187,12 +1188,17 @@ describe('project automation read cache and atomic write boundaries', () => {
       const renameSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(
         Object.assign(new Error('rename blocked'), { code: 'EPERM' }),
       );
-      const rmFailSpy = vi.spyOn(fs, 'rm').mockImplementationOnce(async () => {
+      let leakedTempPath = '';
+      const rmFailSpy = vi.spyOn(fs, 'rm').mockImplementationOnce(async (target) => {
+        leakedTempPath = String(target);
         const inner = new AggregateError(
-          [Object.assign(new Error('handle locked'), { code: 'EACCES' })],
+          [Object.assign(new Error("handle locked on '/Users/alice/private/lock.db'"), { code: 'EACCES' })],
           'unlink failed',
         );
-        throw Object.assign(new Error('cleanup busy\nsecond line', { cause: inner }), { code: 'EBUSY' });
+        throw Object.assign(
+          new Error(`cleanup busy, unlink '${leakedTempPath}'\nsecond line`, { cause: inner }),
+          { code: 'EBUSY' },
+        );
       });
       await expect(loader.upsertSchedule(dir, projectConfig({ id: 'rename-fail' }), { keepUnreadable: true }))
         .rejects.toMatchObject({ code: 'EPERM' });
@@ -1201,14 +1207,19 @@ describe('project automation read cache and atomic write boundaries', () => {
       expect(logger.warn).toHaveBeenCalledWith(
         '[project-automation] write temp cleanup failed',
         expect.objectContaining({
-          workingDir: dir,
-          error: expect.stringMatching(/cleanup busy second line \(EBUSY\).*handle locked \(EACCES\)/),
+          workingDir: maskPath(dir),
+          error: expect.stringMatching(/cleanup busy, unlink '\.\.\.[\\/].*second line \(EBUSY\).*handle locked.*\(EACCES\)/),
         }),
       );
       const cleanupMeta = logger.warn.mock.calls.find(
         (call) => call[0] === '[project-automation] write temp cleanup failed',
-      )?.[1] as { error?: string } | undefined;
+      )?.[1] as { workingDir?: string; error?: string } | undefined;
+      expect(cleanupMeta?.workingDir).toBe(maskPath(dir));
+      expect(cleanupMeta?.workingDir).not.toBe(dir);
       expect(cleanupMeta?.error).not.toContain('\n');
+      expect(cleanupMeta?.error).not.toContain(dir);
+      expect(cleanupMeta?.error).not.toContain(leakedTempPath);
+      expect(cleanupMeta?.error).not.toContain('/Users/alice');
 
       const rmSpy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
         if (String(target).includes('.tmp.')) {

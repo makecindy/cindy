@@ -1,4 +1,5 @@
 import { lstatSync, promises as fs } from 'node:fs';
+import { maskPath } from '../logger.js';
 import { describeErrorChain } from '../utils/errorChain.js';
 import { pinDirectory } from '../utils/pinnedDirectory.js';
 import * as path from 'node:path';
@@ -542,11 +543,12 @@ export class ProjectAutomationLoader {
   private async restoreProjectAutomationsFile(
     workingDir: string, read: CachedRead, written: { content: string; identity: { dev: bigint; ino: bigint } | null },
   ): Promise<void> {
+    let filePath: string | undefined;
     let tmpPath: string | undefined;
     let renamed = false;
     try {
       if (read.kind !== 'loaded' && read.kind !== 'missing') return;
-      const filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
+      filePath = projectOperationPath(path.join(workingDir, AUTOMATIONS_REL_PATH), true);
       if (read.kind === 'loaded') {
         tmpPath = `${filePath}.tmp.${randomUUID()}`;
         await fs.writeFile(tmpPath, read.content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
@@ -566,15 +568,15 @@ export class ProjectAutomationLoader {
     } catch (restoreErr) {
       if ((restoreErr as NodeJS.ErrnoException).code === 'ENOENT') return;
       this.deps.logger.warn?.('[project-automation] restore after rejected save failed', {
-        workingDir,
-        error: describeErrorChain(restoreErr),
+        workingDir: maskPath(workingDir),
+        error: describeSafeProjectAutomationError(restoreErr, [tmpPath, filePath, workingDir]),
       });
     } finally {
       this.invalidateCache(workingDir);
       if (tmpPath && !renamed) await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
         this.deps.logger.warn?.('[project-automation] restore temp cleanup failed', {
-          workingDir,
-          error: describeErrorChain(cleanupErr),
+          workingDir: maskPath(workingDir),
+          error: describeSafeProjectAutomationError(cleanupErr, [tmpPath, filePath, workingDir]),
         });
       });
     }
@@ -638,8 +640,8 @@ export class ProjectAutomationLoader {
         if (!renamed) {
           await fs.rm(tmpPath, { force: true }).catch((cleanupErr: unknown) => {
             this.deps.logger.warn?.('[project-automation] write temp cleanup failed', {
-              workingDir,
-              error: describeErrorChain(cleanupErr),
+              workingDir: maskPath(workingDir),
+              error: describeSafeProjectAutomationError(cleanupErr, [tmpPath, filePath, workingDir]),
             });
           });
         }
@@ -952,6 +954,33 @@ function optionalNotify(value: unknown): boolean {
     optionalBoolean(notify.feishu) &&
     optionalBoolean(notify.wecomGroup)
   );
+}
+
+const QUOTED_ABSOLUTE_PATH_RE =
+  /(['"])((?:\\\\\?\\(?:UNC\\)?|\\\\[^\\/\s'"`]+\\|[A-Za-z]:[\\/]|\/(?:Users|home|private|var|tmp|opt|usr|etc|Library|Applications|System|Volumes|mnt|srv|root|proc|run|workspace|workspaces)\/)[^\r\n'"`]+)\1/gi;
+const EMBEDDED_ABSOLUTE_PATH_RE =
+  /(?:\\\\\?\\(?:UNC\\)?|\\\\[^\\/\s'"`]+\\|(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|(?<![A-Za-z0-9_:])\/(?:Users|home|private|var|tmp|opt|usr|etc|Library|Applications|System|Volumes|mnt|srv|root|proc|run|workspace|workspaces)\/)[^\s'"`()[\],;<>|*?]+/gi;
+
+function describeSafeProjectAutomationError(
+  err: unknown,
+  knownPaths: readonly (string | undefined)[],
+): string {
+  let summary = describeErrorChain(err);
+  const candidates = new Set<string>();
+  for (const raw of knownPaths) {
+    if (!raw) continue;
+    candidates.add(raw);
+    const resolved = path.resolve(raw);
+    candidates.add(resolved);
+    candidates.add(raw.replace(/\\/g, '/'));
+    candidates.add(resolved.replace(/\\/g, '/'));
+  }
+  for (const candidate of [...candidates].sort((a, b) => b.length - a.length)) {
+    if (summary.includes(candidate)) summary = summary.replaceAll(candidate, maskPath(candidate));
+  }
+  return summary
+    .replace(QUOTED_ABSOLUTE_PATH_RE, (_full, quote: string, matched: string) => `${quote}${maskPath(matched)}${quote}`)
+    .replace(EMBEDDED_ABSOLUTE_PATH_RE, (matched) => maskPath(matched));
 }
 
 function isNodeError(err: unknown): err is NodeJS.ErrnoException {
