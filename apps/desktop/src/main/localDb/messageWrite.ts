@@ -87,7 +87,10 @@ async function publishLateCommit(
   if (!unconfirmedWrites.get(dbClient)?.has(rowId)) return;
   let row: MessageRow | undefined;
   try {
-    row = await readVisibleMessage(dbClient, rowId);
+    row = await readVisibleMessage(dbClient, rowId).catch((error: unknown) => {
+      if (!isDbTransportOutcomeUnknown(error)) throw error;
+      return readVisibleMessage(dbClient, rowId);
+    });
   } catch (error) {
     warnUnconfirmedWrite('late-read', rowId, error);
     return;

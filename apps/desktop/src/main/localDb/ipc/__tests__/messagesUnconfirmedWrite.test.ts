@@ -334,6 +334,23 @@ describe('message writes whose database reply is lost', () => {
     expect(effects()).toEqual(once);
   });
 
+  it('publishes once when the worker exits while the late reply is being checked', async () => {
+    await loseInsertAndReadBack();
+    const [insertReply] = h.held.splice(0);
+    insertReply();
+    await flush();
+    expect(h.held).toHaveLength(1);
+    expect(effects()).toEqual(none);
+
+    h.held = [];
+    h.holds = () => false;
+    h.worker!.emit('exit', 1);
+    await flush();
+    expect(effects()).toEqual(once);
+    await createMessage('s1', body);
+    expect(effects()).toEqual(once);
+  });
+
   it('publishes nothing when the late reply reports that the write failed', async () => {
     h.sqlite!.exec("CREATE TRIGGER reject_reply BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'disk full'); END");
     await loseInsertAndReadBack();
