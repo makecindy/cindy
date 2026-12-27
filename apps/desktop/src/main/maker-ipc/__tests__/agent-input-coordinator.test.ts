@@ -90,7 +90,7 @@ import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
 import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, withdrawFailedAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
-import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, SESSION_REWIND_INPUT_LOCK_ID } from '../agent-input-coordinator.desktop.js';
 import { createQueueReorderAdapter, createSessionQueueControlService } from '../sessionQueueControl.js';
 import { sendToSessionLocks as queuedSteerLocks, withSendToSessionLock as withQueuedSteerLock } from '../sendToSessionLock.js';
 import { createSessionContextWindowBudgetReconcile } from '../sessionContextWindowBudgetReconcile.js';
@@ -115,7 +115,7 @@ import { createProviderGroupRouter } from '../../provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../shared/providerGroup.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { createBotModelSelectionCoordinator } from '../botModelSelectionCoordinator.js';
-import { acquireSendToSessionLock, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
+import { acquireSendToSessionLock, advanceSessionRewindGeneration, hasSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../sendToSessionLock.js';
 import * as dbCurrent from '../../localDb/client/current.js';
 import { awaitBotPermissionDispatch, prepareBotPermissionDispatch, retryBotWelcomePermissionDispatch, withBotPermissionChangeForBot } from '../botPermissionDispatch.js';
 import { GitSnapshotCoordinator, type GitSnapshotCoordinatorDeps } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -2787,6 +2787,54 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(workspace.readiness).toHaveBeenCalledOnce();
     expect(allocate).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'original')).toBe(true);
+  });
+
+  it.each(['admission', 'read-directory', 'readiness', 'recheck-directory', 'allocation'] as const)(
+    'temporary continuation expires when a rewind completes during %s', async stage => {
+      const { h, sid, dir, workspace, allocate, retry, opts } = await blockedWorktree();
+      const rewind = () => {
+        h.coordinator.setInteractionLock(sid, SESSION_REWIND_INPUT_LOCK_ID, true, { preserveOnStop: true });
+        h.coordinator.pausePendingQueueForRewind(sid);
+        advanceSessionRewindGeneration(sid);
+        h.coordinator.setInteractionLock(sid, SESSION_REWIND_INPUT_LOCK_ID, false);
+      };
+      if (stage === 'readiness') {
+        h.coordinator.pausePendingQueueForRewind(sid);
+        workspace.readiness.mockImplementationOnce(async () => { rewind(); return 'gone'; });
+      } else if (stage === 'allocation') {
+        allocate.mockImplementationOnce(async () => { rewind(); return '/temporary'; });
+      } else if (stage !== 'admission') {
+        if (stage === 'recheck-directory') workspace.readDirectory.mockResolvedValueOnce(dir);
+        workspace.readDirectory.mockImplementationOnce(async () => { rewind(); return dir; });
+      }
+      const attempt = retry(sid, opts);
+      if (stage === 'admission') rewind();
+      await expect(attempt).rejects.toThrow('Temporary workspace unavailable');
+      await flush();
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        queuePaused: true, pendingQueue: [{ clientId: 'original' }],
+        recovery: { workdirFailureId: opts.temporaryWorktreeFailureId, canContinueInTemporaryWorkspace: true },
+      });
+      expect(allocate).toHaveBeenCalledTimes(stage === 'allocation' ? 1 : 0);
+      expect(workspace.recovery.resolve(sid, dir)).toBe(dir);
+      expect(workspace.log.warn).not.toHaveBeenCalled();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      await retry(sid, opts);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.coordinator.getProjection(sid).pendingQueue).toHaveLength(0);
+    },
+  );
+
+  it('temporary continuation survives a rewind in another session', async () => {
+    const { h, sid, workspace, retry, opts } = await blockedWorktree();
+    workspace.readiness.mockImplementationOnce(async () => {
+      advanceSessionRewindGeneration('other-session');
+      return 'gone';
+    });
+    await retry(sid, opts);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])('temporary continuation retries the same blocked message once (paused: %s)', async paused => {

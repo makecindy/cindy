@@ -1,3 +1,4 @@
+import { getSessionRewindGeneration } from '../sendToSessionLock.js';
 import { continueInTemporaryWorkspace } from '../worktreeContinuationCore.js';
 import { compactInputOptions } from '../sessionControlCore.js';
 import { readFileSync } from 'node:fs';
@@ -192,7 +193,7 @@ export function createInputRetryHarness(coordinator: AgentInputCoordinator, work
     MAKER_INVOKE, inputCoordinator: coordinator, requireSessionId: (id: string) => id,
     isDeviceLinkInvoke: () => !!workspace?.remote, assertRemoteInputControlBoundary: async () => {},
     assertTrustedAppRendererEvent: () => {}, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
-    continueInTemporaryWorkspace, workingDirectoryRecovery: workspace?.recovery, workdirLog: workspace?.log,
+    getSessionRewindGeneration, continueInTemporaryWorkspace, workingDirectoryRecovery: workspace?.recovery, workdirLog: workspace?.log,
     readSessionWorkingDirFromDb: workspace?.readDirectory, getManagedWorktreeReadinessForSession: workspace?.readiness,
     readExpectedTailRecoveryId, throwIpcError,
   };

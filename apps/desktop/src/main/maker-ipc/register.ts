@@ -6392,6 +6392,7 @@ const pendingFailedTurnAssistantPersistId = new Map<string, string>();
 
 import {
   acquireSendToSessionLock,
+  getSessionRewindGeneration,
   hasSendToSessionLock,
   sendToSessionLocks,
   setSendToSessionLockStage,
@@ -28761,15 +28762,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_RETRY_LAST_ERROR,
     async (_e, sessionId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const continuation = opts && typeof opts === 'object' && 'temporaryWorktreeFailureId' in opts
+        ? { failureId: opts.temporaryWorktreeFailureId, rewindGeneration: getSessionRewindGeneration(sid) }
+        : null;
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      if (opts && typeof opts === 'object' && 'temporaryWorktreeFailureId' in opts) {
+      if (continuation) {
         if (isDeviceLinkInvoke()) throwIpcError('INVALID_PARAMS', 'Local input required');
         assertTrustedAppRendererEvent(_e);
         const scope = activeOwnerScopeKey();
-        const result = await continueInTemporaryWorkspace(sid, opts.temporaryWorktreeFailureId, {
+        const result = await continueInTemporaryWorkspace(sid, continuation.failureId, {
           queue: inputCoordinator,
           recovery: workingDirectoryRecovery,
-          current: () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !_e.sender.isDestroyed(),
+          current: () => getSessionRewindGeneration(sid) === continuation.rewindGeneration
+            && !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope && !_e.sender.isDestroyed(),
           readDirectory: readSessionWorkingDirFromDb,
           readiness: getManagedWorktreeReadinessForSession,
           log: workdirLog,
