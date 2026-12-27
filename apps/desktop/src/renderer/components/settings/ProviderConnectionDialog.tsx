@@ -157,6 +157,12 @@ const TAB_META: Record<
 
 const PI_DEFAULT_WIRE: ProviderWireProtocol = 'openai-chat';
 
+function usesNativeGoogleProtocol(baseUrl: string): boolean {
+  if (vertexPublisherModelsUrl(baseUrl)) return true;
+  const url = URL.parse(baseUrl);
+  return url?.origin === 'https://generativelanguage.googleapis.com' && /^\/v1(?:beta)?\/?$/.test(url.pathname);
+}
+
 function defaultWireFor(agent: DialogAgentKind): ProviderWireProtocol {
   if (agent === 'claude-code') return 'anthropic-messages';
   if (agent === 'pi') return PI_DEFAULT_WIRE;
@@ -1708,10 +1714,10 @@ export function ProviderConnectionDialog({
     setFetchingModels((prev) => ({ ...prev, [agent]: true }));
     try {
       const cached = !editing ? discoveryCache.current.get(agent) : undefined;
-      const identifying = simpleAdding && !draft && (cached?.signature !== detectionSignature || detection?.pending);
+      const identifying = !draft && (cached?.signature !== detectionSignature || detection?.pending);
       const vertex = detectedVertex?.wireProtocol === 'google-generative-ai' ||
-        (identifying && !rf.modelsUrl.trim() && !rf.catalogPresetId &&
-          (rf.wireProtocol === defaultWireFor(agent) || rf.wireProtocol === 'google-generative-ai') &&
+        (simpleAdding && !rf.modelsUrl.trim() && !rf.catalogPresetId &&
+          (rf.wireProtocol === 'google-generative-ai' || (identifying && rf.wireProtocol === defaultWireFor(agent))) &&
           !!vertexPublisherModelsUrl(baseUrl));
       const wireProtocol = vertex ? 'google-generative-ai' : rf.wireProtocol;
       const modelsUrl = rf.modelsUrl.trim() || detectedVertex?.modelsUrl || null;
@@ -2685,8 +2691,8 @@ export function ProviderConnectionDialog({
                       if (!fixedTemplateEndpoint) patch(activeTab, (x) => {
                         if (simpleAdding && activeTab === 'pi' && !x.catalogPresetId &&
                             (x.wireProtocol === PI_DEFAULT_WIRE ||
-                              (x.wireProtocol === 'google-generative-ai' && vertexPublisherModelsUrl(x.baseUrl)))) {
-                          return { ...x, baseUrl: v, wireProtocol: vertexPublisherModelsUrl(v) ? 'google-generative-ai' : PI_DEFAULT_WIRE };
+                              (x.wireProtocol === 'google-generative-ai' && usesNativeGoogleProtocol(x.baseUrl)))) {
+                          return { ...x, baseUrl: v, wireProtocol: usesNativeGoogleProtocol(v) ? 'google-generative-ai' : PI_DEFAULT_WIRE };
                         }
                         return { ...x, baseUrl: v };
                       });

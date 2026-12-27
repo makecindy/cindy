@@ -2500,9 +2500,12 @@ describe('new-connection identification', () => {
     expect(buildUserProvider(saved).models.pi?.[0]).toMatchObject({ id: 'gemini-new', api: 'google-generative-ai' });
   });
   it.each([
-    { fromVertex: true, wireProtocol: 'openai-chat', id: 'relay-model' },
-    { fromVertex: false, wireProtocol: 'google-generative-ai', id: 'gemini-new' },
-  ])('saves Pi as $wireProtocol after returning from configuration and changing the Vertex endpoint', async ({ fromVertex, wireProtocol, id }) => {
+    { target: 'relay', wireProtocol: 'openai-chat', id: 'relay-model' },
+    { target: 'native', wireProtocol: 'google-generative-ai', id: 'gemini-2.5-flash' },
+    { target: 'vertex-direct', wireProtocol: 'google-generative-ai', id: 'gemini-new' },
+    { target: 'vertex-cached', wireProtocol: 'google-generative-ai', id: 'gemini-new' },
+  ])('saves Pi as $wireProtocol after returning from configuration and changing the Vertex endpoint ($target)', async ({ target, wireProtocol, id }) => {
+    const fromVertex = target === 'relay' || target === 'native';
     const vertex = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
     const vertexUrl = 'https://aiplatform.eu.rep.googleapis.com';
     const { onDetected } = await openIdentification(fromVertex ? vertex : preset,
@@ -2523,13 +2526,16 @@ describe('new-connection identification', () => {
     cleanup();
     render(<ProviderConnectionDialog draft={onReturnCustom.mock.calls[0][0]} onDetected={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />);
     await act(async () => {});
-    const baseUrl = fromVertex ? 'https://relay.example/v1' : vertexUrl;
+    const baseUrl = target === 'native' ? 'https://generativelanguage.googleapis.com/v1beta'
+      : target === 'relay' ? 'https://relay.example/v1' : vertexUrl;
     fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: baseUrl } });
     fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'new-key' } });
-    const transport = vi.fn<typeof fetch>(async () => Response.json(fromVertex
+    const transport = vi.fn<typeof fetch>(async () => Response.json(target === 'native'
+      ? { models: [{ name: `models/${id}`, supportedGenerationMethods: ['generateContent'] }] }
+      : target === 'relay'
       ? { data: [{ id }] } : { publisherModels: [{ name: `publishers/google/models/${id}` }] }));
     window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
-    if (!fromVertex) await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    if (target === 'vertex-cached') await act(async () => { await vi.advanceTimersByTimeAsync(400); });
     await selectDiscoveredModels();
     fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), { target: { value: 'Updated' } });
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
@@ -2540,11 +2546,10 @@ describe('new-connection identification', () => {
     expect(transport.mock.calls.map(([url]) => url)).toEqual([baseUrl + (fromVertex ? '/models' : '/v1beta1/publishers/google/models')]);
     const model = buildUserProvider(saved).models.pi?.[0];
     expect(model?.id).toBe(id);
-    if (fromVertex) {
-      expect(resolvePiModelRoute(model, { baseUrl, wireProtocol: saved.runtimes.pi?.wireProtocol })).toEqual({ baseUrl, wireProtocol });
-    } else {
-      expect(model?.api).toBe('google-generative-ai');
-    }
+    expect(resolvePiModelRoute(model, { baseUrl, wireProtocol: saved.runtimes.pi?.wireProtocol }))
+      .toEqual(target === 'relay' ? { baseUrl, wireProtocol } : null);
+    if (target !== 'relay') expect(model?.api).toBe('google-generative-ai');
+    if (!fromVertex) expect(transport.mock.calls[0][1]?.redirect).toBe('error');
   });
   it('retries Vertex identification after leaving and returning to a rejected endpoint', async () => {
     const { transport, modelsUrl } = await identifyVertex(403);
