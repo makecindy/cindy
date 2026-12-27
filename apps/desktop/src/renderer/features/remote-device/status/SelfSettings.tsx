@@ -1,5 +1,5 @@
 import { Copy, KeyRound, LogIn, MonitorCog, Monitor, Network, Plus, Power, SquareTerminal } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Collapse } from '@/components/ui/collapse';
@@ -37,6 +37,7 @@ function DesktopLine() {
   const { t } = useTranslation();
   const { desktop, permissions } = useStatus();
   const [guideOpen, setGuideOpen] = useState(false);
+  const hintId = useId();
   if (!desktop.supported) return null;
   const label = t('remoteDesktop.title');
   const { enabled, isWindows } = desktop;
@@ -50,6 +51,7 @@ function DesktopLine() {
       : permissions.error && enabled && !isWindows
         ? t(permissions.error === 'action' ? 'remoteDesktop.permissionActionFailed' : 'remoteDesktop.permissionCheckFailed')
         : null;
+  const hint = problem ?? (desktop.standbyHintKey ? t(desktop.standbyHintKey) : null);
   const authorize = () => {
     setGuideOpen(true);
     permissions.open(missing[0]!);
@@ -59,7 +61,7 @@ function DesktopLine() {
       <Line
         icon={<Monitor size={16} aria-hidden />}
         label={label}
-        hint={problem ?? (enabled && desktop.background ? t('remoteDesktop.backgroundService') : null)}
+        hint={hint ? <span id={hintId}>{hint}</span> : null}
         bad={problem !== null}
         end={
           <>
@@ -75,6 +77,7 @@ function DesktopLine() {
             ) : (
               <Switch
                 aria-label={label}
+                aria-describedby={hint ? hintId : undefined}
                 checked={enabled}
                 disabled={desktop.busy || !desktop.loaded}
                 onCheckedChange={desktop.changeEnabled}

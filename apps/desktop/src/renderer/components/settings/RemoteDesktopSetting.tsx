@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { SettingsRow } from '@/components/ui/settings-rows';
@@ -8,6 +9,7 @@ import { useRemoteDesktopSetting } from './useRemoteDesktopSetting';
 
 export function RemoteDesktopSetting() {
   const { t } = useTranslation();
+  const hintId = useId();
   const {
     supported,
     isWindows,
@@ -15,7 +17,7 @@ export function RemoteDesktopSetting() {
     busy,
     error,
     checkFailed,
-    background,
+    standbyHintKey,
     daemonSession,
     disconnectFailed,
     windowsSupport,
@@ -41,8 +43,8 @@ export function RemoteDesktopSetting() {
             {t('remoteDesktop.allow')}
           </p>
           <p className="text-12 text-[var(--text-tertiary)]">{t('remoteDesktop.allowHint')}</p>
-          {enabled && background && (
-            <p className="text-12 text-[var(--text-secondary)]">{t('remoteDesktop.backgroundService')}</p>
+          {standbyHintKey && (
+            <p id={hintId} className="text-12 text-[var(--text-secondary)]">{t(standbyHintKey)}</p>
           )}
           {(error || (checkFailed && (!isWindows || !enabled))) && (
             <p role="alert" className="text-12 text-[var(--settings-error-text)]">
@@ -61,6 +63,7 @@ export function RemoteDesktopSetting() {
           <Switch
             data-setting-id={remoteControlSettings.devices.id}
             aria-label={t('remoteDesktop.allow')}
+            aria-describedby={standbyHintKey ? hintId : undefined}
             disabled={busy}
             checked={enabled}
             onCheckedChange={changeEnabled}

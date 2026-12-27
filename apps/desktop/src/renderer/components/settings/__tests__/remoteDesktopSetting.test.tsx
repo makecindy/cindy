@@ -118,6 +118,21 @@ it('skips the service refresh if setup finishes after unmount', async () => {
   expect(state).toHaveBeenCalledExactlyOnceWith(true);
 });
 
+it.each(['win32', 'darwin', 'linux'])('explains standby before enabling remote desktop on %s', async (platform) => {
+  vi.useFakeTimers();
+  const state = vi.fn(async () => ({ enabled: false }));
+  const enable = vi.fn();
+  Object.assign(window, { electronAPI: { platform, remoteDesktop: { state, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  const toggle = screen.getByRole('switch', { name: 'remoteDesktop.allow' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  const hint = platform === 'win32' ? 'remoteDesktop.windowsStandbyHint' : 'remoteDesktop.standbyHint';
+  expect(screen.getByText(hint)).toBeTruthy();
+  expect(screen.queryByText('remoteDesktop.backgroundService')).toBeNull();
+  expect(enable).not.toHaveBeenCalled();
+});
+
 it('shows the independent service only while enabled and lets the same switch stop it', async () => {
   vi.useFakeTimers();
   const state = vi.fn().mockResolvedValueOnce({ enabled: true })
