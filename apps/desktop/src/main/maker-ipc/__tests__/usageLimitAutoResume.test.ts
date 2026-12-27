@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { AgentEvent } from '@cindy/maker-core';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 
 import {
   USAGE_LIMIT_ACCOUNT_SWITCH_DELAY_MS,
@@ -449,6 +453,39 @@ describe('UsageLimitAutoResume', () => {
     await pending;
     expect(h.deps.arm).not.toHaveBeenCalled();
     expect(h.timers).toHaveLength(0);
+  });
+
+  it.each(['local', 'ssh', 'remote-device', 'unknown'] as const)('handles a custom Codex gateway reset clock: %s', async kind => {
+    const now = new Date(2026, 11, 20, 19, 0).getTime();
+    const message = '429 usage_limit_reached: The usage limit has been reached.'
+      + (kind === 'unknown' ? '' : ' Try again at 7:50 PM.');
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false,
+      error: { message, codexErrorInfo: 'usageLimitExceeded' } },
+      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+    expect(events).toHaveLength(1);
+    const parsed = readTerminalTurnErrorSignals(events[0], events[0]);
+    const route: SessionUsageRoute = { sessionId: 'child', agentKind: 'codex', providerId: 'gateway-a',
+      modelId: 'model-a', agentDeviceId: kind === 'remote-device' ? 'device' : null,
+      remoteHostId: kind === 'ssh' ? 'host' : null, sdkSessionId: 'native' };
+    const readLocalLimit = vi.fn();
+    const readPoolReset = vi.fn();
+    const h = harness({ now: () => now, resolveResetAt: (_id, signals) =>
+      resolveSessionUsageReset(route, signals, {
+        now: () => now, scopeKey: () => 'owner', localFamilyOf: subscriptionFamilyOf,
+        readLocalLimit, readPoolReset, readRemoteProviders: async () => [], readRemoteLimit: vi.fn(), unavailable: vi.fn(),
+      }) });
+    expect(await h.guard.onTurnError(route.sessionId, { ...parsed.signals, message: parsed.message })).toBe(kind === 'local');
+    expect(readLocalLimit).not.toHaveBeenCalled();
+    expect(readPoolReset).not.toHaveBeenCalled();
+    if (kind === 'local') {
+      expect(h.timers[0].delayMs).toBe(50 * 60_000 + USAGE_LIMIT_RESUME_BUFFER_MS);
+      await h.fireLast();
+      expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    } else expect(h.timers).toHaveLength(0);
   });
 
   it('schedules and continues a text-only five-hour limit at the stated reset time', async () => {
