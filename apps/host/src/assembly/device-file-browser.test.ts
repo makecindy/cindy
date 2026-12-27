@@ -719,7 +719,7 @@ test('protected symlinks neither consume maxEntries nor leak docMode across phon
 test('RIPGREP_CONFIG_PATH with --follow cannot traverse workspace symlinks into protected folders across phone, writable guest and read-only guest', { skip: !REAL_RG }, async t => {
   const w = setup(t);
   const { call, state } = routed(t, w, REAL_RG!);
-  fs.rmSync(path.join(w.repo, 'outside'), { force: true });
+  fs.unlinkSync(path.join(w.repo, 'outside'));
   const leak = 'marker-rg-follow-secret-99123';
   const inner = path.join(w.repo, 'inner');
   fs.mkdirSync(inner, { recursive: true });
@@ -1060,7 +1060,8 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
   fs.mkdirSync(accented);
   w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',stored(?),'bot')").run(accented);
   const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
-  const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
+  fs.writeFileSync(rg, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  const search = (honours: boolean) => fs.writeFileSync(`${rg}.cjs`, `
 const args = process.argv.slice(2);
 const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
@@ -1068,7 +1069,7 @@ require('node:fs').writeFileSync(${JSON.stringify(rg)} + '.left', args.filter(ar
 const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
 process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
   JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
-`, { mode: 0o755 });
+`);
   const { call } = routed(t, w, rg);
   for (const honours of [false, true]) {
     search(honours);

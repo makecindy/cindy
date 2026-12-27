@@ -41,7 +41,7 @@ function setup(
   } as unknown as ProviderGroupRouter & { pick: ReturnType<typeof vi.fn>; markCooling: ReturnType<typeof vi.fn> };
   const externalLoad = createProviderGroupExternalLoad({ now: () => now });
   const invoke = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({}));
-  const relay = createProviderGroupGuestRelay({
+  const relay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
     scope: () => ({ router, externalLoad, isCurrent: () => current }),
     readGroup: (id) => (id === 'anthropic' ? config : null),
     connect: () => ({ invoke, poller: {} as never }),
@@ -174,7 +174,7 @@ describe('provider group guest relay planner', () => {
         running: m.key === MINI.key ? 0 : 3, totalRunning: m.key === MINI.key ? 4 : 3,
         full: false, urgency: null, fiveHourTight: false }),
     });
-    const relay = createProviderGroupGuestRelay({ scope: () => ({ router, externalLoad, isCurrent: () => true }),
+    const relay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0,  scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => config, connect: () => ({ invoke: async () => ({}), poller: {} as never }), now: () => 1_000, log: { warn() {} } });
     const plans = await Promise.all(Array.from({ length: 5 }, () => relay.plan({ ...PLAN, reserve: true })));
     try {
@@ -347,7 +347,7 @@ describe('provider group guest relay planner', () => {
     const router = { markCooling: vi.fn() } as unknown as ProviderGroupRouter & { markCooling: ReturnType<typeof vi.fn> };
     let resetAt = 1_000 + 3 * 60 * 60_000;
     const externalLoad = createProviderGroupExternalLoad({ now: () => 1_000 });
-    const relay = createProviderGroupGuestRelay({
+    const relay = createProviderGroupGuestRelay({ readLocalReservePercent: () => 0, 
       scope: () => ({ router, externalLoad, isCurrent: () => true }),
       readGroup: () => CONFIG,
       connect: () => ({ invoke: vi.fn(), poller: {} as never }),

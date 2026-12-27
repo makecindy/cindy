@@ -152,7 +152,7 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
   await storage.groups.writeProviderGroup('anthropic', { members: [...members], autoSwitch: true });
 
   const hosted = { sends: [] as string[], closed: [] as string[], starts: [] as string[] };
-  const remote = createRemoteAgentHost({
+  const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     async startHosted(input) {
       hosted.starts.push(input.hostSessionId);

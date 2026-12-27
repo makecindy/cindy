@@ -9,11 +9,20 @@ export interface ImExistingTask {
   followsDefault: boolean;
 }
 
-export interface ImExistingTasksView {
-  tasks: ImExistingTask[];
+export interface ImProjectUse {
+  workspace: string;
+  channel: string;
+  scope: 'default' | 'dm' | 'chat';
+  name: string | null;
 }
 
-export interface ImExistingTasksFollowResult extends ImExistingTasksView {
+export interface ImExistingTasksView {
+  tasks: ImExistingTask[];
+  projectUses?: ImProjectUse[];
+}
+
+export interface ImExistingTasksFollowResult {
+  tasks: ImExistingTask[];
   changed: number;
 }
 

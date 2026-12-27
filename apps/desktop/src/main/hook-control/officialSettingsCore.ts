@@ -144,7 +144,13 @@ export async function revokeOfficialTeam(
 
 export interface OfficialProjectDeps {
   register(directory: string): Promise<{ ok: true } | { ok: false; message: string }>;
-  syncWorkspaces(): Promise<void>;
+  syncWorkspaces(directory: string): Promise<void>;
+  isOwnerCurrent(): boolean;
+  view(): SlackHookView;
+}
+
+export interface OfficialProjectRemovalDeps {
+  removeFromIm(directory: string): Promise<void>;
   isOwnerCurrent(): boolean;
   view(): SlackHookView;
 }
@@ -153,7 +159,16 @@ export async function addOfficialProject(deps: OfficialProjectDeps, payload: unk
   const directory = requireString(requireObject(payload).directory, 'directory');
   const registered = await deps.register(directory);
   if (!registered.ok) throwIpcError('INVALID_PARAMS', registered.message);
-  await deps.syncWorkspaces();
+  await deps.syncWorkspaces(directory);
+  if (!deps.isOwnerCurrent()) throwIpcError('PERMISSION_DENIED', 'IM project owner changed');
+  return { hook: deps.view() };
+}
+
+export async function removeOfficialProject(
+  deps: OfficialProjectRemovalDeps, payload: unknown,
+): Promise<{ hook: SlackHookView }> {
+  const directory = requireString(requireObject(payload).directory, 'directory');
+  await deps.removeFromIm(directory);
   if (!deps.isOwnerCurrent()) throwIpcError('PERMISSION_DENIED', 'IM project owner changed');
   return { hook: deps.view() };
 }
