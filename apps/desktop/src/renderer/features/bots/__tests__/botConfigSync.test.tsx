@@ -1489,6 +1489,34 @@ describe('syncBotConfigAcrossDevices', () => {
 
     afterEach(() => { vi.useRealTimers(); });
 
+    it('stops before overwriting when the initial remote profile read times out', async () => {
+      mocks.invokeBotSettings.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] request timed out'))
+        .mockResolvedValue({ profile: makeLocalBot({ id: 'peer' }) });
+      const result = sync();
+      await result.catch(() => undefined);
+      expect(operations()).toEqual(['profile.get']);
+      await expect(result).rejects.toMatchObject({ code: 'FAILED' });
+    });
+
+    it('checks readiness again on a user retry after a failed read', async () => {
+      mocks.invokeBotSettings.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] request timed out'));
+      await expect(sync()).rejects.toMatchObject({ code: 'FAILED' });
+      mocks.invokeBotSettings.mockClear();
+      mocks.readBotSettingsCaps.mockResolvedValueOnce({ version: 1, ops: ['profile.get', 'profile.update'] });
+      mocks.invokeBotSettings.mockResolvedValueOnce({ profile: missing })
+        .mockResolvedValueOnce({ profile: { ...missing, canonicalSessionId: 'restored' } });
+      const retry = sync();
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(retry).resolves.toMatchObject({ botId: 'peer' });
+      expect(operations().slice(0, 3)).toEqual(['profile.get', 'profile.get', 'profile.update']);
+    });
+
+    it('updates a legacy target with a profile but no invitation', async () => {
+      mocks.invokeBotSettings.mockResolvedValueOnce({ profile: makeLocalBot({ id: 'peer', invitation: undefined }) });
+      await expect(sync()).resolves.toMatchObject({ botId: 'peer' });
+      expect(operations().slice(0, 3)).toEqual(['profile.get', 'capabilities.catalog', 'profile.update']);
+    });
+
     it('stops after two rechecks, before catalog, invitation retry or any writes', async () => {
       const result = expect(sync()).rejects.toMatchObject({ code: 'REMOTE_MAIN_TASK_UNAVAILABLE' });
       await vi.advanceTimersByTimeAsync(499);
