@@ -265,6 +265,7 @@ it('keeps archived connection lanes hidden from the fallback channel card', asyn
     botContextId: 'cli_fixture',
     status: { kind: 'connected', appId: 'cli_fixture' },
     identity: { username: null, ownerUserId: 'ou_1' },
+    archivedTaskRows: { 'archived-self-lane': Date.UTC(2026, 11, 27, 7, 30) },
   };
   vi.stubGlobal('electronAPI', {
     botImConnection: {
@@ -272,7 +273,6 @@ it('keeps archived connection lanes hidden from the fallback channel card', asyn
       listLanes: async () => ({
         connectionId: 'conn-feishu',
         lanes: [],
-        archivedSessionIds: ['archived-self-lane'],
       }),
       resetLane: vi.fn(),
       onChanged: () => () => undefined,

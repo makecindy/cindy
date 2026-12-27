@@ -274,7 +274,6 @@ export interface BotImConnectionLane {
 export interface BotImConnectionLanesPayload {
   connectionId: string;
   lanes: BotImConnectionLane[];
-  archivedSessionIds?: string[];
 }
 
 export const BOT_IM_CONNECTION_CHANGED_EVENT = 'botImConnection:changed';

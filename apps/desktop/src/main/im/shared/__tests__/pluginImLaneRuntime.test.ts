@@ -291,11 +291,7 @@ describe('bound IM plugin lanes', () => {
     expect(archived.revision).toBe(updated.revision);
     await expect(findPluginImLane(pluginId, group)).resolves.toMatchObject({ revision: updated.revision });
     const id = pluginImConnectionViews(botId)[0].id;
-    await expect(listPluginImSettingsLanes(id)).resolves.toEqual({
-      connectionId: id,
-      lanes: [],
-      archivedSessionIds: [one.sessionId],
-    });
+    await expect(listPluginImSettingsLanes(id)).resolves.toEqual({ connectionId: id, lanes: [] });
     m.newActivity = true;
     await expect(listPluginImSettingsLanes(id)).resolves.toMatchObject({ lanes: [{ sessionId: one.sessionId }] });
     await expect(resetPluginImLane(pluginId, { ...group, expectedRevision: archived.revision }))

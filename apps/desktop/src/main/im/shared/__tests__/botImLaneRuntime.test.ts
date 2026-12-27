@@ -131,9 +131,7 @@ describe('botImLaneRuntime', () => {
     ['user', 100], ['assistant', 100], ['error', 100],
   ] as const)('restores and reclaims an archive for a new %s message at %i', async (role, at) => {
     await withActivityDatabase(async (db) => {
-      const archivedPayload = await archiveBotImConnectionLane(TELEGRAM.id, 's-group');
-      expect(archivedPayload.lanes.map((lane) => lane.sessionId)).toEqual(['s-topic']);
-      expect(archivedPayload.archivedSessionIds).toEqual(['s-group']);
+      expect((await archiveBotImConnectionLane(TELEGRAM.id, 's-group')).lanes.map((lane) => lane.sessionId)).toEqual(['s-topic']);
       db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, NULL)').run('new', 's-group', role, at);
       expect((await listBotImConnectionLanes(TELEGRAM.id)).lanes.some((lane) => lane.sessionId === 's-group')).toBe(true);
       await archiveBotImConnectionLane(TELEGRAM.id, 's-topic');

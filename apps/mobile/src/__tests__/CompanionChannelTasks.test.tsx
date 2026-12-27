@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
     { id: 'other', botId: 'other-bot', channel: 'discord' },
   ] as any[],
   lanes: [{ sessionId: 'original-lane', name: 'Release group', chatId: 'group', kind: 'group' }] as any[],
-  lanesByConnection: null as Record<string, { lanes: any[]; archivedSessionIds?: string[] }> | null,
+  lanesByConnection: null as Record<string, { lanes: any[] }> | null,
   homeSessions: [] as any[],
 }));
 const invoke = vi.fn(async (device: string, channel: string, args: any[]) => {
@@ -147,7 +147,6 @@ it('keeps multi-connection lanes scoped per connection while rendering standalon
   h.lanesByConnection = {
     'conn-a': {
       lanes: [{ sessionId: 'lane-a', name: 'Group A', chatId: 'oc_a', kind: 'group' }],
-      archivedSessionIds: ['archived-a'],
     },
     'conn-b': {
       lanes: [{ sessionId: 'lane-b', name: 'Group B', chatId: 'oc_b', kind: 'group' }],

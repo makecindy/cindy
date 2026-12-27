@@ -230,16 +230,12 @@ export async function listBotImConnectionLanes(
       log.warn(`bot im connection ${id}: known groups unavailable: ${String(err)}`);
     }
   }
-  const archivedSessionIds: string[] = [];
   const rows = await Promise.all(
     links.map(async (link): Promise<BotImConnectionLane | null> => {
       const archivedAt = record.archivedTaskRows?.[link.sessionId];
       if (typeof archivedAt === 'number') {
         const activity = await store.readArchiveActivity(link.sessionId, archiveBoundary(record, link.sessionId, archivedAt));
-        if (!activity.hasNewActivity) {
-          archivedSessionIds.push(link.sessionId);
-          return null;
-        }
+        if (!activity.hasNewActivity) return null;
       }
       const activity = await store.readActivity(link.sessionId);
       const running = isBotImLaneRunning(link.sessionId);
@@ -266,11 +262,7 @@ export async function listBotImConnectionLanes(
     if (a.kind === 'owner-dm' || b.kind === 'owner-dm') return a.kind === 'owner-dm' ? -1 : 1;
     return (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0);
   });
-  return {
-    connectionId: id,
-    lanes,
-    ...(archivedSessionIds.length > 0 ? { archivedSessionIds } : {}),
-  };
+  return { connectionId: id, lanes };
 }
 
 export async function resetBotImConnectionLane(

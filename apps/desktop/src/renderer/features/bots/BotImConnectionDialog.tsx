@@ -575,11 +575,10 @@ function ConnectionLanesBody({
     lastCoveredIdsRef.current = [];
   }, [connectionId]);
 
-  const reportSettledLanes = useCallback((lanesPayload: { lanes: readonly BotImConnectionLane[]; archivedSessionIds?: readonly string[] }) => {
+  const reportSettledLanes = useCallback((lanesPayload: { lanes: readonly BotImConnectionLane[] }) => {
     const visibleIds = lanesPayload.lanes.map((lane) => lane.sessionId);
     for (const id of visibleIds) archivedLocallyRef.current.delete(id);
     const covered = new Set<string>(visibleIds);
-    for (const id of lanesPayload.archivedSessionIds ?? []) covered.add(id);
     for (const id of archivedLocallyRef.current) covered.add(id);
     const coveredIds = Array.from(covered);
     lastCoveredIdsRef.current = coveredIds;
