@@ -496,6 +496,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
     const isCurrent = () => saveTargetRef.current === target;
+    const expectedResolvedPath = initialResolvedPathRef.current;
     setSaving(true);
     savingRef.current = true;
     setSaveError(null);
@@ -506,7 +507,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           remoteHostId,
           relPath,
           content: next,
-          expectedResolvedPath: initialResolvedPathRef.current,
+          expectedResolvedPath,
         });
         if (!res.ok) {
           const message = res.message.includes('FILE_TARGET_CHANGED')
@@ -517,17 +518,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
           return false;
         }
+        const resolvedPath = res.resolvedPath ?? expectedResolvedPath;
         if (isCurrent()) {
-          setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
+          setBaseline(next, resolvedPath);
           latestDiskContentRef.current = next;
-          onSaved?.({
-            content: next,
-            size: res.size,
-            mtimeMs: res.mtimeMs,
-            truncated: false,
-            resolvedPath: initialResolvedPathRef.current,
-          });
         }
+        onSaved?.({
+          content: next,
+          size: res.size,
+          mtimeMs: res.mtimeMs,
+          truncated: false,
+          resolvedPath,
+        });
         if (!opts?.silent) {
           toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
         }
