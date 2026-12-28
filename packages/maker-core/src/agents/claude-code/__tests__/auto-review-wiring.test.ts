@@ -1786,3 +1786,139 @@ it.each(['model switch', 'reviewer fallback'] as const)('confirms the mode again
     await handle.close();
   }
 });
+
+describe('Plan selections made while a message is entering Plan', () => {
+  type FakeQuery = ReturnType<typeof createFakeQuery>;
+  const modes = (fakeQuery: FakeQuery) => (fakeQuery.setPermissionMode.mock.calls as unknown[][]).map(([mode]) => mode);
+  function hold(fakeQuery: FakeQuery) {
+    let settle!: { succeed: () => void; fail: () => void };
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settle = { succeed: resolve, fail: () => reject(new Error('mode switch rejected')) };
+    }));
+    return { succeed: () => settle.succeed(), fail: () => settle.fail() };
+  }
+  async function endTurn(handle: AgentSessionHandle, fakeQuery: FakeQuery) {
+    fakeQuery.emit({ type: 'result', subtype: 'success', result: 'ok' });
+    await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+  }
+  async function begin(options: { armed?: boolean; running?: boolean } = {}) {
+    const { handle, fakeQuery } = await startSession('bypassPermissions');
+    const planEvents: unknown[] = [];
+    void (async () => {
+      for await (const event of handle.events()) if (event.type === 'plan_mode_changed') planEvents.push(event.data);
+    })();
+    await handle.send({ type: 'user', content: 'Inspect the project.' });
+    if (options.armed !== false) await handle.setPlanMode!(true);
+    if (!options.running) await endTurn(handle, fakeQuery);
+    const entry = hold(fakeQuery);
+    const controller = new AbortController();
+    const sending = handle.send({ type: 'user', content: 'Plan the change.' }, {
+      signal: controller.signal,
+      ...(options.armed === false ? { planMode: true } : {}),
+    });
+    void sending.catch(() => undefined);
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan']));
+    return { handle, fakeQuery, planEvents, entry, controller, sending };
+  }
+
+  it.each([
+    { label: 'left alone', changes: [], outcome: 'succeed', armed: false, events: [{ enabled: false }] },
+    { label: 'turned off', changes: [false], outcome: 'succeed', armed: false, events: [] },
+    { label: 'chosen again', changes: [false, true], outcome: 'succeed', armed: true, events: [] },
+    { label: 'chosen again after several changes', changes: [false, true, false, true], outcome: 'succeed', armed: true, events: [] },
+    { label: 'finally turned off after several changes', changes: [false, true, false], outcome: 'succeed', armed: false, events: [] },
+    { label: 'left alone', changes: [], outcome: 'fail', armed: false, events: [{ enabled: false }] },
+    { label: 'chosen again', changes: [false, true], outcome: 'fail', armed: true, events: [] },
+  ] as const)('uses only its own selection when Plan is $label and entering can $outcome', async ({ changes, outcome, armed, events }) => {
+    const { handle, fakeQuery, planEvents, entry, sending } = await begin();
+    for (const enabled of changes) await handle.setPlanMode!(enabled);
+    entry[outcome]();
+    await sending;
+    expect(handle.getPlanMode?.()).toBe(armed);
+    await endTurn(handle, fakeQuery);
+    expect(planEvents).toEqual(events);
+    await handle.send({ type: 'user', content: 'Next message.' });
+    expect(modes(fakeQuery).at(-1)).toBe(armed ? 'plan' : 'bypassPermissions');
+    expect(handle.getExecutionPlanMode?.()).toBe(armed);
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('keeps a selection first made while an explicit plan message is entering Plan', async () => {
+    const { handle, fakeQuery, planEvents, entry, sending } = await begin({ armed: false });
+    await handle.setPlanMode!(true);
+    entry.succeed();
+    await sending;
+    await endTurn(handle, fakeQuery);
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(planEvents).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan the next step.' });
+    expect(modes(fakeQuery)).toEqual(['plan']);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it.each(['succeed', 'fail'] as const)('keeps the selection when the message is cancelled before entering can %s', async (outcome) => {
+    const { handle, fakeQuery, planEvents, entry, controller, sending } = await begin();
+    controller.abort();
+    entry[outcome]();
+    await expect(sending).rejects.toThrow('cancelled before acceptance');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(handle.isTurnRunning?.()).toBe(false);
+    expect(planEvents).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(modes(fakeQuery).at(-1)).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
+  it('leaves Plan when an explicit plan message is cancelled after entering', async () => {
+    const { handle, fakeQuery, entry, controller, sending } = await begin({ armed: false });
+    controller.abort();
+    entry.succeed();
+    await expect(sending).rejects.toThrow('cancelled before acceptance');
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan', 'bypassPermissions']));
+    await vi.waitFor(() => expect(handle.getExecutionPlanMode?.()).toBe(false));
+    await handle.close();
+  });
+
+  it.each([true, false])('keeps the message in Plan when the previous turn ends while entering (selected: %s)', async (armed) => {
+    const { handle, fakeQuery, entry, sending } = await begin({ armed, running: true });
+    await endTurn(handle, fakeQuery);
+    entry.succeed();
+    await sending;
+    await handle.setPermissionMode!('acceptEdits');
+    expect(modes(fakeQuery)).toEqual(['plan']);
+    await endTurn(handle, fakeQuery);
+    await vi.waitFor(() => expect(modes(fakeQuery)).toEqual(['plan', 'acceptEdits']));
+    await handle.close();
+  });
+
+  it('applies the reviewer chosen while a permission change was waiting', async () => {
+    const { handle, fakeQuery } = await startSession('ask', { providerId: 'anthropic', authSource: 'oauth' });
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('auto');
+    await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    change.succeed();
+    await changing;
+    expect(modes(fakeQuery)).toEqual(['auto', 'default']);
+    expect(handle.getAutoReviewOwner?.()).toBe('cindy');
+    await handle.close();
+  });
+
+  it('stays in a Plan chosen while a permission change was waiting', async () => {
+    const { handle, fakeQuery } = await startSession('ask');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('plan switch rejected'));
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    fakeQuery.setPermissionMode.mockClear();
+    const change = hold(fakeQuery);
+    const changing = handle.setPermissionMode!('bypassPermissions');
+    await endTurn(handle, fakeQuery);
+    await handle.setPlanMode!(true);
+    change.succeed();
+    await changing;
+    expect(modes(fakeQuery).at(-1)).toBe('plan');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+});
