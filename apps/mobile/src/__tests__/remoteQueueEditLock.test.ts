@@ -21,6 +21,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_QUEUE_EDIT_LOCK_ID_V1,
@@ -28,6 +29,7 @@ import {
   sharedTaskGuestPeer,
 } from '@cindy/device-link';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { buildQueueRowPresentation } from '@/session/inputProjection';
 import { acquireQueueEditLock, commitQueueEdit, releaseQueueEditLockAfter } from '@/session/queueEditLifecycle';
@@ -39,6 +41,8 @@ import {
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
 afterEach(async () => {
+  setMobileDebugSink(undefined);
+  vi.restoreAllMocks();
   setMobileAuthOwner(null);
   await clearPersistedQueueEditLocks();
   remoteSessionStore.clear();
@@ -567,4 +571,107 @@ it.each(['offline-exit', 'restart'])('never replays an unacknowledged lock on a 
   expect(calls.some(call => call[3] !== 'q1')).toBe(false);
   const unlockCalls = calls.filter(call => call[4] === false);
   expect(unlockCalls).toHaveLength(mode === 'offline-exit' ? 1 : 0);
+});
+
+it('records controlled throttled diagnostics and recovery on storage degradation without leaking metadata', async () => {
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => {
+    logs.push({ level, scope, args });
+  });
+  let now = 1_000_000;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+  const f = fixture();
+  const setItemMock = vi.mocked(AsyncStorage.setItem);
+  const removeItemMock = vi.mocked(AsyncStorage.removeItem);
+  const getItemMock = vi.mocked(AsyncStorage.getItem);
+
+  setItemMock.mockRejectedValue(new Error('SQLITE_FULL: database or disk is full for global:editor / secret-lock'));
+  const first = acquireQueueEditLock(null, 'q1', f.edit('secret-lock-1'));
+  await first.ready;
+  expect([...f.held.keys()]).toEqual(['secret-lock-1']);
+  expect(logs).toEqual([
+    {
+      level: 'warn',
+      scope: 'recovery',
+      args: ['queue edit lock storage degraded', { operation: 'persist', stage: 'write', code: 'STORAGE_FULL' }],
+    },
+  ]);
+  expect(JSON.stringify(logs)).not.toContain('editor');
+  expect(JSON.stringify(logs)).not.toContain('secret-lock');
+  expect(JSON.stringify(logs)).not.toContain('mac');
+  expect(JSON.stringify(logs)).not.toContain('task');
+
+  now += 5_000;
+  const second = acquireQueueEditLock(null, 'q2', f.edit('secret-lock-2'));
+  await second.ready;
+  expect(logs).toHaveLength(1);
+
+  now += 30_000;
+  const third = acquireQueueEditLock(null, 'q1', f.edit('secret-lock-3'));
+  await third.ready;
+  expect(logs).toHaveLength(2);
+  expect(logs[1]).toEqual({
+    level: 'warn',
+    scope: 'recovery',
+    args: [
+      'queue edit lock storage degraded',
+      { operation: 'persist', stage: 'write', code: 'STORAGE_FULL', suppressed: 3 },
+    ],
+  });
+
+  setItemMock.mockImplementation((key: string, value: string) => {
+    storage.set(key, value);
+    return Promise.resolve();
+  });
+  const recovered = acquireQueueEditLock(null, 'q1', f.edit('recovered-lock'));
+  await recovered.ready;
+  expect(logs.at(-1)).toEqual({
+    level: 'info',
+    scope: 'recovery',
+    args: ['queue edit lock storage recovered', { operation: 'persist', stage: 'write', suppressed: 1 }],
+  });
+
+  removeItemMock.mockRejectedValueOnce(new Error('SQLITE_IOERR: disk I/O error'));
+  await releaseQueueEditLockAfter(recovered, null);
+  await vi.waitFor(() => {
+    expect(logs.some(entry =>
+      entry.level === 'warn'
+      && entry.scope === 'recovery'
+      && JSON.stringify(entry.args) === JSON.stringify([
+        'queue edit lock storage degraded',
+        { operation: 'remove', stage: 'write', code: 'STORAGE_IO_ERROR' },
+      ]),
+    )).toBe(true);
+  });
+
+  removeItemMock.mockRejectedValueOnce(new Error('storage backend unavailable'));
+  await clearPersistedQueueEditLocks(getMobileAuthOwner().accountKey);
+  expect(logs.at(-1)).toEqual({
+    level: 'warn',
+    scope: 'recovery',
+    args: ['queue edit lock storage degraded', { operation: 'clear', stage: 'remove', code: 'STORAGE_UNAVAILABLE' }],
+  });
+
+  setMobileAuthOwner('hydrate-err-user');
+  getItemMock.mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'));
+  recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await vi.waitFor(() => {
+    expect(logs.at(-1)).toEqual({
+      level: 'warn',
+      scope: 'recovery',
+      args: ['queue edit lock storage degraded', { operation: 'hydrate', stage: 'read', code: 'STORAGE_LOCKED' }],
+    });
+  });
+
+  recoverQueueEditUnlocks(() => 'online', f.invoke);
+  await vi.waitFor(() => {
+    expect(logs.at(-1)).toEqual({
+      level: 'info',
+      scope: 'recovery',
+      args: ['queue edit lock storage recovered', { operation: 'hydrate', stage: 'read' }],
+    });
+  });
+
+  await clearPersistedQueueEditLocks(getMobileAuthOwner().accountKey);
 });

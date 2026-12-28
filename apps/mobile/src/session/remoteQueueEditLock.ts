@@ -5,8 +5,10 @@ import {
   type LinkAcceptPayload,
 } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { MobileMakerTransport, RemoteInvoke } from '@/device-link/mobileMakerTransport';
 import { formatRemoteError, isAutoRecoveringRemoteError } from '@/device-link/remoteStatus';
+import { isAsyncStorageFullError } from './asyncStorageFull';
 import type { QueueEditLockCallback } from './queueEditLifecycle';
 import { remoteSessionStore } from './remoteSessionStore';
 import type { InputProjection } from './types';
@@ -16,6 +18,24 @@ const MAX_PERSISTED_LOCKS = 64;
 const PROBE_CLIENT_ID = '__cindy_edit_lock_probe__';
 const PROBE_CLIENT_ID_ALT = '__cindy_edit_lock_probe_alt__';
 const PROBE_INVALID_LOCK_ID = '!';
+const STORAGE_DIAGNOSTIC_THROTTLE_MS = 30_000;
+const STORAGE_LOCKED_RE = /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i;
+const STORAGE_IO_RE = /SQLITE_IOERR|SQLITE_CORRUPT|\b(?:EACCES|EIO|ENOENT|ENOSPC|EPERM|EROFS)\b/i;
+
+type StorageDiagnosticOperation = 'persist' | 'remove' | 'hydrate' | 'clear';
+type StorageDiagnosticStage = 'read' | 'write' | 'list' | 'remove' | 'parse';
+type StorageDiagnosticCode =
+  | 'STORAGE_FULL'
+  | 'STORAGE_LOCKED'
+  | 'STORAGE_IO_ERROR'
+  | 'JSON_PARSE_FAILED'
+  | 'STORAGE_UNAVAILABLE';
+
+interface StorageFailureThrottleEntry {
+  code: StorageDiagnosticCode;
+  lastLoggedAt: number;
+  suppressed: number;
+}
 
 export type QueueEditLockPeerOpen = (deviceId: string) => Promise<Pick<LinkAcceptPayload, 'capabilities'>>;
 
@@ -57,6 +77,59 @@ const hydratingOwners = new WeakSet<MobileAuthOwnerGeneration>();
 const latestRecovery = new WeakMap<MobileAuthOwnerGeneration, RecoveryContext>();
 const storageQueues = new Map<string, Promise<void>>();
 const cachedPersistedByAccount = new Map<string, Map<string, PersistedQueueEditLock>>();
+const storageFailureThrottle = new Map<string, StorageFailureThrottleEntry>();
+
+function classifyStorageDiagnosticCode(error: unknown): StorageDiagnosticCode {
+  if (isAsyncStorageFullError(error)) return 'STORAGE_FULL';
+  if (error instanceof SyntaxError) return 'JSON_PARSE_FAILED';
+  const codeField = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code
+    : '';
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  const sample = `${codeField} ${message}`;
+  if (STORAGE_LOCKED_RE.test(sample)) return 'STORAGE_LOCKED';
+  if (STORAGE_IO_RE.test(sample)) return 'STORAGE_IO_ERROR';
+  return 'STORAGE_UNAVAILABLE';
+}
+
+function reportStorageDegradation(
+  operation: StorageDiagnosticOperation,
+  stage: StorageDiagnosticStage,
+  error: unknown,
+  explicitCode?: StorageDiagnosticCode,
+): void {
+  const code = explicitCode ?? classifyStorageDiagnosticCode(error);
+  const key = `${operation}:${stage}`;
+  const now = Date.now();
+  const prev = storageFailureThrottle.get(key);
+  if (prev && prev.code === code && now - prev.lastLoggedAt < STORAGE_DIAGNOSTIC_THROTTLE_MS) {
+    prev.suppressed += 1;
+    return;
+  }
+  const suppressed = prev?.suppressed ?? 0;
+  storageFailureThrottle.set(key, { code, lastLoggedAt: now, suppressed: 0 });
+  mobileDebugLog('warn', 'recovery', 'queue edit lock storage degraded', {
+    operation,
+    stage,
+    code,
+    ...(suppressed > 0 ? { suppressed } : {}),
+  });
+}
+
+function reportStorageRecovered(
+  operation: StorageDiagnosticOperation,
+  stage: StorageDiagnosticStage,
+): void {
+  const key = `${operation}:${stage}`;
+  const prev = storageFailureThrottle.get(key);
+  if (!prev) return;
+  storageFailureThrottle.delete(key);
+  mobileDebugLog('info', 'recovery', 'queue edit lock storage recovered', {
+    operation,
+    stage,
+    ...(prev.suppressed > 0 ? { suppressed: prev.suppressed } : {}),
+  });
+}
 
 function storageKey(accountKey: string): string {
   return `${STORAGE_KEY_PREFIX}${accountKey}`;
@@ -90,13 +163,18 @@ function trimPersistedMap(map: Map<string, PersistedQueueEditLock>): void {
   }
 }
 
-function parsePersistedLocks(raw: string | null): Map<string, PersistedQueueEditLock> {
+function parsePersistedLocks(
+  raw: string | null,
+  operation: StorageDiagnosticOperation,
+): Map<string, PersistedQueueEditLock> {
   const map = new Map<string, PersistedQueueEditLock>();
   if (!raw) return map;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+    reportStorageRecovered(operation, 'parse');
+  } catch (error) {
+    reportStorageDegradation(operation, 'parse', error, 'JSON_PARSE_FAILED');
     return map;
   }
   if (!Array.isArray(parsed)) return map;
@@ -134,7 +212,10 @@ function enqueueStorage<T>(accountKey: string, task: () => Promise<T>): Promise<
   return next;
 }
 
-async function readPersistedMap(accountKey: string): Promise<Map<string, PersistedQueueEditLock>> {
+async function readPersistedMap(
+  accountKey: string,
+  operation: StorageDiagnosticOperation,
+): Promise<Map<string, PersistedQueueEditLock>> {
   const cached = cachedPersistedByAccount.get(accountKey);
   if (cached) return cached;
   if (typeof AsyncStorage?.getItem !== 'function') {
@@ -143,7 +224,7 @@ async function readPersistedMap(accountKey: string): Promise<Map<string, Persist
     return empty;
   }
   const raw = await AsyncStorage.getItem(storageKey(accountKey));
-  const map = parsePersistedLocks(raw);
+  const map = parsePersistedLocks(raw, operation);
   cachedPersistedByAccount.set(accountKey, map);
   return map;
 }
@@ -172,23 +253,41 @@ function markOwnedInGeneration(owner: MobileAuthOwnerGeneration, key: string): v
 async function persistQueueEditLock(owner: MobileAuthOwnerGeneration, record: PersistedQueueEditLock): Promise<void> {
   const { accountKey } = owner;
   if (!accountKey) return;
+  let stage: StorageDiagnosticStage = 'read';
   await enqueueStorage(accountKey, async () => {
     if (!isMobileAuthOwnerCurrent(owner)) return;
-    const map = await readPersistedMap(accountKey);
+    stage = 'read';
+    const map = await readPersistedMap(accountKey, 'persist');
+    reportStorageRecovered('persist', 'read');
+    const next = new Map(map);
     const key = persistedLockKey(record);
-    map.delete(key);
-    map.set(key, record);
-    await writePersistedMap(accountKey, map);
-  }).catch(() => undefined);
+    next.delete(key);
+    next.set(key, record);
+    stage = 'write';
+    await writePersistedMap(accountKey, next);
+    cachedPersistedByAccount.set(accountKey, next);
+    reportStorageRecovered('persist', 'write');
+  }).catch((error: unknown) => {
+    reportStorageDegradation('persist', stage, error);
+  });
 }
 
 async function removePersistedQueueEditLock(accountKey: string, key: string): Promise<void> {
   if (!accountKey) return;
+  let stage: StorageDiagnosticStage = 'read';
   await enqueueStorage(accountKey, async () => {
-    const map = await readPersistedMap(accountKey);
-    if (!map.delete(key)) return;
-    await writePersistedMap(accountKey, map);
-  }).catch(() => undefined);
+    stage = 'read';
+    const map = await readPersistedMap(accountKey, 'remove');
+    reportStorageRecovered('remove', 'read');
+    const next = new Map(map);
+    if (!next.delete(key)) return;
+    stage = 'write';
+    await writePersistedMap(accountKey, next);
+    cachedPersistedByAccount.set(accountKey, next);
+    reportStorageRecovered('remove', 'write');
+  }).catch((error: unknown) => {
+    reportStorageDegradation('remove', stage, error);
+  });
 }
 
 export async function clearPersistedQueueEditLocks(accountKey?: string): Promise<void> {
@@ -198,8 +297,11 @@ export async function clearPersistedQueueEditLocks(accountKey?: string): Promise
       cachedPersistedByAccount.delete(normalized);
       if (typeof AsyncStorage?.removeItem === 'function') {
         await AsyncStorage.removeItem(storageKey(normalized));
+        reportStorageRecovered('clear', 'remove');
       }
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      reportStorageDegradation('clear', 'remove', error);
+    });
     return;
   }
   const pendingQueues = [...storageQueues.values()];
@@ -208,10 +310,22 @@ export async function clearPersistedQueueEditLocks(accountKey?: string): Promise
   }
   cachedPersistedByAccount.clear();
   if (typeof AsyncStorage?.getAllKeys !== 'function' || typeof AsyncStorage?.multiRemove !== 'function') return;
-  const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+  let keys: readonly string[];
+  try {
+    keys = await AsyncStorage.getAllKeys();
+    reportStorageRecovered('clear', 'list');
+  } catch (error) {
+    reportStorageDegradation('clear', 'list', error);
+    return;
+  }
   const targets = keys.filter(key => key.startsWith(STORAGE_KEY_PREFIX));
   if (targets.length > 0) {
-    await AsyncStorage.multiRemove(targets).catch(() => undefined);
+    try {
+      await AsyncStorage.multiRemove(targets);
+      reportStorageRecovered('clear', 'remove');
+    } catch (error) {
+      reportStorageDegradation('clear', 'remove', error);
+    }
   }
 }
 
@@ -323,7 +437,8 @@ function hydratePersistedUnlocks(owner: MobileAuthOwnerGeneration): void {
   hydratingOwners.add(owner);
   void enqueueStorage(accountKey, async () => {
     if (!isMobileAuthOwnerCurrent(owner)) return;
-    const map = await readPersistedMap(accountKey);
+    const map = await readPersistedMap(accountKey, 'hydrate');
+    reportStorageRecovered('hydrate', 'read');
     if (!isMobileAuthOwnerCurrent(owner)) return;
     hydratedOwners.add(owner);
     if (map.size === 0) return;
@@ -356,7 +471,9 @@ function hydratePersistedUnlocks(owner: MobileAuthOwnerGeneration): void {
       triggerPendingUnlocks(entries, currentRecovery.readyGeneration);
     }
   })
-    .catch(() => undefined)
+    .catch((error: unknown) => {
+      reportStorageDegradation('hydrate', 'read', error);
+    })
     .finally(() => {
       hydratingOwners.delete(owner);
     });
