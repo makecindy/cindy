@@ -545,16 +545,17 @@ export async function openSideChatTab(
     await ensureHydrated(sessionId);
     if (!isDataOwnerGenerationCurrent(owner)) return false;
     const previewSession = buildPreviewSideChatSession(sessionId, parentSession, draftKey, deviceId);
+    const prompt = options.prompt?.trim();
     if (options.prompt || options.attachments?.length) {
       saveDraft(draftKey, {
         text: options.prompt ? textToTiptapDoc(options.prompt) : null,
         attachments: options.attachments ?? [],
+        ...(prompt?.startsWith('/') && !options.quote ? { literalText: true } : {}),
       });
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
     creationPromise = makerApiForSideChatOrigin(deviceId).createSideChat(sessionId);
     void creationPromise.catch(() => undefined);
-    const prompt = options.prompt?.trim();
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;
       registerPendingSideChat({

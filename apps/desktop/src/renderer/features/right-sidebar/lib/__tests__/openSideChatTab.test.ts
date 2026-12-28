@@ -1166,6 +1166,11 @@ describe('side chat task entry', () => {
     expect(await openSideChatTab('parent', { prompt: '/compact explain this command' })).toBe(true);
     await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
     expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
+    expect(mocks.save).toHaveBeenCalledWith(getPendingSideChat('tab-0')!.draftKey, {
+      text: { type: 'doc', text: '/compact explain this command' },
+      attachments: [],
+      literalText: true,
+    });
 
     expect(await openSideChatTab('parent', { prompt: 'Explain further' })).toBe(true);
     await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));

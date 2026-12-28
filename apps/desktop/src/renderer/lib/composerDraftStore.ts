@@ -23,6 +23,7 @@ import {
   writePersistedComposerDraft,
 } from './composerDraftPersistence';
 import {
+  composerDocumentToPlainText,
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
@@ -57,6 +58,7 @@ export interface ComposerDraft {
   };
   pendingGhostId?: string;
   builtInSkillIntent?: BuiltInSkillDraftIntent;
+  literalText?: boolean;
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
@@ -69,6 +71,7 @@ export interface ComposerDraft {
 
 export interface RemoteOptimisticDraftFragment {
   builtInSkillIntent?: BuiltInSkillDraftIntent;
+  literalText?: boolean;
   clientId: string;
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
@@ -78,6 +81,7 @@ export interface RemoteOptimisticDraftFragment {
 
 export interface RemoteOptimisticDraftSnapshot {
   builtInSkillIntent?: BuiltInSkillDraftIntent;
+  literalText?: boolean;
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
@@ -1071,22 +1075,34 @@ function saveDraftAtKey(
           quotes: [],
         }
       : draft;
+  const previous = drafts.get(key);
   const intent = withQuotes.builtInSkillIntent
-    ?? (opts?.silent ? drafts.get(key)?.builtInSkillIntent : undefined);
+    ?? (opts?.silent ? previous?.builtInSkillIntent : undefined);
   const firstBlock = withQuotes.text?.content?.[0];
   const leadingText = firstBlock?.type === 'paragraph'
     ? (firstBlock.content ?? []).map((node) => node.type === 'text' ? node.text ?? '' : '\uFFFC').join('')
     : '';
-  const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
-  const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
+  const nextPlainText = composerDocumentToPlainText(withQuotes.text).trim();
+  const sameNormalizedText =
+    nextPlainText.length > 0 &&
+    composerDocumentToPlainText(previous?.text).trim() === nextPlainText;
+  const literalText = withQuotes.literalText !== undefined
+    ? Boolean(withQuotes.literalText && nextPlainText.length > 0)
+    : Boolean(opts?.silent && previous?.literalText && sameNormalizedText);
+  const { builtInSkillIntent: _previousIntent, literalText: _previousLiteralText, ...withoutIntent } = withQuotes;
+  const permissionModeOverride = withoutIntent.permissionModeOverride ?? previous?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
   if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
-      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+      JSON.stringify(previous?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
     syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
-  storeDraft(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
-    ? { ...nextDraft, builtInSkillIntent: intent }
-    : nextDraft);
+  storeDraft(key, {
+    ...nextDraft,
+    ...(intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
+      ? { builtInSkillIntent: intent }
+      : {}),
+    ...(literalText ? { literalText: true } : {}),
+  });
   if (!opts?.silent) {
     const set = listeners.get(key);
     if (set)
@@ -1254,6 +1270,13 @@ export function moveDraftToSession(
   const targetBlocks = normalizedDraftBlocks(target?.text);
   const blocks = [...targetBlocks, ...movedBlocks];
   const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
+  const sourceLiteralText = Boolean(
+    source?.literalText &&
+    composerDocumentToPlainText(source.text).trim() === composerDocumentToPlainText(liveText).trim(),
+  );
+  const literalText = targetBlocks.length === 0
+    ? sourceLiteralText
+    : (movedBlocks.length === 0 ? Boolean(target?.literalText) : false);
   const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
   saveDraftAtKey(
     toSessionId,
@@ -1269,6 +1292,7 @@ export function moveDraftToSession(
       ],
       browserComments: [...(target?.browserComments ?? []), ...movedComments],
       ...(intent ? { builtInSkillIntent: intent } : {}),
+      ...(literalText ? { literalText: true } : {}),
       ...(pendingGhostId ? { pendingGhostId } : {}),
     },
     { silent: true },
@@ -1423,8 +1447,10 @@ export function restoreRemoteOptimisticDraft(
   const currentComments = [
     ...(effectiveOverride?.browserComments ?? existing?.browserComments ?? []),
   ];
+  const baseLiteralText = effectiveOverride?.literalText ?? existing?.literalText;
   const baseDraft: ComposerDraft = {
     builtInSkillIntent: effectiveOverride?.builtInSkillIntent ?? existing?.builtInSkillIntent,
+    ...(baseLiteralText ? { literalText: true } : {}),
     text: currentText,
     attachments: currentAttachments,
     quotes: [],
@@ -1435,6 +1461,7 @@ export function restoreRemoteOptimisticDraft(
   const rememberBatchSnapshot = (draft: ComposerDraft): void => {
     batchSnapshots?.set(key, {
       builtInSkillIntent: draft.builtInSkillIntent,
+      ...(draft.literalText ? { literalText: true } : {}),
       text: draft.text,
       attachments: draft.attachments,
       browserComments: draft.browserComments ?? [],
@@ -1468,10 +1495,14 @@ export function restoreRemoteOptimisticDraft(
 
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
+  let restoredLiteralText = baseDraft.literalText;
   if (opts?.textAfterCurrent && tiptapDocHasContent(fragment.text) && tiptapDocHasContent(currentText)) {
     restoredText = insertComposerDocumentForRestore(currentText!, fragment.text!).document;
   } else if (tiptapDocHasContent(fragment.text)) {
-    if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
+    if (recovery.textPrefix.length === 0) {
+      restoredIntent = fragment.builtInSkillIntent;
+      restoredLiteralText = fragment.literalText;
+    }
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,
       currentText ?? { type: 'doc', content: [] },
@@ -1506,6 +1537,7 @@ export function restoreRemoteOptimisticDraft(
   const restored: ComposerDraft = {
     ...baseDraft,
     builtInSkillIntent: restoredIntent,
+    literalText: Boolean(restoredLiteralText),
     text: restoredText,
     attachments: restoredAttachments,
     browserComments: restoredComments,

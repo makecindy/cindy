@@ -2659,9 +2659,48 @@ it.each(['accepted', 'rejected', 'edited'] as const)('submits only the original 
       if (outcome === 'rejected') {
         await waitFor(() => expect(h.editor!.getText().trim()).toBe(text));
         expect(getComposerDraft(key)?.attachments.map(item => item.id)).toEqual([file.id]);
+        expect(getComposerDraft(key)?.literalText).toBe(true);
       }
       view.rerender(<ChatInput {...input} />);
       expect(onSend).toHaveBeenCalledOnce();
+    }
+  } finally {
+    view.unmount();
+    clearDraft(key);
+  }
+});
+
+it.each(['unchanged', 'remounted', 'edited'] as const)('manual retry after rejected side chat send handles literal intent: %s', async mode => {
+  const key = 'side-draft-retry-' + mode;
+  const text = '/compact explain this command';
+  const onSend = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const initialSubmit = { storageKey: key, text, attachmentIds: [], take: vi.fn(() => false).mockReturnValueOnce(true) };
+  saveComposerDraft(key, { text: plainTextToTiptapDoc(text), attachments: [] });
+  const input = { ...props, sessionId: 'side-child-retry', draftKey: key, onSend, initialSubmit,
+    initialModel: 'gpt-6-astra', initialProviderId: 'openai', initialEffort: 'medium' as const };
+  let view = render(<ChatInput {...input} />);
+  try {
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(h.editor!.getText().trim()).toBe(text));
+    expect(getComposerDraft(key)?.literalText).toBe(true);
+    if (mode === 'remounted') {
+      view.unmount();
+      view = render(<ChatInput {...input} initialSubmit={undefined} />);
+      await waitFor(() => expect(h.editor!.getText().trim()).toBe(text));
+      expect(getComposerDraft(key)?.literalText).toBe(true);
+    } else if (mode === 'edited') {
+      act(() => { h.editor!.commands.setContent('<p>/compact</p>'); });
+    }
+    const sendButton = screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+    await waitFor(() => expect(sendButton.disabled).toBe(false));
+    await act(async () => { fireEvent.click(sendButton); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    if (mode === 'edited') {
+      expect(onSend.mock.calls[1][0]).toBe('/compact');
+      expect(onSend.mock.calls[1][6]).not.toHaveProperty('literalText');
+    } else {
+      expect(onSend.mock.calls[1][0]).toBe(text);
+      expect(onSend.mock.calls[1][6]).toMatchObject({ literalText: true, slashCommandRanges: [] });
     }
   } finally {
     view.unmount();

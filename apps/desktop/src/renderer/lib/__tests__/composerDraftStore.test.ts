@@ -577,6 +577,20 @@ describe('remote optimistic draft recovery', () => {
     clearDraft(key);
   });
 
+  it('restores literalText with failed message text and drops it when edited', () => {
+    const key = 'literal-retry';
+    restoreRemoteOptimisticDraft(key, {
+      clientId: 'literal-first', text: plainTextToTiptapDoc('/compact explain this command'),
+      attachments: [], browserComments: [], literalText: true,
+    });
+    expect(getDraft(key)?.literalText).toBe(true);
+    saveDraft(key, { text: plainTextToTiptapDoc('/compact explain this command'), attachments: [] }, { silent: true });
+    expect(getDraft(key)?.literalText).toBe(true);
+    saveDraft(key, { text: plainTextToTiptapDoc('/compact'), attachments: [] }, { silent: true });
+    expect(getDraft(key)?.literalText).toBeUndefined();
+    clearDraft(key);
+  });
+
   it('removes a sent prefix while preserving newer composer input', () => {
     const current = {
       text: recoveredTextDoc(['sent'], ['newer']),

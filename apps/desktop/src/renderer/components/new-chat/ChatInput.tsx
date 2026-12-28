@@ -5420,7 +5420,9 @@ export function ChatInput({
         : () => {};
       if (!finishAgentSendDispatch) return;
       draftSaveSchedulerRef.current?.flush();
-      const builtInSkillIntent = sourceStorageKey ? getComposerDraft(sourceStorageKey)?.builtInSkillIntent : undefined;
+      const sourceDraftAtFlush = sourceStorageKey ? getComposerDraft(sourceStorageKey) : undefined;
+      const builtInSkillIntent = sourceDraftAtFlush?.builtInSkillIntent;
+      const effectiveLiteralText = literalText || (!selectedSlashCommand && Boolean(sourceDraftAtFlush?.literalText));
       dispatchSendInFlightKeysRef.current.add(sendInFlightKey);
       turnGenRef.current += 1;
       showRecommendationRef.current = false;
@@ -5523,7 +5525,7 @@ export function ChatInput({
           ? commentsBeforeOptimisticClear
           : sourceOwnedExtras.comments;
         if (
-          !literalText && CINDY_MAKE_ENABLED &&
+          !effectiveLiteralText && CINDY_MAKE_ENABLED &&
           classifyCindyMakeCommand(editorText, slashCommandsReady ? mergedCommands : null).kind !== 'none'
         ) {
           const isMakeSourceCurrent = () =>
@@ -5623,7 +5625,7 @@ export function ChatInput({
           }
         }
         if (
-          !literalText && isPlanModeComposerCommandText(
+          !effectiveLiteralText && isPlanModeComposerCommandText(
             editorText,
             planModeEntry !== undefined,
             slashCommandsReady ? mergedCommands : null,
@@ -5745,11 +5747,11 @@ export function ChatInput({
           installedGhostsRef.current,
           workingDirRef.current,
         );
-        const ghostCommandToken = literalText ? null : parseGhostCommandToken(text);
+        const ghostCommandToken = effectiveLiteralText ? null : parseGhostCommandToken(text);
         const usedGhost = ghostCommandToken
           ? findGhostByCommand(eligibleGhosts, ghostCommandToken.word, ghostCommandToken.namespace)
           : null;
-        let routedText = literalText ? text : expandGhostCommand(text, eligibleGhosts);
+        let routedText = effectiveLiteralText ? text : expandGhostCommand(text, eligibleGhosts);
         const sendSnapshot = captureComposerSendSnapshot(
           editor.getJSON(),
           latestAttachmentsRef.current,
@@ -5767,7 +5769,7 @@ export function ChatInput({
           attachmentsBeforeOptimisticClear = [...latestAttachmentsRef.current];
           commentsBeforeOptimisticClear = [...browserCommentsRef.current];
         }
-        if (sourceSessionId && builtInSkillIntent) {
+        if (!effectiveLiteralText && sourceSessionId && builtInSkillIntent) {
           if (!currentModelAgentKind) return;
           const rewritten = await rewriteBuiltInSkillDraftForSend({
             message: routedText,
@@ -5788,7 +5790,7 @@ export function ChatInput({
           routedText = rewritten;
         }
         const mayClearLocalHistory =
-          !literalText && sourceSessionId && !deviceLinkDeviceId && !remoteHostId && !getSessionDeviceId(sourceSessionId) &&
+          !effectiveLiteralText && sourceSessionId && !deviceLinkDeviceId && !remoteHostId && !getSessionDeviceId(sourceSessionId) &&
           !window.electronAPI.hostClientMode && !builtInSkillIntent && /^\/clear(?:\s|$)/i.test(routedText);
         const paletteClearsLocalHistory = mayClearLocalHistory &&
           localClearConfirmed && currentModelAgentKind === paletteAgentKind &&
@@ -6006,6 +6008,7 @@ export function ChatInput({
             {
               clientId,
               ...(builtInSkillIntent ? { builtInSkillIntent } : {}),
+              ...(effectiveLiteralText ? { literalText: true } : {}),
               text: tiptapDocHasContent(documentBeforeOptimisticClear)
                 ? documentBeforeOptimisticClear
                 : null,
@@ -6168,7 +6171,7 @@ export function ChatInput({
               ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
-              ...(builtInSkillIntent
+              ...(!effectiveLiteralText && builtInSkillIntent
                 ? {
                     builtInSkillIntent: {
                       ...builtInSkillIntent,
@@ -6180,8 +6183,8 @@ export function ChatInput({
               ...(voiceDictation ? { voiceDictation: true } : {}),
               ...(agentReferences.length > 0 ? { agentReferences } : {}),
               ...(pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
-              ...(literalText ? { literalText: true, slashCommandRanges: [] } : { slashCommandRanges }),
-              ...(selectedSlashCommand ? { selectedSlashCommand } : {}),
+              ...(effectiveLiteralText ? { literalText: true, slashCommandRanges: [] } : { slashCommandRanges }),
+              ...(!effectiveLiteralText && selectedSlashCommand ? { selectedSlashCommand } : {}),
               ...(usedGhost ? { onAccepted: markRecentPluginUsage } : {}),
               ...(onRemoteOptimisticFailure ? { onRemoteOptimisticFailure } : {}),
               onDeferredAccepted,
@@ -8986,6 +8989,20 @@ export function ChatInput({
     if (serializeEditorContent(editor).text.trim() !== initialSubmit.text || browserCommentsRef.current.length ||
         files.length !== initialSubmit.attachmentIds.length ||
         files.some((file, index) => file.id !== initialSubmit.attachmentIds[index])) return;
+    const existingDraft = getComposerDraft(initialSubmit.storageKey);
+    if (!existingDraft?.literalText) {
+      saveComposerDraft(
+        initialSubmit.storageKey,
+        {
+          text: editor.getJSON(),
+          attachments: [...files],
+          quotes: existingDraft?.quotes ?? [],
+          browserComments: [],
+          literalText: true,
+        },
+        { silent: true },
+      );
+    }
     const sendRun = dispatchSend('queue', null, { literalText: true });
     registerPendingComposerSend(initialSubmit.storageKey, sendRun);
   }, [initialSubmit, storageKey, sessionId, editor, composerHydrationGeneration, queueEditActive, sendButtonDisabled,
