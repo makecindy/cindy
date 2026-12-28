@@ -1,7 +1,7 @@
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const SLIDE_SEPARATOR_RE = /^ {0,3}<!--\s*slide\s*-->[ \t]*$/i;
 
-function isFenceClose(line: string, fenceChar: string, fenceLen: number): boolean {
+export function isFenceClose(line: string, fenceChar: string, fenceLen: number): boolean {
   let i = 0;
   let spaces = 0;
   while (i < line.length && line[i] === ' ' && spaces < 3) {
@@ -20,6 +20,15 @@ function isFenceClose(line: string, fenceChar: string, fenceLen: number): boolea
     i += 1;
   }
   return true;
+}
+
+export function readFenceOpen(line: string): { char: string; len: number } | null {
+  const fence = FENCE_OPEN_RE.exec(line);
+  if (!fence) return null;
+  const marker = fence[1];
+  const info = fence[2] ?? '';
+  if (marker[0] === '`' && info.includes('`')) return null;
+  return { char: marker[0], len: marker.length };
 }
 
 export function isCarouselFenceLanguage(lang: string | undefined | null): boolean {
@@ -69,14 +78,7 @@ export function splitCarouselSlides(raw: string): string[] {
       continue;
     }
 
-    const fence = FENCE_OPEN_RE.exec(line);
-    if (fence) {
-      const marker = fence[1];
-      const info = fence[2] ?? '';
-      if (marker[0] !== '`' || !info.includes('`')) {
-        activeFence = { char: marker[0], len: marker.length };
-      }
-    }
+    activeFence = readFenceOpen(line);
     current.push(line);
   }
 

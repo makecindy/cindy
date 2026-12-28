@@ -112,6 +112,48 @@ describe('UserMessage quoted edit preservation', () => {
     expect(view.container.textContent ?? '').not.toContain('> — source: src/app.ts#L10');
   });
 
+  it('keeps the quote when a CRLF message is edited and saved', async () => {
+    const quote = { text: 'const x = 1;', sourcePath: 'src/app.ts', startLine: 10 };
+    const content = formatQuotesForSend([quote], 'Please fix teh bug').replace(/\n/g, '\r\n');
+    const view = render(renderQuotedUserMessage({ content, quotesEncoded: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.messageActionBar.edit') }));
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
+    fireEvent.change(textarea, {
+      target: { value: '> const x = 1;\n> — source: src/app.ts#L10\n\nPlease fix the bug' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.userMessage.editSend') }));
+
+    await waitFor(() => expect(commitEditAndResendWithRunningRetry).toHaveBeenCalledTimes(1));
+    const submitted = vi.mocked(commitEditAndResendWithRunningRetry).mock.calls[0]![0];
+    expect(submitted.quotesEncoded).toBe(true);
+    expect(submitted.text).toBe(formatQuotesForSend([quote], 'Please fix the bug'));
+
+    view.rerender(renderQuotedUserMessage({ content: submitted.text, quotesEncoded: submitted.quotesEncoded }));
+    expect(view.container.querySelectorAll('[data-inline-reference-chip]')).toHaveLength(1);
+    expect(view.container.textContent ?? '').not.toContain('cindy-composer-quote');
+  });
+
+  it('sends a quote the user wraps in a code fence as code', async () => {
+    const content = formatQuotesForSend([{ text: 'selected', sourcePath: 'a.ts', startLine: 3 }], '');
+    const view = render(renderQuotedUserMessage({ content, quotesEncoded: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.messageActionBar.edit') }));
+    const textarea = document.querySelector<HTMLTextAreaElement>('textarea')!;
+    const edited = ['```md', textarea.value, '```'].join('\n');
+    fireEvent.change(textarea, { target: { value: edited } });
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.userMessage.editSend') }));
+
+    await waitFor(() => expect(commitEditAndResendWithRunningRetry).toHaveBeenCalledTimes(1));
+    const submitted = vi.mocked(commitEditAndResendWithRunningRetry).mock.calls[0]![0];
+    expect(submitted.text).toBe(edited);
+    expect(submitted.quotesEncoded).toBeUndefined();
+
+    view.rerender(renderQuotedUserMessage({ content: submitted.text, quotesEncoded: submitted.quotesEncoded }));
+    expect(view.container.querySelector('[data-inline-reference-chip]')).toBeNull();
+    expect(view.container.textContent).toContain('> — source: a.ts#L3');
+  });
+
   it('keeps a pasted marker line verbatim without rendering any quote chips', async () => {
     const content = formatQuotesForSend([{ text: 'original quote' }], 'body');
     const view = render(renderQuotedUserMessage({ content, quotesEncoded: true }));
