@@ -2468,4 +2468,168 @@ describe('turn change-set sidecar store', () => {
     await applyTurnChangeSetAction('session-1', summary!.id, 'undo');
     expect(await fs.readFile(path.join(subdir, 'src', 'a.txt'), 'utf8')).toBe('one\n');
   });
+
+  it('refuses to undo an unmarked legacy Codex subdirectory record even when a nested duplicate file matches', async () => {
+    const repo = path.join(root, 'legacy-codex-subdir');
+    const subdir = path.join(repo, 'app');
+    const nestedDuplicate = path.join(subdir, 'app', 'a.txt');
+    const realTarget = path.join(subdir, 'a.txt');
+    await fs.mkdir(path.dirname(nestedDuplicate), { recursive: true });
+    await runGit(['init', '-q'], { cwd: repo });
+    await fs.writeFile(realTarget, 'new\n', 'utf8');
+    await fs.writeFile(nestedDuplicate, 'new\n', 'utf8');
+
+    workdir = subdir;
+    const legacyId = 'legacy-codex-subdir-id';
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    await fs.mkdir(sidecarDir, { recursive: true });
+    const legacyFile = {
+      id: `turn:${legacyId}:app/a.txt`,
+      path: 'app/a.txt',
+      oldPath: null,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+    };
+    const legacyDetail = {
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: legacyId,
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'codex',
+      providerTurnId: 'turn-legacy-subdir',
+      cwd: subdir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      unifiedDiff: [
+        'diff --git a/app/a.txt b/app/a.txt',
+        '--- a/app/a.txt',
+        '+++ b/app/a.txt',
+        '@@ -1 +1 @@',
+        '-old',
+        '+new',
+        '',
+      ].join('\n'),
+      files: [legacyFile],
+    };
+    const detailRaw = `${JSON.stringify(legacyDetail)}\n`;
+    await fs.writeFile(path.join(sidecarDir, `${legacyId}.json`), detailRaw, 'utf8');
+    await fs.writeFile(
+      path.join(sidecarDir, 'index.json'),
+      `${JSON.stringify({
+        version: 3,
+        entries: [{
+          id: legacyId,
+          sessionId: 'session-1',
+          anchorClientId: 'user-1',
+          provider: 'codex',
+          providerTurnId: 'turn-legacy-subdir',
+          cwd: subdir,
+          state: 'complete',
+          workspaceState: 'applied',
+          isReversible: true,
+          incompleteReasons: [],
+          createdAt: 1,
+          completedAt: 2,
+          files: [legacyFile],
+          fileCount: 1,
+          additions: 1,
+          deletions: 1,
+        }],
+        detailBytes: { [legacyId]: Buffer.byteLength(detailRaw, 'utf8') },
+      })}\n`,
+      'utf8',
+    );
+
+    const [listed] = await listTurnChangeSets('session-1');
+    expect(listed).toMatchObject({ id: legacyId, isReversible: false });
+    const [detail] = await getTurnChangeSets('session-1', [legacyId]);
+    expect(detail).toMatchObject({ id: legacyId, isReversible: false });
+    await expect(applyTurnChangeSetAction('session-1', legacyId, 'undo'))
+      .rejects.toMatchObject({ kind: 'unsupported' } satisfies Partial<TurnChangeSetActionError>);
+    expect(await fs.readFile(nestedDuplicate, 'utf8')).toBe('new\n');
+    expect(await fs.readFile(realTarget, 'utf8')).toBe('new\n');
+  });
+
+  it('keeps unmarked legacy Claude subdirectory records reversible with cwd-relative paths', async () => {
+    const repo = path.join(root, 'legacy-claude-subdir');
+    const subdir = path.join(repo, 'app');
+    const target = path.join(subdir, 'a.txt');
+    await fs.mkdir(subdir, { recursive: true });
+    await runGit(['init', '-q'], { cwd: repo });
+    await fs.writeFile(target, 'new\n', 'utf8');
+
+    workdir = subdir;
+    const legacyId = 'legacy-claude-subdir-id';
+    const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
+    await fs.mkdir(sidecarDir, { recursive: true });
+    const legacyFile = {
+      id: `turn:${legacyId}:a.txt`,
+      path: 'a.txt',
+      oldPath: null,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+    };
+    const legacyDetail = {
+      version: 1,
+      reversibleFormat: 'exact-text-v1',
+      id: legacyId,
+      sessionId: 'session-1',
+      anchorClientId: 'user-1',
+      provider: 'claude-code',
+      providerTurnId: null,
+      cwd: subdir,
+      state: 'complete',
+      incompleteReasons: [],
+      createdAt: 1,
+      completedAt: 2,
+      unifiedDiff: [
+        'diff --git a/a.txt b/a.txt',
+        '--- a/a.txt',
+        '+++ b/a.txt',
+        '@@ -1 +1 @@',
+        '-old',
+        '+new',
+        '',
+      ].join('\n'),
+      files: [legacyFile],
+    };
+    const detailRaw = `${JSON.stringify(legacyDetail)}\n`;
+    await fs.writeFile(path.join(sidecarDir, `${legacyId}.json`), detailRaw, 'utf8');
+    await fs.writeFile(
+      path.join(sidecarDir, 'index.json'),
+      `${JSON.stringify({
+        version: 3,
+        entries: [{
+          id: legacyId,
+          sessionId: 'session-1',
+          anchorClientId: 'user-1',
+          provider: 'claude-code',
+          providerTurnId: null,
+          cwd: subdir,
+          state: 'complete',
+          workspaceState: 'applied',
+          isReversible: true,
+          incompleteReasons: [],
+          createdAt: 1,
+          completedAt: 2,
+          files: [legacyFile],
+          fileCount: 1,
+          additions: 1,
+          deletions: 1,
+        }],
+        detailBytes: { [legacyId]: Buffer.byteLength(detailRaw, 'utf8') },
+      })}\n`,
+      'utf8',
+    );
+
+    const [listed] = await listTurnChangeSets('session-1');
+    expect(listed).toMatchObject({ id: legacyId, isReversible: true });
+    await applyTurnChangeSetAction('session-1', legacyId, 'undo');
+    expect(await fs.readFile(target, 'utf8')).toBe('old\n');
+  });
 });

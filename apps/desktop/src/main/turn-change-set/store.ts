@@ -3,6 +3,7 @@ import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore
 import {
   findCwdRelativeToGitRoot,
   gitApplyCeilingDirectories,
+  probeCwdRelativeToGitRoot,
   rebaseGitDiffBlockToSubdirectory,
 } from './codexTurnDiffRebaseCore.js';
 import { createId } from '@paralleldrive/cuid2';
@@ -258,12 +259,21 @@ function filterSensitiveDiffBlocks(
   return safeBlocks.join('');
 }
 
+function isLegacyCodexSubdirectoryRecord(provider: TurnChangeProvider, cwd: string): boolean {
+  if (provider !== 'codex') return false;
+  const probe = probeCwdRelativeToGitRoot(cwd);
+  return probe.relative !== null || probe.failed;
+}
+
 function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
   if (
     value.reversibleFormat !== 'exact-text-v1'
     || value.unifiedDiff.length === 0
     || value.files.length === 0
   ) {
+    return false;
+  }
+  if (value.pathBase !== 'cwd' && isLegacyCodexSubdirectoryRecord(value.provider, value.cwd)) {
     return false;
   }
   if (value.incompleteReasons.includes('concurrent-workspace')) return false;
@@ -377,6 +387,7 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
       || !isFiniteNonNegative(value.completedAt)
       || typeof value.unifiedDiff !== 'string'
       || (value.reversibleFormat !== undefined && value.reversibleFormat !== 'exact-text-v1')
+      || (value.pathBase !== undefined && value.pathBase !== 'cwd')
       || !Array.isArray(value.files)
       || !value.files.every(isFileSummary)
     ) return null;
@@ -496,23 +507,25 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
       if (stat?.isFile()) detailBytes[entry.id] = stat.size;
     }
 
-    if (sourceVersion < 3) {
-      entries = await Promise.all(entries.map(async (entry) => {
-        const needsCapabilityUpgrade = sourceVersion === 1 || entry.state === 'partial';
-        if (!needsCapabilityUpgrade) return entry;
-        const currentDetailPath = detailPath(sessionId, entry.id);
-        let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
-        if (isReversible === undefined) {
-          const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
-          const detail = rawDetail === null ? null : parsePersisted(rawDetail);
-          isReversible = detail ? isReversiblePatch(detail) : false;
-          if (rawDetail !== null) {
-            legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
-          }
+    entries = await Promise.all(entries.map(async (entry) => {
+      const needsLegacySubdirCheck = entry.isReversible
+        && isLegacyCodexSubdirectoryRecord(entry.provider, entry.cwd);
+      const needsCapabilityUpgrade = sourceVersion === 1
+        || (sourceVersion < 3 && entry.state === 'partial')
+        || needsLegacySubdirCheck;
+      if (!needsCapabilityUpgrade) return entry;
+      const currentDetailPath = detailPath(sessionId, entry.id);
+      let isReversible = legacyReversibleCapabilityByDetailPath.get(currentDetailPath);
+      if (isReversible === undefined) {
+        const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
+        const detail = rawDetail === null ? null : parsePersisted(rawDetail);
+        isReversible = detail ? isReversiblePatch(detail) : false;
+        if (rawDetail !== null) {
+          legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
         }
-        return { ...entry, isReversible };
-      }));
-    }
+      }
+      return { ...entry, isReversible };
+    }));
     return { version: 3, entries, detailBytes };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -1150,6 +1163,7 @@ async function persistPending(
     dataOwnerId: broadcastTap.isDataOwnerBroadcastScopeCurrent(pending.ownerScope)
       ? pending.ownerScope.ownerStamp?.dataOwnerId ?? undefined : undefined,
     reversibleFormat: 'exact-text-v1',
+    pathBase: 'cwd',
     id: pending.id,
     sessionId,
     anchorClientId,

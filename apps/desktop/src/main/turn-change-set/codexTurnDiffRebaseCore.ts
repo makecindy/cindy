@@ -5,48 +5,120 @@ import {
   readQuotedGitPathToken,
   unquoteGitPathToken,
 } from '../git-review/diffParser.js';
+import { createLogger, maskPath } from '../logger.js';
 
 interface HeaderLine {
   line: string;
   eol: string;
 }
 
-function resolveRealPathBestEffort(targetPath: string): string {
+export interface GitRootProbeResult {
+  relative: string | null;
+  failed: boolean;
+}
+
+const log = createLogger('turn-change-set');
+const DIAGNOSTIC_THROTTLE_MS = 60_000;
+const MAX_THROTTLED_DIAGNOSTIC_KEYS = 128;
+const REALPATH_EXEMPT_CODES = new Set(['ENOENT']);
+const STAT_GIT_MARKER_EXEMPT_CODES = new Set(['ENOENT', 'ENOTDIR']);
+const lastDiagnosticAtByKey = new Map<string, number>();
+
+export function resetCodexTurnDiffRebaseDiagnosticsForTest(): void {
+  lastDiagnosticAtByKey.clear();
+}
+
+function controlledDiagnosticCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'UNKNOWN';
+}
+
+function recordUnexpectedPathDiagnostic(
+  operation: 'codex_turn_diff.realpath' | 'codex_turn_diff.stat_git_marker',
+  targetPath: string,
+  error: unknown,
+  exemptCodes: ReadonlySet<string>,
+): boolean {
+  const code = controlledDiagnosticCode(error);
+  if (exemptCodes.has(code)) return false;
+  const masked = maskPath(targetPath);
+  const key = `${operation}:${masked}:${code}`;
+  const now = Date.now();
+  const last = lastDiagnosticAtByKey.get(key);
+  if (last === undefined || now - last >= DIAGNOSTIC_THROTTLE_MS) {
+    if (lastDiagnosticAtByKey.size >= MAX_THROTTLED_DIAGNOSTIC_KEYS) {
+      const oldest = lastDiagnosticAtByKey.keys().next().value;
+      if (oldest !== undefined) lastDiagnosticAtByKey.delete(oldest);
+    }
+    lastDiagnosticAtByKey.set(key, now);
+    log.warn('turn change-set path resolution degraded', {
+      operation,
+      code,
+      path: masked,
+    });
+  }
+  return true;
+}
+
+function resolveRealPathBestEffort(targetPath: string): { path: string; errorCode: string | null } {
   const lexical = path.resolve(targetPath);
   try {
-    return realpathSync.native(lexical);
-  } catch {
-    return lexical;
+    return { path: realpathSync.native(lexical), errorCode: null };
+  } catch (error) {
+    const failed = recordUnexpectedPathDiagnostic(
+      'codex_turn_diff.realpath',
+      lexical,
+      error,
+      REALPATH_EXEMPT_CODES,
+    );
+    return { path: lexical, errorCode: failed ? controlledDiagnosticCode(error) : null };
+  }
+}
+
+export function probeCwdRelativeToGitRoot(cwd: string): GitRootProbeResult {
+  if (!cwd) return { relative: null, failed: false };
+  const resolved = resolveRealPathBestEffort(cwd);
+  let current = resolved.path;
+  let failed = resolved.errorCode !== null;
+  for (;;) {
+    const dotGit = path.join(current, '.git');
+    try {
+      const stat = statSync(dotGit);
+      if (stat.isDirectory() || stat.isFile()) {
+        const relative = path.relative(current, resolved.path);
+        if (!relative) return { relative: null, failed };
+        if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+          return { relative: null, failed };
+        }
+        return { relative: relative.split(path.sep).join('/'), failed };
+      }
+    } catch (error) {
+      const sameRootFailure = current === resolved.path
+        && resolved.errorCode !== null
+        && controlledDiagnosticCode(error) === resolved.errorCode;
+      if (!sameRootFailure && recordUnexpectedPathDiagnostic(
+        'codex_turn_diff.stat_git_marker',
+        dotGit,
+        error,
+        STAT_GIT_MARKER_EXEMPT_CODES,
+      )) {
+        failed = true;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return { relative: null, failed };
+    current = parent;
   }
 }
 
 export function findCwdRelativeToGitRoot(cwd: string): string | null {
-  if (!cwd) return null;
-  const resolvedCwd = resolveRealPathBestEffort(cwd);
-  let current = resolvedCwd;
-  for (;;) {
-    try {
-      const stat = statSync(path.join(current, '.git'));
-      if (stat.isDirectory() || stat.isFile()) {
-        const relative = path.relative(current, resolvedCwd);
-        if (!relative) return null;
-        if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-          return null;
-        }
-        return relative.split(path.sep).join('/');
-      }
-    } catch {
-    }
-    const parent = path.dirname(current);
-    if (parent === current) return null;
-    current = parent;
-  }
+  return probeCwdRelativeToGitRoot(cwd).relative;
 }
 
 export function gitApplyCeilingDirectories(cwd: string): string | undefined {
   if (!cwd) return undefined;
   const lexical = path.resolve(cwd);
-  const physical = resolveRealPathBestEffort(cwd);
+  const physical = resolveRealPathBestEffort(cwd).path;
   const ceilings: string[] = [];
   for (const dir of [physical, lexical]) {
     const parent = path.dirname(dir);
