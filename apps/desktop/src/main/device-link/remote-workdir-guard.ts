@@ -1,11 +1,14 @@
 import * as os from 'node:os';
 import path from 'node:path';
-import { normalizeOrcaRemoteWorkerWorkingDir, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '@cindy/device-link';
+import { ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL } from '@cindy/device-link';
 
+import { selectTrailingSpaceWorkingDir, type RemoteWorkingDirCheckResult, type RemoteWorkingDirRejectionReason } from '../../shared/remoteWorkerDirectory.js';
 import { isIpcError, type IpcErrorCode } from '../../shared/ipc-errors';
 
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir';
 import { workdirProbeHostClient } from '../workdir-probe-host/index.js';
+
+export { selectTrailingSpaceWorkingDir, type RemoteWorkingDirCheckResult, type RemoteWorkingDirRejectionReason };
 
 export const REMOTE_WORKDIR_PROBE_TIMEOUT_MS = 5_000;
 
@@ -14,13 +17,6 @@ interface DirectoryStatLike {
 }
 
 export type RemoteDirectoryStat = (dir: string) => Promise<DirectoryStatLike>;
-
-export type RemoteWorkingDirRejectionReason =
-  'invalid' | 'not-found' | 'not-directory' | 'unavailable' | 'timeout' | 'ambiguous';
-
-export type RemoteWorkingDirCheckResult =
-  | { allowed: true; source: 'filesystem'; workingDir?: string }
-  | { allowed: false; reason: RemoteWorkingDirRejectionReason };
 
 export interface RemoteDirectoryProbeOptions {
   stat?: RemoteDirectoryStat;
@@ -69,21 +65,6 @@ export type RemoteWorkingDirGuard = (
   dir: string,
   context?: RemoteWorkingDirGuardContext,
 ) => RemoteWorkingDirGuardValue | Promise<RemoteWorkingDirGuardValue>;
-
-export async function selectTrailingSpaceWorkingDir(
-  rawDir: string, probe: (dir: string) => Promise<RemoteWorkingDirCheckResult>, resolveTarget: (dir: string) => string,
-): Promise<RemoteWorkingDirCheckResult> {
-  const first = await probe(rawDir);
-  if (first.allowed || first.reason !== 'not-found') return first;
-  let end = rawDir.length;
-  while (end > 0 && rawDir.charCodeAt(end - 1) === 0x20) end--;
-  const stripped = rawDir.slice(0, end);
-  if (!stripped || stripped === rawDir) return first;
-  const target = resolveTarget(stripped);
-  if (normalizeOrcaRemoteWorkerWorkingDir(target) !== target) return first;
-  const second = await probe(stripped);
-  return second.allowed && !second.workingDir ? { ...second, workingDir: stripped } : second;
-}
 
 export function checkRemoteWorkingDirForChannel(
   dir: string, channel: string | undefined, probeOptions?: RemoteDirectoryProbeOptions,

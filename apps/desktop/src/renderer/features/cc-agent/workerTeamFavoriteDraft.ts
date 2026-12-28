@@ -4,6 +4,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { orcaWorkflowsForDevice } from '@/lib/makerTransport';
 import type { OrcaTeamFavoriteMember } from '@/state/orcaTeamFavorites';
 import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../shared/orca-worker-project';
+import { selectTrailingSpaceWorkingDir, type RemoteWorkingDirCheckResult } from '../../../shared/remoteWorkerDirectory';
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
@@ -153,10 +154,22 @@ export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectFiel
   }
 }
 
+function hasParentSegment(directory: string): boolean {
+  return directory.replace(/ +$/, '').split('/').includes('..');
+}
+
+function resolvePosixDirectory(directory: string): string {
+  const parts: string[] = [];
+  for (const part of directory.split('/')) {
+    if (part && part !== '.') parts.push(part);
+  }
+  return '/' + parts.join('/');
+}
+
 export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) {
   const { leadSessionId } = context;
   const projects = new Map<string | undefined, Promise<WorkerProjectContext | null>>();
-  const remoteDirectories = new Map<string, Promise<boolean>>();
+  const remoteDirectories = new Map<string, Promise<RemoteWorkingDirCheckResult>>();
   const branches = new Map<string, Promise<readonly string[]>>();
   const branchPreferences = new Map<string, Promise<string | undefined>>();
   const readProject = (directory?: string): Promise<WorkerProjectContext | null> => {
@@ -178,7 +191,11 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
     const existing = remoteDirectories.get(key);
     if (existing) return existing;
     const request = deviceLinkBrowseAdapter(device, true).statPath(directory)
-      .then((stat) => stat.kind === 'dir', () => false);
+      .then<RemoteWorkingDirCheckResult, RemoteWorkingDirCheckResult>(
+        ({ kind }) => kind === 'dir' ? { allowed: true, source: 'filesystem' }
+          : { allowed: false, reason: kind === 'missing' ? 'not-found' : 'not-directory' },
+        () => ({ allowed: false, reason: 'unavailable' }),
+      );
     remoteDirectories.set(key, request);
     return request;
   };
@@ -220,7 +237,13 @@ export function createFavoriteProjectCheck(context: WorkerTeamFavoritesContext) 
       if (worktree) fields.push('worktree');
       if (workerDialogue || projectPath || (workingDir && !isAbsoluteRemoteDir(workingDir))) fields.push('project');
       else if (workingDir && !deviceAvailable) fields.push('directoryUnchecked');
-      else if (workingDir && !(await readRemoteDirectory(executionDeviceId, workingDir))) fields.push('project');
+      else if (workingDir) {
+        const selected = workingDir.startsWith('/') && workingDir.endsWith(' ') && !hasParentSegment(workingDir)
+          ? await selectTrailingSpaceWorkingDir(workingDir, dir => readRemoteDirectory(executionDeviceId, dir), resolvePosixDirectory)
+          : await readRemoteDirectory(executionDeviceId, workingDir);
+        if (!selected.allowed) fields.push('project');
+        else if (selected.workingDir) return { snapshot: { ...snapshot, workingDir: selected.workingDir }, fields };
+      }
       return { snapshot, fields };
     }
     if (workerDialogue) {
