@@ -121,6 +121,10 @@ function throwRestorePathError(error: NodeJS.ErrnoException, action: string, git
   );
 }
 
+async function isGitlink(repoRoot: string, gitPath: string): Promise<boolean> {
+  return (await runGit(['ls-files', '--stage', '-z', '--', literalPathspec(gitPath)], { cwd: repoRoot })).stdout.startsWith('160000 ');
+}
+
 async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): Promise<void> {
   const parts = gitPath.split('/');
   for (let depth = 1; depth <= parts.length; depth += 1) {
@@ -134,8 +138,7 @@ async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): P
     let occupant: string | null = null;
     if (depth < parts.length) {
       if (!entry.isDirectory()) occupant = `${entry.isSymbolicLink() ? 'a link' : 'a file'}, not a directory`;
-    } else if (entry.isDirectory()
-      && !(await runGit(['ls-files', '--stage', '-z', '--', literalPathspec(gitPath)], { cwd: repoRoot })).stdout.startsWith('160000 ')) {
+    } else if (entry.isDirectory() && !(await isGitlink(repoRoot, gitPath))) {
       const inside = await fs.readdir(current, { recursive: true, withFileTypes: true })
         .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'read directory', prefix));
       if (inside.some((item) => !item.isDirectory())) occupant = 'a directory with files in it';
@@ -144,7 +147,7 @@ async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): P
   }
 }
 
-async function parkWindowsLink(target: string, gitPath: string): Promise<string> {
+async function parkWindowsLink(repoRoot: string, target: string, gitPath: string): Promise<string> {
   const parent = path.dirname(target);
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const aside = path.join(parent, '.cindy-link-' + randomUUID());
@@ -153,6 +156,7 @@ async function parkWindowsLink(target: string, gitPath: string): Promise<string>
       throwRestorePathError(error, 'check the temporary link name for', gitPath);
     });
     if (occupied) continue;
+    checkGitReviewDispatch(repoRoot, ['restore', '--', literalPathspec(gitPath)]);
     await fs.rename(target, aside)
       .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'temporarily move the link at', gitPath));
     return aside;
@@ -163,8 +167,8 @@ async function parkWindowsLink(target: string, gitPath: string): Promise<string>
 async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: () => Promise<unknown>): Promise<void> {
   const target = toRepoFsPath(repoRoot, gitPath);
   const isLink = process.platform === 'win32' && await fs.lstat(target, { bigint: true }).then((entry) => entry.isSymbolicLink(), () => false);
-  if (!isLink) return void await restore();
-  const aside = await parkWindowsLink(target, gitPath);
+  if (!isLink || await isGitlink(repoRoot, gitPath)) return void await restore();
+  const aside = await parkWindowsLink(repoRoot, target, gitPath);
   await restore().catch(async (error: Error) => {
     const vacant = await fs.lstat(target, { bigint: true }).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
     if (vacant && await fs.rename(aside, target).then(() => true, () => false)) throw error;

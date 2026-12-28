@@ -12,7 +12,7 @@ vi.setConfig({ testTimeout: process.platform === 'win32' ? 60_000 : 30_000 });
 
 import { TestDirectoryTemplate } from '../../../test/vitest/testDirectoryTemplate';
 import { readDiffs, readFileDiff } from '../diffReader';
-import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend } from '../gitRunner';
+import { runGit, runLocalGit, runLocalGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 import { applyFileBatch, applyHunkSelection, GitReviewStageError } from '../stageOps';
 import { readStatus } from '../statusReader';
 import type { DiffSelection, FileDiff, ReviewDiffReadOptions, ReviewFileTarget, ReviewScope } from '../types';
@@ -801,6 +801,83 @@ try {
 
       expect(summary.failed).toEqual([]);
       await expect(fs.readFile(inRepo('config'), 'utf8')).resolves.toBe('committed\n');
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([]);
+    });
+
+    it('keeps a submodule checked out through a junction connected', async () => {
+      await commitNestedRepo('lib/sub');
+      await commitInside('lib/sub', 'tracked.txt');
+      await runGit(['add', 'lib/sub'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'bump'], { cwd: repoPath });
+      await fs.rename(inRepo('lib', 'sub'), inRepo('checkout'));
+      await fs.symlink(inRepo('checkout'), inRepo('lib', 'sub'), 'junction');
+      const linked = await fs.readlink(inRepo('lib', 'sub'));
+      await fs.writeFile(inRepo('lib', 'sub', 'tracked.txt'), 'edited\n');
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+
+      const summary = await discardTracked('lib/sub', 'file.txt');
+
+      expect(summary.failed).toEqual([]);
+      expect(summary.succeeded).toEqual(['lib/sub', 'file.txt']);
+      await expect(fs.readlink(inRepo('lib', 'sub'))).resolves.toBe(linked);
+      await expect(fs.readFile(inRepo('lib', 'sub', 'tracked.txt'), 'utf8')).resolves.toBe('edited\n');
+      await expect(fs.readdir(inRepo('lib'))).resolves.toEqual(['sub']);
+    });
+
+    it('does not move the link when the write stops being admitted while it is being prepared', async () => {
+      await replaceWithJunction();
+      const linked = await fs.readlink(inRepo('config'));
+      await fs.writeFile(inRepo('file.txt'), 'modified\n');
+      const realLstat = fs.lstat;
+      let admitted = true;
+      const lstat = vi.spyOn(fs, 'lstat').mockImplementation(((...args: Parameters<typeof fs.lstat>) => {
+        if (String(args[0]).includes('.cindy-link-')) admitted = false;
+        return Reflect.apply(realLstat, fs, args);
+      }) as typeof fs.lstat);
+      const realRename = fs.rename;
+      const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (String(from).includes('.cindy-link-')) throw new Error('rollback failed');
+        return realRename.call(fs, from, to);
+      });
+      try {
+        const summary = await withGitReviewDispatchCheck((_cwd, args) => {
+          if (!admitted && args[0] === 'restore') throw new Error('write is no longer admitted');
+        }, () => discardTracked('config', 'file.txt'));
+
+        expect(summary.failed).toEqual([{ path: 'config', error: 'write is no longer admitted' }]);
+        expect(summary.succeeded).toEqual([]);
+        expect(rename).not.toHaveBeenCalled();
+      } finally {
+        lstat.mockRestore();
+        rename.mockRestore();
+      }
+      await expect(fs.readlink(inRepo('config'))).resolves.toBe(linked);
+      await expect(fs.readFile(inRepo('file.txt'), 'utf8')).resolves.toBe('modified\n');
+      await expectTargetKept();
+      await expect(asideNames()).resolves.toEqual([]);
+    });
+
+    it('puts the link back when the write stops being admitted after it was moved', async () => {
+      await replaceWithJunction();
+      const linked = await fs.readlink(inRepo('config'));
+      const realRename = fs.rename;
+      let admitted = true;
+      const rename = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        await realRename.call(fs, from, to);
+        if (String(to).includes('.cindy-link-')) admitted = false;
+      });
+      try {
+        const summary = await withGitReviewDispatchCheck((_cwd, args) => {
+          if (!admitted && args[0] === 'restore') throw new Error('write is no longer admitted');
+        }, () => discardTracked('config'));
+
+        expect(summary.failed).toEqual([{ path: 'config', error: 'write is no longer admitted' }]);
+        expect(rename).toHaveBeenCalledTimes(2);
+      } finally {
+        rename.mockRestore();
+      }
+      await expect(fs.readlink(inRepo('config'))).resolves.toBe(linked);
       await expectTargetKept();
       await expect(asideNames()).resolves.toEqual([]);
     });
