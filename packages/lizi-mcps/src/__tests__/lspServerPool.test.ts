@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -72,6 +73,7 @@ const FIRST = { line: 0, character: 0 };
 let root: string;
 let workdir: string;
 let pool: LspServerPool;
+const warn = vi.fn();
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), 'lsp-pool-')));
@@ -83,7 +85,8 @@ beforeEach(() => {
   const typescript = path.join(lib, '../../typescript/lib');
   fs.mkdirSync(typescript, { recursive: true });
   fs.writeFileSync(path.join(typescript, 'tsserver.js'), '');
-  const logger = { trace: vi.fn(), info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  warn.mockClear();
+  const logger = { trace: vi.fn(), info: vi.fn(), debug: vi.fn(), warn, error: vi.fn() };
   pool = new LspServerPool({ userDataPath: root, logger });
 });
 
@@ -232,6 +235,26 @@ describe('open files', () => {
     source('b.ts', 'b2');
     expect(await hover(b)).toEqual({ contents: 'b2' });
     expect(await synced()).toEqual(['didOpen b.ts 1', 'didClose b.ts', 'didOpen a.ts 1', 'didOpen b.ts 1']);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(['EACCES', 'EIO'])('warns once with only the %s code when another open file becomes unreadable', async (code) => {
+    const a = source('a.ts', 'a');
+    const b = source('b.ts', 'private source');
+    await hover(b);
+    await hover(a);
+
+    fs.appendFileSync(b, ' edited');
+    const readFile = fsPromises.readFile.bind(fsPromises);
+    vi.spyOn(fsPromises, 'readFile').mockImplementation(async (file, options) => {
+      if (file === b) throw Object.assign(new Error(`Cannot read ${b}: private source`), { code, path: b });
+      return readFile(file, options);
+    });
+
+    await expect(hover(a)).resolves.toEqual({ contents: 'a' });
+    await expect(hover(a)).resolves.toEqual({ contents: 'a' });
+    expect(await synced()).toEqual(['didOpen b.ts 1', 'didOpen a.ts 1', 'didClose b.ts']);
+    expect(warn.mock.calls).toEqual([['LSP open document sync failed', { code }]]);
   });
 
   it('closes a file that grows past the size limit', async () => {

@@ -3,6 +3,7 @@ import type { BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { getSystemErrorMap } from 'node:util';
 
 import type { LiziMcpLogger } from '../../types.js';
 import { LspMcpError } from '../errors.js';
@@ -100,6 +101,10 @@ interface OpenDocument extends SourceState {
 }
 
 const RECENT_CHANGE_MS = 2_000;
+const SAFE_SOURCE_ERROR_CODES = new Set([
+  'FILE_TOO_LARGE',
+  ...Array.from(getSystemErrorMap().values(), ([code]) => code),
+]);
 
 export class LspServerProcess {
   private readonly rpc: LspJsonRpcClient;
@@ -200,7 +205,15 @@ export class LspServerProcess {
     for (const [index, [uri, document]] of documents.entries()) {
       if (document.signature && document.signature === signatures[index]) continue;
 
-      const source = await readSource(document.file).catch(() => null);
+      const source = await readSource(document.file).catch((error: unknown) => {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+          this.opts.logger.warn('LSP open document sync failed', {
+            code: code && SAFE_SOURCE_ERROR_CODES.has(code) ? code : 'INTERNAL',
+          });
+        }
+        return null;
+      });
       if (!source) {
         this.rpc.notify('textDocument/didClose', { textDocument: { uri } });
         this.documents.delete(uri);
