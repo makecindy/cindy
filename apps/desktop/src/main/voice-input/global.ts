@@ -1915,13 +1915,13 @@ function handleGlobalVoiceInputShortcut(phase?: Extract<GlobalVoiceInputShortcut
 
   if (sendShortcutToActiveInlineVoiceInput(phase)) return;
 
-  void prewarmVoiceInputProvider({ pressTriggered: true });
-
   const focusedWindow = BrowserWindow.getFocusedWindow();
   if (focusedWindow) {
     sendShortcutToFocusedWindowOrFallback(focusedWindow, invokedAt, phase);
     return;
   }
+
+  void prewarmVoiceInputProvider({ pressTriggered: true });
 
   if (phase === 'start') {
     pendingModifierOverlaySuppressNextTap = true;
@@ -2007,6 +2007,7 @@ function sendShortcutToFocusedWindowOrFallback(
       pendingModifierOverlaySuppressNextTap = !pending.modifierTapQueued && !pending.modifierEndQueued;
     }
     pendingFocusedWindowShortcutClaim = null;
+    void prewarmVoiceInputProvider({ pressTriggered: true });
     void showOverlayWindow(invokedAt);
   }, FOCUSED_WINDOW_SHORTCUT_CLAIM_TIMEOUT_MS);
   pendingFocusedWindowShortcutClaim = {

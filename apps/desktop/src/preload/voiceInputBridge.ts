@@ -184,6 +184,7 @@ export function createVoiceInputBridge() {
       refinementEnabled?: boolean;
     }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:prewarm', payload),
     prewarmOnPress: (payload?: {
+      contextHotwords?: string[];
       sourceLanguage?: string;
       refinementEnabled?: boolean;
     }): Promise<{ ok: true }> => ipcRenderer.invoke('voice-input:press-prewarm', payload),
@@ -239,6 +240,7 @@ export function createVoiceInputBridge() {
       recordingId?: string;
       sourceLanguage?: string;
       refinementEnabled?: boolean;
+      contextHotwords?: string[];
       refinementCacheScope?: string;
       refinementContext?: {
         uiLanguage?: string;

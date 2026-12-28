@@ -6,6 +6,7 @@ export type AsrDictionaryHintEntry = {
 };
 
 export type AsrRecognitionHintsInput = {
+  contextHotwords?: readonly string[];
   dictionaryEntries?: readonly AsrDictionaryHintEntry[];
   recentHistory?: readonly string[];
   recentHistoryOrder?: 'oldest-first' | 'newest-first';
@@ -38,7 +39,7 @@ const ELEVENLABS_MAX_KEYTERMS_TOTAL_CHARS = 800;
 const ELEVENLABS_MAX_SINGLE_KEYTERM_CHARS = 50;
 
 export function buildAsrRecognitionHints(input: AsrRecognitionHintsInput): AsrRecognitionHints {
-  const hotwords = selectPriorityHotwords(input.dictionaryEntries ?? []);
+  const hotwords = selectPriorityHotwords(input.dictionaryEntries ?? [], input.contextHotwords);
   const rawHistory = input.recentHistory ?? [];
   const orderedHistory = input.recentHistoryOrder === 'newest-first'
     ? [...rawHistory]
@@ -192,7 +193,10 @@ export function buildElevenLabsScribeKeyterms(
   return keyterms;
 }
 
-function selectPriorityHotwords(entries: readonly AsrDictionaryHintEntry[]): string[] {
+function selectPriorityHotwords(
+  entries: readonly AsrDictionaryHintEntry[],
+  contextHotwords: readonly string[] = [],
+): string[] {
   const ranked = [...entries].sort((a, b) => {
     const aManual = a.source === 'automatic' ? 0 : 1;
     const bManual = b.source === 'automatic' ? 0 : 1;
@@ -202,6 +206,7 @@ function selectPriorityHotwords(entries: readonly AsrDictionaryHintEntry[]): str
     return normalizeNonNegative(b.updatedAt) - normalizeNonNegative(a.updatedAt);
   });
 
+  ranked.unshift(...contextHotwords.slice(0, MAX_HOTWORDS_IN_HINTS).map(text => ({ text })));
   const seen = new Set<string>();
   const hotwords: string[] = [];
   for (const entry of ranked) {
