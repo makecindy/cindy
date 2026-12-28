@@ -5572,6 +5572,7 @@ let piIdleReleaseWatcher: PiIdleReleaseWatcher | null = null;
 let claudeIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
 let codexIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
 let pluginEngineIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
+let agentPrewarmerHolder: ReturnType<typeof createAgentPrewarmer> | null = null;
 
 export function tryGetOrcaCollabService(): OrcaCollabService | null {
   return orcaCollabServiceHolder;
@@ -5602,6 +5603,7 @@ function createBridgeWorkerLabel(task: string): string {
 }
 
 export function stopOrcaIdleWatcher(): void {
+  agentPrewarmerHolder?.reset();
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = null;
   codexIdleReleaseWatcher?.stop();
@@ -5611,6 +5613,10 @@ export function stopOrcaIdleWatcher(): void {
   configureTaskArchiveRuntime(null);
   idleReleaseWatcher?.stop();
   idleReleaseWatcher = null;
+}
+
+export function resetAgentPrewarmerForOwnerBoundary(): void {
+  agentPrewarmerHolder?.reset();
 }
 
 export function stopPiIdleReleaseWatcher(): void {
@@ -8306,6 +8312,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
 });
 
 export function releaseSessionBindingsForOwnerBoundary(): void {
+  agentPrewarmerHolder?.reset();
   sessionBindings.releaseForOwnerBoundary();
   clearAutoResumeTurnEndHolds();
   clearSilentContinuationMarkers();
@@ -8480,6 +8487,7 @@ const interruptProductTurn = createProductTurnFailureFinalizer({
 });
 
 function cleanupClosedSessionRuntime(session: WiredSession): void {
+  agentPrewarmerHolder?.forget(session.id);
   pendingCredentialSwitchHolder?.onSessionClosed(session.id);
   deferredCodexRestartHolder?.onSessionSettled();
   gatewayCodexRestartHolder?.onSessionSettled();
@@ -25273,6 +25281,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const agentPrewarmer = createAgentPrewarmer({
     start: (sessionId, createOpts) => withSendToSessionLock(sessionId, async () => {
+      if (isAppSessionBoundaryPending()) return false;
+      const ownerScope = captureDataOwnerBroadcastScope();
       if (hasLocalAgentVisibleRuntime(sessionId)) return false;
       if (maker.getSession(sessionId)) return false;
       if (agentSwitchPending.get(sessionId) || cindyMakeManager.isTaskPreparing(sessionId)) return false;
@@ -25289,14 +25299,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return false;
       if (!isAgentPrewarmEligible(row)) return false;
       const co = buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await reconcileCreateOptsAgainstDb(sessionId, co);
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return false;
       if (co.remoteHostId || co.agentDeviceId) return false;
       return prewarmSessionRuntime(sessionId, co);
     }),
-    isLive: (sessionId) => maker.getSession(sessionId) !== undefined,
+    isLive: (sessionId) => !isAppSessionBoundaryPending() && maker.getSession(sessionId) !== undefined,
     closeIfUnused: (sessionId, stillUnused) => withSendToSessionLock(sessionId, async () => {
+      if (isAppSessionBoundaryPending()) return;
       if (!stillUnused()) return;
       if (agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId)) return;
       const live = maker.getSession(sessionId);
@@ -25311,6 +25324,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
     log,
   });
+  agentPrewarmerHolder = agentPrewarmer;
 
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
