@@ -360,8 +360,9 @@ describe('shadowAliases', () => {
     workspace.setVirtualRoot(mirrorRoot, [previousMirrorRoot]);
 
     const expectedHomeSkill = path.posix.join(mirrorRoot, 'home', 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md');
+    const skillTextPath = skillPath.replace(/\\/g, '/');
     expect(workspace.toAgentPath(skillPath)).toBe(expectedHomeSkill);
-    expect(workspace.mapTextForAgent(`Read ${skillPath}`)).toBe(`Read ${expectedHomeSkill}`);
+    expect(workspace.mapTextForAgent(`Read ${skillTextPath}`)).toBe(`Read ${expectedHomeSkill}`);
     expect(workspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
 
     const legacyAncestorSkill = path.posix.join(
