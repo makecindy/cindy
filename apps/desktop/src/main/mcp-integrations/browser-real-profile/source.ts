@@ -218,6 +218,78 @@ export function executableCandidates(
   }
 }
 
+function topLevelEntries(block: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  let depth = 0;
+  let quoted = false;
+  let token = '';
+  const flush = () => {
+    const eq = token.indexOf('=');
+    if (eq > 0) {
+      const key = token.slice(0, eq).trim().toLowerCase();
+      let value = token.slice(eq + 1).trim();
+      if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+      entries[key] = value;
+    }
+    token = '';
+  };
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i];
+    if (quoted) {
+      if (depth === 1) token += ch;
+      if (ch === '"' && block[i - 1] !== '\\') quoted = false;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      if (depth === 1) token += ch;
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      if (depth > 1) token = '';
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      continue;
+    }
+    if (depth !== 1) continue;
+    if (ch === ';') {
+      flush();
+      continue;
+    }
+    token += ch;
+  }
+  return entries;
+}
+
+function launchServicesHandlers(text: string): Record<string, string>[] {
+  const handlers: Record<string, string>[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i - 1] !== '\\') quoted = false;
+      continue;
+    }
+    if (ch === '"') {
+      quoted = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) handlers.push(topLevelEntries(text.slice(start, i + 1)));
+    }
+  }
+  return handlers;
+}
+
 export function parseDefaultHandler(
   platform: NodeJS.Platform,
   raw: string | null | undefined,
@@ -227,13 +299,12 @@ export function parseDefaultHandler(
   if (!text) return null;
 
   if (platform === 'darwin') {
-    const blocks = [...text.matchAll(/\{[\s\S]*?\}/g)].map((m) => m[0]);
     let last: DefaultBrowserKind = null;
-    for (const block of blocks) {
-      if (!/LSHandlerURLScheme\s*=\s*"?https"?/i.test(block)) continue;
-      const idMatch = block.match(/LSHandlerRoleAll\s*=\s*"?([^";\s]+)"?/i);
-      if (!idMatch) continue;
-      last = mapBundleId(idMatch[1]);
+    for (const handler of launchServicesHandlers(text)) {
+      if (!/^https$/i.test(handler.lshandlerurlscheme ?? '')) continue;
+      const id = handler.lshandlerroleall;
+      if (!id) continue;
+      last = mapBundleId(id);
     }
     if (last) return last;
     return mapBundleId(text);
