@@ -28,6 +28,12 @@ const REMOTE_REAP_STALE_TICKS = 10;
 const REMOTE_SOCK_WAIT_TICKS = 100;
 const REMOTE_STARTING_WAIT_TICKS = 30;
 
+export interface EnsureCcDaemonTimingOptions {
+  sockWaitTicks?: number;
+  startingWaitTicks?: number;
+  readyTimeoutMs?: number;
+}
+
 const ccDaemonEnsureInFlight = new Map<string, Promise<void>>();
 
 export function ensureCcDaemon(
@@ -36,13 +42,14 @@ export function ensureCcDaemon(
     info(message: string, fields: Record<string, unknown>): void;
     debug(message: string, fields: Record<string, unknown>): void;
   },
+  timing?: EnsureCcDaemonTimingOptions,
 ): Promise<void> {
   const hostId = host.id;
   const inFlight = ccDaemonEnsureInFlight.get(hostId);
   if (inFlight) {
     return inFlight;
   }
-  const promise = ensureCcDaemonInner(host, log).finally(() => {
+  const promise = ensureCcDaemonInner(host, log, timing).finally(() => {
     if (ccDaemonEnsureInFlight.get(hostId) === promise) {
       ccDaemonEnsureInFlight.delete(hostId);
     }
@@ -60,7 +67,9 @@ function buildProbeScript(): string {
   ].join('\n');
 }
 
-function buildLockedSpawnScript(): string {
+function buildLockedSpawnScript(timing?: EnsureCcDaemonTimingOptions): string {
+  const sockWaitTicks = Math.max(1, Math.trunc(timing?.sockWaitTicks ?? REMOTE_SOCK_WAIT_TICKS));
+  const startingWaitTicks = Math.max(1, Math.trunc(timing?.startingWaitTicks ?? REMOTE_STARTING_WAIT_TICKS));
   return `
 set -e
 mkdir -p "${REMOTE_DIR}" && chmod 700 "${REMOTE_DIR}"
@@ -201,7 +210,7 @@ fi
 
 if is_daemon_pid_alive; then
   START_WAIT_I=0
-  while [ "$START_WAIT_I" -lt ${REMOTE_STARTING_WAIT_TICKS} ]; do
+  while [ "$START_WAIT_I" -lt ${startingWaitTicks} ]; do
     if is_daemon_running; then
       echo "ALREADY_RUNNING"
       exit 0
@@ -212,6 +221,14 @@ if is_daemon_pid_alive; then
     START_WAIT_I=$((START_WAIT_I + 1))
     sleep 0.1
   done
+  if is_daemon_running; then
+    echo "ALREADY_RUNNING"
+    exit 0
+  fi
+  if is_daemon_pid_alive; then
+    echo "SPAWNED_WAITING"
+    exit 0
+  fi
 fi
 
 rm -f "${REMOTE_SOCK}"
@@ -227,7 +244,7 @@ printf '%s\n' "$DAEMON_PID" > "$TMP_PID"
 mv -f "$TMP_PID" "${REMOTE_PID}"
 
 WAIT_I=0
-while [ "$WAIT_I" -lt ${REMOTE_SOCK_WAIT_TICKS} ]; do
+while [ "$WAIT_I" -lt ${sockWaitTicks} ]; do
   if [ -S "${REMOTE_SOCK}" ] && kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo "STARTED"
     exit 0
@@ -249,7 +266,9 @@ async function ensureCcDaemonInner(
     info(message: string, fields: Record<string, unknown>): void;
     debug(message: string, fields: Record<string, unknown>): void;
   },
+  timing?: EnsureCcDaemonTimingOptions,
 ): Promise<void> {
+  const readyTimeoutMs = timing?.readyTimeoutMs ?? DAEMON_READY_TIMEOUT_MS;
   const probe = await host.exec(`bash -c ${shellQuote(buildProbeScript())}`, {
     timeoutMs: 5_000,
     label: 'cc-mgr-probe',
@@ -262,7 +281,7 @@ async function ensureCcDaemonInner(
   log.info('cc-mgr daemon not running, spawning', { hostId: host.id });
 
   const spawnStart = Date.now();
-  const spawnScript = buildLockedSpawnScript();
+  const spawnScript = buildLockedSpawnScript(timing);
   try {
     const spawnResult = await host.exec(`bash -c ${shellQuote(spawnScript)}`, {
       timeoutMs: DAEMON_SPAWN_SSH_TIMEOUT_MS,
@@ -295,7 +314,7 @@ async function ensureCcDaemonInner(
   }
 
   const waitStart = Date.now();
-  while (Date.now() - waitStart < DAEMON_READY_TIMEOUT_MS) {
+  while (Date.now() - waitStart < readyTimeoutMs) {
     const check = await host.exec(
       `bash -c '[ -S "${REMOTE_SOCK}" ] && echo READY || echo WAITING'`,
       { timeoutMs: 3_000, label: 'cc-mgr-sock-check' },
@@ -317,6 +336,6 @@ async function ensureCcDaemonInner(
     })
     .catch(() => ({ stdout: '(log tail failed)', stderr: '', exitCode: 1, signal: null }));
   throw new Error(
-    `cc-mgr daemon did not become ready in ${DAEMON_READY_TIMEOUT_MS}ms; log tail:\n${logTail.stdout.trim().slice(0, 800)}`,
+    `cc-mgr daemon did not become ready in ${readyTimeoutMs}ms; log tail:\n${logTail.stdout.trim().slice(0, 800)}`,
   );
 }

@@ -242,7 +242,12 @@ describe.skipIf(process.platform === 'win32')('ensureCcDaemon remote lock and re
     const ccMgrDir = path.join(home, '.xdt-server', 'v1', 'cc-manager');
     await fs.mkdir(nodeBinDir, { recursive: true });
     await fs.mkdir(ccMgrDir, { recursive: true });
-    await fs.symlink(process.execPath, path.join(nodeBinDir, 'node'));
+    const nodeShimPath = path.join(nodeBinDir, 'node');
+    await fs.writeFile(
+      nodeShimPath,
+      `#!/bin/sh\nexec '${process.execPath.replace(/'/g, `'\\''`)}' "$@"\n`,
+      { encoding: 'utf8', mode: 0o755 },
+    );
     await fs.writeFile(path.join(ccMgrDir, 'cc-mgr.mjs'), buildFakeDaemonBundleSource(), 'utf8');
     return {
       home,
@@ -302,6 +307,48 @@ describe.skipIf(process.platform === 'win32')('ensureCcDaemon remote lock and re
       ensureCcDaemon(clientA, log),
       ensureCcDaemon(clientB, log),
     ]);
+
+    const spawnedPids = await readSpawnedPids(remote.historyPath);
+    expect(spawnedPids).toHaveLength(1);
+
+    const recordedPid = Number((await fs.readFile(remote.pidPath, 'utf8')).trim());
+    expect(recordedPid).toBe(spawnedPids[0]);
+
+    const ownerPid = await probeSocketOwnerPid(remote.sockPath);
+    expect(ownerPid).toBe(spawnedPids[0]);
+
+    await expect(fs.stat(remote.lockDir)).rejects.toThrow();
+  });
+
+  it('does not spawn a second daemon when a slow-starting daemon outlasts the first socket wait window', async () => {
+    const remote = await setupRemoteHome();
+    let releaseClientB!: () => void;
+    const clientBGate = new Promise<void>((resolve) => {
+      releaseClientB = resolve;
+    });
+
+    const baseClientA = makeBashHost('remote-slow-client-a', remote.home, {
+      FAKE_DAEMON_LISTEN_DELAY_MS: '1200',
+    });
+    const clientA: Pick<RemoteHost, 'id' | 'exec'> = {
+      id: baseClientA.id,
+      exec: async (command, opts) => {
+        const res = await baseClientA.exec(command, opts);
+        if (opts?.label === 'cc-mgr-spawn') {
+          releaseClientB();
+        }
+        return res;
+      },
+    };
+    const clientB = makeBashHost('remote-slow-client-b', remote.home, {
+      FAKE_DAEMON_LISTEN_DELAY_MS: '1200',
+    });
+
+    const timing = { sockWaitTicks: 3, startingWaitTicks: 2, readyTimeoutMs: 5_000 };
+    const log = makeLogger();
+    const pA = ensureCcDaemon(clientA, log, timing);
+    const pB = clientBGate.then(() => ensureCcDaemon(clientB, log, timing));
+    await Promise.all([pA, pB]);
 
     const spawnedPids = await readSpawnedPids(remote.historyPath);
     expect(spawnedPids).toHaveLength(1);

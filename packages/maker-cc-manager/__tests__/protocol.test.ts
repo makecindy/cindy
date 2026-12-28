@@ -23,8 +23,8 @@ describe('protocol constants', () => {
     expect(PROTOCOL_VERSION).toBe(5);
   });
 
-  it('bumps the daemon bundle for the SDK environment migration without changing v5', () => {
-    expect(CC_MGR_BUNDLE_VERSION).toBe('0.0.12');
+  it('bumps the daemon bundle for the live unix socket guard without changing v5', () => {
+    expect(CC_MGR_BUNDLE_VERSION).toBe('0.0.13');
   });
 
   it('METHODS has expected method names', () => {
