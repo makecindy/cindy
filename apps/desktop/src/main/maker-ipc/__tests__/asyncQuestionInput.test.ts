@@ -15,7 +15,7 @@ import {
 import { queuedDeviceInputOrigin, stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import type { SendOrigin } from '@cindy/maker-core';
-import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from '../asyncQuestionInput';
 import { expect, it, vi } from 'vitest';
 import {
   ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
@@ -49,7 +49,7 @@ function harness() {
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
     noteAsyncQuestionReplyClientId, noteUserAnswer,
   });
-  return { coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
+  return { session, coordinator, build, noteAsyncQuestionReplyClientId, noteUserAnswer, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
 
@@ -67,6 +67,18 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
   expect(h.noteUserAnswer).toHaveBeenCalledWith('task', expect.stringMatching(/^question-reply:answered:q1:/));
+});
+
+it('still tracks an answer given in the desktop window to a card asked from an IM turn', async () => {
+  const h = harness();
+  const imOrigin: SendOrigin = { kind: 'user', surface: 'im' };
+  Object.assign(h.session, { submitAsyncQuestionAnswer: () => h.run('Answer', imOrigin) });
+  await submitIpcQuestionAnswer(h.session as never, 'q1', { kind: 'ask_user_question', answers: { 'Q?': 'Answer' } } as never, true);
+  expect(h.noteUserAnswer).toHaveBeenCalledTimes(1);
+  const untrusted = harness();
+  Object.assign(untrusted.session, { submitAsyncQuestionAnswer: () => untrusted.run('Answer', imOrigin) });
+  await submitIpcQuestionAnswer(untrusted.session as never, 'q1', { kind: 'ask_user_question', answers: { 'Q?': 'Answer' } } as never, false);
+  expect(untrusted.noteUserAnswer).not.toHaveBeenCalled();
 });
 
 it('tracks the owner\'s answer for its task before delivery, and never a guest IM answer', async () => {

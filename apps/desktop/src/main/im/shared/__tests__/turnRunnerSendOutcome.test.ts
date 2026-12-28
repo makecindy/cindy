@@ -223,6 +223,7 @@ vi.mock('../fbotTitle', () => ({
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import { isOwnerChannelQuestionAnswer } from '../../../maker-ipc/telegramQuestionReply';
+import { createAsyncQuestionInputDispatcher } from '../../../maker-ipc/asyncQuestionInput';
 import * as control from '../../../maker-ipc/register';
 import { getMaker } from '../../../maker-host';
 import { readXdGatewayApiKey } from '../apiKey';
@@ -1387,6 +1388,42 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     expect(isOwnerChannelQuestionAnswer(origin)).toBe(owner);
     h.emit({ type: 'done', data: {} });
     await flushMicrotasks();
+  });
+
+  async function answerCountsAsOwner(origin: unknown): Promise<boolean> {
+    const questionSession = { id: 'task', getTurnGeneration: () => 1, getCurrentTurnOrigin: () => null };
+    const noteUserAnswer = vi.fn();
+    const answer = createAsyncQuestionInputDispatcher({
+      maker: { getSessionMeta: async () => ({}), getSession: () => questionSession } as never,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, isExecutionPaused: () => false, getProjection: () => ({ queuePaused: false }),
+        getGeneration: () => 1, getInputAbortSignal: () => new AbortController().signal, isPausedForUncertainDelivery: () => false,
+        steerControlInput: async () => 'queued', enqueue: vi.fn(), resume: vi.fn(),
+      } as never,
+      buildSessionControlInputItem: (async (params: { message: string }) => ({ ...params, text: params.message })) as never,
+      noteAsyncQuestionReplyClientId: vi.fn(), noteUserAnswer,
+    });
+    await answer(questionSession as never, 'Answer', new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin as never);
+    return noteUserAnswer.mock.calls.length > 0;
+  }
+
+  it.each(['discord', 'dingtalk', 'wecom', 'feishu', 'imessage', 'telegram'].flatMap(channel => [
+    [channel, 'group', false],
+    [channel, 'direct', true],
+  ] as const))('counts a %s %s question answer as the owner\'s only in a private chat', async (channel, chatKind, owner) => {
+    runner = createTurnRunner({ ...fakeAdapter, channel: channel as never }, fakeRepo, fakeCards);
+    const h = setupSession(async () => ({ accepted: true }));
+    const scope = { channel, botId: 'bot', laneUserId: 'lane', chatId: 'chat', chatKind, requesterIsOwner: true, companion: true } as unknown as ChannelToolScope;
+
+    await runDefaultTurn(vi.fn(), { channelToolScope: scope });
+
+    expect(await answerCountsAsOwner(h.send.mock.calls.at(-1)?.[1]?.origin)).toBe(owner);
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it('does not count an IM question answer whose origin carries no owner mark', async () => {
+    expect(await answerCountsAsOwner({ kind: 'user', surface: 'im' })).toBe(false);
   });
 
   it('uses the adapter service identity for both early persistence and accepted enrichment', async () => {

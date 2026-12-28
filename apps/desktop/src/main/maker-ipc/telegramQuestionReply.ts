@@ -60,6 +60,10 @@ export function channelQuestionAnswerOrigin(source: SendOrigin, activate: Questi
   return answerOrigin;
 }
 
+const ownerDirectImOrigins = new WeakSet<SendOrigin>();
+export function ownerDirectImOrigin<T extends SendOrigin>(origin: T): T { ownerDirectImOrigins.add(origin); return origin; }
+export function isOwnerDirectImOrigin(origin: SendOrigin | null | undefined): boolean { return !!origin && ownerDirectImOrigins.has(origin); }
+
 export function isOwnerChannelQuestionAnswer(origin: SendOrigin | null | undefined): boolean {
   const route = origin ? routes.get(origin) : undefined;
   return route?.kind === 'telegram' ? route.guest !== true && route.group !== true : route?.owner === true;
