@@ -275,3 +275,21 @@ it('shows unreadable-header guidance, preserves unreadable headers when left bla
     false,
   );
 });
+
+it('sends explicit headersUnreadable: false when clearing previously readable headers', async () => {
+  const onSaved = vi.fn();
+  render(<McpServerDialog initial={initial} onSaved={onSaved} onClose={vi.fn()} />);
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerNamePlaceholder'), {
+    target: { value: '' },
+  });
+  fireEvent.change(screen.getByPlaceholderText('settings.mcp.fields.headerValuePlaceholder'), {
+    target: { value: '' },
+  });
+  fireEvent.click(save());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledWith('custom_original'));
+  expect(api.update).toHaveBeenLastCalledWith(
+    { ...initial, headers: {}, headersUnreadable: false },
+    '',
+    false,
+  );
+});

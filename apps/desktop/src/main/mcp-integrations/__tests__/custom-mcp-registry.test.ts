@@ -378,6 +378,49 @@ describe('refreshCustomMcpProviders', () => {
     await ensureCustomMcpProvidersReady();
     expect(storeMock.listCustomMcpServers).toHaveBeenCalledTimes(3);
   });
+
+  it('preserves healthy CustomMcpProvider instances and app-server configs across unreadable-header readiness retries', async () => {
+    const clearAppServerConfigs = vi.fn();
+    const registerAppServer = vi.fn();
+    const resetAppServers = vi.fn();
+    const healthy = { ...config('healthy_one'), headers: { 'X-Tenant': 'acme' } };
+    const unreadable = { ...config('stuck_one'), headersUnreadable: true };
+    const recovered = { ...config('stuck_one'), headers: { Authorization: 'Bearer invalid-recovered' } };
+    const listCustomMcpServers = vi.fn<() => Promise<CustomMcpConfig[]>>()
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, unreadable])
+      .mockResolvedValueOnce([healthy, recovered])
+      .mockResolvedValueOnce([healthy, recovered]);
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer,
+      resetAppServers,
+      clearAppServerConfigs,
+    });
+    const arr: McpProvider[] = [builtin('cindy_browser')];
+    registry.registerCustomMcpArrays(arr);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+    const initialHealthyInstance = arr[1];
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(1);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one']);
+    expect(arr[1]).toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(1);
+
+    await registry.ensureCustomMcpProvidersReady();
+    expect(arr.map((p) => p.name)).toEqual(['cindy_browser', 'healthy_one', 'stuck_one']);
+    expect(arr[1]).toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(2);
+
+    await registry.refreshCustomMcpProviders();
+    expect(arr[1]).not.toBe(initialHealthyInstance);
+    expect(clearAppServerConfigs).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('getBuiltinMcpServerNames', () => {

@@ -224,7 +224,11 @@ export async function listMcpManagement(caller: ManagementCaller): Promise<Manag
           await check(execution);
           const headers = { ...server.headers };
           delete headers[values.headerName!];
-          await invoke('maker:mcp:custom:update', [{ ...server, headers }], execution);
+          await invoke(
+            'maker:mcp:custom:update',
+            [{ ...server, headers, ...(Object.keys(headers).length === 0 ? { headersUnreadable: false } : {}) }],
+            execution,
+          );
         },
       });
     if (hadToken)

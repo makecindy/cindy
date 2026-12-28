@@ -536,3 +536,25 @@ describe('stored MCP credentials versus transfer bounds', () => {
     expect(parsed.builtinKeys).toEqual([{ id: 'brave', value: 'fake-brave' }]);
   });
 });
+
+describe('explicit clear of readable headers under storage outage', () => {
+  it('clears stored ciphertext when headersUnreadable is explicitly false even after encryption becomes unavailable', async () => {
+    mountDb();
+    const secretHeaders = { Authorization: 'Bearer invalid-clear-me' };
+    await createCustomMcpServer({ ...valid, headers: secretHeaders });
+    vi.mocked(safeStorage.isEncryptionAvailable).mockReturnValue(false);
+
+    const updated = await updateCustomMcpServer(valid.id, {
+      ...valid,
+      headers: {},
+      headersUnreadable: false,
+    });
+    expect(updated).toEqual({ ...valid, headers: {} });
+    expect(raw!.prepare('SELECT headers FROM custom_mcp_servers WHERE id = ?').get(valid.id)).toEqual({
+      headers: '{}',
+    });
+
+    vi.mocked(safeStorage.isEncryptionAvailable).mockReturnValue(true);
+    expect((await listCustomMcpServers())[0].headers).toEqual({});
+  });
+});

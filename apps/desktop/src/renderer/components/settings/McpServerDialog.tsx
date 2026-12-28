@@ -138,6 +138,11 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       editing && initial ? initial.id : uniqueId(trimmedName, new Set(existingIds ?? []));
     const keepUnreadableHeaders =
       editing && initial?.headersUnreadable === true && Object.keys(headerMap).length === 0;
+    const clearReadableHeaders =
+      editing &&
+      initial?.headersUnreadable !== true &&
+      Object.keys(initial?.headers ?? {}).length > 0 &&
+      Object.keys(headerMap).length === 0;
     const config: CustomMcpConfig = {
       id: configId,
       name: trimmedName,
@@ -145,6 +150,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
       url: trimmedUrl,
       headers: headerMap,
       ...(keepUnreadableHeaders ? { headersUnreadable: true } : {}),
+      ...(clearReadableHeaders ? { headersUnreadable: false } : {}),
     };
     savingRef.current = true;
     setSaving(true);
