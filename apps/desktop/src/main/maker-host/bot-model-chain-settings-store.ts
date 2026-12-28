@@ -2,7 +2,7 @@ import { app } from 'electron';
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { getMakerIfReady } from './index.js';
-import { getDesktopProviderService } from './createDesktopProviderService.js';
+import { readDesktopProviders } from './readDesktopProviders.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from './model-visibility-mirror.js';
 import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../model-groups/store.js';
 import { isExpandedModelGroupId, modelGroupsConfigForRemote, type ModelGroupsConfig } from '../../shared/modelGroups.js';
@@ -12,7 +12,7 @@ export { inspectBotModelChainSettings, readExplicitBotModelChain, type BotModelC
 
 const store = createBotModelChainStore({
   legacyUserDataDir: () => app.getPath('userData'),
-  readProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
+  readProviders: () => readDesktopProviders(),
   availableAgents: () => new Set((getMakerIfReady()?.listAvailableAgents() ?? [])
     .map(agent => agent === 'claude-code' ? 'cc' : agent)),
   waitForModelVisibility: () => waitForModelVisibilityMirror(),

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { readDesktopProviders } from '../readDesktopProviders.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -259,6 +260,18 @@ describe('native provider connection claim on read', () => {
     expect(h.readClaudeStatus).toHaveBeenCalledTimes(1);
     expect(h.readNativeLogin).not.toHaveBeenCalled();
   });
+  it.each(['implicit provider', 'default chain'])('reads the %s without claiming a legacy CLI login', async (pathway) => {
+    h.legacyCloudOwner = true;
+    const providers = await readDesktopProviders(pathway === 'implicit provider' ? BUNDLED_CATALOG : undefined);
+    expect(providers.some(provider => provider.id === 'anthropic')).toBe(true);
+    expect(isNativeProviderAuthBound('anthropic')).toBe(false);
+    expect(isNativeProviderAuthBound('xai')).toBe(false);
+    expect(fs.existsSync(path.join(h.userDataDir, 'native-provider-auth.json'))).toBe(false);
+    getDesktopProviderService();
+    expect(isNativeProviderAuthBound('anthropic')).toBe(true);
+    expect(isNativeProviderAuthBound('xai')).toBe(true);
+  });
+
   it('read-only service acquisition skips legacy migration even for eligible cloud owners', async () => {
     h.legacyCloudOwner = true;
     await listProviders(false);

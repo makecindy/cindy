@@ -1800,6 +1800,7 @@ import {
   refreshPiGoogleAiUltraModels,
   syncLocalCatalogOverridesIntoActiveCatalog,
 } from '../maker-host/createDesktopProviderService.js';
+import { readDesktopProviders } from '../maker-host/readDesktopProviders.js';
 import {
   deviceAvailableModels,
   visibleDiscoveryProviders,
@@ -11478,10 +11479,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const { provider } = await readRemoteProviderRoute({ agentDeviceId, agentKind, model, providerId: null });
       return provider.id;
     }
-    const providers = await getDesktopProviderService().listProviders({
-      allowSideEffects: false,
-      catalog: getActiveCatalog(),
-    });
+    const providers = await readDesktopProviders(getActiveCatalog());
     return effectiveSourceIdForModel(providers, null, model, agentKind);
   }
 
