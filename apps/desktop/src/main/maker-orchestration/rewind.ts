@@ -100,6 +100,11 @@ export function isMainThreadUserRow(row: { agentMeta: string | null }): boolean 
   return !(meta && hasSubagentParent({ agentMeta: meta }));
 }
 
+export function hasLinkedPiUserEntry(row: { agentMeta: string | null }): boolean {
+  const meta = parseAgentMetaRecord(row.agentMeta);
+  return typeof meta?.piEntryId === 'string' && meta.piEntryId.length > 0;
+}
+
 export function isNativeTurnOutputRow(
   row: { role: string; content: string; agentMeta: string | null },
   liveSdkSessionId?: string,
@@ -137,6 +142,7 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
   sessionId: string,
   target: { createdAt: number; rowid: number },
   boundaryRole: SQL | undefined,
+  agentKind: 'codex' | 'pi',
   liveSdkSessionId: string | undefined,
 ): Promise<boolean> {
   const db = getDbClient().drizzle;
@@ -211,6 +217,14 @@ async function rewindsFirstVisibleUserAfterNativeBoundary(
         agentMeta: row.agentMeta,
       }),
     )
+  ) {
+    return false;
+  }
+
+  if (
+    agentKind === 'pi' &&
+    latestBoundary.consumed === 1 &&
+    usersAfterBoundary.some((row) => isMainThreadUserRow(row) && hasLinkedPiUserEntry(row))
   ) {
     return false;
   }
@@ -539,6 +553,7 @@ export async function loadRewindContext(
       sessionId,
       target,
       boundaryRole,
+      agentKind,
       activeSdkSessionId(makerSession?.sdkSessionId),
     ));
 

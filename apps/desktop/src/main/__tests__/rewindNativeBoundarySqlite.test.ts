@@ -1436,4 +1436,103 @@ describe('Codex and Pi first user turn after native boundary preserves prior his
     expect(pending).toContain('切换前主线进展');
     expect(pending).not.toContain('切换后主线首条消息');
   });
+
+  it.each(['agent_switch', 'context_rebuild'] as const)(
+    'pi: keeps native rollback when a linked piEntryId hidden turn after %s emitted no output',
+    async (boundary) => {
+      fakeSession.agentKind = 'pi';
+      insertSession({ agentKind: 'pi' });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '边界前历史对话' }) });
+      insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('边界前历史回复') });
+      insertMessage(
+        boundary === 'agent_switch'
+          ? {
+              id: 'boundary-1',
+              role: 'agent_switch',
+              createdAt: 3000,
+              content: JSON.stringify({
+                fromAgentKind: 'cc',
+                toAgentKind: 'pi',
+                fromSdkSessionId: 'cc-old',
+                handoff: 'switch handoff',
+                consumed: true,
+              }),
+            }
+          : {
+              id: 'boundary-1',
+              role: 'context_rebuild',
+              createdAt: 3000,
+              rewindAt: 3000,
+              content: JSON.stringify({
+                reason: 'context-overflow',
+                handoff: 'overflow handoff',
+                consumed: true,
+              }),
+            },
+      );
+      insertMessage({
+        id: 'hidden-pi-accepted',
+        role: 'user',
+        createdAt: 3500,
+        content: JSON.stringify({ text: '已进入 Pi 分支的自动重试', images: [{ path: '/tmp/pi-retry.png' }], files: [] }),
+        agentMeta: JSON.stringify({ autoResume: true, piEntryId: 'pi-entry-1' }),
+      });
+      insertMessage({
+        id: 'failed-empty-asst',
+        role: 'assistant',
+        createdAt: 3600,
+        content: '',
+        agentMeta: JSON.stringify({ failedSamplingAttempt: true }),
+      });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '后续可见消息' }) });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 6000, content: JSON.stringify('后续可见回复') });
+
+      await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      const sessionRow = await client.drizzle.select().from(sessions).get();
+      expect(sessionRow?.sdkSessionId).not.toBeNull();
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it('pi: still rebuilds when a linked piEntryId hidden turn sits after an unconsumed switch boundary', async () => {
+    fakeSession.agentKind = 'pi';
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前未交接历史' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前未交接回复') });
+    insertMessage({
+      id: 'switch-1',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({
+        fromAgentKind: 'cc',
+        toAgentKind: 'pi',
+        fromSdkSessionId: 'cc-old',
+        handoff: 'unconsumed handoff',
+        consumed: false,
+      }),
+    });
+    insertMessage({
+      id: 'hidden-pi-accepted',
+      role: 'user',
+      createdAt: 3500,
+      content: JSON.stringify({ text: '未消费交接时的隐藏行' }),
+      agentMeta: JSON.stringify({ autoResume: true, piEntryId: 'pi-entry-1' }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 5000, content: JSON.stringify({ text: '后续可见消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('切换前未交接历史');
+    expect(pending).not.toContain('后续可见消息');
+  });
 });

@@ -507,7 +507,7 @@ async function codexOrPiBoundaryFixture(
     switchContent?: Record<string, unknown>;
     rebuildContent?: Record<string, unknown>;
     replayedAssistantAfterBoundary?: boolean;
-    hiddenTurnAfterBoundary?: 'completed' | 'incomplete';
+    hiddenTurnAfterBoundary?: 'completed' | 'incomplete' | 'accepted-pi-no-output';
   },
 ) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
@@ -556,7 +556,10 @@ async function codexOrPiBoundaryFixture(
         JSON.stringify({ text: '自动重试图片消息' }),
         3300,
         null,
-        JSON.stringify({ autoResume: true }),
+        JSON.stringify({
+          autoResume: true,
+          ...(opts.hiddenTurnAfterBoundary === 'accepted-pi-no-output' ? { piEntryId: 'pi-entry-1' } : {}),
+        }),
       );
       if (opts.hiddenTurnAfterBoundary === 'completed') {
         insert.run(
@@ -830,6 +833,31 @@ for (const agentKind of ['codex', 'pi'] as const) {
     assert.equal(f.sdk(), 'source-native');
   });
 }
+
+for (const withConversation of [true, false] as const) {
+  test(`pi host rewind keeps native rollback when an accepted piEntryId hidden turn emitted no output (withConversation=${withConversation})`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, 'pi', 'agent_switch', {
+      withConversation,
+      hiddenTurnAfterBoundary: 'accepted-pi-no-output',
+    });
+    await f.run('q1');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 0);
+  });
+}
+
+test('codex host native-only rewind does not treat piEntryId on an outputless hidden turn as a retained native turn', async t => {
+  const f = await codexOrPiBoundaryFixture(t, 'codex', 'agent_switch', {
+    withConversation: false,
+    hiddenTurnAfterBoundary: 'accepted-pi-no-output',
+  });
+  await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(f.nativeCalls.length, 0);
+  assert.equal(f.sdk(), 'source-native');
+});
 
 test('claude-code rewinds a queued batch only after every message was confirmed', async t => {
   const batch = { queuedBatchHeadClientId: 'q1', origin: { kind: 'session' } };

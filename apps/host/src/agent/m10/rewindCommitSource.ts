@@ -5,6 +5,7 @@ import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import {
   buildNativeContextReset,
+  hasLinkedPiUserEntry,
   isIntactNativeRelocationBoundary,
   isMainThreadUserRow,
   isNativeTurnOutputRow,
@@ -121,7 +122,17 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
     const hasCompletedHiddenTurnAfter =
       hiddenUserIndex >= 0 &&
       afterBoundary.slice(hiddenUserIndex + 1).some(row => isNativeTurnOutputRow(row, liveSdkSessionId));
-    if (hasPriorUser && !hasVisibleUserAfter && !hasReplayedSourceTurnAfter && !hasCompletedHiddenTurnAfter) {
+    const hasAcceptedPiHiddenTurnAfter =
+      session.agentKind === 'pi' &&
+      boundary.boundaryConsumed === 1 &&
+      afterBoundary.some(row => row.role === 'user' && isMainThreadUserRow(row) && hasLinkedPiUserEntry(row));
+    if (
+      hasPriorUser &&
+      !hasVisibleUserAfter &&
+      !hasReplayedSourceTurnAfter &&
+      !hasCompletedHiddenTurnAfter &&
+      !hasAcceptedPiHiddenTurnAfter
+    ) {
       return unsupported();
     }
   }
