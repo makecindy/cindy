@@ -7176,7 +7176,8 @@ const hostStop = assembleHostStop(runStop, process, cutoverSignal);
 const stop = hostStop.stop;
 if (!shuttingDown) {
   linuxInstallWatch = startLinuxInstallWatch({
-    packaged: layout.packaged, managed: managedPhase === 'start', scriptPath: process.argv[1], onUninstall: stop, log: hostLog,
+    packaged: layout.packaged, managed: managedPhase === 'start', scriptPath: process.argv[1],
+    hasDesktopClient: () => server.hasNativeClient(), onUninstall: stop, log: hostLog,
   });
 }
 }

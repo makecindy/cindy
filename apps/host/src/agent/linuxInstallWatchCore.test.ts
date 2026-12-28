@@ -480,3 +480,103 @@ test('macOS watch never false-stops during in-app update swap, manual Finder rep
   diskMounted = true;
   assert.equal(await isLinuxInstallMissing(extTarget, extFs), true);
 });
+
+test('connected desktop pauses and resets install-watch misses on macOS and Linux, and stops once desktop disconnects', async (t) => {
+  const root = makeTempDir(t, 'install-watch-desktop-connected-');
+  const appBundle = path.join(root, 'Applications', 'Cindy.app');
+  const movedBundle = path.join(root, 'OtherFolder', 'Cindy.app');
+  const scriptPath = path.join(appBundle, 'Contents', 'Resources', 'cindy-host', 'bin', 'host.mjs');
+  writeFile(scriptPath, 'export const v = 1;\n');
+  fs.mkdirSync(path.dirname(movedBundle), { recursive: true });
+
+  let connected: boolean | undefined = false;
+  let throwCheck = false;
+  let stopped = 0;
+  let midTickConnect = false;
+  const wrappedFs: LinuxInstallWatchFs = {
+    lstat: async targetPath => {
+      if (midTickConnect) {
+        connected = true;
+        midTickConnect = false;
+      }
+      return fs.promises.lstat(targetPath);
+    },
+    stat: targetPath => fs.promises.stat(targetPath),
+    readFile: (targetPath, enc) => fs.promises.readFile(targetPath, enc),
+    rm: (targetPath, opts) => fs.promises.rm(targetPath, opts),
+    readdir: targetPath => fs.promises.readdir(targetPath),
+  };
+
+  const watcher = startLinuxInstallWatch({
+    packaged: true,
+    managed: true,
+    platform: 'darwin',
+    scriptPath,
+    intervalMs: 60_000,
+    requiredMisses: 3,
+    fs: wrappedFs,
+    hasDesktopClient: () => {
+      if (throwCheck) throw new Error('probe failed');
+      return connected;
+    },
+    onUninstall: () => { stopped++; },
+  });
+  t.after(() => watcher.dispose());
+
+  fs.renameSync(appBundle, movedBundle);
+  assert.equal(await watcher.tick(), false);
+  assert.equal(await watcher.tick(), false);
+
+  connected = true;
+  for (let i = 0; i < 5; i++) assert.equal(await watcher.tick(), false);
+  assert.equal(stopped, 0);
+
+  connected = undefined;
+  assert.equal(await watcher.tick(), false);
+  throwCheck = true;
+  assert.equal(await watcher.tick(), false);
+  throwCheck = false;
+
+  connected = false;
+  assert.equal(await watcher.tick(), false);
+  assert.equal(await watcher.tick(), false);
+  midTickConnect = true;
+  assert.equal(await watcher.tick(), false);
+  assert.equal(stopped, 0);
+
+  connected = false;
+  assert.equal(await watcher.tick(), false);
+  assert.equal(await watcher.tick(), false);
+  assert.equal(stopped, 0);
+  assert.equal(await watcher.tick(), true);
+  assert.equal(stopped, 1);
+
+  const linuxRoot = makeTempDir(t, 'linux-watch-desktop-connected-');
+  const debScript = path.join(linuxRoot, 'usr', 'lib', 'cindy', 'resources', 'cindy-host', 'bin', 'host.mjs');
+  writeFile(debScript, 'export const v = 1;\n');
+  let linuxConnected = true;
+  let linuxStopped = 0;
+  const linuxWatcher = startLinuxInstallWatch({
+    packaged: true,
+    managed: true,
+    platform: 'linux',
+    scriptPath: debScript,
+    intervalMs: 60_000,
+    requiredMisses: 3,
+    recognizeUser: () => null,
+    recognizeDeb: () => 'cindy.desktop',
+    hasDesktopClient: () => linuxConnected,
+    onUninstall: () => { linuxStopped++; },
+  });
+  t.after(() => linuxWatcher.dispose());
+
+  fs.rmSync(debScript);
+  for (let i = 0; i < 4; i++) assert.equal(await linuxWatcher.tick(), false);
+  assert.equal(linuxStopped, 0);
+
+  linuxConnected = false;
+  assert.equal(await linuxWatcher.tick(), false);
+  assert.equal(await linuxWatcher.tick(), false);
+  assert.equal(await linuxWatcher.tick(), true);
+  assert.equal(linuxStopped, 1);
+});

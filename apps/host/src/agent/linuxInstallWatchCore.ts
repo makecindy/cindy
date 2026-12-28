@@ -19,6 +19,7 @@ export type LinuxManagedInstall = Readonly<{
 export type LinuxInstallWatchOptions = {
   packaged: boolean; managed: boolean; scriptPath?: string; platform?: NodeJS.Platform; home?: string; uid?: number; env?: NodeJS.ProcessEnv; intervalMs?: number; requiredMisses?: number;
   fs?: LinuxInstallWatchFs; realpathSync?: (target: string) => string; recognizeUser?: typeof recognizeLinuxUserInstallation; recognizeDeb?: typeof recognizeLinuxDebDesktopName;
+  hasDesktopClient?: () => boolean | undefined;
   onUninstall(): void; log?: { info?(m: string, meta?: Record<string, unknown>): void; warn(m: string, meta?: Record<string, unknown>): void };
 };
 const probe = async (check: () => Promise<unknown>): Promise<'present' | 'missing' | 'error'> => {
@@ -90,14 +91,20 @@ export function startLinuxInstallWatch(opts: LinuxInstallWatchOptions) {
   const target = opts.packaged && opts.managed ? (platform === 'linux' ? resolveLinuxManagedInstall(opts.scriptPath, opts) : platform === 'darwin' ? resolveMacosManagedInstall(opts.scriptPath, opts) : null) : null;
   if (!target) return { target: null, tick: async () => false, dispose() {}, cleanupAutostartIfUninstalled: async () => false };
   const fsApi = opts.fs ?? fs.promises, uid = opts.uid ?? process.getuid?.() ?? -1, required = Math.max(2, opts.requiredMisses ?? DEFAULT_LINUX_INSTALL_WATCH_MISSES);
+  const desktopConnected = (): boolean => {
+    if (!opts.hasDesktopClient) return false;
+    try { return opts.hasDesktopClient() !== false; } catch { return true; }
+  };
   let misses = 0, disposed = false, inFlight = false, confirmed = false;
   const dispose = () => { if (!disposed) { disposed = true; clearInterval(timer); } };
   const tick = async (): Promise<boolean> => {
     if (disposed || inFlight) return false;
     inFlight = true;
     try {
+      if (desktopConnected()) { misses = 0; return false; }
       const missing = await isLinuxInstallMissing(target, fsApi);
       if (disposed) return false;
+      if (desktopConnected()) { misses = 0; return false; }
       if ((misses = missing ? misses + 1 : 0) < required) return false;
       confirmed = true; dispose(); opts.log?.info?.('Managed installation removed; stopping Host cleanly', { kind: target.kind }); opts.onUninstall(); return true;
     } finally { inFlight = false; }
