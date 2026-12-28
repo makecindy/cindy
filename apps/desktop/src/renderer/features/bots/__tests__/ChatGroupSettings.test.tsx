@@ -6,6 +6,7 @@ import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { BOT_SETTINGS_ACTION_ID } from '../../../../shared/botRemoteSettings';
+import en from '../../../i18n/locales/en/common.json';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatGroupSettings } from '../ChatGroupSettings';
 import { BotGroupAssistantDeviceCard } from '../BotGroupAssistantDeviceCard';
@@ -1141,6 +1142,60 @@ it('renders full per-group companion controls and persists prompt, read-only pro
     patch: { guestPermission: 'read-only-project' },
   }));
 });
+
+it('shows the named tools hint in the companion access editor', () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted', guestAccess: 'tools' };
+  renderAt(data, 'companion:bot');
+  expect(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) }).textContent)
+    .toContain(`${key('accessToolsHint')}:Partner`);
+});
+
+it('shows the tools disclosure before granting access from chat', async () => {
+  const data = group(true);
+  data.members[1] = { ...data.members[1]!, botId: 'unlisted' };
+  renderAt(data, 'companion:bot');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await act(async () => fireEvent.click(screen.getByRole('radio', { name: new RegExp(key('accessToolsTitle')) })));
+  expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ description: key('toolsHint') }));
+});
+
+it.each([
+  ['readOnly', 'read-only-project'],
+  ['auto', 'auto'],
+  ['sameAsOwner', 'same-as-owner'],
+] as const)('shows the guest messaging limit in %s controls and any confirmation', async (choice, permission) => {
+  renderAt(group(true), 'companion:bot');
+  const prefix = key('botControls.guestPerm');
+  const radio = await screen.findByRole('radio', { name: new RegExp(`${prefix}.${choice}Title`) });
+  expect(radio.textContent).toContain(`${prefix}.${choice}Hint:Partner`);
+  if (permission !== 'read-only-project') {
+    await waitFor(() => expect((radio as HTMLButtonElement).disabled).toBe(false));
+    mocks.confirm.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(radio); });
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      description: `${key(`botControls.permissionConfirm.${permission}.description`)}:Partner`,
+    }));
+  }
+  for (const [locale, restriction] of [
+    [zhCN, '其他成员提问时，伙伴不能向其他任务发消息'],
+    [en, 'When other members ask, the buddy cannot send messages to other sessions'],
+  ] as const) {
+    const controls = locale.bots.groupChat.server.settings.botControls;
+    expect(controls.guestPerm[`${choice}Hint` as const]).toContain(restriction);
+    if (permission !== 'read-only-project') {
+      expect(controls.permissionConfirm[permission].description).toContain(restriction);
+    }
+  }
+});
+
+it.each(['toolsHint', 'accessToolsHint', 'ownedMemberAccessToolsHint', 'memberAccessToolsHint'] as const)(
+  'explains the guest task messaging restriction in %s',
+  hint => {
+    expect(zhCN.bots.groupChat.server.settings[hint]).toContain('其他成员提问时，伙伴不能向其他任务发消息');
+    expect(en.bots.groupChat.server.settings[hint]).toContain('When other members ask, the buddy cannot send messages to other sessions');
+  },
+);
 
 it('shows inline access hints for active personal companions with owner vs member wording while leaving assistant, paused, and human rows unchanged', () => {
   const data: BotGroupSummary = {

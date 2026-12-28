@@ -251,7 +251,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           }
         }
         assertQueuedDispatch(id);
-        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, message, createOpts, { ...sendOpts, skipArchivedRestore: true });
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         return ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send();
       };
