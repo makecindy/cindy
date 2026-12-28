@@ -170,16 +170,14 @@ function entryReplayMessages(sessionId: string): RemoteMessage[] {
   ].slice(0, entryReplayCounts.get(sessionId));
 }
 let silentTurnsLive: { openedAt: number; stage: number } | null = null;
-function silentTurnsLiveMessages(): RemoteMessage[] {
-  if (!silentTurnsLive) {
-    const live = { openedAt: Date.now(), stage: 0 };
-    silentTurnsLive = live;
-    silentTurnsLiveStages().forEach((at, index) => setTimeout(() => {
-      live.stage = index + 1;
-      findRemoteHistoryView(VISUAL_MOCK_DEVICE_ID, VISUAL_SILENT_TURNS_LIVE_SESSION_ID)?.invalidate();
-    }, at));
-  }
-  return silentTurnsLiveVisualMessages(silentTurnsLive.openedAt, silentTurnsLive.stage);
+function playSilentTurnsLive(): void {
+  if (silentTurnsLive) return;
+  const live = { openedAt: Date.now(), stage: 0 };
+  silentTurnsLive = live;
+  silentTurnsLiveStages().forEach((at, index) => setTimeout(() => {
+    live.stage = index + 1;
+    findRemoteHistoryView(VISUAL_MOCK_DEVICE_ID, VISUAL_SILENT_TURNS_LIVE_SESSION_ID)?.invalidate();
+  }, at));
 }
 const codexQuestionSession = 'visual-codex-questions';
 const codexUrlSession = 'visual-codex-url';
@@ -1388,6 +1386,7 @@ async function visualMockInvoke<T = unknown>(
       return visualMockMessages(String(args[0] ?? VISUAL_MOCK_SESSION_ID)) as T;
     case 'local-db:messages:view': {
       const sessionId = String(args[0] ?? VISUAL_MOCK_SESSION_ID);
+      if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) playSilentTurnsLive();
       const rows = visualMockMessages(sessionId);
       if (sessionId === 'ui-mock-my-questions') {
         const before = (args[1] as { before?: string } | undefined)?.before;
@@ -2413,7 +2412,9 @@ function visualMockMessages(sessionId: string): RemoteMessage[] {
   const forked = visualForkedSessions.get(sessionId);
   if (forked) return forked.messages;
   if (sessionId === VISUAL_SILENT_TURNS_SESSION_ID) return silentTurnsVisualMessages(NOW);
-  if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) return silentTurnsLiveMessages();
+  if (sessionId === VISUAL_SILENT_TURNS_LIVE_SESSION_ID) {
+    return silentTurnsLiveVisualMessages(silentTurnsLive?.openedAt ?? NOW, silentTurnsLive?.stage ?? 0);
+  }
   if (sessionId === 'visual-teammate-handoff') {
     const target = 'ui-mock-showcase-feedback-zh';
     const title = '试玩反馈整理';
