@@ -1,25 +1,36 @@
-const ZONE_TOKEN_SOURCE =
-  '北京时间|东八区|(?:UTC|GMT)\\s*[+-]\\s*\\d{1,2}(?::?\\d{2})?|UTC|GMT|CST|EST|PST'
-    + '|[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+';
+const NAMED_ZONE_SOURCE =
+  '北京时间|东八区|(?:UTC|GMT)\\s*[+-]\\s*\\d{1,2}(?::?\\d{2})?|UTC|GMT|CST|EST|PST';
+const PATH_ZONE_SOURCE = '[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)+';
+const PATH_ZONE_START_SOURCE =
+  '(?:(?<![A-Za-z][A-Za-z0-9_+/-]{0,64}?)|(?<=\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}T?))';
+const PATH_ZONE_END_SOURCE =
+  '(?:(?![A-Za-z0-9_+/-])|(?=\\d\\s*[月:：点时]|\\d{4}\\s*[年.]|'
+    + '(?:UTC|GMT)(?:\\s+[+-]\\s*\\d|[+-](?:\\s+\\d|\\d{1,2}:\\d{2}))))';
+const WHOLE_PATH_ZONE_SOURCE = `${PATH_ZONE_START_SOURCE}${PATH_ZONE_SOURCE}${PATH_ZONE_END_SOURCE}`;
+const PARENTHESIZED_ZONE_SOURCE = '[（(][^（(）)]+[）)]';
 
 const INLINE_DATE_SOURCE =
   '\\d{4}\\s*年\\s*\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}|\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]|今天|今日|当天|当日|明天|明日|次日|后天';
 
-const LEADING_ZONE_SOURCE = `(?:${ZONE_TOKEN_SOURCE}|[（(][^（(）)]+[）)])`;
-const LEADING_ZONE_RE = new RegExp(LEADING_ZONE_SOURCE, 'gi');
+const LEADING_ZONE_RE = new RegExp(
+  `(?:${NAMED_ZONE_SOURCE}|${PATH_ZONE_SOURCE}|${PARENTHESIZED_ZONE_SOURCE})`,
+  'gi',
+);
+const LEADING_ZONE_SOURCE =
+  `(?:${NAMED_ZONE_SOURCE}|${WHOLE_PATH_ZONE_SOURCE}|${PARENTHESIZED_ZONE_SOURCE})`;
 const QUALIFIER_SEPARATOR_SOURCE = '\\s*(?:[的，,、:：]\\s*)?';
 const LEADING_ZONES_SOURCE = `(?:${LEADING_ZONE_SOURCE}${QUALIFIER_SEPARATOR_SOURCE})*`;
 
 const CHINESE_CLOCK_RETRY_RE = new RegExp(
   `(${LEADING_ZONES_SOURCE})`
     + `(?:(${INLINE_DATE_SOURCE})(?:T\\s*|${QUALIFIER_SEPARATOR_SOURCE})(${LEADING_ZONES_SOURCE}))?`
-    + `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*[点时](?:\\s*(\\d{1,2})\\s*分?)?)\\s*`
+    + `(?:(\\d{1,2})\\s*[:：]\\s*(\\d{2})|(\\d{1,2})\\s*[点时](?:\\s*(\\d{1,2})(?:\\s*分)?)?)\\s*`
     + `(?:[（(]([^）)]+)[）)]\\s*)?`
-    + `(之前|前|之后|以后|后)\\s*`
-    + `(?:[（(]([^）)]+)[）)])?\\s*`
-    + `(不再|不能|不可|无法|禁止|请勿|勿|别)?\\s*`
-    + `(?:(?:可以?|再|重新|恢复)\\s*)?`
-    + `(?:重试|请求|尝试|使用)`
+    + `(之前|前|之后|以后|后)`
+    + `(?:\\s*[（(]([^）)]+)[）)])?`
+    + `(?:\\s*(不再|不能|不可|无法|禁止|请勿|勿|别))?`
+    + `(?:\\s*(?:可以?|再|重新|恢复))?`
+    + `\\s*(?:重试|请求|尝试|使用)`
     + `(?:\\s*[（(]([^）)]+)[）)])?`
     + `(?=$|[\\s，。,;；:：.!！])`,
   'gi',
@@ -253,13 +264,28 @@ function resolveZone(raw: string | undefined): ZoneSpec | null {
   }
 }
 
+const EDGE_SCAN_LENGTH = 4000;
+const CUT_MARGIN_LENGTH = 200;
+
 export function parseChineseTimeOfDayResetAt(
   text: string,
   nowMs: number,
 ): number | null {
-  CHINESE_CLOCK_RETRY_RE.lastIndex = 0;
+  if (text.length <= EDGE_SCAN_LENGTH * 2) return findResetAt(text, nowMs, 0, text.length);
+  return findResetAt(text.slice(0, EDGE_SCAN_LENGTH), nowMs, 0, EDGE_SCAN_LENGTH - CUT_MARGIN_LENGTH)
+    ?? findResetAt(text.slice(-EDGE_SCAN_LENGTH), nowMs, CUT_MARGIN_LENGTH, EDGE_SCAN_LENGTH);
+}
+
+function findResetAt(
+  text: string,
+  nowMs: number,
+  minStart: number,
+  maxEnd: number,
+): number | null {
   for (const match of text.matchAll(CHINESE_CLOCK_RETRY_RE)) {
-    const prefix = text.slice(0, match.index ?? 0);
+    const start = match.index ?? 0;
+    if (start < minStart || start + match[0].length > maxEnd) continue;
+    const prefix = text.slice(0, start);
     if (/^\d/.test(match[0]) && /[\d０-９](?:\s*[:：]\s*)?$/.test(prefix)) continue;
     const hour = Number(match[4] ?? match[6]);
     const minute = Number(match[5] ?? match[7] ?? 0);
