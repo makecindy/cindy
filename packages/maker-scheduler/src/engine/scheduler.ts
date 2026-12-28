@@ -351,7 +351,7 @@ export interface SchedulerOptions {
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   runInBackground?: <T>(work: () => T) => T;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean | 'sleep-catch-up';
-  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create') => void;
+  assertScheduleAvailable?: (schedule: Schedule, operation?: 'create' | 'resume' | 'update', previous?: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
@@ -2720,7 +2720,7 @@ export class Scheduler extends EventEmitter {
     if (candidate.targetSessionId) {
       await this.validateTargetSession?.(candidate.targetSessionId, 'update', candidate);
     }
-    this.assertScheduleAvailable?.(candidate);
+    this.assertScheduleAvailable?.(candidate, 'update', existing);
     await this.validateModelSelection?.(candidate, existing);
     const shouldReactivateExpired =
       existing.status === 'expired' && !candidate.manual && !hasExpired(candidate, now) &&
@@ -2909,7 +2909,7 @@ export class Scheduler extends EventEmitter {
     const existing = await this.get(id);
     if (!existing) throw new Error(`Schedule not found: ${id}`);
     assertScheduleMutationGuard(expected, existing);
-    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing);
+    if (this.canManageAutomaticSchedule?.(existing) !== false) this.assertScheduleAvailable?.(existing, 'resume');
     const now = this.clock.now();
     nextCronOrMonthlyFire(existing.cronExpr, now, existing.timezone);
     const next = existing.manual

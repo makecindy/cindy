@@ -328,7 +328,7 @@ async function readLocalPersonalSkills(
 
 async function readRemoteAvatarBase64(avatar: string | null | undefined, deviceId: string): Promise<string | undefined> {
   if (!avatar || !isManagedBotAvatarUrl(avatar)) return undefined;
-  const readImage = window.electronAPI?.readCachedImageAsBase64;
+  const readImage = window.electronAPI?.readImageBytes;
   if (typeof readImage !== 'function') return undefined;
   const url = rewriteToRemoteMediaOrigin(avatar, { kind: 'device', deviceId });
   const loaded = await readImage({ url }).catch(() => null);

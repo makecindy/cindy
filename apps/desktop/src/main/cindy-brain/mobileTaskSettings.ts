@@ -19,7 +19,7 @@ export class MobileTaskSettings {
       validate(config: PluginTaskConfig): Promise<void>;
       providers(): Promise<ProviderView[]>;
       agents(): Promise<readonly string[]>;
-      pluginEngines?: (providerId: string) => Promise<readonly PluginEngineView[]>;
+      pluginEngines?: (providerId: string, model: string) => Promise<readonly PluginEngineView[]>;
     },
   ) {}
   read(id: string, installRevision: string): PluginTaskPreferences {
@@ -102,7 +102,7 @@ export class MobileTaskSettings {
             effort: (v.effort as string | undefined) ?? '',
             fastMode: false,
           },
-          await this.deps.pluginEngines?.(v.providerId) ?? [],
+          await this.deps.pluginEngines?.(v.providerId, v.model) ?? [],
           hostProviderId ? await this.deps.providers() : undefined,
         );
         checkRevision();

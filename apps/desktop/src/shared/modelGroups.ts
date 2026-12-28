@@ -377,6 +377,7 @@ export function replaceModelGroupSources(route: ModelGroupSourceRoute, sources: 
 }
 
 export interface ModelGroupsConfig {
+  localRevision?: string | null;
   routes: ModelGroupRoute[];
   sourceRoutes?: ModelGroupSourceRoute[];
   hiddenAuto?: string[];

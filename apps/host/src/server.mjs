@@ -25,6 +25,7 @@ import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writ
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_START_FAILURE_REASONS } from '../../desktop/src/shared/hostStartFailure.ts';
+import { hostRemoteTargetCapability } from '../../desktop/src/shared/hostRemoteTargets.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
@@ -559,7 +560,8 @@ export function createHostServer(input) {
           ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
-          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync',
+            hostRemoteTargetCapability('device'), hostRemoteTargetCapability('share'), ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
@@ -794,7 +796,7 @@ export function createHostServer(input) {
         return;
       }
 
-      const webRoot = typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir;
+      const readWebRoot = () => (typeof deps.webDir === 'function' ? deps.webDir() : deps.webDir);
       if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/boot.js') {
         const bearer = isAuthorized(request.headers.authorization, deps.token);
         const cookieAuth = !bearer && deps.webAuth.accepts(request.headers.cookie);
@@ -807,7 +809,7 @@ export function createHostServer(input) {
           send(response, 403, { error: 'origin_not_allowed' });
           return;
         }
-        if (!webRoot) {
+        if (!readWebRoot()) {
           send(response, 404, { error: 'not_found' });
           return;
         }
@@ -820,23 +822,26 @@ export function createHostServer(input) {
         response.end(request.method === 'HEAD' ? undefined : serializeBootScript(deps));
         return;
       }
-      if (webRoot && (request.method === 'GET' || request.method === 'HEAD')
+      if ((request.method === 'GET' || request.method === 'HEAD')
         && (url.pathname === '/' || url.pathname === '/shim.js' || url.pathname.startsWith('/assets/'))) {
-        if (url.pathname === '/shim.js') {
-          if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
-            send(response, 404, { error: 'shim_missing' });
+        const webRoot = readWebRoot();
+        if (webRoot) {
+          if (url.pathname === '/shim.js') {
+            if (!deps.shimPath || !fs.existsSync(deps.shimPath)) {
+              send(response, 404, { error: 'shim_missing' });
+              return;
+            }
+            shimBuild ??= (deps.shimPrebuilt
+              ? fs.promises.readFile(deps.shimPath, 'utf8')
+              : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
+            const shim = await shimBuild;
+            response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(request.method === 'HEAD' ? undefined : shim);
             return;
           }
-          shimBuild ??= (deps.shimPrebuilt
-            ? fs.promises.readFile(deps.shimPath, 'utf8')
-            : buildWebShim(deps.shimPath)).catch(error => { shimBuild = undefined; throw error; });
-          const shim = await shimBuild;
-          response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-          response.end(request.method === 'HEAD' ? undefined : shim);
+          serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
           return;
         }
-        serveWebApp(request, response, { ...deps, webDir: webRoot }, url.pathname);
-        return;
       }
 
       if (request.method === 'POST' && url.pathname.startsWith('/api/')) {
@@ -852,8 +857,10 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
+        const pluginAppCall = url.pathname === hostIpcPath('plugin-ui:views') && isTrustedNativeClient();
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
-          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined));
+          ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
+            : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
         if (deletionControl && deps.isOwnerReady?.() === false &&
             body?.operation !== 'retire' && body?.operation !== 'release') {
           logPreAdmissionRefusal('deletion_admission', ownerRuntimeReason(deps.ownerUnavailableReason?.(), 'OWNER_NOT_READY'));
@@ -1177,7 +1184,7 @@ export function createHostServer(input) {
           const written = response.write(`data: ${JSON.stringify({ type: 'host_prompt', channel: event.channel, payload: event.payload })}\n\n`);
           response.flush?.();
           return written || response.writableLength === 0 ||
-            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true);
+            (event.channel === 'ghosts:live-screen-view' && event.payload?.retire === true) || event.channel === 'plugin-ui:action';
         };
         const pluginUiFrames = versioned && url.searchParams.get('pluginUi') === '1' && isTrustedNativeClient();
         const disconnectController = confirmationCaller && versioned && url.searchParams.get('confirmations') === '1'

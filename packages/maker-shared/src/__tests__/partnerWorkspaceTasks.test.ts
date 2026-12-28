@@ -207,4 +207,60 @@ describe('partnerWorkspaceTasks', () => {
       'idle-newest',
     ]);
   });
+
+  it('collects active channel sessions in channelTasks and keeps pinned channel sessions in sidebarTasks when idle', () => {
+    const summary = classifyPartnerTaskList(
+      [
+        {
+          session: makeSession({
+            id: 'feishu-idle',
+            source: 'bot',
+            companion: { id: 'cindy', role: 'channel', channel: 'feishu' },
+          }),
+          signals: makeSignals(),
+          activityAtMs: NOW - 1000,
+        },
+        {
+          session: makeSession({
+            id: 'feishu-pinned',
+            source: 'bot',
+            pinnedAt: '2026-12-06T11:30:00Z',
+            companion: { id: 'cindy', role: 'channel', channel: 'feishu' },
+          }),
+          signals: makeSignals(),
+          activityAtMs: NOW - 3000,
+        },
+        {
+          session: makeSession({
+            id: 'feishu-running',
+            source: 'bot',
+            companion: { id: 'cindy', role: 'channel', channel: 'feishu' },
+          }),
+          signals: makeSignals({ isRunning: true }),
+          activityAtMs: NOW - 2000,
+        },
+        {
+          session: makeSession({
+            id: 'feishu-archived',
+            status: 'archived',
+            source: 'bot',
+            companion: { id: 'cindy', role: 'channel', channel: 'feishu' },
+          }),
+          signals: makeSignals(),
+          activityAtMs: NOW,
+        },
+      ],
+      NOW,
+    );
+
+    expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
+      'feishu-running',
+      'feishu-pinned',
+    ]);
+    expect(summary.channelTasks.map((item) => [item.session.id, item.bucket])).toEqual([
+      ['feishu-idle', null],
+      ['feishu-running', 'working'],
+      ['feishu-pinned', 'inbox'],
+    ]);
+  });
 });
