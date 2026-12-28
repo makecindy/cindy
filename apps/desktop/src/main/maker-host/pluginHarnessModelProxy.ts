@@ -905,6 +905,20 @@ export async function resolveHostModelProxyRoute(
           revokeProxy: true,
         });
       }
+      const currentProvider = getActiveCatalog().providers.find((item) => item.id === 'xd');
+      const currentTarget = currentProvider && isCindyAiHostProvider(currentProvider.id, currentProvider)
+        ? resolveXdGatewayTarget(currentProvider, trimmedModel, supportedProtocols)
+        : null;
+      if (
+        !currentTarget ||
+        currentTarget.protocol !== target.protocol ||
+        currentTarget.upstreamModelId !== target.upstreamModelId
+      ) {
+        throw new ProxyAuthorizationError('Cindy AI model route is no longer available; start a new turn', {
+          status: 403,
+          revokeProxy: true,
+        });
+      }
       return { endpoint, key };
     };
     const assertCindyCoherent = (): void => {

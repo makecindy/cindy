@@ -100,7 +100,7 @@ export function recordSessionAcpTurnUsage(
 
   const hostProviderId = pluginEngineHostProviderIdFromProviderId(sessionProviderId);
   const cindyGateway = hostProviderId === 'xd';
-  const needsGatewayPricing = cindyGateway && usageDeltas.some(delta => delta.explicitPrice === undefined);
+  const needsGatewayPricing = cindyGateway && usageDeltas.some(delta => delta.model !== 'unknown');
   const scope = captureDataOwnerBroadcastScope();
   if (!mayRecordTurnUsage()) return;
   const acpProviderId = sessionProviderId ?? undefined;
@@ -122,10 +122,6 @@ export function recordSessionAcpTurnUsage(
       let money;
       if (delta.model === 'unknown') {
         money = undefined;
-      } else if (explicitPrice !== undefined) {
-        money = computeReferencePriceTokensMoney(explicitPrice, [
-          delta.inputTokensDelta, delta.outputTokensDelta, delta.cacheReadTokensDelta, delta.cacheCreateTokensDelta,
-        ]);
       } else if (cindyGateway) {
         money = resolveTurnCost({
           rawModel: delta.model,
@@ -135,6 +131,7 @@ export function recordSessionAcpTurnUsage(
             outputTokens: delta.outputTokensDelta,
             cacheReadTokens: delta.cacheReadTokensDelta,
             cacheCreateTokens: delta.cacheCreateTokensDelta,
+            requestBoundaryUnknown: true,
           },
           pricing: gatewayPricing,
           context: {
@@ -144,6 +141,10 @@ export function recordSessionAcpTurnUsage(
             accessKind: 'managed',
           },
         }).money;
+      } else if (explicitPrice !== undefined) {
+        money = computeReferencePriceTokensMoney(explicitPrice, [
+          delta.inputTokensDelta, delta.outputTokensDelta, delta.cacheReadTokensDelta, delta.cacheCreateTokensDelta,
+        ]);
       } else {
         const price = resolveCatalogModelReferencePrice(delta.model, registry, {
           at,

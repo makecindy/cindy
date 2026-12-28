@@ -10,7 +10,7 @@ import {
   pluginEngineKeyFromProviderId,
 } from '../../../shared/pluginEngines.js';
 import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
-import { getBaseOfficialCatalog, setActiveCatalog, setXdGatewayModels } from '../active-catalog.js';
+import { getBaseOfficialCatalog, setActiveCatalog, setXdGatewayModels, type XdGatewayModelInfo } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
@@ -798,6 +798,72 @@ describe('pluginHarnessModelProxy', () => {
         endpoint = 'https://other.example.test';
         expect((await send()).status).toBe(403);
         expect(outboundFetch).toHaveBeenCalledTimes(2);
+      } finally {
+        await proxy.close();
+      }
+    } finally {
+      setXdGatewayModels([]);
+      setActiveCatalog(previous);
+    }
+  });
+
+  it('revalidates Cindy AI model availability and protocol before each proxied request', async () => {
+    const previous = getBaseOfficialCatalog();
+    setActiveCatalog(BUNDLED_CATALOG);
+    const model: XdGatewayModelInfo = {
+      id: 'fixture-revalidate',
+      name: 'Fixture Revalidate',
+      agents: ['codex'],
+      mode: 'chat',
+      contextWindow: 128_000,
+      maxOutputTokens: 8192,
+      defaultEnabled: true,
+    };
+    setXdGatewayModels([model], { authoritative: true });
+    const deps = {
+      isXaiSubscriptionProviderId: () => false,
+      hasGrokOAuthLogin: () => false,
+      getGrokAccessToken: async () => '',
+      getCustomProvider: async () => null,
+      readCustomProviderKey: () => undefined,
+      canUseCindyGateway: () => true,
+      getCindyGatewayEndpoint: () => 'https://cindy.example.test',
+      readCindyGatewayKey: () => 'cindy-key-1',
+    };
+    const outboundFetch = vi.fn(async () => new Response('{"ok":true}', { status: 200 }));
+    try {
+      const route = await resolveHostModelProxyRoute({
+        hostProviderId: 'xd', modelId: 'fixture-revalidate', supportedProtocols: ['openai-responses'],
+      }, deps);
+      const proxy = await openPluginHarnessModelProxy(route, { outboundFetch });
+      try {
+        const send = () => fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${proxy.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'fixture-revalidate', input: [] }),
+        });
+        expect((await send()).status).toBe(200);
+        expect(outboundFetch).toHaveBeenCalledTimes(1);
+
+        setXdGatewayModels([{ ...model, availability: 'requires_payment' }], { authoritative: true });
+        expect((await send()).status).toBe(403);
+        expect(outboundFetch).toHaveBeenCalledTimes(1);
+
+        setXdGatewayModels([model], { authoritative: true });
+        expect(() => route.assertAuthorized?.()).not.toThrow();
+        const expectRevoked = () => {
+          let caught: unknown;
+          try {
+            route.assertAuthorized?.();
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught).toMatchObject({ status: 403, revokeProxy: true });
+        };
+        setXdGatewayModels([{ ...model, agents: ['claude-code'] }], { authoritative: true });
+        expectRevoked();
+        setXdGatewayModels([], { authoritative: true });
+        expectRevoked();
       } finally {
         await proxy.close();
       }

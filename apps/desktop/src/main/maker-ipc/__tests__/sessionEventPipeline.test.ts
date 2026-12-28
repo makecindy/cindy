@@ -3108,6 +3108,91 @@ describe('usage through the production event pipeline', () => {
     }
   });
 
+  it('prefers gateway pricing over ACP reference prices for Cindy AI host-routed receipts', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'CNY',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 3,
+          outputPerMtok: 6,
+          cacheReadPerMtok: 1,
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usagePrice: { currency: 'USD', inputPerMtok: 999, outputPerMtok: 999, cacheReadPerMtok: 999 },
+        usage: { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        money: expect.objectContaining({
+          amount: expect.closeTo(0.0036, 10),
+          currency: 'CNY',
+          kind: 'actual-cost',
+        }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('keeps tiered Cindy AI ACP charges unpriced when request boundaries are unknown', async () => {
+    const h = harness(undefined, 'acp');
+    const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+    effects.fn('getSessionProvider').mockReturnValue(providerId);
+    effects.fn('getGatewayModelPricingForModel').mockResolvedValue({
+      xd: {
+        'test-model': {
+          providerId: 'xd',
+          modelId: 'test-model',
+          currency: 'USD',
+          source: 'gateway',
+          approximate: false,
+          inputPerMtok: 1,
+          outputPerMtok: 2,
+          inputTokenPriceBands: [
+            { minInputTokens: 0, inputPerMtok: 1, outputPerMtok: 2 },
+            { minInputTokens: 200_000, inputPerMtok: 2, outputPerMtok: 4 },
+          ],
+        },
+      },
+    });
+    try {
+      h.emit(event('done', {
+        type: 'acp/prompt_end',
+        status: 'completed',
+        usageModel: 'test-model',
+        usage: { inputTokens: 300_000, outputTokens: 1000, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }, { sessionTurnGeneration: 1 }));
+      await microtasks();
+      expect(effects.fn('getGatewayModelPricingForModel')).toHaveBeenCalled();
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'acp',
+        model: 'test-model',
+        inputTokensDelta: 300_000,
+        outputTokensDelta: 1000,
+        money: null,
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+
   it.each([null, 'device-2'])('settles reported ACP tokens and distinguishes zero from missing usage (device: %s)', async (agentDeviceId) => {
     const h = harness(undefined, 'acp');
     Object.defineProperty(h.session, 'agentDeviceId', { value: agentDeviceId });
