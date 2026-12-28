@@ -333,8 +333,16 @@
       "value": "Aún no hay tareas"
     },
     {
+      "name": "ai_generated",
+      "value": "Generado por IA"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "Las respuestas de voz se generan con IA"
+    },
+    {
       "name": "microphone_reason",
-      "value": "Transcribe la voz a un borrador de tarea editable"
+      "value": "Para dictar tareas y hacer llamadas de voz con amigos de IA."
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "Registro de la app"
     },
     {
-      "name": "settings_filing_value",
-      "value": "Configurado antes del lanzamiento"
+      "name": "settings_filing_lookup",
+      "value": "Consultar el registro en el MIIT"
     },
     {
       "name": "account_delete_title",

@@ -333,8 +333,16 @@
       "value": "Noch keine Aufgaben"
     },
     {
+      "name": "ai_generated",
+      "value": "KI-generiert"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "Sprachantworten werden von KI generiert"
+    },
+    {
       "name": "microphone_reason",
-      "value": "Wandelt Sprache in einen bearbeitbaren Aufgabenentwurf um"
+      "value": "Zum Diktieren von Aufgaben und für Sprachanrufe mit KI-Freunden."
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "App-Registrierung"
     },
     {
-      "name": "settings_filing_value",
-      "value": "Vor Veröffentlichung konfiguriert"
+      "name": "settings_filing_lookup",
+      "value": "Registrierung beim MIIT prüfen"
     },
     {
       "name": "account_delete_title",

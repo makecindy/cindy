@@ -59,6 +59,7 @@ import { AutomationGroup, Row as Item, RowTag, FollowUpAnswer, PreferenceOption,
 
 const PRIVACY_URL = 'https://cindy.cn/privacy';
 const TERMS_URL = 'https://cindy.cn/terms';
+const FILING_URL = 'https://beian.miit.gov.cn/#/Integrated/index';
 
 interface CodedError extends Error {
   code?: string;
@@ -3830,6 +3831,7 @@ struct Index {
             openNotifications: () => this.run(() => this.workspace.notificationSettings()),
             openSharedTasks: () => { this.panel = 'shared-guest'; },
             openPrivacy: () => this.run(() => this.openPolicy(PRIVACY_URL)), openTerms: () => this.run(() => this.openPolicy(TERMS_URL)),
+            openFiling: () => this.run(() => this.openPolicy(FILING_URL)),
             logout: () => this.confirmLogout() }).layoutWeight(1)
       } else {
         this.directory(page)

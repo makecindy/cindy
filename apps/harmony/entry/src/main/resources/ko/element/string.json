@@ -333,8 +333,16 @@
       "value": "아직 작업 기록이 없습니다"
     },
     {
+      "name": "ai_generated",
+      "value": "AI 생성"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "음성 답변은 AI가 생성합니다"
+    },
+    {
       "name": "microphone_reason",
-      "value": "음성을 편집할 수 있는 작업 초안으로 변환합니다"
+      "value": "작업 초안 받아쓰기와 AI 동반자와의 음성 통화에 사용합니다."
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "앱 등록 번호"
     },
     {
-      "name": "settings_filing_value",
-      "value": "출시 전 구성 예정"
+      "name": "settings_filing_lookup",
+      "value": "공업정보화부 등록 내역 조회"
     },
     {
       "name": "account_delete_title",

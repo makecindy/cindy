@@ -91,8 +91,35 @@ async function unbindPush(token, access) {
     chat.status === 'fulfilled' && chat.value?.registered === false;
 }
 const setting = id => 'cn.push.' + id;
-let lifecycle, onRotation;
-export function foreground(active) { lifecycle?.(active); }
+let activeWorkspace, rotation;
+export function foreground(active) {
+  const workspace = activeWorkspace;
+  if (!workspace) return;
+  workspace.guestTasks.setForeground(active);
+  if (active) workspace.foreground();
+  else workspace.background();
+}
+
+function stopRotation() {
+  if (!rotation) return;
+  const { callback } = rotation;
+  rotation = undefined;
+  try { pushService.off('tokenUpdate', callback); } catch {}
+}
+
+function watchRotation(workspace, owner) {
+  const epoch = workspace.authEpoch;
+  if (rotation?.owner === owner && rotation.epoch === epoch) return;
+  stopRotation();
+  const callback = token => {
+    if (rotation?.callback === callback && workspace.session?.id === owner && workspace.authEpoch === epoch) {
+      workspace.refreshPush(token);
+    }
+  };
+  rotation = { owner, epoch, callback };
+  try { pushService.on('tokenUpdate', ability, callback); }
+  catch { rotation = undefined; }
+}
 
 function readAppVersion() {
   try {
@@ -104,13 +131,19 @@ function readAppVersion() {
 }
 
 export function installInputs(workspace) {
+  stopRotation();
+  activeWorkspace = workspace;
   workspace.native = {
     cleanStaging, cleanExpiredShares, pickFile, uploadPublicAvatar: uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
     uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId) {
       const media = chatApi || sharedTaskId ? undefined : workspace.settings?.relays?.media();
       return uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId, media);
     },
-    invalidateExternal() { sequence++; queued = null; },
+    invalidateExternal() {
+      sequence++;
+      queued = null;
+      if (activeWorkspace === workspace) stopRotation();
+    },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {
       if (typeof notification.openNotificationSettings !== 'function') throw feedbackError('push_system');
@@ -128,33 +161,46 @@ export function installInputs(workspace) {
       return pushRegistration(await readSession(setting(owner)));
     },
     async enablePush(ws, owner, prompt, rotatedToken) {
+      const epoch = ws.authEpoch;
+      const current = () => activeWorkspace === ws && ws.native === this && ws.session?.id === owner && ws.authEpoch === epoch;
+      if (!owner || !current()) return;
       if (prompt) {
         try { await notification.requestEnableNotification(ws.context); }
         catch (error) { if (await notification.isNotificationEnabled()) throw error; }
       }
-      if (!await notification.isNotificationEnabled()) {
-        if (ws.session?.id === owner) await this.disablePush(owner, ws.access);
+      const allowed = await notification.isNotificationEnabled();
+      if (!current()) return;
+      if (!allowed) {
+        await this.disablePush(owner, ws.access);
         throw feedbackError('push_permission');
       }
-      if (ws.session?.id !== owner) return;
-      const pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
-      if (!validPushToken(pushToken)) throw feedbackError('push_token');
-      if (ws.session?.id !== owner) return;
-      const access = await ws.token();
       const previous = await readSession(setting(owner));
-      if (ws.session?.id !== owner) return;
-      const body = { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) };
+      if (!current()) return;
       const active = pushRegistration(previous) === 'enabled';
-      const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
-      await saveSession(registration, setting(owner));
-      if (ws.session?.id !== owner) return;
+      if (!prompt && !active) return;
+      watchRotation(ws, owner);
+      let pushToken, access;
+      try {
+        pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
+        if (!current()) return;
+        if (!validPushToken(pushToken)) throw feedbackError('push_token');
+        access = await ws.token();
+        if (!current()) return;
+        const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
+        await saveSession(registration, setting(owner));
+      } catch (error) {
+        if (!active && current()) stopRotation();
+        throw error;
+      }
+      if (!current()) return;
+      const body = { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) };
       const custom = !!ws.settings?.relays?.route;
       const replies = await Promise.allSettled(pushUrls.map((url, index) => custom && index === 0
         ? request(url, { token: pushToken }, access, 'DELETE')
         : request(url, body, access, 'PUT')));
       const [tasks, chat] = replies.map(reply => reply.status === 'fulfilled' &&
         reply.value?.registered === true && reply.value.deliveryConfigured === true);
-      if (ws.session?.id !== owner) return;
+      if (!current()) return;
       if (active && previous.preview !== false && !body.preview &&
         replies.some((reply, index) => reply.status !== 'fulfilled' ||
           (custom && index === 0 ? reply.value?.deleted !== true : reply.value?.registered !== true))) {
@@ -167,13 +213,14 @@ export function installInputs(workspace) {
           reply.status === 'rejected' && [400, 503].includes(reply.reason?.httpStatus))) throw feedbackError('push_unconfigured');
         throw feedbackError('push_unavailable');
       }
-      if (registration.confirmed !== true || body.preview !== registration.preview) {
+      if (!active || previous.confirmed !== true || body.preview !== previous.preview) {
         try { await saveSession({ enabled: true, confirmed: true, token: pushToken, preview: body.preview }, setting(owner)); }
         catch (error) { await this.disablePush(owner, access); throw error; }
       }
       return tasks && chat ? 'push_enabled' : tasks ? 'push_task_only' : 'push_chat_only';
     },
     async disablePush(owner, access) {
+      if (activeWorkspace === workspace && rotation?.owner === owner) stopRotation();
       const stored = await readSession(setting(owner));
       if (!stored) return;
       const removed = await unbindPush(stored.token, access);
@@ -183,12 +230,4 @@ export function installInputs(workspace) {
       await saveSession(null, setting(owner));
     }
   };
-  lifecycle = active => {
-    workspace.guestTasks.setForeground(active);
-    if (active) workspace.foreground();
-    else workspace.background();
-  };
-  if (onRotation) { try { pushService.off('tokenUpdate', onRotation); } catch {} }
-  onRotation = token => workspace.refreshPush(token);
-  try { pushService.on('tokenUpdate', ability, onRotation); } catch {}
 }

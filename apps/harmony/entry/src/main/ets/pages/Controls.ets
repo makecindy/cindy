@@ -3,6 +3,16 @@ import { ModelBrandIcon } from './ModelBrandIcon';
 import { PickerBrand } from '../services/modelBrand';
 
 @Component
+export struct GeneratedReplyLabel {
+  @StorageProp('uiTypeScale') private uiScale: number = 1;
+
+  build() {
+    Text($r('app.string.ai_generated')).fontSize(12 * this.uiScale).fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.muted'))
+  }
+}
+
+@Component
 struct FilterReminderDot {
   @StorageProp('colorBlindFriendly') private colorBlind: boolean = false;
   build() {

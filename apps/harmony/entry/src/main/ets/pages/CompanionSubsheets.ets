@@ -1146,6 +1146,7 @@ export struct VoiceCallTranscriptSheet {
           if (this.statusText) {
             Text(this.statusText).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
           }
+          Text($r('app.string.ai_voice_replies')).fontSize(13 * this.uiScale).fontColor($r('app.color.muted'))
           if (this.modelName || this.voiceName) {
             Text([this.modelName, this.voiceName].filter((v: string) => !!v).join(' · '))
               .fontSize(12 * this.uiScale)

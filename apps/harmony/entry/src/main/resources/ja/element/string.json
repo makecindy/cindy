@@ -333,8 +333,16 @@
       "value": "タスクはまだありません"
     },
     {
+      "name": "ai_generated",
+      "value": "AI 生成"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "音声での応答は AI が生成します"
+    },
+    {
       "name": "microphone_reason",
-      "value": "音声を編集可能なタスクの下書きに変換します"
+      "value": "タスクの下書きの音声入力と、AI 仲間との音声通話に使用します。"
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "アプリ登録番号"
     },
     {
-      "name": "settings_filing_value",
-      "value": "リリース前設定予定"
+      "name": "settings_filing_lookup",
+      "value": "工業情報化部の登録情報を確認"
     },
     {
       "name": "account_delete_title",

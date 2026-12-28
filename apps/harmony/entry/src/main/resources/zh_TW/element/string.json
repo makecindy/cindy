@@ -333,8 +333,16 @@
       "value": "尚無任務紀錄"
     },
     {
+      "name": "ai_generated",
+      "value": "AI 生成"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "夥伴語音由 AI 生成"
+    },
+    {
       "name": "microphone_reason",
-      "value": "用於將你的語音轉成可編輯的任務草稿"
+      "value": "用於聽寫任務草稿、與 AI 夥伴即時通話。"
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "App 備案號"
     },
     {
-      "name": "settings_filing_value",
-      "value": "待上架前配置"
+      "name": "settings_filing_lookup",
+      "value": "工信部備案查詢"
     },
     {
       "name": "account_delete_title",

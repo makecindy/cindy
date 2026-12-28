@@ -80,6 +80,7 @@ export struct SettingsPage {
   openSharedTasks: () => void = () => {};
   openPrivacy: () => void = () => {};
   openTerms: () => void = () => {};
+  openFiling: () => void = () => {};
   logout: () => void = () => {};
 
   private incomingRelay(): void {
@@ -496,6 +497,8 @@ export struct SettingsPage {
           OptionRow({ settingsRow: true, label: $r('app.string.settings_agreement'), action: this.openTerms, control: 'settings-agreement' })
           this.separator()
           this.valueRow($r('app.string.settings_filing_label'), $r('app.string.settings_filing_value'), 'settings-filing')
+          this.separator()
+          OptionRow({ settingsRow: true, label: $r('app.string.settings_filing_lookup'), action: this.openFiling, control: 'settings-filing-lookup' })
           this.separator()
           OptionRow({ settingsRow: true, label: $r('app.string.account_delete_title'), control: 'settings-delete-account', action: () => { this.picker = 'account-deletion'; } })
         }

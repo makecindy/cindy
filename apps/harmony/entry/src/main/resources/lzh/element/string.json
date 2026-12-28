@@ -333,8 +333,16 @@
       "value": "尚無差事之錄"
     },
     {
+      "name": "ai_generated",
+      "value": "AI 生成"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "伙伴之聲由 AI 生成"
+    },
+    {
       "name": "microphone_reason",
-      "value": "錄言為可改之稿"
+      "value": "用以錄言成稿，亦可與智能同伴通話。"
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "應用備案號"
     },
     {
-      "name": "settings_filing_value",
-      "value": "待發布前定"
+      "name": "settings_filing_lookup",
+      "value": "查工信部備案"
     },
     {
       "name": "account_delete_title",

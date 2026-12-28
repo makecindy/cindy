@@ -1,9 +1,9 @@
 import { AppWallpaper } from './AppWallpaper';
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
-import { JumpToBottomButton, IconAction, PillAction } from './Controls';
+import { JumpToBottomButton, IconAction, PillAction, GeneratedReplyLabel } from './Controls';
 import { AfterEditorLayout } from './AfterEditorLayout';
-import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks } from '../services/roomMessageText';
+import { RoomMentionIdentity, roomMentionIdentity, roomMessageBlocks, isGeneratedRoomReply } from '../services/roomMessageText';
 import { RoomMentionPicker, RoomMentionOption } from '../services/roomMentions';
 import { MemberListSource } from './MemberListSource';
 import { HistorySource } from './HistorySource';
@@ -278,8 +278,13 @@ export struct RoomConversation {
   body(row: Item) {
     Column({ space: 6 }) {
       if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
-        Text(row.author).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).constraintSize({ minHeight: 28 })
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
+        Row({ space: 8 }) {
+          Text(row.author).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).flexShrink(1)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
+          if (isGeneratedRoomReply(row, true)) { GeneratedReplyLabel() }
+        }.constraintSize({ minHeight: 28 })
+      } else if (isGeneratedRoomReply(row, !!this.buddy.group)) {
+        GeneratedReplyLabel()
       }
       if (row.role !== 'user') { this.quoted(row) }
       if (row.media?.length) {
@@ -308,6 +313,7 @@ export struct RoomConversation {
       }
     }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
       .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+      .backgroundColor($r('app.color.canvas'))
   }
   @Builder
   message(row: Item) {

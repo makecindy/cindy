@@ -167,6 +167,146 @@ async function nativeInputs(name) {
   return import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64') + '#' + name);
 }
 
+async function nativeEntryFixture(t, readSession) {
+  const store = new Map(), calls = [], rotations = [], pushCalls = [], callbacks = new Set();
+  const ability = { context: { abilityInfo: { bundleName: 'org.test.cindy' } } };
+  const notification = { allowed: false, isNotificationEnabled: async () => notification.allowed, requestEnableNotification: async () => {} };
+  const preferences = new Map();
+  t.after(() => { delete globalThis.nativeInputTest; });
+  globalThis.nativeInputTest={
+    bundleManager: {
+      BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 },
+      getBundleInfoForSelfSync: () => ({ versionName: '1.2.3' }),
+    },
+    notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
+    notification,
+    push: {
+      getToken: async () => { pushCalls.push('getToken'); return 'one'; },
+      deleteToken: async () => { pushCalls.push('deleteToken'); },
+      on(event, target, cb) {
+        pushCalls.push(['on', event, target === ability]);
+        callbacks.add(cb);
+      },
+      off(event, cb) { pushCalls.push(['off', event, callbacks.delete(cb)]); }
+    },
+    readSession: readSession ?? (async key => store.get(key)),
+    saveSession: async (value, key) => store.set(key, value),
+    request:async(url,body,token,method)=>{
+      assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
+      calls.push({ body, method });
+      if (method === 'PUT') return { registered: true, deliveryConfigured: true };
+      return url.includes('device-link') ? { deleted: true } : { registered: false };
+    }
+  };
+  const { installInputs, launch } = await nativeInputs(encodeURIComponent(t.name));
+  const ws = { session: null, authEpoch: 0, token: async () => 'access', refreshPush: token => rotations.push(token) };
+  launch({}, ability);
+  installInputs(ws);
+  return { ws, launch, ability, installInputs, notification, store, calls, pushCalls, rotations, callbacks };
+}
+
+test('Push Kit stays idle before login, without opt-in, and when notification permission is denied', async t => {
+  const { ws, pushCalls, notification, calls } = await nativeEntryFixture(t);
+  assert.deepEqual(pushCalls, []);
+  ws.session = { id: 'owner' };
+  await assert.rejects(ws.native.enablePush(ws, 'owner', true), /未开启/);
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', false);
+  assert.deepEqual(pushCalls, []);
+  assert.deepEqual(calls, []);
+});
+
+test('register, rotate and unbind one device with exactly one push token listener', async t => {
+  const { ws, notification, callbacks, rotations, calls, pushCalls } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  assert.equal(calls[0].body.preview, true);
+  await ws.native.savePushPreview(ws.context, false);
+  const [rotate] = callbacks;
+  rotate('two');
+  assert.deepEqual(rotations, ['two']);
+  await ws.native.enablePush(ws, 'owner', false, rotations[0]);
+  assert.equal(calls[2].body.preview, false);
+  assert.deepEqual(calls.map(c => [c.method, c.body.platform, c.body.provider, c.body.token]),
+    ['one', 'one', 'two', 'two'].map(token => ['PUT', 'harmonyos', 'huawei', token]));
+  await ws.native.disablePush('owner', 'access');
+  assert.deepEqual(calls.slice(4), [1, 2].map(() => ({ method: 'DELETE', body: { token: 'two' } })));
+  assert.deepEqual(pushCalls, [['on', 'tokenUpdate', true], 'getToken', ['off', 'tokenUpdate', true], 'deleteToken']);
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+  rotate('late');
+  assert.deepEqual(rotations, ['two']);
+});
+
+test('restored push drops old listeners on permission loss, account change and workspace replacement', async t => {
+  const { ws, notification, callbacks, store, rotations, installInputs } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  store.set('cn.push.owner', { enabled: true, token: 'saved' });
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', false);
+  const [first] = callbacks;
+  first('renewed');
+  notification.allowed = false;
+  await assert.rejects(ws.native.enablePush(ws, 'owner', false), /未开启/);
+  assert.equal(callbacks.size, 0);
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+  store.set('cn.push.owner', { enabled: true, confirmed: true, token: 'saved' });
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', false);
+  const [restored] = callbacks;
+  first('obsolete');
+  ws.session = { id: 'other' };
+  restored('wrong-account');
+  ws.native.invalidateExternal();
+  assert.equal(callbacks.size, 0);
+  await ws.native.enablePush(ws, 'other', true);
+  const [current] = callbacks;
+  restored('late');
+  current('current');
+  installInputs(ws);
+  assert.equal(callbacks.size, 0);
+  current('replaced');
+  assert.deepEqual(rotations, ['renewed', 'current']);
+});
+
+test('signing out during push preference restoration cannot start a token listener or request a token', async t => {
+  const pending = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  const { ws, notification, pushCalls, calls } = await nativeEntryFixture(t, () => {
+    reading.resolve();
+    return pending.promise;
+  });
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  const restoring = ws.native.enablePush(ws, 'owner', false);
+  await reading.promise;
+  ws.native.invalidateExternal();
+  ws.authEpoch++;
+  ws.session = null;
+  pending.resolve({ enabled: true, token: 'saved' });
+  await restoring;
+  assert.deepEqual(pushCalls, []);
+  assert.deepEqual(calls, []);
+});
+
+test('import only granted share URIs and route task notifications without initializing Push Kit', async t => {
+  const { ws, launch, ability, pushCalls } = await nativeEntryFixture(t);
+  const events = [];
+  ws.native.listen(e => events.push(e));
+  assert.equal(ws.native.readAppVersion(), '1.2.3');
+  launch({action:'ohos.want.action.sendData',records:[
+    {uri:'file://org.test.cindy/data/storage/el2/base/files/private'},
+    {uri:'file://docs/Download/%2E%2E/private'},{uri:'file:///data/private'},
+    {utd:'general.plain-text',content:'shared text'}, {uri:'file://org.test.sender/data/storage/el2/base/files/sample.png'}
+  ]},ability);
+  await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
+  launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
+  assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
+  assert.deepEqual(pushCalls, []);
+});
+
 test('register, rotate and unbind one device and import only granted share URIs', async () => {
   const store=new Map(), calls=[], rotations=[], events=[];
   let rotate, permission=false, deleted=0, tokenError=false, failDelete=false, interrupted;
@@ -229,6 +369,8 @@ test('register, rotate and unbind one device and import only granted share URIs'
     await restarted.native.disablePush('owner','access');
     assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
     assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    installInputs(ws);
+    ws.native.listen(e => events.push(e));
     ws.settings = { relays: { route: { name: 'Studio' } } };
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
     assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);

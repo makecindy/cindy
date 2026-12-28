@@ -5,7 +5,7 @@ import { AttachmentSizes } from '../services/messageAttachments';
 import { RunMetrics } from '../services/workspace';
 import { runMetricsText } from '../services/taskComposerInfo';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { PillAction } from './Controls';
+import { PillAction, GeneratedReplyLabel } from './Controls';
 
 import { RoomStyledText } from './RoomStyledText';
 import { AnswerBlock } from './AnswerBlock';
@@ -146,8 +146,11 @@ struct VoiceCallHistory {
         Column({ space: 10 }) {
           ForEach(this.record.lines, (line: CallLine) => {
             Column({ space: 3 }) {
-              Text(line.role === 'user' ? $r('app.string.call_you') : $r('app.string.call_companion'))
-                .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
+              Row({ space: 8 }) {
+                Text(line.role === 'user' ? $r('app.string.call_you') : $r('app.string.call_companion'))
+                  .fontSize(12 * this.uiScale).fontColor($r('app.color.muted'))
+                if (line.role === 'assistant') { GeneratedReplyLabel() }
+              }
               if (line.text) {
                 Text(line.text).fontSize(15 * this.messageScale).lineHeight(22 * this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
               }
@@ -395,7 +398,10 @@ export struct HistoryMessage {
       }
     } else if (this.item.role === 'agent-result') {
       Column({space:4}) {
-        Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
+        Row({ space: 8 }) {
+          Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
+          GeneratedReplyLabel()
+        }
         Text(this.item.title).fontSize(15*this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
       }.alignItems(HorizontalAlign.Start).width('100%')
     } else if (this.item.role === 'todo') {
@@ -492,6 +498,7 @@ export struct HistoryMessage {
       }.width('100%').alignItems(HorizontalAlign.End)
     } else if (this.item.role === 'assistant') {
       Column({ space: 4 }) {
+        GeneratedReplyLabel()
         this.media()
         if (this.item.messageText || !this.item.media?.length) {
           MessageBody({ value: this.item.messageText ?? this.item.title, cards:this.cards,messageKey:this.item.clientId || this.item.id,

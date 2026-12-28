@@ -333,8 +333,16 @@
       "value": "Nenhuma tarefa ainda"
     },
     {
+      "name": "ai_generated",
+      "value": "Gerado por IA"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "As respostas de voz são geradas por IA"
+    },
+    {
       "name": "microphone_reason",
-      "value": "Transcreve a voz para um rascunho de tarefa editável"
+      "value": "Para ditar tarefas e fazer chamadas de voz com amigos de IA."
     },
     {
       "name": "operation_failed",
@@ -3408,8 +3416,8 @@
       "value": "Registro do app"
     },
     {
-      "name": "settings_filing_value",
-      "value": "Configurado antes do lançamento"
+      "name": "settings_filing_lookup",
+      "value": "Consultar registro no MIIT"
     },
     {
       "name": "account_delete_title",

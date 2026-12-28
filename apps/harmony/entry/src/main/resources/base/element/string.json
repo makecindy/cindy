@@ -333,8 +333,16 @@
       "value": "暂无任务"
     },
     {
+      "name": "ai_generated",
+      "value": "AI 生成"
+    },
+    {
+      "name": "ai_voice_replies",
+      "value": "伙伴语音由 AI 生成"
+    },
+    {
       "name": "microphone_reason",
-      "value": "用于将你的语音转成可编辑的任务草稿"
+      "value": "用于听写任务草稿、与 AI 伙伴实时通话。"
     },
     {
       "name": "operation_failed",
@@ -3098,7 +3106,11 @@
     },
     {
       "name": "settings_filing_value",
-      "value": "待上架前配置"
+      "value": "沪ICP备11033765号-89A"
+    },
+    {
+      "name": "settings_filing_lookup",
+      "value": "工信部备案查询"
     },
     {
       "name": "account_delete_title",
