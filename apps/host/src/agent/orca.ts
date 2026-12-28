@@ -321,6 +321,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return coordinator().steerControlInput(id, { item }, { ...expectedTurn,
         beforeMutation: async () => { assertRequest?.(); check?.(); } });
     },
+    steerControlInputWithOutcome: (id, item, expectedTurn) => {
+      const assertRequest = controllerAuthority.getStore();
+      const check = ports.captureNewWork?.();
+      return coordinator().steerControlInputWithOutcome(id, { item }, { ...expectedTurn,
+        beforeMutation: async () => { assertRequest?.(); check?.(); } });
+    },
+    checkPeerDeliveryReceipt: (id, clientId) => coordinator().checkPeerDeliveryReceipt(id, clientId),
     buildCreateOptsForQueuedSession: readStartOptions,
     enqueueQueuedMessage(id, item, own) {
       const assertCurrent = captureAuthority();
