@@ -197,6 +197,8 @@
   "mailAttaching": "Ajout de la pièce jointe…",
   "mailAttachFailed": "Impossible d'ajouter la pièce jointe. Vérifiez votre connexion et réessayez.",
   "mailAttachTooLarge": "Chaque pièce jointe doit faire 16 Mo ou moins.",
+  "mailBodyTooLong": "Le message dépasse la limite de longueur. Raccourcissez-le avant de l’envoyer.",
+  "mailBodyInvalidCharacter": "Le message contient des caractères de contrôle non pris en charge. Supprimez-les avant de l’envoyer.",
   "mailRemoveAttachment": "Retirer {{name}}",
   "management": {
     "checkResult": "Vérifier le résultat",

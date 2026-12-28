@@ -131,11 +131,11 @@ async function boot(
     getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, getActiveSelfHostedRelay: routing.getActiveSelfHostedRelay, rosterVersionRef, directoryBudgetRef,
     mobileAgentNetRequiresEncryption: () => agentNetEncrypted.current,
-    deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
+    deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false, yielding: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
     homeCacheDirectoryRef: ref('waiting'), pendingHomeCacheRestoreRef: ref(null), lastSyncedAtRef: ref(null),
-    homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), loadHomeRef,
+    homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), silentHomeSyncThisTickRef: ref(null), loadHomeRef,
     presenceFreshnessRef: ref(presence.createPresenceFreshnessTracker()), revokedDevices,
     revokedDevicesStore: { getSnapshot: () => revokedDevices }, readDeviceList, invoke,
     reconcileDeviceViews: (devices: unknown) => ({ devices }), clearDirectoryBudget: noop,
@@ -171,9 +171,10 @@ async function boot(
   loadHomeRef.current = loadHome;
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
-  return { directory, agentNetEncrypted, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
+  const switchAccount = () => { owner.current = bindings.accountGeneration = 2; loadHomeRef.current = mount().loadHome; };
+  return { directory, agentNetEncrypted, owner, switchAccount, route, rosterVersionRef, screenFocusedRef: bindings.screenFocusedRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
     finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
-    setCompleteRosterRoute, setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
+    setCompleteRosterRoute, setDisplayOrderSeed, cancel, loadHome, mount, yieldToBody: (yielding: boolean) => { bindings.yielding = yielding; }, deliver: () => read.resolve(original),
     finish: (rows = [row('new-a', 'a')]) => list.resolve(rows),
     finishHistory: (sessions: RemoteSession[] = []) => historyQuery.resolve({ ok: true, sessions }) };
 }
@@ -292,6 +293,123 @@ it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('res
     expect(app.setDisplayOrderSeed).not.toHaveBeenCalledWith(expect.any(Object));
     expect(app.hydrateRemoteProjectAliases.mock.calls.map(call => call[1])).toEqual(['b']);
   }
+});
+
+it('reads each computer once when focus and mount ask together, and again for a change during that read', async () => {
+  const app = await boot();
+  app.deliver();
+  await advance();
+  app.finish();
+  await advance();
+  const lists = () => app.invoke.mock.calls.filter(([, method]) => method === 'local-db:sessions:list').length;
+  const before = { directory: app.readDeviceList.mock.calls.length, lists: lists() };
+  const { startSilentHomeSync } = app.mount();
+  startSilentHomeSync();
+  startSilentHomeSync();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(before.directory + 1);
+  expect(lists()).toBe(before.lists + 1);
+
+  const again = Promise.withResolvers<typeof app.directory>();
+  app.readDeviceList.mockImplementationOnce(() => again.promise);
+  startSilentHomeSync();
+  await advance();
+  startSilentHomeSync();
+  again.resolve(app.directory);
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(before.directory + 3);
+  expect(lists()).toBe(before.lists + 3);
+});
+
+it.each([
+  ['fills the list in once the network is back', 1],
+  ['stops after one more try while the network stays down', Infinity],
+])('reads again by itself when the first answer was only the saved computer list, and %s', async (_name, staleReads) => {
+  const app = await boot();
+  app.deliver();
+  await advance();
+  app.finish([row('old-a', 'a')]);
+  await advance();
+  const before = app.readDeviceList.mock.calls.length;
+  const saved = { ...app.directory, stale: true, accountDirectory: false };
+  const current = { ...app.directory, devices: app.directory.devices.map(device => ({ ...device, online: true })) };
+  app.readDeviceList.mockImplementation(async () => app.readDeviceList.mock.calls.length - before <= staleReads ? saved : current);
+  app.invoke.mockImplementation(async (device: string, method: string) =>
+    method === 'local-db:sessions:list' ? [row(`new-${device}`, device)] : method === 'maker:list-active' ? ACTIVE_NONE : null);
+  const { startSilentHomeSync } = app.mount();
+  startSilentHomeSync();
+  startSilentHomeSync();
+  await advance(60_000);
+  expect(app.readDeviceList).toHaveBeenCalledTimes(before + 2);
+  expect(remoteSessionStore.getSessions().some(session => session.id === 'new-b')).toBe(staleReads === 1);
+});
+
+it.each(['idle', 'reading'])('reads no more than asked when one request gets the saved computer list (%s)', async (when) => {
+  const app = await boot();
+  app.deliver();
+  await advance();
+  app.finish();
+  await advance();
+  const before = app.readDeviceList.mock.calls.length;
+  const saved = { ...app.directory, stale: true };
+  const first = Promise.withResolvers<typeof saved>();
+  app.readDeviceList.mockImplementation(async () => saved);
+  if (when === 'reading') {
+    app.readDeviceList.mockImplementationOnce(() => first.promise);
+    void app.loadHome();
+    await advance();
+  }
+  const { startSilentHomeSync } = app.mount();
+  startSilentHomeSync();
+  if (when === 'reading') startSilentHomeSync();
+  first.resolve(saved);
+  await advance(60_000);
+  expect(app.readDeviceList).toHaveBeenCalledTimes(before + (when === 'reading' ? 2 : 1));
+});
+
+it.each(['account', 'focus', 'account after the answer', 'focus after the answer'])('drops the second read when %s is gone', async (gone) => {
+  const app = await boot();
+  app.deliver();
+  await advance();
+  app.finish();
+  await advance();
+  const before = app.readDeviceList.mock.calls.length;
+  const leave = () => { if (gone.startsWith('account')) app.switchAccount(); else app.screenFocusedRef.current = false; };
+  const late = gone.endsWith('answer');
+  app.readDeviceList.mockImplementation(async () => {
+    if (!late) leave();
+    return { ...app.directory, stale: true };
+  });
+  const rows = Promise.withResolvers<RemoteSession[]>();
+  app.invoke.mockClear();
+  app.invoke.mockImplementation(async (_device: string, method: string) =>
+    method === 'local-db:sessions:list' ? rows.promise : method === 'maker:list-active' ? ACTIVE_NONE : null);
+  const { startSilentHomeSync } = app.mount();
+  startSilentHomeSync();
+  startSilentHomeSync();
+  await advance();
+  expect(app.invoke.mock.calls.some(([, method]) => method === 'local-db:sessions:list')).toBe(late);
+  leave();
+  rows.resolve([row('new-a', 'a')]);
+  await advance(60_000);
+  expect(app.readDeviceList).toHaveBeenCalledTimes(before + 1);
+});
+
+it('holds the refresh while the opening task is still drawing, then reads each computer once', async () => {
+  const app = await boot();
+  app.yieldToBody(true);
+  app.deliver();
+  await advance(2000);
+  expect(app.readDeviceList).not.toHaveBeenCalled();
+  app.yieldToBody(false);
+  const { startSilentHomeSync } = app.mount();
+  startSilentHomeSync();
+  startSilentHomeSync();
+  await advance();
+  app.finish();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledOnce();
+  await checkRows(['new-a', 'old-b']);
 });
 
 it.each(['empty', 'deleted', 'archived', 'removed', 'disabled', 'revoked', 'unlinked', 'partial', 'stale',

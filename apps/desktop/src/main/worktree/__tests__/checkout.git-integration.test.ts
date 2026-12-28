@@ -451,3 +451,30 @@ it('saves parent changes and switches normally with a clean submodule', async ()
   expect(git(f.repo, 'show', 'stash@{0}:base')).toBe('parent edit');
   expect(git(f.child, 'status', '--porcelain')).toBe('');
 }, 60_000);
+
+it('allows checkout after a completed conflicting rebase leaves orphan REBASE_HEAD while still blocking active rebase', async () => {
+  const f = fixture();
+  git(f.repo, 'switch', 'feature');
+  fs.writeFileSync(path.join(f.repo, 'base'), 'feature-version\n');
+  git(f.repo, 'add', 'base');
+  git(f.repo, '-c', 'commit.gpgsign=false', 'commit', '-m', 'feature change');
+  git(f.repo, 'switch', 'main');
+  fs.writeFileSync(path.join(f.repo, 'base'), 'main-version\n');
+  git(f.repo, 'add', 'base');
+  git(f.repo, '-c', 'commit.gpgsign=false', 'commit', '-m', 'main change');
+
+  expect(() => git(f.repo, 'rebase', 'feature')).toThrow();
+  expect(fs.existsSync(path.join(f.repo, '.git', 'rebase-merge'))).toBe(true);
+  expect((await f.service.status(f.repo, 'feature')).blocked).toBe('operation');
+
+  fs.writeFileSync(path.join(f.repo, 'base'), 'resolved-version\n');
+  git(f.repo, 'add', 'base');
+  git(f.repo, '-c', 'core.editor=true', '-c', 'commit.gpgsign=false', 'rebase', '--continue');
+  expect(fs.existsSync(path.join(f.repo, '.git', 'rebase-merge'))).toBe(false);
+  expect(fs.existsSync(path.join(f.repo, '.git', 'REBASE_HEAD'))).toBe(true);
+
+  expect((await f.service.status(f.repo, 'feature')).blocked).toBeUndefined();
+  const switched = await switchTo(f, 'feature');
+  expect(switched.blocked).toBeUndefined();
+  expect(switched.status.current).toBe('feature');
+});

@@ -110,6 +110,9 @@ interface AskUserHistoryCardProps {
   sourceContextTarget?: AskQuestionContextTarget | null;
   onJumpToMessage?: (clientId: string) => void;
   onFollowUp?: (submission: AskUserFollowUpSubmission) => Promise<boolean> | boolean | void;
+  restored?: boolean;
+  notice?: string | null;
+  onAnswerChange?: () => void;
 }
 
 export function AskUserHistoryCard({
@@ -121,12 +124,15 @@ export function AskUserHistoryCard({
   sourceContextTarget,
   onJumpToMessage,
   onFollowUp,
+  restored = false,
+  notice = null,
+  onAnswerChange,
 }: AskUserHistoryCardProps) {
   const { sessions } = useContext(OwnedSharedTasksContext);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const [followUpOpen, setFollowUpOpen] = useState(restored);
   const [submitting, setSubmitting] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
@@ -202,7 +208,7 @@ export function AskUserHistoryCard({
   const hasHeaderBadges = Boolean(collaboratorLabel || partialLabel || followUpEntry || showSourceLink);
   const inlineFirstFollowUp = !hasHeaderBadges && allowFollowUp && classification.items.length > 0;
 
-  const followUpToggle = allowFollowUp ? (
+  const followUpToggle = allowFollowUp && !restored ? (
     <Pressable
       accessibilityRole="button"
       hitSlop={4}
@@ -225,7 +231,7 @@ export function AskUserHistoryCard({
 
   return (
     <View style={styles.card} testID="message.askUserCard">
-      {(hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) ? (
+      {!restored && (hasHeaderBadges || (allowFollowUp && !inlineFirstFollowUp)) ? (
         <View style={[styles.headerRow, classification.items.length > 0 && styles.headerRowBorder]}>
           <View style={styles.badges}>
             {partialLabel ? (
@@ -297,7 +303,7 @@ export function AskUserHistoryCard({
               </View>
             ) : null}
 
-            <View style={styles.row}>
+            {restored && item.status === 'unanswered' ? null : <View style={styles.row}>
               <Text style={[styles.prefix, item.status === 'answered' && styles.answeredPrefix]}>
                 {item.status === 'answered' ? '✓' : '–'}
               </Text>
@@ -328,10 +334,10 @@ export function AskUserHistoryCard({
                 )}
               </View>
               {showInlineToggleOnAnswer ? followUpToggle : null}
-            </View>
+            </View>}
 
             {followUpOpen && item.status === 'unanswered' ? (
-              <View style={styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
+              <View style={restored ? styles.restoredEditor : styles.followUpEditor} testID={`message.askUserCard.editor.${index}`}>
                 {options.map((opt, optIdx) => {
                   const { displayLabel, recommended } = parseRecommendedOptionLabel(opt.label, opt.recommended);
                   const selected = item.question.multiSelect
@@ -347,6 +353,7 @@ export function AskUserHistoryCard({
                         : undefined}
                       disabled={submitting}
                       onPress={() => {
+                        onAnswerChange?.();
                         if (item.question.multiSelect) {
                           setMultiSelections((prev) => {
                             const next = new Set(prev[item.key] ?? []);
@@ -386,6 +393,7 @@ export function AskUserHistoryCard({
                 <TextInput
                   editable={!submitting}
                   onChangeText={(value) => {
+                    onAnswerChange?.();
                     setCustomTexts((prev) => ({ ...prev, [item.key]: value }));
                     if (!item.question.multiSelect && value.trim()) {
                       setDraftAnswers((prev) => {
@@ -409,16 +417,19 @@ export function AskUserHistoryCard({
 
       {followUpOpen && allowFollowUp ? (
         <View style={styles.followUpFooter}>
-          <Text style={styles.disclaimer}>{t('interaction.panel.followUpDisclaimer')}</Text>
+          <Text style={styles.disclaimer}>
+            {t(restored ? 'interaction.panel.restoredFollowUpDisclaimer' : 'interaction.panel.followUpDisclaimer')}
+          </Text>
+          {notice ? <Text style={styles.notice} testID="message.askUserCard.notice">{notice}</Text> : null}
           <View style={styles.footerActions}>
-            <Pressable
+            {restored ? null : <Pressable
               accessibilityRole="button"
               disabled={submitting}
               onPress={() => setFollowUpOpen(false)}
               style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
             >
               <Text style={styles.secondaryBtnText}>{t('interaction.panel.cancelFollowUp')}</Text>
-            </Pressable>
+            </Pressable>}
             <Pressable
               accessibilityRole="button"
               disabled={submitting || !hasDraft}
@@ -606,6 +617,7 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.sm,
       paddingVertical: spacing.xs,
     },
+    restoredEditor: { gap: spacing.sm },
     followUpFooter: {
       borderTopColor: colors.border,
       borderTopWidth: StyleSheet.hairlineWidth,
@@ -617,6 +629,7 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
+    notice: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     footerActions: {
       flexDirection: 'row',
       justifyContent: 'flex-end',

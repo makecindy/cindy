@@ -1009,10 +1009,10 @@ describe('session control domain service', () => {
           last_turn_ended_at INTEGER, cleared_at INTEGER
         );
         CREATE TABLE messages (
-          session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER
+          session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER
         );
         INSERT INTO sessions VALUES ('target', 'deleted', 'Deleted Worker', 100, 200, NULL);
-        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', 200, NULL);
+        INSERT INTO messages VALUES ('target', 'error', '{"message":"historical"}', NULL, 200, NULL);
       `);
       setCurrentDbClient(client, 'test-owner');
 
