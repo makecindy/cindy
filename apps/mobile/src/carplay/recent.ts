@@ -22,7 +22,12 @@ const sensitive = /(?:https?:\/\/|www\.|[\\/][\w.-]+[\\/]|-----BEGIN|api[_ -]?ke
 export function carPlayConclusion(newestFirst: RemoteMessage[]): string {
   const last = newestFirst.find((message) =>
     message?.role === 'user' || message?.role === 'error' ||
-    (message?.role === 'assistant' && !message.agentMeta?.voiceCall),
+    (
+      message?.role === 'assistant'
+      && !message.agentMeta?.voiceCall
+      && !message.agentMeta?.compactBoundary
+      && message.systemCardType !== 'compact'
+    ),
   );
   if (last?.role !== 'assistant') return '';
   const text = extractMessageText(last);
