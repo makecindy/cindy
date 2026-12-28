@@ -3679,3 +3679,66 @@ describe('narrowed route hiding counterexamples', () => {
     expect(rows[0]!.cell.value).toBe('55');
   });
 });
+
+describe('route quota pool account identity', () => {
+  const week = (usedPercent: number) => ({ kind: 'week' as const, usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 });
+
+  it('averages one shared account once when local and remote readings start with different identity keys', () => {
+    const identity = 'claude:identity:same@example.test';
+    const local = codex('anthropic', 20, {
+      providerId: 'anthropic', family: 'claude', brand: 'Claude', logoSvg: familyLogo('claude'),
+      account: 'same@example.test', accountKeys: ['claude:fp:local', identity], windows: [week(20)],
+    });
+    const remote = codex('remote:peer:anthropic', 20, {
+      providerId: 'anthropic', family: 'claude', brand: 'Claude', logoSvg: familyLogo('claude'),
+      account: 'same@example.test', accountKeys: [identity], windows: [week(20)],
+      device: { id: 'peer', name: 'Peer Mac' },
+    });
+    const other = codex('anthropic-other', 80, {
+      providerId: 'anthropic-other', family: 'claude', brand: 'Claude', logoSvg: familyLogo('claude'),
+      account: 'other@example.test', accountKeys: ['claude:identity:other@example.test'], windows: [week(80)],
+    });
+    const view = buildMenubarView({
+      ...input([local, other]),
+      routes: [{
+        kind: 'custom', id: 'pool', name: 'Pool', sources: [{
+          model: { id: 'claude', name: 'Claude' }, name: 'Claude', logoSvg: '',
+          members: [
+            { providerId: 'anthropic', name: 'Claude', logoSvg: '' },
+            { providerId: 'anthropic', name: 'Claude', logoSvg: '', agentDeviceId: 'peer' },
+            { providerId: 'anthropic-other', name: 'Claude', logoSvg: '' },
+          ],
+        }],
+      }],
+      routing: { subscriptions: [remote], pools: [] },
+    });
+    expect(view.routing!.nodes['r:pool']!.cell).toMatchObject({ value: '50', accountCount: 2 });
+  });
+
+  it('keeps distinct quota groups of one shared account separate in a route pool', () => {
+    const groupWindow = (label: string, usedPercent: number) => ({ kind: 'week' as const, label, usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 });
+    const local = codex('engine-local', 20, {
+      providerId: 'engine-local', family: 'plugin', brand: 'Engine', logoSvg: '',
+      accountKeys: ['plugin:account:same'], windows: [groupWindow('Claude · Weekly', 20)],
+    });
+    const remote = codex('remote:peer:engine-remote', 80, {
+      providerId: 'engine-remote', family: 'plugin', brand: 'Engine', logoSvg: '',
+      accountKeys: ['plugin:account:same'], windows: [groupWindow('Gemini · Weekly', 80)],
+      device: { id: 'peer', name: 'Peer Mac' },
+    });
+    const view = buildMenubarView({
+      ...input([local]),
+      routes: [{
+        kind: 'custom', id: 'pool', name: 'Pool', sources: [{
+          model: { id: 'claude', name: 'Claude' }, name: 'Claude', logoSvg: '',
+          members: [
+            { providerId: 'engine-local', name: 'Engine', logoSvg: '' },
+            { providerId: 'engine-remote', name: 'Engine', logoSvg: '', agentDeviceId: 'peer' },
+          ],
+        }],
+      }],
+      routing: { subscriptions: [remote], pools: [] },
+    });
+    expect(view.routing!.nodes['r:pool']!.cell).toMatchObject({ value: '50' });
+  });
+});

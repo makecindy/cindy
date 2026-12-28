@@ -15,7 +15,7 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
 import { antigravityGeminiModels, buildMenubarRouting, quotaOverview, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
-import { sameReportedSubscriptionIdentity } from './subscriptionIdentity.js';
+import { sameReportedSubscriptionIdentity, unifiedSubscriptionAccountKeys } from './subscriptionIdentity.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -709,6 +709,7 @@ class Builder {
   private readonly visible: MenubarSourceInput[];
   private readonly ordered: MenubarSourceInput[];
   private readonly routingSources: MenubarSubscriptionInput[];
+  private readonly accountIdentityKeys: ReadonlyMap<MenubarSubscriptionInput, string>;
   private readonly hiddenLocalAccounts: MenubarSubscriptionInput[];
   private readonly localEngineCardIds = new Map<string, string>();
   private readonly isHidden: (source: MenubarSourceInput) => boolean;
@@ -760,6 +761,10 @@ class Builder {
       (primary ? primarySources : otherSources).push(source);
     }
     this.routingSources = [...primarySources, ...otherSources];
+    this.accountIdentityKeys = unifiedSubscriptionAccountKeys([
+      ...ordered,
+      ...this.routingSources,
+    ].filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'));
     const visible = ordered.filter((source) => !this.isHidden(source));
     this.visible = visible.length > 0 ? visible : ordered;
     for (const source of input.sources) {
@@ -1215,7 +1220,7 @@ class Builder {
       (w) => w.resetsAtMs === null || w.resetsAtMs > this.input.nowMs,
     );
     if (liveWindows.length === 0) return undefined;
-    const accountKey = source.accountKeys?.[0] ?? source.id;
+    const accountKey = this.accountIdentityKeys.get(source) ?? source.accountKeys?.[0] ?? source.id;
     const separateBuckets = Object.entries(source.codexBuckets ?? {}).filter(([, bucket]) =>
       bucket.windows?.some((window) => liveWindows.includes(window)),
     ).map(([key]) => key);

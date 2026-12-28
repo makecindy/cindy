@@ -1954,3 +1954,46 @@ it('keeps all readable Antigravity share account windows in routing across repub
     expect(snapshot()?.subscriptions.some(source => source.id === 'share:share-one')).toBe(false);
   } finally { release(); }
 });
+
+it('refreshes routing-only remote quota when its window resets before any retained card', async () => {
+  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  mocks.deviceLink = true;
+  mocks.listDevices.mockResolvedValue({ devices: [QUOTA_PEER] });
+  mocks.remoteInvoke.mockImplementation(async (_deviceId: string, channel: string) => (
+    channel === 'maker:provider:list' ? { ok: true, result: { providers: [] } } : { ok: true, result: [] }));
+  registerMenubarRouteCatalogRefresh(async () => undefined);
+  const now = Date.now();
+  const piResetAtMs = now + 90_000;
+  const cardResetAtMs = now + 15 * 60_000;
+  let collections = 0;
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    collections += 1;
+    await deps.readRemoteSubscriptions?.();
+    const collected = emptyMenubarInputs(Date.now(), 'Fixture');
+    collected.sources.push({
+      kind: 'subscription', id: 'anthropic', providerId: 'anthropic', family: 'claude', logoSvg: '', brand: 'Claude',
+      account: null, plan: 'Max', windows: [{ kind: 'week', usedPercent: 10, resetsAtMs: cardResetAtMs, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+    });
+    collected.routing = {
+      subscriptions: [{
+        kind: 'subscription', id: 'remote-plan:peer:pi:kimi', providerId: 'kimi', family: 'kimi', routingAgent: 'pi',
+        logoSvg: '', brand: 'Kimi', account: null, plan: null,
+        windows: [{ kind: 'week', label: 'limit_7d', usedPercent: 100, resetsAtMs: piResetAtMs, windowMinutes: 10_080 }],
+        credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now, device: { id: 'peer', name: 'Peer' },
+      }],
+      pools: [],
+    };
+    return collected;
+  });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const devicesBefore = mocks.listDevices.mock.calls.length;
+    const collectionsBefore = collections;
+    expect(devicesBefore).toBe(1);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(mocks.listDevices).toHaveBeenCalledTimes(devicesBefore + 1);
+    expect(collections).toBe(collectionsBefore + 1);
+  } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});

@@ -66,17 +66,43 @@ export function sharesSubscriptionIdentity(a: MenubarSubscriptionInput, b: Menub
   return !!a.accountKeys?.some(key => b.accountKeys?.includes(key)) && sameSubscriptionAccount(a, b);
 }
 
-export function countSubscriptionAccounts(sources: MenubarSubscriptionInput[]): number {
-  const ordered = sources.map(source => {
+function orderedSubscriptionSources(sources: readonly MenubarSubscriptionInput[]): { source: MenubarSubscriptionInput; keys: readonly string[] }[] {
+  return [...new Set(sources)].map(source => {
     const keys = source.accountKeys ?? [];
     const kinds = new Set(keys.map(keyKind)).size;
     const identity = JSON.stringify([source.family, [...keys].sort(), !!source.pooled]);
-    return { source, kinds, identity };
-  });
-  ordered.sort((a, b) => b.kinds - a.kinds || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+    return { source, keys, kinds, identity };
+  }).sort((a, b) => b.kinds - a.kinds || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+}
+
+export function countSubscriptionAccounts(sources: MenubarSubscriptionInput[]): number {
   const kept: MenubarSubscriptionInput[] = [];
-  for (const { source } of ordered) {
+  for (const { source } of orderedSubscriptionSources(sources)) {
     if (!kept.some(other => sharesSubscriptionIdentity(source, other))) kept.push(source);
   }
   return kept.length;
+}
+
+export function unifiedSubscriptionAccountKeys(
+  sources: readonly MenubarSubscriptionInput[],
+): ReadonlyMap<MenubarSubscriptionInput, string> {
+  const ordered = orderedSubscriptionSources(sources);
+  const groups: { representative: MenubarSubscriptionInput; members: MenubarSubscriptionInput[]; keys: Set<string> }[] = [];
+  for (const { source, keys } of ordered) {
+    const group = groups.find(item => sharesSubscriptionIdentity(source, item.representative));
+    if (group) {
+      group.members.push(source);
+      for (const key of keys) group.keys.add(key);
+      continue;
+    }
+    groups.push({ representative: source, members: [source], keys: new Set(keys) });
+  }
+  const result = new Map<MenubarSubscriptionInput, string>();
+  for (const group of groups) {
+    const key = group.members.length > 1
+      ? JSON.stringify(['account', ...[...group.keys].sort()])
+      : group.representative.accountKeys?.[0] ?? group.representative.id;
+    for (const member of group.members) result.set(member, key);
+  }
+  return result;
 }

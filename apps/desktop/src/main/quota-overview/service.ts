@@ -719,7 +719,7 @@ export class QuotaOverviewService {
       return;
     }
     this.collectionSeq += 1;
-    this.scheduleResetRefresh(collected.sources, nowMs);
+    this.scheduleResetRefresh([...collected.sources, ...(collected.routing?.subscriptions ?? [])], nowMs);
     this.publish(collected, nowMs, stale);
   }
 

@@ -34,7 +34,7 @@ import {
 } from '../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../shared/pluginEngines.js';
 import { formatModelShort } from '../../shared/usageModelLabel.js';
-import { countSubscriptionAccounts } from './subscriptionIdentity.js';
+import { countSubscriptionAccounts, unifiedSubscriptionAccountKeys } from './subscriptionIdentity.js';
 import { knownLogoForKind, monogramLogo, providerLogo } from './logos.js';
 import type { MenubarSourceInput, MenubarSubscriptionInput, MenubarTranslate } from './snapshot.js';
 
@@ -375,10 +375,6 @@ function locationOf(source: MenubarSourceInput): string | undefined {
   return source.shared ? source.id : source.device?.id;
 }
 
-function accountKeyOf(source: MenubarSourceInput): string {
-  return source.kind === 'subscription' ? source.accountKeys?.[0] ?? source.id : source.id;
-}
-
 function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
   return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
 }
@@ -447,6 +443,13 @@ export function quotaOverview(routing: MenubarRouting | undefined) {
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
+  const accountIdentityKeys = unifiedSubscriptionAccountKeys(
+    [...host.visible, ...host.routable].filter((source): source is MenubarSubscriptionInput => source.kind === 'subscription'),
+  );
+  const accountKeyOf = (source: MenubarSourceInput): string => {
+    if (source.kind !== 'subscription') return source.id;
+    return accountIdentityKeys.get(source) ?? source.accountKeys?.[0] ?? source.id;
+  };
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));
   const liveAntigravityGeminiModels = new Map(host.visible.flatMap((source) => {
