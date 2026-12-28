@@ -14,6 +14,20 @@ export function withSessionPermissionChange<T>(
 }
 
 const recoveryWatches = new Map<string, Set<AbortController>>();
+const permissionRevisions = new Map<string, WeakRef<object>>();
+const releasedRevisions = new FinalizationRegistry<string>(sessionId => {
+  if (!permissionRevisions.get(sessionId)?.deref()) permissionRevisions.delete(sessionId);
+});
+
+export function captureSessionPermissionRevision(sessionId: string) {
+  let revision = permissionRevisions.get(sessionId)?.deref();
+  if (!revision) {
+    revision = {};
+    permissionRevisions.set(sessionId, new WeakRef(revision));
+    releasedRevisions.register(revision, sessionId);
+  }
+  return () => permissionRevisions.get(sessionId)?.deref() === revision;
+}
 
 export function watchSessionPermissionChanges(sessionId: string) {
   const controller = new AbortController();
@@ -29,6 +43,11 @@ export function watchSessionPermissionChanges(sessionId: string) {
   };
 }
 
+export function invalidateSessionPermissionRevision(sessionId: string): void {
+  permissionRevisions.delete(sessionId);
+}
+
 export function invalidateSessionPermissionRecoveries(sessionId: string): void {
+  invalidateSessionPermissionRevision(sessionId);
   for (const watch of recoveryWatches.get(sessionId) ?? []) watch.abort();
 }

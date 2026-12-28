@@ -7801,7 +7801,8 @@
           "failed": {
             "deploy": "部署未竟",
             "upgrade": "升級未竟",
-            "uninstall": "移除未竟"
+            "uninstall": "移除未竟",
+            "update": "更新未竟"
           },
           "elapsed": "歷時 {{time}}",
           "logs": "部署之誌",
@@ -7827,7 +7828,9 @@
             "verify": "自此機察能否連上",
             "finish": "畢",
             "remove": "停服務並刪其卷"
-          }
+          },
+          "updateIncompleteHint": "前番更新未竟，伺服器中轉設定或已更動，宜再試更新。",
+          "retryUpdate": "再試更新"
         },
         "server": {
           "inUse": "方用",

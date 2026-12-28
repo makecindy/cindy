@@ -7801,7 +7801,8 @@
           "failed": {
             "deploy": "部署未完成",
             "upgrade": "升级未完成",
-            "uninstall": "移除未完成"
+            "uninstall": "移除未完成",
+            "update": "更新未完成"
           },
           "elapsed": "用时 {{time}}",
           "logs": "部署日志",
@@ -7827,7 +7828,9 @@
             "verify": "从这台电脑检查能否连上",
             "finish": "完成",
             "remove": "停止服务并删除文件"
-          }
+          },
+          "updateIncompleteHint": "上次更新未完成，服务器上的中转配置可能已改动，建议重试更新。",
+          "retryUpdate": "重试更新"
         },
         "server": {
           "inUse": "正在使用",
