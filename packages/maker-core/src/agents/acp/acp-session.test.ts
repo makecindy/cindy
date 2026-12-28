@@ -2147,6 +2147,95 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
     }
   });
 
+  it('does not use the saved historical peak as the cold session reading or the compaction baseline', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 0, contextWindow: 0 });
+      const compact = session.compactSession();
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
+        { status: 'Done', isRunning: false },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('compacts from a cold resume with an explicit saved current reading and reports the new usage', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000 },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, postTokens: 30_000 },
+        { status: 'Done', isRunning: false, contextTokens: 30_000, contextWindow: 1_000_000 },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(30_000);
+      expect(session.getUsageSnapshot().contextWindow).toBe(1_000_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    { name: 'no reading is reported during compaction', reading: undefined },
+    { name: 'the compaction reading does not go down', reading: { used: 130_000, size: 1_000_000 } },
+  ])('keeps the explicit saved current reading when $name without rewriting usage', async ({ reading }) => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      if (reading) agent.update({ sessionUpdate: 'usage_update', ...reading }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({ tokensBefore: 120_000 });
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000 },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000 },
+        { status: 'Done', isRunning: false, contextTokens: 120_000, contextWindow: 1_000_000 },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('refuses without sending: nothing to compact yet, focus instructions, a running turn, no command list in time', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -2629,6 +2718,33 @@ describe('AcpSession permissions', () => {
       options: PERMISSION_OPTIONS.filter((option) => option.kind !== 'allow_once'),
     });
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+  });
+
+  it('marks ACP permission requests with metadata.permissionScope="once" and no session suggestions', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'ask' });
+    const seen: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 'acp-once-1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'ls' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(seen).toHaveLength(1);
+    const permission = seen[0];
+    expect(permission?.kind).toBe('permission');
+    if (permission?.kind !== 'permission') throw new Error('expected permission request');
+    expect(permission.suggestions).toBeUndefined();
+    expect(permission.metadata).toMatchObject({
+      permissionScope: 'once',
+      acpToolKind: 'execute',
+      acpOptions: PERMISSION_OPTIONS.map((option) => ({ name: option.name, kind: option.kind })),
+    });
   });
 });
 

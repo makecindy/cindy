@@ -7,6 +7,7 @@ import {
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
+  type ManualCompactReading,
   type NativeSubscriptionAccount,
   type StartSessionOptions,
 } from '@cindy/maker-core';
@@ -100,11 +101,11 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
           }
         };
       if (property === 'compactSession' && target.compactSession)
-        return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
+        return (instructions?: string, beforeDispatch?: () => Promise<void>, reading?: ManualCompactReading) =>
           target.compactSession!(instructions, async () => {
             await beforeDispatch?.();
             if (!closing) lease.prepareQuotaDispatch();
-          });
+          }, reading);
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
           const result = await target.setModel!(...args);
