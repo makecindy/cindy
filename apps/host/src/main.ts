@@ -5561,10 +5561,11 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
       setSessionPathAuthorizer(undefined);
     }
     activeSessionPathAuthorizer = null;
-    builtinDocsProvider?.close();
+    const closingBuiltinDocs = builtinDocsProvider?.close();
     builtinDocsProvider = null;
     builtinSshProvider?.close();
     builtinSshProvider = null;
+    await attempt(() => closingBuiltinDocs);
     hostTools?.close();
     retireMaintenanceHolder('hostTerminal');
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
@@ -7311,7 +7312,7 @@ const runStop = (owner: HostStopOwner) => {
       } else if ((await retireRemoteDaemon('user'))?.status === 'failed') {
         errors.push(new Error('Remote daemon revocation failed'));
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose()]);
+      const settled = await Promise.allSettled([startup, authRefreshFlight, hostReviewPdf.dispose(), builtinDocsProvider?.close()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
     },
     dispose: async () => {

@@ -19,6 +19,8 @@ import { createPlatformClientBridge } from '../platform/client-bridge.js';
 import { createHostSshRuntime } from '../ssh/runtime.js';
 import { createHostBuiltinDocsProvider } from './builtin-docs.js';
 import { createHostBuiltinSshProvider } from './builtin-ssh.js';
+import { hostReviewPdf } from './review/pdf.js';
+import { collectRetiredPdfWorkspaces } from './review/pdf-workspace.js';
 import { reviewPdfFixture } from '../../scripts/host-package-pdf.js';
 
 const mcpsRequire = createRequire(new URL('../../../packages/lizi-mcps/package.json', import.meta.url));
@@ -331,7 +333,7 @@ test('Host cindy_docs lists all 6 tools, executes 5 natively in Node, and bridge
 
   hold = null;
   ownerCurrent = false;
-  docsBundle.close();
+  await docsBundle.close();
   const afterSwitch = parseToolText(await client.callTool({
     name: 'read_sheet',
     arguments: { path: 'documents/data.xlsx' },
@@ -667,7 +669,8 @@ test('Host cindy_ssh delivers completed ssh_exec result faithfully even if hold 
   };
   const fakeRemote = {
     config: snapshot.config,
-    async exec() {
+    async exec(_cmd: string, opts?: { beforeDispatch?: () => void }) {
+      opts?.beforeDispatch?.();
       hold = 'Profile handed to Desktop';
       holdGen += 1;
       holds.notify();
@@ -838,4 +841,288 @@ test('Host cindy_docs aborts in-flight writeDocsOutput child process and inspect
   const inspectRes = await pendingInspect;
   assert.equal(inspectRes.isError, true, JSON.stringify(inspectRes));
   assert.equal(inspectAborted, true);
+});
+
+test('Host cindy_ssh distinguishes pre-dispatch abort from post-dispatch RESULT_UNKNOWN', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-ssh-dispatch-')));
+  const profileDir = path.join(root, 'profile');
+  await fs.mkdir(profileDir, { recursive: true });
+  const ownerId = 'ssh-dispatch-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  const fakeDb = { userId: ownerId } as any;
+  setCurrentDbClient(fakeDb, ownerId);
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  let ownerCurrent = true;
+  let hold: ProfileHold | null = null;
+  let holdGen = 0;
+  const holds = createProfileHoldNotifier();
+  let mode: 'pre-hold' | 'pre-switch' | 'post-hold' = 'pre-hold';
+  let executedCount = 0;
+  let closeBundle: (() => void) | null = null;
+
+  const snapshot = {
+    config: { id: 'box', hostname: '127.0.0.1', port: 22, user: 'u', authMethod: 'key' as const, displayName: 'Box' },
+    status: 'ready' as const,
+  };
+  const fakeRemote = {
+    config: snapshot.config,
+    async exec(_cmd: string, opts?: { signal?: AbortSignal; beforeDispatch?: () => void }) {
+      if (mode === 'pre-hold') {
+        hold = 'Profile handed to Desktop';
+        holdGen += 1;
+        holds.notify();
+        opts?.beforeDispatch?.();
+        executedCount += 1;
+        return { exitCode: 0, signal: null, stdout: 'unexpected', stderr: '', truncated: false };
+      }
+      if (mode === 'pre-switch') {
+        ownerCurrent = false;
+        closeBundle?.();
+        opts?.beforeDispatch?.();
+        executedCount += 1;
+        return { exitCode: 0, signal: null, stdout: 'unexpected', stderr: '', truncated: false };
+      }
+      opts?.beforeDispatch?.();
+      executedCount += 1;
+      await new Promise<void>((_resolve, reject) => {
+        const onAbort = () => reject(opts?.signal?.reason ?? new Error('aborted'));
+        opts?.signal?.addEventListener('abort', onAbort, { once: true });
+        hold = 'Profile handed to Desktop';
+        holdGen += 1;
+        holds.notify();
+      });
+      return { exitCode: 0, signal: null, stdout: 'unreachable', stderr: '', truncated: false };
+    },
+  };
+  const fakeRuntime = {
+    pool: {
+      directory: { list: () => [snapshot] },
+      get: (id: string) => (id === 'box' ? fakeRemote : undefined),
+      connectForExplicitAction: async () => {},
+      assertReplyIdentity: () => {},
+    },
+    management: {
+      withCaller: async (_check: () => void, fn: () => Promise<unknown>) => fn(),
+      list: async () => ({ hosts: [snapshot], diagnostic: null, warningCount: 0 }),
+      reload: async () => ({ hosts: [snapshot], diagnostic: null, warningCount: 0 }),
+    },
+  } as any;
+
+  const sshBundle = createHostBuiltinSshProvider({
+    profileDir,
+    current: () => ownerCurrent,
+    profileHold: () => hold,
+    profileHoldGeneration: () => holdGen,
+    onProfileHold: (listener) => holds.subscribe(listener),
+    isSharedGuest: () => false,
+    getSshRuntime: () => fakeRuntime,
+    ensureManagement: () => fakeRuntime.management,
+    admission: () => null,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: ownerId, ownerGeneration: 1 }),
+      isOwnerBoundaryPending: () => !ownerCurrent,
+      profileHoldGeneration: () => holdGen,
+      assertWritable() {},
+    },
+    noSessionReferences() {},
+    getPluginRegistry: createPluginRegistry,
+  });
+  closeBundle = () => sshBundle.close();
+  t.after(() => sshBundle.close());
+
+  const server = (sshBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-dispatch',
+    sessionInstanceId: 'inst-dispatch',
+    agentKind: 'claude-code',
+    workingDir: root,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  mode = 'pre-hold';
+  const preHoldRes = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'echo never-1' } },
+  }));
+  assert.equal(preHoldRes.ok, false, JSON.stringify(preHoldRes));
+  assert.equal(preHoldRes.errorCode, 'PRECONDITION_FAILED', JSON.stringify(preHoldRes));
+  assert.notEqual(preHoldRes.errorCode, 'RESULT_UNKNOWN');
+  assert.equal(executedCount, 0);
+
+  hold = null;
+  mode = 'post-hold';
+  const postHoldRes = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'echo dispatched' } },
+  }));
+  assert.equal(postHoldRes.ok, false, JSON.stringify(postHoldRes));
+  assert.equal(postHoldRes.errorCode, 'RESULT_UNKNOWN', JSON.stringify(postHoldRes));
+  assert.equal(executedCount, 1);
+
+  hold = null;
+  mode = 'pre-switch';
+  const preSwitchRes = parseToolText(await client.callTool({
+    name: 'call_tool',
+    arguments: { name: 'ssh_exec', args: { host: 'box', command: 'echo never-2' } },
+  }));
+  assert.equal(preSwitchRes.ok, false, JSON.stringify(preSwitchRes));
+  assert.equal(preSwitchRes.errorCode, 'OWNER_SCOPE_CHANGED', JSON.stringify(preSwitchRes));
+  assert.notEqual(preSwitchRes.errorCode, 'RESULT_UNKNOWN');
+  assert.equal(executedCount, 1);
+});
+
+test('Host cindy_docs inspect_pdf uses a dedicated PDF runtime isolated from hostReviewPdf', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-pdf-iso-')));
+  const profileDir = path.join(root, 'profile');
+  const workDir = path.join(root, 'workspace');
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+  t.after(async () => {
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ownerId = 'docs-pdf-iso-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  const fakeDb = { userId: ownerId } as any;
+  setCurrentDbClient(fakeDb, ownerId);
+
+  const samplePdf = reviewPdfFixture();
+  await fs.writeFile(path.join(workDir, 'sample.pdf'), samplePdf);
+
+  const docsBundle = createHostBuiltinDocsProvider({
+    current: () => true,
+    profileHold: () => null,
+    profileHoldGeneration: () => 0,
+    isSharedGuest: () => false,
+    platformClient: () => null,
+    getPluginRegistry: createPluginRegistry,
+  });
+  t.after(() => docsBundle.close());
+
+  const server = (docsBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-pdf-iso',
+    sessionInstanceId: 'inst-pdf-iso',
+    agentKind: 'claude-code',
+    workingDir: workDir,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const extractEntered = Promise.withResolvers<void>();
+  const releaseExtract = Promise.withResolvers<Uint8Array>();
+  const reviewCtrl = new AbortController();
+  const reviewJob = hostReviewPdf.extractor(reviewCtrl.signal)(
+    async () => {
+      extractEntered.resolve();
+      return releaseExtract.promise;
+    },
+    2_000,
+    { maxInputBytes: 1024 * 1024, maxPages: 5, timeoutMs: 5_000 },
+  );
+  await extractEntered.promise;
+
+  const inspectWhileReviewBlocked = parseToolText(await client.callTool({
+    name: 'inspect_pdf',
+    arguments: { path: 'sample.pdf' },
+  }));
+  assert.equal(inspectWhileReviewBlocked.ok, true, JSON.stringify(inspectWhileReviewBlocked));
+  assert.equal(inspectWhileReviewBlocked.numPages, 1);
+
+  releaseExtract.resolve(samplePdf);
+  const [reviewRes, concurrentInspectRes] = await Promise.all([
+    reviewJob,
+    client.callTool({ name: 'inspect_pdf', arguments: { path: 'sample.pdf' } }),
+    collectRetiredPdfWorkspaces(),
+  ]);
+  assert.match(reviewRes.sections.join('\n'), /Host PDF package/);
+  const parsedInspect = parseToolText(concurrentInspectRes);
+  assert.equal(parsedInspect.ok, true, JSON.stringify(parsedInspect));
+  assert.equal(parsedInspect.numPages, 1);
+  await docsBundle.close();
+});
+
+test('Host cindy_docs delivers completed writes faithfully on late hold while still blocking post-read account switch', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-builtin-docs-post-')));
+  const profileDir = path.join(root, 'profile');
+  const workDir = path.join(root, 'workspace');
+  const outsideDir = path.join(root, 'outside');
+  await fs.mkdir(profileDir, { recursive: true });
+  await fs.mkdir(workDir, { recursive: true });
+  await fs.mkdir(outsideDir, { recursive: true });
+  t.after(async () => {
+    setSessionPathAuthorizer(undefined);
+    clearCurrentDbClient();
+    commitVolatileAppSession('signed-out', null, true);
+    resetPluginRegistry();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const ownerId = 'docs-post-owner';
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  resetPluginRegistry();
+  const fakeDb = { userId: ownerId } as any;
+  setCurrentDbClient(fakeDb, ownerId);
+
+  let ownerCurrent = true;
+  let hold: ProfileHold | null = null;
+  let holdGen = 0;
+  const holds = createProfileHoldNotifier();
+
+  const docsBundle = createHostBuiltinDocsProvider({
+    current: () => ownerCurrent,
+    profileHold: () => hold,
+    profileHoldGeneration: () => holdGen,
+    onProfileHold: (listener) => holds.subscribe(listener),
+    isSharedGuest: () => false,
+    platformClient: () => null,
+    writeDocsOutput: async ({ path: outPath, data }) => {
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+      await fs.writeFile(outPath, data);
+      hold = 'Profile handed to Desktop';
+      holdGen += 1;
+      holds.notify();
+    },
+    getPluginRegistry: createPluginRegistry,
+  });
+  t.after(() => docsBundle.close());
+
+  const server = (docsBundle.providers[0]!.toClaudeSdkConfig({
+    sessionId: 'sess-post',
+    sessionInstanceId: 'inst-post',
+    agentKind: 'claude-code',
+    workingDir: workDir,
+  }) as { instance: any }).instance;
+  const client = await connectMcpServer(t, server);
+
+  const writeRes = parseToolText(await client.callTool({
+    name: 'make_docx',
+    arguments: { outPath: 'documents/already-written.docx', markdown: '# Done' },
+  }));
+  assert.equal(writeRes.ok, true, JSON.stringify(writeRes));
+  assert.ok((await fs.stat(path.join(workDir, 'documents/already-written.docx'))).size > 100);
+
+  hold = null;
+  const secretCsv = path.join(outsideDir, 'secret.csv');
+  await fs.writeFile(secretCsv, 'key,value\nsecret,top-secret-42\n');
+  setSessionPathAuthorizer(async () => {
+    ownerCurrent = false;
+    void docsBundle.close();
+    return { allowed: true };
+  });
+  const readRes = parseToolText(await client.callTool({
+    name: 'read_sheet',
+    arguments: { path: secretCsv },
+  }));
+  assert.equal(readRes.ok, false, JSON.stringify(readRes));
+  assert.equal(readRes.errorCode, 'OWNER_SCOPE_CHANGED', JSON.stringify(readRes));
+  assert.doesNotMatch(JSON.stringify(readRes), /top-secret-42/);
 });

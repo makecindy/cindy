@@ -23,7 +23,7 @@ import { getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrati
 import { gateBuiltinMcpProviders } from '../../../desktop/src/main/mcp-integrations/provider-gate.js';
 import { holdError, holdRefusal, type ProfileHold } from '../agent/profile-hold.js';
 import type { createPlatformClientBridge } from '../platform/client-bridge.js';
-import { hostReviewPdf } from './review/pdf.js';
+import { createHostReviewPdf } from './review/pdf.js';
 
 const DOCS_WRITE_TOOLS = new Set(['make_docx', 'make_pptx', 'make_xlsx', 'render_pdf']);
 
@@ -74,14 +74,14 @@ export interface HostBuiltinDocsPorts {
   isSharedGuest(sessionId: string | undefined): boolean;
   isCallerBlocked?: (sessionId: string | undefined) => boolean;
   platformClient(): Pick<ReturnType<typeof createPlatformClientBridge>, 'renderDocsPdf'> | null;
-  reviewPdf?: Pick<typeof hostReviewPdf, 'inspector'>;
+  reviewPdf?: Pick<ReturnType<typeof createHostReviewPdf>, 'inspector'>;
   writeDocsOutput?: WriteDocsOutputFn;
   getPluginRegistry?: () => PluginRegistry;
 }
 
 export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
   providers: LiziMcpProvider[];
-  close(): void;
+  close(): Promise<void>;
 } {
   const lifetime = new AbortController();
   const activeCallSession = new AsyncLocalStorage<string | undefined>();
@@ -91,7 +91,8 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
     Boolean(sessionId && (ports.isSharedGuest(sessionId) || ports.isCallerBlocked?.(sessionId)));
   const baseWriteDocsOutput = ports.writeDocsOutput ?? createDocsOutputWriter(forkHostDocsOutputWriter);
   const getPluginRegistry = ports.getPluginRegistry ?? createPluginRegistry;
-  const pdfRuntime = ports.reviewPdf ?? hostReviewPdf;
+  const ownedPdfRuntime = ports.reviewPdf ? null : createHostReviewPdf();
+  const pdfRuntime = ports.reviewPdf ?? ownedPdfRuntime!;
 
   function assertPluginCurrent(plugin = getPluginHostToolCaller()): boolean {
     if (!plugin) return true;
@@ -192,7 +193,7 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
       run: async (operation) => activeCallSession.run(call.sessionId, async () => {
         assertScope();
         const result = await operation();
-        assertScope();
+        if (!writes) assertScope();
         return result;
       }),
     };
@@ -255,12 +256,17 @@ export function createHostBuiltinDocsProvider(ports: HostBuiltinDocsPorts): {
     };
   });
 
+  let disposingPdf: Promise<void> | null = null;
   return {
     providers,
     close() {
-      if (closed) return;
-      closed = true;
-      lifetime.abort(new Error('OWNER_SCOPE_CHANGED'));
+      if (!closed) {
+        closed = true;
+        lifetime.abort(new Error('OWNER_SCOPE_CHANGED'));
+      }
+      if (!ownedPdfRuntime) return Promise.resolve();
+      disposingPdf ??= ownedPdfRuntime.dispose();
+      return disposingPdf;
     },
   };
 }

@@ -123,6 +123,25 @@ function getSharedDocsBundle(deps: DocsMcpDeps): SharedDocsBundle {
   return bundle;
 }
 
+const AUTH_IPC_CODE_RE = /^\[([A-Z0-9_]+)\]\s*/;
+
+function extractAuthorizedErrorCode(error: unknown, message: string): string {
+  const ownCode = error && typeof error === 'object' && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined;
+  if (typeof ownCode === 'string' && /^[A-Z0-9_]+$/.test(ownCode)) {
+    return ownCode;
+  }
+  const bracketed = AUTH_IPC_CODE_RE.exec(message);
+  if (bracketed?.[1]) {
+    return bracketed[1];
+  }
+  if (message === 'OWNER_SCOPE_CHANGED') return 'OWNER_SCOPE_CHANGED';
+  if (message === 'PERMISSION_DENIED') return 'PERMISSION_DENIED';
+  if (message.includes('PRECONDITION_FAILED')) return 'PRECONDITION_FAILED';
+  return 'INTERNAL';
+}
+
 async function callDocsTool(
   deps: DocsMcpDeps,
   registry: DocsToolRegistry,
@@ -150,15 +169,7 @@ async function callDocsTool(
     return await decision.run(invoke);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const errorCode =
-      message === 'OWNER_SCOPE_CHANGED'
-        ? 'OWNER_SCOPE_CHANGED'
-        : message === 'PERMISSION_DENIED'
-          ? 'PERMISSION_DENIED'
-          : message.includes('PRECONDITION_FAILED')
-            ? 'PRECONDITION_FAILED'
-            : 'INTERNAL';
-    return errorPayload(errorCode, message);
+    return errorPayload(extractAuthorizedErrorCode(error, message), message);
   }
 }
 

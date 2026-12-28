@@ -92,7 +92,7 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
       const held = ports.profileHold();
       if (held) throw holdError(held);
       if (ports.profileHoldGeneration() !== holdGen) {
-        throw new Error('Host profile changed while SSH operation was in progress');
+        throwIpcError('PRECONDITION_FAILED', 'Host profile changed while SSH operation was in progress');
       }
     };
     assertCurrent();
@@ -211,7 +211,7 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
       const occupied = ports.profileHold();
       if (occupied) throw holdError(occupied);
       if (ports.profileHoldGeneration() !== holdGen) {
-        throw new Error('Host profile changed while SSH tool was running');
+        throwIpcError('PRECONDITION_FAILED', 'Host profile changed while SSH tool was running');
       }
     };
     return {
@@ -261,16 +261,29 @@ export function createHostBuiltinSshProvider(ports: HostBuiltinSshPorts): {
           return {
             exec(cmd, opts) {
               return withOperationScope(async (signal, assertExecCurrent) => {
-                assertExecCurrent();
-                if (runtime.pool.get(id) !== remote) {
-                  throwIpcError('SSH_HOST_NOT_FOUND', `Host "${id}" changed in pool`);
-                }
+                const checkDispatch = () => {
+                  signal.throwIfAborted();
+                  assertExecCurrent();
+                  if (runtime.pool.get(id) !== remote) {
+                    throwIpcError('SSH_HOST_NOT_FOUND', `Host "${id}" changed in pool`);
+                  }
+                };
+                checkDispatch();
                 const callScope = activeCallScope.getStore();
-                if (callScope) callScope.execDispatched = true;
+                let dispatched = false;
                 try {
-                  return await remote.exec(cmd, { ...opts, signal });
+                  return await remote.exec(cmd, {
+                    ...opts,
+                    signal,
+                    beforeDispatch: () => {
+                      checkDispatch();
+                      dispatched = true;
+                      if (callScope) callScope.execDispatched = true;
+                    },
+                    beforeInput: checkDispatch,
+                  });
                 } catch (error) {
-                  if (signal.aborted) {
+                  if (dispatched && signal.aborted) {
                     const reason = !active() || ports.getSshRuntime() !== runtime
                       ? '账号切换'
                       : '资料交给桌面端接管';
