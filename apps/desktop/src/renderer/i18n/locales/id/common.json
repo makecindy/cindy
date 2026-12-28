@@ -10588,6 +10588,8 @@
         "manageAction": "Kelola",
         "manageAria": "Kelola {{name}}",
         "oauthAuthorizationExpired": "Otorisasi sudah tidak berlaku, perlu menghubungkan ulang",
+        "oauthReconnectSuggested": "Akun mungkin perlu dihubungkan ulang",
+        "oauthReconnectSuggestedInSource": "Akun mungkin perlu dihubungkan ulang di {{name}}",
         "installAria": "Pasang {{name}}"
       },
       "market": {
@@ -16223,7 +16225,7 @@
           "member": "Anggota",
           "guest": "Tamu",
           "companionOf": "Rekan milik {{name}}",
-          "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
+          "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "ownerOnly": "Hanya pemilik Rekan ini yang bisa mengubah izin ini.",
           "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
           "makeAdmin": "Jadikan admin",
@@ -16334,12 +16336,12 @@
           "accessChatTitle": "Hanya obrolan grup",
           "accessChatHint": "Menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
           "accessToolsTitle": "Bisa memakai alat dan info",
-          "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "ownedMemberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
-          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "memberAccessNoneHint": "Hanya pemiliknya yang bisa memintanya membalas di sini.",
           "memberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadi pemiliknya, dan tidak memanggil alat.",
-          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku.",
+          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
           "capabilitiesRow": "Alat dan izin {{name}}",
           "accessMenu": "Izin di grup ini",
           "botControls": {
@@ -16401,23 +16403,23 @@
               "chatTitle": "Hanya obrolan",
               "chatHint": "Membalas menggunakan persona rekan, aturan, dan prompt grup tanpa memanggil alat atau membaca file.",
               "readOnlyTitle": "Proyek terikat hanya baca",
-              "readOnlyHint": "Dapat membaca dan mencari file serta dokumen proyek terikat untuk menjawab dengan akurat. Menulis file, perintah pengubah, dan alat pribadi diblokir.",
+              "readOnlyHint": "Dapat membaca dan mencari file serta dokumen proyek terikat untuk menjawab dengan akurat. Menulis file, perintah pengubah, dan alat pribadi diblokir. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "readOnlyNoProjectHint": "Belum ada proyek terikat yang tersedia. Pilih proyek di atas atau tautkan proyek ke rekan ini; jika tidak, balasan hanya berupa obrolan saja.",
               "autoTitle": "Hingga Persetujuan otomatis",
-              "autoHint": "Dapat menggunakan alat {{name}} dalam batas Persetujuan otomatis; tindakan berisiko tetap terlindungi dan profil pribadimu tetap tersembunyi.",
+              "autoHint": "Dapat menggunakan alat {{name}} dalam batas Persetujuan otomatis; tindakan berisiko tetap terlindungi dan profil pribadimu tetap tersembunyi. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "sameAsOwnerTitle": "Akses sama seperti saya",
-              "sameAsOwnerHint": "Permintaan dari anggota grup yang diizinkan berjalan dengan tingkat izin milik {{name}} sendiri, sama seperti permintaanmu sendiri.",
+              "sameAsOwnerHint": "Permintaan dari anggota grup yang diizinkan berjalan dengan tingkat izin milik {{name}} sendiri. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain.",
               "sameAsOwnerWarning": "Peringatan: anggota grup yang diizinkan dapat membuat {{name}} menjalankan perintah atau mengedit file di komputer ini sesuai tingkat izinnya sendiri."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Izinkan anggota grup menggunakan alat {{name}}?",
-                "description": "Anggota grup akan dapat memanggil alat {{name}} dalam batas Persetujuan otomatis, dan hasilnya terlihat oleh seluruh grup."
+                "description": "Anggota grup akan dapat memanggil alat {{name}} dalam batas Persetujuan otomatis, dan hasilnya terlihat oleh seluruh grup. Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain."
               },
               "same-as-owner": {
                 "title": "Beri anggota grup tingkat izin milikmu sendiri?",
-                "description": "Permintaan dari anggota grup yang diizinkan akan berjalan dengan tingkat izin penuh {{name}} di komputer ini (termasuk membaca/menulis file atau menjalankan perintah tanpa bertanya lagi kepadamu jika {{name}} berada dalam Akses penuh)."
+                "description": "Permintaan dari anggota grup yang diizinkan akan berjalan dengan tingkat izin penuh {{name}} di komputer ini (termasuk membaca/menulis file atau menjalankan perintah tanpa bertanya lagi kepadamu jika {{name}} berada dalam Akses penuh). Meski punya akses ke alat, rekan tidak bisa mengirim pesan ke tugas lain atas permintaan anggota lain."
               }
             },
             "idleLimit": {
@@ -19585,7 +19587,6 @@
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
-      "sharedAntigravityMemoryHint": "Antigravity yang dibagikan tidak otomatis mengakses memori proyek di komputer ini. Untuk menggunakannya, beralihlah ke model lokal yang mendukung memori Cindy.",
       "credentialSwitchKeptSettings": "Pergantian kali ini tidak selesai; tugas tetap memakai pengaturan sebelumnya.",
       "modelSwitchContextGuard": {
         "warnToast": "Percakapan ini sudah memakai {{used}}, sekitar {{pct}}% dari kapasitas model baru ({{total}})",

@@ -1218,6 +1218,7 @@ export async function settleOwnedRemoteWorkerRegistration(entry: LeadOwnedWorker
   const client = getDbClient();
   if (!entry.ready || !client.withMemberDatabase) throw new Error('[PRECONDITION_FAILED] Worker registration writer unavailable');
   const branch = entry.ready.branch;
+  let archivedProxy = false;
   await withSessionRouteLock(entry.proxySessionId, async () => {
     assertCurrent();
     client.withMemberDatabase!(db => db.transaction(() => {
@@ -1230,7 +1231,10 @@ export async function settleOwnedRemoteWorkerRegistration(entry: LeadOwnedWorker
       const now = Date.now();
       const proxy = db.prepare(`UPDATE sessions SET status='archived',updated_at=? WHERE id=? AND status!='deleted'`)
         .run(now, entry.proxySessionId);
-      if (!proxy.changes) throw new Error('[PRECONDITION_FAILED] Worker proxy is unavailable');
+      archivedProxy = proxy.changes > 0;
+      if (!archivedProxy && !db.prepare("SELECT 1 FROM sessions WHERE id=? AND status='deleted'").get(entry.proxySessionId)) {
+        throw new Error('[PRECONDITION_FAILED] Worker proxy is unavailable');
+      }
       db.prepare(`UPDATE orca_workers SET status='done',remote_stop_confirmed_at=?,remote_released_at=?,updated_at=? WHERE id=?`)
         .run(now, now, now, entry.workerId);
       assertCurrent();
@@ -1239,7 +1243,7 @@ export async function settleOwnedRemoteWorkerRegistration(entry: LeadOwnedWorker
     invalidateSessionGetFlight(entry.proxySessionId);
   });
   assertCurrent();
-  output?.broadcastSessionPatch(entry.proxySessionId, { status: 'archived' });
+  if (archivedProxy) output?.broadcastSessionPatch(entry.proxySessionId, { status: 'archived' });
 }
 
 export async function setWorkerRemoteExecution(

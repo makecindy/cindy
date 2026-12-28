@@ -10706,6 +10706,8 @@
         "manageAction": "Gerenciar",
         "manageAria": "Gerenciar {{name}}",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário reconectar",
+        "oauthReconnectSuggested": "Talvez seja necessário reconectar a conta",
+        "oauthReconnectSuggestedInSource": "Talvez seja necessário reconectar a conta em {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -16437,7 +16439,7 @@
           "member": "Membro",
           "guest": "Convidado",
           "companionOf": "Amigo de {{name}}",
-          "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos. As regras de aprovação existentes continuam em vigor. A revogação interrompe solicitações ativas, mas não pode desfazer ações concluídas.",
+          "toolsHint": "Os membros poderão usar as ferramentas existentes e as informações privadas deste amigo. Os resultados ficam visíveis para todos. As regras de aprovação existentes continuam em vigor. A revogação interrompe solicitações ativas, mas não pode desfazer ações concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "ownerOnly": "Somente o proprietário deste amigo pode alterar esta permissão.",
           "authorizeTitle": "Permitir que este grupo use as ferramentas e informações de {{name}}?",
           "makeAdmin": "Tornar administrador",
@@ -16548,12 +16550,12 @@
           "accessChatTitle": "Somente a conversa do grupo",
           "accessChatHint": "Responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
           "accessToolsTitle": "Ferramentas e informações",
-          "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+          "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "ownedMemberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
-          "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+          "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "memberAccessNoneHint": "Somente o proprietário pode pedir que ele responda aqui.",
           "memberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à memória ou às informações privadas do proprietário, nem a ferramentas.",
-          "memberAccessToolsHint": "Quando outros membros perguntam, pode usar suas ferramentas existentes e as informações privadas do proprietário. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam em vigor.",
+          "memberAccessToolsHint": "Quando outros membros perguntam, pode usar suas ferramentas existentes e as informações privadas do proprietário. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam em vigor. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
           "capabilitiesRow": "Ferramentas e acesso de {{name}}",
           "accessMenu": "Permissões neste grupo",
           "assistantComputer": "Computador de execução",
@@ -16629,23 +16631,23 @@
               "chatTitle": "Somente conversa",
               "chatHint": "Responde usando a persona do amigo, as regras e o prompt do grupo, sem chamar ferramentas nem ler arquivos.",
               "readOnlyTitle": "Projeto vinculado somente leitura",
-              "readOnlyHint": "Pode ler e pesquisar arquivos e documentos do projeto vinculado para responder com precisão. A gravação de arquivos, comandos que alteram dados e ferramentas privadas são bloqueados.",
+              "readOnlyHint": "Pode ler e pesquisar arquivos e documentos do projeto vinculado para responder com precisão. A gravação de arquivos, comandos que alteram dados e ferramentas privadas são bloqueados. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "readOnlyNoProjectHint": "Ainda não há nenhum projeto vinculado disponível. Escolha um projeto acima ou vincule um projeto a este amigo; caso contrário, as respostas ficarão apenas no modo de conversa.",
               "autoTitle": "Até Aprovação automática",
-              "autoHint": "Pode usar as ferramentas de {{name}} dentro dos limites de Aprovação automática; ações destrutivas continuam protegidas e seu perfil privado permanece oculto.",
+              "autoHint": "Pode usar as ferramentas de {{name}} dentro dos limites de Aprovação automática; ações destrutivas continuam protegidas e seu perfil privado permanece oculto. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "sameAsOwnerTitle": "Mesmo acesso que eu",
-              "sameAsOwnerHint": "Solicitações de membros autorizados do grupo são executadas com o próprio nível de permissão de {{name}}, exatamente como as suas.",
+              "sameAsOwnerHint": "Solicitações de membros autorizados do grupo são executadas com o próprio nível de permissão de {{name}}. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros.",
               "sameAsOwnerWarning": "Aviso: membros autorizados do grupo podem fazer {{name}} executar comandos ou editar arquivos neste computador de acordo com o próprio nível de permissão dele."
             },
             "permissionConfirm": {
               "confirm": "Confirm",
               "auto": {
                 "title": "Permitir que membros do grupo usem as ferramentas de {{name}}?",
-                "description": "Os membros do grupo poderão invocar as ferramentas de {{name}} dentro dos limites de Aprovação automática, e os resultados ficarão visíveis para todo o grupo."
+                "description": "Os membros do grupo poderão invocar as ferramentas de {{name}} dentro dos limites de Aprovação automática, e os resultados ficarão visíveis para todo o grupo. Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros."
               },
               "same-as-owner": {
                 "title": "Dar aos membros do grupo o seu próprio nível de permissão?",
-                "description": "As solicitações de membros autorizados do grupo serão executadas com o nível de permissão completo de {{name}} neste computador (incluindo ler/gravar arquivos ou executar comandos sem perguntar novamente se {{name}} estiver em Acesso total)."
+                "description": "As solicitações de membros autorizados do grupo serão executadas com o nível de permissão completo de {{name}} neste computador (incluindo ler/gravar arquivos ou executar comandos sem perguntar novamente se {{name}} estiver em Acesso total). Mesmo com acesso às ferramentas, não pode enviar mensagens a outras tarefas a pedido de outros membros."
               }
             },
             "idleLimit": {
@@ -19849,7 +19851,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; seu rascunho foi mantido.",
       "credentialSwitchApplied": "A troca de provedor de modelo entrou em vigor.",
       "credentialSwitchFailed": "Falha ao trocar o provedor de modelo. Escolha o modelo novamente.",
-      "sharedAntigravityMemoryHint": "O Antigravity compartilhado não acessa automaticamente a memória local do projeto. Para usá-la, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A troca não foi concluída. A tarefa continuará usando as configurações anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já usa {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",
