@@ -2076,8 +2076,14 @@ export function createTurnRunner(
         !item.turnPermissionPolicy || item.turn.notificationReply) return;
     const access = scope.memberFullAccess;
     const session = state.makerSession;
+    const nonPlanGeneration = () => {
+      const plan = session.stablePlanModeState;
+      if (plan?.enabled !== false || (session.capabilities.planMode?.supported && session.getPlanMode() !== false)) return;
+      return plan.generation;
+    };
     const permission = session.stablePermissionModeState;
-    if (!permission || session.stablePlanModeState?.enabled) return;
+    const planGeneration = nonPlanGeneration();
+    if (!permission || planGeneration === undefined) return;
     const row = await repo.peekSessionById(item.rowId);
     if (!row || row.permissionMode !== permission.mode) return;
     if (!access.current()) throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
@@ -2088,7 +2094,7 @@ export function createTurnRunner(
     if (decision.attachTurnPolicy || decision.permissionModeCap) return;
     const assertCurrent = () => {
       scope.assertCurrent?.();
-      if (state.makerSession !== session || session.stablePlanModeState?.enabled ||
+      if (state.makerSession !== session || nonPlanGeneration() !== planGeneration ||
           session.stablePermissionModeState?.generation !== permission.generation ||
           !access.current()) throw new Error('IM group permissions changed before dispatch');
     };

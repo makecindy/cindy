@@ -2827,6 +2827,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       turnPermissionPolicyFor: feishu.turnPermissionPolicyFor };
     const h = setupSession(async () => ({ accepted: true }));
     Object.defineProperty(h.session, 'stablePermissionModeState', { value: { mode: 'bypassPermissions', generation: 1 } });
+    Object.defineProperty(h.session, 'stablePlanModeState', { value: { enabled: false, generation: 0 } });
     h.session.getTurnGeneration = () => 1;
     const localRunner = createTurnRunner(adapter, { ...fakeRepo, peekSessionById: mocks.findActiveSession }, fakeCards, {
       personalGuests: { queueLimit: 5 },
@@ -2862,6 +2863,61 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it.each(['pending', 'enabled', 'restored'])('blocks a Feishu member send when Pi Plan changes during preparation (%s)', async phase => {
+    const ended = deferred<void>();
+    const update = deferred<void>();
+    let enabled = false;
+    const handle = {
+      id: 'pi', agentKind: 'pi', model: 'm',
+      setPlanMode: vi.fn(async (next: boolean) => { await update.promise; enabled = next; }),
+      getPlanMode: () => enabled, getExecutionPlanMode: () => enabled,
+      send: vi.fn(async () => {}), isTurnRunning: () => false, setInteractionResolver() {},
+      close: async () => { ended.resolve(); },
+      async *events() { await ended.promise; yield* [] as AgentEvent[]; },
+    } as unknown as AgentSessionHandle;
+    const session = new Session({ id: 'feishu-session', agentKind: 'pi', workDir: '/repo',
+      handle, permissionMode: 'bypassPermissions', turnStallMs: 0,
+      logger: { ...mocks.logger, trace() {}, fatal() {}, child() { return this; } },
+      capabilities: { planMode: { supported: true } } as Capabilities,
+    });
+    mocks.getMaker.mockReturnValue(createMakerHarness(session));
+    const stop = vi.fn();
+    const localRunner = createTurnRunner(fakeAdapter, { ...fakeRepo, peekSessionById: mocks.findActiveSession }, fakeCards, {
+      personalGuests: { queueLimit: 5 },
+    });
+    let pending: Promise<void> | undefined;
+    try {
+      const result = await localRunner.dispatchAgentTurn({
+        botContextId: 'cli_test_bot', userId: 'g/oc_demo', userMessageId: 'om_input',
+        text: 'Update the report', attachments: [], queueMode: 'external',
+        turnPermissionPolicy: createFeishuGroupTurnPermissionPolicy('om_input', false), requesterIsOwner: false,
+        channelToolScope: {
+          channel: 'feishu', chatKind: 'group', chatId: 'oc_demo', respondent: 'ou_ben', botId: 'cli_test_bot',
+          laneUserId: 'g/oc_demo', threadId: '', triggerMessageId: 'om_input',
+          im: mocks.feishuIm as never, requesterIsOwner: false, companion: false,
+          memberFullAccess: { current: () => true, watch: () => stop },
+        },
+        beforeProviderStart: async () => {
+          pending = session.setPlanMode(true);
+          if (phase === 'pending') return;
+          update.resolve();
+          await pending;
+          if (phase === 'restored') await session.setPlanMode(false);
+        },
+      });
+      expect(handle.setPlanMode).toHaveBeenCalledWith(true);
+      expect(session.stablePlanModeState?.enabled).toBe(phase === 'pending' ? undefined : phase === 'enabled');
+      expect(handle.send).not.toHaveBeenCalled();
+      expect(result.kind).toBe('rejected');
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      update.resolve();
+      await pending;
+      await localRunner.disposeAllSessions();
+      await session.close();
+    }
+  });
+
   it.each([
     ['g/oc_demo', 'ou_alex', 'full'],
     ['g/oc_demo/omt_topic', 'ou_ben', 'full'],
@@ -2870,9 +2926,21 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ['g/oc_demo', 'ou_ben', 'lower'],
     ['g/oc_demo', 'ou_ben', 'stale'],
     ['g/oc_demo', 'ou_ben', 'downgraded-at-acceptance'],
+    ['g/oc_demo', 'ou_ben', 'plan-pending'],
+    ['g/oc_demo', 'ou_ben', 'plan-enabled'],
+    ['g/oc_demo', 'ou_ben', 'plan-armed'],
+    ['g/oc_demo', 'ou_ben', 'plan-pending-at-acceptance'],
   ])('dispatches the actual Feishu group policy for %s %s (%s)', async (lane, respondent, scenario) => {
-    const h = createSessionHarness(async () => ({ accepted: true }));
+    const h = createSessionHarness(async () => ({ accepted: true }), 'feishu-session', {
+      capabilities: { planMode: { supported: true } } as Capabilities,
+    });
+    h.session.getPlanMode = () => scenario === 'plan-armed' || scenario === 'plan-enabled';
     const runtime = { mode: scenario === 'lower' ? 'ask' : 'bypassPermissions', generation: 1 };
+    let plan = scenario === 'plan-pending' ? null : { enabled: scenario === 'plan-enabled', generation: 0 };
+    Object.defineProperty(h.session, 'stablePlanModeState', { get: () => plan });
+    if (scenario === 'plan-pending-at-acceptance') {
+      mocks.persistUserMessage.mockImplementationOnce(async () => { plan = null; });
+    }
     Object.defineProperty(h.session, 'stablePermissionModeState', { get: () => ({ ...runtime }) });
     h.session.getTurnGeneration = () => 1;
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
@@ -2906,13 +2974,13 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       const options = h.send.mock.calls[0]?.[1];
       expect(options).toBeDefined();
-      if (scenario === 'stale' || scenario === 'downgraded-at-acceptance') {
+      if (scenario === 'stale' || scenario === 'downgraded-at-acceptance' || scenario === 'plan-pending-at-acceptance') {
         expect(result.kind).toBe('rejected');
         expect(stop).toHaveBeenCalledOnce();
         return;
       }
       expect(result.kind).toBe('accepted');
-      if (scenario === 'lower' || scenario === 'off') {
+      if (['lower', 'off', 'plan-pending', 'plan-enabled', 'plan-armed'].includes(scenario)) {
         expect(options?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
         expect(watch).not.toHaveBeenCalled();
       } else {
