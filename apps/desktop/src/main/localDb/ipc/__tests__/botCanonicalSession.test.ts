@@ -5788,6 +5788,35 @@ describe('Bots list conversation projection', () => {
     expect(reads).toEqual(pages);
   });
 
+  it.each([0, 100])('previews the last write in the same millisecond behind %i empty messages', async (empty) => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-old', role: 'user', content: 'Question', createdAt: 2000 });
+    insertMessage(sessionId, { id: 'a-new', role: 'assistant', content: 'Answer', createdAt: 2000,
+      agentMeta: { turnCompleted: true } });
+    for (let i = 0; i < empty; i++) {
+      insertMessage(sessionId, { id: `zz-empty-${i}`, role: 'assistant', content: '', createdAt: 2000 });
+    }
+    const expected = { lastMessagePreview: 'Answer', lastMessageRole: 'assistant', lastMessageAt: 2000 };
+    for (let read = 0; read < 2; read++) {
+      const [bot] = await invoke('local-db:bots:list', { lastReadAtByBotId: { 'bot-1': 1000 } });
+      expect(bot).toMatchObject({ ...expected, unreadCount: 1 });
+      expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+      expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+    }
+  });
+
+  it('refreshes the preview when a user writes in the same millisecond as the previous reply', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    insertMessage(sessionId, { id: 'z-reply', role: 'assistant', content: 'Old reply', createdAt: 2000 });
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([{ lastMessagePreview: 'Old reply' }]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    insertMessage(sessionId, { id: 'a-user', role: 'user', content: 'New input', createdAt: 2000 });
+    const expected = { lastMessagePreview: 'New input', lastMessageRole: 'user', lastMessageAt: 2000 };
+    expect(await invoke('local-db:bots:list', undefined)).toMatchObject([expected]);
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject(expected);
+    expect(await getBotRemoteResourceSource('bot-1')).toMatchObject({ ...expected, lastReplyAt: 2000 });
+  });
+
   it('finds a tied reply when a newer input arrives between preview pages', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'answer', role: 'assistant', content: 'Answer', createdAt: 1000 });
@@ -6329,7 +6358,7 @@ describe('Bots list unread projection', () => {
       return role;
     });
     h.sqlite!.exec(`CREATE TEMP VIEW messages AS SELECT
-      id, client_id, session_id, count_message_role(role) AS role, content,
+      rowid, id, client_id, session_id, count_message_role(role) AS role, content,
       tool_use_id, agent_meta, agent_kind, created_at, rewind_at FROM main.messages`);
     h.db = drizzle(h.sqlite!, { logger: { logQuery() { roleReads = 0; } } });
     const preview = history === 'later turns' ? 'Reply 98' : 'Done';

@@ -1,5 +1,5 @@
 import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
-import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
@@ -15,6 +15,7 @@ import { collectTaskResponsibilityScopes, readBotResponsibilityScope } from '../
 import type { DbClient } from '../client/DbClient.js';
 import { extractMessagePreview } from '../mapper.js';
 import { scanPreviewRows } from '../previewScan.js';
+import { messageRowid } from '../retriedUserTurnSupersede.js';
 import { botProfiles, botProfileVersions, botRuntimeSnapshots, botSessionLinks, messages, sessions } from '../schema.js';
 import { parseJson, readBotGender } from './botProfileWriterCore.js';
 
@@ -93,19 +94,12 @@ export async function readBotDirectoryChatPreview(
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
   let scanned = 0;
-  let beforeCreatedAt: number | null = null;
-  let beforeId: string | null = null;
+  let before: SQL | undefined;
   let limit = CANONICAL_PREVIEW_FIRST_PAGE;
   for (;;) {
-    const rows: Array<{
-      id: string;
-      role: string;
-      content: string;
-      createdAt: number;
-      parentUuid: unknown;
-    }> = await db
+    const rows = await db
       .select({
-        id: messages.id,
+        rowid: messageRowid,
         role: messages.role,
         content: messages.content,
         createdAt: messages.createdAt,
@@ -123,15 +117,10 @@ export async function readBotDirectoryChatPreview(
           sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
           sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
           ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
-          ...(beforeCreatedAt !== null && beforeId !== null
-            ? [or(
-                lt(messages.createdAt, beforeCreatedAt),
-                and(eq(messages.createdAt, beforeCreatedAt), lt(messages.id, beforeId)),
-              )]
-            : []),
+          before,
         ),
       )
-      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .orderBy(desc(messages.createdAt), desc(messageRowid))
       .limit(limit);
     assertCurrent?.();
     const latest = await scanPreviewRows(rows, 'bots:directory:preview', assertCurrent, row => {
@@ -144,8 +133,7 @@ export async function readBotDirectoryChatPreview(
     if (latest) return latest;
     if (rows.length < limit) break;
     const last = rows[rows.length - 1]!;
-    beforeCreatedAt = last.createdAt;
-    beforeId = last.id;
+    before = sql`(${messages.createdAt}, ${messageRowid}) < (${last.createdAt}, ${last.rowid})`;
     scanned += rows.length;
     limit = scanned < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - scanned : CANONICAL_PREVIEW_SCAN;
   }
