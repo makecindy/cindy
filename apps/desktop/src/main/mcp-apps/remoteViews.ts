@@ -104,6 +104,9 @@ export class RemoteMcpAppViews {
       return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, { noResultCache: true }, ...from);
     return this.deps.invoke(entry.deviceId, entry.sessionId, input, preSend, options, ...from);
   }
+  localId(caller: string, remoteId: unknown): string | undefined {
+    return [...this.views.values()].find(view => view.caller === caller && view.remoteId === remoteId && !view.closing)?.localId;
+  }
   private assertView(view: RemoteView): void {
     this.assertLink(view);
     if (this.views.get(view.localId) !== view || this.deps.owner() !== view.owner)

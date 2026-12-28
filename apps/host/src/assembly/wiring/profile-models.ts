@@ -32,7 +32,7 @@ export interface ProfileModelsServices extends Pick<SharedWiringServices,
   readonly hostProfile: HostAssemblySources['profile'];
   readonly hostProviderBindings: ReturnType<typeof createProviderGroupBindings>;
   readonly hostProviderGroups: ReturnType<typeof createProviderGroupStore>;
-  readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
+  readonly hostProviderSettings: Pick<HostAssemblySources['providerCustom'], 'providerSettingsQueues' | 'withAvailabilityPolicyMutation' | 'stageClearRemoteProviderAccess' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'>;
   readonly hostUsageService: Pick<HostUsageService, 'readClaudeSubscription' | 'readXaiSubscription'> | null;
   readonly ownerLocations: Omit<ReturnType<NonNullable<HostAssemblySources['ownerLocationResets']>>, keyof HostAssemblySources['localDbAdmission']>;
   readonly profileWritableListeners: Set<() => void>;
@@ -50,6 +50,7 @@ export function providerWriters(ports: WriterSource) {
   if (existing && existing.settings === settings &&
       existing.value.providerSettingsQueues === settings?.providerSettingsQueues &&
       existing.value.withAvailabilityPolicyMutation === settings?.withAvailabilityPolicyMutation &&
+      existing.value.stageClearRemoteProviderAccess === settings?.stageClearRemoteProviderAccess &&
       existing.value.broadcastProviderChanged === settings?.broadcastProviderChanged &&
       existing.value.broadcastReferenceModelPricingChanged === settings?.broadcastReferenceModelPricingChanged) return existing.value;
   const source: Writers = {

@@ -739,7 +739,9 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
       }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
-        errorKey: botGroupErrorKey(result.errorCode, BOT_GROUP_OUTBOX_SEND_FAILED),
+        errorKey: result.errorCode === 'INVALID_PARAMS' && prepared.length > 0
+          ? 'bots.groupChat.composer.attachmentsFailed'
+          : botGroupErrorKey(result.errorCode, BOT_GROUP_OUTBOX_SEND_FAILED),
         ...(result.errorCode === 'QUOTE_UNAVAILABLE' ? { quote: null } : {}) });
     }
   } catch (error) {

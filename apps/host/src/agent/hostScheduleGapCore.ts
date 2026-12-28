@@ -1,5 +1,4 @@
 import type { CreateScheduleInput, Schedule } from '@cindy/maker-scheduler';
-import { timedRoundReadsPrStatus } from '@cindy/maker-scheduler/pr-trigger';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import { hostRefusesScriptCapabilities } from './hostScriptCapabilitiesCore.js';
 
@@ -8,21 +7,16 @@ const LABELS = {
   'plugin-engine': 'logic.errors.schedulePluginEngineUnsupported',
   'script-capability': 'logic.errors.scheduleScriptCapabilityUnsupported',
   'plugin-account': 'logic.errors.schedulePluginAccountUnsupported',
-  'event-trigger': 'logic.errors.scheduleEventTriggerUnsupported',
   'legacy-routine': 'logic.errors.scheduleLegacyRoutineUnsupported',
 } as const;
 
 export type HostScheduleGap = keyof typeof LABELS;
 
 export type HostScheduleShape = Pick<CreateScheduleInput, 'agentDeviceId' | 'modelAgentDeviceId' | 'agentKind'
-  | 'modelAgentKind' | 'scriptConfig' | 'primaryHostKey' | 'prTrigger'
-  | 'webhookTrigger' | 'manual' | 'preRunHook'> & Pick<Schedule, 'source'>;
-
-export const needsWebhookReceiver = ({ webhookTrigger }: Pick<HostScheduleShape, 'webhookTrigger'>): boolean =>
-  !!webhookTrigger && webhookTrigger.source?.preset !== 'plugin';
+  | 'modelAgentKind' | 'scriptConfig' | 'primaryHostKey'> & Pick<Schedule, 'source'>;
 
 export function hostScheduleGap(
-  schedule: HostScheduleShape, supports: { agentLocation: boolean; primaryHost: boolean }, addsWebhook = false,
+  schedule: HostScheduleShape, supports: { agentLocation: boolean; primaryHost: boolean },
 ): HostScheduleGap | undefined {
   const personal = (schedule.source ?? 'user') === 'user';
   if (schedule.source === 'bot') return 'legacy-routine';
@@ -30,9 +24,6 @@ export function hostScheduleGap(
   if (schedule.agentKind === 'acp' || schedule.modelAgentKind === 'acp') return 'plugin-engine';
   if (hostRefusesScriptCapabilities(schedule.scriptConfig?.capabilities)) return 'script-capability';
   if (schedule.primaryHostKey && !(supports.primaryHost && personal)) return 'plugin-account';
-  const { prTrigger, manual } = schedule;
-  if ((prTrigger && (manual || timedRoundReadsPrStatus(schedule)))
-    || (needsWebhookReceiver(schedule) && (manual || addsWebhook))) return 'event-trigger';
 }
 
 export function hostScheduleGapText(gap: HostScheduleGap, translate: (key: string) => string): string {

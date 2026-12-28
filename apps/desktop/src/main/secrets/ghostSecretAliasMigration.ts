@@ -1,5 +1,9 @@
 import { ghostSecretStorageKey, providerSecretStorageKey } from '../../shared/providerSecrets.js';
 
+export function ghostMigrationMarkerKey(instanceKey: string): string {
+  return `ghost_alias_migration_${instanceKey}`;
+}
+
 export function migrateGhostSecretAliases(
   target: { instanceKey: string; ghostId: string; eligible: boolean },
   io: { isAvailable(): boolean; read(key: string): string | null; write(key: string, value: string): boolean },
@@ -10,7 +14,7 @@ export function migrateGhostSecretAliases(
     : target.ghostId === 'xd-mivo' ? [['mivo_api_key', providerSecretStorageKey('mivo')]] : [];
   if (aliases.length === 0) return true;
   if (!io.isAvailable()) return false;
-  const marker = `ghost_alias_migration_${target.instanceKey}`;
+  const marker = ghostMigrationMarkerKey(target.instanceKey);
   if (io.read(marker) === 'complete') return true;
   for (const [secretKey, alias] of aliases) {
     const destination = ghostSecretStorageKey(target.instanceKey, secretKey!);

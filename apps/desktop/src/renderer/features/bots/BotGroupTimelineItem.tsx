@@ -279,6 +279,7 @@ export interface BotGroupTimelineItemProps {
   firstRow?: boolean;
   presentation?: 'bubble' | 'thread';
   topicMode?: boolean;
+  initialTopicExpanded?: boolean;
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   message: BotGroupTimelineMessage;
   continued: boolean;
@@ -345,11 +346,11 @@ export interface BotGroupTimelineItemProps {
 const TOPIC_CARD_COLLAPSE_THRESHOLD_PX = 280;
 const TOPIC_CARD_COLLAPSED_HEIGHT_PX = 260;
 
-function TopicCardBody({ children }: { children: ReactNode }) {
+function TopicCardBody({ children, initiallyExpanded = false }: { children: ReactNode; initiallyExpanded?: boolean }) {
   const { t } = useTranslation();
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -369,6 +370,7 @@ function TopicCardBody({ children }: { children: ReactNode }) {
     <div className="relative min-w-0">
       <div
         ref={contentRef}
+        data-group-topic-expanded={expanded || undefined}
         className={cn('min-w-0', collapsed && 'folded-body-fade-bottom overflow-hidden')}
         style={collapsed ? { maxHeight: `${TOPIC_CARD_COLLAPSED_HEIGHT_PX}px` } : undefined}
       >
@@ -830,12 +832,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   ) : null;
 
   if (message.kind === 'message' && self && !thread && !topicCard) {
+    const showTextReadTail = hasReadMark && !hasAttachments && !hasTaskEntries && !showEdited;
+    const showAttachmentReadTail = hasReadMark && hasAttachments && !hasTaskEntries && !showEdited;
     const selfContentBody = (
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
-        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" readTail={showAttachmentReadTail} onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
           <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
@@ -843,7 +847,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {t('bots.groupChat.server.edit.edited')}
             </span>
           </div>
-        ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
+        ) : hasReadMark && hasTaskEntries ? <ReadTailRow /> : null}
         {readMark}
       </>
     );
@@ -1122,7 +1126,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {message.title}
                     </h3>
                   ) : null}
-                  <TopicCardBody>
+                  <TopicCardBody initiallyExpanded={props.initialTopicExpanded}>
                     <div className="flex min-w-0 flex-col gap-2">
                       {quote}
                       {hasText ? (

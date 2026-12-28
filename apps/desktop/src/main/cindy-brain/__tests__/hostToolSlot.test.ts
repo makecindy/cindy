@@ -632,6 +632,20 @@ describe('plugin Host tool entry', () => {
       server: 'cindy_helper', tool: 'archive_sessions', args: {} })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
   });
 
+  it('counts each authorized product operation, including execution failures, without counting discovery or denial', async () => {
+    const f = fixture();
+    const record = vi.fn();
+    f.ports.onActionAdmitted = record;
+    await f.call('list_sessions');
+    await f.call('schedule_list');
+    await f.call('inaccessible');
+    expect(record).not.toHaveBeenCalled();
+    await f.call('archive_sessions');
+    f.invoke.mockRejectedValueOnce(new Error('execution failed'));
+    await f.call('archive_sessions');
+    expect(record.mock.calls).toEqual([['dashboard'], ['dashboard']]);
+  });
+
   it('binds existing write and queued-delivery guards to the plugin approval without a task identity', async () => {
     const f = fixture();
     let beforeWrite: (() => void) | undefined;

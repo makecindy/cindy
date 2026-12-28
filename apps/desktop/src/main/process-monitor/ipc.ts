@@ -56,6 +56,7 @@ export interface ProcessMonitorIpcOptions {
   scanOsProcessesSync?: () => OsProcessSnapshot;
   scanOsProcesses?: () => Promise<OsProcessSnapshot>;
   resolveSessionLabel?: (sessionId: string) => Promise<string | null> | string | null;
+  isSessionBusy?: (sessionId: string) => boolean;
   allowsSampling?: (sender: WebContents) => boolean;
   classify?: (cmdLineLower: string) => MonitoredAgentKind | null;
   isAcpHarnessCommandLine?: (cmdLineLower: string) => boolean;
@@ -139,6 +140,7 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
       isAcpHarnessCommandLine: isAcpHarnessCmd,
       resolveAgentProcessRegistration: resolveAgentRegistration,
       resolveSessionLabel: opts.resolveSessionLabel,
+      isSessionBusy: opts.isSessionBusy,
       selfPid,
       log,
       deferOsScan: platform === 'win32',
