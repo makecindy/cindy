@@ -15,7 +15,7 @@ const h = vi.hoisted(() => ({
   profiles: [] as unknown[],
   local: new Set<(payload: unknown, stamp?: unknown) => void>(),
   remote: new Set<(payload: unknown, stamp?: unknown) => void>(),
-  status: new Set<(payload: { status: string }) => void>(),
+  status: new Set<(payload: { status: string; directDataDeviceIds?: string[]; dataPathChangedDeviceId?: string }) => void>(),
   presence: new Set<(payload: { deviceId: string; online: boolean }) => void>(),
   reopened: new Set<(payload: { deviceId: string }) => void>(),
   hidden: new Set<(hidden: boolean) => void>(),
@@ -368,27 +368,46 @@ describe('an opened topic title', () => {
     expect(pillTitle()).toBe('Renamed while away');
   });
 
-  it('shares one read between recovery signals that arrive together and tries again only if it fails', async () => {
+  it.each(['answers', 'fails'])('reads once more after a burst of recovery signals when the read under way %s', async (outcome) => {
     render(<Pill state={{ ...localTab, deviceId: 'home' }} />);
     await waitFor(() => expect(pillTitle()).toBe('Old name'));
-    const reads = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const reads = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
     let sent = 0;
     h.invoke.mockReset().mockImplementation(() => reads[sent++]!.promise);
     setWindowHidden(true);
     setWindowHidden(false);
-    expect(sent).toBe(1);
     reconnect();
     act(() => h.presence.forEach((listener) => listener({ deviceId: 'home', online: true })));
     act(() => h.reopened.forEach((listener) => listener({ deviceId: 'home' })));
+    expect(sent).toBe(1);
+    await act(async () => {
+      if (outcome === 'answers') reads[0]!.resolve({ id: 'topic', title: 'Read during the burst' });
+      else reads[0]!.reject(new Error('not connected'));
+    });
+    expect(pillTitle()).toBe(outcome === 'answers' ? 'Read during the burst' : 'Old name');
     expect(sent).toBe(2);
-    await act(async () => reads[0]!.resolve({ id: 'topic', title: 'From before the drop' }));
-    expect(pillTitle()).toBe('Old name');
-    await act(async () => reads[1]!.reject(new Error('not connected yet')));
-    expect(sent).toBe(3);
-    await act(async () => reads[2]!.resolve({ id: 'topic', title: 'Renamed while away' }));
+    await act(async () => reads[1]!.resolve({ id: 'topic', title: 'Renamed while away' }));
     expect(pillTitle()).toBe('Renamed while away');
     await settle();
-    expect(sent).toBe(3);
+    expect(sent).toBe(2);
+  });
+
+  it('keeps a name read over the direct path while the relay is down and reads again when that path returns', async () => {
+    const read = Promise.withResolvers<unknown>();
+    h.invoke.mockReset().mockReturnValueOnce(read.promise).mockResolvedValue({ id: 'topic', title: 'Renamed again' });
+    render(<Pill state={{ ...localTab, deviceId: 'home' }} />);
+    const status = (payload: { status: string; directDataDeviceIds?: string[]; dataPathChangedDeviceId?: string }) =>
+      act(() => h.status.forEach((listener) => listener(payload)));
+    status({ status: 'connecting', directDataDeviceIds: ['home'] });
+    await act(async () => read.resolve({ id: 'topic', title: 'Read directly' }));
+    expect(pillTitle()).toBe('Read directly');
+    status({ status: 'connecting', directDataDeviceIds: [], dataPathChangedDeviceId: 'home' });
+    status({ status: 'connecting', directDataDeviceIds: ['office'], dataPathChangedDeviceId: 'office' });
+    await settle();
+    expect(h.invoke).toHaveBeenCalledTimes(1);
+    status({ status: 'connecting', directDataDeviceIds: ['home'], dataPathChangedDeviceId: 'home' });
+    await waitFor(() => expect(pillTitle()).toBe('Renamed again'));
+    expect(h.invoke).toHaveBeenCalledTimes(2);
   });
 
   it('forgets names when the account changes', async () => {

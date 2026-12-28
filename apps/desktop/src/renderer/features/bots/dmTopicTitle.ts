@@ -24,7 +24,7 @@ interface TopicTitleEntry {
   pending?: { title: string };
   revision: number;
   readers: number;
-  retryRead?: boolean;
+  readAgain?: boolean;
   reading?: Promise<void>;
   writing?: Promise<void>;
   listeners: Set<() => void>;
@@ -96,26 +96,20 @@ function readTitle(entry: TopicTitleEntry, force = false): Promise<void> {
     if (entry.reading !== request || entry.revision !== revision || !isDataOwnerGenerationCurrent(owner)) return;
     if (row?.id === entry.sessionId && typeof row.title === 'string') applyTitle(entry, row.title);
   };
-  const request: Promise<void> = read().then(() => false, () => true).then((failed) => {
+  const request: Promise<void> = read().catch(() => undefined).then(() => {
     if (entry.reading !== request) return;
     entry.reading = undefined;
-    if (failed && entry.retryRead && entry.readers > 0) return readTitle(entry);
+    if (entry.readAgain && entry.readers > 0) return readTitle(entry);
   });
   entry.reading = request;
-  entry.retryRead = false;
+  entry.readAgain = false;
   return request;
-}
-
-function dropRemoteReads(deviceId?: string): void {
-  for (const entry of entries.values()) {
-    if (entry.deviceId && (!deviceId || entry.deviceId === deviceId)) entry.reading = undefined;
-  }
 }
 
 function recoverRemoteTitles(deviceId?: string): void {
   for (const [key, entry] of entries) {
     if (!entry.deviceId || (deviceId && entry.deviceId !== deviceId)) continue;
-    if (entry.reading) entry.retryRead = true;
+    if (entry.reading) entry.readAgain = true;
     else if (entry.readers > 0) void readTitle(entry);
     else if (isIdle(entry)) entries.delete(key);
   }
@@ -154,22 +148,21 @@ export function startDmTopicTitleSync(): void {
         applyPatched(push.payload, push.deviceId);
       }
     }),
-    link?.onStatusChanged?.(({ status }) => {
+    link?.onStatusChanged?.(({ status, directDataDeviceIds, dataPathChangedDeviceId }) => {
       const recovered = status === 'online' && linkStatus !== 'online';
       linkStatus = status;
-      if (status !== 'online') dropRemoteReads();
       if (recovered) recoverRemoteTitles();
+      else if (dataPathChangedDeviceId && directDataDeviceIds?.includes(dataPathChangedDeviceId)) {
+        recoverRemoteTitles(dataPathChangedDeviceId);
+      }
     }),
     link?.onPresenceChanged?.(({ deviceId, online }) => {
-      if (!online) {
-        onlineDevices.delete(deviceId);
-        dropRemoteReads(deviceId);
-      } else if (!onlineDevices.has(deviceId)) {
+      if (!online) onlineDevices.delete(deviceId);
+      else if (!onlineDevices.has(deviceId)) {
         onlineDevices.add(deviceId);
         recoverRemoteTitles(deviceId);
       }
     }),
-    link?.onPeerLinkReset?.(({ deviceId }) => dropRemoteReads(deviceId)),
     link?.onPeerLinkReopened?.(({ deviceId }) => recoverRemoteTitles(deviceId)),
   ];
   unbind = () => stops.forEach((stop) => stop?.());
