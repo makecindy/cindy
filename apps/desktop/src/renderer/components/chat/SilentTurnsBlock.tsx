@@ -16,6 +16,9 @@ interface TurnSegment {
   items: RenderItem[];
 }
 
+const MOVES_WHILE_SCROLLING = 'moves-while-scrolling';
+const FOLD_MOTION = { openAfterPaint: true, className: MOVES_WHILE_SCROLLING, innerClassName: MOVES_WHILE_SCROLLING };
+
 function useSettled(arriving: boolean): boolean {
   const [settled, setSettled] = useState(!arriving);
   useEffect(() => {
@@ -37,7 +40,7 @@ function SilentTurnSegment({ arriving, open, items, renderItem }: {
   const settled = useSettled(arriving);
   const shown = open || !settled;
   return (
-    <Collapse open={shown} openAfterPaint>
+    <Collapse open={shown} {...FOLD_MOTION}>
       <div className="flex flex-col gap-3.5 pt-3.5">{shown ? items.map(renderItem) : null}</div>
     </Collapse>
   );
@@ -103,7 +106,7 @@ export function SilentTurnsBlock({ item, gate, revealKey, hostSessionId, spacer,
           {tasks.map(task => <LinkedTaskAttention key={task.sessionId} sessionId={task.sessionId} hostSessionId={hostSessionId} />)}
         </span>
       ) : null}
-      <ChevronRight size={13} aria-hidden className={cn(CHAT_CHEVRON_TRANSITION_CLASS, 'shrink-0', open && 'rotate-90')} />
+      <ChevronRight size={13} aria-hidden className={cn(CHAT_CHEVRON_TRANSITION_CLASS, MOVES_WHILE_SCROLLING, 'shrink-0', open && 'rotate-90')} />
     </button>
   );
   const row = (
@@ -117,11 +120,12 @@ export function SilentTurnsBlock({ item, gate, revealKey, hostSessionId, spacer,
     <div
       data-silent-turns=""
       className={cn(
+        MOVES_WHILE_SCROLLING,
         startsEmpty && 'transition-[margin] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
         !headerSettled && '-mt-3.5',
       )}
     >
-      {startsEmpty ? <Collapse open={headerSettled} openAfterPaint>{row}</Collapse> : row}
+      {startsEmpty ? <Collapse open={headerSettled} {...FOLD_MOTION}>{row}</Collapse> : row}
       {segments.map(segment => (
         <SilentTurnSegment
           key={`${segment.key}:${segmentKey}`}
