@@ -114,8 +114,8 @@ import {
   type RemoteMediaOrigin,
 } from '../../../shared/remoteMediaUrl';
 import { useRemoteMediaErrorRetry } from '@/hooks/useRemoteMediaErrorRetry';
-import { useChatSessionFile } from './ChatSessionFileContext';
-import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
+import { ChatSessionFileProvider, useChatSessionFile } from './ChatSessionFileContext';
+import { LOCAL_FILE_ORIGIN, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { toast } from '@/lib/toast';
 import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { shouldOpenTextLightboxForOrigin } from '@/lib/filePreview';
@@ -681,12 +681,17 @@ export interface MarkdownImageAddressOptions {
 export function markdownImageAddress(
   localSrc: string | undefined,
   options: MarkdownImageAddressOptions,
-): { normalized: string | undefined; mediaOrigin: RemoteMediaOrigin | undefined; sharePath: string | null } {
+): {
+  normalized: string | undefined;
+  mediaOrigin: RemoteMediaOrigin | undefined;
+  sharePath: string | null;
+  shareIsLocal: boolean;
+} {
   const mediaOrigin = markdownMediaOrigin(localSrc, options.remoteMediaOrigin, options.workingDir);
   const owner = mediaOrigin ?? (options.ownershipPending || options.remoteMediaOrigin ? null : undefined);
   const normalized = normalizeMarkdownImageSrc(localSrc, options.workingDir, options.allowPrivilegedLinks, owner);
   const sharePath = options.allowPrivilegedLinks ? unrequestedSharePath(localSrc, options.workingDir, owner) : null;
-  return { normalized, mediaOrigin, sharePath };
+  return { normalized, mediaOrigin, sharePath, shareIsLocal: Boolean(options.remoteMediaOrigin) && !mediaOrigin };
 }
 
 function imageFallbackName(src: string | undefined): string {
@@ -1245,7 +1250,18 @@ export function QuestionReferenceText({ text, onPreviewOpenChange }: { text: str
   </>;
 }
 
-function UnloadedShareMedia({ path }: { path: string }) {
+const LOCAL_SHARE_CONTEXT = { sessionId: undefined, workingDir: '', origin: LOCAL_FILE_ORIGIN };
+
+function UnloadedShareMedia({ path, local }: { path: string; local: boolean }) {
+  const ctx = useChatSessionFile();
+  return (
+    <ChatSessionFileProvider value={local ? LOCAL_SHARE_CONTEXT : ctx}>
+      <ShareMediaLink path={path} />
+    </ChatSessionFileProvider>
+  );
+}
+
+function ShareMediaLink({ path }: { path: string }) {
   const ctx = useChatSessionFile();
   const { previews, setImage, setFile, setModel } = useInlineFilePreviews();
   const localKind = localKindFromAbsPath(path, 'text');
@@ -1398,10 +1414,10 @@ function MarkdownTargetLink({
   }]);
 
   if (target.kind === 'audio') {
-    const { normalized, sharePath } = markdownImageAddress(target.href, {
+    const { normalized, sharePath, shareIsLocal } = markdownImageAddress(target.href, {
       workingDir, allowPrivilegedLinks, remoteMediaOrigin, ownershipPending: Boolean(sessionId) && fileCtx.localConfirmed !== true,
     });
-    if (sharePath) return <UnloadedShareMedia path={sharePath} />;
+    if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} />;
     return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} /> : null;
   }
 
@@ -1945,14 +1961,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
             streaming={embeddedMediaStreaming}
           >
             {(localSrc) => {
-              const { normalized, mediaOrigin, sharePath } = markdownImageAddress(localSrc, {
+              const { normalized, mediaOrigin, sharePath, shareIsLocal } = markdownImageAddress(localSrc, {
                 workingDir,
                 allowPrivilegedLinks,
                 remoteMediaOrigin,
                 ownershipPending: Boolean(currentSessionId) && sessionFileCtx.localConfirmed !== true,
               });
               if (!allowPrivilegedLinks && !normalized) return alt || null;
-              if (sharePath) return <UnloadedShareMedia path={sharePath} />;
+              if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} />;
               if (isManagedMarkdownVideoUrl(normalized)) {
                 return (
                   <ChatVideoView
@@ -2273,13 +2289,13 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     return (
       <WorkspaceMediaSrc src={raw} workingDir={props.workingDir} enabled={resolveInWorkspace} streaming={props.isStreaming ?? false}>
         {(localSrc = raw) => {
-          const { normalized, mediaOrigin, sharePath } = markdownImageAddress(localSrc, {
+          const { normalized, mediaOrigin, sharePath, shareIsLocal } = markdownImageAddress(localSrc, {
             workingDir: props.workingDir,
             allowPrivilegedLinks,
             remoteMediaOrigin: props.currentSessionId ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined,
             ownershipPending: Boolean(props.currentSessionId) && sessionFileCtx.localConfirmed !== true,
           });
-          if (sharePath) return <UnloadedShareMedia path={sharePath} />;
+          if (sharePath) return <UnloadedShareMedia path={sharePath} local={shareIsLocal} />;
           if (!normalized) return null;
           const playable = kind === 'audio' ? normalized.replace(/^xdt-file:/, 'xdt-audio:') : normalized;
           return render(rewriteToRemoteMediaOrigin(playable, mediaOrigin), Boolean(mediaOrigin));

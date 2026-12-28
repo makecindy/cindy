@@ -1,4 +1,4 @@
-import { NETWORK_FILE_KEY_PARAM } from './networkPath';
+import { withoutNetworkFileKey } from './networkPath';
 
 export const REMOTE_MEDIA_SCHEME = 'cindy-remote-media';
 export const REMOTE_MEDIA_HOST = 'm';
@@ -149,10 +149,6 @@ export function parseRemoteMediaUrl(
   } catch {
     return null;
   }
-}
-
-function withoutNetworkFileKey(url: string): string {
-  return url.replace(new RegExp(`&${NETWORK_FILE_KEY_PARAM}=[^&#]*`), '');
 }
 
 export function rewriteToRemoteMediaOrigin(

@@ -5,6 +5,12 @@ export function readNetworkFileKeyFromArgv(argv: readonly string[]): string {
   return argv.findLast((arg) => arg.startsWith(NETWORK_FILE_KEY_ARGUMENT))?.slice(NETWORK_FILE_KEY_ARGUMENT.length) ?? '';
 }
 
+const NETWORK_FILE_KEY_RE = new RegExp(`&(?:amp;)?${NETWORK_FILE_KEY_PARAM}=[^&#"<>\\s]*`, 'g');
+
+export function withoutNetworkFileKey(text: string): string {
+  return text.replace(NETWORK_FILE_KEY_RE, '');
+}
+
 export const NETWORK_PREFIX_RE = /^(?:[\\/]{2}|[\\/]\?\?[\\/])/;
 const UNKNOWN_SHARE = '';
 

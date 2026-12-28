@@ -179,6 +179,13 @@ describe('Windows network shares while a message is displayed', () => {
     expect(touched[0]).not.toContain('\\\\');
   });
 
+  it('keeps the key out of logged page errors', async () => {
+    const { formatRendererConsoleMessage } = await import('../rendererConsoleMessage');
+    const url = `xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa.png&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}`;
+    const line = formatRendererConsoleMessage({ sourceId: url, lineNumber: 0, message: `Failed to load ${url}&v=1 (404)` });
+    expect(line).toBe('xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa.png:0 Failed to load xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa.png&v=1 (404)');
+  });
+
   it('hands the key to app windows through their startup arguments', () => {
     expect(readNetworkFileKeyFromArgv(['electron', ...networkFileKeyArguments()])).toBe(networkFileKey);
     expect(readNetworkFileKeyFromArgv(['electron'])).toBe('');

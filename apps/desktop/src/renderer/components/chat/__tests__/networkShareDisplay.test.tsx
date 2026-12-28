@@ -13,7 +13,9 @@ vi.mock('../ImageLightbox', () => ({
 }));
 vi.mock('../lazyPreviewLightboxes', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lazyPreviewLightboxes')>()),
-  TextLightbox: ({ filePath }: { filePath: string }) => <span data-testid="file-preview" data-path={filePath} />,
+  TextLightbox: ({ filePath }: { filePath: string }) => (
+    <span data-testid="file-preview" data-path={filePath} data-origin={useChatSessionFile().origin.kind} />
+  ),
 }));
 
 import { NETWORK_FILE_KEY_PARAM } from '../../../../shared/networkPath';
@@ -26,7 +28,10 @@ import {
 } from '@/lib/localPathResolver';
 import { resolveImageSrcToUrl } from '@/components/markdown/markdownImageLivePreview';
 import type { SessionFileOrigin } from '@/lib/sessionFileOrigin';
-import { ChatSessionFileProvider } from '../ChatSessionFileContext';
+import { MediaPreviewTabBody } from '@/features/right-sidebar/plugins/media-preview/MediaPreviewTabBody';
+import type { TabKindHostContext } from '@/features/right-sidebar/types';
+import { parseSidebarMediaPreview } from '../../../../shared/sidebarMediaPreview';
+import { ChatSessionFileProvider, useChatSessionFile } from '../ChatSessionFileContext';
 import { GeneratedFilesCard, _clearLocalGeneratedFileStatCache } from '../GeneratedFilesCard';
 import { MarkdownRenderer, QuestionReferenceText } from '../MarkdownRenderer';
 
@@ -307,6 +312,69 @@ describe('messages that mention a Windows network share', () => {
     const { container } = show('![a](file://nas/share/a.png)', '//nas/share/task', { kind: 'device', deviceId: 'dev-1' });
     await act(async () => {});
     expect(loaded(container)).toEqual([]);
+  });
+
+  it.each<[string, SessionFileOrigin]>([
+    ['another device', { kind: 'device', deviceId: 'dev-1' }],
+    ['an SSH host', { kind: 'ssh', remoteHostId: 'host-1' }],
+  ])('opens a file:// share from a task on %s on this computer', async (_label, origin) => {
+    install();
+    const { container } = show(
+      `![a](file://nas/share/a.png)\n\n${rich('video', 'file://nas/share/b.mp4')}`, '//nas/share/task', origin,
+    );
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    expect(container.innerHTML).not.toContain(KEY);
+
+    fireEvent.click(screen.getByRole('link', { name: '\\\\nas\\share\\a.png' }));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl('//nas/share/a.png'));
+    fireEvent.click(screen.getByRole('link', { name: '\\\\nas\\share\\b.mp4' }));
+    const preview = await screen.findByTestId('file-preview');
+    expect(preview.dataset).toMatchObject({ path: '\\\\nas\\share\\b.mp4', origin: 'local' });
+  });
+
+  it('opens a share path from a task on another device on that device', async () => {
+    install();
+    const { container } = show('![a](//nas/share/a.png)', 'C:\\proj', { kind: 'device', deviceId: 'dev-1' });
+    await act(async () => {});
+    expect(loaded(container)).toEqual([]);
+    fireEvent.click(screen.getByRole('link', { name: '//nas/share/a.png' }));
+    const opened = parseRemoteMediaUrl((await screen.findByTestId('lightbox')).dataset.src!);
+    expect(opened).toEqual({
+      origin: { kind: 'device', deviceId: 'dev-1' },
+      origUrl: `xdt-file://local/?path=${encodeURIComponent('//nas/share/a.png')}`,
+    });
+  });
+
+  it('saves sidebar media without the key and loads it with the current one', async () => {
+    install();
+    const src = toLocalFileUrl('//nas/share/a.png', '7');
+    const saved = parseSidebarMediaPreview({ kind: 'image', src, name: 'a.png' });
+    expect(saved?.src).toBe(`xdt-file://local/?path=${encodeURIComponent('//nas/share/a.png')}&v=7`);
+    expect(JSON.stringify(parseSidebarMediaPreview({
+      kind: 'model', src: toLocalFileUrl('//nas/share/a.glb'), poster: toLocalFileUrl('//nas/share/a.png'), name: 'a.glb',
+    }))).not.toContain(NETWORK_FILE_KEY_PARAM);
+
+    window.electronAPI.networkFileKey = 'next-launch-key';
+    const { container } = render(<MediaPreviewTabBody state={saved} ctx={{} as TabKindHostContext} />);
+    const current = toLocalFileUrl('//nas/share/a.png', '7');
+    expect(current).toContain('next-launch-key');
+    expect(loaded(container)).toEqual([current]);
+    fireEvent.error(container.querySelector('img')!);
+    fireEvent.click(screen.getByRole('button', { name: 'attachmentPreview.retry' }));
+    expect(loaded(container)).toEqual([current]);
+  });
+
+  it('restores the poster of a sidebar model with the current key', () => {
+    install();
+    const poster = `xdt-file://local/?path=${encodeURIComponent('//nas/share/a.png')}`;
+    const { container } = render(
+      <MediaPreviewTabBody
+        state={{ kind: 'model', src: 'cindy-media://blobs/a.glb', poster, name: 'a.glb' }}
+        ctx={{} as TabKindHostContext}
+      />,
+    );
+    expect(loaded(container)).toEqual([keyedUrl('//nas/share/a.png')]);
   });
 
   it('keeps the key out of addresses sent to another device', () => {

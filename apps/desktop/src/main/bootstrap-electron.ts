@@ -548,6 +548,7 @@ import {
 } from './device-link/remoteMediaProtocol';
 import { registerLocalFileProtocolHandler } from './localFileProtocol';
 import { networkFileKeyArguments } from './networkFileKey';
+import { formatRendererConsoleMessage } from './rendererConsoleMessage';
 import { registerAudioFileProtocolHandler } from './audioFileProtocol';
 import {
   buildSystemPathBlocklist,
@@ -6809,14 +6810,14 @@ const createWindow = (initialRoute?: '/cc-agent') => {
     rendererGuardLog.error(`preload-error path=${preloadPath} error=${error.message}`);
   });
   mainWindow.webContents.on('console-message', (details) => {
-    const { level, message, lineNumber, sourceId } = details;
+    const { level } = details;
     if (level === 'error') {
       rendererConsoleLog.error(
-        `renderer console.error ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.error ${formatRendererConsoleMessage(details)}`,
       );
     } else if (level === 'warning' && !app.isPackaged) {
       rendererConsoleLog.warn(
-        `renderer console.warn ${sourceId}:${lineNumber} ${message.slice(0, 2000)}`,
+        `renderer console.warn ${formatRendererConsoleMessage(details)}`,
       );
     }
   });

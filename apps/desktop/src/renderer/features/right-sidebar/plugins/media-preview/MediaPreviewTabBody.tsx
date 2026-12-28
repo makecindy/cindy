@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
+import { withOpenedShareKey } from '@/lib/localPathResolver';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import {
   isRemoteMediaUrl,
@@ -66,8 +67,8 @@ export function MediaPreviewTabBody({
   const visible = active && shellVisible;
   const src = state && retry && isRemoteMediaUrl(state.src)
     ? toRemoteMediaManualRetryUrl(state.src, retry)
-    : state?.src;
-  const poster = state?.kind === 'model' && !posterFailed ? state.poster : undefined;
+    : state && withOpenedShareKey(state.src);
+  const poster = state?.kind === 'model' && !posterFailed && state.poster ? withOpenedShareKey(state.poster) : undefined;
 
   useEffect(() => {
     setPosterFailed(false);
