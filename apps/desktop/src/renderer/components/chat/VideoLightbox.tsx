@@ -347,6 +347,7 @@ function VideoLightboxContent({
           setMenuPos({ x: e.clientX, y: e.clientY });
         }}
         onError={() => {
+          if (isClosingRef.current) return;
           if (waiting && onUnplayable) onUnplayable();
           else setFailed(true);
         }}

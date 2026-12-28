@@ -118,6 +118,16 @@ it.each([
   expect(meter()?.getAttribute('aria-valuenow')).toBe('25');
 });
 
+it('does not start a fallback download when playback errors after the preview was closed', () => {
+  open('/remote/workdir/trailer.mp4');
+  const video = player()!;
+  act(() => void vi.advanceTimersByTime(200)); // the lightbox ignores Escape right after a menu closes (fake clock starts at 0)
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.error(video);
+  act(() => void vi.advanceTimersByTime(8_000));
+  expect(chatFetch).not.toHaveBeenCalled();
+});
+
 it.each<SessionFileOrigin>([
   { kind: 'ssh', remoteHostId: 'host-1' },
   { kind: 'device', deviceId: 'device-1', ssh: { sessionId: 's', remoteHostId: 'host-1' } },
