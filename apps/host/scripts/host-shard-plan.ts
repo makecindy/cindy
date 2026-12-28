@@ -6,6 +6,7 @@ export const hostPlatforms: HostPlatform[] = ['ubuntu', 'macos', 'windows'];
 export const hostTestWorkers: Record<HostPlatform, number> = { ubuntu: 3, macos: 2, windows: 3 };
 export const windowsLiveTermination = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
 export const shardFileMarker = 'Host shard file: ';
+export const shardFileTimeMarker = 'Host shard file ms: ';
 const heavyReview = /\/private-review-(cards|run|settlement)\.test\.ts$/;
 
 export function hostPlatformOf(nodePlatform: string): HostPlatform {
