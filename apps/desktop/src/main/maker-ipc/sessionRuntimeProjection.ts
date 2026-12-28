@@ -247,6 +247,7 @@ export interface SessionRuntimeCleanupPorts {
   cancelWorktreeProvisioning?(sessionId: string): void;
   discardWorkingDirectoryRecovery(sessionId: string): void;
   clearDeferredCredentialSelection(sessionId: string): void;
+  onSessionArchived?: (sessionId: string) => void;
   broadcastSessionRuntimeProjection(sessionId: string): Promise<void>;
   log: { debug(message: string, context?: Record<string, unknown>): void };
 }
@@ -256,6 +257,7 @@ export function createSessionRuntimeCleanup(ports: SessionRuntimeCleanupPorts): 
   return (sessionId) => {
     ports.cancelDeferredQuietArchive(sessionId);
     cancelPendingRemoteStart(sessionId);
+    ports.onSessionArchived?.(sessionId);
     ports.cancelWorktreeProvisioning?.(sessionId);
     ports.discardWorkingDirectoryRecovery(sessionId);
     ports.clearDeferredCredentialSelection(sessionId);

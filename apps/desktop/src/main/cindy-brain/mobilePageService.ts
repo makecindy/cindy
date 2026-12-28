@@ -90,6 +90,7 @@ interface Dependencies {
   setEnabled(id: string, enabled: boolean): Promise<void>;
   bundle(ghost: InstalledGhost, entry: string): Promise<PluginPageFile[]>;
   asset(ghost: InstalledGhost, file: PluginPageFile, offset: number): Promise<PluginPageAsset>;
+  onOpened?(instanceId: string, surface: 'mainView' | 'panel'): void;
   connect(ghost: InstalledGhost, pageId: string, channels: string[]): Promise<void>;
   post(ghost: InstalledGhost, pageId: string, channel: string, data: unknown, sourceId?: string): Promise<void>;
   poll(ghost: InstalledGhost, pageId: string, after: number): Promise<PluginPagePoll['events']>;
@@ -839,6 +840,7 @@ export class MobilePluginPages {
             throw error;
           }
           this.pages.set(page.id, page);
+          if (surface === 'mainView' || surface === 'panel') this.deps.onOpened?.(installedGhostStoragePart(ghost), surface);
           const result: PluginPageDocument = {
             pageId: page.id,
             pluginId: installedGhostStoragePart(ghost),
