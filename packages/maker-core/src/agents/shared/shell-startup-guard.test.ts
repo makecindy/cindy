@@ -2,11 +2,12 @@ import {
   linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, parse } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyShellCommand, reviewAction } from './auto-review.js';
+import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
 
 vi.mock('node:fs', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs')>();
@@ -181,6 +182,28 @@ describe('文件编辑工具写入 shell 启动文件', () => {
     expect(lexicalWrite('.bashrc.', 'C:/Users/dev', 'win32')).toBe('prompt-each-time');
     expect(lexicalWrite('Documents/PowerShell/profile.ps1', 'C:/Users/dev', 'win32')).toBe('prompt-each-time');
     expect(lexicalWrite('.bashrc', '/repo', 'linux')).toBe('auto-approve');
+  });
+
+  it('Windows 逐段处理数据流和末尾的点与空格，保留文件名内部字符', () => {
+    const padding = '. '.repeat(1024);
+    expect(isShellStartupFileName(`.BASHRC${padding}:meta:$DATA`, 'win32')).toBe(true);
+    expect(isShellStartupFileName(`.bashrc${padding}txt:meta`, 'win32')).toBe(false);
+    expect(isShellStartupFileName('.bashrc:meta\nother', 'win32')).toBe(false);
+    expect(isShellStartupFileName('.bashrc:meta', 'linux')).toBe(false);
+    expect(shellStartupWriteNeedsConsent(['C:/Users/dev/Documents. /PowerShell/profile.ps1:meta'], {
+      platform: 'win32', evidence: 'unavailable', writableRoots: [],
+    })).toBe(true);
+  });
+
+  it('可写范围是文件系统根目录时仍按实际目录识别启动文件', () => {
+    put('.zshrc');
+    const target = `${home}/./.zshrc`;
+    expect(shellStartupWriteNeedsConsent([target], {
+      platform: process.platform, evidence: 'host', writableRoots: [parse(home).root],
+    })).toBe(true);
+    expect(shellStartupWriteNeedsConsent([target], {
+      platform: process.platform, evidence: 'host', writableRoots: [join(home, 'other')],
+    })).toBe(false);
   });
 
   it('目标在另一台电脑上时不使用本机的主目录和环境变量', () => {

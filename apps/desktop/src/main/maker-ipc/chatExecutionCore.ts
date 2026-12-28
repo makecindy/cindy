@@ -1492,13 +1492,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const messageVersion = (m: Message) => createHash('sha256').update(JSON.stringify([m.content, m.title ?? null, m.deleted, m.revision, m.author])).digest('hex');
       const textHistory = thread ? [...thread.replies] : [...history];
       if (previous) {
+        const after = BigInt(previous.after);
+        let knownIds: Set<string> | undefined;
         let page = [...textHistory].sort((a, b) => BigInt(a.seq) < BigInt(b.seq) ? 1 : -1).slice(0, 100);
         while (page.length === 100) {
-          const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, BigInt(execution.context_seq) + 1n);
-          if (before <= BigInt(previous.after) + 1n) break;
+          const before = page.reduce((min, m) => BigInt(m.seq) < min ? BigInt(m.seq) : min, contextBefore);
+          if (before <= after + 1n) break;
           const cached = threadRootId ? undefined : attachmentPages.get(before);
           page = cached ?? await api<Message[]>(`/conversations/${s.room.id}/messages?${threadRootId ? `threadRootId=${id.parse(threadRootId)}` : 'all=true'}&limit=100&before=${before}`);
-          textHistory.push(...page.filter(m => BigInt(m.seq) > BigInt(previous.after) && !textHistory.some(known => known.id === m.id)));
+          knownIds ??= new Set(textHistory.map(m => m.id));
+          for (const message of page) {
+            if (BigInt(message.seq) <= after || knownIds.has(message.id)) continue;
+            knownIds.add(message.id);
+            textHistory.push(message);
+          }
         }
       }
       const additions = previous ? textHistory.filter(m => {

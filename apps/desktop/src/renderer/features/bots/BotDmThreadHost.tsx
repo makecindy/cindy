@@ -11,6 +11,7 @@ import {
   useRightSidebarVisibleTabId,
   useRightSidebarHost,
 } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { beginDmThreadOpen, supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import { requestRightSidebarVisibility } from '@/features/right-sidebar/lib/sidebarCommands';
 import { openDmThreadTab } from '@/features/right-sidebar/lib/openTopicTab';
 import { getBucket as getSidebarTabBucket, subscribe as subscribeSidebarTabs } from '@/features/right-sidebar/store';
@@ -83,6 +84,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const historyAvailable = enabled && !window.electronAPI?.hostClientMode && !unavailable;
   const [indexOpen, setIndexOpen] = useState(false);
   const toggleIndex = useCallback(() => {
+    supersedeDmThreadOpen();
     if (useNativeSidebar && rightSidebarHost && !rightSidebarHost.isCollapsed()) {
       requestRightSidebarVisibility('close', { sessionId: rootSessionId, userInitiated: true });
     }
@@ -119,6 +121,12 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   );
   const attempt = useRef(0);
   const handledLink = useRef<string | null>(null);
+  const linkIntent = useRef<{
+    threadId: string;
+    address: string;
+    navigationKey: string;
+    isCurrent: () => boolean;
+  } | null>(null);
   const showExisting = useCallback((origin: string, rootClientId: string, sessionId: string) => {
     setOpen({ rootSessionId: origin, rootClientId, state: { kind: 'ready', sessionId } });
     handledLink.current = sessionId;
@@ -130,6 +138,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   }, [setSearchParams]);
 
   const ensure = useCallback((rootClientId: string) => {
+    supersedeDmThreadOpen();
     const request = ++attempt.current;
     const owner = getDataOwnerGeneration();
     setOpen({ rootSessionId, rootClientId, state: { kind: 'opening' } });
@@ -152,23 +161,28 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
     });
   }, [bot.id, reload, rootSessionId, showExisting, t]);
 
-  const close = useCallback(() => {
-    attempt.current += 1;
-    setOpen(null);
+  const clearLink = useCallback(() => {
     setSearchParams((params) => {
       if (!params.has(BOT_DM_THREAD_PARAM)) return params;
       const next = new URLSearchParams(params);
       next.delete(BOT_DM_THREAD_PARAM);
       return next;
     }, { replace: true });
+  }, [setSearchParams]);
+
+  const close = useCallback(() => {
+    attempt.current += 1;
+    setOpen(null);
+    clearLink();
     reload();
-  }, [reload, setSearchParams]);
+  }, [clearLink, reload]);
 
   const linked = searchParams.get(BOT_DM_THREAD_PARAM);
   const location = useLocation();
   const jump = parseConversationSearchJump(location.state?.searchJump);
   const focusMessageId = jump && jump.sessionId === linked ? jump.messageClientId : undefined;
   const linkKey = focusMessageId ? JSON.stringify([linked, focusMessageId, location.key]) : linked;
+  const address = location.pathname + location.search + location.hash;
   const needsDetail = historyAvailable && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
   useEffect(() => {
@@ -190,23 +204,28 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   }, [bot.id, needsDetail, profile?.sessions, windowShown]);
   const openSessionId = open?.state.kind === 'ready' ? open.state.sessionId : null;
   useEffect(() => {
-    if (!linked) { handledLink.current = null; return; }
+    if (!linked) { handledLink.current = null; linkIntent.current = null; return; }
     if (!enabled || handledLink.current === linkKey) return;
+    const previous = linkIntent.current;
+    const retry = previous?.navigationKey !== location.key && (previous?.address === address || Boolean(focusMessageId));
+    const isCurrent = !previous || previous.threadId !== linked || retry
+      ? beginDmThreadOpen(rootSessionId, linked)
+      : previous.isCurrent;
+    linkIntent.current = { threadId: linked, address, navigationKey: location.key, isCurrent };
     const projection = topicProjections.find(session => session.id === linked)
       ?? (historyAvailable ? detail?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived) : undefined);
     if (!projection?.threadRoot) return;
     const origin = projection.threadRoot.rootSessionId;
     if (focusMessageId && (projection.status !== 'active' || projection.threadLinkArchived || origin !== rootSessionId)) return;
     handledLink.current = linkKey;
+    if (!isCurrent()) {
+      clearLink();
+      return;
+    }
     setIndexOpen(false);
     if (useNativeSidebar) {
       openNativeThread(projection.threadRoot.rootClientId, linked, origin, focusMessageId);
-      setSearchParams((params) => {
-        if (!params.has(BOT_DM_THREAD_PARAM)) return params;
-        const next = new URLSearchParams(params);
-        next.delete(BOT_DM_THREAD_PARAM);
-        return next;
-      }, { replace: true });
+      clearLink();
       return;
     }
     if (projection.status === 'active' && !projection.threadLinkArchived) {
@@ -221,7 +240,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       attempt.current += 1;
       showExisting(origin, projection.threadRoot.rootClientId, linked);
     }
-  }, [enabled, historyAvailable, ensure, linked, linkKey, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, setSearchParams, showExisting, topicProjections, useNativeSidebar]);
+  }, [address, clearLink, enabled, historyAvailable, ensure, linked, linkKey, location.key, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
 
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {

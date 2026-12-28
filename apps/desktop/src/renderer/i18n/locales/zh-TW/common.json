@@ -21828,6 +21828,8 @@
       "mailRemoveAttachment": "移除 {{name}}",
       "mailUpdated": "草稿已更新（唯讀）",
       "mailLegacy": "歷史草稿（唯讀）",
+      "mailBodyTooLong": "內文超出長度上限，請刪減後再傳送。",
+      "mailBodyInvalidCharacter": "內文包含不支援的控制字元，請移除後再傳送。",
       "taskAutoArchived": "已歸檔「{{title}}」",
       "taskAutoArchivedUndo": "撤銷",
       "taskAutoArchivePending": "離開此任務後將自動歸檔",
@@ -26771,7 +26773,8 @@
       "starting": "建立中…",
       "cancel": "取消",
       "failed": "新建目標失敗",
-      "busy": "已有建立正在進行，請稍候再試"
+      "busy": "已有建立正在進行，請稍候再試",
+      "attachmentsNotIncluded": "目前輸入框中的附件、圖片與網頁註釋不會自動帶入目標，建立後會保留在輸入框中。"
     },
     "usageLimitedUntil": "{{time}} 恢復",
     "capacityRetryAt": "{{time}} 重試",

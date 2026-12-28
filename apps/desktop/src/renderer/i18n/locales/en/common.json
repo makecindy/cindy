@@ -21977,6 +21977,8 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+      "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",
@@ -26953,7 +26955,8 @@
       "starting": "Starting…",
       "cancel": "Cancel",
       "failed": "Failed to create goal",
-      "busy": "Another goal is already being created. Try again in a moment."
+      "busy": "Another goal is already being created. Try again in a moment.",
+      "attachmentsNotIncluded": "Attachments, images, and page comments in the input box are not included in the goal and will stay in the input box."
     },
     "usageLimitedUntil": "resumes {{time}}",
     "capacityRetryAt": "Retrying at {{time}}",

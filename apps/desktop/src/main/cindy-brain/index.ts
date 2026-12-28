@@ -826,6 +826,7 @@ import { GhostScheduleSlot, isMainShellWindowUrl } from './scheduleSlot.js';
 import { GhostWorkspaceSlot, type WorkspaceSessionService } from './workspaceSlot.js';
 import type { GhostTrustRegistry } from './ghostSignature.js';
 import { GhostNotifySlot, sanitizeGhostNoticeText } from './notifySlot.js';
+import type { GhostBadgePush } from '../../shared/ghost.js';
 import { GhostBadgeSlot } from './badgeSlot.js';
 import {
   clearGhostUnread,
@@ -4633,12 +4634,7 @@ export function sendToTrustedAppWindows(channel: string, payload: unknown): numb
   return sendGhostTrustedWindowPush(channel, payload);
 }
 
-function broadcastGhostBadge(payload: {
-  ghostId: string;
-  unread: boolean;
-  summary?: string;
-  at?: number;
-}): void {
+function broadcastGhostBadge(payload: GhostBadgePush): void {
   sendToTrustedAppWindows(GHOST_BADGE_CHANNEL, payload);
   notifyMobilePluginsChanged();
 }
@@ -4665,9 +4661,9 @@ export function getGhostBadgeSlot(): GhostBadgeSlot {
   if (!badgeSlotSingleton) {
     badgeSlotSingleton = new GhostBadgeSlot({
       getGhost: findGhostForInstanceId,
-      mark: (ghostId, summary, at) => {
+      mark: ({ ghostId, summary, at, needsAction }) => {
         try {
-          for (const evictedId of markGhostUnread(ghostId, summary, at).evicted) {
+          for (const evictedId of markGhostUnread(ghostId, summary, at, needsAction).evicted) {
             broadcastGhostBadge({ ghostId: evictedId, unread: false });
           }
           return true;
@@ -4737,12 +4733,7 @@ function resumeGhostUnreadProjection(ghostId: string): void {
     });
   }
   if (!entry) return;
-  broadcastGhostBadge({
-    ghostId,
-    unread: true,
-    ...(entry.summary ? { summary: entry.summary } : {}),
-    at: entry.at,
-  });
+  broadcastGhostBadge({ ...entry, unread: true });
 }
 
 let confirmSlotSingleton: GhostConfirmSlot | null = null;
