@@ -999,6 +999,22 @@ describe('plugin tasks interrupted by app exit', () => {
       });
     });
 
+  it('lets the user continue after uninstall without restoring plugin ownership', async () => {
+    const h = await restart();
+    await h.service.withUninstall('p', async () => {});
+    const original = await h.stored();
+    const authorize = vi.fn(() => { throw new Error('Plugin removed'); });
+    h.f.deps.assertAuthorized = authorize;
+    await h.accept();
+    expect(authorize).not.toHaveBeenCalled();
+    await h.service.settle(h.taskId, h.next, 'completed', 'user-reply');
+    expect(await h.stored()).toEqual(original);
+    await expect(h.service.accept(h.taskId, { clientId: h.inputMessageId }, h.next, h.inputMessageId))
+      .rejects.toThrow('Plugin removed');
+    h.f.deps.assertAuthorized = () => {};
+    await expect(h.read()).rejects.toMatchObject({ code: 'TASK_NOT_FOUND' });
+  });
+
   it('recognizes a manual desktop interruption continuation', async () => {
     const h = await restart();
     const manual = stampTrustedDesktopQueuedOrigin({ ...h.continuation, autoReviewUserText: undefined }, false);

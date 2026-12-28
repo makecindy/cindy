@@ -1350,7 +1350,9 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             const run = JSON.parse(row.payload) as StoredPluginTaskRun;
             const resumed = interruptedInputMatches(run, interruptedInputId)
               && run.execution?.instanceId !== execution.instanceId;
-            if (!resumed && !queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) continue;
+            if (!queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) {
+              if (!resumed || !ownsTaskReceipt(await deps.store.get(taskId), row.pluginId)) continue;
+            }
             if (run.followUpOf) { followUps.push(row); continue; }
             if (terminal(run) || run.status === 'stopping') {
               if (
