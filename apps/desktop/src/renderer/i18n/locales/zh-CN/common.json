@@ -1418,7 +1418,7 @@
     "screenRecording": "屏幕录制",
     "accessibility": "键鼠控制",
     "screenRecordingHelp": "在「屏幕录制」或「录屏与系统录音」中，允许正在运行的 {{app}} 录屏。如果 macOS 提示，请重新打开 {{app}}。",
-    "accessibilityHelp": "在「隐私与安全性」选择系统提示的应用。若看到「System & App Protection Override」，选择允许它控制的 App；较早版本在「辅助功能」中开启。",
+    "accessibilityHelp": "在「隐私与安全性」选择系统提示的应用。若看到「系统与App保护覆盖」，选择允许它控制的 App；较早版本在「辅助功能」中开启。",
     "permissionChecking": "检测中…",
     "permissionGranted": "已授权",
     "permissionUnknown": "未确认",
@@ -1434,7 +1434,7 @@
     "title": "远程桌面",
     "allow": "允许远程桌面",
     "allowHint": "允许已登录的同账号设备查看和操作这台电脑的所有应用。需同时开启上方的设备控制。",
-    "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持这台电脑当前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂时不可用，请重新连接。",
     "standbyHint": "开启后，退出 Cindy 仍可在后台待命。断开只结束本次连接，关闭此开关才会停止待命。",
@@ -1664,7 +1664,7 @@
     "credentialSigningRequired": "Mac 上的开发版缺少签名配置。请在 Mac 上配置签名并重新启动 Cindy，然后重试。",
     "credentialPasswordRejected": "Mac 登录密码验证失败，请重新输入。",
     "credentialIdentityChanged": "无法确认电脑身份，不会向未经验证的设备发送密码。",
-    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
+    "credentialAccessibilityRequired": "在被控 Mac 上，检查远程桌面引导中显示的 App 是否有键鼠控制权限，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。",
     "credentialUnlockUnavailable": "暂时无法安全解锁这台 Mac。请在锁屏界面选中你的账户后重连；若仍失败，请在电脑上手动解锁。",
     "disconnecting": "正在断开…",
     "loadingDisplayModes": "正在读取分辨率…",
@@ -3995,7 +3995,7 @@
         },
         "accessibility": {
           "label": "自动输入",
-          "tooltip": "允许 Cindy 向选定的 App 输入语音结果、读取光标附近文字并识别修改。在 Mac 显示的「辅助功能」或「System & App Protection Override」中授权。"
+          "tooltip": "允许 Cindy 向选定的 App 输入语音结果、读取光标附近文字并识别修改。在 Mac 显示的「辅助功能」或「系统与App保护覆盖」中授权。"
         }
       },
       "interactionSound": {
@@ -7390,7 +7390,7 @@
         "permissionIntro": {
           "title": "启用自动操作电脑",
           "description": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。",
-          "macosDescription": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。为 CuaDriver 开启屏幕录制。在「System & App Protection Override」选择允许它控制的 App；较早版本的 macOS 在「辅助功能」中开启。",
+          "macosDescription": "{{appName}} 将在本机安装或启动 Cua Driver，用于读取屏幕并执行点击、输入等操作。请仅在你主动发起自动操作电脑任务时启用。为 CuaDriver 开启屏幕录制。在「系统与App保护覆盖」选择允许它控制的 App；较早版本的 macOS 在「辅助功能」中开启。",
           "confirm": "继续",
           "cancel": "稍后再说"
         },
@@ -7411,7 +7411,7 @@
         },
         "permissions": {
           "title": "系统授权",
-          "macosHint": "为 CuaDriver 开启屏幕录制。在「System & App Protection Override」选择允许它控制的 App；较早版本在「辅助功能」中开启。",
+          "macosHint": "为 CuaDriver 开启屏幕录制。在「系统与App保护覆盖」选择允许它控制的 App；较早版本在「辅助功能」中开启。",
           "accessibilityLabel": "键鼠控制",
           "screenRecordingLabel": "屏幕录制",
           "grant": "去授权",
@@ -15709,6 +15709,16 @@
         "addTopicTitle": "添加话题标题",
         "removeTopicTitle": "移除话题标题",
         "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
+        "sendPlugin": "发送插件",
+        "searchPlugins": "搜索公开插件",
+        "noPlugins": "没有找到匹配的插件",
+        "morePlugins": "更多插件",
+        "publicPlugins": "公开插件",
+        "organizationPlugins": "企业插件",
+        "searchOrganizationPlugins": "搜索企业插件",
+        "organizationPluginDenied": "企业插件，无权访问",
+        "pluginDetails": "查看详情",
+        "removePlugin": "移除插件",
         "newTopic": "新建话题",
         "closeNewTopic": "收起发帖框",
         "slowmodeActive": "慢速模式：每 {{duration}} 1 条",
@@ -20129,7 +20139,7 @@
       "unavailable": "当前应用无法自动输入。你可以复制文本后手动输入。",
       "unconfirmed": "无法确认是否已经自动输入。你可以复制文本后手动输入。",
       "permission": "需要开启辅助功能权限，才能自动把语音输入到当前应用。授权后可再次尝试。",
-      "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「System & App Protection Override」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
+      "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「系统与App保护覆盖」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
       "failed": "未能自动输入。你可以复制文本后手动输入。",
       "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。",
       "clipboardUnconfirmed": "未能确认系统剪贴板是否已更新。请点击复制按钮手动复制后粘贴。"
@@ -20309,7 +20319,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方补答",
       "followUpSending": "补答发送中…",
-      "addFollowUp": "继续补充"
+      "addFollowUp": "继续补充",
+      "restoredTitle": "重启前的问题 · {{count}}",
+      "restoredAskedAt": "提问于 {{time}}",
+      "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+      "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一张",
+      "restoredNext": "下一张",
+      "restoredExpand": "展开重启前的问题",
+      "restoredCollapse": "收起重启前的问题",
+      "restoredLoadFailed": "暂时读不到这个问题",
+      "restoredRetry": "重试"
     },
     "planReviewBubble": {
       "title": "计划审阅",
@@ -22526,6 +22550,11 @@
       "taskInfoTip": {
         "tokens": "累计 Token",
         "cost": "累计费用"
+      },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
       },
       "dateGroup": {
         "today": "今天",
@@ -25169,7 +25198,7 @@
       "expired": "等待时间过长，代输入已结束。"
     },
     "failure": {
-      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
+      "permission": "Cindy 无法读取这台 Mac 的界面。请检查正在运行的这份 Cindy 的控制权限。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「系统与App保护覆盖」，旧版选「辅助功能」。若只允许 Cindy 控制部分 App，请把这个 App 也加进去。",
       "target_gone": "目标窗口已关闭。",
       "unreadable": "无法读取这个界面。可以在宿主电脑上直接完成，然后交还给 Agent。",
       "action_failed": "刚才的操作没有生效，请检查界面后重试。",
@@ -30312,11 +30341,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "在「System & App Protection Override」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
+    "pane": "系统与App保护覆盖",
+    "selectApp": "在「系统与App保护覆盖」里找到 {{app}}，点右侧 ⓘ。找不到时可点「＋」，按路径添加。",
     "review": "$t(macControlPermission.selectApp)\n系统若提供「选择 App」，可限定控制范围。整机控制允许访问所有应用和数据。如果同意，请逐项阅读并点「OK」确认，再点窗口底部的允许按钮。",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「Override System Protections」；已在列表中的，在 ⓘ 里打开「Control Your Entire Mac and All Apps」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
-    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「System & App Protection Override」里点 {{app}} 右侧的 ⓘ，打开「Control Your Entire Mac and All Apps」。"
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\n远程键盘和鼠标会操作整台 Mac：用「＋」添加时选「覆盖系统保护」；已在列表中的，在 ⓘ 里打开「控制整台Mac和所有App」。只允许部分 App 时，macOS 会拦下全部远程键鼠操作。允许前请逐项阅读系统列出的访问范围。",
+    "chosenAppsOnly": "{{app}} 目前只能控制你选定的 App，macOS 会拦下全部远程键盘和鼠标操作。如需远程控制，在「系统与App保护覆盖」里点 {{app}} 右侧的 ⓘ，打开「控制整台Mac和所有App」。"
   },
   "shortcuts": {
     "palette": {

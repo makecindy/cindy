@@ -2,8 +2,26 @@ import { describe, expect, it, vi } from 'vitest';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic, readBotGroupRuntimeFailureDetail, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 
 describe('group runtime failure diagnostics', () => {
+  it('only falls back to known ACP runtime limits without exposing provider output', () => {
+    const data = { type: 'acp/prompt_end', stopReason: 'max_tokens', result: 'partial output' };
+    const diagnostic = buildBotGroupLocalFailureDiagnostic(data, 'runtime');
+    expect(diagnostic.summary).toBe('max_tokens');
+    expect(diagnostic.errorCode).toBeUndefined();
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, message: 'explicit failure' }, 'runtime').summary).toBe('explicit failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ ...data, code: 'existing_code' }, 'runtime').summary).toBe('existing_code');
+    expect(buildBotGroupLocalFailureDiagnostic(data, 'dispatch').summary).toBe('Unknown runtime failure');
+    for (const input of [
+      { ...data, type: 'other' },
+      { ...data, stopReason: 'max_tokens private details' },
+      { ...data, stopReason: 'end_turn' },
+      { ...data, stopReason: { message: 'private details' } },
+    ]) {
+      expect(buildBotGroupLocalFailureDiagnostic(input, 'runtime').summary).toBe('Unknown runtime failure');
+    }
+  });
+
   it('keeps explicit runtime errors ahead of stop statuses and still redacts and bounds the summary', () => {
-    const failure = { stopReason: 'max_tokens', message: 'Failed in /home/private/repo ' + 'x'.repeat(500) };
+    const failure = { stopReason: 'cancelled', message: 'Failed in /home/private/repo ' + 'x'.repeat(500) };
     const { summary } = buildBotGroupLocalFailureDiagnostic(failure, 'runtime');
     expect(summary).toMatch(/^Failed in <path> x+…$/);
     expect(summary).toHaveLength(400);
@@ -13,6 +31,7 @@ describe('group runtime failure diagnostics', () => {
   it('never projects arbitrary status text, reply content or non-runtime statuses into a diagnostic', () => {
     const failure = { stopReason: 'private value', status: 'completed', raw: { status: 'private' }, result: 'partial reply' };
     expect(buildBotGroupLocalFailureDiagnostic(failure, 'runtime').summary).toBe('Unknown runtime failure');
+    expect(buildBotGroupLocalFailureDiagnostic({ status: 'max_tokens', raw: { status: 'max_turn_requests' } }, 'runtime').summary).toBe('Unknown runtime failure');
     expect(buildBotGroupLocalFailureDiagnostic({ status: 'cancelled' }, 'dispatch').summary).toBe('Unknown runtime failure');
   });
 

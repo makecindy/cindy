@@ -5705,11 +5705,11 @@ describe('Bot adapters in the shared event pipeline', () => {
   it.each([
     [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_tokens' }, 'max_tokens'],
     [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_turn_requests' }, 'max_turn_requests'],
-    [{ type: 'acp/prompt_end', status: 'cancelled', stopReason: 'cancelled' }, 'cancelled'],
-    [{ raw: { status: 'interrupted' } }, 'interrupted'],
-    [{ cancelled: true }, 'cancelled'],
-    [{ status: 'failed' }, 'failed'],
-  ] as const)('keeps the group-lane failure status for %j separate from partial output', async (data, status) => {
+    [{ type: 'acp/prompt_end', status: 'cancelled', stopReason: 'cancelled' }, 'Turn ended with status: cancelled'],
+    [{ raw: { status: 'interrupted' } }, 'Turn ended with status: interrupted'],
+    [{ cancelled: true }, 'Turn ended with status: cancelled'],
+    [{ status: 'failed' }, 'Turn ended with status: failed'],
+  ] as const)('keeps the group-lane failure status for %j separate from partial output', async (data, summary) => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
@@ -5719,7 +5719,7 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
       failureCode: 'RUNTIME_ERROR',
-      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary: `Turn ended with status: ${status}` }),
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary }),
     }));
     await h.dispose();
   });

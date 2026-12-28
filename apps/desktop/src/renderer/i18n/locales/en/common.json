@@ -15811,6 +15811,16 @@
         "addTopicTitle": "Add topic title",
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "sendPlugin": "Send plugin",
+        "searchPlugins": "Search public plugins",
+        "noPlugins": "No matching plugins",
+        "morePlugins": "More plugins",
+        "publicPlugins": "Public plugins",
+        "organizationPlugins": "Organization plugins",
+        "searchOrganizationPlugins": "Search organization plugins",
+        "organizationPluginDenied": "Organization plugin · No access",
+        "pluginDetails": "View details",
+        "removePlugin": "Remove plugin",
         "newTopic": "New topic",
         "closeNewTopic": "Close topic composer",
         "slowmodeActive": "Slowmode: 1 message every {{duration}}",
@@ -20444,7 +20454,21 @@
       "jumpToSourceContext": "Jump to original question",
       "followedUpBelow": "Followed up below",
       "followUpSending": "Sending follow-up…",
-      "addFollowUp": "Add follow-up"
+      "addFollowUp": "Add follow-up",
+      "restoredTitle": "Questions from before restart · {{count}}",
+      "restoredAskedAt": "Asked {{time}}",
+      "restoredStale": "This question was already handled or is no longer available",
+      "restoredVerifyFailed": "Couldn't check this question right now. Try again.",
+      "restoredDismiss": "Stop reminding",
+      "restoredDismissHint": "No message is sent to the session; the cards stay in the chat history",
+      "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Previous",
+      "restoredNext": "Next",
+      "restoredExpand": "Show questions from before restart",
+      "restoredCollapse": "Hide questions from before restart",
+      "restoredLoadFailed": "Couldn't load this question right now",
+      "restoredRetry": "Retry"
     },
     "planReviewBubble": {
       "title": "Plan review",
@@ -22674,6 +22698,11 @@
       "taskInfoTip": {
         "tokens": "Total tokens",
         "cost": "Total cost"
+      },
+      "unmergedChanges": {
+        "label": "Unmerged",
+        "uncommitted": "Has uncommitted changes",
+        "unmerged": "Committed, but not merged into the target branch yet"
       },
       "dateGroup": {
         "today": "Today",
