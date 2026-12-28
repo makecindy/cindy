@@ -21,6 +21,7 @@ import {
   restoreBotGroupComposerDraftIfUnchanged,
   restoreBotGroupReplyQuoteIfUnchanged,
   saveBotGroupComposerDraft,
+  saveBotGroupComposerDraftFields,
   saveBotGroupReplyQuoteDraft,
   settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
@@ -279,6 +280,82 @@ describe('botGroupDraftStore', () => {
     ).toBe(true);
     expect(events).toEqual([`失败回滚正文|${sampleQuote.messageId}`]);
     unsubscribe();
+  });
+
+  it('retains an orphaned pending submission alongside a newer draft across restarts and promotes it once the newer draft settles', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-pending-with-next', topicId: '' };
+    const handleA = beginBotGroupPendingSubmission(scope, {
+      text: '在途提交 A',
+      title: 'A 标题',
+      replyTo: sampleQuote,
+    });
+    expect(handleA).not.toBeNull();
+    saveBotGroupComposerDraft(scope, { text: '下一条草稿 B' }, { immediate: true });
+
+    await simulateColdRestart();
+    expect((await readBotGroupDraft(scope))?.text).toBe('下一条草稿 B');
+
+    await simulateColdRestart();
+    expect((await readBotGroupDraft(scope))?.text).toBe('下一条草稿 B');
+
+    const events: string[] = [];
+    const unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+      events.push(`${draft?.text ?? ''}|${draft?.title ?? ''}|${draft?.replyTo?.messageId ?? ''}`);
+    });
+    const handleB = beginBotGroupPendingSubmission(scope, { text: '下一条草稿 B' });
+    settleBotGroupPendingSubmission(scope, handleB?.submissionId);
+
+    expect(events).toEqual([`在途提交 A|A 标题|${sampleQuote.messageId}`]);
+    expect(readBotGroupDraftSync(scope)).toMatchObject({
+      text: '在途提交 A',
+      title: 'A 标题',
+      replyTo: sampleQuote,
+    });
+    unsubscribe();
+
+    await simulateColdRestart();
+    expect(await readBotGroupDraft(scope)).toMatchObject({
+      text: '在途提交 A',
+      title: 'A 标题',
+      replyTo: sampleQuote,
+    });
+  });
+
+  it('merges partial pre-hydration composer field edits without wiping untouched disk fields', async () => {
+    const scope = { deviceId: '', groupId: 'g-partial-hydrate', topicId: '' };
+    saveBotGroupComposerDraft(scope, {
+      text: '磁盘已有正文',
+      title: '旧标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+    }, { immediate: true });
+    saveBotGroupReplyQuoteDraft(scope, sampleQuote, { immediate: true });
+    await simulateColdRestart();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(async (key: string) => {
+      await readGate;
+      return disk.get(key) ?? null;
+    });
+
+    const readPromise = readBotGroupDraft(scope);
+    saveBotGroupComposerDraftFields(scope, { title: '仅修改标题' }, { immediate: true });
+    releaseRead();
+
+    expect(await readPromise).toMatchObject({
+      text: '磁盘已有正文',
+      title: '仅修改标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+      replyTo: sampleQuote,
+    });
+
+    await simulateColdRestart();
+    expect(await readBotGroupDraft(scope)).toMatchObject({
+      text: '磁盘已有正文',
+      title: '仅修改标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+      replyTo: sampleQuote,
+    });
   });
 
   it('ignores corrupted storage JSON gracefully', async () => {

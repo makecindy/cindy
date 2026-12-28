@@ -109,6 +109,7 @@ import {
   clearPersistedBotGroupDrafts,
   flushBotGroupDraftWrites,
   resetBotGroupDraftStoreForTest,
+  saveBotGroupComposerDraft,
 } from '@/session/botGroupDraftStore';
 import {
   __resetIncomingShareForTest,
@@ -11709,5 +11710,170 @@ describe('group composer draft persistence', () => {
     await act(async () => { await Promise.resolve(); });
     expect(h.row.value).toBe('');
     expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
+  it('preserves an unaccepted pending submission alongside a newer next draft across restarts and surfaces it after the newer draft is sent', async () => {
+    const quoteAId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const hosted = group({
+      id: 'g-pending-plus-next',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [
+        message(quoteAId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: 'A 的引用原文' }),
+      ],
+    });
+
+    h.local.wait.mockImplementationOnce(() => new Promise(() => {}));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-pending-plus-next');
+    await openTopicMenu(quoteAId);
+    await click(`botGroup.thread.context.${quoteAId}.action.quote`);
+    await typeDraft('@咪咪 提交 A 等待上传');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    await typeDraft('下一条草稿 B');
+    await flushBotGroupDraftWrites();
+    await act(async () => { root.unmount(); });
+    resetBotGroupDraftStoreForTest();
+    node = document.createElement('div');
+    root = createRoot(node);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-pending-plus-next');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('下一条草稿 B');
+
+    await flushBotGroupDraftWrites();
+    await remount();
+    resetBotGroupDraftStoreForTest();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-pending-plus-next');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('下一条草稿 B');
+
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '下一条草稿 B',
+    }));
+    expect(h.row.value).toBe('@咪咪 提交 A 等待上传');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('A 的引用原文');
+  });
+
+  it('preserves untouched disk-only topic body and selection quotes when only the title is edited before hydration completes', async () => {
+    h.chat.server = true;
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const topicGroup = group({
+      id: 'g-title-before-hydrate',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    saveBotGroupComposerDraft(
+      { deviceId: '', groupId: 'g-title-before-hydrate', topicId: '' },
+      {
+        title: '旧话题标题',
+        text: '磁盘已有正文内容',
+        selectionQuotes: [{ authorName: '咪咪', text: '磁盘已选片段' }],
+      },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-title-before-hydrate')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => { vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem); });
+
+    await render(topicGroup, 'ready', undefined, '', 'g-title-before-hydrate');
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('水合前改的新标题');
+    });
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('水合前改的新标题');
+    expect(h.row.value).toBe('磁盘已有正文内容');
+    expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 磁盘已选片段']);
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+    await render(topicGroup, 'ready', undefined, '', 'g-title-before-hydrate');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('水合前改的新标题');
+    expect(h.row.value).toBe('磁盘已有正文内容');
+    expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 磁盘已选片段']);
+  });
+
+  it('replays a pre-hydration human reply switch (null authorBotId) to strip a previously auto-added bot mention', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const botMsgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const humanMsgId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const hosted = group({
+      id: 'g-null-author-before-hydrate',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(botMsgId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: '机器人消息' }),
+        message(humanMsgId, 2, { authorKind: 'user', authorBotId: null, authorName: '队友', isSelf: false, content: '人类消息' }),
+      ],
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-null-author-before-hydrate');
+    await openTopicMenu(botMsgId);
+    await click(`botGroup.thread.context.${botMsgId}.action.quote`);
+    expect(h.row.value).toBe('@咪咪 ');
+    await typeDraft('@咪咪 请看下这段');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-null-author-before-hydrate')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => { vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem); });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-null-author-before-hydrate');
+    await openTopicMenu(humanMsgId);
+    await click(`botGroup.thread.context.${humanMsgId}.action.quote`);
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('请看下这段');
+    expect(byId('botGroup.quote')?.textContent).toContain('人类消息');
+
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '请看下这段',
+      mentions: { all: false, botIds: [] },
+      quote: { messageId: humanMsgId },
+    }));
   });
 });

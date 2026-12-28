@@ -77,8 +77,10 @@ import {
   readBotGroupDraft,
   readBotGroupDraftSync,
   saveBotGroupComposerDraft,
+  saveBotGroupComposerDraftFields,
   settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
+  type BotGroupComposerDraftPartialPatch,
   type BotGroupComposerDraftPatch,
   type BotGroupDraft,
   type BotGroupDraftPlugin,
@@ -138,6 +140,8 @@ function focusFromTimeline(input: TextInputInstance | null) {
   if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
   input.focus();
 }
+
+type ComposerDraftField = 'text' | 'title' | 'selectionQuotes' | 'plugin' | 'alsoSendToMain';
 
 function hasVisibleTopicDraft(draft: BotGroupDraft | undefined): boolean {
   if (!draft) return false;
@@ -223,7 +227,8 @@ export function BotGroupComposer({
   );
   const draftHydratedRef = useRef(draftHydrated);
   draftHydratedRef.current = draftHydrated;
-  const pendingReplyAuthorIdRef = useRef<string | null>(null);
+  const dirtyFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
+  const pendingReplyAuthorRef = useRef<{ queued: boolean; authorId: string | null }>({ queued: false, authorId: null });
   const pendingSelectionQuotesRef = useRef<BotGroupSelectionQuote[]>([]);
   const flushPendingPreHydrationEditsRef = useRef<() => void>(() => {});
   const [text, setText] = useState(() => initialDraft?.text ?? '');
@@ -266,8 +271,36 @@ export function BotGroupComposer({
     plugin: inFlightPluginRef.current && pluginRef.current === inFlightPluginRef.current ? undefined : pluginRef.current,
     alsoSendToMain: allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current,
   });
+  const buildDirtyComposerDraftPatch = (): BotGroupComposerDraftPartialPatch => {
+    const dirty = dirtyFieldsRef.current;
+    const patch: BotGroupComposerDraftPartialPatch = {};
+    if (dirty.has('text')) {
+      patch.text = textRef.current;
+      patch.trackedMentions = trackedMentions.current;
+    }
+    if (dirty.has('title')) {
+      patch.title = showTopicTitleControlsRef.current ? titleRef.current : undefined;
+    }
+    if (dirty.has('selectionQuotes')) {
+      patch.selectionQuotes = selectionQuotesRef.current;
+    }
+    if (dirty.has('plugin')) {
+      patch.plugin = inFlightPluginRef.current && pluginRef.current === inFlightPluginRef.current
+        ? undefined
+        : pluginRef.current;
+    }
+    if (dirty.has('alsoSendToMain')) {
+      patch.alsoSendToMain = allowAlsoSendRef.current && alsoSendToMainRef.current && !inFlightAlsoSendRef.current;
+    }
+    return patch;
+  };
   const persistComposerDraft = (options?: { immediate?: boolean }) => {
     if (!draftScope || !isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
+    if (!draftHydratedRef.current) {
+      if (dirtyFieldsRef.current.size === 0) return;
+      saveBotGroupComposerDraftFields(draftScope, buildDirtyComposerDraftPatch(), options);
+      return;
+    }
     saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), options);
   };
   const updateText = (value: string) => {
@@ -278,6 +311,7 @@ export function BotGroupComposer({
     titleRef.current = value;
     setTitle(value);
     if (persist) {
+      dirtyFieldsRef.current.add('title');
       composerDirtyRef.current = true;
       persistComposerDraft();
     }
@@ -290,6 +324,7 @@ export function BotGroupComposer({
     selectionQuotesRef.current = resolved;
     setSelectionQuotes(resolved);
     if (persist) {
+      dirtyFieldsRef.current.add('selectionQuotes');
       composerDirtyRef.current = true;
       persistComposerDraft();
     }
@@ -298,6 +333,7 @@ export function BotGroupComposer({
     pluginRef.current = next;
     setPlugin(next);
     if (persist) {
+      dirtyFieldsRef.current.add('plugin');
       composerDirtyRef.current = true;
       persistComposerDraft();
     }
@@ -310,6 +346,7 @@ export function BotGroupComposer({
     alsoSendToMainRef.current = resolved;
     setAlsoSendToMain(resolved);
     if (persist) {
+      dirtyFieldsRef.current.add('alsoSendToMain');
       composerDirtyRef.current = true;
       persistComposerDraft();
     }
@@ -338,19 +375,30 @@ export function BotGroupComposer({
   useEffect(() => {
     if (!allowAlsoSend && alsoSendToMainRef.current) updateAlsoSendToMain(false, true);
   }, [allowAlsoSend]);
-  const applyRestoredComposerDraft = (restored: BotGroupDraft) => {
-    updateText(restored.text);
-    const nextCaret = restored.text.length;
-    selectionRef.current = { start: nextCaret, end: nextCaret };
-    setCaret(nextCaret);
-    trackedMentions.current = restored.trackedMentions ? [...restored.trackedMentions] : [];
-    updateSelectionQuotes(restored.selectionQuotes ?? [], false);
-    updatePlugin(restored.plugin, false);
+  const applyRestoredComposerDraft = (
+    restored: BotGroupDraft,
+    skipFields?: ReadonlySet<ComposerDraftField>,
+  ) => {
+    if (!skipFields?.has('text')) {
+      updateText(restored.text);
+      const nextCaret = restored.text.length;
+      selectionRef.current = { start: nextCaret, end: nextCaret };
+      setCaret(nextCaret);
+      trackedMentions.current = restored.trackedMentions ? [...restored.trackedMentions] : [];
+    }
+    if (!skipFields?.has('selectionQuotes')) {
+      updateSelectionQuotes(restored.selectionQuotes ?? [], false);
+    }
+    if (!skipFields?.has('plugin')) {
+      updatePlugin(restored.plugin, false);
+    }
     if (showTopicTitleControlsRef.current) {
-      updateTitle(restored.title ?? '', false);
+      if (!skipFields?.has('title')) {
+        updateTitle(restored.title ?? '', false);
+      }
       if (hasVisibleTopicDraft(restored)) updateTopicComposerOpen(true);
     }
-    if (allowAlsoSendRef.current) {
+    if (allowAlsoSendRef.current && !skipFields?.has('alsoSendToMain')) {
       updateAlsoSendToMain(Boolean(restored.alsoSendToMain), false);
     }
   };
@@ -365,8 +413,8 @@ export function BotGroupComposer({
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      if (restored && !composerDirtyRef.current) {
-        applyRestoredComposerDraft(restored);
+      if (restored) {
+        applyRestoredComposerDraft(restored, dirtyFieldsRef.current);
       }
       draftHydratedRef.current = true;
       setDraftHydrated(true);
@@ -399,7 +447,7 @@ export function BotGroupComposer({
       mountedRef.current = false;
       if (!draftScope || !composerDirtyRef.current) return;
       if (!isMobileAuthOwnerCurrent(draftOwnerRef.current)) return;
-      saveBotGroupComposerDraft(draftScope, buildComposerDraftPatch(), { immediate: true });
+      persistComposerDraft({ immediate: true });
     };
   }, [draftScope]);
   const pluginDraft = useRef(false);
@@ -549,6 +597,7 @@ export function BotGroupComposer({
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       const next = [textRef.current, incoming].filter(Boolean).join('\n\n');
       applyTextAndCaret({ text: next, caret: next.length });
+      dirtyFieldsRef.current.add('text');
       composerDirtyRef.current = true;
       persistComposerDraft();
     },
@@ -571,6 +620,7 @@ export function BotGroupComposer({
     trackedMentions.current = option.kind === 'member'
       ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }]
       : remaining;
+    dirtyFieldsRef.current.add('text');
     composerDirtyRef.current = true;
     persistComposerDraft();
   };
@@ -583,11 +633,12 @@ export function BotGroupComposer({
 
   const applyReplyMentionForAuthor = (authorId: string | null, immediate = false) => {
     if (!onlineRef.current || conversationKindRef.current === 'direct') return;
-    const author = mentionCandidatesRef.current.find(member => member.botId === authorId);
+    const author = authorId ? mentionCandidatesRef.current.find(member => member.botId === authorId) : undefined;
     const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
     if (!next) return;
     applyTextAndCaret(next);
     trackedMentions.current = next.tracked;
+    dirtyFieldsRef.current.add('text');
     composerDirtyRef.current = true;
     persistComposerDraft(immediate ? { immediate: true } : undefined);
   };
@@ -597,13 +648,14 @@ export function BotGroupComposer({
     if (queuedQuotes.length > 0) {
       pendingSelectionQuotesRef.current = [];
       updateSelectionQuotes(current => [...current, ...queuedQuotes], false);
+      dirtyFieldsRef.current.add('selectionQuotes');
       composerDirtyRef.current = true;
       persistComposerDraft({ immediate: true });
     }
-    const pendingAuthorId = pendingReplyAuthorIdRef.current;
-    if (pendingAuthorId !== null) {
-      pendingReplyAuthorIdRef.current = null;
-      applyReplyMentionForAuthor(pendingAuthorId, true);
+    if (pendingReplyAuthorRef.current.queued) {
+      const { authorId } = pendingReplyAuthorRef.current;
+      pendingReplyAuthorRef.current = { queued: false, authorId: null };
+      applyReplyMentionForAuthor(authorId, true);
     }
   };
 
@@ -619,7 +671,7 @@ export function BotGroupComposer({
     replyToAuthor(authorId) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
       if (!draftHydratedRef.current) {
-        if (authorId) pendingReplyAuthorIdRef.current = authorId;
+        pendingReplyAuthorRef.current = { queued: true, authorId };
         focusFromTimeline(inputRef.current);
         return;
       }
@@ -719,6 +771,7 @@ export function BotGroupComposer({
         replyTo: draftQuote ?? undefined,
       })
       : null;
+    dirtyFieldsRef.current.clear();
     composerDirtyRef.current = false;
     let submissionSettled = false;
     const settlePendingSubmission = () => {
@@ -781,7 +834,6 @@ export function BotGroupComposer({
         const discarded = await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) {
-          settlePendingSubmission();
           if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
           return;
         }
@@ -792,7 +844,6 @@ export function BotGroupComposer({
         const discarded = abandoned || await waitForLeaveDecision();
         setWaitingUploads(false);
         if (discarded) {
-          settlePendingSubmission();
           if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
           return;
         }
@@ -844,7 +895,6 @@ export function BotGroupComposer({
         } : {}),
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
-      settlePendingSubmission();
       if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
       inFlightPluginRef.current = undefined;
@@ -852,6 +902,8 @@ export function BotGroupComposer({
       if (pluginRef.current === sentPlugin) updatePlugin(undefined, false);
       if (sentAlsoSendToMain && alsoSendToMainRef.current) updateAlsoSendToMain(false, false);
       tray.clearSent(attachmentIds);
+      sendingRef.current = false;
+      settlePendingSubmission();
       if (!showTopicTitleControls && !keepEditor && !textRef.current && topicEditorEpochRef.current === sendEditorEpoch) {
         inputRef.current?.blur();
         setFocused(false);
@@ -860,7 +912,6 @@ export function BotGroupComposer({
     } catch {
       restoreDraft();
     } finally {
-      settlePendingSubmission();
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
       if (handoff && !handoffCommitted) {
@@ -870,6 +921,7 @@ export function BotGroupComposer({
       release?.();
       sendingRef.current = false;
       setSending(false);
+      settlePendingSubmission();
     }
   };
 
@@ -1096,6 +1148,7 @@ export function BotGroupComposer({
           editStart,
           editEnd,
         });
+        dirtyFieldsRef.current.add('text');
         composerDirtyRef.current = true;
         persistComposerDraft();
       }}

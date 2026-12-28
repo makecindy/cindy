@@ -1652,6 +1652,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [threadRootId]);
   const clearSentReplyQuote = useCallback((quote: BotGroupQuoteView) => {
     if (screenMountedRef.current && replyToRef.current === quote) {
+      replyDraftDirtyRef.current = false;
       replyToRef.current = null;
       setReplyTo(null);
     }
@@ -1693,6 +1694,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         );
       }
       if (quote) clearSentReplyQuote(quote);
+      else if (screenMountedRef.current && !replyToRef.current) replyDraftDirtyRef.current = false;
     } catch (error) {
       report(error, 'groupChat.composer.sendFailed');
       throw error;
