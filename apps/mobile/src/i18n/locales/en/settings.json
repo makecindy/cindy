@@ -95,6 +95,11 @@
       "followAppHint": "Applies to the whole app while viewing this buddy. Currently following app wallpaper: {{name}}.",
       "companionHint": "Applies to the whole app while viewing this buddy. Choose Follow app to restore the app wallpaper."
     },
+    "workerReports": {
+      "title": "Worker reports",
+      "preview": "Preview",
+      "oneLine": "One line"
+    },
     "userBubble": {
       "title": "My message bubble color",
       "presets": "Color",

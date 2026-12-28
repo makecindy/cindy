@@ -312,8 +312,11 @@ export class AppConnection {
               requestInit,
               fetch: trackedFetch,
               eventSourceInit: {
-                fetch: (input, init) =>
-                  trackedFetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                fetch: (input, init) => {
+                  const headers = new Headers(this.config.headers);
+                  new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
+                  return trackedFetch(input, { ...init, headers });
+                },
               },
             })
           : new StreamableHTTPClientTransport(url!, { requestInit, fetch: trackedFetch });
