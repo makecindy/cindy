@@ -195,7 +195,7 @@ export function configuredHttpServers(value: unknown): ConfiguredHttpServer[] {
   for (const { servers } of readLayers(configResult(value).config).layers) {
     for (const [name, server] of Object.entries(servers ?? {})) merged.set(name, { ...merged.get(name), ...recordOf(server) });
   }
-  const requirements = readLayers(recordOf(value).requirements).layers.flatMap(({ servers }) => servers ?? []);
+  const requirements = readLayers(recordOf(value).requirements).layers.flatMap(({ servers }): JsonRecord[] => (servers ? [servers] : []));
   return [...merged].flatMap(([name, server]) => {
     const url = textOf(server.url);
     const required = requirements.filter((layer) => Object.hasOwn(layer, name));
