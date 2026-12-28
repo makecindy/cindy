@@ -479,7 +479,10 @@ async function fixture(context: TestContext, { legacy, install, org, bindWindow,
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 21);
+  assert.equal(entries.length, 23);
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:organization-previews')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:pending-updates')?.access, 'read');
+  assert.equal(entries.find(entry => entry.channel === 'plugin-market:public-share-preview')?.access, 'read');
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -787,6 +790,7 @@ test('the account catalog, installation and reviews round trip across native doc
     assert.ok(page.items.some((item: { pluginId: string }) => item.pluginId === id), name);
   }
   assert.equal((await result(first, 'recommendations'))[0].pluginId, id);
+  assert.deepEqual(await result(first, 'organization-previews', [[id]]), []);
   assert.equal((await result(second, 'recommendations', [[id]]))[0].pluginId, id);
   const detail = await result(first, 'detail', [id]);
   assert.equal(detail.manifest.id, ghostId);
@@ -913,8 +917,10 @@ test('a Device Link execution cannot borrow a registered native window', async t
   const prior = f.prepared!.sent.length;
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
+    'organization-previews': [[id]],
     'review-target': [{ pluginId: id }], reviews: [target], 'reviews:v2': [target, null, true], 'reviews:v3': [target, null, true], 'my-review': [target],
     'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
+    'public-share-preview': ['https://share.invalid/s/' + 'p'.repeat(32)],
     'prepare-share': [id, { includeAttribution: false }],
     'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],
     'release-local-share': [shareOperationId],

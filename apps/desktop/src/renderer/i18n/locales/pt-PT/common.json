@@ -1448,7 +1448,7 @@
     "screenRecording": "Gravação do ecrã",
     "accessibility": "Controlo do teclado e do rato",
     "screenRecordingHelp": "Permita que a cópia da {{app}} em utilização grave o ecrã em Gravação do ecrã ou Gravação do ecrã e áudio do sistema. Volte a abrir a {{app}} se o macOS o pedir.",
-    "accessibilityHelp": "Em Privacidade e segurança, selecione a aplicação indicada pelo sistema. Se aparecer System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
+    "accessibilityHelp": "Em Privacidade e segurança, selecione a aplicação indicada pelo sistema. Se aparecer «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
     "permissionChecking": "A verificar…",
     "permissionGranted": "Concedida",
     "permissionUnknown": "Por confirmar",
@@ -1464,7 +1464,7 @@
     "title": "Ambiente de trabalho remoto",
     "allow": "Permitir ambiente de trabalho remoto",
     "allowHint": "Permitir que os dispositivos com sessão iniciada vejam e controlem todas as aplicações neste computador. Ative também o controlo de dispositivos acima.",
-    "permissionHint": "No computador, permita a gravação do ecrã e a acessibilidade nas definições do sistema e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "permissionHint": "No computador, permita a gravação do ecrã e a acessibilidade nas definições do sistema e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade.",
     "inputUnsupported": "O ambiente de trabalho atual deste computador não suporta o controlo remoto do teclado e do rato em Cindy.",
     "controlUnavailable": "O controlo remoto do teclado e do rato está temporariamente indisponível. Volte a ligar para tentar novamente.",
     "standbyHint": "Quando ativado, o serviço pode aguardar ligações em segundo plano após sair do Cindy. Depois de desligar, os dispositivos podem voltar a ligar-se. Desative esta opção para parar o serviço.",
@@ -1695,7 +1695,7 @@
     "credentialSigningRequired": "A compilação de desenvolvimento para Mac não tem a configuração de assinatura. Reinicie Cindy no Mac com a assinatura configurada e tente novamente.",
     "credentialPasswordRejected": "A palavra-passe de início de sessão do Mac não foi aceite. Introduza-a novamente.",
     "credentialIdentityChanged": "Não foi possível verificar a identidade do computador. Não foi enviada nenhuma palavra-passe para um dispositivo não verificado.",
-    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade.",
+    "credentialAccessibilityRequired": "No Mac remoto, verifique a permissão de controlo da aplicação indicada no guia da secretária remota e volte a ligar. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade.",
     "credentialUnlockUnavailable": "Não foi possível desbloquear este Mac em segurança. Selecione a sua conta no ecrã de bloqueio e volte a ligar; se continuar a falhar, desbloqueie o Mac localmente.",
     "disconnecting": "A desligar…",
     "loadingDisplayModes": "A carregar resoluções…",
@@ -4081,7 +4081,7 @@
         },
         "accessibility": {
           "label": "Introdução automática",
-          "tooltip": "Permita que a Cindy insira ditado nas aplicações selecionadas, leia o texto junto ao cursor para o aperfeiçoar e detete alterações para o dicionário. Use Acessibilidade ou System & App Protection Override, consoante a opção apresentada no Mac."
+          "tooltip": "Permita que a Cindy insira ditado nas aplicações selecionadas, leia o texto junto ao cursor para o aperfeiçoar e detete alterações para o dicionário. Use Acessibilidade ou «Anulação das proteções do sistema e das aplicações», consoante a opção apresentada no Mac."
         }
       },
       "interactionSound": {
@@ -7531,7 +7531,7 @@
         "permissionIntro": {
           "title": "Ativar automatização do computador",
           "description": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador.",
-          "macosDescription": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador. Permita a gravação do ecrã ao CuaDriver. Em System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores do macOS, ative Acessibilidade.",
+          "macosDescription": "O {{appName}} instalará ou iniciará o Cua Driver localmente para ler o ecrã e realizar ações como clicar e escrever. Ative apenas quando tiver iniciado intencionalmente uma tarefa de automatização do computador. Permita a gravação do ecrã ao CuaDriver. Em «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores do macOS, ative Acessibilidade.",
           "confirm": "Continuar",
           "cancel": "Agora não"
         },
@@ -7552,7 +7552,7 @@
         },
         "permissions": {
           "title": "Acesso ao sistema",
-          "macosHint": "Permita a gravação do ecrã ao CuaDriver. Em System & App Protection Override, escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
+          "macosHint": "Permita a gravação do ecrã ao CuaDriver. Em «Anulação das proteções do sistema e das aplicações», escolha as aplicações que pode controlar. Nas versões anteriores, ative Acessibilidade.",
           "accessibilityLabel": "Controlo do teclado e do rato",
           "screenRecordingLabel": "Gravação do ecrã",
           "grant": "Conceder",
@@ -7944,7 +7944,8 @@
           "failed": {
             "deploy": "A implementação não foi concluída",
             "upgrade": "A atualização não foi concluída",
-            "uninstall": "A remoção não foi concluída"
+            "uninstall": "A remoção não foi concluída",
+            "update": "A atualização não foi concluída"
           },
           "elapsed": "Tempo decorrido: {{time}}",
           "logs": "Registo de implementação",
@@ -7970,7 +7971,9 @@
             "verify": "Verificar se este computador lhe consegue aceder",
             "finish": "Concluído",
             "remove": "Parar o serviço e eliminar ficheiros"
-          }
+          },
+          "updateIncompleteHint": "A última atualização não foi concluída. A configuração do relay no servidor pode ter sido alterada; tente atualizar novamente.",
+          "retryUpdate": "Tentar atualizar novamente"
         },
         "server": {
           "inUse": "Em utilização",
@@ -15977,6 +15980,16 @@
         "addTopicTitle": "Adicionar título do tópico",
         "removeTopicTitle": "Remover título do tópico",
         "topicPostManagersOnly": "Apenas o proprietário e os administradores podem criar novos tópicos. Abra um tópico existente para participar.",
+        "sendPlugin": "Enviar plugin",
+        "searchPlugins": "Pesquisar plugins públicos",
+        "noPlugins": "Nenhum plugin encontrado",
+        "morePlugins": "Mais plugins",
+        "publicPlugins": "Plugins públicos",
+        "organizationPlugins": "Plugins da organização",
+        "searchOrganizationPlugins": "Pesquisar plugins da organização",
+        "organizationPluginDenied": "Plugin da organização · Sem acesso",
+        "pluginDetails": "Ver detalhes",
+        "removePlugin": "Remover plugin",
         "newTopic": "Novo tópico",
         "closeNewTopic": "Fechar editor de tópico",
         "slowmodeActive": "Modo lento: 1 mensagem a cada {{duration}}",
@@ -20485,7 +20498,7 @@
       "unavailable": "A introdução automática não está disponível na aplicação atual. Copie a transcrição e introduza-a manualmente.",
       "unconfirmed": "Não foi possível confirmar se a introdução automática foi bem-sucedida. Copie a transcrição, se necessário.",
       "permission": "É necessária permissão de acessibilidade para introduzir texto por voz na aplicação atual. Conceda a permissão e tente novamente.",
-      "appNotAllowed": "{{app}} não tem permissão para controlar esta aplicação, pelo que o texto não foi introduzido. Adicione esta aplicação para {{app}} em «System & App Protection Override» ou copie o texto e cole-o manualmente.",
+      "appNotAllowed": "{{app}} não tem permissão para controlar esta aplicação, pelo que o texto não foi introduzido. Adicione esta aplicação para {{app}} em «Anulação das proteções do sistema e das aplicações» ou copie o texto e cole-o manualmente.",
       "failed": "A introdução automática falhou. Copie a transcrição e introduza-a manualmente.",
       "copiedToClipboard": "Prima Ctrl+V para colar na aplicação atual.",
       "clipboardUnconfirmed": "Não foi possível confirmar se a área de transferência do sistema foi atualizada. Clique em Copiar para copiar o texto manualmente."
@@ -25673,7 +25686,7 @@
       "expired": "Introdução manual terminada por tempo de espera excedido."
     },
     "failure": {
-      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «System & App Protection Override». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
+      "permission": "O Cindy não consegue ler a interface deste Mac. Verifique a permissão de controlo da cópia do Cindy em execução. No macOS 27.3 ou posterior, a permissão de controlo encontra-se em «Anulação das proteções do sistema e das aplicações». Nas versões anteriores, abra Acessibilidade. Se o Cindy só puder controlar algumas aplicações, adicione também esta.",
       "target_gone": "A janela de destino foi fechada.",
       "unreadable": "Não é possível ler este ecrã. Pode concluir este passo no computador anfitrião e depois devolver o controlo ao Agent.",
       "action_failed": "A ação não teve efeito. Verifique o ecrã e tente novamente.",
@@ -30941,11 +30954,11 @@
     }
   },
   "macControlPermission": {
-    "pane": "System & App Protection Override",
-    "selectApp": "Em «System & App Protection Override», clique em ⓘ junto de {{app}}. Se a aplicação não constar da lista, adicione a cópia em execução com +.",
+    "pane": "Anulação das proteções do sistema e das aplicações",
+    "selectApp": "Em «Anulação das proteções do sistema e das aplicações», clique em ⓘ junto de {{app}}. Se a aplicação não constar da lista, adicione a cópia em execução com +.",
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
-    "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
-    "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+    "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Ignorar proteções do sistema»; se a aplicação já constar da lista, ative «Controlar o Mac e todas as aplicações» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
+    "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «Anulação das proteções do sistema e das aplicações» e ative «Controlar o Mac e todas as aplicações»."
   },
   "shortcuts": {
     "palette": {
