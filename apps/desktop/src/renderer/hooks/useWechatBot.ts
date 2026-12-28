@@ -99,7 +99,6 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     next: WechatChannelSettingsState,
     toggle?: { field: WechatSwitch; enabled: boolean; version: number },
   ) => {
-    // 新推送优先于回包里的同名字段。旧接口缺字段时仍需用本次保存的值补齐。
     if (toggle && next[toggle.field] !== undefined && switchPushVersionsRef.current[toggle.field] > toggle.version) {
       return;
     }
