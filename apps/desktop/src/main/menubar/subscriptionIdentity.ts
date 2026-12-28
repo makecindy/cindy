@@ -41,6 +41,27 @@ export function sameSubscriptionAccount(a: MenubarSubscriptionInput, b: MenubarS
   return sameWindows(a, b);
 }
 
+function isStrongAccountKey(key: string): boolean {
+  const kind = keyKind(key);
+  return kind !== 'codex:id' && kind !== 'plugin:engine';
+}
+
+export function sameReportedSubscriptionIdentity(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
+  if (a.family !== b.family) return false;
+  const left = a.accountKeys ?? [];
+  const right = b.accountKeys ?? [];
+  const valuesByKind = new Map<string, Set<string>>();
+  for (const key of right) {
+    const kind = keyKind(key);
+    valuesByKind.set(kind, (valuesByKind.get(kind) ?? new Set()).add(key));
+  }
+  if (left.some((key) => valuesByKind.has(keyKind(key)) && !valuesByKind.get(keyKind(key))!.has(key))) return false;
+  if (!left.some((key) => isStrongAccountKey(key) && right.includes(key))) return false;
+  if (a.family === 'codex' && (a.pooled || b.pooled) &&
+      !left.some(key => (key.startsWith('codex:id:') || key.startsWith('codex:verified:')) && right.includes(key))) return false;
+  return true;
+}
+
 export function sharesSubscriptionIdentity(a: MenubarSubscriptionInput, b: MenubarSubscriptionInput): boolean {
   return !!a.accountKeys?.some(key => b.accountKeys?.includes(key)) && sameSubscriptionAccount(a, b);
 }

@@ -13,7 +13,7 @@ import {
 } from '@cindy/maker-shared/quota-pool-math';
 import { isProviderLogoKind } from '@cindy/model-providers/branding';
 import { isGeminiModel } from '@cindy/model-providers/model-identity';
-import type { ProviderView } from '@cindy/model-providers';
+import type { AgentKind, ProviderView } from '@cindy/model-providers';
 
 import {
   type MenubarExpiringItem,
@@ -383,11 +383,25 @@ function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
   return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
 }
 
+function routeAgentKind(agentKind: ModelGroupAgentKind | undefined): AgentKind | null {
+  if (agentKind === 'cc') return 'claude-code';
+  return agentKind === 'codex' || agentKind === 'pi' ? agentKind : null;
+}
+
+function routeSeenKey(source: MenubarSourceInput): string {
+  if (source.kind !== 'subscription' || !source.routingAgent) return source.id;
+  return source.device
+    ? ['agent', 'remote', source.device.id, source.providerId].join(':')
+    : ['agent', 'local', source.providerId].join(':');
+}
+
 function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): boolean {
   if (source.kind === 'balance') return false;
   if (locationOf(source) !== member.agentDeviceId) return false;
   if (source.kind === 'subscription' && source.shared) return true;
   if (source.providerId !== member.providerId) return false;
+  const memberAgent = routeAgentKind(member.agentKind);
+  if (source.kind === 'subscription' && source.routingAgent && memberAgent && source.routingAgent !== memberAgent) return false;
   if (!member.accountId) return true;
   return (poolAccountId(source) ?? 'default') === member.accountId;
 }
@@ -592,7 +606,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const nextResetAtMs = shortThrottled ? null : nextCycleRecoveryAtMs ?? earliestCycleResetAtMs ?? (childResetTimes.length > 0 ? Math.min(...childResetTimes) : null);
     const best = children.filter((child) => (child.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const valued = children.filter((child) => child.value !== null).length;
-    const count = children.length;
+    const count = countKey === 'routing.accounts' && distinctAccounts > 0 ? distinctAccounts : children.length;
     const countText = t(countKey, { count, n: count });
     const hasExpiring = earliestExpiringAtMs !== null && expiringPercent !== null;
     const showUnlockWhen = shortThrottled && nextUnlockAtMs !== null;
@@ -694,8 +708,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const matchedSources: MenubarSourceInput[] = [];
     for (const item of members) {
       for (const source of options.sources) {
-        if (seen.has(source.id) || !matches(source, item)) continue;
-        seen.add(source.id);
+        const seenKey = routeSeenKey(source);
+        if (seen.has(seenKey) || !matches(source, item)) continue;
+        seen.add(seenKey);
         matchedSources.push(source);
         const models = item.models?.length
           ? item.models

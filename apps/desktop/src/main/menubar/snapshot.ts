@@ -15,6 +15,7 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import { ANTIGRAVITY_LOGO, MENUBAR_ROUTE_LOGO } from './logos.js';
 import { antigravityGeminiModels, buildMenubarRouting, quotaOverview, type MenubarAlertTube, type MenubarRouteInput, type MenubarRouteModelRef } from './routing.js';
+import { sameReportedSubscriptionIdentity } from './subscriptionIdentity.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -695,6 +696,10 @@ export function orderSources<T extends { id: string; kind: string }>(
   return { ordered, isHidden };
 }
 
+function routingConnectionId(source: Pick<MenubarSubscriptionInput, 'device' | 'providerId'>): string {
+  return source.device ? ['remote', source.device.id, source.providerId].join(':') : ['local', source.providerId].join(':');
+}
+
 class Builder {
   private readonly states = new Map<string, SubscriptionState>();
   private readonly timeFormat: Intl.DateTimeFormat;
@@ -703,6 +708,8 @@ class Builder {
   private readonly visible: MenubarSourceInput[];
   private readonly ordered: MenubarSourceInput[];
   private readonly routingSources: MenubarSubscriptionInput[];
+  private readonly hiddenLocalAccounts: MenubarSubscriptionInput[];
+  private readonly localEngineCardIds = new Map<string, string>();
   private readonly isHidden: (source: MenubarSourceInput) => boolean;
 
   constructor(private readonly input: MenubarBuildInput) {
@@ -712,23 +719,47 @@ class Builder {
     const { ordered, isHidden } = orderSources(input.sources, input.settings);
     this.ordered = ordered;
     this.isHidden = isHidden;
+    const hiddenIds = new Set(input.settings.hidden);
+    this.hiddenLocalAccounts = ordered.filter((source): source is MenubarSubscriptionInput =>
+      source.kind === 'subscription' && hiddenIds.has(source.id) && !source.device && !source.shared);
     const shownIds = new Set(ordered.map((source) => source.id));
     const routingSeen = new Set<string>();
-    this.routingSources = (input.routing?.subscriptions ?? [])
+    const routingSources = (input.routing?.subscriptions ?? [])
       .filter((source): source is MenubarSubscriptionInput =>
-        source.kind === 'subscription' && !!source.device && source.lastSeenAtMs == null
-        && (source.windows.length > 0 || (source.balances?.length ?? 0) > 0))
+        source.kind === 'subscription' && source.lastSeenAtMs == null
+        && (source.windows.length > 0 || (source.balances?.length ?? 0) > 0)
+        && (!!source.device || !!source.routingAgent))
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
       .map((source) => {
-        const id = source.routingAgent && source.device ? ['remote', source.device.id, source.providerId].join(':') : source.id;
-        return id === source.id ? source : { ...source, id };
+        if (source.device || !source.routingAgent) return source;
+        const id = ['local-plan', source.id, source.routingAgent].join(':');
+        this.localEngineCardIds.set(id, source.id);
+        return { ...source, id };
       })
       .filter((source) => {
+        if (this.localEngineCardIds.has(source.id)) {
+          if (routingSeen.has(source.id)) return false;
+          routingSeen.add(source.id);
+          return true;
+        }
         if (shownIds.has(source.id) || routingSeen.has(source.id)) return false;
         routingSeen.add(source.id);
         return true;
       });
-    const visible = ordered.filter((source) => !isHidden(source));
+    const primaryAgents = new Map<string, AgentKind>();
+    for (const source of ordered) {
+      if (source.kind === 'subscription' && source.routingAgent) {
+        primaryAgents.set(routingConnectionId(source), source.routingAgent);
+      }
+    }
+    const primarySources: MenubarSubscriptionInput[] = [];
+    const otherSources: MenubarSubscriptionInput[] = [];
+    for (const source of routingSources) {
+      const primary = source.routingAgent && primaryAgents.get(routingConnectionId(source)) === source.routingAgent;
+      (primary ? primarySources : otherSources).push(source);
+    }
+    this.routingSources = [...primarySources, ...otherSources];
+    const visible = ordered.filter((source) => !this.isHidden(source));
     this.visible = visible.length > 0 ? visible : ordered;
     for (const source of input.sources) {
       if (source.kind === 'subscription') this.states.set(source.id, this.sharedPoolState(source) ?? subscriptionState(source, input.nowMs));
@@ -1422,6 +1453,20 @@ class Builder {
     };
   }
 
+  private routeHidden(source: MenubarSourceInput): boolean {
+    if (source.kind !== 'subscription' || !source.device) return false;
+    if (source.routingAgent && this.input.settings.hidden.includes(routingConnectionId(source))) return true;
+    if (this.input.settings.hidden.includes(source.id)) return true;
+    return this.hiddenLocalAccounts.some((hidden) => sameReportedSubscriptionIdentity(source, hidden));
+  }
+
+  private localEngineVisible(source: MenubarSubscriptionInput): boolean {
+    const cardId = this.localEngineCardIds.get(source.id);
+    if (!cardId) return false;
+    const card = this.ordered.find((item) => item.id === cardId);
+    return card ? this.visible.includes(card) : !this.input.settings.hidden.includes(cardId);
+  }
+
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
     if (this.input.gate) return undefined;
@@ -1433,6 +1478,8 @@ class Builder {
       visible: this.visible,
       routable: [...this.ordered, ...this.routingSources].filter(source => {
         if (source.kind === 'subscription' && source.family === 'qianfan-personal') return false;
+        if (source.kind === 'subscription' && this.routeHidden(source)) return false;
+        if (source.kind === 'subscription' && this.localEngineCardIds.has(source.id)) return this.localEngineVisible(source);
         return this.visible.includes(source)
           || (this.routingSources.includes(source as MenubarSubscriptionInput) && !this.isHidden(source))
           || (source.kind === 'payg' && !this.input.settings.hidden.includes(source.id));

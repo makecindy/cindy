@@ -3481,3 +3481,201 @@ describe('custom route account identity', () => {
     expect(nodes['r:identity']!.cell.accountCount).toBe(2);
   });
 });
+
+describe('buildMenubarView combined routing', () => {
+  const key = 'codex:identity:same@example.com';
+  const window = (usedPercent: number, resetsAtMs = NOW + 3 * DAY) => ({ kind: 'week' as const, usedPercent, resetsAtMs, windowMinutes: 10_080 });
+  const remotePlan = (agent: 'claude-code' | 'pi', usedPercent: number): MenubarSubscriptionInput => ({
+    kind: 'subscription', id: `remote-plan:engines:${agent}:peer-plan`, providerId: 'peer-plan', family: 'kimi', routingAgent: agent,
+    logoSvg: '', brand: 'Kimi', account: null, plan: null,
+    windows: [{ kind: 'week', label: 'limit_7d', usedPercent, resetsAtMs: NOW + 60_000, windowMinutes: 10_080 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW, device: { id: 'engines', name: 'Peer Engines' },
+  });
+  const local = codex('openai', 20, { providerId: 'openai', accountKeys: [key] });
+  const other = codex('anthropic', 10, {
+    providerId: 'anthropic', family: 'claude', brand: 'Claude', logoSvg: familyLogo('claude'), account: 'other@example.com',
+    accountKeys: ['claude:identity:other@example.com'], windows: [window(10)],
+  });
+  const peer = codex('remote:peer:openai', 35, { providerId: 'openai', device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [key] });
+  const peerB = codex('remote:peer:openai-b', 50, {
+    providerId: 'openai-b', device: { id: 'peer', name: 'Peer Mac' }, accountKeys: ['codex:identity:other@example.com'], windows: [window(50)],
+  });
+  const omniLocal = codex('omni-local', 10, { providerId: 'omni', accountKeys: [], windows: [window(10)] });
+  const omniPeer = codex('remote:peer:omni', 70, {
+    providerId: 'omni', device: { id: 'peer', name: 'Peer Mac' }, accountKeys: [], windows: [window(70)],
+  });
+  const member = (providerId: string, agentKind: 'cc' | 'codex' | 'pi', agentDeviceId?: string): MenubarRouteMemberInput => ({
+    providerId, agentKind, ...(agentDeviceId ? { agentDeviceId } : {}), name: providerId, logoSvg: '',
+  });
+  const routes: MenubarRouteInput[] = [
+    { kind: 'custom', id: 'peer-codex', name: 'Peer Codex', sources: [
+      { model: { id: 'gpt-5.5', name: 'GPT-5.5' }, name: 'Codex', logoSvg: '', members: [member('openai', 'codex', 'peer')] },
+    ] },
+    { kind: 'custom', id: 'peer-b', name: 'Peer B', sources: [
+      { model: { id: 'gpt-5.5', name: 'GPT-5.5' }, name: 'Codex B', logoSvg: '', members: [member('openai-b', 'codex', 'peer')] },
+    ] },
+    { kind: 'custom', id: 'peer-omni', name: 'Peer Omni', sources: [
+      { model: { id: 'gpt-5.5', name: 'GPT-5.5' }, name: 'Omni', logoSvg: '', members: [member('omni', 'codex', 'peer')] },
+    ] },
+    { kind: 'custom', id: 'engines', name: 'Engines', sources: [
+      { model: { id: 'kimi-k2', name: 'Kimi K2' }, name: 'Kimi', logoSvg: '', members: [member('peer-plan', 'cc', 'engines')] },
+      { model: { id: 'kimi-k3', name: 'Kimi K3' }, name: 'Kimi', logoSvg: '', members: [member('peer-plan', 'pi', 'engines')] },
+    ] },
+    { kind: 'custom', id: 'manual', name: 'Manual', sources: [
+      { model: { id: 'gpt-5.5', name: 'GPT-5.5' }, name: 'Codex', logoSvg: '', members: [
+        member('openai', 'codex'), member('openai', 'codex', 'peer'),
+      ] },
+    ] },
+  ];
+  const view = (settings: Partial<MenubarSettings> = {}) => buildMenubarView({
+    ...input([local, other, omniLocal], { settings }),
+    routes,
+    routing: { subscriptions: [peer, peerB, omniPeer, remotePlan('claude-code', 42), remotePlan('pi', 100)], pools: [] },
+  });
+
+  it('keeps verifiably matched accounts hidden and reports combined routing results', () => {
+    const normal = view().routing!;
+    expect(normal.nodes['r:peer-codex/c:0']?.cell).toMatchObject({ value: '65', fill: 0.65 });
+    expect(normal.nodes['r:engines/c:0']?.cell).toMatchObject({ value: '58', fill: 0.58 });
+    expect(normal.nodes['r:engines/c:1']?.cell).toMatchObject({ value: '0', fill: 0 });
+    expect(normal.nodes['r:manual/c:0']?.subtitle).toBe('1 account');
+    expect(normal.nodes['r:manual/c:0']?.cell.accessibilityLabel).not.toMatch(/2 accounts/);
+    expect(normal.nodes['r:manual/c:0']?.cell.kind === 'subscription' ? normal.nodes['r:manual/c:0']!.cell.accountCount : undefined).toBeUndefined();
+
+    const hidden = view({ hidden: ['openai'] }).routing!;
+    expect(hidden.nodes['r:peer-codex/c:0']?.cell).toMatchObject({ value: null, fill: null, when: 'No reading' });
+    expect(hidden.nodes['r:peer-b/c:0']?.cell).toMatchObject({ value: '50', fill: 0.5 });
+
+    const otherHidden = view({ hidden: ['anthropic'] }).routing!;
+    expect(otherHidden.nodes['r:peer-codex/c:0']?.cell).toMatchObject({ value: '65', fill: 0.65 });
+
+    const identityUnavailable = view({ hidden: ['omni-local'] }).routing!;
+    expect(identityUnavailable.nodes['r:peer-omni/c:0']?.cell).toMatchObject({ value: '30', fill: 0.3 });
+
+    const shown = view({ hidden: [] }).routing!;
+    expect(shown.nodes['r:peer-codex/c:0']?.cell).toMatchObject({ value: '65', fill: 0.65 });
+  });
+});
+
+describe('narrowed route hiding counterexamples', () => {
+  const device = { id: 'peer', name: 'Peer Mac' };
+  const week = (usedPercent: number, resetsAtMs = NOW + 3 * DAY) => ({ kind: 'week' as const, usedPercent, resetsAtMs, windowMinutes: 10_080 });
+  const routeMember = (source: MenubarSubscriptionInput, agentKind?: 'cc' | 'codex' | 'pi'): MenubarRouteMemberInput => ({
+    providerId: source.providerId, name: source.brand, logoSvg: source.logoSvg,
+    ...(source.device ? { agentDeviceId: source.device.id } : {}),
+    ...(agentKind ? { agentKind } : {}),
+  });
+  const routeRows = (sources: MenubarSourceInput[], candidates: MenubarSubscriptionInput[], hidden: string[], ...members: MenubarRouteMemberInput[]) => {
+    const view = buildMenubarView({
+      ...input(sources, { settings: { hidden } }),
+      routes: [{
+        kind: 'custom', id: 'probe', name: 'Probe',
+        sources: members.map((member, index) => ({
+          model: { id: 'model-' + index, name: 'Model ' + index }, name: member.name, logoSvg: '', members: [member],
+        })),
+      }],
+      routing: { subscriptions: candidates, pools: [] },
+    });
+    return { view, rows: members.map((_, index) => view.routing!.nodes['r:probe/c:' + index]!) };
+  };
+  const plan = (agent: 'claude-code' | 'pi', usedPercent: number): MenubarSubscriptionInput => codex(
+    `remote-plan:peer:${agent}:custom-plan`,
+    usedPercent,
+    { family: 'kimi', providerId: 'custom-plan', device, routingAgent: agent, accountKeys: [] },
+  );
+
+  it('hides every engine reading when the existing connection-level setting is hidden', () => {
+    const cc = plan('claude-code', 42);
+    const pi = plan('pi', 65);
+    const card = { ...cc, id: 'remote:peer:custom-plan' };
+    const spare = codex('spare', 90, { accountKeys: ['codex:id:spare'] });
+    const { rows } = routeRows([spare, card], [cc, pi], [card.id], routeMember(cc, 'cc'), routeMember(pi, 'pi'));
+    expect(rows.map((row) => row.cell.value)).toEqual([null, null]);
+  });
+
+  it('keeps another remote pool account visible when the remote default pool account is hidden by id', () => {
+    const a = codex('remote:peer:openai', 20, {
+      providerId: 'openai', device, pooled: true, accountKeys: ['codex:identity:a@example.test'],
+    });
+    const b = codex('remote:peer:openai:account:b', 35, {
+      providerId: 'openai', device, pooled: true, accountKeys: ['codex:identity:b@example.test'],
+    });
+    const memberB = { ...routeMember(b, 'codex'), accountId: 'b' };
+    const { view, rows } = routeRows([a, b], [a, b], [a.id], memberB);
+    expect(view.manage.find((row) => row.id === a.id)?.hidden).toBe(true);
+    expect(view.manage.find((row) => row.id === b.id)?.hidden).toBe(false);
+    expect(rows[0]!.cell).toMatchObject({ value: '65', fill: 0.65 });
+  });
+
+  it('keeps the online single reading when a route candidate has no engine information', () => {
+    const cc = plan('claude-code', 42);
+    const pi = plan('pi', 100);
+    const card = { ...cc, id: 'remote:peer:custom-plan' };
+    const { rows } = routeRows([card], [cc, pi], [], routeMember(cc));
+    expect(rows[0]!.childIds).toEqual([]);
+    expect(rows[0]!.cell).toMatchObject({ value: '58', fill: 0.58 });
+  });
+
+  it('keeps an unidentifiable remote route visible when only usage windows are similar', () => {
+    const hidden = codex('hidden', 10, { accountKeys: [], windows: [week(10)] });
+    const spare = codex('spare', 80, { accountKeys: ['codex:identity:spare@example.test'] });
+    const remote = codex('remote:peer:unknown', 12, { device, accountKeys: [], windows: [week(12)] });
+    const { rows } = routeRows([hidden, spare], [remote], ['hidden'], routeMember(remote, 'codex'));
+    expect(rows[0]!.cell).toMatchObject({ value: '88', fill: 0.88 });
+  });
+
+  it('keeps a remote route visible when identity keys do not overlap', () => {
+    const hidden = codex('hidden', 10, { accountKeys: ['codex:id:company'], windows: [week(10)] });
+    const spare = codex('spare', 80, { accountKeys: ['codex:identity:spare@example.test'] });
+    const remote = codex('remote:peer:other', 12, { device, accountKeys: ['codex:identity:other@example.test'], windows: [week(12)] });
+    const { rows } = routeRows([hidden, spare], [remote], ['hidden'], routeMember(remote, 'codex'));
+    expect(rows[0]!.cell).toMatchObject({ value: '88', fill: 0.88 });
+  });
+
+  it('does not hide known different users by a workspace-only hidden account', () => {
+    const org = 'codex:id:shared-workspace';
+    const hidden = codex('workspace-only', 20, { accountKeys: [org] });
+    const spare = codex('spare', 80, { accountKeys: ['codex:id:other-workspace'] });
+    const alice = codex('remote:peer:alice', 35, { device, accountKeys: [org, 'codex:identity:alice@example.test'] });
+    const carol = codex('remote:peer:carol', 55, { device, accountKeys: [org, 'codex:identity:carol@example.test'] });
+    const { rows } = routeRows([hidden, spare], [alice, carol], ['workspace-only'], routeMember(alice, 'codex'), routeMember(carol, 'codex'));
+    expect(rows.map((row) => row.cell.value)).toEqual(['65', '45']);
+  });
+
+  it('keeps the healthy ordinary card and management row when another card is hidden by ID', () => {
+    const hidden = codex('hidden', 91, { accountKeys: ['codex:id:workspace-only'] });
+    const healthy = codex('healthy', 89, { accountKeys: ['codex:identity:healthy@example.test'] });
+    const low = codex('low', 100, { accountKeys: ['codex:identity:low@example.test'] });
+    const view = buildMenubarView(input([hidden, healthy, low], { settings: { hidden: ['hidden'] } }));
+    expect(view.sources.map((cell) => cell.id)).toContain('healthy');
+    expect(view.manage.find((row) => row.id === 'healthy')?.hidden).toBe(false);
+  });
+
+  it('keeps the low-quota decision false when an unrelated healthy card remains visible', () => {
+    const hidden = codex('hidden', 91, { accountKeys: ['codex:id:workspace-only'] });
+    const healthy = codex('healthy', 89, { accountKeys: ['codex:identity:healthy@example.test'] });
+    const low = codex('low', 100, { accountKeys: ['codex:identity:low@example.test'] });
+    const data = input([hidden, healthy, low], { settings: { hidden: ['hidden'] } });
+    expect(isLowOnEverything(data)).toBe(false);
+  });
+
+  it('keeps conflicting identity fields from hiding remote routes', () => {
+    const workspace = 'codex:id:shared-workspace';
+    const email = 'codex:identity:someone@example.test';
+    const hidden = codex('hidden', 15, { accountKeys: [workspace, email] });
+    const spare = codex('spare', 80, { accountKeys: ['codex:id:unrelated'] });
+    const otherUser = codex('remote:peer:other-user', 35, { device, accountKeys: [workspace, 'codex:identity:other@example.test'] });
+    const otherWorkspace = codex('remote:peer:other-workspace', 45, { device, accountKeys: ['codex:id:different', email] });
+    const { rows } = routeRows([hidden, spare], [otherUser, otherWorkspace], ['hidden'], routeMember(otherUser, 'codex'), routeMember(otherWorkspace, 'codex'));
+    expect(rows.map((row) => row.cell.value)).toEqual(['65', '55']);
+  });
+
+  it('keeps a remote route visible when a pooled account only shares an email', () => {
+    const email = 'codex:identity:somebody@example.test';
+    const hidden = codex('hidden', 15, { accountKeys: [email] });
+    const spare = codex('spare', 80, { accountKeys: ['codex:id:unrelated'] });
+    const pooled = codex('remote:peer:pooled', 45, { device, accountKeys: [email], pooled: true });
+    const { rows } = routeRows([hidden, spare], [pooled], ['hidden'], routeMember(pooled, 'codex'));
+    expect(rows[0]!.cell.value).toBe('55');
+  });
+});

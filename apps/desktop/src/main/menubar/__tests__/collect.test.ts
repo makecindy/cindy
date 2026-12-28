@@ -1487,6 +1487,68 @@ describe('collectMenubarInputs', () => {
     expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
   });
 
+  it('routes each remote plan engine from its own reading while keeping one menu card', async () => {
+    const reset = NOW + 60_000;
+    const remote = (agent: 'claude-code' | 'pi', usedPercent: number): MenubarSubscriptionInput => ({
+      kind: 'subscription', id: `remote-plan:peer:${agent}:peer-plan`, providerId: 'peer-plan', family: 'kimi', routingAgent: agent,
+      logoSvg: '', brand: 'Kimi', account: null, plan: null,
+      windows: [{ kind: 'week', label: 'limit_7d', usedPercent, resetsAtMs: reset, windowMinutes: 10_080 }],
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW, device: { id: 'peer', name: 'Peer Mac' },
+    });
+    const route: ModelGroupsConfig = { routes: [{
+      id: 'engines', name: 'Engines', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: 'peer-plan', agentDeviceId: 'peer', model: 'kimi-k2' },
+        { agentKind: 'pi', providerId: 'peer-plan', agentDeviceId: 'peer', model: 'kimi-k3' },
+      ],
+    }] };
+    const remoteDeps = (sources: MenubarSubscriptionInput[]) => deps({
+      listProviders: async () => [], readRemoteSubscriptions: async () => sources, readRoutes: () => route,
+    });
+    const collected = await collectMenubarInputs(remoteDeps([remote('claude-code', 42), remote('pi', 100)]));
+    expect(collected.sources.map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+    const view = await panel(remoteDeps([remote('claude-code', 42), remote('pi', 100)]), 'en', collected);
+    expect(view.sources.map((source) => source.id)).toEqual(['remote:peer:peer-plan']);
+    expect(view.routing!.nodes['r:engines']?.childIds).toHaveLength(2);
+    expect(view.routing!.nodes['r:engines/c:0']?.cell).toMatchObject({ value: '58', fill: 0.58 });
+    expect(view.routing!.nodes['r:engines/c:1']?.cell).toMatchObject({ value: '0', fill: 0 });
+  });
+
+  it('routes the selected local Pi candidate from its own reading when both readings exist and the card shows Claude Code', async () => {
+    const planRoute = { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' as const };
+    const local = provider({
+      id: 'custom-local-kimi', source: 'user', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { 'claude-code': planRoute, pi: planRoute },
+    });
+    const route: ModelGroupsConfig = { routes: [{
+      id: 'local-plan', name: 'Local plan', strategy: 'expiring',
+      candidates: [
+        { agentKind: 'cc', providerId: local.id, model: 'kimi-k2' },
+        { agentKind: 'pi', providerId: local.id, model: 'kimi-k3' },
+      ],
+    }] };
+    const opts = deps({
+      listProviders: async () => [local], readRoutes: () => route,
+      readKimi: async (_provider, agent) => ({
+        status: 'ready', stale: false, snapshot: {
+          kind: 'kimi-coding-quota', fetchedAt: NOW,
+          windows: [{ id: 'limit_7d', usedPercent: agent === 'pi' ? 69 : 42, resetsAt: NOW + 60_000 }],
+        },
+      }),
+    });
+    const collected = await collectMenubarInputs(opts);
+    const view = await panel(opts, 'en', collected);
+    expect(collected.sources).toMatchObject([{
+      id: 'custom-local-kimi', routingAgent: 'claude-code', windows: [{ usedPercent: 42 }],
+    }]);
+    expect(collected.routing?.subscriptions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'custom-local-kimi', routingAgent: 'claude-code', windows: [expect.objectContaining({ usedPercent: 42 })] }),
+      expect.objectContaining({ id: 'custom-local-kimi', routingAgent: 'pi', windows: [expect.objectContaining({ usedPercent: 69 })] }),
+    ]));
+    expect(view.routing!.nodes['r:local-plan/c:0']?.cell).toMatchObject({ value: '58', fill: 0.58 });
+    expect(view.routing!.nodes['r:local-plan/c:1']?.cell).toMatchObject({ value: '31', fill: 0.31 });
+  });
+
   it('reads GLM windows only for an offered same-account connection', async () => {
     const glm = { agents: ['pi'], models: { pi: [] }, auth: { method: 'apiKey' }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['pi'] };
     const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
