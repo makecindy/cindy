@@ -24,7 +24,7 @@ import { GroupPluginPicker } from './GroupPluginShare';
 import { Camera, Puzzle, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupQuoteView, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { useTopicTitleInput } from './useTopicTitleInput';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
@@ -71,12 +71,13 @@ import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileCompose
 import { CompanionFadeIn } from './CompanionEntering';
 import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRemote';
 import {
-  getBotGroupComposerDraftEpoch,
+  beginBotGroupPendingSubmission,
+  failBotGroupPendingSubmission,
   isBotGroupDraftHydrated,
   readBotGroupDraft,
   readBotGroupDraftSync,
-  restoreBotGroupComposerDraftIfUnchanged,
   saveBotGroupComposerDraft,
+  settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
   type BotGroupComposerDraftPatch,
   type BotGroupDraft,
@@ -103,6 +104,7 @@ const PICKER_VISIBLE_ROWS = BOT_GROUP_MENTION_PICKER_VISIBLE_ROWS;
 export interface BotGroupSendInput {
   text: string;
   title?: string;
+  quote?: BotGroupQuoteView | null;
   mentions: BotGroupMention;
   clientId: string;
   division: boolean;
@@ -149,7 +151,7 @@ function hasVisibleTopicDraft(draft: BotGroupDraft | undefined): boolean {
 }
 
 export function BotGroupComposer({
-  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, topicId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, topicId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, mentionContext = null, topChromeReserve, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, replyQuote, onClearReplyQuote, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
@@ -186,6 +188,8 @@ export function BotGroupComposer({
   allowAlsoSend?: boolean;
   placeholder?: string;
   quoteMessageId?: string;
+  replyQuote?: BotGroupQuoteView | null;
+  onClearReplyQuote?(quote: BotGroupQuoteView): void;
   incomingShareDestination?: string;
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
@@ -202,10 +206,26 @@ export function BotGroupComposer({
   const draftOwnerRef = useRef(getMobileAuthOwner());
   const mountedRef = useRef(true);
   const composerDirtyRef = useRef(false);
+  const hasReplyQuoteProp = replyQuote !== undefined;
+  const replyQuoteRef = useRef<BotGroupQuoteView | null>(replyQuote ?? null);
+  replyQuoteRef.current = replyQuote ?? null;
+  const quoteMessageIdRef = useRef(quoteMessageId);
+  quoteMessageIdRef.current = quoteMessageId;
+  const onClearReplyQuoteRef = useRef(onClearReplyQuote);
+  onClearReplyQuoteRef.current = onClearReplyQuote;
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
+  const conversationKindRef = useRef(conversationKind);
+  conversationKindRef.current = conversationKind;
   const [initialDraft] = useState<BotGroupDraft | undefined>(() => readBotGroupDraftSync(draftScope));
   const [draftHydrated, setDraftHydrated] = useState(
     () => !draftScope || Boolean(initialDraft) || isBotGroupDraftHydrated(draftScope),
   );
+  const draftHydratedRef = useRef(draftHydrated);
+  draftHydratedRef.current = draftHydrated;
+  const pendingReplyAuthorIdRef = useRef<string | null>(null);
+  const pendingSelectionQuotesRef = useRef<BotGroupSelectionQuote[]>([]);
+  const flushPendingPreHydrationEditsRef = useRef<() => void>(() => {});
   const [text, setText] = useState(() => initialDraft?.text ?? '');
   const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>(() => initialDraft?.selectionQuotes ?? []);
   const [title, setTitle] = useState(() => (showTopicTitleControls ? (initialDraft?.title ?? '') : ''));
@@ -336,7 +356,9 @@ export function BotGroupComposer({
   };
   useEffect(() => {
     if (!draftScope || initialDraft || isBotGroupDraftHydrated(draftScope)) {
+      draftHydratedRef.current = true;
       setDraftHydrated(true);
+      flushPendingPreHydrationEditsRef.current();
       return;
     }
     const owner = draftOwnerRef.current;
@@ -346,7 +368,9 @@ export function BotGroupComposer({
       if (restored && !composerDirtyRef.current) {
         applyRestoredComposerDraft(restored);
       }
+      draftHydratedRef.current = true;
       setDraftHydrated(true);
+      flushPendingPreHydrationEditsRef.current();
     });
     return () => { cancelled = true; };
   }, [draftScope, initialDraft]);
@@ -409,6 +433,8 @@ export function BotGroupComposer({
     () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember)),
     [mentionMembers],
   );
+  const mentionCandidatesRef = useRef(mentionCandidates);
+  mentionCandidatesRef.current = mentionCandidates;
   const contextIds = useMemo(
     () => collectBotGroupMentionContextIds(mentionCandidates, mentionContext),
     [mentionCandidates, mentionContext],
@@ -555,23 +581,49 @@ export function BotGroupComposer({
     inputRef.current?.focus();
   };
 
+  const applyReplyMentionForAuthor = (authorId: string | null, immediate = false) => {
+    if (!onlineRef.current || conversationKindRef.current === 'direct') return;
+    const author = mentionCandidatesRef.current.find(member => member.botId === authorId);
+    const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
+    if (!next) return;
+    applyTextAndCaret(next);
+    trackedMentions.current = next.tracked;
+    composerDirtyRef.current = true;
+    persistComposerDraft(immediate ? { immediate: true } : undefined);
+  };
+
+  flushPendingPreHydrationEditsRef.current = () => {
+    const queuedQuotes = pendingSelectionQuotesRef.current;
+    if (queuedQuotes.length > 0) {
+      pendingSelectionQuotesRef.current = [];
+      updateSelectionQuotes(current => [...current, ...queuedQuotes], false);
+      composerDirtyRef.current = true;
+      persistComposerDraft({ immediate: true });
+    }
+    const pendingAuthorId = pendingReplyAuthorIdRef.current;
+    if (pendingAuthorId !== null) {
+      pendingReplyAuthorIdRef.current = null;
+      applyReplyMentionForAuthor(pendingAuthorId, true);
+    }
+  };
+
   useImperativeHandle(ref, () => ({
     addSelectionQuote(quote) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
+      if (!draftHydratedRef.current) {
+        pendingSelectionQuotesRef.current = [...pendingSelectionQuotesRef.current, quote];
+        return;
+      }
       updateSelectionQuotes(current => [...current, quote]);
     },
     replyToAuthor(authorId) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      if (online && conversationKind !== 'direct') {
-        const author = mentionCandidates.find(member => member.botId === authorId);
-        const next = botGroupReplyMention(textRef.current, trackedMentions.current, author);
-        if (next) {
-          applyTextAndCaret(next);
-          trackedMentions.current = next.tracked;
-          composerDirtyRef.current = true;
-          persistComposerDraft();
-        }
+      if (!draftHydratedRef.current) {
+        if (authorId) pendingReplyAuthorIdRef.current = authorId;
+        focusFromTimeline(inputRef.current);
+        return;
       }
+      applyReplyMentionForAuthor(authorId);
       focusFromTimeline(inputRef.current);
     },
     mentionMember(botId) {
@@ -597,6 +649,8 @@ export function BotGroupComposer({
     const draftComposerOpen = showTopicTitleControls && topicComposerOpenRef.current;
     const normalizedTitle = showTopicTitleControls ? normalizeBotGroupTopicTitle(draftTitle) : null;
     const draftTracked = trackedMentions.current;
+    const draftQuote = replyQuoteRef.current;
+    const draftQuoteMessageId = draftQuote?.messageId ?? quoteMessageIdRef.current;
     const sendScope = draftScope;
     const sendOwner = draftOwnerRef.current;
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
@@ -659,12 +713,23 @@ export function BotGroupComposer({
     const sendEditorEpoch = topicEditorEpochRef.current;
     setCaret(0);
     trackedMentions.current = [];
-    if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
-      saveBotGroupComposerDraft(sendScope, { text: '' }, { immediate: true });
-    }
+    const pendingSubmission = sendScope && isMobileAuthOwnerCurrent(sendOwner)
+      ? beginBotGroupPendingSubmission(sendScope, {
+        ...submittedDraftPatch,
+        replyTo: draftQuote ?? undefined,
+      })
+      : null;
     composerDirtyRef.current = false;
-    const postClearComposerEpoch = getBotGroupComposerDraftEpoch(sendScope);
+    let submissionSettled = false;
+    const settlePendingSubmission = () => {
+      if (submissionSettled) return;
+      submissionSettled = true;
+      if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
+        settleBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId);
+      }
+    };
     const restoreDraft = () => {
+      submissionSettled = true;
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
       updateSelectionQuotes(current => [...draftQuotes, ...current], false);
@@ -676,10 +741,24 @@ export function BotGroupComposer({
       }
       if (sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
         if (mountedRef.current) {
+          if (pendingSubmission) {
+            failBotGroupPendingSubmission(
+              sendScope,
+              pendingSubmission.submissionId,
+              draftQuote
+                ? { replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch } }
+                : undefined,
+            );
+          }
           composerDirtyRef.current = true;
           saveBotGroupComposerDraft(sendScope, buildComposerDraftPatch(), { immediate: true });
-        } else {
-          restoreBotGroupComposerDraftIfUnchanged(sendScope, submittedDraftPatch, postClearComposerEpoch);
+        } else if (pendingSubmission) {
+          failBotGroupPendingSubmission(sendScope, pendingSubmission.submissionId, {
+            composer: { patch: submittedDraftPatch, expectedEpoch: pendingSubmission.composerEpoch },
+            ...(draftQuote
+              ? { replyTo: { quote: draftQuote, expectedEpoch: pendingSubmission.replyQuoteEpoch } }
+              : {}),
+          });
         }
       }
     };
@@ -701,14 +780,22 @@ export function BotGroupComposer({
         pendingUploads = await handoff.prepare();
         const discarded = await waitForLeaveDecision();
         setWaitingUploads(false);
-        if (discarded) return;
+        if (discarded) {
+          settlePendingSubmission();
+          if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
+          return;
+        }
         attachments = [...tray.attachmentsRef.current];
       } else {
         setWaitingUploads(true);
         const { failedCount, abandoned } = await tray.waitForPendingUploads();
         const discarded = abandoned || await waitForLeaveDecision();
         setWaitingUploads(false);
-        if (discarded) return;
+        if (discarded) {
+          settlePendingSubmission();
+          if (draftQuote) onClearReplyQuoteRef.current?.(draftQuote);
+          return;
+        }
         attachments = attachmentsSupported ? [...tray.attachmentsRef.current] : [];
         if (failedCount > 0 || (!draftText && attachments.length === 0)) {
           restoreDraft();
@@ -730,7 +817,7 @@ export function BotGroupComposer({
         tracked: draftTracked,
       });
       const attempt = nextBotGroupSendAttempt(
-        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, quoteMessageId, normalizedTitle ?? undefined,
+        attemptRef.current, draftText, false, randomUUID, attemptAttachmentIds, mentions, draftQuoteMessageId, normalizedTitle ?? undefined,
       );
       attemptRef.current = attempt;
       release = tray.holdForSend(attachmentIds);
@@ -742,6 +829,7 @@ export function BotGroupComposer({
       await onSend({
         text: attempt.text,
         ...(normalizedTitle ? { title: normalizedTitle } : {}),
+        ...(hasReplyQuoteProp ? { quote: draftQuote } : {}),
         mentions,
         clientId: attempt.clientId,
         division: attempt.division,
@@ -756,6 +844,7 @@ export function BotGroupComposer({
         } : {}),
         ...(topic && allowAlsoSend && alsoSendToMain ? { alsoSendToMain: true as const } : {}),
       });
+      settlePendingSubmission();
       if (handoff && !handoffCommitted) commitHandoff();
       attemptRef.current = null;
       inFlightPluginRef.current = undefined;
@@ -771,6 +860,7 @@ export function BotGroupComposer({
     } catch {
       restoreDraft();
     } finally {
+      settlePendingSubmission();
       inFlightPluginRef.current = undefined;
       inFlightAlsoSendRef.current = false;
       if (handoff && !handoffCommitted) {

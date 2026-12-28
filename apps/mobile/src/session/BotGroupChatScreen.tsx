@@ -141,10 +141,8 @@ import { BotGroupInlineFailureNote, BotGroupInlineFailureSheet } from './BotGrou
 import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupComposer, type BotGroupComposerHandle, type BotGroupSendInput } from './BotGroupComposer';
 import {
-  getBotGroupReplyQuoteDraftEpoch,
   readBotGroupDraft,
   readBotGroupDraftSync,
-  restoreBotGroupReplyQuoteIfUnchanged,
   saveBotGroupReplyQuoteDraft,
   subscribeBotGroupDraft,
   type BotGroupDraftScope,
@@ -1652,6 +1650,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     mainUnread.current.threadEntryHeld = false;
     mainUnread.current.threadReadDeferred = false;
   }, [threadRootId]);
+  const clearSentReplyQuote = useCallback((quote: BotGroupQuoteView) => {
+    if (screenMountedRef.current && replyToRef.current === quote) {
+      replyToRef.current = null;
+      setReplyTo(null);
+    }
+  }, []);
   const send = async (input: BotGroupSendInput) => {
     settleThreadEntry();
     pauseReadUntilInteraction.current = false;
@@ -1661,21 +1665,12 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     const sendProtectEpoch = sendStayAtLatestInterruptedRef.current;
     const pinLatestForOfflineSend = !chat.online || offlineFallbackLatched;
     const sendScope = readingVisitScope;
-    const quote = replyToRef.current;
-    const sendDraftScope = draftScope;
-    const sendDraftOwner = replyDraftOwnerRef.current;
-    let clearedReplyQuote = false;
-    let postClearReplyQuoteEpoch = 0;
+    const quote = input.quote !== undefined ? input.quote : replyToRef.current;
     try {
       if (rootLocked) throw new Error('TOPIC_LOCKED');
       if (!threadRootId && topicMode && !canPostTopic) throw new Error('TOPIC_POST_FORBIDDEN');
       if (input.mentions.all && group && !canMentionAllInBotGroup(group)) throw new Error('ALL_HUMANS_MENTION_FORBIDDEN');
       if (input.mentions.allBots && !group?.supportsMentionAudiences) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      if (quote && sendDraftScope && isMobileAuthOwnerCurrent(sendDraftOwner)) {
-        saveBotGroupReplyQuoteDraft(sendDraftScope, null, { immediate: true });
-        clearedReplyQuote = true;
-        postClearReplyQuoteEpoch = getBotGroupReplyQuoteDraftEpoch(sendDraftScope);
-      }
       await chat.act('send', {
         text: input.text,
         ...(!threadRootId && input.title ? { title: input.title } : {}),
@@ -1697,20 +1692,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           pinLatestForOfflineSend,
         );
       }
-      if (quote && screenMountedRef.current && replyToRef.current === quote) {
-        replyToRef.current = null;
-        setReplyTo(null);
-      }
+      if (quote) clearSentReplyQuote(quote);
     } catch (error) {
-      if (quote && clearedReplyQuote && sendDraftScope && isMobileAuthOwnerCurrent(sendDraftOwner)) {
-        if (screenMountedRef.current) {
-          if (replyToRef.current === quote) {
-            saveBotGroupReplyQuoteDraft(sendDraftScope, quote, { immediate: true });
-          }
-        } else {
-          restoreBotGroupReplyQuoteIfUnchanged(sendDraftScope, quote, postClearReplyQuoteEpoch);
-        }
-      }
       report(error, 'groupChat.composer.sendFailed');
       throw error;
     }
@@ -2415,6 +2398,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         slowmodeScope={composerSlowmodeScope}
         slowmodeSelfLastSentAt={composerSlowmodeSelfLastSentAt}
         quoteMessageId={replyTo?.messageId}
+        replyQuote={replyTo}
+        onClearReplyQuote={clearSentReplyQuote}
         incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : topicMode ? t('groupChat.composer.topicPlaceholder') : undefined}
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}

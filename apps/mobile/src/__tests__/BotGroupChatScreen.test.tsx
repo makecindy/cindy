@@ -11561,4 +11561,153 @@ describe('group composer draft persistence', () => {
     expect(h.row.value).toBe('@咪咪 慢发送失败');
     expect(byId('botGroup.cancelReply')).not.toBeNull();
   });
+
+  it('snapshots the reply quote at submit time so changing quote while uploads wait does not hijack or clear the next draft quote', async () => {
+    const quoteAId = '66666666-6666-4666-8666-666666666666';
+    const quoteBId = '77777777-7777-4777-8777-777777777777';
+    const hosted = group({
+      id: 'g-quote-upload-race',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [
+        message(quoteAId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '引用目标 A' }),
+        message(quoteBId, 2, { authorName: '阿布', authorBotId: 'abu', content: '引用目标 B' }),
+      ],
+    });
+
+    let finishUploadWait!: (result: { failedCount: number; abandoned?: boolean }) => void;
+    h.local.wait.mockImplementationOnce(() => new Promise((resolve) => { finishUploadWait = resolve; }));
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-quote-upload-race');
+    await openTopicMenu(quoteAId);
+    await click(`botGroup.thread.context.${quoteAId}.action.quote`);
+    await typeDraft('@咪咪 第一条配图消息');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    await openTopicMenu(quoteBId);
+    await click(`botGroup.thread.context.${quoteBId}.action.quote`);
+    expect(byId('botGroup.quote')?.textContent).toContain('引用目标 B');
+
+    await act(async () => {
+      finishUploadWait({ failedCount: 0 });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@咪咪 第一条配图消息',
+      quote: { messageId: quoteAId },
+    }));
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('引用目标 B');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-quote-upload-race');
+    await act(async () => { await Promise.resolve(); });
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('引用目标 B');
+  });
+
+  it('merges a reply quote selected before disk-only draft hydration finishes without losing saved text or title', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const originalId = '88888888-8888-4888-8888-888888888888';
+    const hosted = group({
+      id: 'g-reply-before-hydrate',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '水合前被引用消息' }),
+      ],
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-reply-before-hydrate');
+    await typeDraft('磁盘已保存正文');
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-reply-before-hydrate')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => { vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem); });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-reply-before-hydrate');
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(h.row.value).toBe('@咪咪 磁盘已保存正文');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('水合前被引用消息');
+
+    await remount();
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-reply-before-hydrate');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('@咪咪 磁盘已保存正文');
+    expect(byId('botGroup.quote')?.textContent).toContain('水合前被引用消息');
+  });
+
+  it('recovers a pending submission after process termination while waiting for uploads, and clears it if discarded', async () => {
+    const originalId = '99999999-9999-4999-8999-999999999999';
+    const hosted = group({
+      id: 'g-durable-pending',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [
+        message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '断电恢复引用' }),
+      ],
+    });
+
+    h.local.wait.mockImplementationOnce(() => new Promise(() => {}));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-durable-pending');
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+    await typeDraft('@咪咪 等待上传期间断电保护');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('');
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    await flushBotGroupDraftWrites();
+    await act(async () => { root.unmount(); });
+    resetBotGroupDraftStoreForTest();
+    node = document.createElement('div');
+    root = createRoot(node);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-durable-pending');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('@咪咪 等待上传期间断电保护');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('断电恢复引用');
+
+    let settleDiscard!: (result: { failedCount: number; abandoned: boolean }) => void;
+    h.local.wait.mockImplementationOnce(() => new Promise((resolve) => { settleDiscard = resolve; }));
+    await click('botGroup.composer.send');
+    await act(async () => { settleDiscard({ failedCount: 0, abandoned: true }); });
+    await flushBotGroupDraftWrites();
+    await remount();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-durable-pending');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
 });

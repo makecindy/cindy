@@ -7,8 +7,10 @@ import {
 } from '@/auth/authOwnerGeneration';
 import { listBackgroundCacheFlushers } from '@/session/backgroundCacheFlushRegistry';
 import {
+  beginBotGroupPendingSubmission,
   clearBotGroupDraft,
   clearPersistedBotGroupDrafts,
+  failBotGroupPendingSubmission,
   flushBotGroupDraftWrites,
   getBotGroupComposerDraftEpoch,
   getBotGroupReplyQuoteDraftEpoch,
@@ -20,6 +22,7 @@ import {
   restoreBotGroupReplyQuoteIfUnchanged,
   saveBotGroupComposerDraft,
   saveBotGroupReplyQuoteDraft,
+  settleBotGroupPendingSubmission,
   subscribeBotGroupDraft,
 } from '@/session/botGroupDraftStore';
 
@@ -199,6 +202,83 @@ describe('botGroupDraftStore', () => {
 
     setMobileAuthOwner('account-b');
     expect((await readBotGroupDraft(scope))?.text).toBe('账号 B 草稿');
+  });
+
+  it('merges a pre-hydration reply quote update with disk-only composer fields instead of wiping them', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-hydrate-merge', topicId: '' };
+    saveBotGroupComposerDraft(scope, {
+      text: '磁盘已有正文',
+      title: '磁盘已有标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+    }, { immediate: true });
+    await simulateColdRestart();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(async (key: string) => {
+      await readGate;
+      return disk.get(key) ?? null;
+    });
+
+    const readPromise = readBotGroupDraft(scope);
+    saveBotGroupReplyQuoteDraft(scope, sampleQuote, { immediate: true });
+    releaseRead();
+
+    const restored = await readPromise;
+    expect(restored).toMatchObject({
+      text: '磁盘已有正文',
+      title: '磁盘已有标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+      replyTo: sampleQuote,
+    });
+
+    await simulateColdRestart();
+    expect(await readBotGroupDraft(scope)).toMatchObject({
+      text: '磁盘已有正文',
+      title: '磁盘已有标题',
+      selectionQuotes: [{ authorName: '阿布', text: '已选片段' }],
+      replyTo: sampleQuote,
+    });
+  });
+
+  it('keeps pending submissions durable across cold restart without exposing them to same-process remounts', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-pending', topicId: '' };
+    const handle = beginBotGroupPendingSubmission(scope, {
+      text: '待确认消息',
+      title: '待确认标题',
+      replyTo: sampleQuote,
+    });
+    expect(handle).not.toBeNull();
+    expect(readBotGroupDraftSync(scope)).toBeUndefined();
+    expect(await readBotGroupDraft(scope)).toBeUndefined();
+
+    await simulateColdRestart();
+    expect(await readBotGroupDraft(scope)).toMatchObject({
+      text: '待确认消息',
+      title: '待确认标题',
+      replyTo: sampleQuote,
+    });
+
+    const handle2 = beginBotGroupPendingSubmission(scope, { text: '第一条在途' });
+    saveBotGroupComposerDraft(scope, { text: '第二条草稿' }, { immediate: true });
+    settleBotGroupPendingSubmission(scope, handle2?.submissionId);
+    await simulateColdRestart();
+    expect((await readBotGroupDraft(scope))?.text).toBe('第二条草稿');
+
+    const events: string[] = [];
+    const unsubscribe = subscribeBotGroupDraft(scope, (draft) => {
+      events.push(`${draft?.text ?? ''}|${draft?.replyTo?.messageId ?? ''}`);
+    });
+    const handle3 = beginBotGroupPendingSubmission(scope, { text: '失败回滚正文', replyTo: sampleQuote });
+    expect(handle3).not.toBeNull();
+    expect(
+      failBotGroupPendingSubmission(scope, handle3?.submissionId, {
+        composer: { patch: { text: '失败回滚正文' }, expectedEpoch: handle3!.composerEpoch },
+        replyTo: { quote: sampleQuote, expectedEpoch: handle3!.replyQuoteEpoch },
+      }),
+    ).toBe(true);
+    expect(events).toEqual([`失败回滚正文|${sampleQuote.messageId}`]);
+    unsubscribe();
   });
 
   it('ignores corrupted storage JSON gracefully', async () => {
