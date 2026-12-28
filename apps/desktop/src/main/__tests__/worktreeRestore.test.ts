@@ -1260,6 +1260,44 @@ describe('worktree restore', () => {
     }
   });
 
+  it('delivers a restored card click after a sandbox load slower than the tool startup timeout', async () => {
+    const { readPreview, applyStarted, releaseApply } = pauseCardSnapshot();
+    const loaded = Promise.withResolvers<void>();
+    const opened: string[] = [];
+    let onPlay: ((callId: string) => void) | undefined;
+    const runtime = new GhostRuntime({
+      adapter: { create: () => ({
+        async load() {
+          await loaded.promise;
+          onPlay = callId => opened.push(`${callId}:${readPreview()}`);
+        },
+        destroy() { onPlay = undefined; },
+        onGone() {}, crashForTest() {},
+      }) },
+    });
+    const { pending, send, restores, clickPlay } = previewCards(runtime, callId => onPlay?.(callId));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(await clickPlay('first')).toEqual({ ok: true });
+      await applyStarted;
+      releaseApply();
+      expect(await Promise.all(restores)).not.toContain(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(pending.view('first')).toMatchObject({ phase: 'pending', label: 'Restoring…' });
+      expect(send).not.toHaveBeenCalled();
+      loaded.resolve();
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      expect(opened).toEqual(['first:restored']);
+    } finally {
+      releaseApply();
+      loaded.resolve();
+      await Promise.allSettled(restores);
+      pending.clear();
+      runtime.destroyAll();
+      vi.useRealTimers();
+    }
+  });
+
   it('concurrent send-time restores wait for snapshot apply before allowing either send', async () => {
     let releaseApply!: () => void;
     let signalApplyStarted!: () => void;

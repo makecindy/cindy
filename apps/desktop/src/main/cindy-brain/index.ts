@@ -3740,7 +3740,7 @@ export function getGhostCardActionDispatcher(): GhostCardActionDispatcher {
         return !!ghost && getGhostRuntime().stateOf(installedGhostStoragePart(ghost)) === 'running';
       },
       wake: async (ghost) => {
-        const r = await getGhostRuntime().spawnForTool(ghost);
+        const r = await getGhostRuntime().spawnForTool(ghost, { startupTimeoutMs: null });
         if (!r.ok) throw new Error(r.reason);
       },
       sendToGhost: (ghostId, payload) => {
