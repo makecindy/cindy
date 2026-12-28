@@ -99,11 +99,12 @@ describe('parseClaudeAgentToolRule', () => {
     ['Bash(printf "\\") Bash Read(\\"")', [], ['Bash(printf "\\") Bash Read(\\"")']],
     ['Bash(echo hello # ) Bash Read()', [], ['Bash(echo hello # ) Bash Read()']],
     ['Bash(printf \\), Bash, f\\()', [], ['Bash(printf \\), Bash, f\\()']],
+    ['Bash(cat <<EOF\n) Bash Read(\nEOF\n)', [], ['Bash(cat <<EOF\n) Bash Read(\nEOF\n)']],
     ["Read, Glob, Bash(echo it's), Bash", ['Read', 'Glob'], []],
     ['Read Bash(echo `x`), Bash, Write(a)', ['Read'], ['Bash(echo `x`), Bash, Write(a)']],
     ['Read, Bash(git push', ['Read'], []],
   ])('allows nothing out of the unclear part of %s', (value, before, rest) => {
-    for (const lines of [[`  - ${JSON.stringify(value)}`], ['  - >-', `    ${value}`]]) {
+    for (const lines of [[`  - ${JSON.stringify(value)}`], ['  - |-', ...value.split('\n').map((line) => `    ${line}`)]]) {
       expect(ruleOf(agent('tools:', ...lines))).toEqual({ tools: [...before, ...rest], unreadable: ['tools'] });
     }
   });
@@ -116,6 +117,7 @@ describe('parseClaudeAgentToolRule', () => {
       text.map((value) => `printf "\\"${value}\\""`),
       text.map((value) => `printf "${value}" 'a' "b"`),
       text.map((value) => `echo # ${value}`),
+      text.map((value) => `cat <<EOF\n${value}\nEOF\n`),
       text.map((value) => `printf ${value.replace(/[()]/g, '\\$&')}`),
     );
     fc.assert(fc.property(command, fc.constantFrom('', 'Glob, '), fc.constantFrom('', ', Glob', ' Glob'), (scope, before, after) => {

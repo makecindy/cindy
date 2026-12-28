@@ -9,7 +9,7 @@ const RULE_FIELDS = ['name', 'tools', 'disallowedTools', 'disallowed-tools'] as 
 const TOOL_ENTRY = /^(?:\*|[A-Za-z_][\w.*:-]*)(?:\([\s\S]*\))?$/;
 const SCOPE_MAY_END = /\)[\s,]/;
 const SCOPE_START = /[\s,]["']?[A-Za-z_][\w.*:-]*\(/;
-const PLAIN_TEXT = '[^"\'\\\\#`()]|"[^"\\\\]*"|\'[^\'\\\\]*\'';
+const PLAIN_TEXT = '[^"\'\\\\#`<()]|"[^"\\\\]*"|\'[^\'\\\\]*\'';
 const PLAIN_ENTRY = new RegExp(
   `[\\s,]*["']?((?:\\*|[A-Za-z_][\\w.*:-]*)(?:\\((?:${PLAIN_TEXT}|\\((?:${PLAIN_TEXT})*\\))*\\))?)["']?(?=[\\s,]|$)`,
   'y',
