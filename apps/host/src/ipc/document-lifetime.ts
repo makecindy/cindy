@@ -322,6 +322,7 @@ export function createHostDocumentRegistry(now = Date.now) {
   const trackDocument = createMediaRoster();
   const active = new Map<string, Document>();
   const retired = new Map<string, number>();
+  const reopenable = new Map<string, { stream: Stream; instance: string; ticket: string; windowRole?: WindowBinding['windowRole'] }>();
   const retiredCaptureTickets = new Map<string, { stream: Stream; instance: string; ticket: string }>();
   let refuseBefore = -Infinity;
   const key = (s: Scope) => JSON.stringify([s.document, s.owner.dataOwnerId, s.owner.ownerGeneration, !!s.stream]);
@@ -330,11 +331,22 @@ export function createHostDocumentRegistry(now = Date.now) {
   function close(id: string, created: number, reason: 'explicit' | 'expired' | 'stream-closed' = 'explicit') {
     const life = active.get(id);
     active.delete(id);
+    if (life?.stream && reason !== 'explicit' && !isCaptureTrafficWindowBinding(life.windowBinding)) {
+      reopenable.set(id, {
+        stream: life.stream,
+        instance: life.instance,
+        ticket: life.ticket,
+        windowRole: life.windowBinding?.windowRole,
+      });
+    } else {
+      reopenable.delete(id);
+    }
     if (retired.size >= 4096 && !retired.has(id)) {
       const oldest = retired.keys().next().value!;
       refuseBefore = Math.max(refuseBefore, retired.get(oldest)!);
       retired.delete(oldest);
       retiredCaptureTickets.delete(oldest);
+      reopenable.delete(oldest);
     }
     retired.set(id, created);
     if (life) {
@@ -412,6 +424,10 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (prior && prior.stream === stream && prior.instance === scope.instance && prior.ticket === ticket) {
             return true;
           }
+          const pendingReopen = reopenable.get(id);
+          if (pendingReopen && pendingReopen.stream === stream && pendingReopen.instance === scope.instance && pendingReopen.ticket === ticket) {
+            reopenable.delete(id);
+          }
           return deny();
         }
         if (life.stream !== stream || ticket !== life.ticket) return deny();
@@ -431,12 +447,23 @@ export function createHostDocumentRegistry(now = Date.now) {
         arm(id, life, Math.max(life.expires, sent + DOCUMENT_LIFETIME_MS));
         return true;
       }
+      const reopen = stream ? reopenable.get(id) : undefined;
+      const canReopen = Boolean(reopen && reopen.stream !== stream && reopen.instance === scope.instance);
       if (operation !== 'open' || typeof born !== 'number' || !Number.isSafeInteger(born)
-        || born > time || born + DOCUMENT_LIFETIME_MS <= time || retired.has(id) || (!stream && retired.has(scope.document)) || (!life && created <= refuseBefore)) return deny();
+        || born > time || born + DOCUMENT_LIFETIME_MS <= time || (retired.has(id) && !canReopen)
+        || (!stream && retired.has(scope.document)) || (!life && !canReopen && created <= refuseBefore)) return deny();
       const windowBinding = stream?.takeWindowBinding?.(scope.owner);
       if (life) return !windowBinding && !life.windowBinding && life.stream === stream && life.born === born ? life.ticket : deny();
+      if (canReopen && reopen?.windowRole
+        && (!windowBinding || isCaptureTrafficWindowBinding(windowBinding) || windowBinding.windowRole !== reopen.windowRole)) {
+        return deny();
+      }
       if (windowBinding && (!created || ticket !== undefined || !stream?.windowSignal || stream.windowSignal.aborted)) return deny();
       if (active.size >= 4096) return deny();
+      if (canReopen) {
+        retired.delete(id);
+        reopenable.delete(id);
+      }
       const next: Document = { instance: scope.instance, windowBinding, stream, document: scope.document, born, created,
         ticket: randomUUID(), abort: new AbortController(), expires: 0, used: new Map() };
       active.set(id, next);
