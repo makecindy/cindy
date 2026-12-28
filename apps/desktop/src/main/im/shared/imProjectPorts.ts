@@ -33,6 +33,7 @@ export interface ImSharedProjectResolution {
 
 export interface ImProjectPorts {
   projectWorkspaces(): Readonly<Record<string, string>>;
+  removedProjects?(): Readonly<Record<string, string>>;
   syncProjectWorkspaces(): Promise<void>;
   projectPermissionMode(alias: string): string | null;
   projectFingerprint(alias: string): string;

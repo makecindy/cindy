@@ -9,6 +9,7 @@ import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
+import { createHostTaskAgentLocation } from '../src/agent/agent-location.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
 import { createRemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.ts';
 import { resolveSharedProviderId } from '../../desktop/src/main/remote-agent/host/providerAccess.ts';
@@ -262,6 +263,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     },
   }];
   scheduledAgentHost = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok',
     runtimeSelectionDeviceId: () => remotePeer,
     bindOwnerProviderRoute: bindHostedSessionProvider,
     runsRoot: path.join(profile, 'remote-agent-host'),
@@ -333,8 +335,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         const providers = catalogOverlap?.snapshot ?? executorProviders();
         if (catalogOverlap) {
           assert.equal(options?.noResultCache, true);
-          catalogOverlap.reads++;
-          await catalogOverlap.release.promise;
+          const { release } = catalogOverlap;
+          if (++catalogOverlap.reads > 1) await release.promise;
         }
         return { ok: true, result: { providers } };
       }
@@ -393,7 +395,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   queue = createInputQueue({
     applyPendingAgentSwitch: (id, options) => selectionTasks.has(id) ? runtimeQueueHooks.applyPendingAgentSwitch(id, options) : undefined,
     readDispatchRoute: session => selectionTasks.has(session.id) ? runtimeQueueHooks.readDispatchRoute(session) : undefined,
-    supportsScheduledDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    supportsDeviceAgent: true, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
     usage: usageRecording,
     resumeInterruptedScheduleRun: (id, enqueue) => hostScheduler.resumeInterruptedScheduleRun(id, enqueue),
     getPersistedClientIds: getPersistedInputClientIds,
@@ -459,7 +461,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     log: logger,
   });
   const runtimeSelection = createHostRuntimeSelection({
-    agentLocation,
+    agentLocation: createHostTaskAgentLocation(agentLocation, {
+      captureAccess: () => assert.fail('no shared provider here'),
+      prepareAccess: async () => assert.fail('no shared provider here'),
+      readRuntimeCatalog: async () => assert.fail('no shared provider here'),
+    }),
     getMaker: () => maker, getMakerIfReady: () => maker, publish: event => hub.publish(event),
     createDbMessage: createMessage, userDataDir: profile, inputQueue: { ...queue, contextRecoveryRollover: () => windowProtection },
     pendingHandoff,
@@ -1524,7 +1530,7 @@ setInterval(() => {}, 1000);
       const beforeSend = remoteSends.length;
       const beforeStart = remoteStarts.length;
       const enqueued = queue.enqueue(raceId, { clientId: 'overlapped-catalog', text: 'Apply the selected runtime configuration' }, undefined, {});
-      try { await waitFor(() => overlap.reads > 0); }
+      try { await waitFor(() => overlap.reads > 1); }
       finally {
         catalogOverlap = undefined;
         overlap.release.resolve();

@@ -1,4 +1,6 @@
 import { runDesktopProviderWork } from './writeBarrierCore.js';
+import { isDesktopProviderGroupHostOwned } from './hostOwnedGroup.desktop.js';
+import { hostOwnedGroupWrite } from './hostOwnedGroupCore.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
@@ -91,12 +93,14 @@ export function mergeCooling(
   return merged;
 }
 
-export function writeProviderGroupCooling(cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> {
-  return runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
-    if (assertWritable) throw error;
-    log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
-  });
-}
+export const writeProviderGroupCooling = hostOwnedGroupWrite(
+  isDesktopProviderGroupHostOwned,
+  (cooling: ProviderGroupPersistedCooling, assertWritable?: () => void): Promise<void> =>
+    runDesktopProviderWork(() => store.updateAtomic((current) => normalize({ cooling: mergeCooling(current.value.cooling, cooling) }, isLocalProviderGroupId, isLocalProviderGroupMemberKey), { assertWritable })).then(() => undefined).catch((error: unknown) => {
+      if (assertWritable) throw error;
+      log.warn('provider group: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
+    }),
+);
 
 export function writeSubscriptionAccountCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
   return updateAccountCooling(current => mergeCooling(current, cooling));

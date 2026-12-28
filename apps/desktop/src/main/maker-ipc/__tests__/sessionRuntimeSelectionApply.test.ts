@@ -320,6 +320,42 @@ describe('remembering a local model', () => {
     expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
   });
 
+  it.each([
+    { mode: 'hot' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'explicit' as const },
+    { mode: 'rebuild' as const, reason: 'fallback' as const },
+  ])('remembers a same-provider Codex model only for an applied explicit tool choice ($mode / $reason)', async ({ mode, reason }) => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'openai';
+    const before = 'antdigital/deepseek-v4.1-flash-1214';
+    const after = 'auto/deepseek-v4.1-flash-1214';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models.codex = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'codex', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, {
+      agentKind: 'codex',
+      model: before,
+      requiresModelSwitchRebuild: vi.fn(async () => mode === 'rebuild'),
+    });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    if (mode === 'rebuild') {
+      expect(f.closeSession).toHaveBeenCalledTimes(1);
+    } else {
+      expect(f.live.model).toBe(after);
+    }
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
     const fixture = await selectPoolModel('hot');
     await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });

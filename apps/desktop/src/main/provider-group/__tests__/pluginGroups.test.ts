@@ -385,6 +385,14 @@ describe('plugin engine group task routes', () => {
     expect(pluginGroupExcludedSession({ ...input, row: { ...input.row, orcaRemoteLead: 'remote-worker' } })).toBe(true);
   });
 
+  it('does not limit a plugin group member on a shortened usage report', () => {
+    const now = 1_800_000_000_000;
+    const windows = [{ label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 10_080 }];
+    const facts = (windowsTruncated?: true): PluginGroupQuotaFacts => [{ eligible: true, usage: { updatedAt: now, windows, windowsTruncated } }];
+    expect(pluginGroupUsageState(facts(), 'gemini-4-neon', now)).toMatchObject({ limited: true });
+    expect(pluginGroupUsageState(facts(true), 'gemini-4-neon', now)).toMatchObject({ limited: false, available: true, resetAtMs: null });
+  });
+
   it('matches group-labeled plugin windows in pluginGroupUsageState when all window model lists are empty', () => {
     const now = 1_800_000_000_000;
     const resetsAt = now + 3_600_000;
