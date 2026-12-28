@@ -37,7 +37,7 @@ export interface CardActionDispatchDeps {
     cancel(callId: string, clickId: string): void;
     acknowledge?(ghostId: string, reply: { clickId: string; status: 'accepted' | 'rejected' }): unknown;
     holdForRestore?(ghostId: string, clickId: string): unknown;
-    releaseRestoreHold?(callId: string, clickId: string): void;
+    releaseRestoreHold?(callId: string, clickId: string, label?: string): void;
   };
   prepareWorkspaceRestore?(sessionId: string): Promise<(() => Promise<boolean>) | null>;
   restoringWorkspaceLabel?(): string;
@@ -187,12 +187,14 @@ export class GhostCardActionDispatcher {
 
     const pending = change ? undefined : this.deps.pending;
     let pendingLabel: string | undefined;
+    let declaredPendingLabel: string | undefined;
     let restoreWorkspace: (() => Promise<boolean>) | null = null;
     if (pending) {
       if (pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
       const stored = await this.deps.resolvePersistedCard(callId);
       if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
       pendingLabel = stored?.html ? readGhostCardPendingLabel(stored.html, actionId) : undefined;
+      declaredPendingLabel = pendingLabel;
       if (sessionId && !mailAction && this.deps.prepareWorkspaceRestore && stored?.html && stored.ghostId === ghostId &&
           stored.sessionId === sessionId && ghostCardActionRestoresWorkspace(stored.html, actionId)) {
         restoreWorkspace = await this.deps.prepareWorkspaceRestore(sessionId).catch(() => null);
@@ -289,7 +291,7 @@ export class GhostCardActionDispatcher {
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };
     } finally {
-      if (clickId && restoreWorkspace) pending?.releaseRestoreHold?.(callId, clickId);
+      if (clickId && restoreWorkspace) pending?.releaseRestoreHold?.(callId, clickId, declaredPendingLabel);
       if (clickId && !delivered) {
         if (restoreWorkspace && pending?.acknowledge) pending.acknowledge(ghostId, { clickId, status: 'rejected' });
         else pending?.cancel(callId, clickId);

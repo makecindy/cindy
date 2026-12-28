@@ -89,6 +89,7 @@ import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { createLogger } from '../../../../desktop/src/main/logger.js';
 import type { User as AccountUser } from '../../../../desktop/src/shared/authUser.js';
+import { createMainI18n } from '../../../../desktop/src/main/i18n.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { createInputQueue } from '../../agent/input-queue.mjs';
 import type { createOwnerBoundaryStop } from '../../agent/owner-boundary.ts';
@@ -106,7 +107,7 @@ import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-loc
 import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
-import { hostRefusesScriptCapabilities } from '../../agent/hostScriptCapabilitiesCore.js';
+import { hostScheduleGap, hostScheduleGapMessage } from '../../agent/hostScheduleGapCore.js';
 
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
@@ -265,7 +266,7 @@ export function createLiveRuntimePorts(source: {
       if (epoch === generation) binding = ready;
     };
   }
-  function capture<T>(read: () => T | null, authorize: Check) {
+  function capture<T>(read: () => T | null, authorize: Check, requireWritable = true) {
     const ready = binding;
     const epoch = generation;
     const lease = source.lease();
@@ -282,8 +283,10 @@ export function createLiveRuntimePorts(source: {
     const check = () => {
       deliver();
       if (source.holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile writer changed');
-      lease.assertCurrent();
-      source.assertWritable();
+      if (requireWritable) {
+        lease.assertCurrent();
+        source.assertWritable();
+      }
     };
     try { check(); } catch { return null; }
     return { instance, deliver, check, sameHold: () => source.holdGeneration() === hold };
@@ -325,6 +328,18 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  function captureOwnerDecrypt(authorize: Check): Pick<Credentials, 'decrypt'> | null {
+    const c = capture(() => binding?.credentials ?? null, authorize, false);
+    if (!c) return null;
+    return {
+      decrypt(value: string) {
+        c.check();
+        const result = c.instance.decrypt(value);
+        c.check();
+        return result;
+      },
+    };
+  }
   const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
     const link = capture(source.device, scope.assertCurrent);
     if (!link?.instance.captureLocalSshAccess) return null;
@@ -343,6 +358,7 @@ export function createLiveRuntimePorts(source: {
       return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
     },
     captureOwnerCredentials,
+    captureOwnerDecrypt,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
       return c && (() => { c.deliver(); const snapshot = c.instance(); c.deliver(); return snapshot; });
@@ -681,8 +697,10 @@ export function batchOneSources(s: BatchSource, source: {
     deviceLink: () => {
       if (!source.current()) return null;
       const link = source.deviceLink?.();
-      if (link && typeof link.getSelfDeviceId === 'function') return link as { getSelfDeviceId(): string | null };
-      return getActiveAppSession().mode === 'local' ? localIdentity : null;
+      if (link && typeof link.getSelfDeviceId === 'function' && link.getSelfDeviceId()) {
+        return link as { getSelfDeviceId(): string | null };
+      }
+      return localIdentity;
     },
     inboundDispatch: () => (source.current() ? source.deviceLink?.()?.inboundDispatch?.() ?? null : null),
   };
@@ -1265,11 +1283,9 @@ export function batchThreeSources(s: BatchSource, source: {
           primaryModel: dir => ownTeammateProjectPrimaryModel(dir, config =>
             (s.companionAssembly?.local() ?? missing()).readEffectiveBotModelChain(config)),
         });
-        const plan = { ...input, ...inherited };
-        if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
-            ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
-            plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
-            hostRefusesScriptCapabilities(plan.scriptConfig?.capabilities)) missing();
+        const gap = hostScheduleGap({ ...input, ...inherited, source: 'project' }, { agentLocation: false, primaryHost: false });
+        if (gap) throwIpcError('INVALID_PARAMS', hostScheduleGapMessage(gap,
+          createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t));
       },
     },
     groupEntry: source.groupEntry,
@@ -1297,14 +1313,16 @@ export function batchThreeSources(s: BatchSource, source: {
         id: botProfiles.id, avatar: botProfiles.avatar, avatarColor: botProfiles.avatarColor, status: botProfiles.status,
         displayName: botProfiles.displayName, description: botProfiles.description,
       }).from(botProfiles).where(inArray(botProfiles.id, ids)).all() : []).map(row => [row.id, row]));
+      const capabilities = chatGroupCapabilities(me);
       const projection = createChatGroupProjection({
         localBot: id => profiles.get(botId(id) ?? ''),
+        supportsTopicRename: () => capabilities.supportsTopicRename === true,
         selfId: () => self, selfDeviceId: () => me.deviceId ?? null, assistantActorId: () => groupAssistantId(me),
         canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
         actorHome: id => directory.get(id)?.homeDeviceId, attachmentName: block => chatAttachmentName(block, untitledAttachment),
         attachment: (_room, mediaId, name) => attachmentPlaceholder(mediaId, name),
       });
-      return { self, projection, capabilities: chatGroupCapabilities(me), localBotId: botId };
+      return { self, projection, capabilities, localBotId: botId };
     },
     plugin: life => ({
       fetch: (url, init) => hostOutbound.outboundFetch(url, init), putDispatcher: hostOutbound.resolveOutboundDispatcher,

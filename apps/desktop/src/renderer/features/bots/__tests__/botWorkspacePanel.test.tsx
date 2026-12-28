@@ -202,8 +202,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivitiesFor: () => h.islandMap,
   useAgentIslandActivity: (sessionId: string) => h.islandMap.get(sessionId),
   useLocalTurnInboxPolicies: () => new Map(),
-  useLocalAutoRunStarts: () => new Map(),
-  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ registerPrConsumer: h.registerPr }),
@@ -596,7 +594,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
   };
 
   const sectionToggle = (testId: string) => within(screen.getByTestId(testId))
-    .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks|silentTasks)|ccAgent\.sidebar\.inbox\.snoozed)/ });
+    .getByRole('button', { name: /^(bots\.workspace\.done|bots\.automations\.title|bots\.glance\.(outputs|recentTasks|silentTasks|channelSessions)|ccAgent\.sidebar\.inbox\.snoozed)/ });
   const expandSections = (...testIds: string[]) => {
     for (const testId of testIds) {
       const toggle = sectionToggle(testId);
@@ -860,6 +858,58 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
         selectedTaskId: 'silent-1',
         selectedTaskDeviceId: null,
       }));
+    } finally {
+      cleanup();
+      setDataOwnerGeneration(null);
+      localStorage.clear();
+    }
+  });
+
+  it('shows idle channel sessions in a default-collapsed channels group and keeps pinned channel sessions in active without duplication', () => {
+    setDataOwnerGeneration('fixture-owner', 1);
+    localStorage.clear();
+    h.sessions = [
+      makeSession({
+        id: 'feishu-idle',
+        title: '飞书 · 企业版测试群',
+        source: 'bot',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+        lastActivityAt: '2026-12-06T09:10:00Z',
+      }),
+      makeSession({
+        id: 'feishu-pinned',
+        title: '飞书 · 置顶测试群',
+        source: 'bot',
+        pinnedAt: '2026-12-06T09:00:00Z',
+        companion: { id: 'bot-1', role: 'channel', channel: 'feishu' },
+        lastActivityAt: '2026-12-06T09:05:00Z',
+      }),
+    ];
+    try {
+      render(
+        <UnavailableWorktreeProvider>
+          <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }} ctx={ctx} active shellVisible />
+        </UnavailableWorktreeProvider>,
+      );
+
+      expect(Array.from(document.querySelectorAll('[data-testid^="bot-glance-section-"]')).map((el) => el.getAttribute('data-testid')))
+        .toEqual([
+          'bot-glance-section-active',
+          'bot-glance-section-channels',
+        ]);
+      const channelsToggle = sectionToggle('bot-glance-section-channels');
+      expect(channelsToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(channelsToggle.textContent).toContain('bots.glance.channelSessions');
+
+      fireEvent.click(channelsToggle);
+      const channelsSection = screen.getByTestId('bot-glance-section-channels');
+      expect(within(channelsSection).getByRole('button', { name: /飞书 · 企业版测试群/ })).toBeTruthy();
+      expect(within(channelsSection).queryByRole('button', { name: /飞书 · 置顶测试群/ })).toBeNull();
+
+      expandSections('bot-glance-section-active');
+      const activeSection = screen.getByTestId('bot-glance-section-active');
+      expect(within(activeSection).getByRole('button', { name: /飞书 · 置顶测试群/ })).toBeTruthy();
+      expect(within(activeSection).queryByRole('button', { name: /飞书 · 企业版测试群/ })).toBeNull();
     } finally {
       cleanup();
       setDataOwnerGeneration(null);

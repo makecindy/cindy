@@ -29,6 +29,7 @@ export interface AgentMessageOpenAction {
 
 export function AgentMessage({
   sender,
+  oneLine,
   display,
   open,
   renderBody,
@@ -36,6 +37,7 @@ export function AgentMessage({
   footer,
 }: {
   sender: MessageSender;
+  oneLine: boolean;
   display: MessageSenderDisplay;
   open?: AgentMessageOpenAction;
   renderBody: (text: string) => ReactNode;
@@ -61,7 +63,7 @@ export function AgentMessage({
     return () => observer.disconnect();
   }, [expanded]);
 
-  const foldable = expanded || overflowing;
+  const foldable = oneLine || expanded || overflowing;
   const cut = !expanded && overflowing;
   const failed = display.autoReport === 'failed';
   const toggle = () => setExpanded((value) => !value);
@@ -161,51 +163,55 @@ export function AgentMessage({
           </Tip>
         )}
       </div>
-      <div className="relative w-full min-w-0 pl-[22px]">
-        <span
-          aria-hidden
-          data-agent-message-rail=""
-          className={cn(
-            'pointer-events-none absolute bottom-0.5 left-[7.5px] top-0 w-px',
-            failed ? 'bg-[var(--error-fg)]' : 'bg-[var(--agent-actions-rail)]',
-          )}
-        />
-        <div
-          ref={bodyRef}
-          data-selection-quote-body=""
-          data-agent-message-body={cut ? 'folded' : 'full'}
-          onFocus={revealOnFocus}
-          className={cn('min-w-0 text-15 leading-[1.6]', !expanded && FOLDED_BODY_CLASS)}
-          style={cut ? { WebkitMaskImage: FOLDED_FADE_MASK, maskImage: FOLDED_FADE_MASK } : undefined}
-        >
-          <ChatBubble bare>
+      {(!oneLine || expanded) && (
+        <>
+          <div className="relative w-full min-w-0 pl-[22px]">
+            <span
+              aria-hidden
+              data-agent-message-rail=""
+              className={cn(
+                'pointer-events-none absolute bottom-0.5 left-[7.5px] top-0 w-px',
+                failed ? 'bg-[var(--error-fg)]' : 'bg-[var(--agent-actions-rail)]',
+              )}
+            />
             <div
-              ref={contentRef}
-              className="chat-content-text min-w-0 [&_.msg-markdown>*:first-child]:mt-0 [&_.msg-markdown>*:last-child]:mb-0"
+              ref={bodyRef}
+              data-selection-quote-body=""
+              data-agent-message-body={cut ? 'folded' : 'full'}
+              onFocus={revealOnFocus}
+              className={cn('min-w-0 text-15 leading-[1.6]', !expanded && FOLDED_BODY_CLASS)}
+              style={cut ? { WebkitMaskImage: FOLDED_FADE_MASK, maskImage: FOLDED_FADE_MASK } : undefined}
             >
-              {display.text ? renderBody(display.text) : null}
+              <ChatBubble bare>
+                <div
+                  ref={contentRef}
+                  className="chat-content-text min-w-0 [&_.msg-markdown>*:first-child]:mt-0 [&_.msg-markdown>*:last-child]:mb-0"
+                >
+                  {display.text ? renderBody(display.text) : null}
+                </div>
+              </ChatBubble>
             </div>
-          </ChatBubble>
-        </div>
-        {cut && (
-          <button
-            type="button"
-            tabIndex={-1}
-            aria-hidden
-            onClick={toggle}
-            data-agent-message-more=""
-            className={cn(
-              'mt-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
-              CHAT_COLOR_TRANSITION_CLASS,
-              TOUCH_HIT_AREA_CLASS,
+            {cut && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-hidden
+                onClick={toggle}
+                data-agent-message-more=""
+                className={cn(
+                  'mt-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
+                  CHAT_COLOR_TRANSITION_CLASS,
+                  TOUCH_HIT_AREA_CLASS,
+                )}
+              >
+                <ChevronDown size={14} strokeWidth={1.9} />
+              </button>
             )}
-          >
-            <ChevronDown size={14} strokeWidth={1.9} />
-          </button>
-        )}
-        {footer}
-      </div>
-      {actions}
+            {footer}
+          </div>
+          {actions}
+        </>
+      )}
     </div>
   );
 }

@@ -11,7 +11,7 @@ import {
   __clearMemoryScopeKeyCacheForTests,
   resolveMemoryScopeKey,
 } from './scope-resolver.js';
-import { memoryScopeDirName } from './storage.js';
+import { memoryScopeDirName, sanitizeWorkdir } from './storage.js';
 import type { Logger } from '../interfaces/logger.js';
 
 function gitAvailable(): boolean {
@@ -330,6 +330,29 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect(await filenames(launch())).toEqual(expected);
   });
 
+  it('allows a merged folder to become an independent repository without reviving the source', async () => {
+    const parent = launch();
+    await parent.listScopes();
+    parent.dispose();
+    const source = legacyDir(sub);
+    const receipt = await fs.readFile(path.join(source, RECEIPT), 'utf8');
+    execFileSync('git', ['init', '-q'], { cwd: sub, stdio: 'ignore' });
+    __clearMemoryScopeKeyCacheForTests();
+    const key = await resolveMemoryScopeKey(sub);
+    expect(key).toBe(sub);
+    const child = launch();
+    expect(await child.getStore(key, { createIfMissing: false })).toBeNull();
+    await child.write(key, note('independent', 'childcanary'));
+    child.dispose();
+    const reopened = launch();
+    expect(await reopened.listScopes()).toContainEqual({ scopeKey: sub, kind: 'project', count: 1 });
+    expect(await (await reopened.getStore(sub)).search('childcanary')).toHaveLength(1);
+    expect(await (await reopened.getStore(repo)).search('childcanary')).toEqual([]);
+    expect(await filenames(reopened)).toContain('project_only-sub.md');
+    expect(await fs.readFile(path.join(source, RECEIPT), 'utf8')).toBe(receipt);
+    expect(existsSync(path.join(source, 'project_only-sub.md'))).toBe(true);
+  });
+
   it('子目录已不存在: 按最近一层还在的上级目录判断, 仍并入仓库根', async () => {
     await fs.rm(sub, { recursive: true, force: true });
     expect(await filenames(launch())).toContain('project_only-sub.md');
@@ -339,6 +362,36 @@ describe.skipIf(!gitAvailable())('MakerMemoryManager — 旧子目录记忆并�
     expect(await filenames(launch())).not.toContain('project_nested-only.md');
     expect(existsSync(path.join(legacyDir(nested), RECEIPT))).toBe(false);
     expect(await (await launch().getStore(nested)).list()).toHaveLength(1);
+  });
+
+  it('shares the main store with a linked worktree and isolates an independently initialized repository', async () => {
+    const linked = path.join(tmpRoot, 'linked');
+    execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com',
+      'commit', '--allow-empty', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['worktree', 'add', '--detach', linked], { cwd: repo, stdio: 'ignore' });
+    const manager = launch();
+    const store = await manager.getStore(await resolveMemoryScopeKey(linked));
+    expect(store).toBe(await manager.getStore(await resolveMemoryScopeKey(sub)));
+    await store.write(note('shared', 'worktreecanary'));
+    expect(await (await manager.getStore(repo)).search('worktreecanary')).toHaveLength(1);
+    expect(await (await manager.getStore(await resolveMemoryScopeKey(nested))).search('worktreecanary')).toEqual([]);
+  });
+
+  it.each(['list', 'store'])('keeps a colliding legacy folder out of repository migration via %s', async (entry) => {
+    const foreign = path.join(tmpRoot, 'repo-sub');
+    const previous = path.join(ownerRoot, 'maker-memory', sanitizeWorkdir(foreign));
+    expect(sanitizeWorkdir(foreign)).toBe(sanitizeWorkdir(sub));
+    const before = launch();
+    await before.write(foreign, note('foreign', 'foreigncanary'));
+    before.dispose();
+    await fs.rename(legacyDir(foreign), previous);
+    const manager = launch();
+    if (entry === 'list') await manager.listScopes();
+    const store = await manager.getStore(repo);
+    expect(await store.search('foreigncanary')).toEqual([]);
+    expect(await store.list()).toHaveLength(3);
+    expect(await (await manager.getStore(foreign)).search('foreigncanary')).toHaveLength(1);
+    expect(existsSync(path.join(previous, RECEIPT))).toBe(false);
   });
 
   it('首次打开记忆页 (listScopes) 即可将旧子目录记忆并入仓库根，无需先打开该仓库的任务', async () => {

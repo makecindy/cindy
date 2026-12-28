@@ -611,7 +611,7 @@
     "useWorktree": "worktree 사용",
     "isolateOnDemand": "필요할 때 생성",
     "isolateNow": "즉시 생성",
-    "onDemandHint": "대화를 먼저 시작하고 프로젝트 작업이 필요할 때 별도의 작업 공간을 만듭니다.",
+    "onDemandHint": "읽기 전용으로 시작합니다. 편집, 빌드, 테스트, 일부 조회 및 데스크톱 조작에는 작업 공간이 필요할 수 있습니다.",
     "immediateHint": "작업을 시작하기 전에 별도의 작업 공간을 준비합니다.",
     "slowProjectHint": "준비에 시간이 걸리는 프로젝트입니다. 필요할 때 생성을 권장합니다.",
     "worktreeShortLabel": "worktree",
@@ -854,6 +854,7 @@
     "modelAccessDeniedWithProvider": "현재 {{provider}} 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
     "claudeSessionLoginMismatch": "현재 로그인으로는 이 Claude Code 작업을 재개할 수 없습니다. 처음 사용한 계정이나 API 키로 전환하거나 새 작업을 시작하세요.",
     "requestBudgetExceeded": "이 요청은 사용 가능한 예산을 초과합니다. 요청을 줄이거나 예산이 더 넉넉한 모델을 선택한 후 다시 시도하세요.",
+    "providerRateLimited": "제공자가 요청 속도를 제한하고 있습니다. 잠시 후 다시 시도하세요.",
     "providerQuotaExhausted": "모델 프로바이더 계정의 할당량 또는 잔액이 부족합니다. 프로바이더 계정을 확인하세요.",
     "providerQuotaExhaustedWithProvider": "{{provider}} 계정의 할당량 또는 잔액이 부족합니다. 계정 상태를 확인하세요.",
     "usageLimitReachedWithProvider": "{{provider}} 계정이 사용 한도에 도달했습니다"

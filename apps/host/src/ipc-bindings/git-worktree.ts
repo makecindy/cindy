@@ -1,5 +1,6 @@
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
-import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
+import { readCandidateWorktreeSize } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
+import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
 import { lstat } from 'node:fs/promises';
@@ -28,12 +29,15 @@ import { listAllPrRefs, listPrRefs, listRemoteListablePrRefs, type SessionPrRef 
 import { GitExecError } from '../../../desktop/src/main/worktree/gitExec.js';
 import { isConfirmedNonRepository, isDirectManagedWorktreeChild, isVanishedGitDir, logRepositoryCheckFailure } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { assertReadOnlyGitReady, createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { workdirDiagnosticContext, workdirDiagnosticErrorCode } from '../../../desktop/src/main/workdirDiagnostics.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { MainProcessWorkdirProbeError } from '../../../desktop/src/main/workdir-probe-host/MainProcessWorkdirProbeClient.js';
 import { detectHostWorktreeForRead, type HostBranchSyncReadOptions, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { DetectCwdResp, ListBranchesResp, ListSparseProfilesResp, WorktreeSparseProfileOption } from '../../../desktop/src/main/worktree/types.js';
 import type { WorktreeRemovalPreview } from '../../../desktop/src/shared/worktreeRecycle.js';
-import type { WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
+import type { WorktreeCandidateSize, WorktreeCleanupCandidate, WorktreeCleanupCandidatesResponse, WorktreeRepoStorageOverview, WorktreeStorageOverviewResponse, WorkspaceClutterSummary } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import type { WorktreeProvisioningProgress, WorktreeProvisioningSnapshot } from '../../../desktop/src/shared/worktreeProvisioning.js';
 import type { WorktreeBrowseRepository } from '../agent/worktree-browse.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
@@ -47,6 +51,67 @@ import {
   type HostWorktreeMeta,
   type OwnerStampLike,
 } from '../agent/worktree-read-scope.js';
+
+const log = createLogger('host-ipc-git-worktree');
+const SESSION_GIT_SCOPE_WARN_INTERVAL_MS = 30_000;
+const MAX_SESSION_GIT_SCOPE_WARN_KINDS = 16;
+const sessionGitScopeWarnings = new Map<string, { lastAt: number; suppressed: number }>();
+let sessionGitScopeWarnEpoch: number | undefined;
+
+function isAlreadyLoggedProbeError(error: unknown): boolean {
+  if (error instanceof MainProcessWorkdirProbeError) return true;
+  try {
+    const code = (error as { code?: unknown } | null)?.code;
+    return code === 'WORKDIR_PROBE_TIMEOUT' || code === 'WORKDIR_PROBE_UNAVAILABLE';
+  } catch {
+    return false;
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  try {
+    return (error as { name?: unknown } | null)?.name === 'AbortError';
+  } catch {
+    return false;
+  }
+}
+
+function safeErrorName(error: unknown): string {
+  if (error instanceof SyntaxError) return 'SyntaxError';
+  if (error instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.name)) return error.name;
+  return typeof error;
+}
+
+function logSessionGitScopeFailure(error: unknown, sessionId: string, worktreePath: string): void {
+  if (isAbortError(error) || isAlreadyLoggedProbeError(error)) return;
+  const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+  if (epoch !== sessionGitScopeWarnEpoch) {
+    sessionGitScopeWarnEpoch = epoch;
+    sessionGitScopeWarnings.clear();
+  }
+  const code = isIpcError(error) ? error.code : workdirDiagnosticErrorCode(error);
+  const errorName = safeErrorName(error);
+  const kind = `${code}:${errorName}`;
+  const now = Date.now();
+  const state = sessionGitScopeWarnings.get(kind);
+  if (state && now >= state.lastAt && now - state.lastAt < SESSION_GIT_SCOPE_WARN_INTERVAL_MS) {
+    state.suppressed += 1;
+    return;
+  }
+  sessionGitScopeWarnings.delete(kind);
+  sessionGitScopeWarnings.set(kind, { lastAt: now, suppressed: 0 });
+  if (sessionGitScopeWarnings.size > MAX_SESSION_GIT_SCOPE_WARN_KINDS) {
+    const oldest = sessionGitScopeWarnings.keys().next().value;
+    if (oldest !== undefined) sessionGitScopeWarnings.delete(oldest);
+  }
+  log.warn('session git scope resolution failed; degrading to owner scope', JSON.stringify({
+    stage: 'session-git-scope',
+    code,
+    errorName,
+    ...workdirDiagnosticContext(sessionId, worktreePath),
+    ...(state?.suppressed ? { suppressed: state.suppressed } : {}),
+  }));
+}
 
 export interface GitWorktreeLifecycleReads {
   getForSession(
@@ -186,6 +251,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
     'result[].progress': {
       phase: 'required', percent: 'optional', filesDone: 'optional', filesTotal: 'optional', bytesText: 'optional',
     } satisfies ResultFields<WorktreeProvisioningProgress>,
+  },
+  'worktree:candidate-size:v1': {
+    result: { bytes: 'required', approximate: 'required', measuredAt: 'required' } satisfies ResultFields<WorktreeCandidateSize>,
   },
   'worktree:current-size:v1': {
     result: { bytes: 'required', measuredAt: 'required' },
@@ -376,6 +444,22 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         .catch(() => null);
       return commonDir !== null && scopeAuthorizesDirectory(scope, commonDir);
     };
+  }
+
+  async function sessionGitScope(
+    sessionId: string,
+    scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
+    owner: OwnerStampLike,
+  ) {
+    const row = scope.sessions.get(sessionId);
+    if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+    try {
+      return await deps.getWorktree().browse.sessionGitScope(sessionId, { scope, owner });
+    } catch (error) {
+      scope.signal?.throwIfAborted();
+      logSessionGitScopeFailure(error, sessionId, row.worktreePath);
+      return scope;
+    }
   }
 
   async function repoInsideScope(
@@ -580,9 +664,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     return withWorktreeProbeEntry('candidates', () => withRepository(args, ctx, async (repo, input) => {
       const scan = await scanPrimaryRepo(repo, input);
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
-      return deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
-        'background',
+      const listing = await deps.getWorktree().browse.cleanupCandidates(scan.root, scan.input, includeSizeTimestamp,
+        viewId ? 'deferred' : 'background',
         includeSizeTimestamp && query.sizesStale === true, demand, false, { cursor: query.cursor, currentPath: query.currentPath, forceRefresh: query.forceRefresh ?? (viewId === undefined && query.refreshSizes === true) });
+      if (viewId) admitWorktreeViewPaths(storageOwner(ctx), viewId, listing.items.map(item => item.path));
+      return listing;
     }, { signal: demand }));
   };
 
@@ -642,9 +728,10 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const shared = budgetFor(ctx);
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       if (!scope.sessions.has(sessionId)) return null;
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return findLiveLinkedWorktreeLive(sessionId, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
@@ -670,13 +757,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       const row = scope.sessions.get(sessionId);
       if (!row) return { workdir: null, head: null, source: null };
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return resolveSessionGitDirLive({
         sessionId,
         fallbackWorktreePath: row.worktreePath,
         fallbackWorkingDir: row.workingDir,
       }, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
@@ -807,6 +895,11 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         throw error;
       }
     },
+    'worktree:candidate-size:v1': (args, ctx) => read(ctx, async () => {
+      const request = args[0] as { viewId: string; path: string; refresh?: boolean };
+      const size = await readCandidateWorktreeSize(storageOwner(ctx), request, ctx.signal);
+      return size && { bytes: size.bytes, approximate: size.approximate, measuredAt: size.measuredAt };
+    }),
     'worktree:current-size:v1': (args, ctx) => read(ctx, async admission => {
       const { sessionId, viewId, cancel } = args[0] as { sessionId: string; viewId: string; cancel?: boolean };
       if (cancel) {

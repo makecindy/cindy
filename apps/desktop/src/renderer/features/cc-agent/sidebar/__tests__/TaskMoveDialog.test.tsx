@@ -93,6 +93,7 @@ beforeEach(() => {
       device('codexOnly'),
       device('broken'),
       device('phone', { platform: 'ios' }),
+      device('harmony', { platform: 'harmonyos', remoteControlEnabled: false }),
       device('local', { isSelf: true }),
     ],
   });
@@ -127,6 +128,7 @@ it('lists the other computers with the reason each one cannot take the task', as
   await waitFor(() => expect(radio('B').getAttribute('aria-checked')).toBe('true'));
   expect(screen.queryByRole('radio', { name: /^A/ })).toBeNull();
   expect(screen.queryByRole('radio', { name: /^phone/ })).toBeNull();
+  expect(screen.queryByRole('radio', { name: /^harmony/ })).toBeNull();
   await waitFor(() => expect(radio('broken').textContent).toContain('unavailable.unreachable'));
   expect(radio('offline').textContent).toContain('taskMove.dialog.unavailable.offline');
   expect(radio('noControl').textContent).toContain('taskMove.dialog.unavailable.remoteControl');

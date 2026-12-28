@@ -365,7 +365,7 @@ async function fixture(t: TestContext, crossRegion = false) {
     invitationApp: () => 'cindy',
     listProviders: async () => [view(CLAUDE, 'claude'), view(CODEX, 'codex'), view('xai', 'xai'), view(XAI_EXTRA, 'xai')],
     catalog: () => ({ providers: [{ id: CLAUDE, models: { chat: [{ id: 'opus' }] } }] }),
-    pluginEngines: { list: () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
+    pluginEngines: { list: () => [], listForAdmission: async () => [], remoteUse: { isPluginEngineOfferedToGuests: () => false },
       remoteModelAccess: createRemoteModelAccessStore({ filePath: scoped.access, scopeKey: activeOwnerScopeKey,
         async withMutation(_id, work) { await state.beforeSave(); return work(); } }) },
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => usageService,
@@ -903,6 +903,7 @@ test('the local domain stays dormant: only it loads the local ports, nothing loa
     && [`/${name}.js'`, `/${name}.ts'`, factory].some(text => fs.readFileSync(path.join(root, file), 'utf8').includes(text))).sort();
   const files = (...names: string[]) => names.map(name => path.join('assembly', name));
   assert.deepEqual(users('provider-share-local-ports', 'createHostProviderShareLocalPorts'), files('provider-share-local-domain.ts', 'provider-share-local-ports.ts'));
-  assert.deepEqual(users('provider-share-local-domain', 'createHostProviderShareLocalDomain'), files('provider-share-local-domain.ts'));
+  assert.deepEqual(users('provider-share-local-domain', 'createHostProviderShareLocalDomain'),
+    [...files('provider-share-local-domain.ts'), path.join('test-support', 'provider-share-entry-fixture.ts')]);
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

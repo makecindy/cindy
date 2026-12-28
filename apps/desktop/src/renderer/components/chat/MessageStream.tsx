@@ -41,6 +41,8 @@ import {
   type HistoryViewSnapshot,
   type HistoryViewItem,
   renderHistoryView,
+  historyCacheReceiptFollows,
+  projectHistoryWorkLines,
   historyPrefetchThreshold,
   historyViewLeaves,
   isHistoryViewUnavailable,
@@ -371,6 +373,7 @@ import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
 import { originDeviceId, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
+import { isLoadableImageSource } from '@/../shared/imageSourcePolicy';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
@@ -498,6 +501,7 @@ type MessageStreamProps = {
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
   historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   continuationTurnClientId?: string | null;
@@ -505,6 +509,7 @@ type MessageStreamProps = {
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
   isLoadingMore?: boolean;
   hasMoreMessages?: boolean;
+  hasMoreLocalMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
   wallpaperViewport?: boolean;
@@ -830,7 +835,7 @@ export function findFirstUserMessageClientId(
 ): string | null {
   if (hasMoreOlderMessages) return null;
   for (const m of messages) {
-    if (m.role === 'user' && !m.isSyntheticTrigger) return m.clientId;
+    if (m.role === 'user' && !m.isSyntheticTrigger && !isCloudScrollbackMessage(m)) return m.clientId;
   }
   return null;
 }
@@ -1228,8 +1233,10 @@ export function collectSessionImageSrcs(
   isSessionStreaming = false,
   precomputedGhostCardSpawnIndex?: GhostCardSpawnIndex,
 ): GalleryImage[] {
-  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void =>
-    void out.push({ src: rewriteToRemoteMediaOrigin(url, mediaOrigin), ...meta });
+  const push = (url: string, meta?: Omit<GalleryImage, 'src'>): void => {
+    const src = rewriteToRemoteMediaOrigin(url, mediaOrigin);
+    if (isLoadableImageSource(src)) out.push({ src, ...meta });
+  };
   const out: GalleryImage[] = [];
   let ghostCardSpawnIndex = precomputedGhostCardSpawnIndex;
   const ensureGhostCardSpawnIndex = (): GhostCardSpawnIndex => {
@@ -1650,14 +1657,37 @@ export function buildRenderItems(
   const resultByToolUseId = new Map<string, string>();
   const resultIsErrorByToolUseId = new Map<string, boolean>();
   const resultTsByToolUseId = new Map<string, number>();
+  const resultByToolCall = new Map<ChatMessage, ChatMessage | undefined>();
+  const activeToolCalls = new Map<string, { calls: ChatMessage[]; result?: ChatMessage }>();
   const settledCardIds = new Set<string>();
   const toolNameByUseId = new Map<string, string>();
   const resultOfAnotherTool = (tool: ChatMessage, result: ChatMessage) => isToolResultOfAnotherTool(
     { toolUseId: tool.toolUseId ?? undefined, toolName: tool.toolName ?? '' }, result, toolNameByUseId,
   );
   for (const m of messages) {
-    if (m.role === 'tool_use' && m.toolUseId) toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
+    if (m.role === 'tool_use' && m.toolUseId) {
+      toolNameByUseId.set(m.toolUseId, m.toolName ?? '');
+      const previous = activeToolCalls.get(m.toolUseId);
+      const updatable = m.toolName === 'update_plan' || m.toolName === 'web_search' || m.toolName === 'sleep';
+      if (previous?.result && !updatable && !previous.calls.some((call) => call.clientId === m.clientId)) {
+        for (const call of previous.calls) resultByToolCall.set(call, previous.result);
+        activeToolCalls.set(m.toolUseId, { calls: [m] });
+        resultByToolCall.set(m, undefined);
+      } else if (previous) {
+        previous.calls.push(m);
+        if (previous.calls.some((call) => resultByToolCall.has(call))) resultByToolCall.set(m, previous.result);
+      } else {
+        activeToolCalls.set(m.toolUseId, { calls: [m] });
+      }
+    }
     if (m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0) {
+      const active = activeToolCalls.get(m.toolUseId);
+      if (active) {
+        active.result = m;
+        for (const call of active.calls) {
+          if (resultByToolCall.has(call)) resultByToolCall.set(call, m);
+        }
+      }
       resultByToolUseId.set(m.toolUseId, m.content);
       if (typeof m.toolResultIsError === 'boolean') resultIsErrorByToolUseId.set(m.toolUseId, m.toolResultIsError);
       else resultIsErrorByToolUseId.delete(m.toolUseId);
@@ -2101,6 +2131,12 @@ export function buildRenderItems(
 
       let suppressMediaForCard = false;
       let hideRowForCard = false;
+      const pairedResult = resultByToolCall.get(msg);
+      const hasOccurrenceResult = resultByToolCall.has(msg);
+      const mainResultTs = hasOccurrenceResult
+        ? Date.parse(pairedResult?.createdAt ?? '')
+        : msg.toolUseId ? resultTsByToolUseId.get(msg.toolUseId) : undefined;
+      const mainResultTsMs = mainResultTs !== undefined && Number.isFinite(mainResultTs) ? mainResultTs : undefined;
       const cardToolName = msg.mcpToolName ?? toolName;
       const maybeQueueGhostCard = (result: string | undefined): void => {
         const namedPluginTool = isGhostStartupToolCallName(cardToolName);
@@ -2131,10 +2167,7 @@ export function buildRenderItems(
               placement: isTurnEnd ? 'turn-end' : 'inline',
               dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
               ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
-              resultTsMs:
-                typeof msg.toolUseId === 'string'
-                  ? resultTsByToolUseId.get(msg.toolUseId)
-                  : undefined,
+              resultTsMs: mainResultTsMs,
             };
             queueGhostCardItem(cardItem, entry.html);
             ghostCardItemByCallId.set(cardId, cardItem);
@@ -2235,11 +2268,11 @@ export function buildRenderItems(
         pendingSegmentMedia.push(...media);
       };
       const mainResult =
-        typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+        hasOccurrenceResult ? pairedResult?.content : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
           ? resultByToolUseId.get(msg.toolUseId)
           : undefined;
       const mainResultIsError =
-        typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
+        hasOccurrenceResult ? pairedResult?.toolResultIsError : typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
           ? resultIsErrorByToolUseId.get(msg.toolUseId)
           : undefined;
       maybeQueueGhostCard(mainResult);
@@ -2259,8 +2292,7 @@ export function buildRenderItems(
         notePendingSegmentEnd(messageTs(msg));
         if (mainResult !== undefined) {
           pendingSettledIds.add(msg.clientId);
-          const resultTs =
-            typeof msg.toolUseId === 'string' ? resultTsByToolUseId.get(msg.toolUseId) : undefined;
+          const resultTs = mainResultTsMs;
           if (resultTs !== undefined) {
             pendingResultTsMap.set(msg.clientId, resultTs);
             notePendingSegmentEnd(resultTs);
@@ -2434,11 +2466,28 @@ export function buildCachedRenderItems(
 
 const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
 
+function pendingRemoteTool(
+  snapshot: HistoryViewSnapshot<HistoryChatMessage>,
+  row: HistoryChatMessage | undefined,
+) {
+  if (row?.role !== 'tool_use' || !row.remoteToolReceipt || row.cacheHydrated) return;
+  if (!historyCacheReceiptFollows(row.remoteToolReceipt, snapshot.readReceipt, snapshot.stale)) return;
+  const last = snapshot.items.at(-1);
+  const receipt = row.remoteToolReceipt;
+  const sameRead = receipt.readReceipt?.run === snapshot.readReceipt?.run
+    && receipt.readReceipt?.order === snapshot.readReceipt?.order;
+  if (last?.type === 'work' && ((sameRead && last.summary.revision !== receipt.workRevision)
+    || last.summary.anchorClientId === row.clientId
+    || last.summary.lines?.some(line => line.key === row.clientId || line.key.startsWith(`${row.clientId}:action:`)))) return;
+  return row;
+}
+
 export function buildMessageStreamRenderProjection({
   historyView,
   historySnapshot,
   historyLiveMessages,
   historyClearedAtMs = null,
+  includeCloudScrollback = false,
   isSessionStreaming,
   handoff,
   taskUpdates,
@@ -2453,6 +2502,7 @@ export function buildMessageStreamRenderProjection({
   historySnapshot: HistoryViewSnapshot<HistoryChatMessage> | null;
   historyLiveMessages: readonly HistoryChatMessage[];
   historyClearedAtMs?: number | null;
+  includeCloudScrollback?: boolean;
   isSessionStreaming: boolean;
   handoff?: ReturnType<HistoryViewHandoff<HistoryChatMessage>['reconcile']> | null;
   taskUpdates?: Parameters<typeof buildRenderItems>[1];
@@ -2479,12 +2529,13 @@ export function buildMessageStreamRenderProjection({
       const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
       const cloudRows: HistoryChatMessage[] = [];
       for (const row of historyLiveMessages) {
-        if (renderOptions?.botSessionId && isCloudScrollbackMessage(row)) cloudRows.push(row);
+        if ((includeCloudScrollback || renderOptions?.botSessionId) && isCloudScrollbackMessage(row)) cloudRows.push(row);
         if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
           liveAnsweredAskByClientId.set(row.clientId, row);
           if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
         }
       }
+      const pendingTool = isSessionStreaming ? pendingRemoteTool(historySnapshot, historyLiveMessages.at(-1)) : undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2495,7 +2546,7 @@ export function buildMessageStreamRenderProjection({
         onOrderedOverlayTail: row => { orderedOverlayTail = row; },
         precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: isEphemeralHistoryRow,
+        isLocalMessage: row => row === pendingTool || isEphemeralHistoryRow(row),
         placeBeforeLaterWork: row => row.systemCardType === 'orca-team-enable',
         isLocalUser: (row) =>
           row.role === 'user' &&
@@ -2558,6 +2609,13 @@ export function buildMessageStreamRenderProjection({
           rebuild: (item, children, deferred) => {
             if (item.type !== 'work_group') return item;
             const nextChildren = children as WorkGroupChildItem[];
+            if (pendingTool && deferred?.lines && nextChildren.some(child =>
+              child.type === 'tool_segment' && child.toolCalls.includes(pendingTool))) {
+              const lines = projectHistoryWorkLines([{
+                ...pendingTool, content: { toolName: pendingTool.toolName, input: pendingTool.toolInput },
+              }], true);
+              deferred = { ...deferred, lines: [...deferred.lines, ...lines] };
+            }
             const foldedCount = item.key.startsWith('work-summary-')
               ? Math.max(0, nextChildren.length - Math.max(0, item.openTail ?? 0))
               : nextChildren.length;
@@ -2608,6 +2666,8 @@ export function buildMessageStreamRenderProjection({
         renderOptions?.turnChangeSets,
         renderOptions?.workingDir,
         renderOptions?.botSessionId,
+        includeCloudScrollback,
+        historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
         renderOptions?.cindyMakeSessionId,
@@ -2621,6 +2681,7 @@ export function buildMessageStreamRenderProjection({
       buildHistory,
       isSessionStreaming &&
         !renderOptions?.botSessionId &&
+        !includeCloudScrollback &&
         !!tail &&
         !isCompletedAssistantMessage(tail),
       true,
@@ -3236,6 +3297,7 @@ export function MessageStream({
   historyReadSource,
   historyCleared = false,
   historyClearedAtMs = null,
+  includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
@@ -3245,6 +3307,7 @@ export function MessageStream({
   onLoadMore: loadTailHistory,
   isLoadingMore: tailLoadingMore,
   hasMoreMessages: fullHasMoreMessages,
+  hasMoreLocalMessages = fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
   wallpaperViewport,
@@ -3292,8 +3355,8 @@ export function MessageStream({
     return section.getSnapshot().nextCursor !== before;
   }, [section, historySnapshot?.hasMore]);
   const onLoadMore = section ? loadSectionHistory : loadTailHistory;
-  const hasMoreMessages = (section || historyVisibleAfter !== undefined) && historySnapshot
-    ? historySnapshot.hasMore : fullHasMoreMessages;
+  const scopedHistory = (section || historyVisibleAfter !== undefined) && historySnapshot;
+  const hasMoreMessages = scopedHistory ? scopedHistory.hasMore : fullHasMoreMessages;
   const displayMessages = useMemo(() => {
     if (!historySnapshot) return messages;
     const historyIds = new Set(
@@ -3304,13 +3367,13 @@ export function MessageStream({
     for (const detail of historySnapshot.details.values()) {
       for (const row of detail.messages) historyIds.add(row.clientId);
     }
-    if (simplifiedBotConversation) {
+    if (includeCloudScrollback) {
       for (const row of messages) {
         if (isCloudScrollbackMessage(row)) historyIds.add(row.clientId);
       }
     }
     return projectRemoteUsers(messages, historyIds);
-  }, [historySnapshot, messages, simplifiedBotConversation]);
+  }, [historySnapshot, messages, includeCloudScrollback]);
   const historyHandoff = useMemo(
     () => new HistoryViewHandoff<HistoryChatMessage>((row) => row.isStreaming === true),
     [historyView],
@@ -3553,7 +3616,7 @@ export function MessageStream({
   );
   const sharedGuest = Boolean(ownerDeviceId && isSharedTaskPeer(ownerDeviceId));
   const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, historyClearedAtMs, includeCloudScrollback, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
@@ -3616,6 +3679,7 @@ export function MessageStream({
     historySnapshot,
     historyLiveMessages,
     historyClearedAtMs,
+    includeCloudScrollback,
     handoff,
     isSessionStreaming,
     taskUpdates,
@@ -7365,9 +7429,10 @@ export function MessageStream({
     if (cannotMove) settleChipJump();
   }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump, settleChipJump]);
 
+  const hasOlderLocalRows = scopedHistory ? scopedHistory.hasMore : hasMoreLocalMessages;
   const firstUserMessageClientId = useMemo(
-    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
-    [metadataMessages, hasMoreMessages],
+    () => findFirstUserMessageClientId(metadataMessages, Boolean(hasOlderLocalRows)),
+    [metadataMessages, hasOlderLocalRows],
   );
 
   const lastUserMessageClientId = useMemo(
@@ -8041,7 +8106,7 @@ export function withAssistantAvatar(
   );
 }
 
-const MessageItem = memo(function MessageItem({
+export const MessageItem = memo(function MessageItem({
   pluginUi,
   message,
   toolResult,
@@ -8148,6 +8213,7 @@ const MessageItem = memo(function MessageItem({
     );
   }
   if (message.isSyntheticTrigger) return null;
+  const isCloudOnly = isCloudScrollbackMessage(message);
   switch (message.role) {
     case 'user':
       return (
@@ -8175,6 +8241,7 @@ const MessageItem = memo(function MessageItem({
             isFirstUserMessage={isFirstUserMessage}
             isLastUserMessage={isLastUserMessage}
             isPendingPersist={message.isPendingPersist}
+            cloudOnly={isCloudOnly}
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
@@ -8253,6 +8320,7 @@ const MessageItem = memo(function MessageItem({
             agentKind={agentKind}
             remoteHostId={remoteHostId}
             forkBlocked={assistantForkBlocked}
+            cloudOnly={isCloudOnly}
             sessionRunning={sessionRunning}
             showActionBar={Boolean(assistantIsTurnFinal) && !assistantForkBlocked}
             turnMoney={message.turnMoney}

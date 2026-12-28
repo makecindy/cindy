@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuReplySettings.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
@@ -31,6 +32,10 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 在飞书私聊中分开讨论多个问题
+
+在飞书 / Lark 连接的回复设置中打开「私聊话题」。在私聊主界面分别发送两个问题，机器人会在各自的话题下回复。要继续追问，请在对应话题里回复。此开关默认关闭，不影响群聊。
 
 ## 给自建飞书 / Lark 机器人开通卡片
 

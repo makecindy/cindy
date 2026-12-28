@@ -114,28 +114,3 @@ export function resolveSharedTaskGuestTurnPermissionPolicy(): TurnPermissionPoli
     origin: { kind: 'desktop' },
   })!;
 }
-
-export function resolveLegacyOwnerCompatTurnPermissionPolicy(options: {
-  readonly origin: TurnPermissionOrigin;
-  readonly source: 'direct' | 'group';
-  readonly scope?: 'mutating' | 'destructive';
-  readonly confirmationTimeoutMs?: number;
-  readonly onInteractionStateChange?: TurnPermissionPolicy['onInteractionStateChange'];
-}): TurnPermissionPolicy {
-  return {
-    origin: options.origin,
-    autoReviewContext: {
-      requesterAuthority: 'owner',
-      source: options.source,
-    },
-    confirmationSurface: 'channel',
-    confirmationTimeoutMs: options.confirmationTimeoutMs ?? 30 * 60 * 1_000,
-    ...(options.onInteractionStateChange
-      ? { onInteractionStateChange: options.onInteractionStateChange }
-      : {}),
-    forceConfirmToolCall:
-      options.scope === 'mutating'
-        ? channelForceConfirmMutatingToolCall
-        : channelForceConfirmToolCall,
-  };
-}

@@ -318,6 +318,7 @@ export class ScheduleEventPushStage {
       const pos = kept.indexOf(candidate);
       const after = pos >= 0 ? kept.slice(pos + 1) : [];
       const without = kept.filter((x) => x !== candidate);
+      const keepsScheduleList = !candidate.proj.refresh.scheduleList || after.some((x) => x.proj.refresh.scheduleList);
       const keepsSessionIndex = without.some((x) => x.proj.refresh.sessionIndex) === origHasSessionIndex;
       const keepsUnreadIncrease =
         without.some((x) => x.proj.unreadImpact === 'may-increase') === origHasUnreadIncrease;
@@ -329,7 +330,8 @@ export class ScheduleEventPushStage {
         !hasSkippedTimingPatch(candidate)
         || after.some((x) => x.proj.refresh.sessionIndex || hasSkippedTimingPatch(x));
       if (
-        keepsSessionIndex
+        keepsScheduleList
+        && keepsSessionIndex
         && keepsUnreadIncrease
         && keepsPreRunRecovery
         && keepsSessionBinding

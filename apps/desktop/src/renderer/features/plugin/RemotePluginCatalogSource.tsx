@@ -151,6 +151,7 @@ export function RemotePluginCatalogSource({
   const readRevision = useRef(0),
     detailRevision = useRef(0);
   const operation = useRef<string | null>(null),
+    begunOperation = useRef<string | null>(null),
     preparing = useRef(false);
   const [preparingUi, setPreparingUi] = useState(false);
   const dialog = useRef<AbortController | null>(null);
@@ -377,6 +378,7 @@ export function RemotePluginCatalogSource({
         }
         installingRecommendation.current = null;
         operation.current = null;
+        begunOperation.current = null;
         setStatus(null);
         const recovery = next.phase === 'failed' ? ghostReinstallCleanupErrorKey(next.errorCode) : undefined;
         const message = t(recovery ?? 'settings.ghosts.remote.' + (
@@ -434,7 +436,7 @@ export function RemotePluginCatalogSource({
             });
           }
         } catch {
-          if (writable()) setStatus('unknown');
+          if (writable() && operation.current === next.operationId) setStatus('unknown');
         } finally {
           if (dialog.current === abort) dialog.current = null;
         }
@@ -445,14 +447,27 @@ export function RemotePluginCatalogSource({
   const poll = useCallback(async () => {
     const id = operation.current;
     if (!id || !writable()) return;
+    const begun = begunOperation.current === id;
     try {
       await acceptReceipt(
         parsePluginManagementReceipt(await invoke('operation', { operationId: id }), id),
       );
-    } catch {
-      if (writable() && id === operation.current) setStatus('unknown');
+    } catch (error) {
+      if (!writable() || id !== operation.current) return;
+      if (!begun || extractIpcError(error)?.code !== 'NOT_FOUND') {
+        setStatus('unknown');
+        return;
+      }
+      operation.current = null;
+      begunOperation.current = null;
+      installingRecommendation.current = null;
+      dialog.current?.abort();
+      setReceipt(null);
+      setStatus(null);
+      toast.warning(t('settings.ghosts.remote.receiptLost'));
+      await refresh();
     }
-  }, [acceptReceipt, invoke, writable]);
+  }, [acceptReceipt, invoke, refresh, t, writable]);
   useEffect(() => {
     if (!online || !receipt || !operation.current) return;
     let alive = true,
@@ -524,12 +539,9 @@ export function RemotePluginCatalogSource({
             ? { projectId: project.id, expectedProjectRevision: projectState!.revision }
             : {}),
         };
-        await acceptReceipt(
-          parsePluginManagementReceipt(
-            await invoke('begin', input, ghost ? installedGhostStoragePart(ghost) : undefined),
-            id,
-          ),
-        );
+        const response = await invoke('begin', input, ghost ? installedGhostStoragePart(ghost) : undefined);
+        if (id === operation.current) begunOperation.current = id;
+        await acceptReceipt(parsePluginManagementReceipt(response, id));
       } catch (error) {
         if (current() && id === operation.current) {
           const code = extractIpcError(error)?.code;
@@ -543,6 +555,7 @@ export function RemotePluginCatalogSource({
             ].includes(code ?? '')
           ) {
             operation.current = null;
+            begunOperation.current = null;
             setReceipt({ operationId: id, phase: 'failed', errorCode: code });
             setStatus('actionFailed');
           } else setStatus('unknown');

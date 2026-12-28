@@ -1,9 +1,11 @@
 import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL, isScopedPeer, parseSharedTaskPeer } from '@cindy/device-link';
+import { getSensitiveMediaBlocklist } from '@cindy/file-browser-core';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import type { createInboundDispatch } from '../../../desktop/src/main/device-link/dispatch.js';
 import type { createRemoteControlAccess } from '../../../desktop/src/main/device-link/remoteControlAccessCore.js';
 import { captureSharedTaskPeer, sharedTaskWorkdirGeneration } from '../../../desktop/src/main/device-link/sharedTaskDispatch.js';
@@ -11,7 +13,24 @@ import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createGuestReviewVisibility, recountReviewStatus, type GuestReviewVisibility } from '../../../desktop/src/main/git-review/guestReviewCore.js';
 import type { GitReviewRemoteOpArgs } from '../../../desktop/src/main/git-review/reviewWriteCommandsCore.js';
+import { summarizeDiffEntries } from '../../../desktop/src/shared/gitReviewCapped.js';
+import type {
+  ReviewCappedDiffData,
+  ReviewData,
+  ReviewScope,
+  ReviewStatus,
+} from '../../../desktop/src/shared/gitReviewWire.js';
+import {
+  foldProfilePath,
+  isProfileWorkspaceDir,
+  matchInsidePaths,
+  OWN_SHARE,
+  resolveKnownProfileDirs,
+  resolveRealTarget,
+  SYSTEM_ALIASES,
+} from './deviceProfileBoundary.js';
 import type { GitReviewSshPool } from './git-review-ssh.js';
 
 export type DeviceReviewAuthority = {
@@ -40,10 +59,11 @@ export function denyDeviceRead(): never {
   throwIpcError('PERMISSION_DENIED', 'Remote Git review is not authorized');
 }
 
-export function captureReviewController(ports: DeviceReviewAuthority, peer: string, args: GitReviewRemoteOpArgs,
-  shared = captureSharedTaskPeer(peer)) {
-  const guest = parseSharedTaskPeer(peer);
+type SharedTask = NonNullable<ReturnType<typeof captureSharedTaskPeer>>;
 
+export function captureDeviceController(ports: DeviceReviewAuthority, peer: string, channel: string,
+  admits: (shared: SharedTask) => boolean, shared = captureSharedTaskPeer(peer)) {
+  const guest = parseSharedTaskPeer(peer);
   if (!peer || ((isScopedPeer(peer) || shared) && (!shared || guest?.role !== 'guest'))) denyDeviceRead();
   const device = guest?.deviceId ?? peer;
   const { dispatch, access } = ports;
@@ -62,11 +82,8 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
       return;
     }
     const { author } = shared;
-    const query = args?.payload as { sessionId?: unknown; source?: unknown } | undefined;
     if (guest?.role !== 'guest' || !shared.isCurrent() || !shared.authorize('file.read') || author.memberId !== guest.memberId ||
-        author.sharedTaskId !== guest.sharedTaskId || author.sessionId !== query?.sessionId ||
-        !(args.op === 'get' || (args.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged'))))
-      denyDeviceRead();
+        author.sharedTaskId !== guest.sharedTaskId || !admits(shared)) denyDeviceRead();
   };
   assertCurrent();
   return {
@@ -74,7 +91,7 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
     assertInvocation() {
       assertCurrent();
       const origin = getDeviceLinkInvokeContext();
-      if (origin?.controllerDeviceId !== peer || origin.channel !== GIT_REVIEW_REMOTE_OP_CHANNEL ||
+      if (origin?.controllerDeviceId !== peer || origin.channel !== channel ||
           !!shared !== !!origin.sharedTask) denyDeviceRead();
       if (shared && (origin.sharedTask?.author.accountId !== shared.author.accountId ||
           origin.sharedTask.author.memberId !== shared.author.memberId ||
@@ -82,6 +99,15 @@ export function captureReviewController(ports: DeviceReviewAuthority, peer: stri
           origin.sharedTask.author.sessionId !== shared.author.sessionId)) denyDeviceRead();
     },
   };
+}
+
+export function captureReviewController(ports: DeviceReviewAuthority, peer: string, args: GitReviewRemoteOpArgs,
+  shared = captureSharedTaskPeer(peer)) {
+  return captureDeviceController(ports, peer, GIT_REVIEW_REMOTE_OP_CHANNEL, ({ author }) => {
+    const query = args?.payload as { sessionId?: unknown; source?: unknown } | undefined;
+    return author.sessionId === query?.sessionId &&
+      (args.op === 'get' || (args.op === 'file-diff' && (query.source === 'staged' || query.source === 'unstaged')));
+  }, shared);
 }
 
 type Row = {
@@ -207,4 +233,97 @@ export function captureDeviceReview(
       local.root(dir);
     },
   };
+}
+
+export {
+  canGuestReadReviewFileDiff, filterGuestReviewFileDiff, filterGuestReviewStatus, type GuestReviewVisibility,
+} from '../../../desktop/src/main/git-review/guestReviewCore.js';
+
+export async function openGuestReviewVisibility(
+  scope: ReviewScope,
+  options?: { profileDir?: string; ownerId?: string | null },
+): Promise<GuestReviewVisibility> {
+  return createGuestReviewVisibility(scope, {
+    resolveRealTarget, matchInsidePaths, showsGitOnlyChanges: false,
+    async openPlaces({ repoRoot, workingDir, workdir }) {
+      const homeRaw = homedir();
+      const realDir = (dir: string) => resolveRealTarget(path.resolve(dir.replace(/^~(?=$|[\\/])/, homeRaw)));
+      const [root, realRepoRoot, home, profiles] = await Promise.all([
+        realDir(workingDir ?? workdir ?? repoRoot), realDir(repoRoot), resolveRealTarget(homeRaw), resolveKnownProfileDirs(options?.profileDir),
+      ]);
+      const ownerId = options?.ownerId !== undefined ? options.ownerId : getActiveAppSession().dataOwnerId;
+      const homes = [homeRaw, home].map(foldProfilePath);
+      const always = [
+        ...getSensitiveMediaBlocklist().filter(entry => !homes.includes(foldProfilePath(entry))),
+        ...SYSTEM_ALIASES,
+      ];
+      const around = profiles.filter(profile => isProfileWorkspaceDir(profile, root, ownerId));
+      const inRoot = matchInsidePaths([root]);
+      const inKept = matchInsidePaths([...always, ...profiles.filter(profile => !around.includes(profile))]);
+      const inAround = matchInsidePaths(around);
+      return {
+        repoRoot: realRepoRoot,
+        hides: file => OWN_SHARE?.test(file) === true || inKept(file) || (inAround(file) && !inRoot(file)),
+      };
+    },
+  });
+}
+
+async function filterCappedDiffData(
+  capped: ReviewCappedDiffData | null,
+  visibility: GuestReviewVisibility,
+  hiddenPaths: Set<string>,
+): Promise<ReviewCappedDiffData | null> {
+  if (!capped) return null;
+  const allowed = await Promise.all(capped.files.map(file => visibility.allowsFile(file)));
+  const files = capped.files.filter((file, index) => {
+    if (allowed[index]) return true;
+    hiddenPaths.add(file.path);
+    return false;
+  });
+  if (files.length === 0) return null;
+  return {
+    ...capped,
+    stats: summarizeDiffEntries(files),
+    files,
+  };
+}
+
+export async function filterGuestReviewDiffs(
+  status: ReviewStatus,
+  diffs: ReviewData['diffs'],
+  visibility: GuestReviewVisibility,
+): Promise<ReviewData['diffs']> {
+  const hiddenPaths = new Set<string>();
+  const [stagedAllowed, unstagedAllowed, cappedStaged, cappedUnstaged] = await Promise.all([
+    Promise.all(diffs.staged.map(diff => visibility.allowsFile(diff))),
+    Promise.all(diffs.unstaged.map(diff => visibility.allowsFile(diff))),
+    filterCappedDiffData(diffs.capped?.staged ?? null, visibility, hiddenPaths),
+    filterCappedDiffData(diffs.capped?.unstaged ?? null, visibility, hiddenPaths),
+  ]);
+  for (let index = 0; index < diffs.staged.length; index += 1) {
+    if (!stagedAllowed[index]) hiddenPaths.add(diffs.staged[index]!.path);
+  }
+  for (let index = 0; index < diffs.unstaged.length; index += 1) {
+    if (!unstagedAllowed[index]) hiddenPaths.add(diffs.unstaged[index]!.path);
+  }
+  const staged = diffs.staged.filter((diff, index) => stagedAllowed[index] && !hiddenPaths.has(diff.path));
+  const unstaged = diffs.unstaged.filter((diff, index) => unstagedAllowed[index] && !hiddenPaths.has(diff.path));
+  if (hiddenPaths.size > 0) {
+    status.files = status.files.filter(file => !hiddenPaths.has(file.path));
+    recountReviewStatus(status);
+  }
+  return diffs.capped
+    ? {
+        staged,
+        unstaged,
+        capped: {
+          staged: cappedStaged,
+          unstaged: cappedUnstaged,
+        },
+      }
+    : {
+        staged,
+        unstaged,
+      };
 }
