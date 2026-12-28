@@ -181,25 +181,17 @@ export function createAccountMarketOwnerBridge(ports: AccountMarketOwnerPorts) {
       let expected = previous;
       const result = await refreshHostSession({
         buildRegion: ports.buildRegion,
-        store: {
-          read: key => store.read(key),
-          write(key, value) { write(); store.write(key, value); },
-        },
+        store,
         async refresh(token) {
           write();
           if (token !== previous || saved(account) !== previous) changed();
           const pair = await client.refresh(token);
-          write();
           if (pair.membership.id !== account.id || pair.membership.passportId !== account.passportId) changed();
           expected = pair.refreshToken;
           return pair;
         },
-        async withVaultLock(commit) {
-          write();
-          if (saved(account) !== previous) changed();
-          return commit();
-        },
-      });
+        withVaultLock: async commit => commit(),
+      }).catch((error: unknown) => { write(); throw error; });
       write();
       if (result.realm !== realm || saved(account) !== expected) changed();
       write();

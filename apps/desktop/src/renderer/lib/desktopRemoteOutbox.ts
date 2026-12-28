@@ -536,6 +536,7 @@ export function waitForRemoteCreationReconnect(
 
 export async function persistRemoteOutboxMessage(input: {
   deviceId: string;
+  companionId?: string;
   sessionId: string;
   clientId: string;
   deliveryMode: DesktopRemoteOutboxDeliveryMode;
@@ -566,6 +567,7 @@ export async function persistRemoteOutboxMessage(input: {
     kind: 'message',
     id: existing?.id ?? messageRecordId(clientId),
     deviceId,
+    ...(input.companionId ? { companionId: input.companionId } : {}),
     sessionId,
     clientId,
     createdAt: existing?.createdAt ?? now,

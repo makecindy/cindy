@@ -1,4 +1,4 @@
-import { useMemo, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Stack } from "expo-router";
 import { SystemNavigationBack, useSystemNavigationBack } from "@/platform/chrome/SystemNavigationBack";
 import { View } from "react-native";
@@ -17,6 +17,7 @@ import {
   accessibilityHint,
   accessibilityLabel,
   buttonStyle,
+  contentShape,
   disabled,
   font,
   frame,
@@ -26,6 +27,7 @@ import {
   menuOrder,
   menuStyle,
   padding,
+  shapes,
   truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import { NativeChromeButton } from "@/platform/chrome/NativeChromeButton.ios";
@@ -146,6 +148,8 @@ export function NativePreviewHeader({
   closeDisabled,
   closeTestID,
   moreLabel,
+  onMenuTouch,
+  onRailMenu,
   actions,
   standalone = true,
 }: NativePreviewHeaderProps) {
@@ -157,6 +161,13 @@ export function NativePreviewHeader({
   const rail = useSystemNavigationBack() && !standalone;
   const currentActions = useRef(actions);
   useLayoutEffect(() => { currentActions.current = actions; }, [actions]);
+  const railMenuChange = useRef(onRailMenu);
+  useLayoutEffect(() => { railMenuChange.current = onRailMenu; }, [onRailMenu]);
+  useEffect(() => {
+    if (!rail) return;
+    railMenuChange.current?.(true);
+    return () => railMenuChange.current?.(false);
+  }, [rail]);
   const menuSignature = JSON.stringify(actions.map(({ key, label, disabled }) => ({ key, label, disabled })));
   const railMenu = useMemo(() => {
     const items = JSON.parse(menuSignature) as Array<{ key: string; label: string; disabled?: boolean }>;
@@ -208,28 +219,31 @@ export function NativePreviewHeader({
         )}
       </View>
       {accessory}
-      {!rail ? <Host {...host} style={{ width: SIZE, height: SIZE }}>
-        <Menu
-          testID="preview.more"
-          label={<Image systemName="ellipsis" size={iconSize.action} />}
-          modifiers={[
-            menuStyle("button"),
-            menuIndicator("hidden"),
-            ...circleStyle,
-            menuOrder("fixed"),
-            accessibilityLabel(moreLabel),
-          ]}
-        >
-          {actions.map((action) => (
-            <Button
-              key={action.key}
-              label={action.label}
-              onPress={action.onPress}
-              modifiers={[disabled(!!action.disabled)]}
-            />
-          ))}
-        </Menu>
-      </Host> : null}
+      {!rail ? <View onTouchStart={onMenuTouch}>
+        <Host {...host} style={{ width: SIZE, height: SIZE }}>
+          <Menu
+            testID="preview.more"
+            label={<Image systemName="ellipsis" size={iconSize.action}
+              modifiers={[frame({ width: SIZE, height: SIZE }), contentShape(shapes.circle())]} />}
+            modifiers={[
+              menuStyle("button"),
+              menuIndicator("hidden"),
+              ...circleStyle,
+              menuOrder("fixed"),
+              accessibilityLabel(moreLabel),
+            ]}
+          >
+            {actions.map((action) => (
+              <Button
+                key={action.key}
+                label={action.label}
+                onPress={action.onPress}
+                modifiers={[disabled(!!action.disabled)]}
+              />
+            ))}
+          </Menu>
+        </Host>
+      </View> : null}
     </View>
   );
 }

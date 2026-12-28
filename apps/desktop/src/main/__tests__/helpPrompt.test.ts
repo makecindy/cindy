@@ -38,6 +38,12 @@ describe('parseAssistantOutput', () => {
     });
   });
 
+  it.each(['builtin-tools', 'computer-use'])('opens the existing %s settings page from help', (tab) => {
+    expect(parseAssistantOutput(`Open settings. <action tab="${tab}" />`)).toEqual({
+      kind: 'ai', answer: 'Open settings.', action: { kind: 'settings-tab', tab },
+    });
+  });
+
   it('honors only the first action and strips every tag from the prose', () => {
     const r = parseAssistantOutput('a <action tab="import" /> b <action tab="api-keys" />');
     expect(r).toEqual({ kind: 'ai', answer: 'a  b', action: { kind: 'settings-tab', tab: 'import' } });
@@ -69,6 +75,13 @@ describe('buildHelpPrompt', () => {
     { role: 'user', content: 'not import, archive' },
   ];
 
+  it('explains the Worker restriction on guest messages in sharing help', () => {
+    const docs = HELP_KNOWLEDGE.filter(doc => doc.id === 'shared-tasks');
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Guest messages cannot trigger Worker assignments');
+    expect(prompt).toContain('the permission mode you selected for the task, including **Full access**');
+  });
+
   it('injects the locale name', () => {
     expect(buildHelpPrompt(history, 'zh-CN', 'claude-code', [])).toContain('Simplified Chinese');
     expect(buildHelpPrompt(history, 'ja', 'claude-code', [])).toContain('Japanese');
@@ -79,6 +92,12 @@ describe('buildHelpPrompt', () => {
     for (const tab of ['import', 'providers', 'im-bot', 'voice-input', 'personalization']) {
       expect(p).toContain(tab);
     }
+  });
+
+  it('offers separate destinations for custom MCP servers and device automation', () => {
+    const prompt = buildHelpPrompt(history, 'zh-CN', null, []);
+    expect(prompt).toMatch(/^- builtin-tools -> .*custom MCP servers/im);
+    expect(prompt).toMatch(/^- computer-use -> .*Android/im);
   });
 
   it('serializes history in order with the latest user turn last', () => {
@@ -117,6 +136,51 @@ describe('buildHelpPrompt', () => {
         const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
         expect(prompt).not.toMatch(/cindy[ -]make/i);
       }
+    },
+  );
+
+  it('explains progress card behavior consistently with the settings hint in the packaged help knowledge', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'feishu-bot');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Turn off the progress card to hide progress');
+    expect(prompt).toContain('Replies are usually sent in a new message after the work is finished');
+    expect(prompt).toContain(
+      'Before asking a question or requesting confirmation, some of the reply text may still be sent',
+    );
+    expect(prompt).toContain('You can still follow the task in Cindy');
+    expect(prompt).toContain('Questions and approval requests still arrive');
+    expect(prompt).not.toContain('receive the result in a new message when the task finishes');
+  });
+
+  it('explains silent run delivery and failure behavior consistently with the automation form', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'scheduler');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain("don't notify or auto-post to Feishu, WeCom, or groups by default");
+    expect(prompt).toContain('failures still follow your notification settings');
+    expect(prompt).toContain('the same error may not notify again until it recovers');
+    expect(prompt).not.toContain('failures still notify');
+  });
+
+  it.each(['claude-code', 'codex'] as const)(
+    'packs cross-device automation preparation and manual assistance into the automation topic for %s',
+    (agentKind) => {
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'computer-use');
+      expect(docs).toHaveLength(1);
+      const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
+      expect(prompt).toContain('Remote Desktop');
+      expect(prompt).toContain('send_to_session');
+      expect(prompt).toContain('off by default');
+      expect(prompt).toContain('needs no extra system permission');
+      expect(prompt).toContain('Supported running sessions pick up changes when idle or on the next turn');
+      expect(prompt).toContain('If the session does not support automatic tool updates, start a new session');
+      expect(prompt).toContain('manual sign-in or input');
+      expect(prompt).toContain('does not inherit paths from the source computer');
+      expect(prompt).toContain('results and files stay there');
+      expect(prompt).toContain('returned remote files and images');
+      expect(prompt).toContain('Git repository the target computer can reach');
+      expect(prompt).toContain('local files are not carried along with the message');
     },
   );
 

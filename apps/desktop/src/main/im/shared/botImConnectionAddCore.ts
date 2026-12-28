@@ -1,5 +1,7 @@
 import { parseBlueBubblesConfig, type IMStatus } from '@cindy/im';
 
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import { throwIpcError } from '../../utils/ipcValidate';
 import { createIpcError } from '../../../shared/ipc-errors';
 import {
@@ -205,7 +207,8 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
         record = (await ports.updateRecord(record.id, { botContextId: `imessage-${record.id}` })) ?? record;
       }
       check();
-      transport = ports.instantiate(record);
+      transport = runOutsideTaskActionContext(() =>
+        runOutsideDeviceLinkInvokeContext(() => ports.instantiate(record)));
     } catch (error) {
       return discard(error);
     }
@@ -225,7 +228,9 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
     try { check(); } catch (error) { await ports.release(record.id); return discard(error); }
     let failure: string | null;
     try {
-      failure = await configure(transport, input, options.ownerUserId?.trim() ?? '', ports.settleMs ?? ASYNC_CONNECT_SETTLE_MS, check);
+      failure = await runOutsideTaskActionContext(() =>
+        runOutsideDeviceLinkInvokeContext(() =>
+          configure(transport, input, options.ownerUserId?.trim() ?? '', ports.settleMs ?? ASYNC_CONNECT_SETTLE_MS, check)));
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
@@ -282,12 +287,20 @@ export function createBotImConnectionAdd(ports: BotImConnectionAddPorts) {
         throwIpcError('PRECONDITION_FAILED', IDENTITY_IN_USE.imessage);
       const existing = ports.live(id);
       if (!existing && !ports.instantiateMissing) throwIpcError('UNSUPPORTED_CAPABILITY', 'This iMessage connection is running on another process');
-      const live = existing ?? ports.instantiate(record);
+      const live = existing ?? runOutsideTaskActionContext(() =>
+        runOutsideDeviceLinkInvokeContext(() => ports.instantiate(record)));
       if (live.kind !== 'imessage') throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
       assertCurrent();
-      try { await live.im.updateCredentials({ ...config, password: p.password as string | undefined }, assertCurrent); }
+      try {
+        await runOutsideTaskActionContext(() =>
+          runOutsideDeviceLinkInvokeContext(() =>
+            live.im.updateCredentials({ ...config, password: p.password as string | undefined }, assertCurrent)));
+      }
       catch {
-        if (live.im.getStatus().kind === 'idle' && held(assertCurrent)) await live.im.init().catch(() => undefined);
+        if (live.im.getStatus().kind === 'idle' && held(assertCurrent)) {
+          await runOutsideTaskActionContext(() =>
+            runOutsideDeviceLinkInvokeContext(() => live.im.init())).catch(() => undefined);
+        }
         assertCurrent();
         throwIpcError('PRECONDITION_FAILED', 'BLUEBUBBLES_UPDATE_FAILED');
       } finally { ports.broadcast(); }

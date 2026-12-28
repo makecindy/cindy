@@ -1,12 +1,13 @@
 import type { HistoryMessageSource, HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
-import { historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { historyDetailRevision, historyWorkSummaries, isHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
+import { isProcessMediaUrl } from '@cindy/maker-shared/tool-process-media';
 
 export function currentRemoteHistoryDetails<T extends HistoryMessageSource>(snapshot: HistoryViewSnapshot<T>) {
   const summaries = new Map(historyWorkSummaries(snapshot.items).map((summary) => [summary.key, summary]));
   return new Map([...snapshot.details].filter(([key, detail]) => {
     const summary = summaries.get(key);
     return summary && detail.complete && !detail.loading && !detail.error
-      && detail.revision === summary.revision && detail.lastMessageId === summary.lastMessageId;
+      && detail.revision === historyDetailRevision(summary) && detail.lastMessageId === summary.lastMessageId;
   }));
 }
 
@@ -51,6 +52,8 @@ function validSummary(value: unknown, depth: number): boolean {
       && (file.source === 'tool' || file.source === 'command')
       && (file.ready === undefined || typeof file.ready === 'boolean')
       && (file.exclude === undefined || file.exclude === 'all' || file.exclude === 'command'))) &&
+    (value.images === undefined || Array.isArray(value.images) && value.images.every((image) =>
+      record(image) && image.kind === 'image' && typeof image.url === 'string' && isProcessMediaUrl(image.url))) &&
     (value.preview === undefined || validSummary(value.preview, depth + 1))
   );
 }

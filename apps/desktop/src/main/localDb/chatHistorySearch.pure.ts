@@ -299,7 +299,7 @@ export function buildMessagesFtsPhrase(
 }
 
 export function buildFtsMatch(query: string): string | null {
-  const uniq = extractDistinctRawFtsSubTokens(query);
+  const uniq = extractMessagesFtsTokens(query.replace(/[.:-]+/gu, ' '));
   if (uniq.length === 0) return null;
   return joinQuotedTokens(uniq.map(quoteFtsToken), 'OR');
 }
@@ -358,6 +358,16 @@ function extractSegmentedFtsPieces(text: string): string[] {
   if (!matches || matches.length === 0) return [];
   return matches.map(capSingleTokenChars).filter((piece) => piece.length > 0);
 }
+
+export const CLOUD_HISTORY_FTS_ROWIDS_SQL = `
+         SELECT candidate_row.fts_rowid
+           FROM sessions candidate_session
+           CROSS JOIN messages candidate
+           CROSS JOIN messages_fts_rows candidate_row
+          WHERE candidate.session_id = candidate_session.id
+            AND candidate.client_id >= 'cloud-history:'
+            AND candidate.client_id < 'cloud-history;'
+            AND candidate_row.message_id = candidate.id`;
 
 export function buildCloudHistorySegmentedCjkFtsMatch(tokens: readonly string[]): string | null {
   if (tokens.length === 0) return null;

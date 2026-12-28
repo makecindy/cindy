@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Não foi possível concluir a receção do conteúdo partilhado. Reabra este ecrã para tentar novamente.",
+    "shareReceiveBusy": "O conteúdo partilhado está temporariamente ocupado. Aguarde um momento e reabra este ecrã para tentar novamente.",
+    "shareReceiveDataLost": "O conteúdo partilhado está danificado ou já não está disponível. Partilhe-o novamente a partir da aplicação de origem.",
+    "shareReceiveSystemCancelled": "O sistema cancelou a receção do conteúdo partilhado. Reabra este ecrã para tentar novamente.",
     "emptyFile": "Este ficheiro está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O ficheiro excede {{limit}}, pelo que só pode ser enviado através de uma ligação direta ao computador, que não está disponível neste momento. Certifique-se de que o Cindy do computador está atualizado, mantenha esta aplicação aberta e tente novamente.",
     "cancelled": "Carregamento do anexo cancelado.",
@@ -75,7 +78,8 @@
     "simulatorNoCamera": "O simulador não tem câmara. Use «Fotografias e vídeos» para selecionar na galeria.",
     "cameraPermission": "O acesso à câmara está desativado. Permita que {{appName}} utilize a câmara nas definições do sistema.",
     "photoPermission": "O acesso às fotografias está desativado. Permita que {{appName}} aceda às fotografias nas definições do sistema.",
-    "noFileRead": "Não foi lido nenhum ficheiro que possa ser carregado."
+    "noFileRead": "Não foi lido nenhum ficheiro que possa ser carregado.",
+    "copyFailed": "Não foi possível copiar o anexo. Selecione o ficheiro novamente e tente de novo."
   },
   "voice": {
     "cancelled": "Introdução por voz cancelada.",
@@ -129,18 +133,18 @@
     "retry": "Não foi possível carregar tudo. Toque para tentar novamente.",
     "noMatches": "Nenhum destino correspondente",
     "clearSearch": "Limpar pesquisa",
-    "loadingDevices": "A carregar computadores…"
+    "loadingDevices": "A carregar computadores…",
+    "openFailedTitle": "Não foi possível receber a partilha",
+    "openFailedMessage": "Tente partilhar novamente a partir da aplicação de origem."
   },
   "holdToTalk": {
     "releaseToSend": "Solte para enviar",
     "releaseToCancel": "Solte para cancelar",
     "releaseToEdit": "Solte para editar",
-    "secondsLeft": "Faltam {{seconds}} s",
     "tapToSend": "Quando terminar, toque em “Enviar”",
     "minimize": "Recolher",
     "expand": "Expandir",
     "listeningInComposer": "A ouvir…",
-    "tapLimitReached": "Limite de {{seconds}} s atingido. Toque em “Enviar”",
     "cancel": "Cancelar",
     "edit": "Editar",
     "send": "Enviar",

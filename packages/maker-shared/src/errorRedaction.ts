@@ -301,6 +301,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
 
 export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
 
+export const ACP_MCP_SETUP_FAILED_CODE = 'ACP_MCP_SETUP_FAILED';
+
+export function isAcpMcpSetupErrorMessage(message: string): boolean {
+  return /(?:^|: Error: )(?:(?:Error|AcpRpcError):\s*)?(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED|agent-start-failed):\s*)?(?:AcpRpcError:\s*)?ACP session\/new failed \(-32603\): \[ACP_MCP_SETUP_FAILED\] MCP server "/.test(message);
+}
+
 export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
   return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
 }
@@ -337,6 +343,13 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
 const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
   /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
 
+const ACP_UNREADABLE_MEDIA_REJECTION_RE =
+  /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i;
+
+export function isAcpUnreadableMediaRejectionMessage(message: string): boolean {
+  return ACP_UNREADABLE_MEDIA_REJECTION_RE.test(message);
+}
+
 export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
   if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
     return false;
@@ -351,6 +364,18 @@ export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent 
 export function isAcpModelNotOfferedStartupError(message: string): boolean {
   const detail = /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): (.+)$/.exec(message)?.[1];
   return detail === ACP_MODEL_NOT_OFFERED_MESSAGE || /^The agent does not offer model "[^"\r\n]+"$/.test(detail ?? '');
+}
+
+export const ACP_SPEED_UNAVAILABLE_CODE = '[ACP_SPEED_UNAVAILABLE]';
+
+export const ACP_SPEED_NOT_OFFERED_MESSAGE = `${ACP_SPEED_UNAVAILABLE_CODE} The plugin engine does not offer`;
+
+export function isAcpSpeedNotOfferedError(message: string): boolean {
+  return message.includes(ACP_SPEED_NOT_OFFERED_MESSAGE);
+}
+
+export function isAcpSpeedUnavailableError(message: string): boolean {
+  return message.includes(ACP_SPEED_UNAVAILABLE_CODE);
 }
 
 export function isAcpSignInRequiredStartupError(message: string): boolean {
@@ -485,6 +510,14 @@ const billingCodes: ReadonlySet<string> = new Set(BILLING_CODES);
 type ProviderAccountLimitCode = ProviderBillingCode | 'rate_limit_exceeded';
 
 export function readProviderAccountLimitCode(status: number | undefined, body: string): ProviderAccountLimitCode | undefined {
+  return parseProviderAccountLimitCode(status, body, true);
+}
+
+function parseProviderAccountLimitCode(
+  status: number | undefined,
+  body: string,
+  allowPartial: boolean,
+): ProviderAccountLimitCode | undefined {
   if (status === 402) return 'payment_required';
   if (status !== undefined && status !== 429) return undefined;
   let code: unknown;
@@ -496,6 +529,7 @@ export function readProviderAccountLimitCode(status: number | undefined, body: s
     code = error?.code;
     type = error?.type;
   } catch {
+    if (!allowPartial) return undefined;
     code = /(?:^|[\s,{])"code"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
     type = /(?:^|[\s,{])"type"\s*:\s*"([a-z_]+)"/.exec(body)?.[1];
   }
@@ -526,6 +560,30 @@ const DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS = [
 
 export function matchesDeterministicUsageExhaustionText(input: string): boolean {
   return DETERMINISTIC_USAGE_EXHAUSTION_PATTERNS.some((pattern) => pattern.test(input));
+}
+
+const PROVIDER_STATUS_RE =
+  /(?:^\s*|\bHTTP(?:\/\d(?:\.\d)?)?\s+|\b(?:API error|status(?: code)?)\s*(?:[:(]\s*)?)([45]\d{2})\b/i;
+
+export function classifyProviderLimitMessage(
+  message: string,
+  paymentRequired: boolean,
+): 'RATE_LIMITED' | 'QUOTA_EXCEEDED' | undefined {
+  if (paymentRequired) return 'QUOTA_EXCEEDED';
+  if (message.includes('rate_limit_exceeded')) {
+    const start = message.indexOf('{');
+    const end = message.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      const prefix = message.slice(0, start);
+      const reported = PROVIDER_STATUS_RE.exec(prefix)?.[1] ?? PROVIDER_STATUS_RE.exec(message.slice(end + 1))?.[1];
+      const status = reported ? Number(reported) : undefined;
+      if ((status !== undefined || !prefix.trim())
+        && parseProviderAccountLimitCode(status, message.slice(start, end + 1), false) === 'rate_limit_exceeded') {
+        return 'RATE_LIMITED';
+      }
+    }
+  }
+  return matchesDeterministicUsageExhaustionText(message) ? 'QUOTA_EXCEEDED' : undefined;
 }
 
 const ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS = [

@@ -4,8 +4,9 @@ import { visit, SKIP } from 'unist-util-visit';
 
 import {
   parseSessionDeepLinkHref,
+  parseGroupThreadLink,
   parseProjectDeepLinkHref,
-  SESSION_DEEP_LINK_RE_SOURCE,
+  MESSAGE_LINK_SOURCE,
   PROJECT_DEEP_LINK_RE_SOURCE,
 } from '@/lib/deepLink';
 import { textContainsDeepLink } from '../../../shared/deepLinkSchemes';
@@ -19,14 +20,14 @@ interface SessionLinkMatch {
 function findSessionLinkMatches(text: string): SessionLinkMatch[] {
   const matches: SessionLinkMatch[] = [];
   const combined = new RegExp(
-    `(${SESSION_DEEP_LINK_RE_SOURCE})|(${PROJECT_DEEP_LINK_RE_SOURCE})`,
+    `(${MESSAGE_LINK_SOURCE})|(${PROJECT_DEEP_LINK_RE_SOURCE})`,
     'g',
   );
   let m: RegExpExecArray | null;
   while ((m = combined.exec(text)) !== null) {
     const value = m[0].replace(/[.,;:!?]+$/, '');
     const valid = m[1] !== undefined
-      ? parseSessionDeepLinkHref(value)
+      ? parseSessionDeepLinkHref(value) ?? parseGroupThreadLink(value)
       : parseProjectDeepLinkHref(value);
     if (!valid) continue;
     matches.push({ start: m.index, end: m.index + value.length, value });
@@ -58,9 +59,9 @@ function splitTextNode(node: Text, matches: SessionLinkMatch[]): PhrasingContent
 
 const remarkSessionLinks: Plugin<[], Root> = () => {
   return (tree) => {
-    visit(tree, 'text', (node: Text, index, parent) => {
-      if (!parent || index == null) return;
-      if (parent.type === 'link') return;
+    visit(tree, (node, index, parent) => {
+      if (node.type === 'link' || node.type === 'linkReference') return SKIP;
+      if (node.type !== 'text' || !parent || index == null) return;
       if (!node.value || !textContainsDeepLink(node.value)) return;
 
       const matches = findSessionLinkMatches(node.value);

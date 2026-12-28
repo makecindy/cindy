@@ -19,6 +19,8 @@ import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSess
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
+import { clearOrcaManualInterruptTestingState, isKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt';
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
@@ -121,7 +123,7 @@ async function initProject() {
   return { id, repo };
 }
 
-async function reserve() {
+async function reserve(onCheckout?: (sessionId: string) => void) {
   const { id, repo } = await initProject();
   const head = git(repo, 'rev-parse', 'HEAD');
   const request = {
@@ -137,7 +139,7 @@ async function reserve() {
   expect(await fs.readdir(meta.path)).toEqual(['.git']);
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   const opts = { workingDir: meta.path, agentKind: request.agentKind } as CreateSessionOptions;
-  await prepareProjectCheckout(id, opts, guard);
+  await prepareProjectCheckout(id, opts, guard, onCheckout);
   expect(opts.readOnlyTools).toBe(true);
   const snapshot = opts.imProjectQuery?.snapshot;
   if (!snapshot) throw new Error('Missing project snapshot');
@@ -155,7 +157,8 @@ it('withdraws access to the owner permission mode during a guest turn', async ()
 }, 30_000);
 
 it('reads the pinned project without a Git checkout until activation, even when the source moved', async () => {
-  const { id, repo, meta, head, snapshot, request, options } = await reserve();
+  const onCheckout = vi.fn((id: string) => expect(getForRead(id)?.pendingCommit).toBeUndefined());
+  const { id, repo, meta, head, snapshot, request, options } = await reserve(onCheckout);
   expect(await createWorktree(request, options)).toMatchObject({ ok: true, meta: { generation: meta.generation } });
   await fs.writeFile(path.join(repo, 'project.txt'), 'new contents');
   git(repo, 'commit', '-qam', 'moved');
@@ -163,7 +166,9 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(result.items[0].text).toBe('original');
   expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(meta.name);
   expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+  expect(onCheckout).not.toHaveBeenCalled();
   await snapshot.activate(new AbortController().signal);
+  expect(onCheckout).toHaveBeenCalledExactlyOnceWith(id);
   expect(git(meta.path, 'rev-parse', 'HEAD')).toBe(head);
   expect(git(meta.path, 'branch', '--show-current')).toBe(meta.branch);
   expect(await fs.readFile(path.join(meta.path, 'project.txt'), 'utf8')).toBe('original');
@@ -843,6 +848,80 @@ it('preserves a precreated branch checked out in another worktree when discardin
   expect(git(other, 'rev-parse', 'HEAD')).toBe(head);
 }, 30_000);
 
+it('deletes a precreated generated branch when its source branch matches an earlier tag', async () => {
+  const { id: sessionId, repo } = await initProject();
+  git(repo, 'tag', 'main');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'updated');
+  git(repo, 'commit', '-qam', 'advance main');
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const beforeRefs = refs();
+  const beforeWorktrees = git(repo, 'worktree', 'list', '--porcelain');
+
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'main', name: 'tag-collision', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: true });
+  expect(refs()).toBe(beforeRefs);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(beforeWorktrees);
+  expect(await fs.readdir(path.dirname(created.meta.path))).toEqual([]);
+}, 30_000);
+
+it('deletes a precreated generated branch when its branch name matches a tag outside its source branch', async () => {
+  const { id: sessionId, repo } = await initProject();
+  const baseCommit = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '--detach', '-q');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'tag-only commit');
+  git(repo, 'commit', '-qam', 'tag commit');
+  git(repo, 'tag', 'cindy/branch-tag-collision');
+  git(repo, 'checkout', '-q', 'main');
+  expect(git(repo, 'rev-parse', 'HEAD')).toBe(baseCommit);
+  const refs = () => git(repo, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads');
+  const beforeRefs = refs();
+  const beforeWorktrees = git(repo, 'worktree', 'list', '--porcelain');
+
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'main', name: 'branch-tag-collision', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: true });
+  expect(refs()).toBe(beforeRefs);
+  expect(git(repo, 'worktree', 'list', '--porcelain')).toBe(beforeWorktrees);
+  expect(await fs.readdir(path.dirname(created.meta.path))).toEqual([]);
+}, 30_000);
+
+it('preserves a precreated generated branch when only an earlier same-named tag remains for its source branch', async () => {
+  const { id: sessionId, repo } = await initProject();
+  git(repo, 'tag', 'release');
+  git(repo, 'checkout', '-qb', 'release');
+  await fs.writeFile(path.join(repo, 'project.txt'), 'updated');
+  git(repo, 'commit', '-qam', 'advance release');
+  const created = await createWorktree(
+    { sessionId, baseRepo: repo, sourceBranch: 'release', name: 'tag-only-source', recoveryKey: randomUUID() },
+    { trackBackgroundCheckout: true, strictSelectiveCheckout: true, refreshDefaultSource: true, deferDbSync: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady(sessionId);
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'branch', '-D', 'release');
+
+  await expect(discardPrecreatedWorktree(sessionId, created.meta.path, { canRemove: async () => true }))
+    .resolves.toEqual({ status: 'discarded', branchDeleted: false });
+  expect(git(repo, 'rev-parse', `refs/heads/${created.meta.branch}`))
+    .not.toBe(git(repo, 'rev-parse', 'refs/tags/release'));
+}, 30_000);
+
 it('preserves a reservation branch claimed by another worktree during activation rollback', async () => {
   const { id, repo, meta, head } = await reserve();
   const other = path.join(root, 'activation-other');
@@ -916,6 +995,8 @@ async function withOwnedWorkerReceiver<T>(
       else running.delete(id);
     });
   } finally {
+    resetSessionFlagRegistryForTesting();
+    clearOrcaManualInterruptTestingState();
     clearCurrentDbClient(client);
     sqlite.close();
   }
@@ -1022,11 +1103,11 @@ it('keeps the ordinary branch if another worktree takes it over during rollback'
   expect(git(other, 'rev-parse', 'HEAD')).toBe(git(repo, 'rev-parse', 'main'));
 }, 30_000);
 
-it('Desktop worktree:create runs post-checkout through Git checkout', async () => {
+it('Desktop worktree:create runs post-checkout once with branch-checkout arguments', async () => {
   const source = await reserve();
   const hook = path.join(source.repo, '.git', 'hooks', 'post-checkout');
   const trace = path.join(source.repo, '.git', 'ordinary-create.trace');
-  await fs.writeFile(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  await fs.writeFile(hook, '#!/bin/sh\nprintf "%s %s %s\\n" "$1" "$2" "$3" >> post-checkout.args\n', { mode: 0o755 });
   const { registerWorktreeIpc } = await import('../index');
   const ipc = { handle: vi.fn(), removeHandler: vi.fn() };
   registerWorktreeIpc(ipc as unknown as Electron.IpcMain);
@@ -1042,8 +1123,10 @@ it('Desktop worktree:create runs post-checkout through Git checkout', async () =
     await ensureBackgroundCheckoutReady('desktop-ordinary-hook');
     const commands = await fs.readFile(trace, 'utf8');
     expect(commands).toMatch(/built-in: git checkout /);
-    expect(commands).toMatch(/run_command: .*post-checkout/);
-    expect(commands).not.toMatch(/--list-cmds=builtins|built-in: git hook run/);
+    expect(commands.match(/run_command: .*post-checkout/g)).toHaveLength(1);
+    expect(commands).toMatch(/built-in: git hook run/);
+    expect(await fs.readFile(path.join(source.repo, '.cindy-worktrees', 'desktop-hook', 'post-checkout.args'), 'utf8'))
+      .toBe(`${source.head} ${source.head} 1\n`);
   } finally {
     if (previousTrace === undefined) delete process.env.GIT_TRACE;
     else process.env.GIT_TRACE = previousTrace;
@@ -1084,6 +1167,7 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
       await fs.mkdir(projectDir, { recursive: true });
       db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, id);
       expect(await measure(id, 'subproject')).toEqual(borrowed);
+      db.prepare('UPDATE sessions SET project_dir = ? WHERE id = ?').run(projectDir, borrower);
       expect(await measure(borrower, 'borrowed-subproject')).toEqual(borrowed);
       const finishBoundary = beginAppSessionBoundary();
       try {
@@ -1123,6 +1207,44 @@ it('Desktop current-size measures a borrowed registered checkout without accepti
   } finally {
     load.mockRestore();
     trusted.mockRestore();
+  }
+}, 30_000);
+
+it('reports sanitized git summary and hint when remote worker full checkout fails', async () => {
+  const source = await reserve();
+  const open: OpenOwnedWorker = {
+    sessionId: 'remote-checkout-fails', workerId: 'worker-checkout-fails', teamId: 'team', leadSessionId: 'lead',
+    action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo, title: 'Worker',
+    lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'dev' },
+  };
+  const secretPath = path.join(source.repo, 'private', 'secret.txt');
+  failure.createWorktreeOverride = async (...args: unknown[]) => {
+    const options = args[1] as { onRollbackConfirmed?: () => void } | undefined;
+    options?.onRollbackConfirmed?.();
+    return {
+      ok: false,
+      error: {
+        kind: 'unknown',
+        message: '操作失败',
+        rawStderr: `fatal: unable to read sha1 file of ${secretPath} token=ghp_remote_secret`,
+        hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      },
+    };
+  };
+  try {
+    await withOwnedWorkerReceiver(async (receive) => {
+      const receipt = await receive(open);
+      expect(receipt).toMatchObject({
+        state: 'abandoned',
+        creationFailure: expect.stringContaining('fatal: unable to read sha1 file of <path>'),
+      });
+      const failureText = (receipt as { creationFailure?: string }).creationFailure ?? '';
+      expect(failureText).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+      expect(failureText).not.toContain(secretPath);
+      expect(failureText).not.toContain('ghp_remote_secret');
+    });
+  } finally {
+    failure.createWorktreeOverride = null;
   }
 }, 30_000);
 
@@ -1551,4 +1673,27 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
+}, 30_000);
+
+it('clears remote Worker identity after an owned Worker is archived and detached from its Lead', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'detached-owned-worker', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    expect(reply.state).toBe('ready');
+    const account = captureDesktopOwnedWorkerAccount();
+    markKnownOrcaWorkerSession(identity.sessionId);
+    notePersistedOrcaWorkerSession(identity.sessionId, true, account.client);
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(true);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
+
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead, orca_role AS role FROM sessions WHERE id=?').get(identity.sessionId))
+      .toEqual({ status: 'archived', lead: null, role: null });
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
+  });
 }, 30_000);

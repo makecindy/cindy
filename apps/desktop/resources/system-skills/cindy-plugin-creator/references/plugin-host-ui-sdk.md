@@ -24,7 +24,7 @@ const focused = cindy?.window?.focused ?? false;
 具名页面还可以读取与其入口和已声明能力有关的字段。
 
 - `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
-- `input`：开页输入，不需要 context 权限。
+- `input`：开页输入，不需要 context 权限。由 `message.selection` 打开时包含点击动作时保留的 AI 正文文字快照 `selection`；未点击时不自动共享选区。
 - `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。
 - `context`、`selection`：仅声明 context 的任务页面提供。正文页面可含 message/tool 投影；task 为开页时的标题、目录、模型快照。
 - `draft:{revision,selection}`：仅获准 draft 后提供；订阅只发版本与选区，不反复复制整份文档。
@@ -127,9 +127,12 @@ await publish();
 `hasConsumers(id,target?)` 只读本地缓存。`updateContribution(id,build,target?)` 在无人消费时不执行 build、不发通信；
 连续更新合并为最后一份完整小状态，返回 `{ok:true,observed:boolean}`。
 字段为 `title/value/disabled/visible/items`，`items` 仅用于显式声明的动态按钮集合。
+已授权的消息操作可以向指定的 `{sessionId,clientId}` 发送 [`message` 展示状态](plugin-host-ui.md#手动读取和扩展单条回复)。它只影响目标回复的阅读界面。
 省略字段恢复声明默认值，不能改变工具、静态参数、页面或权限。
 需求消息含本插件的 `{id,sessionId,clientId?}`。传 `target:{sessionId,clientId?}` 精确更新对象，
-省略 target 则更新该入口的实际消费者。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
+省略 target 则更新该入口的本机消费者。远端状态需求另含 `deviceId` 和 `subscriptionId`。
+请把对应的 consumer 原样作为 `updateContribution(id, build, consumer)` 的第三个参数，重连后使用新需求。
+远端更新必须携带开始取值时的 `subscriptionId`，缺失或已失效时返回 `observed: false`。需求不携带正文，不唤醒休眠插件，也不新增轮询或心跳。
 多窗、分屏以最近一条 `ui-consumers` 的 `consumers` 活跃集合为准。按目标更新需要展示状态的窗口和任务，勿用单个聚焦任务覆盖所有消费者。
 消息和回合插槽随原消息区域进入、离开视口登记和释放状态需求，窗口隐藏时也释放；更多菜单中的入口仅在菜单打开时登记。
 每个窗口最多订阅 512 个不同的原生状态目标（插件、入口、任务、消息的组合），按已挂载且活跃入口的登记顺序截取。
@@ -138,7 +141,7 @@ await publish();
 ### 完整示例
 
 [host-ui 示例](examples/interactive-pages/host-ui/) 包含真实清单、后台和官方 SDK 页面，演示原生入口、折叠侧栏、附件交接与重命名、输入补全、统一设置、
-全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
+AI 回复选区动作、全局/任务视图、命令、草稿和宿主操作。使用示例时按 §2 填写 `minCindyVersion`，
 并让用户提供图标或明确同意生成图标，不能生成占位色块。
 用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
 无候选历史消息不通信，以及关闭/撤权后停止投递。

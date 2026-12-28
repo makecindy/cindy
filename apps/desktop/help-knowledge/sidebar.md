@@ -13,7 +13,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
   2. **Sidebar settings → Session status → Archived** (or **All**): the main list then shows archived sessions. Open **Sidebar settings** from the sliders button at the right end of the list header (it appears when you hover over the header) or by right-clicking a blank area of the sidebar.
 - While **Archived** is selected, the sliders button stays visible and shows a small dot so you remember the list isn't the normal view. **All** shows no dot. Switch back to **Active** to return to the normal list.
 - To restore: hover over an archived row and click the **Unarchive** (undo arrow) button, or right-click the row (or use its **⋮** menu, or the **⋯** menu in the open session's header) and choose **Unarchive**. Archived rows show an archive icon in place of the usual status icon.
-- Sending a new message in an archived session restores it to **Active** automatically. An automation linked to an archived session also restores it the next time it runs.
+- Sending a new message in an archived session restores it to **Active** automatically. An automation linked to an archived session also restores it the next time it runs. When a session it handed work to on the same computer sends back a result, Cindy restores it to handle that result quietly, then archives it again unless something needs your attention.
 - To restore many at once: with **Session status** set to **Archived**, a project's **⋮** menu shows **Restore all**, and the Chat group's menu shows **Restore All**.
 
 **Archiving and deleting:**
@@ -36,6 +36,7 @@ The left sidebar lists your sessions. It's the main way to navigate and organize
 
 - **Group by** — independent checkboxes:
   - **Project** (default on): sessions with a project fold into project rows; project rows and stray chats share one timeline. Turn it off for a flat list.
+  - **Worktree**: inside each project, tasks that run in a worktree fold into a collapsible row for that worktree; tasks in the main directory and tasks without a recognizable worktree stay directly under the project. Turn it off to show tasks directly under the project.
   - **Chat** (default on): collects projectless sessions into one collapsible **Chat** group.
   - **Device** (default on): appears when you have a remote device. Splits the list into device sections (this computer first), each with a collapsible header showing the device name and online state.
 - **Session sort** — **Priority** (waiting on you first, then unread, then running, then by time; a project row ranks by its most urgent session), **Recent Activity** (default, most recent first), or **Creation Time** (newest first).

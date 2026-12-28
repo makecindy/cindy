@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   MessageCircle,
@@ -69,6 +70,7 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost';
 import { type GhostPluginDetail } from './lib/ghostPluginViewModel';
+import { oauthReconnectSuggestionText, type OauthReconnectSuggestion } from './lib/oauthReconnectSuggestion';
 import {
   hasPluginPlacementMemory,
   useGlobalTabs,
@@ -104,12 +106,14 @@ interface GhostPluginDetailViewProps {
   ghost: InstalledGhost | null;
   onSettingsRevealed?: () => void;
   sharePluginId?: string;
+  authorReviewPluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
   installationPending?: boolean;
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
   onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
@@ -151,10 +155,12 @@ export function GhostPluginDetailView({
   ghost,
   onSettingsRevealed,
   sharePluginId,
+  authorReviewPluginId,
   detail,
   panelStatus,
   enabledOverride,
   onBack,
+  onManagePublication,
   onShowDetails,
   onReviewChanged,
   backLabel,
@@ -216,11 +222,13 @@ export function GhostPluginDetailView({
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
   const needsReapproval = detail.approvalState !== 'approved';
+  const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
+  const reconnectSuggested = !remote && enabled ? detail.oauthReauthorizationSuggested : undefined;
   const primaryEnabled =
-    enabled &&
+    enabled && !restartRequired &&
     (primaryAction === 'panel' ||
       (primaryAction === 'command' && detail.canUse));
   const hasGithubConnection =
@@ -300,7 +308,7 @@ export function GhostPluginDetailView({
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
       marketItem={marketItem} onShowDetails={onShowDetails}
-      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      pluginId={remote ? undefined : marketItem?.sourceType === 'server' ? marketItem.pluginId : authorReviewPluginId}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
@@ -333,7 +341,7 @@ export function GhostPluginDetailView({
               {localUpdateAvailable ? (
                 <DropdownMenuItem
                   onSelect={onUpdateFromFile}
-                  disabled={updateBusy}
+                  disabled={updateBusy || restartRequired}
                 >
                   {t('settings.ghosts.detail.updateFromFile')}
                 </DropdownMenuItem>
@@ -420,7 +428,7 @@ export function GhostPluginDetailView({
                 </Button>
               ) : (
                 <>
-                  {updateProgress && (!updateFailed || updateVersion) ? (
+                  {!restartRequired && updateProgress && (!updateFailed || updateVersion) ? (
                     <PluginInstallRing
                       label={updateLabel}
                       progress={updateProgress}
@@ -436,11 +444,11 @@ export function GhostPluginDetailView({
                       loading={updateBusy}
                       type="button"
                       onClick={onUpdate}
-                      disabled={updateBusy}
+                      disabled={updateBusy || restartRequired}
                       aria-label={updateLabel}
                       aria-busy={updateBusy || undefined}
                     >
-                      {updateFailed ? (
+                      {updateFailed && !restartRequired ? (
                         t('commonUi.retry')
                       ) : (
                         <>
@@ -471,7 +479,12 @@ export function GhostPluginDetailView({
                   )}
                 </Button>
               ) : null}
-              {!publicationBlocked && onContribute ? (
+              {onManagePublication ? (
+                <Button variant="secondary" size="lg" onClick={onManagePublication}>
+                  {t('settings.ghosts.contribution.publishing')}
+                  <ChevronRight size={14} aria-hidden="true" className="text-[var(--text-secondary)]" />
+                </Button>
+              ) : !publicationBlocked && onContribute ? (
                 <Button
                   variant="secondary"
                   size="lg"
@@ -486,8 +499,13 @@ export function GhostPluginDetailView({
             </>
           }
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
-            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+            disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
+          {restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -504,9 +522,10 @@ export function GhostPluginDetailView({
               </p>
             </div>
           ) : null}
-          {!remote && (authorizationExpired || (detail.hasSettingsUi && ghost?.oauthScopeStale)) ? (
+          {!remote && (authorizationExpired || reconnectSuggested || (detail.hasSettingsUi && ghost?.oauthScopeStale)) ? (
             <div className="mt-3 flex flex-wrap gap-2">
               {authorizationExpired ? <OauthScopeStaleBadge expired /> : null}
+              {reconnectSuggested ? <OauthReconnectSuggestedBadge suggestion={reconnectSuggested} /> : null}
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
           ) : null}
@@ -731,7 +750,7 @@ export function GhostPluginDetailView({
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
           {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} /> : null}
-          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={enabled} /> : null}
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={detail.enabled && !needsReapproval} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
@@ -754,13 +773,22 @@ export function GhostPluginDetailView({
 
 export function OauthScopeStaleBadge({ expired = false }: { expired?: boolean } = {}) {
   const { t } = useTranslation();
+  return <OauthWarningBadge>{t(expired ? 'settings.ghosts.page.oauthAuthorizationExpired' : 'settings.ghosts.detail.oauthScopeStale')}</OauthWarningBadge>;
+}
+
+function OauthReconnectSuggestedBadge({ suggestion }: { suggestion: OauthReconnectSuggestion }) {
+  const { t } = useTranslation();
+  return <OauthWarningBadge>{oauthReconnectSuggestionText(t, suggestion)}</OauthWarningBadge>;
+}
+
+function OauthWarningBadge({ children }: { children: string }) {
   return (
     <div
       role="status"
       className="flex w-fit max-w-full items-center gap-1.5 rounded-full bg-[var(--warning-bg-soft)] px-3 py-1.5 text-12 leading-[1.667] text-[var(--text-secondary)]"
     >
       <AlertTriangle size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden="true" />
-      <span>{t(expired ? 'settings.ghosts.page.oauthAuthorizationExpired' : 'settings.ghosts.detail.oauthScopeStale')}</span>
+      <span>{children}</span>
     </div>
   );
 }

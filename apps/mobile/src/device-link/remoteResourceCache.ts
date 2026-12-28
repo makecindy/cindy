@@ -164,6 +164,8 @@ function normalizeChatRoster(raw: unknown): ChatRoster | null {
         && row.chatUnread.threadCount >= 0 && row.chatUnread.threadCount <= row.chatUnread.count
         && typeof row.chatUnread.threadMentioned === 'boolean'
         ? { chatUnread: { count: Math.min(row.chatUnread.count, 999), mentioned: row.chatUnread.mentioned, threadCount: Math.min(row.chatUnread.threadCount, 999), threadMentioned: row.chatUnread.threadMentioned } } : {}),
+      ...(row.notificationMode === 'all' || row.notificationMode === 'mentions' || row.notificationMode === 'none'
+        ? { notificationMode: row.notificationMode } : {}),
       ...(validSequence(row.lastReplySequence) ? { lastReplySequence: row.lastReplySequence } : {}) }];
   });
   return { items, ids: [...new Set(roster.ids.filter(id => typeof id === 'string' && id.length <= 160))].slice(-2000) };

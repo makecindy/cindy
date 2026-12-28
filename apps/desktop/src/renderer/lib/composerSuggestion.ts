@@ -1,8 +1,10 @@
 import {
   AT_MENTION_SEARCH_RESULT_LIMIT,
+  resourceSearchKeys,
   scoreAtResourceItem,
   type AtResourceItem,
 } from './atResourceService';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 
 export type ComposerSuggestionActionId =
   | 'retry-plugins'
@@ -110,8 +112,7 @@ function scoreAction(action: ComposerSuggestionAction, q: string): number {
       type: 'file',
       name: action.label,
       relPath: action.searchText ?? '',
-      _nameLower: action.label.toLowerCase(),
-      _relPathLower: (action.searchText ?? '').toLowerCase(),
+      ...resourceSearchKeys(action.label, action.searchText ?? ''),
     },
     q,
   );
@@ -127,7 +128,7 @@ interface BuildComposerSuggestionEntriesInput {
 export function buildComposerSuggestionEntries(
   input: BuildComposerSuggestionEntriesInput,
 ): ComposerSuggestionEntry[] {
-  const q = input.query.trim().toLowerCase();
+  const q = normalizeSearchText(input.query.trim());
   if (!q) {
     const entries: ComposerSuggestionEntry[] = [];
     const attach = input.actions.find((a) => a.id === 'attach-files');

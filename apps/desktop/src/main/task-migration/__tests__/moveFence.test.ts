@@ -35,12 +35,16 @@ const record = (patch: Partial<Outgoing> = {}): Outgoing =>
     ...patch,
   }) as Outgoing;
 
-function save(value: Outgoing) {
+function writeRecord(sessionId: string, contents: string) {
   const dir = path.join(state.root, 'task-copies', 'records');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${value.sessionId}.json`), JSON.stringify(value));
-  const stamp = new Date(Date.now() + Math.random() * 1000);
+  fs.writeFileSync(path.join(dir, `${sessionId}.json`), contents);
+  const stamp = new Date(fs.statSync(dir).mtimeMs + 1_000);
   fs.utimesSync(dir, stamp, stamp);
+}
+
+function save(value: Outgoing) {
+  writeRecord(value.sessionId, JSON.stringify(value));
 }
 
 beforeEach(() => {
@@ -120,8 +124,6 @@ it('fences nothing without an account or with an unreadable record', () => {
   state.owner = null;
   expect(readTaskMoveState('lead')).toBeNull();
   state.owner = 'owner';
-  fs.writeFileSync(path.join(state.root, 'task-copies', 'records', 'lead.json'), '{not json');
-  const stamp = new Date(Date.now() + 5_000);
-  fs.utimesSync(path.join(state.root, 'task-copies', 'records'), stamp, stamp);
+  writeRecord('lead', '{not json');
   expect(() => assertTaskAcceptsInput('lead')).not.toThrow();
 });

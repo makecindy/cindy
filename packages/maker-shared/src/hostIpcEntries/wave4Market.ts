@@ -138,5 +138,7 @@ export const WAVE4_MARKET_IPC: readonly HostIpcEntry[] = [
     result: object({ items: array(object(review)), nextCursor: nullable, summary }) },
   { ...read, channel: 'plugin-market:reviews:v2', params: [target, { ...nullable, nonBlank: true, maxLength: 4096 }, flag],
     result: object({ items: array(object(review)), nextCursor: nullable, summary, textCount: optional(count) }) },
+  { ...read, channel: 'plugin-market:reviews:v3', params: [target, { ...nullable, nonBlank: true, maxLength: 4096 }, flag],
+    result: object({ items: array(object({ ...review, isMine: optional(flag) })), nextCursor: nullable, summary, textCount: optional(count) }) },
   { ...read, channel: 'plugin-market:snapshot', params: [], result: object(snapshot) },
 ];

@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { findHostIpcEntry, hostIpcFingerprint, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import { buildUserProvider } from '@cindy/model-providers';
+import { buildUserProvider, mergeDiscoveredRuntimeModels, type CustomProviderConfig } from '@cindy/model-providers';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -57,7 +57,8 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
   setCustomProviders([buildUserProvider({ id: 'fixture', name: 'Fixture', auth: { method: 'apiKey' },
     runtimes: { codex: { baseUrl: url, models: [{ id: 'model', name: 'Model' }] } } })]);
   let owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
-  const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {} };
+  const state = { hold: 0, held: false, boundary: false, document: {}, authorized: true, beforeDispatch: () => {},
+    savedHeaders: { 'x-saved': 'yes' } as Record<string, string> | null };
   const makeCaller = (abort = new AbortController()): HostIpcHandlerContext => ({
     caller: 'local', callerDocument: 'fixture-doc', owner: { ...owner }, signal: abort.signal,
     assertCallerAuthorized() { if (!state.authorized) throw Error('caller revoked'); },
@@ -76,7 +77,7 @@ async function fixture(t: TestContext, writable = false, captureDocument?: Captu
     oauthStorage: { read: readToken, readStrict: readToken, write(id, value) {
       return db.prepare('UPDATE tokens SET value=? WHERE id=?').run(value, id).changes === 1;
     }, remove: () => assert.fail() },
-    readHeaders: () => ({ 'x-saved': 'yes' }), readKey: () => 'fixture-token',
+    readHeaders: () => state.savedHeaders, readKey: () => 'fixture-token',
     outbound: (input, init, check) => hostOutbound.outboundFetch(input, init, () => { state.beforeDispatch(); check!(); }),
   });
   t.after(async () => {
@@ -137,6 +138,73 @@ test('connection checks exercise compatible wire protocols and refuse SDK-owned 
     await assert.rejects(f.sources.testConnection(f.makeCaller(), { kind: 'saved', providerId: 'fixture', agent: 'pi' }), /native SDK/);
     assert.equal(f.requests.length, count);
   }
+});
+
+test('adhoc probes never forward stored headers to a different route or auth mode', async t => {
+  const f = await fixture(t);
+  for (const change of [{ baseUrl: f.url + '/other' }, { authMethod: 'none' as const }]) {
+    const index = f.requests.length;
+    await f.sources.testConnection(f.makeCaller(), {
+      kind: 'adhoc', savedProviderId: 'fixture',
+      spec: { ...f.spec, ...change, modelId: 'model', wireProtocol: 'openai-chat' },
+    });
+    assert.equal(f.requests[index]!.headers['x-saved'], undefined);
+  }
+});
+
+test('adhoc connection probes reuse saved custom headers with explicit overrides and stripped credentials', async t => {
+  const f = await fixture(t);
+  f.state.savedHeaders = {
+    'User-Agent': 'codex_cli_rs/0.118.0',
+    originator: 'codex_cli_rs',
+    'X-Tenant': 'stored',
+    Authorization: 'Bearer stale',
+    'X-API-Key': 'stale',
+    'x-goog-api-key': 'stale',
+  };
+  const count = f.requests.length;
+  const result = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: {
+      ...f.spec,
+      modelId: 'model',
+      wireProtocol: 'openai-chat',
+      headers: { 'user-agent': 'explicit-agent', 'x-tenant': 'explicit', 'X-Extra': '1' },
+    },
+  });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(f.requests.length, count + 1);
+  const req = f.requests[count]!;
+  assert.equal(req.headers['user-agent'], 'explicit-agent');
+  assert.equal(req.headers.originator, 'codex_cli_rs');
+  assert.equal(req.headers['x-tenant'], 'explicit');
+  assert.equal(req.headers['x-extra'], '1');
+  assert.equal(req.headers.authorization, 'Bearer fixture-token');
+  assert.equal(req.headers['x-api-key'], undefined);
+  assert.equal(req.headers['x-goog-api-key'], undefined);
+
+  f.state.savedHeaders = null;
+  const withoutSaved = await f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: 'fixture',
+    spec: { ...f.spec, modelId: 'model', wireProtocol: 'openai-chat', headers: { 'X-Explicit': '1' } },
+  });
+  assert.equal(withoutSaved.ok, true, JSON.stringify(withoutSaved));
+  const plain = f.requests[count + 1]!;
+  assert.equal(plain.headers['x-explicit'], '1');
+  assert.equal(plain.headers.originator, undefined);
+});
+
+test('adhoc connection probes reject malformed savedProviderId', async t => {
+  const f = await fixture(t);
+  const count = f.requests.length;
+  await assert.rejects(f.sources.testConnection(f.makeCaller(), {
+    kind: 'adhoc',
+    savedProviderId: '../other',
+    spec: { ...f.spec, modelId: 'model' },
+  } as never), /INVALID_PARAMS/);
+  assert.equal(f.requests.length, count);
 });
 
 test('only the current listing can be delivered and cancellation cannot take the successor result', async t => {
@@ -329,6 +397,53 @@ test('persists a Host listing only for the document that discovered the models',
   }
 });
 
+test('a partial Host listing keeps the status but invalidates a pending removal', async t => {
+  const { sources, makeCaller, spec, update, initial, read, respond } = await refreshFixture(t);
+  const model = { id: 'gone', name: 'Gone', listedUpstream: true };
+  const config = (missing: boolean) => ({ ...initial, runtimes: { codex: { ...initial.runtimes.codex,
+    models: [...initial.runtimes.codex.models, { ...model, ...(missing && { missingUpstream: true }) }],
+  } } });
+  const refresh = async (complete: boolean, listed: boolean) => {
+    respond((_req, res) => res.end(JSON.stringify({ data: [{ id: listed ? 'gone' : 'other' }], has_more: !complete })));
+    const result = await sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+    assert.equal(result.complete, complete);
+    await update([config(complete && !listed), {}, { listingReceipts: { codex: result.listingReceipt } }], makeCaller());
+  };
+  const status = async () => (await read())?.runtimes.codex?.models.find(row => row.id === 'gone')?.missingUpstream;
+  await refresh(true, true);
+  await refresh(true, false);
+  assert.equal(await status(), true);
+  await refresh(false, false);
+  assert.equal(await status(), true);
+  const removal = await update([config(true), {}, { removeWithdrawnModels: [{ agent: 'codex', modelId: 'gone' }] }], makeCaller());
+  assert.deepEqual(removal, { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] });
+  await refresh(false, true);
+  assert.equal(await status(), undefined);
+});
+
+for (const failure of ['denied', 'partial']) {
+  test(`a ${failure} Host refresh invalidates removal even without a settings write`, async t => {
+    const { sources, makeCaller, spec, update, initial, respond, read } = await refreshFixture(t);
+    const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
+    const config = structuredClone(initial);
+    const gone = { id: 'gone', name: 'Gone', listedUpstream: true, missingUpstream: true };
+    config.runtimes.codex.models.push(gone);
+    const listing = await list();
+    assert.equal(listing.complete, true);
+    await update([config, {}, { listingReceipts: { codex: listing.listingReceipt } }], makeCaller());
+    const before = await read();
+    assert.equal(before?.runtimes.codex?.models.at(-1)?.missingUpstream, true);
+    respond((_req, res) => {
+      if (failure === 'denied') res.writeHead(403);
+      res.end(JSON.stringify({ data: [{ id: 'other' }], has_more: true }));
+    });
+    assert.notEqual((await list()).complete, true);
+    const removal = await update([config, {}, { removeWithdrawnModels: [{ agent: 'codex', modelId: 'gone' }] }], makeCaller());
+    assert.deepEqual(removal, { ok: true, withdrawnRemoved: [], withdrawnGoneIds: [] });
+    assert.deepEqual(await read(), before);
+  });
+}
+
 test('a newer listing supersedes an older response before the settings write', async t => {
   const { sources, makeCaller, spec, update, initial, read } = await refreshFixture(t);
   const list = () => sources.modelsFetch(makeCaller(), { ...spec, savedProviderId: initial.id });
@@ -358,4 +473,56 @@ test('a pending Codex reload confirmation permits one confirmed save with the sa
   await confirm();
   assert.equal((await read())?.runtimes.codex?.supportsImageGeneration, true);
   await assert.rejects(confirm);
+});
+
+test('switching a saved Pi protocol with fresh discovery keeps the model source on the Host', async t => {
+  const f = await fixture(t, true);
+  const initial: CustomProviderConfig = { id: 'fixture', name: 'Fixture', auth: { method: 'none' },
+    runtimes: { pi: { baseUrl: f.url, wireProtocol: 'openai-chat', models: [{ id: 'a/gpt-5.5', name: 'GPT' }] } } };
+  await createCustomProvider(initial);
+  setCustomProviders([buildUserProvider(initial)]);
+  const handlers = providerCustomFamily.bind({
+    providerDocument: () => ({ diagnostics: f.sources }),
+    assertWritable() {},
+    providerCustom: {
+      providerSettingsQueues: createProviderSettingsQueues(),
+      providerCustom: {
+        getConfig: () => ({
+          customProviderHeaders: { splitCustomProviderHeaders: (config: unknown) => ({ config, headers: {} }) },
+          publicViewsReadOnly: () => [], list: async () => [],
+          mutationSecrets: { readHeaders: () => ({ 'x-saved': 'yes' }), readKey: () => null },
+        }),
+        codexHostChange: () => ({
+          listBusyLocalSessionIds: () => [],
+          prepare: async () => ({ async finalize() {}, cancel() {} }),
+        }),
+        hasProviderGroup: () => false,
+      },
+      withAvailabilityPolicyMutation: async (_id: string, run: () => unknown) => run(),
+      broadcastProviderChanged() {}, broadcastReferenceModelPricingChanged() {},
+      isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0,
+    },
+  } as unknown as HostAssemblyContext);
+  const update = handlers['maker:provider:custom:update'];
+  f.respond((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'a/gpt-5.5', display_name: 'GPT',
+      owned_by: 'A', magpie_label: 'GPT · Supplier A' }] }));
+  });
+  const fetched = await f.sources.modelsFetch(f.makeCaller(), {
+    agent: 'pi', savedProviderId: initial.id, baseUrl: f.url, authMethod: 'none', wireProtocol: 'anthropic-messages',
+  });
+  assert.equal(fetched.ok, true);
+  assert.equal(fetched.models?.[0]?.discoveredSource?.providerId, 'A');
+  assert.equal(f.requests.at(-1)?.headers['anthropic-version'], '2023-06-01');
+  const current = (await getCustomProvider(initial.id))!;
+  const next = { ...current, runtimes: { pi: {
+    ...current.runtimes.pi!, wireProtocol: 'anthropic-messages' as const,
+    models: mergeDiscoveredRuntimeModels(current.runtimes.pi!.models, fetched.models!),
+  } } };
+  assert.deepEqual(await update([next, {}, { source: 'manual-settings' }], f.makeCaller()), { ok: true });
+  const saved = (await getCustomProvider(initial.id))!;
+  assert.equal(saved.runtimes.pi?.wireProtocol, 'anthropic-messages');
+  assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.providerId, 'A');
+  assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.label, 'GPT · Supplier A');
 });

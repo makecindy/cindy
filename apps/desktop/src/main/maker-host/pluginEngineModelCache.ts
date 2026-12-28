@@ -1,4 +1,5 @@
 import { GHOST_HARNESS_MODEL_ID_MAX, GHOST_HARNESS_MODELS_MAX } from '@cindy/plugin-protocol';
+import { normalizeModelSpeeds, type ModelSpeed } from '@cindy/maker-shared/agent-capabilities';
 import { getDataOwnerLifetime, ownerScopedUserDataPath } from '../appSessionState.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import {
@@ -16,6 +17,7 @@ export interface CachedPluginEngineModel {
   group?: string;
   efforts?: PluginEngineEffort[];
   defaultEffort?: PluginEngineEffort;
+  speeds?: ModelSpeed[];
 }
 
 const MODELS_FILE = 'plugin-engine-models.json';
@@ -119,6 +121,7 @@ export function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
       && efforts.includes(record.defaultEffort)
       ? record.defaultEffort
       : undefined;
+    const speeds = normalizeModelSpeeds(record.speeds);
     models.push({
       id,
       displayName: boundedText(record.displayName) ?? id.slice(0, MAX_TEXT),
@@ -126,6 +129,7 @@ export function toCachedModels(raw: unknown): CachedPluginEngineModel[] {
       ...(group ? { group } : {}),
       ...(efforts.length ? { efforts } : {}),
       ...(defaultEffort ? { defaultEffort } : {}),
+      ...(speeds ? { speeds } : {}),
     });
   }
   return models;
@@ -245,6 +249,19 @@ export function onPluginHarnessModelsChanged(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+function withLastSeenSpeeds(
+  next: CachedPluginEngineModel[],
+  offered: unknown,
+  previous: readonly CachedPluginEngineModel[] | undefined,
+): CachedPluginEngineModel[] {
+  if (!previous?.length || !Array.isArray(offered)) return next;
+  const unknown = new Set(offered.flatMap((item) => item?.speedsUnknown === true ? [item.id] : []));
+  return next.map((model) => {
+    const speeds = unknown.has(model.id) ? previous.find((item) => item.id === model.id)?.speeds : undefined;
+    return speeds ? { ...model, speeds: [...speeds] } : model;
+  });
+}
+
 function withLastSeenEfforts(
   next: CachedPluginEngineModel[],
   offered: unknown,
@@ -297,10 +314,19 @@ export function observePluginHarnessModels(key: string) {
   };
 }
 
+export function observePluginHarnessCapabilities(key: string) {
+  const owner = getDataOwnerLifetime();
+  const observeModels = observePluginHarnessModels(key);
+  return (capabilities: { availableModels: unknown; availableModelsOmitted?: boolean }): void => {
+    if (owner !== getDataOwnerLifetime() || capabilities.availableModelsOmitted === true) return;
+    observeModels(capabilities.availableModels);
+  };
+}
+
 export function rememberPluginHarnessModels(key: string, offered: unknown): void {
   load();
   const previous = harnessModels.get(key);
-  const next = withLastSeenEfforts(toCachedModels(offered), offered, previous);
+  const next = withLastSeenSpeeds(withLastSeenEfforts(toCachedModels(offered), offered, previous), offered, previous);
   if (JSON.stringify(previous ?? []) === JSON.stringify(next)) return;
   harnessModels.delete(key);
   if (next.length) harnessModels.set(key, next);
