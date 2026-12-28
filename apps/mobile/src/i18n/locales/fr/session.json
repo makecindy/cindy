@@ -618,7 +618,7 @@
     "useWorktree": "Utiliser un worktree",
     "isolateOnDemand": "À la demande",
     "isolateNow": "Immédiatement",
-    "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
+    "onDemandHint": "Démarrez en lecture seule. Les modifications, compilations, tests, certaines requêtes et les actions sur le bureau peuvent nécessiter un espace de travail.",
     "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
     "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
     "worktreeShortLabel": "worktree",

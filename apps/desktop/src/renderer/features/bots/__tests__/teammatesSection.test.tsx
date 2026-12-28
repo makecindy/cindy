@@ -504,6 +504,17 @@ describe('one Cindy entry across devices', () => {
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/cloud/cindy-default');
   });
 
+  it('uses compact avatars for remote and multi-device rows without losing the device picker', async () => {
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
+    mocks.remoteBots = [remote('cloud', 'Cloud'), { ...remote('other', 'Office'), id: 'custom', preview: 'Custom preview' }];
+    writeTeammatesViewMode('fixture-owner', 'compact');
+    await renderSidebar();
+    expect(screen.getByText('Custom preview').closest('button')!.querySelector('.w-9.h-9')).toBeTruthy();
+    expect(screen.getByTestId('cindy-device-row').querySelector('.w-9.h-9')).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: /bots.devicePicker.switchDevice/ })).toBeTruthy();
+    expect(screen.getByText('Local preview')).toBeTruthy();
+  });
+
   it('defaults to local Cindy while leaving custom same-name teammates separate', async () => {
     mocks.profiles = [{ ...bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' }), templateId: 'cindy' }];
     mocks.remoteBots = [remote('cloud', 'Cloud'), remote('mac', 'Mac'), { ...remote('other', 'Office'), id: 'custom', preview: 'Custom preview' }];
@@ -759,6 +770,34 @@ describe('teammate host labels', () => {
 describe('TeammatesSection header', () => {
   const header = () => screen.getByRole('button', { name: 'bots.title' });
 
+  it('switches to compact rows with previews and restores them after a collapsed remount', async () => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer', lastMessagePreview: 'Draft ready', lastMessageAt: Date.now() })];
+    mocks.unread = { writer: 1 };
+    await renderSidebar();
+    const openViewMenu = () => fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    const row = () => screen.getByText('Writer').closest('button')!;
+    expect(row().querySelector('.w-11')).toBeTruthy();
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewCompact' }));
+    expect(row().querySelector('.w-9')).toBeTruthy();
+    expect(row().textContent).toContain('Draft ready');
+    expect(row().querySelector('[data-teammate-timestamp]')?.textContent).toBeTruthy();
+    expect(row().querySelector('[data-teammate-status="unread"]')).toBeTruthy();
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' }));
+    fireEvent.click(header());
+    cleanup();
+    await renderSidebar();
+    expect(screen.queryByText('Draft ready')).toBeNull();
+    expect(screen.getByRole('button', { name: /^Writer/ })).toBeTruthy();
+    fireEvent.click(header());
+    expect(row().querySelector('.w-9')).toBeTruthy();
+    expect(row().textContent).toContain('Draft ready');
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    expect(row().querySelector('.w-11')).toBeTruthy();
+  });
+
   it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
     mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
     mocks.unread = { unread: 1 };
@@ -863,7 +902,9 @@ describe('TeammatesSection header', () => {
     expect(reader()).not.toBeNull();
   });
 
-  it.each([false, true])('folds avatar overflow into +N and opens the full list (collapsed avatars: %s)', async collapsedAvatars => {
+  it.each([
+    ['list', false], ['list', true], ['compact', false], ['compact', true],
+  ] as const)('folds avatar overflow into +N and restores the %s list (collapsed avatars: %s)', async (mode, collapsedAvatars) => {
     const original = globalThis.ResizeObserver;
     globalThis.ResizeObserver = class {
       constructor(private readonly callback: ResizeObserverCallback) {}
@@ -875,6 +916,7 @@ describe('TeammatesSection header', () => {
       mocks.profiles = Array.from({ length: 6 }, (_, index) => bot({ id: `bot-${index}`, name: `Mate ${index}` }));
       mocks.unread = { 'bot-5': 1 };
       mocks.params = { botId: 'bot-4' };
+      writeTeammatesViewMode('fixture-owner', mode);
       if (collapsedAvatars) {
         writeCollapsedTeammateAvatars('fixture-owner', true);
         writeTeammatesSectionCollapsed('fixture-owner', true);
@@ -888,7 +930,7 @@ describe('TeammatesSection header', () => {
       const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       fireEvent.click(more);
       expect(header().getAttribute('aria-expanded')).toBe('true');
-      expect(readTeammatesViewMode('fixture-owner')).toBe('list');
+      expect(readTeammatesViewMode('fixture-owner')).toBe(mode);
       expect(screen.getByText('Mate 5')).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;

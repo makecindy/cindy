@@ -614,7 +614,7 @@
     "useWorktree": "Worktree verwenden",
     "isolateOnDemand": "Bei Bedarf",
     "isolateNow": "Sofort",
-    "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+    "onDemandHint": "Starte schreibgeschützt. Änderungen, Builds, Tests, manche Abfragen und Desktop-Aktionen können einen Arbeitsbereich erfordern.",
     "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
     "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
     "worktreeShortLabel": "worktree",

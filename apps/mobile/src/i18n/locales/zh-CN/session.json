@@ -614,7 +614,7 @@
     "useWorktree": "使用 worktree",
     "isolateOnDemand": "按需创建",
     "isolateNow": "立即创建",
-    "onDemandHint": "先开始对话，需要操作项目时再创建独立工作区。",
+    "onDemandHint": "先用只读快照。编辑、构建、测试、部分查询和桌面操作可能需要创建工作区。",
     "immediateHint": "开始任务前先准备好独立工作区。",
     "slowProjectHint": "这个项目准备较慢，建议按需创建。",
     "worktreeShortLabel": "worktree",

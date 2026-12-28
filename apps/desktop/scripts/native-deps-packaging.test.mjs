@@ -21,8 +21,8 @@ let fixtureId = 0;
 beforeAll(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-pty-package-'));
 });
-afterAll(() => {
-  if (root) fs.rmSync(root, { recursive: true, force: true });
+afterAll(async () => {
+  if (root) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 function nativePath(platform, prebuildDir) {
