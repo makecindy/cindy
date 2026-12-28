@@ -6103,11 +6103,25 @@ const PARALLEL_INPUT_SEPARATOR = /^(?:--|:{3,4}\+?)$/;
 const PARALLEL_CUSTOM_INPUT_OPTION = /^(?:--arg|--pro|--rpl|-\w*J)/;
 
 function parallelCommandRunsInputs(command: string, replaceStr: string): boolean {
+  if (command.includes('{=') || COMMAND_SUBSTITUTION.test(command)) return true;
   return splitExecutableSegments(command).some(({ text }) => {
     const program = /^[({\s]*(?:\w+=\S*\s+)*(\S*)/.exec(text)?.[1] ?? '';
-    return program.includes('}') || program.includes(replaceStr);
-  }) || /\{=/.test(command) || command.split(/[^\w.-]+/).some((word) =>
-    isPipeExecutor(word) || COMMAND_WRAPPERS.has(word) || /^(?:eval|source|su|sudo|doas)$/.test(word));
+    if (program.includes('}') || program.includes(replaceStr)) return true;
+    if (/^(?:echo|printf)(?:\s|$)/.test(text)) return false;
+    return text.split(/[^\w.-]+/).some((word) =>
+      isPipeExecutor(word) || COMMAND_WRAPPERS.has(word) || /^(?:eval|source|su|sudo|doas)$/.test(word));
+  });
+}
+
+function assignsParallelOptions(token: string): boolean {
+  return /^PARALLEL\+?=/.test(token.replace(/\\/g, ''));
+}
+
+function maySetParallelOptions(rawTokens: string[], tokens: string[]): boolean {
+  if (tokens.length === 0) return rawTokens.some(assignsParallelOptions);
+  const program = tokens[0].replace(/\\/g, '');
+  if (program === 'eval' || program === 'source' || program === '.') return true;
+  return /^(?:export|declare|typeset|readonly)$/.test(program) && tokens.some(assignsParallelOptions);
 }
 
 function parallelShellTexts(
@@ -6438,6 +6452,7 @@ function scanCatastrophicDeleteReading(
   let currentCwdUnknown = opts.cwdUnknown === true;
   const subshellCwdStack: Array<{ cwd?: string; cwdUnknown: boolean }> = [];
   let pipedTargets: PipedCatastrophicTarget[] = [];
+  let parallelOptionsSet = false;
   for (const { text: segment, separatorAfter } of splitExecutableSegments(command, { powerShellQuotes })) {
     const subshellBounds = opts.shellKind === 'posix' ? subshellBoundaryCounts(segment) : { opens: 0, closes: 0 };
     for (let o = 0; o < subshellBounds.opens; o += 1) {
@@ -6453,7 +6468,8 @@ function scanCatastrophicDeleteReading(
         if (hit) return hit;
       }
     }
-    const rawUnwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
+    const rawTokens = tokenize(segment, { powerShellQuotes });
+    const rawUnwrapped = unwrapCommand(rawTokens, currentCwd, currentCwdUnknown);
     const stripped = stripPrivilegeWrappers(rawUnwrapped.tokens);
     const unwrapped = stripped === rawUnwrapped.tokens
       ? rawUnwrapped
@@ -6524,7 +6540,8 @@ function scanCatastrophicDeleteReading(
       };
       const nestedPayloads = shellPayloads(nestedUnwrapped);
       if (bin === 'parallel') {
-        const texts = parallelShellTexts(tokens, parsed, /\bPARALLEL=/.test(command), opts.budget);
+        const prefix = rawTokens.slice(0, Math.max(0, rawTokens.length - tokens.length));
+        const texts = parallelShellTexts(tokens, parsed, parallelOptionsSet || prefix.some(assignsParallelOptions), opts.budget);
         if (texts === null) return REVIEW_LIMIT_REACHED;
         nestedPayloads.push(...texts.map((text) => ({ ...segmentOpts, text })));
       }
@@ -6581,6 +6598,7 @@ function scanCatastrophicDeleteReading(
     } else {
       pipedTargets = [];
     }
+    parallelOptionsSet ||= maySetParallelOptions(rawTokens, tokens);
     const cwdChange = catastrophicDirectoryChangeTarget(tokens, opts.shellKind);
     if (cwdChange.changesDirectory && separatorAfter !== 'pipe' && separatorAfter !== 'background') {
       if (separatorAfter === 'or') {

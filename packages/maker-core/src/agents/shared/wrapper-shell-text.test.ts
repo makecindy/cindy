@@ -196,6 +196,53 @@ describe('远程执行端的危险删除检查', () => {
   });
 
   it.each([
+    "parallel echo sh ::: 'example ; rm -rf ~'",
+    "parallel printf %s sh ::: 'example ; rm -rf ~'",
+    "parallel echo ::: 'PARALLEL= ; rm -rf ~'",
+    "parallel printf %s ::: 'PARALLEL= ; rm -rf ~'",
+    "parallel 'echo sh | printf %s' ::: 'example ; rm -rf ~'",
+    "echo PARALLEL=x ; parallel echo ::: 'example ; rm -rf ~'",
+    "parallel echo ::: 'example ; rm -rf ~' ; export PARALLEL=x",
+    "parallel echo PARALLEL=x ::: 'example ; rm -rf ~'",
+    "parallel echo ::: PARALLEL=x ; parallel echo ::: 'example ; rm -rf ~'",
+  ])('parallel 只打印数据时不询问:%s', (command) => {
+    expect(find(command)).toBeNull();
+  });
+
+  it.each([
+    'echo {} | sh',
+    'echo $(sh -c {})',
+    'echo `sh -c {}`',
+    'echo >(sh)',
+    'printf %s <(sh -c {})',
+    'find . -exec sh -c {} \\;',
+    'time sh -c',
+    'env sh -c',
+    'xargs sh -c',
+    'echo sh ; sh -c {}',
+  ])('parallel 模板中可能执行输入时仍检查:%s', (template) => {
+    expect(find(`parallel '${template}' ::: 'rm -rf ~'`)).toBe('home-dir');
+  });
+
+  it.each([
+    "PARALLEL='--arg-sep ,,'",
+    "env PARALLEL='--arg-sep ,,'",
+    "PARALLEL='--arg-sep ,,' ;",
+    "export PARALLEL='--arg-sep ,,' ;",
+    "declare -x PARALLEL='--arg-sep ,,' ;",
+    "typeset -x PARALLEL='--arg-sep ,,' ;",
+    "readonly PARALLEL='--arg-sep ,,' ;",
+    "set -a ; PARALLEL='--arg-sep ,,' ;",
+    "export 'PARALLEL=--arg-sep ,,' ;",
+    "export PAR\\ALLEL='--arg-sep ,,' ;",
+    'eval "$settings" ;',
+    'source settings.sh ;',
+    '. settings.sh ;',
+  ])('parallel 可能继承选项时仍检查:%s', (prefix) => {
+    expect(find(`${prefix} parallel echo ::: 'example ; rm -rf ~' ,, x`)).toBe('home-dir');
+  });
+
+  it.each([
     "parallel echo ::: 'example ; rm -rf ~'",
     "parallel echo {} ::: 'example ; rm -rf ~' other",
     "parallel -j 2 echo {} ::: a :::+ 'example ; rm -rf ~'",
