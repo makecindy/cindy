@@ -2477,6 +2477,11 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
   } else if (known?.deviceId === incoming.deviceId && known.value !== null) {
     incoming.value = Math.max(known.value, incoming.value ?? 0);
   }
+  if (next.sessionId === sessionId && next.restoredQuestionClientIds === undefined && previous?.restoredQuestionClientIds
+    && (!known || !incoming || known.deviceId === incoming.deviceId)) {
+    next.restoredQuestionClientIds = previous.restoredQuestionClientIds;
+    if (previous.restoredQuestionBatch) next.restoredQuestionBatch = previous.restoredQuestionBatch;
+  }
   if (next.sessionId === sessionId && next.pendingQueue.length) {
     const ids = next.pendingQueue.map(item => item.clientId);
     if (source) {
@@ -6833,12 +6838,14 @@ export const remoteSessionStore = {
       changed = writeSessionLiveActivity(sessionId, next) || changed;
       bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
-      changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
-        ...current,
-        isRunning: true,
-        sideTaskRunning: current.sideTaskRunning,
-        startedAt: current.startedAt ?? Date.now(),
-      })) || changed;
+      changed = writeSessionRunStatus(sessionId, phase === 'needs-interaction' && payload.isTurnRunning === false
+        ? { ...current, isRunning: false }
+        : clearLiveGenerationOnWideRunStart(current, {
+          ...current,
+          isRunning: true,
+          sideTaskRunning: current.sideTaskRunning,
+          startedAt: current.startedAt ?? Date.now(),
+        })) || changed;
       if (phase === 'needs-interaction') {
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
       }

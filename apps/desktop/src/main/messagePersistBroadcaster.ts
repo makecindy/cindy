@@ -831,6 +831,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   ): void {
     const ownerScope = captureOwnerScope();
     const label = `turn_error:${sessionId}:${persistId}`;
+    createTurnErrorWaiter(sessionId, persistId);
     writeChain = writeChain
       .then(async () => {
         try {
@@ -2502,6 +2503,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     entries.set(requestId, { persistId, request: { requestId, questions, delivery: 'async' } });
   }
 
+  function pendingAsyncQuestionPersistId(sessionId: string, requestId: string): string | undefined {
+    return pendingAsyncQuestionPersistIdsBySession.get(sessionId)?.get(requestId)?.persistId;
+  }
+
   function forgetPendingAsyncQuestion(sessionId: string, requestId: string): void {
     const entries = pendingAsyncQuestionPersistIdsBySession.get(sessionId);
     entries?.delete(requestId);
@@ -3626,6 +3631,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onInteractionMessage,
     onInteractionResolved,
     reconcileAsyncQuestionNotPending,
+    pendingAsyncQuestionPersistId,
     flushOrphanToolResults,
     resetTurnPersistState,
     onStandaloneTextEvent,

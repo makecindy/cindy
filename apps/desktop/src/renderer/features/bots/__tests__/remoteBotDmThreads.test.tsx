@@ -121,6 +121,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
+import { beginDmThreadOpen, supersedeDmThreadOpen } from '@/features/right-sidebar/lib/dmThreadOpenIntent';
 import { startDeviceLinkFirstConnectionWatch } from '@/features/device-link/deviceLinkFirstConnection';
 import '../BotDmThreadViews';
 import { useBotDmThreadForMessage, useBotDmThreads } from '../botDmThreadsContext';
@@ -386,6 +387,27 @@ describe('remote companion private topics', () => {
     })));
     expect(invokeCalls('local-db:bots:dm-thread:ensure')).toHaveLength(0);
     expect(h.localEnsure).not.toHaveBeenCalled();
+  });
+
+  it('opens only the last remote topic when two are clicked before the first is ready', async () => {
+    render(
+      <RightSidebarHostProvider value={{
+        isCollapsed: () => false,
+        setAvailable: vi.fn(),
+        setSessionId: vi.fn(),
+        setWorkdir: vi.fn(),
+      }}>
+        <RemoteBotSessionView />
+      </RightSidebarHostProvider>,
+    );
+    const first = await screen.findByRole('button', { name: 'user-start-topic' });
+    const last = screen.getByRole('button', { name: 'assistant-start-topic' });
+    await act(async () => {
+      first.click();
+      last.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootClientId: 'assistant-root' }));
   });
 
   it('keeps each device topic list and opening target isolated when the route switches devices', async () => {
@@ -1029,6 +1051,86 @@ describe('remote companion topic list', () => {
       await waitFor(() => expect(opened()).toBe(1), { timeout: 5000 });
       if (native) expect(h.openTab).toHaveBeenCalledWith(expect.objectContaining({ threadSessionId: 'newer' }));
       else expect(document.querySelector('[data-thread-session="newer"]')).not.toBeNull();
+    });
+  });
+
+  it('keeps a topic pressed in the chat from appearing once the list is opened', async () => {
+    render(nativeHost(<RemoteBotSessionView />));
+    const entry = await findEntry();
+    const message = screen.getByRole('button', { name: 'user-start-topic' });
+    await act(async () => {
+      message.click();
+      entry.click();
+      await vi.dynamicImportSettled();
+    });
+    await screen.findByText('Older topic');
+    expect(h.openTab).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('aside')).toHaveLength(1);
+  });
+
+  it('retires an earlier sidebar request when a topic opens beside the chat', async () => {
+    render(<RemoteBotSessionView />);
+    const message = await screen.findByRole('button', { name: 'user-start-topic' });
+    const isCurrent = beginDmThreadOpen('canonical');
+    fireEvent.click(message);
+    expect(isCurrent()).toBe(false);
+  });
+
+  describe('a listed topic that is still being checked', () => {
+    const pressSlowly = async () => {
+      render(nativeHost(<RemoteBotSessionView />));
+      await openList();
+      const row = await screen.findByRole('button', { name: /Older topic/ }, { timeout: 5000 });
+      const slow = Promise.withResolvers<unknown>();
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation((device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' ? slow.promise : invoke(device, channel, args));
+      fireEvent.click(row);
+      return { row, slow };
+    };
+
+    it('gives way to a topic pressed in the chat', async () => {
+      const { slow } = await pressSlowly();
+      await act(async () => {
+        screen.getByRole('button', { name: 'assistant-start-topic' }).click();
+        await vi.dynamicImportSettled();
+      });
+      await act(async () => slow.resolve(threadSession('older')));
+      expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootClientId: 'assistant-root' }));
+    });
+
+    it('cancels nothing that was started after it', async () => {
+      await pressSlowly();
+      const isCurrent = beginDmThreadOpen('canonical');
+      fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+      expect(isCurrent()).toBe(true);
+    });
+
+    it.each(['answered', 'failed'])('can be pressed again after something else took over and its check %s', async (outcome) => {
+      const { row, slow } = await pressSlowly();
+      act(() => supersedeDmThreadOpen());
+      await act(async () => outcome === 'answered' ? slow.resolve(threadSession('older')) : slow.reject(new Error('[DEVICE_LINK_TIMEOUT] slow')));
+      expect(h.openTab).not.toHaveBeenCalled();
+      expect(row.getAttribute('aria-busy')).toBeNull();
+      expect(screen.queryByRole('alert')).toBeNull();
+      const invoke = h.invoke.getMockImplementation()!;
+      h.invoke.mockImplementation(async (device: string, channel: string, args: unknown[]) =>
+        channel === 'local-db:sessions:get' && args[0] === 'older' ? threadSession('older') : invoke(device, channel, args));
+      fireEvent.click(row);
+      await waitFor(() => expect(h.openTab).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadSessionId: 'older' })));
+    });
+
+    it('stays the current request while its tab opens and the list closes', async () => {
+      const { slow } = await pressSlowly();
+      let isCurrent = () => false;
+      h.openTab.mockImplementationOnce(() => {
+        isCurrent = beginDmThreadOpen('canonical', 'older');
+        return Promise.resolve('remote-tab');
+      });
+      await act(async () => slow.resolve(threadSession('older')));
+      await waitFor(() => expect(document.querySelector('aside')).toBeNull());
+      expect(h.openTab).toHaveBeenCalledOnce();
+      expect(isCurrent()).toBe(true);
     });
   });
 
