@@ -32,7 +32,8 @@ import {
   ACP_ACTION_REQUIRED_REASON,
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
-import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
+import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
+import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
@@ -348,6 +349,7 @@ export interface OpenAcpSessionOptions {
   captureSessionId?: string;
   cindySessionId?: string;
   providerId?: string | null;
+  pluginId?: string;
   deviceHostedWorkingDir?: string;
   reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
   getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
@@ -882,6 +884,7 @@ interface ActiveTurn {
 
 interface AcpCompaction {
   tokensBefore: number | undefined;
+  contextWindow?: number;
   reportedUsed?: number;
   timedOut: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -1166,6 +1169,7 @@ export class AcpSession {
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
   private inTurnTextIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private userMessageTimer: ReturnType<typeof setTimeout> | null = null;
   private currentAutoReviewIntent: AutoReviewUserIntent = '';
   private autoReviewIntentInitialized = false;
   private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
@@ -1287,13 +1291,17 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+    const createTranslator = (blockIdPrefix: string, userMessageSource?: MessageSourcePlugin) => new AcpUpdateTranslator({
       blockIdPrefix,
+      ...(userMessageSource ? { userMessageSource } : {}),
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
-    this.translator = createTranslator(`acp-${init.sessionId}`);
-    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
+    const agentName = init.init.agentInfo?.title ?? init.init.agentInfo?.name;
+    this.translator = createTranslator(`acp-${init.sessionId}`, init.options.pluginId
+      ? { pluginId: init.options.pluginId, ...(agentName ? { name: agentName } : {}) }
+      : undefined);
+    this.subagents = new AcpSubagents(events => this.emit(events), prefix => createTranslator(prefix));
     const emitAutoReviewRuntimeNotice = (message: string): void => this.emitDiagnosticNotice(message);
     this.autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
     this.autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
@@ -1584,7 +1592,10 @@ export class AcpSession {
       isAutoReviewNewUserInput(opts),
     );
     const appliedIntent = this.currentAutoReviewIntent;
+    this.emit(this.translator.flushPendingUserMessage());
+    const steerEcho = this.translator.noteSteer(prompt);
     const rollbackSteerIntent = (): void => {
+      steerEcho.turnsLeft = 0;
       if (this.currentAutoReviewIntent !== appliedIntent) return;
       this.currentAutoReviewIntent = prevIntent;
       this.autoReviewIntentInitialized = prevInitialized;
@@ -1596,6 +1607,7 @@ export class AcpSession {
       result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           if (reply.outcome === 'injected' && this.turn === turn) {
+            steerEcho.turnsLeft = 1;
             this.clearInTurnTextIdleClose();
             const wasAwaitingOpenTools = this.clearAwaitingOpenTools(turn);
             this.generationTiming.noteSteerInjected(this.now());
@@ -1883,7 +1895,7 @@ export class AcpSession {
     };
   }
 
-  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
+  async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }, reading?: ManualCompactReading): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
     this.assertAccountCurrent?.();
     await this.awaitAgentCommands();
@@ -1916,7 +1928,7 @@ export class AcpSession {
         }
       : undefined;
     assertCurrent?.();
-    return this.runCompaction(assertCurrent);
+    return this.runCompaction(assertCurrent, reading);
   }
 
   private assertOpenForCompaction(): void {
@@ -1943,7 +1955,13 @@ export class AcpSession {
     });
   }
 
-  private runCompaction(assertCurrent?: () => void): Promise<ManualCompactResult> {
+  private runCompaction(assertCurrent?: () => void, reading?: ManualCompactReading): Promise<ManualCompactResult> {
+    const savedTokensBefore = typeof reading?.contextTokens === 'number' && Number.isFinite(reading.contextTokens)
+      && reading.contextTokens > 0 ? Math.floor(reading.contextTokens) : undefined;
+    const savedContextWindow = typeof reading?.contextWindow === 'number' && Number.isFinite(reading.contextWindow)
+      && reading.contextWindow > 0 ? Math.floor(reading.contextWindow) : undefined;
+    const tokensBefore = this.usage.contextTokens > 0 ? this.usage.contextTokens : savedTokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : savedContextWindow;
     if (!assertCurrent) this.emit(this.translator.flushPending());
     return new Promise<ManualCompactResult>((resolve, reject) => {
       const turn: ActiveTurn = {
@@ -1956,7 +1974,8 @@ export class AcpSession {
         cancelTimer: null,
         gate: null,
         compaction: {
-          tokensBefore: this.usage.contextTokens > 0 ? this.usage.contextTokens : undefined,
+          tokensBefore,
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
           timedOut: false,
           resolve,
           reject,
@@ -1987,7 +2006,7 @@ export class AcpSession {
       this.turn = turn;
       this.backgroundPermission = null;
       this.resetTurnChangeCaptureState();
-      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true));
+      if (!assertCurrent) this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       const params: AcpRecord = {
         sessionId: this.id,
         prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
@@ -1996,7 +2015,7 @@ export class AcpSession {
       const delivery = this.connection.request('session/prompt', params, { timeoutMs: null });
       if (assertCurrent) {
         this.emit(this.translator.flushPending());
-        this.pushCompactionEvent(this.compactionStatus(true));
+        this.pushCompactionEvent(this.compactionStatus(true, turn.compaction));
       }
       delivery.then(
         (result) => {
@@ -2044,11 +2063,16 @@ export class AcpSession {
     const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
       ? reportedUsed
       : undefined;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction.contextWindow;
     if (tokensAfter !== undefined) {
-      this.usage = { ...this.usage, contextTokens: tokensAfter };
+      this.usage = {
+        ...this.usage,
+        contextTokens: tokensAfter,
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
+      };
       this.latestCompactedContext = tokensAfter;
     }
-    this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
+    this.markCompacted(tokensAfter ?? 0, contextWindow);
     this.pushCompactionEvent({
       type: 'compact_boundary',
       turnScope: 'background',
@@ -2059,15 +2083,16 @@ export class AcpSession {
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
       },
     });
-    this.pushCompactionEvent(this.compactionStatus(false));
+    this.pushCompactionEvent(this.compactionStatus(false, compaction));
     compaction.resolve({
       ...(tokensBefore !== undefined ? { tokensBefore } : {}),
       ...(tokensAfter !== undefined ? { estimatedTokensAfter: tokensAfter } : {}),
     });
   }
 
-  private compactionStatus(running: boolean): AgentEvent {
-    const { contextTokens, contextWindow } = this.usage;
+  private compactionStatus(running: boolean, compaction?: AcpCompaction): AgentEvent {
+    const contextTokens = this.usage.contextTokens > 0 ? this.usage.contextTokens : compaction?.tokensBefore;
+    const contextWindow = this.usage.contextWindow > 0 ? this.usage.contextWindow : compaction?.contextWindow ?? 0;
     return {
       type: 'status',
       turnScope: 'background',
@@ -2075,7 +2100,7 @@ export class AcpSession {
         status: running ? COMPACTING_STATUS : 'Done',
         isRunning: running,
         ...(running ? { manualCompact: true } : {}),
-        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+        ...(contextWindow > 0 && contextTokens !== undefined && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
       },
     };
   }
@@ -2238,9 +2263,12 @@ export class AcpSession {
               awaitingStatusChanged = this.clearAwaitingOpenTools(this.turn);
             }
           }
-          if (update.sessionUpdate === 'agent_message_chunk') {
+          if (update.sessionUpdate === 'user_message_chunk') {
+            this.armUserMessageFlush();
+          } else if (update.sessionUpdate === 'agent_message_chunk') {
             const block = asRecord(update.content);
-            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+            if (!replay && block.type === 'text' && typeof block.text === 'string' && block.text.trim()
+              && translatedEvents.some(event => event.type === 'text')) {
               delete this.turn.pendingAutoDenial;
             }
             if (translatedEvents.length > 0) {
@@ -2286,6 +2314,20 @@ export class AcpSession {
     if (!this.backgroundSegmentTimer) return;
     clearTimeout(this.backgroundSegmentTimer);
     this.backgroundSegmentTimer = null;
+  }
+
+  private clearUserMessageFlush(): void {
+    if (this.userMessageTimer) clearTimeout(this.userMessageTimer);
+    this.userMessageTimer = null;
+  }
+
+  private armUserMessageFlush(): void {
+    this.clearUserMessageFlush();
+    this.userMessageTimer = setTimeout(() => {
+      this.userMessageTimer = null;
+      if (!this.ended) this.emit(this.translator.flushPendingUserMessage());
+    }, ACP_BACKGROUND_SEGMENT_IDLE_MS);
+    this.userMessageTimer.unref?.();
   }
 
   private armInTurnTextIdleClose(turn: ActiveTurn): void {
@@ -2650,7 +2692,7 @@ export class AcpSession {
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
     turn.contextSnapshot = undefined;
-    this.translator.beginPrompt(this.providerId);
+    this.translator.beginPrompt(this.providerId, Array.isArray(params.prompt) ? params.prompt : []);
     const usageModel = this.model;
     const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
     const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
@@ -2753,6 +2795,7 @@ export class AcpSession {
     if (!turn || turn.token !== token || turn.settled) return;
     turn.settled = true;
     this.clearInTurnTextIdleClose();
+    this.clearUserMessageFlush();
     turn.verification?.abort();
     if (turn.cancelTimer) clearTimeout(turn.cancelTimer);
     this.cancelPermissions();
@@ -3534,6 +3577,7 @@ export class AcpSession {
         noticeCode: 'MCP_APPROVAL_AUTO_BLOCKED', policyCause,
       });
       if (!child && this.turn && this.turn === permission) {
+        this.translator.watchReleasedReply();
         this.turn.pendingAutoDenial = policyCause
           ? formatPermissionDenial('auto', policyCause)
           : reason?.trim()
@@ -3808,6 +3852,7 @@ export class AcpSession {
       ...(toolCall.title ? { title: toolCall.title } : {}),
       displayName: acpToolDisplayName(toolCall),
       metadata: {
+        permissionScope: 'once',
         ...(toolCall.kind ? { acpToolKind: toolCall.kind } : {}),
         ...(policyToolName ? { acpPolicyToolName: policyToolName } : {}),
         ...(toolCall.name ? { acpReportedToolName: toolCall.name } : {}),

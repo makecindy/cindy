@@ -51,7 +51,7 @@ import {
   botGroupViewTopic,
 } from '@cindy/device-link';
 import type { Maker } from '@cindy/maker-core';
-import { createRemoteAgentHost, type RemoteAgentHost } from '../../desktop/src/main/remote-agent/host/runHost.js';
+import { createRemoteAgentHost, type RemoteAgentHost, type RemoteAgentHostDeps } from '../../desktop/src/main/remote-agent/host/runHost.js';
 import {
   createRemotePluginCallService,
   type RemotePluginCallService,
@@ -362,7 +362,8 @@ function assertDispatchPortsClassified(ports: object): void {
   if (wrong.length) throw new Error(`Host dispatch ports without a matching hold class: ${wrong.join(', ')}`);
 }
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
-import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
+import { createHostShareRevocation } from './device-link/hostShareRevocationCore.js';
+import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
 
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
@@ -486,6 +487,7 @@ export interface HostDeviceLinkPorts {
     isOffered(providerId: string, model?: string): boolean;
     isSessionCurrent?(providerId: string, hostSessionId: string): boolean;
     supportsHostToolsOnly(providerId: string): boolean;
+    checkHostedReserve: RemoteAgentHostDeps['checkHostedReserve'];
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   };
@@ -2084,7 +2086,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         throw new Error('[PRECONDITION_FAILED] remote model-window confirmation is unsupported');
       }
       if ('agentDeviceId' in options) {
-        throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: (options as { agentDeviceId?: unknown }).agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
+        assertCreateRemoteTargetSupported({ agentDeviceId: options.agentDeviceId, agentKind: targetAgentKind });
       }
     }
     if (typeof model !== 'string' || !model.trim() ||
@@ -2902,6 +2904,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         startHosted: async () => {
           throw new Error('[REMOTE_AGENT_UNSUPPORTED] Built-in remote agent hosting is not available on Node Host');
         },
+        checkHostedReserve: input => pluginHost.checkHostedReserve(input),
       }),
       pluginEngines: {
         canUse: (controller) => !isProviderSharePeer(controller) && isControllerAuthorized(controller),
@@ -2955,7 +2958,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     authority: { dispatch, access, controllerAllowed, readDeviceLinkSettings: settings.readDeviceLinkSettings },
     current: () => current() && botBoundary.hasRemoteBotSessionLookup(),
     assertWritable: refuseWhileHeld, holdGeneration: () => deps.profileHoldGeneration?.() ?? 0,
-    push: dispatch.pushToTopicSubscribers,
+    push: dispatch.pushToTopicSubscribers, inspectDeviceLinkSettings: settings.inspectDeviceLinkSettings,
   });
   const historyQuery = createDeviceHistoryQuery(deviceFiles.transport(client), peer => {
     const controller = dispatch.captureInboundController(peer);
@@ -3847,6 +3850,12 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       committed.assertCurrent(capture);
     },
   } : null;
+  const hostShareRevocation = createHostShareRevocation({
+    readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+    remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+    deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+    readCloseEpoch,
+  });
   const pluginSyncOnline = () => !closed && current() && deps.canRegister() && !delegatedToDaemon
     && !deps.profileHold?.() && client.getStatus() === 'online';
   const pluginSyncPeer = (peer: string) => pluginSyncOnline() && !isScopedPeer(peer) && peer !== client.getSelfDeviceId()
@@ -4001,6 +4010,11 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     get settingsRevocation() {
       return ownership && hostOwnsSettings() ? null : settingsRevocation;
     },
+    get shareRevocation() {
+      return this.settingsRevocation ?? hostShareRevocation;
+    },
+    peerRegionShare: (shareId: string): boolean | null =>
+      ('peerRegionShare' in catalog ? catalog.peerRegionShare?.(shareId) : undefined) ?? null,
     readRelaySettings() {
       if (!current()) return null;
       const { agentNetEnabled, agentNetOnlyEncrypted, agentNetChangedBy, agentNetRemoved } = settings.readDeviceLinkSettings();

@@ -191,7 +191,13 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
 
-vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mocks.readSessionInboxFacts }));
+vi.mock('../../localDb/sessionInboxFacts.js', () => ({
+  readSessionInboxFacts: mocks.readSessionInboxFacts,
+  readSessionInboxFactsBatch: async (ids: readonly string[]) => new Map(
+    (await Promise.all(ids.map(async (id) => [id, await mocks.readSessionInboxFacts(id)] as const)))
+      .flatMap(([id, facts]) => (facts ? [[id, facts] as const] : [])),
+  ),
+}));
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,

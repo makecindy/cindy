@@ -17,6 +17,7 @@ import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-i
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import * as subscriptions from '../subscriptions';
 import { setSharedTaskDispatchHost } from '../sharedTaskDispatch';
+import { rememberSharedTaskWatchScope } from '../sharedTaskPathScope';
 import type { SharedTaskHost } from '../sharedTaskHost';
 
 const guestA = sharedTaskGuestPeer('sharedTask-a', 'member-a', 'device-a');
@@ -572,7 +573,16 @@ describe('shared task workdir watch', () => {
     const event = { workdir: '/host/task-a', type: 'add', relPath: 'a.ts' };
     __testing.forwardPush('maker:file-browser:event', event);
     await vi.advanceTimersByTimeAsync(300);
+    expect(transport.sendPush.mock.calls.map((call) => call[0])).toEqual(['own-task']);
+    transport.sendPush.mockClear();
+    rememberSharedTaskWatchScope('task-a', '/host/task-a', { accepts: (relPath: string) => relPath === 'a.ts' } as never);
+    __testing.forwardPush('maker:file-browser:event', event);
+    await vi.advanceTimersByTimeAsync(300);
     expect(transport.sendPush.mock.calls.map((call) => call[0]).sort()).toEqual([guestA, 'own-task'].sort());
+    transport.sendPush.mockClear();
+    __testing.forwardPush('maker:file-browser:event', { ...event, relPath: 'kept.ts' });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(transport.sendPush.mock.calls.map((call) => call[0])).toEqual(['own-task']);
     transport.sendPush.mockClear();
     grants.delete(guestA);
     __testing.forwardPush('maker:file-browser:event', event);

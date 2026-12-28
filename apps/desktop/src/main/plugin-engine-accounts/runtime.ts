@@ -13,7 +13,7 @@ import {
 } from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
-import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { GHOST_HARNESS_MODELS_MAX, parseGhostHarnessUsage, routableHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -368,7 +368,7 @@ function engineCapabilitySignature(engine: PluginHarness | undefined): string {
   const accounts = engine?.accounts
     ? engine.accounts.methods.map(method => `${method.id}:${method.kind}`).join(',')
     : 'none';
-  return `${engine?.availability.state ?? 'missing'}|${engine?.availability.version ?? ''}|${engine?.reportsUsage ? '1' : '0'}|${accounts}|${engine?.remoteWorkspace ? '1' : '0'}${engine?.guestWorkspace ? '1' : '0'}${engine?.hostToolsOnly ? '1' : '0'}`;
+  return `${engine?.availability?.state ?? 'missing'}|${engine?.availability?.version ?? ''}|${engine?.reportsUsage ? '1' : '0'}|${accounts}|${engine?.remoteWorkspace ? '1' : '0'}${engine?.guestWorkspace ? '1' : '0'}${engine?.hostToolsOnly ? '1' : '0'}`;
 }
 
 function syncEngineGeneration(state: RuntimeState, engineKey: string): number {
@@ -1077,6 +1077,11 @@ export async function checkLocalPluginEngineCandidateAvailable(
   return (await probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options)).available;
 }
 
+export function pluginEngineAccountOffered(providerId: string, accountId: string): boolean {
+  const ref = parsePluginEngineProviderId(providerId);
+  return !!ref && providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix).some(account => account.id === accountId);
+}
+
 export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
@@ -1678,7 +1683,7 @@ async function readUsage(
     });
     if (!failed && persistKey && canWrite() && statusFreshAtEnd && !blocksUsage(snapshotAtEnd)
       && isStatusAdmissibleForUsage(ref.engineKey, accountId, snapshotAtEnd)) {
-      void writePersistedUsageSnapshot(persistKey, usage, {
+      void writePersistedUsageSnapshot(persistKey, routableHarnessUsage(usage) ?? null, {
         isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()
           && matchesEngineGeneration(state, ref.engineKey, engineGenAtStart)
           && (state.usageEpoch.get(key) ?? 0) === epochAtStart
@@ -1721,7 +1726,8 @@ export function pluginUsageState(
   now: number,
   engineKey?: string,
 ) {
-  const allWindows = (engineKey ? modelQuotaUsage(usage, model, engineKey) : usage)?.windows ?? [];
+  const routable = routableHarnessUsage(usage);
+  const allWindows = (engineKey ? modelQuotaUsage(routable, model, engineKey) : routable)?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
   const windows = allWindows.filter(window => !window.models
     || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
@@ -1733,6 +1739,8 @@ export function pluginUsageState(
     windowMs: window.windowMinutes! * 60_000,
   }));
   const schedule = timed.length ? quotaWindowsScheduleState(timed, now) : null;
+  const lefts = live.map(window => Math.max(0, window.remainingPercent)).filter(Number.isFinite);
+  const minWindowLeft = lefts.length ? Math.min(...lefts) : undefined;
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every(window => window.resetsAt !== undefined)
@@ -1740,6 +1748,7 @@ export function pluginUsageState(
     urgency: schedule?.urgency ?? null,
     fiveHourTight: schedule?.fiveHourTight ?? false,
     fiveHourLeft: schedule?.fiveHourLeft ?? null,
+    ...(minWindowLeft !== undefined ? { minWindowLeft } : {}),
     headroom: schedule?.headroom ?? null,
   };
 }
@@ -1751,7 +1760,7 @@ function sharedGeminiCoolingScopes(
   resetAt: number | null,
   now: number,
 ): string[] {
-  if (!scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
+  if (usage?.windowsTruncated || !scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
     || !isAntigravityProviderId(pluginEngineProviderId(engineKey))) return [];
   const model = scope.slice('model:'.length);
   const matches = usage?.windows?.filter(window => window.resetsAt === resetAt && window.models?.includes(model));
@@ -1819,6 +1828,7 @@ function reconcileCoolingWithUsage(
   now: number,
   canWrite: () => boolean = ALWAYS_WRITABLE,
 ): void {
+  if (usage.windowsTruncated) return;
   const key = accountKey(engineKey, accountId);
   const scopes = currentCooling(state.cooling.get(key), now);
   const entries = Object.entries(scopes);
@@ -2111,6 +2121,7 @@ interface AcquireOptions {
   stayOnProvider?: boolean;
   routedAccountId?: string;
   exclude?: ReadonlySet<string>;
+  reservePercent?: number;
   dryRun?: boolean;
   canWrite?: () => boolean;
 }
@@ -2122,6 +2133,7 @@ interface SelectionMember extends SchedulableMember {
   eligibleBeforeModel: boolean;
   modelSupported: boolean;
   limited: boolean;
+  belowReserve: boolean;
   rejection: PluginPoolRejection | null;
   retryAt: number | null;
 }
@@ -2192,11 +2204,13 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
+  const reservePercent = options.reservePercent ?? 0;
+  const canReserveRebind = options.resuming === false && !!binding && !routedAccountId && reservePercent > 0;
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
 
-  const reads = (pinnedTarget ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
+  const reads = (pinnedTarget && !canReserveRebind ? [pinnedTarget] : providerAccounts(pool, selectionSuffix)
     .filter(account => !account.paused).map(account => account.id));
   const canWrite = options.canWrite ?? ALWAYS_WRITABLE;
   const pending = new Set<Promise<unknown>>();
@@ -2233,7 +2247,14 @@ export async function acquirePluginEngineAccount(
     const pendingKey = keys.map(key => `${engineKey}|${key}`).find(key => state.pendingStarts.has(key));
     const reserved = pendingKey ? state.pendingStarts.get(pendingKey) : undefined;
     const now = Date.now();
-    const exclude = rebind && binding
+    const boundUsage = canReserveRebind && !rebind && binding
+      ? pluginUsageState(state.usage.get(accountKey(engineKey, binding.accountId))?.usage, model, now, engineKey)
+      : undefined;
+    const reserveRebind = Boolean(boundUsage && (boundUsage.limited
+      || (boundUsage.minWindowLeft != null && boundUsage.minWindowLeft <= reservePercent)));
+    const effectiveRebind = rebind || reserveRebind;
+    const effectivePinnedTarget = reserveRebind ? undefined : pinnedTarget;
+    const exclude = effectiveRebind && binding
       ? new Set([...(options.exclude ?? []), binding.accountId]) : options.exclude;
     const distinctActiveAccounts = new Set(group.filter(account => !account.paused).map(account => {
       const snap = state.status.get(accountKey(engineKey, account.id));
@@ -2245,13 +2266,15 @@ export async function acquirePluginEngineAccount(
       const snapshot = state.status.get(key);
       const usage = pluginUsageState(state.usage.get(key)?.usage, model, now, engineKey);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
-      const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
+      const cooling = !effectivePinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const identityConflict = options.stayOnProvider === true && hasConfirmedIdentityConflict(snapshot, account, engineKey);
       const unverifiedStatus = options.stayOnProvider === true
         && hasVerifiableConfirmedIdentity(account)
         && (!snapshot || snapshot.failed);
       const admissible = admissibleFor(snapshot, account, engineKey) && !identityConflict && !unverifiedStatus;
-      const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
+      const belowReserve = reservePercent > 0 && (usage.limited
+        || (usage.minWindowLeft != null && usage.minWindowLeft <= reservePercent));
+      const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !belowReserve && !cooling;
       const modelSupported = offersModel(snapshot, model);
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
@@ -2280,6 +2303,7 @@ export async function acquirePluginEngineAccount(
         retryAt,
         ...(snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint ? { fingerprint: snapshot.status.fingerprint } : {}),
         limited: usage.limited,
+        belowReserve,
         usable: eligibleBeforeModel && modelSupported,
         paused: account.paused,
         running: state.running.get(key)?.size ?? 0,
@@ -2288,6 +2312,7 @@ export async function acquirePluginEngineAccount(
         urgency: usage.urgency,
         fiveHourTight: usage.fiveHourTight,
         fiveHourLeft: usage.fiveHourLeft,
+        ...(usage.minWindowLeft !== undefined ? { minWindowLeft: usage.minWindowLeft } : {}),
         headroom: usage.headroom,
       };
     });
@@ -2304,15 +2329,15 @@ export async function acquirePluginEngineAccount(
       if (!member.paused) primary.limit = Math.min(primary.limit, member.limit);
     }
     const strategy = providerStrategy(latest, selectionSuffix);
-    const picked = pinnedTarget === undefined ? pickRouteMember(members, strategy, {
+    const picked = effectivePinnedTarget === undefined ? pickRouteMember(members, strategy, {
       exclude, lastPicked: state.lastPicked.get(selectionProvider),
       weightCounters: state.weightCounters.get(selectionProvider),
     }) : null;
     weightStep = picked?.weightStep;
-    let choice = pinnedTarget ?? picked?.key ?? null;
+    let choice = effectivePinnedTarget ?? picked?.key ?? null;
     if (!choice && pending.size) return null;
-    let pinned = pinnedTarget !== undefined;
-    if (!choice && rebind && binding && boundConfig && !boundConfig.paused) {
+    let pinned = effectivePinnedTarget !== undefined;
+    if (!choice && rebind && !reserveRebind && binding && boundConfig && !boundConfig.paused) {
       choice = binding.accountId;
       pinned = true;
     }
@@ -2323,6 +2348,9 @@ export async function acquirePluginEngineAccount(
     if (!choice || !member) {
       if (!pinned) {
         const candidates = members.filter(entry => !entry.paused && !exclude?.has(entry.id));
+        if (reserveRebind || candidates.some(entry => entry.belowReserve)) {
+          throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+        }
         const displayed = new Set(displayedPluginEngineAccounts(state, engineKey, group, selectionSuffix).map(account => account.id));
         const visible = candidates.filter(entry => displayed.has(entry.id));
         throw unpinnedSelectionError(visible.some(entry => entry.rejection !== 'quota') ? visible : candidates, now);
@@ -2348,6 +2376,9 @@ export async function acquirePluginEngineAccount(
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if (options.stayOnProvider && (isKnownNeedsVerification(member.snapshot) || (member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (member.belowReserve) {
+        throw new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}');
+      }
       if (options.stayOnProvider && member.limited) {
         const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now, engineKey);
         throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
@@ -2633,11 +2664,35 @@ export async function canSwitchPluginEngineAccount(
   }
 }
 
+export async function readBoundPluginEngineBelowReserve(
+  providerId: string,
+  sessionId: string,
+  model: string | undefined,
+  reservePercent: number,
+  nativeSessionId?: string | null,
+): Promise<boolean | undefined> {
+  if (reservePercent <= 0) return false;
+  const ref = parsePluginEngineProviderId(providerId);
+  if (!ref || ref.hostProviderId) return undefined;
+  const state = currentRuntime();
+  assertOwner(state);
+  const accountId = pluginEngineHasAccountPool(ref.engineKey)
+    ? (readPluginEngineTaskAccount(ref.engineKey, sessionId, nativeSessionId ?? undefined)?.accountId
+      ?? (ref.suffix === null && nativeSessionId ? 'default' : undefined))
+    : (ref.suffix === null ? 'default' : undefined);
+  if (!accountId) return undefined;
+  await readUsage(state, ref, accountId).catch(() => undefined);
+  assertOwner(state);
+  const usage = pluginUsageState(state.usage.get(accountKey(ref.engineKey, accountId))?.usage, model, Date.now(), ref.engineKey);
+  return usage.limited || (usage.minWindowLeft != null ? usage.minWindowLeft <= reservePercent : undefined);
+}
+
 export async function canSwitchHostedPluginEngineAccount(
   providerId: string,
   sessionId: string,
   model: string | undefined,
   nativeSessionId?: string,
+  reservePercent?: number,
 ): Promise<boolean> {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || ref.hostProviderId !== undefined || !pluginEngineHasAccountPool(ref.engineKey)) return false;
@@ -2658,6 +2713,7 @@ export async function canSwitchHostedPluginEngineAccount(
       dryRun: true,
       stayOnProvider: true,
       exclude: new Set([binding.accountId]),
+      ...(reservePercent ? { reservePercent } : {}),
     });
     return true;
   } catch {

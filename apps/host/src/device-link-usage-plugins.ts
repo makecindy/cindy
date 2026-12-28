@@ -174,6 +174,7 @@ export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteAccessAllowed?(providerId: string): boolean;
   withProviderAccessLock?<T>(providerId: string, work: () => Promise<T>): Promise<T>;
   revokePluginEngineRemoteAccess?(providerId: string): Promise<void>;
+  runPluginEngineAccountCommand?: typeof runPluginEngineAccountCommand;
 }
 
 export interface HostModelCatalogPorts {
@@ -370,7 +371,7 @@ function mapSubscriptionError(error: unknown, action: string, providerId: string
     throwIpcError('SUBSCRIPTION_CODEX_PROVIDER_AUTH', 'The active Codex provider does not expose a ChatGPT account');
   }
   if (reason === 'account_mismatch') {
-    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected Claude account');
+    throwIpcError('SUBSCRIPTION_CLAUDE_ACCOUNT_MISMATCH', 'Sign in again with the selected account');
   }
   if (reason === 'account_signed_in_elsewhere') {
     throwIpcError(
@@ -910,6 +911,43 @@ export async function readDefaultSubscriptionPoolUsage(
   };
 }
 
+export async function readHostBoundSubscriptionBelowReserve(
+  providerId: string,
+  sessionId: string,
+  model: string,
+  reservePercent: number,
+  nativeSessionId?: string | null,
+): Promise<boolean | undefined> {
+  if (reservePercent <= 0) return false;
+  const ref = resolveSubscriptionPoolProvider(providerId);
+  if (!ref) return undefined;
+  if (ref.apiKey) return false;
+  const pool = readPool(ref.kind) ?? defaultPool();
+  if (pool.disconnected && ref.providerId === ref.kind) return undefined;
+  const binding = [
+    sessionId ? `task:${sessionId}` : '',
+    nativeSessionId ? `native:${nativeSessionId}` : '',
+  ]
+    .filter(Boolean)
+    .map(key => readAccountBinding(key, ref.kind))
+    .find(Boolean);
+  const routeAccountId = ref.providerId !== ref.kind ? pinnedOwnAccount(ref) : undefined;
+  const accountId = binding?.accountId ?? routeAccountId ?? 'default';
+  if (ref.kind === 'openai' && apiKeyPoolMember(accountId)) return false;
+  const member = pool.accounts.find(account => account.id === accountId);
+  if (!member) return undefined;
+  const entries = await readPoolMemberUsageEntries(ref.kind, [member]);
+  const entry = entries[0];
+  if (!entry) return undefined;
+  const now = Date.now();
+  const usage = ref.kind === 'openai'
+    ? providerGroupMemberUsageState({ codexUsage: entry.codexUsage }, model.replace(/^chatgpt\//, ''), now, 'codex')
+    : providerGroupMemberUsageState({ claudeUsage: providerGroupUsageSnapshot(entry.claudeUsage, now) }, model, now, 'claude-code');
+  const limited = usage.limited || ('quotaSpent' in usage && usage.quotaSpent === true);
+  if (limited) return true;
+  return usage.minWindowLeft != null ? usage.minWindowLeft <= reservePercent : undefined;
+}
+
 async function readSingleAccountProjectedUsage(
   provider: SubscriptionProvider,
   accountId: string,
@@ -1154,9 +1192,10 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
+        const executePluginCommand = subPorts?.runPluginEngineAccountCommand ?? runPluginEngineAccountCommand;
         const canWrite = captureCanWrite();
-        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command, { canWrite }));
-        const result = await runPluginEngineAccountCommand(command, {
+        if (readOnly) return await readRemoteSubscription(() => executePluginCommand(command, { canWrite }));
+        const result = await executePluginCommand(command, {
           canWrite,
           onSeparateProviderRetired: async (providerId, assertStillOwner) => {
             assertCurrent();

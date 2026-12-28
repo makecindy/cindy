@@ -7,6 +7,7 @@ import {
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
+  type ManualCompactReading,
   type NativeSubscriptionAccount,
   type StartSessionOptions,
 } from '@cindy/maker-core';
@@ -14,7 +15,8 @@ import {
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE, PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
-import { readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
+import { resolveDesktopHostedReservePercent } from '../device-link/providerShareReserveRuntime.js';
+import { readModelGroupReserveForDispatch, readModelGroupRoutedAccount } from '../model-groups/sessionBindings.js';
 import { parsePluginEngineProviderId } from './ids.js';
 import { readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } from './store.js';
 import {
@@ -23,6 +25,7 @@ import {
   isPluginEngineDefaultAccountOnBase,
   pluginEngineHasAccountPool,
   pluginEnginePublishesModel,
+  readBoundPluginEngineBelowReserve,
   refreshPluginEngineAccountForSend,
   type PluginEngineAccountLease,
 } from './runtime.js';
@@ -241,7 +244,11 @@ function wrapHandle(
           }
         };
       if (property === 'compactSession' && target.compactSession)
-        return async (instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+        return async (
+          instructions?: string,
+          beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void },
+          reading?: ManualCompactReading,
+        ) => {
           assertOpenAndDispatchable();
           const callerAssert = beforeDispatch?.assertCurrent;
           const assertCurrent = () => {
@@ -255,7 +262,7 @@ function wrapHandle(
             lease.prepareQuotaDispatch();
           }, { assertCurrent });
           try {
-            return await target.compactSession!(instructions, guardedBefore);
+            return await target.compactSession!(instructions, guardedBefore, reading);
           } catch (error) {
             guard.consumeError(error);
             throw error;
@@ -368,7 +375,11 @@ function wrapHostedUnpooledHandle(
         }
       }
       if (property === 'compactSession' && target.compactSession) {
-        return async (instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }) => {
+        return async (
+          instructions?: string,
+          beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void },
+          reading?: ManualCompactReading,
+        ) => {
           assertOpenAndDispatchable();
           const callerAssert = beforeDispatch?.assertCurrent;
           const assertCurrent = () => {
@@ -380,7 +391,7 @@ function wrapHostedUnpooledHandle(
             await beforeDispatch?.();
             assertCurrent();
           }, { assertCurrent });
-          return target.compactSession!(instructions, guardedBefore);
+          return target.compactSession!(instructions, guardedBefore, reading);
         };
       }
       if (typeof property === 'string' && GUARDED_DISPATCH_METHODS.has(property)) {
@@ -481,11 +492,34 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             ? await readModelGroupRoutedAccount(options.sessionId, ref.providerId) : undefined;
           if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
             throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+          const reservePercent = options.deviceHosted
+            ? resolveDesktopHostedReservePercent({
+                providerId: ref.providerId,
+                controllerReserve: options.subscriptionReservePercent,
+                guest: Boolean(options.deviceHosted.guest),
+              })
+            : options.sessionId && options.model
+              ? await readModelGroupReserveForDispatch(options.sessionId, ref.providerId, options.model)
+              : undefined;
+          if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+            throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
           const pooled = pluginEngineHasAccountPool(ref.engineKey);
           const hosted = Boolean(options.deviceHosted);
           if (!pooled && !routedAccountId) {
             if (ref.suffix !== null) {
               throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable'));
+            }
+            if (reservePercent && reservePercent > 0) {
+              const below = await readBoundPluginEngineBelowReserve(
+                ref.providerId, options.sessionId ?? '', options.model, reservePercent, options.resumeSessionId,
+              ).catch(() => undefined);
+              if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending())
+                throw new AgentStartupStoppedError(new Error('Subscription account owner changed'));
+              if (below === true) {
+                throw new AgentStartupStoppedError(
+                  new Error('[MODEL_SELECTION_UNAVAILABLE] Route unavailable: {"name":"","reasons":["belowReserve"]}'),
+                );
+              }
             }
             return hosted ? startHostedUnpooledSession(target, options, ref, owner) : target.startSession(options);
           }
@@ -544,6 +578,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
               lease = await acquirePluginEngineAccount(ref.providerId, options.model, keys, {
                 resuming: !!options.resumeSessionId,
                 ...(hosted ? { stayOnProvider: true } : {}),
+                ...(reservePercent ? { reservePercent } : {}),
                 routedAccountId,
                 ...(tried.size ? { exclude: tried } : {}),
               });

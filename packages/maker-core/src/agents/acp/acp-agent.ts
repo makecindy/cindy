@@ -674,6 +674,7 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(opts.sessionId ? { cindySessionId: opts.sessionId } : {}),
           ...(opts.providerId !== undefined ? { providerId: opts.providerId } : {}),
+          ...(!reviewMode && !application ? { pluginId: harnessKey.slice(0, harnessKey.lastIndexOf(':')) } : {}),
           ...(hosted?.workingDir ? { deviceHostedWorkingDir: hosted.workingDir } : {}),
           ...(this.deps.reviewAutoPermissionAction
             ? { reviewAutoPermissionAction: this.deps.reviewAutoPermissionAction }

@@ -172,6 +172,16 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(rawText).not.toContain('accessToken');
   });
 
+  it('does not learn plugin capacity from a shortened report', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'plugin-shortened.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12, 0, 0);
+    const windows = [{ label: 'Gemini Models · Weekly', remainingPercent: 90, resetsAt: now + 86_400_000, windowMinutes: 10_080 }];
+    observePluginEngineCapacityQuota('antigravity:agy', 'shortened', { updatedAt: now, windows, windowsTruncated: true }, now, store);
+    expect(resolveObservedPluginCapacityPool('plugin:antigravity:agy:shortened', 'gemini-4-neon', now)).toBeUndefined();
+    observePluginEngineCapacityQuota('antigravity:agy', 'shortened', { updatedAt: now, windows }, now, store);
+    expect(resolveObservedPluginCapacityPool('plugin:antigravity:agy:shortened', 'gemini-4-neon', now)).toMatchObject({ poolKey: 'weekly' });
+  });
+
   it('tracks multi-pool plugin engine accounts (Gemini vs Claude & GPT) independently', () => {
     const store = new SubscriptionCapacityStore(
       () => path.join(tmpDir, 'plugin-pools.json'),
