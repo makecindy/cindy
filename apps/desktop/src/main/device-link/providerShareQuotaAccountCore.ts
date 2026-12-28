@@ -106,7 +106,7 @@ function pluginEngineQuotaAccount(
   usage: GhostHarnessUsage | null,
   now: number,
 ): ProviderShareQuotaAccount {
-  if (!usage) return empty('unavailable');
+  if (!usage || usage.windowsTruncated) return empty('unavailable');
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage.windows);
   const windows = (usage.windows ?? [])
     .filter(row => !hasResolvedModelScopes || row.models?.length !== 0)

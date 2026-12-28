@@ -139,4 +139,14 @@ describe('usageSnapshotPersistenceCore', () => {
     const loaded = await pluginPersistence.read('agy:default');
     expect(loaded?.value.windows?.[0]?.remainingPercent).toBe(84);
   });
+
+  it('saves only the balances of a shortened plugin report, so an older version cannot route on it', async () => {
+    const pluginPersistence = createPluginHarnessUsagePersistence();
+    const balances = [{ currency: 'USD', amount: '1.50' }];
+    await pluginPersistence.write('agy:shortened', {
+      updatedAt: 1_700_000_000_000, windows: [{ label: 'Weekly', remainingPercent: 0 }], windowsTruncated: true, balances,
+    }, () => true);
+    await flushPersistedUsageSnapshotsForTest();
+    expect((await pluginPersistence.read('agy:shortened'))?.value).toEqual({ updatedAt: 1_700_000_000_000, balances });
+  });
 });

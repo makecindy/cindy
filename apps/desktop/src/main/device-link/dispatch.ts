@@ -28,6 +28,8 @@ import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
 import type { executeTaskTags, TASK_TAG_CHANNEL } from '../localDb/ipc/taskTags.js';
 import { encodeMessageBodies, versionMessageBody } from './sessionMessageReuse.js';
 import type { TaskTagRequest } from '@cindy/maker-shared';
+import { routableHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, type SubscriptionAccountView } from '../../shared/subscriptionAccounts.js';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
@@ -1243,6 +1245,17 @@ function capScheduleSidebarIndexForTunnel(result: unknown): unknown {
   return pack(record.runs.slice(record.runs.length - keep));
 }
 
+function withoutShortenedPluginUsage(channel: string, result: unknown): unknown {
+  if (!messageRecord(result)) return result;
+  if (channel === PLUGIN_ENGINES_INVOKE.USAGE) return routableHarnessUsage(result as unknown as GhostHarnessUsage);
+  if (channel !== SUBSCRIPTION_ACCOUNTS_CHANNEL || !Array.isArray(result.accounts)) return result;
+  return {
+    ...result,
+    accounts: result.accounts.map((account: SubscriptionAccountView) => account?.usage?.plugin?.windowsTruncated
+      ? { ...account, usage: { ...account.usage, plugin: routableHarnessUsage(account.usage.plugin) } } : account),
+  };
+}
+
 function projectInvokeResultForTunnel(
   channel: string,
   result: unknown,
@@ -1251,7 +1264,7 @@ function projectInvokeResultForTunnel(
   sameAccountController = false,
   ignoreOwnerModelVisibility = false,
 ): unknown {
-  result = encodeModelSpeedPayload(channel, result);
+  result = withoutShortenedPluginUsage(channel, encodeModelSpeedPayload(channel, result));
   const options = args[0];
   if (channel === 'maker:list-active' && options && typeof options === 'object'
     && !Array.isArray(options) && 'summary' in options && options.summary === true
