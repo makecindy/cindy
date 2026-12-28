@@ -673,7 +673,17 @@
       "loadFailed": "Impossible de charger l'accès aux modèles. Rouvrez ces paramètres.",
       "saveFailed": "Impossible d'enregistrer l'accès aux modèles. Réessayez.",
       "needsUpdate": "Mettez à jour Cindy sur l'ordinateur du fournisseur pour gérer l'accès aux modèles.",
-      "followsPool": "Cette connexion a été fusionnée dans « {{pool}} » : ses modèles à distance suivent « {{pool}} ». Modifiez-les là-bas. Les limites des membres ci-dessous restent réglables ici."
+      "followsPool": "Cette connexion a été fusionnée dans « {{pool}} » : ses modèles à distance suivent « {{pool}} ». Modifiez-les là-bas. Les limites des membres ci-dessous restent réglables ici.",
+      "shareReserve": {
+        "title": "Réserve minimale de quota pour le partage et le distant",
+        "followRouting": "Suivre Routage intelligent",
+        "followRoutingValue": "Suivre Routage intelligent · {{percent}}%",
+        "hintFollowActive": "Suit par défaut Routage intelligent local (bloque immédiatement les appels distants et partagés à ≤ {{percent}}% restant, sans file d’attente ni nouvelle tentative). L’utilisation locale directe n’est pas affectée.",
+        "hintFollowOff": "Suit par défaut Routage intelligent local (actuellement 0% / désactivé ; entre 1 et 99%, bloque immédiatement au seuil sans mise en file). L’utilisation locale directe n’est pas affectée.",
+        "hintOff": "Réglé sur 0% (désactivé). Les appels distants et partagés ne sont pas bloqués et peuvent utiliser tout le quota.",
+        "hintCustom": "Bloque immédiatement les appels distants et partagés d’un compte à ≤ {{percent}}% restant (erreur immédiate sans file ni nouvelle tentative s’il n’y a aucune alternative). L’utilisation locale directe n’est pas affectée.",
+        "presetsAria": "Préréglages de réserve de quota partagée"
+      }
     },
     "entry": {
       "label": "Accès distant et partage",
@@ -1506,7 +1516,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "Reconnexion…",
     "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",
-    "lockScreenServiceRequired": "L’ordinateur Windows est verrouillé et « Contrôle de l’écran de verrouillage » n’est pas actif (une nouvelle autorisation est requise après une mise à jour ou un redémarrage de Cindy). Déverrouillez d’abord l’ordinateur, autorisez à nouveau « Contrôle de l’écran de verrouillage » dans Cindy sous « Paramètres → Connexion à distance → Bureau à distance », puis reconnectez-vous.",
+    "lockScreenServiceRequired": "Impossible de contrôler ce PC Windows pour le moment. Essayez de vous reconnecter. Si le PC est verrouillé, déverrouillez-le ou vérifiez sur ce PC l’autorisation « Contrôle de l’écran de verrouillage » dans Cindy, sous Paramètres → Connexion à distance → Bureau à distance.",
     "connectionBusy": "Un autre appareil est connecté à ce bureau à distance. Quittez le bureau à distance sur cet appareil, puis réessayez de vous connecter.",
     "takeoverConnection": "Prendre la main",
     "connectionBusyTakeover": "Un autre appareil est connecté à ce bureau. Prendre la main déconnectera cet appareil.",
@@ -2770,6 +2780,11 @@
       "deviceUnavailable": "Indisponible"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Rapports des Workers",
+        "preview": "Aperçu",
+        "oneLine": "Une ligne"
+      },
       "userBubble": {
         "title": "Couleur de mes bulles",
         "presets": "Couleur",
@@ -6674,7 +6689,7 @@
       },
       "tidy": {
         "label": "Nettoyage mémoire et skills",
-        "description": "Déduplique et compacte périodiquement en arrière-plan la mémoire et les skills de vos amis. Ne s’exécute que s’il y a assez d’activité récente, ne coûte rien sans changement et ne laisse aucune tâche résiduelle.",
+        "description": "Quand l’activité est suffisante, un modèle nettoie en arrière-plan la mémoire et les skills de vos amis. Avec un modèle cloud, le contenu de conversations récentes peut être transmis au fournisseur. Même sans modification, le nettoyage peut consommer du quota ou entraîner des frais.",
         "cadenceLabel": "Fréquence de nettoyage",
         "cadences": {
           "weekly": "Hebdomadaire",
@@ -6687,7 +6702,7 @@
         "toast": {
           "cadenceSaved": "Fréquence de nettoyage mise à jour",
           "cadenceFailed": "Échec de la mise à jour de la fréquence",
-          "updated": "Nettoyage terminé ({{count}} mis à jour)",
+          "updated": "Nettoyage terminé ({{count}} pris en compte)",
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
@@ -8096,7 +8111,7 @@
         },
         "form": {
           "workspacesCardTitle": "Projets et modèles",
-          "workspacesCardDescription": "Partagé par tous les bots officiels. Les projets viennent de la barre latérale : créez-les, renommez-les ou retirez-les là-bas. Les modifications faites avec /model dans une conversation apparaissent aussi ici.",
+          "workspacesCardDescription": "Partagé par tous les bots officiels. Les projets viennent de la barre latérale : créez-les ou renommez-les là-bas. En retirer un ici ne change rien à la barre latérale. Les modifications faites avec /model dans une conversation apparaissent aussi ici.",
           "workspacesBoundCount_one": "{{count}} projet",
           "workspacesBoundCount_other": "{{count}} projets",
           "aliasPlaceholder": "Alias, par ex. my-server",
@@ -8110,7 +8125,27 @@
           "sharedSettingsPointer": "Les projets, modèles et autorisations sont partagés par tous les bots officiels.",
           "sharedSettingsPointerAction": "Ouvrir les réglages",
           "workspacesBoundCount_many": "{{count}} projets",
-          "workspacesCardDescriptionWithPlugins": "Partagé par tous les bots officiels et les plugins de messagerie. Les projets viennent de la barre latérale : créez-les, renommez-les ou retirez-les là-bas. Les modifications faites avec /model dans une conversation apparaissent aussi ici. Les modèles et autorisations modifiés pour une seule conversation dans un plugin ne sont pas concernés."
+          "workspacesCardDescriptionWithPlugins": "Partagé par tous les bots officiels et les plugins de messagerie. Les projets viennent de la barre latérale : créez-les ou renommez-les là-bas. En retirer un ici ne change rien à la barre latérale. Les modifications faites avec /model dans une conversation apparaissent aussi ici. Les modèles et autorisations modifiés pour une seule conversation dans un plugin ne sont pas concernés."
+        },
+        "removeProject": {
+          "confirm": "Retirer",
+          "cancel": "Annuler",
+          "aria": "Retirer {{name}} de la messagerie",
+          "title": "Retirer « {{name}} » de la messagerie ?",
+          "description": "Vous ne pourrez plus le choisir pour de nouvelles tâches dans les applications de messagerie. Ses fichiers, ses tâches et le projet de la barre latérale sont conservés, et vous pouvez le rajouter à tout moment.",
+          "descriptionBuddy": "Vous ne pourrez plus le choisir pour de nouvelles tâches dans les applications de messagerie. Les tâches et automatisations de l’ami continuent de fonctionner, ses fichiers sont conservés, et vous pouvez le rajouter à tout moment.",
+          "effectDefault": "C’est le projet par défaut. Une fois retiré, « {{chat}} » devient le choix par défaut.",
+          "effectChosen": "Sélectionné dans : {{places}}. Les nouvelles tâches ne l’utiliseront plus tant que vous ne l’aurez pas rajouté.",
+          "effectChosenMore": "Sélectionné dans : {{places}} et {{count}} autres. Les nouvelles tâches ne l’utiliseront plus tant que vous ne l’aurez pas rajouté.",
+          "effectTasks_one": "{{count}} tâche de bot officiel se trouve dans ce projet. Elle est conservée, mais les nouveaux messages ne la poursuivront pas.",
+          "effectTasks_other": "{{count}} tâches de bots officiels se trouvent dans ce projet. Elles sont conservées, mais les nouveaux messages ne les poursuivront pas.",
+          "effectTasks_many": "{{count}} tâches de bots officiels se trouvent dans ce projet. Elles sont conservées, mais les nouveaux messages ne les poursuivront pas.",
+          "effectChats": "Les conversations qui l’ont choisi dans un bot officiel ou un plugin de messagerie devront choisir un autre projet.",
+          "ownBot": "votre bot {{app}}",
+          "unnamedChat": "Conversation sans nom",
+          "removedTitle": "Projets retirés",
+          "restore": "Rajouter",
+          "restoreAria": "Rajouter {{name}}"
         },
         "binding": {
           "copyLink": "Copier le lien",
@@ -8129,7 +8164,8 @@
           "saveFailed": "Échec de l'enregistrement",
           "toggleFailed": "Échec du changement d'état",
           "actionFailed": "Échec de l'opération",
-          "addProjectFailed": "Échec de l'ajout du projet"
+          "addProjectFailed": "Échec de l'ajout du projet",
+          "removeProjectFailed": "Impossible de retirer le projet"
         },
         "loginRequired": "Connectez-vous d'abord à votre compte {{appName}} ; la connexion reprend automatiquement après la connexion au compte.",
         "standbyHint": "Une autre instance de Cindy sur cet ordinateur utilise la connexion Slack. Fermez-la, puis réactivez cet interrupteur pour prendre le relais.",
@@ -15468,6 +15504,7 @@
       "hideFailed": "Impossible de masquer ou d’afficher l’ami.",
       "moreActions": "Plus d'actions pour {{name}}",
       "viewIcons": "Avatars",
+      "viewCompact": "Liste compacte",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",
@@ -15593,6 +15630,7 @@
       "keepMine": "Conserver les miennes",
       "saveFailed": "Non enregistré",
       "unsavedTitle": "Modifications non enregistrées",
+      "draftRestored": "Modifications non enregistrées restaurées",
       "unsavedDescription": "Quitter supprimera ces modifications de la mémoire.",
       "discard": "Abandonner",
       "continueEditing": "Continuer l'édition"
@@ -15861,6 +15899,7 @@
       "mention": {
         "all": "Tout le monde",
         "allHint": "Personnes uniquement",
+        "peopleOnlyNotice": "@Tout le monde avertit uniquement les personnes. Utilisez @Tous les amis pour réveiller tous les amis.",
         "label": "Mentionner un ami",
         "allBots": "Tous les amis",
         "groupBuddyTag": "Ami du groupe",
@@ -16991,6 +17030,7 @@
       "permissionDenied": "Autorisation manquante pour lire ou enregistrer cet élément. Corrigez les autorisations, puis réessayez.",
       "setupDeferred": "Poursuivez la connexion et la vérification dans la conversation avec l’ami.",
       "automationInvalid": "Impossible de convertir la définition de l'automatisation ; elle n'a pas été créée.",
+      "backgroundServiceUnsupported": "Pas encore disponible en mode service d’arrière-plan : import d’amis depuis d’autres apps",
       "itemFailed": "Cet élément n'est pas terminé. Réessayez ou consultez les détails de l'import.",
       "chatPartial": "Votre ami est créé, mais une partie du contenu n'a pas été entièrement enregistrée. Les éléments ci-dessous nécessitent encore votre attention ; le reste du contenu et la conversation restent disponibles.",
       "imBotOwnerMissing": "Aucun ID d'utilisateur propriétaire n'a été trouvé. Terminez la connexion de ce bot sur la page Plateformes de messagerie de l’ami.",
@@ -20218,7 +20258,7 @@
       "setAsDefault": "Définir par défaut",
       "isolateOnDemand": "À la demande",
       "isolateNow": "Immédiatement",
-      "onDemandHint": "Commencez à discuter. Un espace distinct sera créé dès que la tâche nécessitera le projet.",
+      "onDemandHint": "Démarrez en lecture seule. Les modifications, compilations, tests, certaines requêtes et les actions sur le bureau peuvent nécessiter un espace de travail.",
       "immediateHint": "Un espace distinct sera préparé avant le début de la tâche.",
       "slowProjectHint": "Ce projet prend du temps à préparer. Privilégiez la création à la demande.",
       "globalDefault": "Réglage par défaut",
@@ -20756,6 +20796,7 @@
       "targetModelLabel": "Modèle cible : {{model}}",
       "companionModelRequired": "Choisissez un modèle disponible pour cette conversation ou configurez celui de votre ami dans Réglages → Fournisseurs de modèles → Routage intelligent sur son ordinateur principal, puis réessayez le message initial.",
       "companionDefaultModelHint": "{{message}} Si vous venez de changer le modèle par défaut des amis, vous pouvez rétablir le précédent dans Fournisseurs → Routage intelligent. Si le changement échoue toujours, ouvrez les réglages des amis et choisissez « Redémarrer l’ami » pour reconstruire le contexte (l’historique des conversations et les messages en attente sont conservés, et la sélection de modèle en attente qui a échoué est effacée) ; choisissez ensuite un modèle disponible ou avec une fenêtre de contexte plus petite, puis renvoyez votre message.",
+      "codexCompactProxyLimit": "La demande de compression de Codex ({{observed}} octets) dépasse la limite du proxy local ({{limit}} octets). À la reprise, Cindy reconstruira le contexte à partir de l’historique enregistré.",
       "companionRequestTooLarge": "Cette conversation avec votre ami a dépassé la limite de taille du proxy local. Compactez-la ou reconstruisez-la pour conserver la progression texte et la file d’attente.",
       "requestStillTooLarge": "La requête dépasse encore la limite de taille après compactage ou reconstruction. Rien n’a été renvoyé ; raccourcissez le message ou retirez les pièces jointes volumineuses.",
       "compactAndRecoverCompanion": "Compacter et reprendre",
@@ -20783,6 +20824,9 @@
       "byokModelRelayRevoked": "L’autorisation d’utiliser les modèles BYOK de l’entreprise n’est plus valide. Vérifiez que vous y avez toujours accès, puis réessayez.",
       "byokPluginBindingRemoved": "Votre administrateur a désactivé ce moteur de plugin pour ce modèle. Choisissez un autre modèle pour continuer.",
       "acpModelNotOffered": "Au démarrage, le moteur du plugin ne proposait pas le modèle sélectionné.",
+      "targetModelWindowUnverified": "Impossible de vérifier la fenêtre de contexte du modèle cible. Choisissez le modèle précédent ou un modèle dont la fenêtre a été vérifiée, puis réessayez l’envoi.",
+      "remoteModelCatalogStale": "Le catalogue de modèles distant est obsolète. Choisissez le modèle précédent ou attendez la mise à jour du catalogue, puis réessayez l’envoi.",
+      "remoteModelCatalogUnchecked": "Impossible de consulter le catalogue de modèles distant. Choisissez le modèle précédent ou un modèle dont la fenêtre de contexte a été vérifiée, puis réessayez l’envoi.",
       "piModelUnavailable": "Le modèle sélectionné ne figure pas actuellement dans le catalogue de modèles de Pi. Choisissez un autre modèle, puis réessayez.",
       "modelToolsUnsupported": "Ce modèle ne peut pas appeler d’outils. Choisissez un modèle qui prend en charge les appels d’outils, puis réessayez.",
       "turnPolicyUnsupported": "Ce moteur ne peut pas confirmer les autorisations pour chaque message de ce chat. Choisissez un autre moteur, comme Codex, puis renvoyez le message dans le chat d’origine.",
@@ -21020,7 +21064,7 @@
       "enablePlugin": "Activer le plugin",
       "dismissTitle": "Fermer l'avis d'échec passé"
     },
-    "worktreeCheckoutPending": "Extraction en attente. La branche réservée {{branch}} sera créée lors de l’extraction de l’espace de travail de la tâche. D’ici là, les appels aux extensions et les accès externes sont limités. L’absence d’un outil dans cet état ne permet pas de diagnostiquer l’installation, les autorisations ou l’état de la passerelle.",
+    "worktreeCheckoutPending": "L’espace {{workspace}} est en attente d’extraction. La branche {{branch}} sera créée à l’extraction. L’instantané en lecture seule limite les appels aux extensions et les accès externes et bloque les actions sur le bureau. Demandez à Cindy d’extraire l’espace et de poursuivre ici. L’absence d’un outil ne permet pas de vérifier l’installation de l’extension, ses autorisations ou l’état de la passerelle.",
     "worktreeRestoreBanner": {
       "text": "Le worktree « {{name}} » de cette tâche a été nettoyé (répertoire manquant).",
       "textAutoRestoreFailed": "Le worktree « {{name}} » n'a pas pu être restauré automatiquement à l'envoi du message : {{message}}.",
@@ -25607,6 +25651,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "Envoyez vos retours à l’équipe de {{appName}}. L’Agent vous aide à préciser les détails et ne crée une issue sur GitHub qu’après votre confirmation. Utilisation : /issue [description initiale]",
     "buddyNewHint": "Dans les réglages de l’ami, choisis « {{restart}} » pour reconstruire le contexte de travail tout en conservant l’historique des messages. Pour une discussion à part, choisis « {{startTopic}} » dans les actions d’un message.",
     "viewSkillDetails": "Voir les détails du skill",
     "projectSkillNotLoaded": "Cette tâche Pi n'a pas chargé ce skill de projet. Les nouvelles tâches tenteront de le charger automatiquement.",
@@ -26426,6 +26471,8 @@
       "remotePiSelectionInvalidOnDevice": "La version de Pi sélectionnée est indisponible sur {{deviceName}}. Rétablissez une version de Pi fonctionnelle sur cet ordinateur. Dans l’application de bureau, utilisez Paramètres → À propos → Gérer la version de Pi. Redémarrez {{appName}}, puis réessayez. Pour un ordinateur dans le cloud, ouvrez sa carte de gestion des versions de Pi.",
       "remoteCapabilityUnavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
       "scheduleRemoteAgentLocationUnsupported": "Cet appareil ne peut pas encore exécuter l’Agent d’une tâche planifiée sur un autre appareil.",
+      "scheduleBoundModelOtherDevice": "Le modèle choisi pour cette automatisation se trouve sur un autre appareil que la tâche associée. Choisissez un modèle sur l’appareil de cette tâche",
+      "scheduleBoundModelPluginCompanion": "Cet ami utilise un moteur de plugin : ses automatisations ne peuvent utiliser que son propre modèle. Retirez le modèle choisi pour cette automatisation",
       "scheduleDesktopNotificationUnsupported": "Cet appareil ne prend pas encore en charge les notifications de bureau",
       "scheduleBoundModelSelectionUnsupported": "Cet appareil ne peut pas encore remplacer le modèle, le fournisseur ou les paramètres de raisonnement d’une tâche planifiée liée à une tâche existante.",
       "schedulePluginEngineUnsupported": "Cet appareil ne peut pas encore exécuter d’automatisations avec un moteur de plugin",
@@ -29034,6 +29081,7 @@
     "invalidCspDomain": "L’aperçu a été bloqué car la politique de sécurité du contenu de l’application contient un domaine invalide.",
     "pluginCspRejected": "La page a demandé un domaine non déclaré et a été bloquée.",
     "openOnPluginComputer": "Ouvrez cette page sur l’ordinateur qui exécute ce plugin.",
+    "remoteDeviceUnsupported": "L’ouverture ici n’est pas encore prise en charge.",
     "filesOnExecutionComputer": "Afficher le contenu du fichier sur l'ordinateur d'exécution",
     "awaitingApproval": "En attente de votre approbation",
     "pendingApprovals": "{{count}} demandes en attente d’approbation",

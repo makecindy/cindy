@@ -109,7 +109,7 @@ const REQUEST_BODY_TOO_LARGE_PROXY_REASONS = new Set([
   'attachment_recovery_unavailable',
 ]);
 
-function readRequestBodyError(body: string): { type?: string; reason?: string } | undefined {
+function readRequestBodyError(body: string): { type?: string; reason?: string; message?: unknown } | undefined {
   if (!body.startsWith('{')) return undefined;
   try {
     const envelope = JSON.parse(body);
@@ -117,6 +117,30 @@ function readRequestBodyError(body: string): { type?: string; reason?: string } 
   } catch {
     return undefined;
   }
+}
+
+export function codexCompactProxyLimit(message: string, compacting = false): { observed: string; limit: string } | undefined {
+  const text = message.trim();
+  const prefix = /^Error running remote compact task(?::|\r?\n)\s*/i;
+  if (!compacting && !prefix.test(text)) return;
+  const status = /^(?:unexpected status|HTTP)\s+413(?: Payload Too Large)?(?:\s*:\s*|\s+)/i.exec(text.replace(prefix, ''));
+  if (!status) return;
+  const body = stripCodexHttpDiagnosticTrailer(status.input.slice(status[0].length)).trim();
+  const error = readRequestBodyError(body);
+  const detail = error ? error.message : body;
+  if (typeof detail !== 'string') return;
+  if (detail === 'Request text exceeds the local 32 MiB request budget after image recovery.'
+    && (!error || (error.type === 'request_too_large' && error.reason == null))) {
+    const limit = String(32 * 1024 * 1024);
+    return { observed: `>${limit}`, limit };
+  }
+  if (error && (error.type !== 'proxy_error' || !REQUEST_BODY_TOO_LARGE_PROXY_REASONS.has(error.reason ?? ''))) return;
+  const match = /^request body too large:\s*(>?\d+) bytes exceeds proxy limit of (\d+) bytes$/i.exec(detail);
+  if (!match) return;
+  const bytes = Number(match[1].replace(/^>/, ''));
+  const limit = Number(match[2]);
+  if (!Number.isSafeInteger(bytes) || !Number.isSafeInteger(limit) || limit <= 0 || bytes < limit) return;
+  return { observed: match[1], limit: match[2] };
 }
 
 function isRequestBodyTooLargeEnvelope(body: string): boolean {

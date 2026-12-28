@@ -667,7 +667,17 @@
       "loadFailed": "모델 허용 범위를 불러오지 못했습니다. 설정을 다시 열어 주세요.",
       "saveFailed": "모델 허용 범위를 저장하지 못했습니다. 다시 시도해 주세요.",
       "needsUpdate": "모델 허용 범위를 관리하려면 제공자의 컴퓨터에서 Cindy를 업데이트해 주세요.",
-      "followsPool": "이 연결은 '{{pool}}'에 통합되어 원격으로 사용할 수 있는 모델이 '{{pool}}'을 따릅니다. 그곳에서 변경하세요. 아래 멤버별 제한은 여기서 계속 설정할 수 있습니다."
+      "followsPool": "이 연결은 '{{pool}}'에 통합되어 원격으로 사용할 수 있는 모델이 '{{pool}}'을 따릅니다. 그곳에서 변경하세요. 아래 멤버별 제한은 여기서 계속 설정할 수 있습니다.",
+      "shareReserve": {
+        "title": "원격 및 공유 최소 할당량 보존",
+        "followRouting": "스마트 라우팅 따르기",
+        "followRoutingValue": "스마트 라우팅 따르기 · {{percent}}%",
+        "hintFollowActive": "기본적으로 로컬 스마트 라우팅을 따릅니다(잔여 ≤ {{percent}}% 도달 시 대기나 재시도 없이 즉시 차단). 로컬 직접 선택에는 영향을 주지 않습니다.",
+        "hintFollowOff": "기본적으로 로컬 스마트 라우팅을 따릅니다(현재 0% 꺼짐; 1–99% 설정 시 임계값 도달 즉시 대기 없이 차단). 로컬 직접 선택에는 영향을 주지 않습니다.",
+        "hintOff": "0%(꺼짐)으로 설정되었습니다. 원격 및 공유 호출을 차단하지 않으며 전체 할당량을 사용할 수 있습니다.",
+        "hintCustom": "구독 잔여량이 {{percent}}% 이하에 도달하면 원격 및 공유 호출을 즉시 차단합니다(대체 수단이 없으면 대기하지 않고 오류 반환). 로컬 직접 선택에는 영향을 주지 않습니다.",
+        "presetsAria": "공유 최소 할당량 보존 프리셋"
+      }
     },
     "entry": {
       "label": "원격 및 공유",
@@ -1476,7 +1486,7 @@
     "omarchyMenu": "Omarchy",
     "reconnecting": "다시 연결 중…",
     "connectionTimeout": "연결 시간이 초과되었습니다. 네트워크와 컴퓨터의 온라인 상태를 확인한 후 다시 연결하세요.",
-    "lockScreenServiceRequired": "대상 Windows 컴퓨터가 잠겨 있으며 ‘잠금 화면 제어’가 활성화되어 있지 않습니다(Cindy 업데이트 또는 재시작 후 다시 승인해야 합니다). 먼저 컴퓨터의 잠금을 해제한 다음 Cindy의 ‘설정 → 원격 연결 → 원격 데스크톱 → 잠금 화면 제어’에서 다시 승인하고 재연결하세요.",
+    "lockScreenServiceRequired": "지금은 이 Windows 컴퓨터를 제어할 수 없습니다. 다시 연결해 보세요. 컴퓨터가 잠겨 있다면 잠금을 해제하거나 해당 컴퓨터의 Cindy에서 ‘설정 → 원격 연결 → 원격 데스크톱’으로 이동해 ‘잠금 화면 제어’ 권한을 확인하세요.",
     "connectionBusy": "다른 기기가 이 원격 데스크톱에 연결되어 있습니다. 해당 기기에서 원격 데스크톱을 종료한 후 다시 연결하세요.",
     "takeoverConnection": "연결 넘겨받기",
     "connectionBusyTakeover": "다른 기기가 연결되어 있습니다. 연결을 넘겨받으면 해당 기기의 연결이 끊어집니다.",
@@ -2684,6 +2694,11 @@
       "deviceUnavailable": "사용 불가"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 보고",
+        "preview": "미리보기",
+        "oneLine": "한 줄만"
+      },
       "userBubble": {
         "title": "내 메시지 말풍선 색상",
         "presets": "색상",
@@ -6533,7 +6548,7 @@
       },
       "tidy": {
         "label": "메모리 및 스킬 정리",
-        "description": "동반자의 메모리와 스킬을 백그라운드에서 주기적으로 중복 제거하고 간결하게 정리합니다. 충분한 새 활동이 있을 때만 실행되며, 변경이 없으면 비용이 들지 않고 사이드바에 작업이 남지 않습니다.",
+        "description": "활동이 충분히 쌓이면 모델이 백그라운드에서 동반자의 메모리와 스킬을 정리합니다. 클라우드 모델을 사용하면 최근 대화 내용이 제공자에 전송될 수 있습니다. 변경 사항이 없어도 할당량이 차감되거나 비용이 발생할 수 있습니다.",
         "cadenceLabel": "정리 주기",
         "cadences": {
           "weekly": "매주",
@@ -6546,7 +6561,7 @@
         "toast": {
           "cadenceSaved": "정리 주기가 업데이트되었습니다",
           "cadenceFailed": "정리 주기 업데이트에 실패했습니다",
-          "updated": "정리가 완료되었습니다 ({{count}}개 업데이트)",
+          "updated": "정리가 완료되었습니다 (대상 동반자 {{count}}명)",
           "idle": "정리가 필요한 항목이 없습니다",
           "skipped": "정리할 동반자가 없습니다",
           "failed": "메모리 정리에 실패했습니다"
@@ -7950,7 +7965,7 @@
         },
         "form": {
           "workspacesCardTitle": "프로젝트 및 모델",
-          "workspacesCardDescription": "모든 공식 봇이 함께 쓰는 설정입니다. 프로젝트는 사이드바와 같으며 생성·이름 변경·제거는 사이드바에서 합니다. 채팅에서 /model로 바꾼 내용도 여기에 반영됩니다.",
+          "workspacesCardDescription": "모든 공식 봇이 함께 쓰는 설정입니다. 프로젝트는 사이드바와 같으며 생성·이름 변경은 사이드바에서 합니다. 여기서 제거해도 사이드바에는 영향이 없습니다. 채팅에서 /model로 바꾼 내용도 여기에 반영됩니다.",
           "workspacesBoundCount_one": "프로젝트 {{count}}개",
           "workspacesBoundCount_other": "프로젝트 {{count}}개",
           "aliasPlaceholder": "별칭, 예: my-server",
@@ -7963,7 +7978,26 @@
           "defaultProjectFullAccessWarning": "기본 프로젝트 ‘{{name}}’의 권한이 전체 액세스입니다. 어느 그룹에서 @로 불러도 이 안에서 전체 액세스로 실행됩니다.",
           "sharedSettingsPointer": "프로젝트, 모델, 권한은 모든 공식 봇이 함께 씁니다.",
           "sharedSettingsPointerAction": "설정 열기",
-          "workspacesCardDescriptionWithPlugins": "모든 공식 봇과 IM 플러그인이 함께 쓰는 설정입니다. 프로젝트는 사이드바와 같으며 생성·이름 변경·제거는 사이드바에서 합니다. 채팅에서 /model로 바꾼 내용도 여기에 반영됩니다. 플러그인에서 채팅별로 바꾼 모델과 권한은 영향을 받지 않습니다."
+          "workspacesCardDescriptionWithPlugins": "모든 공식 봇과 IM 플러그인이 함께 쓰는 설정입니다. 프로젝트는 사이드바와 같으며 생성·이름 변경은 사이드바에서 합니다. 여기서 제거해도 사이드바에는 영향이 없습니다. 채팅에서 /model로 바꾼 내용도 여기에 반영됩니다. 플러그인에서 채팅별로 바꾼 모델과 권한은 영향을 받지 않습니다."
+        },
+        "removeProject": {
+          "confirm": "제거",
+          "cancel": "취소",
+          "aria": "IM에서 {{name}} 제거",
+          "title": "IM에서 ‘{{name}}’ 프로젝트를 제거할까요?",
+          "description": "제거하면 메시지 앱에서 새 작업에 이 프로젝트를 고를 수 없습니다. 파일, 작업, 사이드바의 프로젝트는 그대로 남으며 언제든 다시 추가할 수 있습니다.",
+          "descriptionBuddy": "제거하면 메시지 앱에서 새 작업에 이 프로젝트를 고를 수 없습니다. 동반자의 작업과 자동화는 그대로 실행되고 파일도 남으며 언제든 다시 추가할 수 있습니다.",
+          "effectDefault": "현재 기본 프로젝트입니다. 제거하면 기본값이 ‘{{chat}}’(으)로 바뀝니다.",
+          "effectChosen": "{{places}}에서 이 프로젝트를 선택했습니다. 다시 추가할 때까지 새 작업이 여기로 들어오지 않습니다.",
+          "effectChosenMore": "{{places}} 외 {{count}}곳에서 이 프로젝트를 선택했습니다. 다시 추가할 때까지 새 작업이 여기로 들어오지 않습니다.",
+          "effectTasks_one": "공식 봇 작업 {{count}}개가 이 프로젝트에 있습니다. 작업은 남지만 이후 메시지는 이어지지 않습니다.",
+          "effectTasks_other": "공식 봇 작업 {{count}}개가 이 프로젝트에 있습니다. 작업은 남지만 이후 메시지는 이어지지 않습니다.",
+          "effectChats": "공식 봇이나 IM 플러그인에서 따로 선택한 채팅은 프로젝트를 다시 골라야 합니다.",
+          "ownBot": "내 {{app}} 봇",
+          "unnamedChat": "이름 없는 채팅",
+          "removedTitle": "제거한 프로젝트",
+          "restore": "다시 추가",
+          "restoreAria": "{{name}} 다시 추가"
         },
         "binding": {
           "copyLink": "링크 복사",
@@ -7982,7 +8016,8 @@
           "saveFailed": "저장 실패",
           "toggleFailed": "전환 실패",
           "actionFailed": "작업에 실패했습니다",
-          "addProjectFailed": "프로젝트를 추가하지 못했습니다"
+          "addProjectFailed": "프로젝트를 추가하지 못했습니다",
+          "removeProjectFailed": "프로젝트를 제거하지 못했습니다"
         },
         "loginRequired": "먼저 {{appName}} 계정에 로그인하세요. 로그인 후 연결이 자동으로 복구됩니다.",
         "standbyHint": "이 컴퓨터의 다른 Cindy 인스턴스가 Slack 연결을 사용 중입니다. 해당 인스턴스를 닫은 뒤 이 스위치를 다시 켜면 연결을 이어받을 수 있습니다.",
@@ -15206,6 +15241,7 @@
       "hideFailed": "동반자 숨김 상태를 변경하지 못했습니다.",
       "moreActions": "{{name}} 추가 작업",
       "viewIcons": "아바타",
+      "viewCompact": "간결한 목록",
       "showCollapsedTeammateAvatars": "접었을 때 아바타 표시",
       "sectionExpand": "동반자 펼치기",
       "showLess": "접기",
@@ -15331,6 +15367,7 @@
       "keepMine": "내 변경 유지",
       "saveFailed": "저장하지 못했습니다",
       "unsavedTitle": "저장하지 않은 변경 사항",
+      "draftRestored": "저장하지 않은 변경 사항을 복원했습니다",
       "unsavedDescription": "나가면 이 메모리에 대한 변경 사항이 삭제됩니다.",
       "discard": "변경 사항 버리기",
       "continueEditing": "계속 편집"
@@ -15594,6 +15631,7 @@
       "mention": {
         "all": "모두",
         "allHint": "사람만",
+        "peopleOnlyNotice": "@모두 알림은 사람에게만 전송돼요. 동반자를 모두 깨우려면 @모든 동반자 멘션을 사용하세요.",
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
         "groupBuddyTag": "그룹 동반자",
@@ -16707,6 +16745,7 @@
       "permissionDenied": "읽기 또는 저장 권한이 없습니다. 권한을 수정한 뒤 다시 시도하세요.",
       "setupDeferred": "동반자 채팅에서 로그인과 확인을 계속할 수 있습니다.",
       "automationInvalid": "자동화 정의를 변환할 수 없어 생성되지 않았습니다.",
+      "backgroundServiceUnsupported": "백그라운드 서비스 모드에서는 다른 앱에서 동반자 가져오기를 아직 지원하지 않습니다",
       "itemFailed": "아직 완료되지 않은 항목입니다. 다시 시도하거나 세부 정보를 확인하세요.",
       "chatPartial": "동반자가 생성되었지만 일부 자료는 완전히 저장되지 않았습니다. 아래 항목은 추가 처리가 필요하며 다른 내용과 채팅은 계속 사용할 수 있습니다.",
       "imBotOwnerMissing": "소유자 사용자 ID를 찾지 못했습니다. 동반자의 메시지 플랫폼 페이지에서 이 봇을 연결하세요.",
@@ -19867,7 +19906,7 @@
       "setAsDefault": "기본값으로 설정",
       "isolateOnDemand": "필요할 때 생성",
       "isolateNow": "즉시 생성",
-      "onDemandHint": "대화를 먼저 시작하고 프로젝트 작업이 필요할 때 별도의 작업 공간을 만듭니다.",
+      "onDemandHint": "읽기 전용으로 시작합니다. 편집, 빌드, 테스트, 일부 조회 및 데스크톱 조작에는 작업 공간이 필요할 수 있습니다.",
       "immediateHint": "작업을 시작하기 전에 별도의 작업 공간을 준비합니다.",
       "slowProjectHint": "준비에 시간이 걸리는 프로젝트입니다. 필요할 때 생성을 권장합니다.",
       "globalDefault": "전체 기본값",
@@ -20421,6 +20460,7 @@
       "targetModelLabel": "대상 모델: {{model}}",
       "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
       "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다. 그래도 전환되지 않으면 동반자 설정에서 「동반자 다시 시작」을 선택해 컨텍스트를 다시 준비하세요(대화 기록과 대기 중인 메시지는 유지되고, 실패한 대기 중 모델 선택은 정리됩니다). 다시 시작한 뒤 사용 가능한 모델이나 더 작은 컨텍스트 창의 모델을 다시 선택해 보내세요.",
+      "codexCompactProxyLimit": "Codex 압축 요청({{observed}}바이트)이 로컬 프록시 한도({{limit}}바이트)를 초과했습니다. 계속하면 Cindy가 저장된 기록을 바탕으로 컨텍스트를 다시 구성합니다.",
       "companionRequestTooLarge": "이 동반자 대화가 로컬 프록시 요청 크기 한도를 초과했습니다. 텍스트 진행 상황과 대기열을 유지한 채 압축하거나 재구성해 이어갈 수 있습니다.",
       "requestStillTooLarge": "압축 또는 재구성 후에도 요청이 크기 한도를 초과합니다. 다시 전송하지 않았습니다. 메시지를 줄이거나 큰 첨부 파일을 제거한 뒤 다시 시도해 주세요.",
       "compactAndRecoverCompanion": "압축하고 동반자 대화 복구",
@@ -20448,6 +20488,9 @@
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
       "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
+      "targetModelWindowUnverified": "대상 모델의 컨텍스트 창 크기를 확인할 수 없습니다. 이전 모델이나 창 크기가 확인된 모델을 선택한 후 다시 보내세요.",
+      "remoteModelCatalogStale": "원격 모델 카탈로그가 오래되었습니다. 이전 모델을 선택하거나 카탈로그가 갱신될 때까지 기다린 후 다시 보내세요.",
+      "remoteModelCatalogUnchecked": "원격 모델 카탈로그를 확인할 수 없습니다. 이전 모델이나 컨텍스트 창 크기가 확인된 모델을 선택한 후 다시 보내세요.",
       "piModelUnavailable": "선택한 모델이 현재 Pi 모델 카탈로그에 없습니다. 다른 모델을 선택한 후 다시 시도하세요.",
       "modelToolsUnsupported": "현재 모델은 도구 호출을 지원하지 않습니다. 도구 호출을 지원하는 모델로 전환한 후 다시 시도하세요.",
       "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
@@ -20678,7 +20721,7 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
-    "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
+    "worktreeCheckoutPending": "작업 공간 {{workspace}}의 체크아웃을 기다리는 중입니다. 체크아웃 시 브랜치 {{branch}}가 생성됩니다. 읽기 전용 스냅샷에서는 플러그인 호출과 외부 접근이 제한되며 데스크톱 조작은 불가능합니다. 이 작업에서 Cindy에게 체크아웃 후 계속하도록 요청할 수 있습니다. 도구가 보이지 않는 것만으로는 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
@@ -25123,6 +25166,7 @@
     }
   },
   "commandPalette": {
+    "issueDescription": "{{appName}} 팀에 의견을 보내세요. 에이전트가 세부 내용을 정리한 뒤 사용자가 확인하면 GitHub에 이슈를 등록합니다. 사용법: /issue [간단한 설명]",
     "buddyNewHint": "동반자 설정에서 ‘{{restart}}’을 선택하면 메시지 기록을 유지하면서 작업 맥락을 다시 구성할 수 있습니다. 별도로 이야기하려면 메시지 메뉴에서 ‘{{startTopic}}’을 선택하세요.",
     "viewSkillDetails": "스킬 상세 보기",
     "projectSkillNotLoaded": "현재 Pi 작업에는 이 프로젝트 Skill이 아직 로드되지 않았습니다. 새 작업에서는 자동으로 로드를 시도합니다.",
@@ -25926,6 +25970,8 @@
       "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
+      "scheduleBoundModelOtherDevice": "이 자동화에 선택한 모델이 연결된 작업과 다른 기기에 있습니다. 작업과 같은 기기의 모델을 선택하세요",
+      "scheduleBoundModelPluginCompanion": "이 동반자는 플러그인 엔진을 사용하므로 자동화에서는 동반자의 모델만 쓸 수 있습니다. 이 자동화에 선택한 모델을 지워 주세요",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",
       "scheduleBoundModelSelectionUnsupported": "이 기기에서는 기존 작업에 연결된 예약 작업의 모델, 제공자 또는 추론 설정을 아직 변경할 수 없습니다.",
       "schedulePluginEngineUnsupported": "이 기기는 아직 플러그인 엔진으로 자동화를 실행할 수 없습니다",
@@ -28494,6 +28540,7 @@
     "invalidCspDomain": "앱의 콘텐츠 보안 정책에 잘못된 도메인이 포함되어 있어 미리보기가 차단되었습니다.",
     "pluginCspRejected": "페이지에서 선언되지 않은 도메인을 요청하여 로드를 차단했습니다.",
     "openOnPluginComputer": "이 플러그인이 실행 중인 컴퓨터에서 이 페이지를 여세요.",
+    "remoteDeviceUnsupported": "아직 여기에서 열 수 없습니다.",
     "filesOnExecutionComputer": "파일 내용은 실행 컴퓨터에서 확인하세요",
     "awaitingApproval": "승인을 기다리고 있어요",
     "pendingApprovals": "승인 대기 {{count}}개",
