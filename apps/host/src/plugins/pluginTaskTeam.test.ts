@@ -364,7 +364,7 @@ async function setupFixture(
       assertProviderExecutionSupported() {},
       readProviderViews: async () => cat.views,
       readClaudeApiKey: () => null,
-      admitPluginEngine: async () => ({ model: 'm', effort: 'medium', permissionMode: 'auto' }),
+      admitPluginEngine: async () => ({ model: 'm', effort: 'medium', fastMode: false, permissionMode: 'auto' }),
       selfDeviceId: () => 'local',
       async remoteInvoke(_deviceId: string, channel: string, args: unknown[]) {
         assert.equal(channel, ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL);

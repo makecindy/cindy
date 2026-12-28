@@ -321,6 +321,13 @@ export function createHostOrca(ports: HostOrcaPorts) {
       return coordinator().steerControlInput(id, { item }, { ...expectedTurn,
         beforeMutation: async () => { assertRequest?.(); check?.(); } });
     },
+    steerControlInputWithOutcome: (id, item, expectedTurn) => {
+      const assertRequest = controllerAuthority.getStore();
+      const check = ports.captureNewWork?.();
+      return coordinator().steerControlInputWithOutcome(id, { item }, { ...expectedTurn,
+        beforeMutation: async () => { assertRequest?.(); check?.(); } });
+    },
+    checkPeerDeliveryReceipt: (id, clientId) => coordinator().checkPeerDeliveryReceipt(id, clientId),
     buildCreateOptsForQueuedSession: readStartOptions,
     enqueueQueuedMessage(id, item, own) {
       const assertCurrent = captureAuthority();
@@ -1332,7 +1339,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     createWorkerFromSavedTeam(params: Parameters<typeof createWorker>[0], savedTeam: SavedTeamWorkerCreation) {
       return createWorker({
-        ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue,
+        ...params, savedTeamId: savedTeam.teamId, workerPermissionMode: savedTeam.permissionMode, workerDialogue: savedTeam.workerDialogue, carriedFast: savedTeam.carriedFast,
         useCreationPrefs: false,
       }, savedTeam.assertCurrent);
     },
