@@ -203,7 +203,9 @@ import { createBotPermissionSync } from '../../desktop/src/main/maker-ipc/botPer
 import { isSharedGuestTurnActive } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { resolveHelperSurface } from '../../desktop/src/main/mcp-integrations/helperSurface.js';
 import {
+  configureProviderShareGuestPrefs,
   dropProviderShareGuestPrefsReadCache,
+  invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from '../../desktop/src/main/device-link/providerShareGuestPrefs.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
@@ -795,6 +797,7 @@ if (unattended && !(await readAdoptedSessionState({ userDataDir: profileDir })).
 registerUserDataMarkers(profileDir);
 registerPiUserDataMarkers(profileDir);
 configureAppDataDir(resolveHostAppDataDir());
+configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('provider-share-guest-prefs.json') });
 refuseSkillProjectionOwnerCommit();
 bindHostUiText();
 bindHostProjectIconRuntime();
@@ -4300,6 +4303,7 @@ function stopWave4Ingress() {
 }
 const retireMaintenance = () => { void wiredMaintenance.retire().catch(error => hostLog.warn('receiver retirement failed', { error })); };
 const releaseMaintenanceOwner = onAppSessionInvalidated(() => {
+  invalidateProviderShareGuestPrefsCache();
   liveRuntime.retire(); stopWave4Ingress(); retireMaintenance();
   deletionFlight?.invalidateDocuments(() => hostConfirmations?.retireDocuments());
 });
