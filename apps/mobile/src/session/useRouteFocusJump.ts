@@ -107,7 +107,7 @@ export function useRouteFocusJump({
 
   const finishLegacy = useCallback((outcome: string) => {
     const key = keyRef.current;
-    if (key && stepRef.current === 'legacy') move(key, 'done', outcome);
+    if (key && stepRef.current === 'legacy') move(key, outcome === 'timeout' ? 'expired' : 'done', outcome);
   }, [move]);
 
   return { step, cancel, finishLegacy };

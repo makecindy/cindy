@@ -112,7 +112,6 @@ import { SharedTaskEndedState } from '@/session/SharedTaskEndedState';
 import { useSessionResourceCards } from '@/session/useSessionResourceCards';
 import { SessionResourceCards } from '@/session/SessionResourceCards';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   cancelSideChatOutboxRecords,
@@ -955,6 +954,7 @@ import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
 import { useRouteFocusJump } from '@/session/useRouteFocusJump';
+import { classifyRouteFocusFailure } from '@/session/routeFocusFailure';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -5908,7 +5908,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     syncHistory: () => requestSync({ reason: 'manual', replaceMessages: true }),
     onFocus: clientId => { setSearchOpen(false); jumpToMessage(clientId); },
     onNotFound: () => showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS),
-    onError: error => setError(formatRemoteError(error)),
+    onError: error => {
+      if (classifyRouteFocusFailure(error) === 'unreachable') {
+        showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS);
+      } else setError(formatRemoteError(error));
+    },
   });
   const focusedMessageItemKey = activeSearchHit?.itemKey ?? jumpFocusedItemKey ?? routeFocusedItemKey;
   const focusedMessageRequestKey = activeSearchHit
@@ -6075,13 +6079,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           await requestSync({ reason: 'manual', replaceMessages: true });
           return;
         }
-        if (classifySyncErrorCode(err) === 'SYNC_NOT_FOUND') {
+        const failure = classifyRouteFocusFailure(err);
+        if (failure === 'notFound') {
           showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS);
           finishLegacyRouteFocus('notFound');
-          return;
+        } else if (failure === 'unreachable') {
+          showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS);
+          finishLegacyRouteFocus('timeout');
+        } else {
+          setError(formatRemoteError(err));
+          finishLegacyRouteFocus('failed');
         }
-        setError(formatRemoteError(err));
-        finishLegacyRouteFocus('failed');
       });
 
     return () => {

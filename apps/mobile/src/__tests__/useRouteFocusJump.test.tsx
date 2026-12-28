@@ -98,6 +98,18 @@ describe('opening a linked message before the history is ready', () => {
     expect(latest.step).toBe('expired');
   });
 
+  it('says it could not locate the message only once when the old lookup fails early because the computer is unreachable', async () => {
+    const { calls, render } = harness();
+    await render({ historyFailed: true });
+    act(() => latest.finishLegacy('timeout'));
+    expect(latest.step).toBe('expired');
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_LEGACY_DEADLINE_MS * 2); });
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    await render({ historyFailed: false, historyReady: true, inTimeline: true });
+    expect(latest.step).toBe('expired');
+    expect(calls.jump).not.toHaveBeenCalled();
+  });
+
   it('stops the old-lookup deadline once that lookup ends with a result', async () => {
     const { calls, render } = harness();
     await render({ historyFailed: true });
