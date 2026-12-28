@@ -347,7 +347,9 @@ import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSess
 import {
   ensureInvokeLinkReady,
   invokeWithClosedLinkRecovery,
+  isCompanionLiveRead,
   isMemberLinkInvoke,
+  recoverCompanionRead,
   recoverMemberInboundLink,
   requiresSessionLink,
   type AcceptedRemoteHandshake,
@@ -3906,8 +3908,8 @@ async function remoteInvokeLive(
     return readyClient.invoke(deviceId, { channel, args }, options.requestTimeoutMs ?? resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
       { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
   }
-  const daemonOptions = () => ({
-    ...(options?.preSend || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend } : {}),
+  const daemonOptions = (check = preSend) => ({
+    ...(options?.preSend || getActiveRemoteDaemonBridge()?.supportsOutboundPreSendCheck ? { preSend: check } : {}),
     ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}),
   });
   if (isBestEffortTeardownInvoke(channel, args)) {
@@ -3927,7 +3929,7 @@ async function remoteInvokeLive(
       throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
     return client.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'), { ...options, diagnosticSource: options?.diagnosticSource ?? 'main', preSend });
   }
-  const invoke = async (): Promise<InvokeResultPayload> => {
+  const invoke = async (preSend: () => void): Promise<InvokeResultPayload> => {
     await ensureOnlineForRequest(deviceId);
     preSend();
     if (isDelegatedToLiveDaemon()) {
@@ -3942,7 +3944,7 @@ async function remoteInvokeLive(
           deviceId,
           { channel, args },
           resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-          daemonOptions(),
+          daemonOptions(preSend),
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
@@ -3982,7 +3984,7 @@ async function remoteInvokeLive(
   };
   const invokeWithRecovery = (): Promise<InvokeResultPayload> =>
     invokeWithClosedLinkRecovery(
-      invoke,
+      () => invoke(preSend),
       () => {
         preSend();
         return openRemoteLink(
@@ -3994,7 +3996,8 @@ async function remoteInvokeLive(
       () => closeRemoteLink(deviceId),
     );
   const run = async (): Promise<InvokeResultPayload> => {
-    const handshake = !isScopedPeer(deviceId) && isMemberLinkInvoke(channel, args)
+    const companion = isCompanionLiveRead(channel, args);
+    const handshake = !isScopedPeer(deviceId) && (companion || isMemberLinkInvoke(channel, args))
       ? acceptedHandshakeByPeer.get(deviceId)
       : undefined;
     if (!handshake) return invokeWithRecovery();
@@ -4015,8 +4018,24 @@ async function remoteInvokeLive(
         throw new DeviceLinkError('NOT_CONNECTED', 'remote link target changed');
       }
     };
-    return recoverMemberInboundLink(result, handshake, assertRecoveryCurrent,
-      () => openRemoteLink(deviceId, { observed: false, preSend: assertRecoveryCurrent }));
+    const reopen = () => openRemoteLink(deviceId, { observed: false, preSend: assertRecoveryCurrent });
+    if (!companion) return recoverMemberInboundLink(result, handshake, assertRecoveryCurrent, reopen);
+    if (delegated ? !bridge?.supportsOutboundPreSendCheck : openingClient?.isOutboundExplicitlyClosed(deviceId)) return result;
+    return recoverCompanionRead(result, handshake, () => acceptedHandshakeByPeer.get(deviceId), assertRecoveryCurrent,
+      async () => {
+        const accepted = await reopen();
+        assertRecoveryCurrent();
+        assertBackgroundLinkAccepted(accepted, {
+          hasOutboundSubscriptions: () => snapshotSubscriptions(deviceId).length > 0,
+          closeLink: () => closeRemoteLink(deviceId),
+        });
+      }, check => invoke(() => {
+        check();
+        if (delegated ? !daemonOutboundLinks.has(deviceId)
+          : !openingClient?.isLinkReady(deviceId) || openingClient.needsLinkRecovery(deviceId)) {
+          throw new DeviceLinkError('LINK_NOT_OPEN', 'companion link no longer ready');
+        }
+      }));
   };
   if (!responsivenessTracker) return run();
   return responsivenessTracker.guardInvoke(deviceId, channel, run);
@@ -4359,6 +4378,7 @@ export function sendMobileSessionNotify(payload: {
   teammateBotId?: string;
   teammateAvatar?: NotifySender['avatar'];
   linkToTeammate?: boolean;
+  threadRoot?: { rootSessionId: string; rootClientId: string };
   generation?: number;
   muteExempt?: boolean;
   attentionExempt?: boolean;
@@ -4402,6 +4422,7 @@ export function sendMobileSessionNotify(payload: {
     ...(payload.teammateBotId ? { teammateBotId: payload.teammateBotId } : {}),
     ...(payload.teammateAvatar ? { teammateAvatar: payload.teammateAvatar } : {}),
     linkToTeammate: payload.linkToTeammate,
+    ...(payload.threadRoot ? { threadRoot: payload.threadRoot } : {}),
     ...(payload.permission ? { permission: payload.permission } : {}),
     ...(payload.question ? { question: payload.question } : {}),
     ...(payload.reply ? { reply: true } : {}),

@@ -69,6 +69,9 @@ async function fixture(context: TestContext, withDb = false) {
   fs.writeFileSync(outputFile('bash-txt.txt'), 'hidden\n');
   const live = {
     agentKind: 'pi' as const,
+    workDir: work,
+    remoteHostId: null,
+    agentDeviceId: null,
     listBackgroundTasks: () => [
       { taskId: 'bash-1', outputFile: outputFile('bash-1.output') },
       { taskId: 'bash-txt', outputFile: outputFile('bash-txt.txt') },

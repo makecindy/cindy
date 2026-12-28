@@ -168,7 +168,7 @@ import {
   type Topic,
 } from '@cindy/device-link';
 import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
-import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
+import { COMPANION_LINK_NOT_OPEN_MESSAGE, isCompanionLiveRead, isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
 import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
@@ -4623,7 +4623,8 @@ async function handleInvoke(
     && remoteInvokeEpoch(src) === epoch
     && !!link
     && link();
-  if (member && !isMemberLinkCurrent()) {
+  const companion = payload && isCompanionLiveRead(payload.channel, payload.args) && !isScopedPeer(src);
+  if ((member && !isMemberLinkCurrent()) || (companion && !captureInboundController(src)())) {
     const queued = remoteInvokeResultOutbox.get(cacheKey);
     const completed = completedRemoteInvokeResults.get(cacheKey);
     const inFlight = inFlightRemoteInvokeResults.get(cacheKey);
@@ -4638,9 +4639,9 @@ async function handleInvoke(
       && broadcastTap.isDataOwnerBroadcastScopeCurrent(accepted.inboundOwner)
       && connectionOf(client, src) === accepted.connection
       && accepted.connection.hasDetachedInboundSession?.(src, accepted.inboundSession) === true;
-    const recoverable = (!queued || queued.result === MEMBER_LINK_NOT_OPEN_RESULT)
-      && !completed && !inFlight && isLostDirectSession();
-    const result = recoverable ? MEMBER_LINK_NOT_OPEN_RESULT : MEMBER_ACCESS_REVOKED_RESULT;
+    const marker = companion ? COMPANION_LINK_NOT_OPEN_RESULT : MEMBER_LINK_NOT_OPEN_RESULT;
+    const recoverable = (!queued || queued.result === marker) && !completed && !inFlight && isLostDirectSession();
+    const result = recoverable ? marker : companion ? COMPANION_ACCESS_REVOKED_RESULT : MEMBER_ACCESS_REVOKED_RESULT;
     const markerGuard: MemberReplyGuard | undefined = recoverable
       ? { isLinkCurrent: isLostDirectSession, isAuthorized: () => {
           const settings = readDeviceLinkSettings();
@@ -4650,7 +4651,7 @@ async function handleInvoke(
       : undefined;
     if (!sendInvokeResultSafe(client, src, requestId, result, payload.channel, payload.args,
       fingerprint, false, undefined, markerGuard, true)) {
-      throw new DeviceLinkError('BACKPRESSURE', 'member admission failure invoke-result could not be queued');
+      throw new DeviceLinkError('BACKPRESSURE', 'link admission failure invoke-result could not be queued');
     }
     return;
   }
@@ -7092,6 +7093,16 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
   }
 }
 
+const COMPANION_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'LINK_NOT_OPEN', message: COMPANION_LINK_NOT_OPEN_MESSAGE },
+};
+
+const COMPANION_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' },
+};
+
 const MEMBER_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
   ok: false,
   error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE },
@@ -8326,7 +8337,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
         !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
         !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src) ||
         isExistingLinkStaleForSettings(src, readDeviceLinkSettings()))) {
-      return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' } };
+      return COMPANION_ACCESS_REVOKED_RESULT;
     }
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;

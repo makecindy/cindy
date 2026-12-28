@@ -28,9 +28,9 @@ function entry(messageAccess: 'read' | 'append' | 'transform' = 'append'): Plugi
 }
 
 const text = 'A **term** and a term.\n\n- One\n- Two\n\n| State | Count |\n|---|---|\n| Active | 3 |';
-const mounted = (surface: PluginMessageSurface) => render(
+const mounted = (surface: PluginMessageSurface, content = text) => render(
   <MessageActionContext.Provider value={surface}><PluginMessageBody surface={surface}>
-    <MarkdownRenderer workingDir="" renderRichAnswers content={text} />
+    <MarkdownRenderer workingDir="" renderRichAnswers content={content} />
   </PluginMessageBody></MessageActionContext.Provider>,
 );
 
@@ -270,6 +270,37 @@ it('keeps independent notes around a transformed paragraph and cell until the au
   expect(tableToTsv(container)).toBe('State\tCount\nActive\t3');
   fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
   expect(container.querySelector('td')?.textContent).toBe('Before Active After');
+});
+
+it('copies bare paths from replaced cells while keeping them out of the plugin body', async () => {
+  const posixPath = '/fixture/report.txt';
+  const windowsPath = 'C:\\fixture\\report.txt';
+  const content = '| Path | Notes |\n| --- | --- |\n' +
+    '| ' + posixPath + ' | Open **' + windowsPath + '** with [docs](https://example.org/private). |\n' +
+    '| Plain | Normal |';
+  const surface = new PluginMessageSurface('s', 'm', content, () => readMessageBlocks(content, true), true);
+  const { container } = await act(async () => mounted(surface, content));
+  const originalTsv = 'Path\tNotes\n' + posixPath + '\tOpen ' + windowsPath + ' with docs.\nPlain\tNormal';
+  expect(tableToTsv(container)).toBe(originalTsv);
+
+  const action = entry('transform');
+  const { version, blocks } = await surface.prepare(action);
+  const cells = blocks.filter(block => block.kind === 'tableCell' && block.row === 1);
+  expect(cells.map(cell => cell.text)).toEqual(['', 'Open  with docs.']);
+  expect(cells[0].spans).toEqual([{ kind: 'link', start: 0, end: 0 }]);
+
+  await act(() => surface.publish(action, {
+    version,
+    items: cells.map(({ id }) => ({ block: id, position: 'replace', text: 'Replaced' })),
+  }, new AbortController().signal));
+  expect(screen.getAllByText('Replaced')).toHaveLength(2);
+  expect(tableToTsv(container)).toBe(originalTsv);
+
+  await act(async () => {
+    fireEvent.click(screen.getByText('pluginUi.restoreOriginal'));
+  });
+  expect(screen.queryByText('Replaced')).toBeNull();
+  expect(tableToTsv(container)).toBe(originalTsv);
 });
 
 it('replays only an approved display for the same owner, action, session, reply and revision without rereading its body', async () => {
