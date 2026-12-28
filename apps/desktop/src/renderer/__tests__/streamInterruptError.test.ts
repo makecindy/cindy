@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   UPSTREAM_STREAM_INTERRUPTED_REASON,
+  hasProviderErrorDetails,
   isStreamInterruptedErrorMessage,
   providerErrorExplanation,
   unwrapProviderErrorDisplay,
@@ -104,6 +105,22 @@ describe('providerErrorExplanation', () => {
 
   it('does not extract a single diagnostic from a top-level array', () => {
     expect(providerErrorExplanation('  [{"message":"internal diagnostic"}]')).toBeNull();
+  });
+
+  it('retains raw provider detail detection for diagnostic arrays without promoting them to explanations', () => {
+    for (const payload of [
+      '[{"message":"internal diagnostic"}]',
+      '  [{"message":"internal diagnostic"}]',
+      '[{"message":"internal diagnostic"}] (HTTP 500)',
+      'GoogleGenerativeAI Error: [400] [{"error":{"message":"internal diagnostic"}}]',
+      '[{"message":"first diagnostic"},{"message":"second diagnostic"}]',
+    ]) {
+      expect(hasProviderErrorDetails(payload)).toBe(true);
+      expect(providerErrorExplanation(payload)).toBeNull();
+    }
+    for (const nonDetail of ['[{"type":"diagnostic"}]', '["plain string"]', '[]', 'failed']) {
+      expect(hasProviderErrorDetails(nonDetail)).toBe(false);
+    }
   });
 
   it.each(['', 'VendorException - ', 'API Error: ', '400 '])(

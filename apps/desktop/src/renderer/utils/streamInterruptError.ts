@@ -64,12 +64,43 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
   );
 }
 
+function embeddedErrorArray(text: string): unknown[] | null {
+  const objectStart = text.indexOf('{');
+  if (objectStart < 0) return null;
+  const prefix = text.slice(0, objectStart).trimEnd();
+  if (!prefix.endsWith('[')) return null;
+  const start = prefix.length - 1;
+  const end = text.lastIndexOf(']');
+  if (end <= objectStart) return null;
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function structuredProviderErrorMessage(raw: string): string | null {
   return raw.length > 64_000 ? null : extractErrorMessage(embeddedErrorObject(raw));
 }
 
+function hasEmbeddedErrorArrayDetails(raw: string): boolean {
+  if (raw.length > 64_000) return false;
+  const items = embeddedErrorArray(raw);
+  return (
+    items !== null &&
+    items.some(
+      (item) =>
+        typeof item === 'object' &&
+        item !== null &&
+        !Array.isArray(item) &&
+        extractErrorMessage(item) !== null,
+    )
+  );
+}
+
 export function hasProviderErrorDetails(raw: string): boolean {
-  return structuredProviderErrorMessage(raw) !== null;
+  return structuredProviderErrorMessage(raw) !== null || hasEmbeddedErrorArrayDetails(raw);
 }
 
 function hasMisleadingSafetyPluginOutputBlockWording(raw: string): boolean {
