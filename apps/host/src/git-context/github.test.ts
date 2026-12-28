@@ -1573,7 +1573,7 @@ test('GitLab permission waits are shared by one owner across batches and cleared
     capture: ctx => ({
       key: JSON.stringify(ctx.owner), held: false, holdGeneration: 0,
       check() {}, checkGithub() {}, checkWrite() {},
-      readToken: async () => ({ ok: true, token: 'fixture-github-token' }),
+      readToken: async () => ({ ok: true, token: 'fixture-github-token', source: 'gh-cli' }),
       fetchGithub: async () => new Response(null, { status: 404 }),
       fetchGitlab: () => async url => {
         if (new URL(String(url)).pathname === '/api/graphql') return new Response(null, { status: 404 });
