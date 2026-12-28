@@ -199,6 +199,38 @@ describe('shell quoted text', () => {
   });
 
   it.each([
+    S`find notes.txt -exec grep -e "\\.ssh" --label sh -c {} \;`,
+    S`find notes.txt -execdir grep -e "\\.ssh" --label sh -c {} \;`,
+    S`find notes.txt -ok grep -e "\\.ssh" --label sh -c {} \;`,
+    S`find notes.txt -exec grep -e "\\.ssh" --label sh -c {} \; -exec grep -e "x" notes.txt \;`,
+  ])('does not treat find search arguments as a nested shell in %s', (command) => {
+    expect(classifyShellCommand(command, roots)).toBe('prompt');
+  });
+
+  it.each([
+    S`find . -exec sh -c 'rm -rf ~' \;`,
+    S`find . -exec env bash -c 'rm -rf ~' \;`,
+    S`find . -exec sudo sh -c 'rm -rf ~' \;`,
+    S`find . -exec /home/tester/sh -c 'rm -rf ~' \;`,
+    S`find . -exec busybox sh -c 'rm -rf ~' \;`,
+    S`find . -exec xargs sh -c 'rm -rf ~' \;`,
+    S`find . -exec timeout 5 bash -c 'rm -rf ~' \;`,
+    S`find . -exec grep -e x {} \; -exec sh -c 'rm -rf ~' \;`,
+    S`find . -exec find . -exec sh -c 'rm -rf ~' \; \;`,
+    S`find . -okdir sh -c 'rm -rf ~' +`,
+    S`find . -exec sh -c 'rm -rf ~' +`,
+    S`find . -exec sh -c 'rm -rf ~'`,
+  ])('keeps dangerous find exec commands protected in %s', (command) => {
+    expect(classifyShellCommand(command, roots)).not.toBe('auto-approve');
+  });
+
+  it('scans a long sequence of find actions in one pass', () => {
+    const command = `find . ${Array.from({ length: 40_000 }, () => '-exec grep -e x {} \\;').join(' ')}`;
+    const check = () => classifyShellCommand(command, roots);
+    expect(runInNewContext('check()', { check }, { timeout: 15_000 })).toBe('prompt');
+  });
+
+  it.each([
     'env -C dir', 'env -C bash', 'env -u sh', 'env A=bash', 'env -i', 'timeout 5', 'timeout -s KILL 5', 'timeout --foreground 5',
     'nohup', 'nice -n 5', 'nice -5', 'ionice -c 3', 'stdbuf -oL', 'sudo -u bash', 'sudo -n', 'doas -u bash',
     'flock bash', 'flock -n lock', 'taskset 1', 'taskset -c 1', 'exec -a grep', 'time -p', 'time -o grep', 'busybox', 'command -p',

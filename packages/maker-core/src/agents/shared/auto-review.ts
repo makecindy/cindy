@@ -1851,14 +1851,19 @@ function executedCommand(tokens: string[]): string[] | null {
   return null;
 }
 
-function runsNestedShell(tokens: string[]): boolean {
+function runsNestedShell(tokens: string[], depth = 0): boolean {
   if (!mentionsShellCommand(tokens)) return false;
+  if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   const command = executedCommand(tokens);
   if (!command) return true;
   const program = programName(command[0]);
   if (program === 'find') {
-    const action = command.findIndex((token) => /^-(?:exec|ok)(?:dir)?$/i.test(token));
-    return action >= 0 && mentionsShellCommand(command.slice(action + 1));
+    const actions = findExecCommands(command);
+    if (actions.length === 0) return false;
+    return actions.some(({ argv, terminated }) => {
+      if (!terminated) return true;
+      return runsNestedShell(argv, depth + 1);
+    });
   }
   return program !== 'printf' && !SAFE_READONLY_BINS.has(program) && mentionsShellCommand(command);
 }
@@ -2563,19 +2568,27 @@ function directoryChangeTarget(tokens: string[]): { changesDirectory: boolean; t
   return { changesDirectory: true };
 }
 
-function findExecCommands(tokens: string[]): { argv: string[]; dirRelative: boolean }[] {
-  const out: { argv: string[]; dirRelative: boolean }[] = [];
+function findExecCommands(tokens: string[]): { argv: string[]; dirRelative: boolean; terminated: boolean }[] {
+  const out: { argv: string[]; dirRelative: boolean; terminated: boolean }[] = [];
   const execFlags = new Set(['-exec', '-execdir', '-ok', '-okdir']);
   for (let i = 0; i < tokens.length; i++) {
     const flag = tokens[i].toLowerCase();
     if (!execFlags.has(flag)) continue;
     const rest: string[] = [];
-    for (let j = i + 1; j < tokens.length; j++) {
+    let terminated = false;
+    let j = i + 1;
+    for (; j < tokens.length; j++) {
       const tok = tokens[j];
-      if (tok === ';' || tok === '\\;' || tok === '+') break;
+      if (tok === ';' || tok === '\\;' || tok === '+') {
+        terminated = true;
+        break;
+      }
       rest.push(tok);
     }
-    if (rest.length > 0) out.push({ argv: rest, dirRelative: flag === '-execdir' || flag === '-okdir' });
+    if (rest.length > 0) {
+      out.push({ argv: rest, dirRelative: flag === '-execdir' || flag === '-okdir', terminated });
+    }
+    i = j;
   }
   return out;
 }
