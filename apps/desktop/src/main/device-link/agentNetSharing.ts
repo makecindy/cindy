@@ -924,16 +924,16 @@ function business(state: Session, route: AgentNetSharingRoute): AgentNetSharingC
     getIdentityCard: nonce => sharingIdentityCard(state, nonce) });
   state.clients.set(key, api); return api;
 }
-function activeEphemeralRoute(state: Session, key: string): AgentNetSharingRoute | null {
+function activeEphemeralRoute(state: Session, key: string, outgoing = false): AgentNetSharingRoute | null {
   const route = state.ephemeralRoutes.get(key);
   if (!route) return null;
   if (state.vault.routes.some(r => keyOf(r.kind, r.resourceId) === key)) {
     state.ephemeralRoutes.delete(key);
     return null;
   }
-  const client = hostClient(route);
+  const client = hostClient(route, outgoing);
   if (!client || client.base.replace(/\/+$/, '') !== route.server) {
-    state.ephemeralRoutes.delete(key);
+    if (!outgoing) state.ephemeralRoutes.delete(key);
     return null;
   }
   return route;
@@ -1010,7 +1010,16 @@ export function agentNetSharingMediaTarget(peer: string) {
 }
 export function agentNetSharingMediaClient(slot: string, networkId: string, caller?: string, sharedTaskId?: string): AgentNetClient | null {
   const task = parseSharedTaskPeer(caller), provider = parseProviderSharePeer(caller);
-  const state = owner(), route = state.vault.routes.find(r => mediaSlot(r, provider?.role === 'guest' ? provider.memberId : r.memberId) === slot && r.networkId === networkId);
+  const state = owner();
+  const match = (r: AgentNetSharingRoute) =>
+    mediaSlot(r, provider?.role === 'guest' ? provider.memberId : r.memberId) === slot && r.networkId === networkId;
+  let route = state.vault.routes.find(match);
+  if (!route) {
+    for (const key of [...state.ephemeralRoutes.keys()]) {
+      const candidate = activeEphemeralRoute(state, key);
+      if (candidate && match(candidate)) { route = candidate; break; }
+    }
+  }
   if (!route) return null;
   if (route.retired) throw new Error('AGENT_NET_SHARING_RETIRED');
   if (sharedTaskId && (route.kind !== 'shared-task' || route.resourceId !== sharedTaskId)) throw new Error('AGENT_NET_MEDIA_SCOPE_MISMATCH');
@@ -1713,6 +1722,14 @@ export function captureAgentNetSharingBoundaryClose(token: string, authBase: str
   const routes = vault.routes.filter(r => r.kind === 'shared-task' && !r.memberId);
   const seeds = vault.seeds, deviceId = getDeviceId();
   const captured = new Map(routes.map(route => [route.resourceId, { route, member: hostClient(route, true) }]));
+  if (live) {
+    for (const key of [...live.ephemeralRoutes.keys()]) {
+      const route = activeEphemeralRoute(live, key, true);
+      if (route && route.kind === 'shared-task' && !route.memberId && !route.guest && !captured.has(route.resourceId)) {
+        captured.set(route.resourceId, { route, member: hostClient(route, true) });
+      }
+    }
+  }
   return (resourceId: string): Promise<unknown> | null => {
     const hosted = captured.get(resourceId);
     const value = hosted?.member ? hosted : committed.get(resourceId); if (!value?.member) return null;

@@ -81,7 +81,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   joinAgentNetSharedTask, agentNetSharingRoute, agentNetSharingInvitation, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, rememberAgentNetSharingGuest, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
-  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
+  agentNetSharingMediaTarget, agentNetSharingMediaClient, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery,
   legacyProviderShareSource, newProviderShareSource, ownedProviderShareSource, providerShareSourceConfirmed, reachableProviderShareSources } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
@@ -2528,6 +2528,69 @@ it('keeps memory-only routes for locally listed shares so follow-up reads stay o
   expect(inviteCalls).toHaveLength(1);
   for (const cipher of state.files.values()) {
     expect(cipher).not.toContain('127.0.0.1');
+  }
+});
+it('resolves encrypted-media clients and captures outgoing boundary close for ephemeral loopback host tasks', async () => {
+  const old = state.api;
+  state.api = new AgentNetClient('http://127.0.0.1:3348', old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
+  state.relay = { relayId: old.certificate.networkId.slice('private:'.length) };
+  state.config = { active: { origin: 'host' }, host: { enabled: true, listenAll: false, port: 3348, externalUrl: null } };
+  state.allowLegacy = false;
+
+  const ownerSubject = agentNetSharingSubject('account-owner-a', 'global', 'global');
+  const closeCalls: string[] = [];
+  state.http.mockImplementation(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith('/sharing-origins')) return Response.json({ origins: [] });
+    if (parsed.hostname === '127.0.0.1') {
+      if (parsed.pathname.endsWith('/shared-tasks') && (!init?.method || init.method === 'GET')) {
+        return Response.json({
+          sharedTasks: [{
+            sharedTaskId: 'local-media-and-close-task', sessionId: 'sess-media-1', title: 'Local Media Task', hostDeviceId: 'self-device',
+            ownerAccountId: ownerSubject, role: 'host', status: 'active', revision: 1,
+            createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+          }],
+        });
+      }
+      if (parsed.pathname.endsWith('/shared-tasks/local-media-and-close-task/close') && init?.method === 'POST') {
+        closeCalls.push(String(url));
+        return Response.json({ sharedTaskId: 'local-media-and-close-task', status: 'closed' });
+      }
+    }
+    throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${url}`);
+  });
+
+  forgetSharedTaskList();
+  await sharedTaskApi.list();
+
+  const guest = generateIdentity('guest-media-device');
+  const guestPeer = sharedTaskGuestPeer('local-media-and-close-task', 'guest-member-1', guest.deviceId);
+  const delegation = createDelegation(old.identity, old.certificate, {
+    kind: 'shared-task',
+    resourceId: 'local-media-and-close-task',
+    guest,
+    scope: { memberId: 'guest-member-1', guestSubject: 'guest:subject', memberVersion: 1 },
+  });
+  state.scopedTarget.mockReturnValue({ relayId: 'guest-relay-id', transportKey: guest.transportKey, delegation });
+
+  const target = agentNetSharingMediaTarget(guestPeer);
+  expect(target?.api).toBe(state.api);
+  const mediaClient = agentNetSharingMediaClient(target!.slot, old.certificate.networkId, guestPeer, 'local-media-and-close-task');
+  expect(mediaClient).toBe(state.api);
+  expect(() => agentNetSharingMediaClient(target!.slot, old.certificate.networkId, guestPeer, 'other-task'))
+    .toThrow('AGENT_NET_MEDIA_SCOPE_MISMATCH');
+
+  state.pending = true;
+  const close = captureAgentNetSharingBoundaryClose('unit-outgoing-access', 'https://auth.example.test');
+  state.key = 'owner-b';
+  stopAgentNetSharing();
+  await expect(close('local-media-and-close-task')).resolves.toMatchObject({ status: 'closed' });
+  expect(closeCalls).toEqual(['http://127.0.0.1:3348/api/agent-net/sharing/shared-tasks/local-media-and-close-task/close']);
+
+  for (const cipher of state.files.values()) {
+    expect(cipher).not.toContain('127.0.0.1');
+    expect(cipher).not.toContain('localhost');
+    expect(cipher).not.toContain('local-media-and-close-task');
   }
 });
 it('avoids duplicate origin conflicts when a previously published local relay clears its external address', async () => {
