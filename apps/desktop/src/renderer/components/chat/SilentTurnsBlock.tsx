@@ -17,7 +17,11 @@ interface TurnSegment {
 }
 
 const MOVES_WHILE_SCROLLING = 'moves-while-scrolling';
-const FOLD_MOTION = { openAfterPaint: true, className: MOVES_WHILE_SCROLLING, innerClassName: MOVES_WHILE_SCROLLING };
+const FOLD_MOTION = {
+  openAfterPaint: true,
+  className: `${MOVES_WHILE_SCROLLING} overflow-hidden`,
+  innerClassName: `${MOVES_WHILE_SCROLLING} overflow-visible`,
+};
 
 function useSettled(arriving: boolean): boolean {
   const [settled, setSettled] = useState(!arriving);
@@ -40,7 +44,7 @@ function SilentTurnSegment({ arriving, open, items, renderItem }: {
   const settled = useSettled(arriving);
   const shown = open || !settled;
   return (
-    <Collapse open={shown} {...FOLD_MOTION} innerClassName={cn(MOVES_WHILE_SCROLLING, 'opacity-100')}>
+    <Collapse open={shown} {...FOLD_MOTION} innerClassName={cn(FOLD_MOTION.innerClassName, 'opacity-100')}>
       <div className="flex flex-col gap-3.5 pt-3.5">{shown ? items.map(renderItem) : null}</div>
     </Collapse>
   );

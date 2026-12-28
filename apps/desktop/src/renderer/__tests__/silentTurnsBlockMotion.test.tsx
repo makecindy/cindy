@@ -64,5 +64,7 @@ describe('motion of a folded row of background turns', () => {
     expect(bodyIsOpen()).toBe(false);
     expect(screen.getByText('Full reply').closest('.opacity-100')).toBeTruthy();
     expect(screen.getByText('Full reply').closest('.opacity-0')).toBeNull();
+    const [frame, clip] = [screen.getByText('Full reply').closest('.grid')!, screen.getByText('Full reply').closest('.min-h-0')!];
+    expect([frame.classList.contains('overflow-hidden'), clip.classList.contains('overflow-hidden')]).toEqual([true, false]);
   });
 });
