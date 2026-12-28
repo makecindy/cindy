@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import type { BrowserWindow } from 'electron';
 import { ScheduleRemoteSourceError, type Schedule, type ScheduleRun } from '@cindy/maker-scheduler';
 import type { FeishuIM } from '@cindy/im';
@@ -178,6 +179,18 @@ describe('DesktopNotifier desktop status mapping', () => {
     expect(showDesktopSessionEvent).not.toHaveBeenCalled();
     expect(sendMarkdownText).not.toHaveBeenCalled();
     expect(publishMarkdown).toHaveBeenCalled();
+  });
+
+  it('localizes Codex model access denial in desktop, mobile and external notifications', async () => {
+    const { notifier, publishMarkdown, sendMarkdownText } = createNotifier();
+    await notifier.notify({ ...schedule, notify: { desktop: true, feishu: true, wecomGroup: true } }, {
+      ...run('failed'), errorMsg: CODEX_MODEL_ACCESS_DENIED_MESSAGE + ' (HTTP 403)',
+    });
+    const message = t('chat.errorBanner.modelAccessDenied', getResolvedMainLocale());
+    expect(showDesktopSessionEvent).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ body: message }));
+    expect(sendMobileSessionNotify).toHaveBeenCalledWith(expect.objectContaining({ detail: message }));
+    expect(publishMarkdown).toHaveBeenCalledWith(expect.stringContaining(message));
+    expect(sendMarkdownText.mock.calls[0][1]).toContain(message);
   });
 
   it('maps a successful run to done', async () => {

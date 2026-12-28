@@ -1646,7 +1646,8 @@ export function getMaker(): Maker {
       get binaryPath() { return codexPath(); },
       logger: desktopMakerLogger,
       disableCodexPluginRuntime: true,
-      registerLocalCodexAppServerProcess: ({ pid, role, child }) => registerCodexProcessRole(pid, role, child),
+      registerLocalCodexAppServerProcess: ({ pid, role, child, sessionId }) =>
+        registerCodexProcessRole(pid, role, child, sessionId ?? null),
       mcpProviders: codexMcpProviders,
       get capabilityRouting() {
         return codexCapabilityRouting.capabilityRouting();

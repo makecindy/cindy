@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, act } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
+import { classifyCodexError } from '../../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { usePendingToolRoute } from '@/lib/toolFailureRecovery';
@@ -34,7 +35,7 @@ import { UserMessage } from '../UserMessage';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { Tooltip } from '@/components/ui/tooltip';
-import { remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
+import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, handleStreamEvent, EMPTY_SESSION_STATE } from '@/lib/makerChatStore';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft } from '@/lib/errorDiagnosisPrompt';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
@@ -46,6 +47,29 @@ const raw = JSON.stringify({ error: {
   type: 'invalid_request_error', code: 'unsupported_value', param: 'parallel_tool_calls',
 } });
 afterEach(cleanup);
+
+it.each(['live', 'tail', 'history'] as const)('preserves explicit Codex model access denial in the %s translation', async surface => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const { data, message, reason } = classifyCodexError({
+    message: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+  });
+  const state = handleStreamEvent({ ...EMPTY_SESSION_STATE, isStreaming: true }, {
+    sessionId: 'codex-denial', source: 'codex', type: 'error', data: { ...data, isTerminal: true },
+  } as Parameters<typeof handleStreamEvent>[1]);
+  expect(state.error).toContain('HTTP 403');
+  render(<I18nextProvider i18n={i18n}>{surface === 'live'
+    ? <ErrorBanner error={state.error!} errorReason={state.errorReason} agentKind="codex" onRetry={vi.fn()} />
+    : surface === 'tail'
+      ? <ErrorTailErrorBanner errorText={message} errorReason={reason} onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />}</I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.errorBanner.modelAccessDenied)).toBeTruthy();
+  expect(screen.queryByText(zhCN.chat.remoteError.MODEL_SELECTION_UNAVAILABLE)).toBeNull();
+  if (surface === 'live') {
+    fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
+    expect(screen.getByText(/HTTP 403/)).toBeTruthy();
+  }
+});
 
 it.each(['live', 'queued', 'tail', 'history'])('explains the owner token limit without replay on %s', async surface => {
   const i18n = createInstance();
@@ -289,9 +313,22 @@ it.each([
   }
 });
 
+it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance for remote actions and history without consuming the queue error (%s)', async code => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const error = `${code}: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.`;
+  expect.soft(decodeRemoteErrorMessage(error)).toBe(decodeRemoteErrorMessage('No subscription account is available'));
+  expect(remoteErrorMessageForBanner(new Error(error))).toBe(error);
+  render(<I18nextProvider i18n={i18n}><ErrorMessageCard message={error} onRetry={vi.fn()} /></I18nextProvider>);
+  expect(screen.getByText(zhCN.chat.subscriptionAccountError.poolUnavailable)).toBeTruthy();
+  expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+});
+
 it.each([
   "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
   "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
+  "REHYDRATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
+  "REHYDRATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
 ])('offers a separate model picker and queue retry for undispatched Pi catalog failures (%s)', async error => {
   const i18n = createInstance();
   await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
@@ -314,7 +351,6 @@ it.each([
     { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'acp' as const },
     { onReselectFailedModel: undefined },
     { error: `Upstream said: ${error}` },
-    { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
     { error: `${error}\n` },
   ]) {
     rerender(banner(props));

@@ -8,7 +8,7 @@ import { request } from './platform';
 
 import { serverMessage, compareRoomRows, conversationRows } from './companionTimeline';
 import { RoomActions } from './roomActions';
-import { ServerGroups, hostGroups, hostGroupHistory, hostGroupSend, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
+import { ServerGroups, hostGroups, hostGroupHistory, hostGroupAction, hasUnreadMention, unreadCount, chatId, chatCursor, cloudMessageBody, singleLinePreview, topicReplies, compareTopicRoots, lostRoom } from './groupChats';
 const rowKey = (host, bot) => JSON.stringify([host, bot]);
 const collection = 'teammates';
 const notificationFocusTimeoutMs = 1000;
@@ -76,7 +76,10 @@ export class Companions {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
     for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, topicReplies, topicRoots, ...row } of this.groups.rows.values()) {
-      if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
+      if (this.groups.personal.hidden(row.id)) continue;
+      const mode = profile?.notificationMode;
+      const mutedMode = mode === 'none' || (mode === 'mentions' && !row.mentioned) ? mode : undefined;
+      rows.set(row.key, mutedMode ? { ...row, unread: 0, mentioned: false, mutedMode } : row);
     }
     const listedGroups = new Set(this.groups.known);
     for (const peer of this.syncHostedPeers()) {
@@ -107,7 +110,8 @@ export class Companions {
       if (!hosted) rows.set(key, { key, host, id, title: actor.name, actor: actor.id,
         updated: direct?.updated || 0, preview: direct?.preview || '', ...portraitFields(actor.name, actor.avatar) });
     }
-    return [...rows.values()].map(row => ({...row, badge:resolveTeammateStatus({online:row.host ? this.app.available(row.host) : true,
+    return [...rows.values()].map(row => ({...row, badge:row.group ? (row.mentioned ? 'unread' : 'idle') :
+      resolveTeammateStatus({online:row.host ? this.app.available(row.host) : true,
       quietOffline:!!row.actor, activities:row.phase ? [{phase:row.phase}] : [], unread:!!(row.unread || row.unreadHint), working:row.running})})).sort((a, b) => b.updated - a.updated || a.key.localeCompare(b.key));
   }
   loadCall(key, visible = true) {
@@ -293,7 +297,7 @@ export class Companions {
         orgName: member.orgName, showOrgName: member.showOrgName, external: member.external,
         department: member.department, departmentPath: member.departmentPath };
     });
-    return { ...detail, members };
+    return { ...detail, members, writable: detail.writable && this.app.available(room.host) };
   }
   publish() {
     const rows = this.rows();
@@ -336,10 +340,10 @@ export class Companions {
       throw error;
     }
   }
-  sendHostGroup(room, body) {
+  invokeHostGroup(room, action, input, check) {
     const peer = this.app.home.peers.get(room.host);
-    return peer?.groupSend ? peer.groupSend(room.id, body)
-      : hostGroupSend((channel, args) => this.hostCall(room.host, channel, args), room.id, body, this.app.locale);
+    return peer?.groupAction ? peer.groupAction(room.id, action, input)
+      : hostGroupAction((channel, args) => this.hostCall(room.host, channel, args, check), room.id, action, input, this.app.locale);
   }
   notificationRow({ conversation, chatActorId, thread }) {
     if (chatActorId !== this.groups.self || this.groups.personal.hidden(conversation)) return;

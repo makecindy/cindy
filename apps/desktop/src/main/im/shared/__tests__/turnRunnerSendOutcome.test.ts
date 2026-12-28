@@ -2728,11 +2728,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   );
 
   it.each([
-    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false), true],
-    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false), true],
-    ['dingtalk-owner', () => createDingTalkTurnPermissionPolicy('owner', true), false],
-    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false), true],
-    ['wechat', () => createWechatTurnPermissionPolicy('unknown'), false],
+    ['telegram', () => createTelegramGuestTurnPermissionPolicy('guest', false)!, true],
+    ['dingtalk', () => createDingTalkTurnPermissionPolicy('guest', false)!, true],
+    ['feishu', () => createFeishuGroupTurnPermissionPolicy('guest', false)!, true],
+    ['wechat', () => createWechatTurnPermissionPolicy('unknown')!, false],
   ] as const)('retains the %s policy and keeps the real Session occupied through Auto restoration', async (_channel, makePolicy, memoryNeedsOwner) => {
     const terminal = deferred<void>();
     const ended = deferred<void>();
@@ -10120,6 +10119,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       mocks.buildPermissionCard.mockReturnValue({
         title: 'Approve Bash',
         body: 'Allow Bash?',
+        verbatim: { text: 'ls', full: 'ls' },
         buttons: [{ id: 'allow', label: '允许' }],
       });
       const decideByRequestId = new Map<string, (decision: InteractionDecision) => void>();
@@ -10162,6 +10162,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         expect(stream1.finalize).toHaveBeenCalledWith('');
         decideByRequestId.get('dm-perm-1')!({ kind: 'permission', behavior: 'allow' });
         await expect(perm1).resolves.toMatchObject({ behavior: 'allow' });
+        await waitForAssertion(() => expect(fakeCards.buildResolvedPermissionCard).toHaveBeenLastCalledWith(
+          expect.objectContaining({ verbatim: { text: 'ls', full: 'ls' } }), expect.any(String),
+        ));
 
         const generatedImage = '/media/generated.png';
         mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({

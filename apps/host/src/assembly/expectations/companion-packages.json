@@ -1,3 +1,3 @@
 {
-  "replyChannels": ["companion-packages:invite", "companion-packages:list", "companion-packages:status"]
+  "replyChannels": ["companion-import:grok-bot-guide", "companion-import:import-grok-bot-text", "companion-import:pick-grok-bot-file", "companion-import:preview", "companion-import:sources", "companion-import:start", "companion-import:status", "companion-packages:invite", "companion-packages:list", "companion-packages:status"]
 }
