@@ -11,6 +11,13 @@ export type RouteFocusStep = 'idle' | 'waiting' | 'jumping' | 'retrying' | 'done
 const budgeted = new Set<RouteFocusStep>(['waiting', 'jumping', 'retrying']);
 const cancellable = new Set<RouteFocusStep>([...budgeted, 'legacy']);
 
+export function useRouteFocusForeground(focusKey: string | null, appActive: boolean): boolean {
+  const seen = useRef({ key: focusKey, active: false });
+  if (seen.current.key !== focusKey) seen.current = { key: focusKey, active: false };
+  if (appActive) seen.current.active = true;
+  return appActive || !seen.current.active;
+}
+
 export function useRouteFocusJump({
   focusKey, clientId, inTimeline, historyReady, historyFailed, active, jump, cancelJump, onUnavailable, onLegacyTimeout,
   waitMs = ROUTE_FOCUS_HISTORY_WAIT_MS, retryMs = ROUTE_FOCUS_RETRY_MS, legacyMs = ROUTE_FOCUS_LEGACY_DEADLINE_MS,

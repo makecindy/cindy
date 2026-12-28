@@ -125,8 +125,10 @@ describe('opening an early-message link right after the app starts', () => {
     const w = world(async () => [early, successor]);
     await show(w, true, 300);
     await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => expect(w.onLegacyTimeout).toHaveBeenCalledOnce(), { timeout: 3_000 });
-    expect(w.step).toBe('expired');
+    await vi.waitFor(() => {
+      expect(w.onLegacyTimeout).toHaveBeenCalledOnce();
+      expect(w.step).toBe('expired');
+    }, { timeout: 3_000 });
     expect(w.onFocus).not.toHaveBeenCalled();
     expect(w.onNotFound).not.toHaveBeenCalled();
   });
@@ -136,8 +138,10 @@ describe('opening an early-message link right after the app starts', () => {
     w.screenFocusEffectRan.current = true;
     await show(w, true, 300);
     await act(async () => { await w.tail.refresh(); });
-    await vi.waitFor(() => expect(w.onLegacyTimeout).toHaveBeenCalledOnce(), { timeout: 3_000 });
-    expect(w.step).toBe('expired');
+    await vi.waitFor(() => {
+      expect(w.onLegacyTimeout).toHaveBeenCalledOnce();
+      expect(w.step).toBe('expired');
+    }, { timeout: 3_000 });
     expect(w.onFocus).not.toHaveBeenCalled();
   });
 
@@ -146,6 +150,8 @@ describe('opening an early-message link right after the app starts', () => {
     expect(screen).toContain("onNotFound: () => showTransientNotice(t('session.screen.locateMessageNotFound'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).toContain("onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).not.toContain("setError(t('session.screen.locateMessageNotFound'))");
+    expect(screen).toContain('  const routeFocusForeground = useRouteFocusForeground(routeFocusKey, appStateActive);');
+    expect(screen).toContain('    active: creationScreenFocused && routeFocusForeground,\n    jump: jumpToQuestion,');
     expect(readFileSync('src/session/SessionTransientNotice.tsx', 'utf8')).toContain('export const SESSION_TRANSIENT_NOTICE_READ_MS = 3000;');
   });
 

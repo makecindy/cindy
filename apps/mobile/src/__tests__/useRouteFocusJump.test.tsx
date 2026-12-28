@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileQuestionJumpOutcome } from '../session/useMobileQuestionJump';
-import { ROUTE_FOCUS_HISTORY_WAIT_MS, ROUTE_FOCUS_LEGACY_DEADLINE_MS, useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
+import { ROUTE_FOCUS_HISTORY_WAIT_MS, ROUTE_FOCUS_LEGACY_DEADLINE_MS, useRouteFocusForeground, useRouteFocusJump, type RouteFocusStep } from '../session/useRouteFocusJump';
 
 type Props = Parameters<typeof useRouteFocusJump>[0];
 
@@ -13,6 +13,12 @@ let latest: { step: RouteFocusStep; cancel: () => void; finishLegacy: (outcome: 
 
 function Probe(props: Props) {
   latest = useRouteFocusJump(props);
+  return null;
+}
+
+function ScreenProbe({ appActive, ...props }: Props & { appActive: boolean }) {
+  const foreground = useRouteFocusForeground(props.focusKey, appActive);
+  latest = useRouteFocusJump({ ...props, active: props.active && foreground });
   return null;
 }
 
@@ -172,5 +178,69 @@ describe('opening a linked message before the history is ready', () => {
     expect(stillDown.calls.jump).toHaveBeenCalledTimes(2);
     expect(stillDown.calls.onUnavailable).toHaveBeenCalledOnce();
     expect(latest.step).toBe('done');
+  });
+});
+
+describe('pausing for the app being away only after this link has seen the app in front', () => {
+  function screen() {
+    const { calls } = harness();
+    let props: Props & { appActive: boolean } = {
+      focusKey: 's1:early:1', clientId: 'early', inTimeline: false, historyReady: false, historyFailed: false, active: true,
+      appActive: false, ...calls,
+    };
+    const render = async (patch: Partial<Props & { appActive: boolean }> = {}) => {
+      props = { ...props, ...patch };
+      await act(async () => root.render(<ScreenProbe {...props} />));
+    };
+    return { calls, render };
+  }
+
+  it('still falls back to the old lookup after about 15 seconds when the system keeps saying the app is away', async () => {
+    const { calls, render } = screen();
+    await render();
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS); });
+    expect(latest.step).toBe('legacy');
+    act(() => latest.finishLegacy('focused'));
+    expect(latest.step).toBe('done');
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+  });
+
+  it('keeps counting before the app first comes to the front, then pauses only once it has been in front and leaves', async () => {
+    const { calls, render } = screen();
+    await render();
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS / 3); });
+    await render({ appActive: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS / 3); });
+    await render({ appActive: false });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS * 3); });
+    expect(latest.step).toBe('waiting');
+    expect(calls.onLegacyTimeout).not.toHaveBeenCalled();
+    await render({ appActive: true, historyReady: true });
+    expect(calls.jump).toHaveBeenCalledExactlyOnceWith('early');
+    expect(latest.step).toBe('done');
+  });
+
+  it('carries on and jumps after a brief inactive moment once the app has been in front', async () => {
+    const { calls, render } = screen();
+    await render({ appActive: true });
+    await render({ appActive: false });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS * 2); });
+    expect(latest.step).toBe('waiting');
+    await render({ appActive: true });
+    await render({ historyReady: true });
+    expect(calls.jump).toHaveBeenCalledExactlyOnceWith('early');
+    expect(latest.step).toBe('done');
+    expect(calls.onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it('starts over for a new link target instead of reusing the earlier one having been in front', async () => {
+    const { render } = screen();
+    await render({ appActive: true });
+    await render({ appActive: false });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS * 2); });
+    expect(latest.step).toBe('waiting');
+    await render({ focusKey: 's2:other:1', clientId: 'other' });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS); });
+    expect(latest.step).toBe('legacy');
   });
 });

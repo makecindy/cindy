@@ -955,7 +955,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
-import { useRouteFocusJump } from '@/session/useRouteFocusJump';
+import { useRouteFocusForeground, useRouteFocusJump } from '@/session/useRouteFocusJump';
 import { classifyRouteFocusFailure } from '@/session/routeFocusFailure';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
@@ -5998,13 +5998,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     [askUserContextMessages],
   );
 
+  const routeFocusForeground = useRouteFocusForeground(routeFocusKey, appStateActive);
   const routeFocusJump = useRouteFocusJump({
     focusKey: deviceId && sessionId ? routeFocusKey : null,
     clientId: routeFocusClientId,
     inTimeline: Boolean(routeFocusClientId && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),
     historyReady: historyView.snapshot.ready,
     historyFailed: historyView.snapshot.error != null,
-    active: creationScreenFocused,
+    active: creationScreenFocused && routeFocusForeground,
     jump: jumpToQuestion,
     cancelJump: questionReading.cancelJump,
     onUnavailable: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),
