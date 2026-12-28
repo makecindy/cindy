@@ -2324,3 +2324,87 @@ describe('permission changes around a one-shot plan turn', () => {
     await handle.close();
   });
 });
+
+describe('Plan entry follows the mode Claude last confirmed', () => {
+  const reject = (label: string) => new Error(`${label} rejected`);
+  const calls = (fakeQuery: ReturnType<typeof createFakeQuery>) =>
+    (fakeQuery.setPermissionMode.mock.calls as unknown[][]).map(([mode]) => mode);
+
+  it('re-enters Plan after cancelling and re-arming both failed and the ordinary mode was restored', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode
+      .mockRejectedValueOnce(reject('cancel'))
+      .mockRejectedValueOnce(reject('re-arm'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await expect(handle.setPlanMode!(true)).rejects.toThrow('re-arm rejected');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan', 'bypassPermissions']);
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery).slice(3)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it.each([
+    { label: 'plan', planMode: true, expected: ['bypassPermissions', 'plan'] },
+    { label: 'normal', planMode: false, expected: ['bypassPermissions', 'bypassPermissions'] },
+  ])('confirms the mode again for a $label message after cancelling Plan failed', async ({ planMode, expected }) => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.send({ type: 'user', content: 'Next message.' }, { planMode });
+    expect(calls(fakeQuery)).toEqual(expected);
+    expect(handle.getExecutionPlanMode?.()).toBe(planMode);
+    await handle.close();
+  });
+
+  it('re-enters Plan after leaving it for an explicit normal message failed', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('leave'));
+    await handle.send({ type: 'user', content: 'Normal message.' }, { planMode: false });
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan after a permission change took Claude out of an unconfirmed Plan', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'ask');
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(reject('cancel'));
+    await expect(handle.setPlanMode!(false)).rejects.toThrow('cancel rejected');
+    await handle.setPermissionMode!('bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['default', 'bypassPermissions', 'plan']);
+    await handle.close();
+  });
+
+  it('re-enters Plan when Claude left it by submitting an empty plan', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(await queryOptions.canUseTool!('ExitPlanMode', { plan: ' ' }, { toolUseID: 'empty-plan' })).toMatchObject({ behavior: 'allow' });
+    expect(calls(fakeQuery)).toEqual([]);
+    await handle.send({ type: 'user', content: 'Plan it again.' }, { planMode: true });
+    expect(calls(fakeQuery)).toEqual(['plan']);
+    await handle.close();
+  });
+
+  it('keeps an active Plan across consecutive plan messages', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    await handle.send({ type: 'user', content: 'Plan the change.' });
+    await handle.send({ type: 'user', content: 'Plan it differently.' }, { planMode: true });
+    expect(calls(fakeQuery).filter((mode) => mode !== 'plan')).toEqual([]);
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('ignores a cancel request that settles after Plan was chosen again', async () => {
+    const { handle, fakeQuery } = await startPlanSession(true, {}, 'bypassPermissions');
+    let settleCancel!: () => void;
+    fakeQuery.setPermissionMode.mockImplementationOnce(() => new Promise<void>((resolve) => { settleCancel = resolve; }));
+    const cancelling = handle.setPlanMode!(false);
+    await handle.setPlanMode!(true);
+    settleCancel();
+    await cancelling;
+    await handle.setPermissionMode!('ask');
+    expect(calls(fakeQuery)).toEqual(['bypassPermissions', 'plan']);
+    await handle.close();
+  });
+});

@@ -1226,6 +1226,32 @@ describe('permission changes across a Claude rebuild', () => {
     await h.collected;
   });
 
+  it('enters Plan on the rebuilt query even when leaving Plan on the old one settles late', async () => {
+    const h = await startHarness({
+      resumeSessionId: 'sdk-old',
+      transcriptExists: true,
+      onInvalidResumeSession: async () => true,
+    });
+    await h.handle.setPlanMode!(true);
+    let failCancel!: () => void;
+    h.queries[0].setPermissionMode.mockImplementationOnce(() => new Promise<void>((_, reject) => {
+      failCancel = () => reject(new Error('cancel rejected'));
+    }));
+    const cancelling = h.handle.setPlanMode!(false).catch((error: unknown) => error);
+    h.streams[0].fail(new Error('No conversation found with session ID: sdk-old'));
+    await vi.waitFor(() => expect(h.queryOptions).toHaveLength(2));
+    await vi.waitFor(() => expect(h.handle.hasPendingHostOperation?.()).toBe(false));
+    await h.handle.setPlanMode!(true);
+    failCancel();
+    expect(await cancelling).toBeInstanceOf(Error);
+    await h.handle.setPermissionMode!('ask');
+    await h.handle.send({ type: 'user', content: 'Plan the change.' });
+    expect(h.queries[1].setPermissionMode.mock.calls).toEqual([['plan']]);
+    await h.handle.close();
+    h.streams[1].end();
+    await h.collected;
+  });
+
   it('returns a running Auto turn to Cindy review after new MCP servers appear while Plan is armed', async () => {
     const h = await startRemoteAuto();
     expect(h.startParams[0]?.permissionMode).toBe('auto');

@@ -1774,3 +1774,15 @@ describe('mode changes while Claude is entering Plan', () => {
     await handle.close();
   });
 });
+
+it.each(['model switch', 'reviewer fallback'] as const)('confirms the mode again before the next message after a %s could not reach Claude', async (change) => {
+  for (const planMode of [false, true]) {
+    const { handle, fakeQuery } = await startSession('auto', { providerId: 'anthropic', authSource: 'oauth' });
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('permission transport failed'));
+    if (change === 'model switch') await handle.setModel!('claude-opus-4-6', { providerId: 'xd' });
+    else await expect(handle.useCindyAutoReviewFallback!()).rejects.toThrow('permission transport failed');
+    await handle.send({ type: 'user', content: 'Next message.' }, { planMode });
+    expect(fakeQuery.setPermissionMode.mock.calls).toEqual([['default'], [planMode ? 'plan' : 'default']]);
+    await handle.close();
+  }
+});
