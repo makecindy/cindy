@@ -4990,6 +4990,7 @@
         "deleteConfirm": {
           "title": "Hapus penyedia?",
           "description": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti.",
+          "sharedDescription": "Setelah dihapus, Cindy tidak akan lagi memakai “{{name}}”. Riwayat pesan tetap disimpan, dan penyedia bisa ditambahkan lagi nanti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
           "confirm": "Hapus",
           "cancel": "Batal"
         },
@@ -5672,6 +5673,7 @@
         "deleteFromCindy": "Hapus dari Cindy",
         "deleteConfirmTitle": "Hapus Ollama dari Cindy?",
         "deleteConfirmBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti.",
+        "deleteConfirmSharedBody": "Ini hanya menghapus koneksi di Cindy. Model yang sudah diunduh di Ollama tetap ada di disk, dan layanannya tidak berhenti. Berbagi dengan orang lain juga berhenti, dan kamu perlu membagikannya lagi setelah menambahkannya kembali.",
         "deleteModel": "Hapus model ini",
         "deleteModelConfirmTitle": "Hapus {{name}}?",
         "deleteModelConfirmBody": "Berkas model yang sudah diunduh akan dihapus dari komputer ini dan juga dari Cindy. Kamu bisa mengunduhnya lagi nanti.",

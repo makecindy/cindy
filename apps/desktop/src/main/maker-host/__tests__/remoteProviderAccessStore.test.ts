@@ -71,4 +71,82 @@ describe('remote provider access', () => {
       expect(store.isRemoteProviderInvocationAllowed('openai')).toBe(true);
     } finally { setMergedProviderPoolResolver(null); }
   });
+
+  it('forgets both switches of a deleted connection and tells listeners at once', async () => {
+    await store.setRemoteProviderInvocationEnabled('kept', true);
+    await store.setRemoteProviderInvocationEnabled('opened', true);
+    await store.setRemoteProviderInvocationEnabled('closed', false);
+    const changed: string[] = [];
+    const off = store.onRemoteProviderAccessChanged(id => changed.push(id));
+    try {
+      const epoch = store.remoteProviderAccessEpoch('opened');
+      store.stageRemoteProviderAccessClear('opened');
+      expect(store.isRemoteProviderInvocationAllowed('opened')).toBe(false);
+      expect(store.remoteProviderAccessEpoch('opened')).not.toBe(epoch);
+      store.stageRemoteProviderAccessClear('closed');
+      expect(changed).toEqual(['opened', 'closed']);
+    } finally { off(); }
+    const saved = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
+    expect(saved.allowedProviders).toEqual({ kept: true });
+    expect(saved.disabledProviders ?? {}).toEqual({});
+    expect(store.pendingProviderShareRevocations().sort()).toEqual(['closed', 'opened']);
+    expect(store.isProviderShareInvocationAllowed('kept')).toBe(true);
+  });
+
+  it('puts back exactly what a failed deletion had cleared', async () => {
+    await store.setRemoteProviderInvocationEnabled('opened', true);
+    await store.setRemoteProviderInvocationEnabled('closed', false);
+    const before = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
+    for (const id of ['opened', 'closed', 'untouched']) {
+      const epoch = store.remoteProviderAccessEpoch(id);
+      expect(store.stageRemoteProviderAccessClear(id)()).toBe(true);
+      expect(store.remoteProviderAccessEpoch(id)).not.toBe(epoch);
+    }
+    const after = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
+    expect(after.allowedProviders).toEqual(before.allowedProviders);
+    expect(after.disabledProviders).toEqual(before.disabledProviders);
+    expect(store.pendingProviderShareRevocations()).toEqual([]);
+    expect(store.isProviderShareInvocationAllowed('opened')).toBe(true);
+  });
+
+  it('keeps earlier members out until their removal is confirmed, even across a second failed deletion', async () => {
+    await store.setRemoteProviderInvocationEnabled('readded', true);
+    store.stageRemoteProviderAccessClear('readded');
+    await store.setRemoteProviderInvocationEnabled('readded', true);
+    expect(store.isRemoteProviderInvocationAllowed('readded')).toBe(true);
+    expect(store.isProviderShareInvocationAllowed('readded')).toBe(false);
+    expect(store.stageRemoteProviderAccessClear('readded')()).toBe(true);
+    expect(store.isProviderShareInvocationAllowed('readded')).toBe(false);
+    await store.finishProviderShareRevocation('readded');
+    expect(store.isProviderShareInvocationAllowed('readded')).toBe(true);
+    expect(store.pendingProviderShareRevocations()).toEqual([]);
+  });
+
+  it('reports access that could not be put back', async () => {
+    await store.setRemoteProviderInvocationEnabled('opened', true);
+    const restore = store.stageRemoteProviderAccessClear('opened');
+    await fs.promises.rm(tmpDir, { recursive: true, force: true });
+    fs.writeFileSync(tmpDir, '');
+    expect(restore()).toBe(false);
+  });
+
+  it('applies a deletion made by another process as soon as it is told to look', async () => {
+    await store.setRemoteProviderInvocationEnabled('opened', true);
+    await store.setRemoteProviderInvocationEnabled('kept', true);
+    const changed: string[] = [];
+    const off = store.onRemoteProviderAccessChanged(id => changed.push(id));
+    try {
+      const epoch = store.remoteProviderAccessEpoch('opened');
+      fs.writeFileSync(`${prefsFile()}.replacement`, JSON.stringify({
+        allowedProviders: { kept: true }, pendingShareRevocations: { opened: true },
+      }));
+      fs.renameSync(`${prefsFile()}.replacement`, prefsFile());
+      store.syncRemoteProviderAccess();
+      expect(changed).toEqual(['opened']);
+      expect(store.remoteProviderAccessEpoch('opened')).not.toBe(epoch);
+      expect(store.isRemoteProviderInvocationAllowed('opened')).toBe(false);
+      store.syncRemoteProviderAccess();
+      expect(changed).toEqual(['opened']);
+    } finally { off(); }
+  });
 });

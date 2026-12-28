@@ -67,7 +67,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ secureStorageAvailable: () => tr
 vi.mock('../selfHostedRelayRouting.js', () => ({ activeSelfHostedRelay: () => state.relay }));
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => ({ agentNetEnabled: state.agentNetEnabled, remoteControlEnabled: true }) }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: async () => null }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true }));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: () => true }));
 vi.mock('../../maker-host/pluginEngineRemoteUse.js', () => ({ isPluginEngineOfferedToGuests: () => true }));
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending || !state.agentNetActive ? null : state.api,
   isAgentNetActive: () => state.agentNetEnabled && state.agentNetActive,

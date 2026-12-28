@@ -5004,6 +5004,7 @@
         "deleteConfirm": {
           "title": "Delete provider?",
           "description": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later.",
+          "sharedDescription": "Cindy will no longer use “{{name}}”. Message history is kept, and you can add the provider again later. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
           "confirm": "Delete",
           "cancel": "Cancel"
         },
@@ -5686,6 +5687,7 @@
         "deleteFromCindy": "Remove from Cindy",
         "deleteConfirmTitle": "Remove Ollama from Cindy?",
         "deleteConfirmBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running.",
+        "deleteConfirmSharedBody": "This only removes the Cindy connection. Models already downloaded in Ollama stay on disk, and the service keeps running. Sharing it with other people stops too, and you’ll need to share it again after adding it back.",
         "deleteModel": "Delete This Model",
         "deleteModelConfirmTitle": "Delete {{name}}?",
         "deleteModelConfirmBody": "This deletes the downloaded model files from this computer and removes them from Cindy. You can download the model again later.",

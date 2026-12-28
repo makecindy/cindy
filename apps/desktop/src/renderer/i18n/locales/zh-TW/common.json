@@ -4944,6 +4944,7 @@
         "deleteConfirm": {
           "title": "刪除供應商？",
           "description": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。",
+          "sharedDescription": "刪除後，Cindy 將無法再使用「{{name}}」。歷史訊息會保留，之後可以重新新增。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
           "confirm": "刪除",
           "cancel": "取消"
         },
@@ -5624,6 +5625,7 @@
         "deleteFromCindy": "從 Cindy 移除",
         "deleteConfirmTitle": "從 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。",
+        "deleteConfirmSharedBody": "只會移除 Cindy 中的連線。Ollama 裡已下載的模型仍在磁碟上，服務也不會停止。你分享給別人的使用權限也會一併停止，重新新增後需要再次分享。",
         "deleteModel": "刪除此模型",
         "deleteModelConfirmTitle": "刪除 {{name}}？",
         "deleteModelConfirmBody": "會從這台電腦刪除已下載的模型檔案，Cindy 裡也會一併移除。需要時可以重新下載。",

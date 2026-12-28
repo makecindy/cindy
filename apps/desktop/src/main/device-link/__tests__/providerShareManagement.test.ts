@@ -99,8 +99,17 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders }),
 }));
 const remoteAccessListeners = vi.hoisted(() => new Set<(providerId: string) => void>());
+const pendingRevocations = vi.hoisted(() => new Set<string>());
+vi.mock('../providerShareAvailabilityPolicy.js', () => ({
+  withAvailabilityPolicyLock: (work: () => unknown) => work(),
+  withAvailabilityPolicyMutation: (_providerId: string | undefined, work: () => unknown) => work(),
+}));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
+  isProviderShareInvocationAllowed: (id: string) => !pendingRevocations.has(id),
+  isProviderShareRevocationPending: (id: string) => pendingRevocations.has(id),
+  pendingProviderShareRevocations: () => [...pendingRevocations],
+  finishProviderShareRevocation: async (id: string) => { pendingRevocations.delete(id); },
   onRemoteProviderAccessChanged: (fn: (providerId: string) => void) => {
     remoteAccessListeners.add(fn);
     return () => { remoteAccessListeners.delete(fn); };
@@ -309,6 +318,7 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  pendingRevocations.clear();
   fileRename.mockImplementation(fsp.rename);
   windowRouting.windows = [];
   windowRouting.notifications = [];
@@ -2172,5 +2182,57 @@ describe('startup legacy provider-share runtime retirement control', () => {
     } finally {
       runtime.stopProviderShareRuntime();
     }
+  });
+});
+
+describe('sharing of a deleted connection', () => {
+  const owned = () => {
+    const share = { shareId: 'share-old', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: 'host-device',
+      createdAt: '2026-12-01T00:00:00Z', requests: [{ requestId: 'request-old' }], links: [{ linkId: LINK_ID }],
+      members: [{ memberId: 'member-old', status: 'active', joinedAt: '2026-12-01T00:00:00Z' }] } as unknown as ProviderShareOwned;
+    api.listOwned.mockImplementation(async () => [structuredClone(share)]);
+    api.setMember.mockImplementation(async () => { share.members = []; return { status: 'removed', authorityCommit: fixtureCommit }; });
+    api.reject.mockImplementation(async () => { share.requests = []; });
+    api.revokeLink.mockImplementation(async () => { share.links = []; });
+    return share;
+  };
+  const start = () => {
+    host.snapshot.mockReturnValue([]);
+    startProviderShareRuntime(vi.fn());
+  };
+  afterEach(() => stopProviderShareRuntime());
+
+  it('withdraws members, requests and unused links as soon as the connection is deleted', async () => {
+    start();
+    owned();
+    pendingRevocations.add('anthropic');
+    for (const listener of remoteAccessListeners) listener('anthropic');
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+    expect(api.reject).toHaveBeenCalledExactlyOnceWith('request-old');
+    expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.member).toHaveBeenCalledWith('member-old', 'removed', fixtureCommit);
+  });
+
+  it('finishes an earlier withdrawal when sharing starts', async () => {
+    owned();
+    pendingRevocations.add('anthropic');
+    start();
+    await vi.waitFor(() => expect(pendingRevocations.size).toBe(0));
+    expect(api.setMember).toHaveBeenCalledExactlyOnceWith('member-old', 'remove');
+  });
+
+  it('creates a new link only after earlier sharing is withdrawn', async () => {
+    start();
+    const share = owned();
+    pendingRevocations.add('anthropic');
+    const reachable = api.listOwned.getMockImplementation()!;
+    api.listOwned.mockRejectedValue(new Error('offline'));
+    await expect(executeProviderShareManagementCommand(createLink)).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+    expect(api.createLink).not.toHaveBeenCalled();
+    expect(pendingRevocations.has('anthropic')).toBe(true);
+    api.listOwned.mockImplementation(reachable);
+    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({ linkId: LINK_ID });
+    expect(share.members).toEqual([]);
   });
 });

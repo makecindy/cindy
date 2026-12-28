@@ -3189,7 +3189,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
-          description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
+          description: t(ownedShares.get(null)?.has(p.id)
+            ? 'settings.providers.custom.deleteConfirm.sharedDescription'
+            : 'settings.providers.custom.deleteConfirm.description', { name: p.name }),
           confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
@@ -3201,7 +3203,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, pageApi, t],
+    [confirm, confirmProviderChange, ownedShares, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
@@ -3209,7 +3211,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
-        description: t('settings.providers.local.deleteConfirmBody'),
+        description: t(ownedShares.get(null)?.has(MANAGED_OLLAMA_PROVIDER_ID)
+          ? 'settings.providers.local.deleteConfirmSharedBody'
+          : 'settings.providers.local.deleteConfirmBody'),
         confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
@@ -3219,7 +3223,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, pageApi, t]);
+  }, [confirm, ownedShares, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {

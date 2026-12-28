@@ -329,6 +329,7 @@ import {
   isRemoteProviderInvocationAllowed,
   onRemoteProviderAccessChanged,
   setRemoteProviderInvocationEnabled,
+  stageRemoteProviderAccessClear,
 } from '../maker-host/remote-provider-access-store.js';
 import { readProviderRunLocation, setProviderRunLocation } from '../maker-host/provider-run-location-store.js';
 import { createSessionPreferenceWriter } from './sessionModelPreferenceCore.js';
@@ -10224,6 +10225,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       isRemoteProviderInvocationAllowed(providerId),
     setRemoteProviderInvocationEnabled: (providerId, enabled) =>
       setRemoteProviderInvocationEnabled(providerId, enabled),
+    stageClearRemoteProviderAccess: (providerId) => stageRemoteProviderAccessClear(providerId),
     getProviderRunLocation: (providerId) => readProviderRunLocation(providerId),
     setProviderRunLocation: (providerId, location) => setProviderRunLocation(providerId, location),
     stageClearProviderDisableOverrides: (providerId) =>

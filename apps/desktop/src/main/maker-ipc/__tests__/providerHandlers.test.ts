@@ -4,6 +4,7 @@ import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
 import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
+import * as remoteAccess from '../../maker-host/remote-provider-access-store.js';
 import { configureModelSettingsActions, manageAppModels } from '../../app-settings/models';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -47,6 +48,8 @@ import {
   clearProviderImportDraftsForTest,
   createProviderImportDraftFromRest,
 } from '../../provider-import/providerImport.js';
+import { checkOwnedShareGuestAccess } from '../../device-link/providerShareOwnedSnapshotCore.js';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
 import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
@@ -151,6 +154,7 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
     stageClearProviderOrder: vi.fn(() => () => true),
+    stageClearRemoteProviderAccess: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
     testConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
@@ -7603,6 +7607,103 @@ describe('remote provider access writes', () => {
     expect(setRemoteProviderInvocationEnabled).not.toHaveBeenCalled();
     await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: 'openai', enabled: true });
     expect(setRemoteProviderInvocationEnabled).toHaveBeenCalledExactlyOnceWith('openai', true);
+  });
+});
+
+describe('remote provider access after a connection is deleted', () => {
+  function mountConnections(over: Partial<ProviderHandlerDeps> = {}) {
+    mountDb();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps({
+      listProviders: async () => (await listCustomProviders()).map(provider => fakeView(provider.id, true)),
+      getRemoteProviderInvocationEnabled: id => remoteAccess.isRemoteProviderInvocationAllowed(id),
+      setRemoteProviderInvocationEnabled: (id, enabled) => remoteAccess.setRemoteProviderInvocationEnabled(id, enabled),
+      stageClearRemoteProviderAccess: id => remoteAccess.stageRemoteProviderAccessClear(id),
+      ...over,
+    }));
+    return harness;
+  }
+  const memberPeer = providerShareGuestPeer(
+    '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'guest-device');
+  const memberAccess = (providerId: string) => checkOwnedShareGuestAccess({
+    selfDeviceId: () => 'this-computer', remoteControlEnabled: () => true,
+    providerRemote: (id: string) => remoteAccess.isProviderShareInvocationAllowed(id),
+  } as never, {
+    events: {}, unavailable: new Set(), continuity: { isUnavailable: () => false }, fetchedAt: 1, complete: true,
+    blockedMembers: new Set(), shares: [{ shareId: '11111111-1111-4111-8111-111111111111', providerId,
+      hostDeviceId: 'this-computer', members: [{ memberId: '22222222-2222-4222-8222-222222222222', status: 'active',
+        joinedAt: '2026-12-01T00:00:00Z' }] }],
+  } as never, memberPeer);
+
+  it.each([
+    ['openrouter', 'openrouter'],
+    ['xai', 'custom:xai'],
+  ])('keeps a recreated connection private until it is shared again (%s)', async (id, runtimeId) => {
+    const harness = mountConnections({
+      listProviders: async () => (await listCustomProviders()).map(() => fakeView(runtimeId, true)),
+    });
+    const config = { ...validConfig, id };
+    const add = () => id === 'xai' ? createCustomProvider(config) : harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    await add();
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: runtimeId, enabled: true });
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, id);
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(false);
+    await add();
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(false);
+    expect(memberAccess(runtimeId)).toEqual({ denied: 'provider-not-remote' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: runtimeId, enabled: true });
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(runtimeId)).toBe(true);
+    expect(memberAccess(runtimeId)).toEqual({ denied: 'provider-not-remote' });
+    await remoteAccess.finishProviderShareRevocation(runtimeId);
+    expect(memberAccess(runtimeId)).toMatchObject({ access: { providerId: runtimeId } });
+  });
+
+  it('gives access back when the deletion fails', async () => {
+    const harness = mountConnections();
+    const config = { ...validConfig, id: 'kept-connection' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
+    await remoteAccess.finishProviderShareRevocation(config.id);
+    raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, config.id)).rejects.toThrow();
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(true);
+    expect(memberAccess(config.id)).toMatchObject({ access: { providerId: config.id } });
+  });
+
+  it('starts a new connection private even when an earlier deletion left access behind', async () => {
+    const harness = mountConnections();
+    const config = { ...validConfig, id: 'left-behind' };
+    await remoteAccess.setRemoteProviderInvocationEnabled(config.id, true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config);
+    expect(remoteAccess.isRemoteProviderInvocationAllowed(config.id)).toBe(false);
+    expect(remoteAccess.pendingProviderShareRevocations()).toContain(config.id);
+  });
+
+  it('leaves other access alone when there is no such connection to delete', async () => {
+    const harness = mountConnections();
+    await remoteAccess.setRemoteProviderInvocationEnabled('not-a-connection', true);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'not-a-connection');
+    expect(remoteAccess.isRemoteProviderInvocationAllowed('not-a-connection')).toBe(true);
+  });
+
+  it('reports a deletion failure whose access could not be restored', async () => {
+    const harness = mountConnections({ stageClearRemoteProviderAccess: () => () => false, removeOAuthCredentials: () => null });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, { ...validConfig, id: 'unrestored-connection' });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, 'unrestored-connection')).rejects.toThrow('could not be restored');
+  });
+
+  it('keeps existing sharing when a connection is renamed or gets a new key', async () => {
+    const stage = vi.fn(() => () => true);
+    const harness = mountConnections({ stageClearRemoteProviderAccess: stage });
+    const config = { ...validConfig, id: 'edited-connection' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, config, { codex: 'fake-old-key' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_REMOTE_ACCESS_SET, { providerId: config.id, enabled: true });
+    await remoteAccess.finishProviderShareRevocation(config.id);
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' });
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, { ...config, name: 'Renamed' }, { codex: 'fake-new-key' });
+    expect(stage).toHaveBeenCalledExactlyOnceWith(config.id);
+    expect(memberAccess(config.id)).toMatchObject({ access: { providerId: config.id } });
   });
 });
 

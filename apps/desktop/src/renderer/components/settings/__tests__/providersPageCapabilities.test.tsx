@@ -685,6 +685,35 @@ describe('providers page capabilities', () => {
     expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
   });
 
+  it.each([
+    ['custom', false, 'settings.providers.custom.deleteConfirm.description'],
+    ['custom', true, 'settings.providers.custom.deleteConfirm.sharedDescription'],
+    ['ollama', false, 'settings.providers.local.deleteConfirmBody'],
+    ['ollama', true, 'settings.providers.local.deleteConfirmSharedBody'],
+  ])('says that sharing stops when deleting a %s connection only if it is shared: %s', async (kind, shared, description) => {
+    const provider = kind === 'ollama' ? ollama : {
+      id: 'team-api', name: 'Team API', source: 'user', agents: ['pi'], auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://team.example.test/v1' } }, models: { pi: [] }, connected: true,
+    } as unknown as ProviderView;
+    renderPage(provider, true, [], undefined, source => {
+      const list = source.hooks.useOwnRemoteProviderList;
+      source.hooks.useOwnRemoteProviderList = () => ({
+        ...list(), ownedShares: new Map([[null, new Set(shared ? [provider.id] : ['another-connection'])]]),
+      });
+      const { api } = source;
+      const maker = new Proxy(api.maker, {
+        get: (target, key) => key === 'listProviders'
+          ? async () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }) : Reflect.get(target, key),
+      });
+      source.api = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+    });
+    await screen.findByTestId('provider-detail-scroll');
+    fireEvent.pointerDown(document.querySelector('[data-provider-tasks-overflow-trigger]')!, { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByText(kind === 'ollama'
+      ? 'settings.providers.local.deleteFromCindy' : 'settings.providers.custom.deleteAria'));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ description })));
+  });
+
   it('keeps desktop behavior and remote device gating unchanged and guards reorder writes when order becomes unavailable', async () => {
     const allFeatures: readonly ProvidersPageFeature[] = [
       ...LOCAL_ONLY_PROVIDERS_PAGE_FEATURES,

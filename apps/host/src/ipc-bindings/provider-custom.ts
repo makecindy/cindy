@@ -25,11 +25,12 @@ import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 export interface ProviderCustomDeps {
   admin?: ReturnType<typeof createHostProviderAdmin>;
   providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite'
-    | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
+    | 'withAvailabilityPolicyMutation' | 'stageClearRemoteProviderAccess' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
     getConfig(): ProviderWriteAdmission['config'] | null;
     onProfileWritable?(listener: () => Promise<void> | void): void;
   };
   withAvailabilityPolicyMutation: HostProviderAdminDeps['withAvailabilityPolicyMutation'];
+  stageClearRemoteProviderAccess: HostProviderAdminDeps['stageClearRemoteProviderAccess'];
   broadcastProviderChanged(): void;
   broadcastReferenceModelPricingChanged(): void;
   isOwnerCurrent(owner: HostIpcOwnerStamp): boolean;
@@ -60,6 +61,7 @@ export function providerAdminFor(deps: Omit<ProviderCustomDeps, 'assertWritable'
     ...deps.providerCustom,
     enqueueDisableWrite: run => queues.enqueueDisableWrite(run),
     withAvailabilityPolicyMutation: (providerId, run) => deps.withAvailabilityPolicyMutation(providerId, run),
+    stageClearRemoteProviderAccess: providerId => deps.stageClearRemoteProviderAccess(providerId),
     broadcastProviderChanged: () => deps.broadcastProviderChanged(),
     broadcastReferenceModelPricingChanged: () => deps.broadcastReferenceModelPricingChanged(),
   });

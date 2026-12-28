@@ -7,6 +7,12 @@ const desktopStore = createRemoteProviderAccessStore({
 
 export const {
   onRemoteProviderAccessChanged,
+  stageRemoteProviderAccessClear,
+  isProviderShareInvocationAllowed,
+  isProviderShareRevocationPending,
+  pendingProviderShareRevocations,
+  finishProviderShareRevocation,
+  syncRemoteProviderAccess,
   remoteProviderAccessEpoch,
   isRemoteProviderInvocationAllowed,
   setRemoteProviderInvocationEnabled,

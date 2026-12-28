@@ -4942,6 +4942,7 @@
         "deleteConfirm": {
           "title": "删供方乎？",
           "description": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。",
+          "sharedDescription": "删之，则 Cindy 不复能用「{{name}}」。历史讯仍留，日后可重增。所分享于人者亦随之而止，重增之后须再分享。",
           "confirm": "删",
           "cancel": "罢"
         },
@@ -5624,6 +5625,7 @@
         "deleteFromCindy": "自 Cindy 移除",
         "deleteConfirmTitle": "自 Cindy 移除 Ollama？",
         "deleteConfirmBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。",
+        "deleteConfirmSharedBody": "唯移除 Cindy 中之连接。Ollama 中已取下之模型仍存磁盘，服务亦不止。所分享于人者亦随之而止，重增之后须再分享。",
         "deleteModel": "删此模型",
         "deleteModelConfirmTitle": "删 {{name}}？",
         "deleteModelConfirmBody": "将自此机删去已取下之模型卷帙，Cindy 中亦一并移除。如有所需，可再取下。",

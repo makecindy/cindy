@@ -5074,6 +5074,7 @@
         "deleteConfirm": {
           "title": "Eliminar fornecedor?",
           "description": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde.",
+          "sharedDescription": "Cindy deixará de usar «{{name}}». O histórico de mensagens é mantido e pode voltar a adicionar o fornecedor mais tarde. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5763,6 +5764,7 @@
         "deleteFromCindy": "Remover do Cindy",
         "deleteConfirmTitle": "Remover o Ollama do Cindy?",
         "deleteConfirmBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução.",
+        "deleteConfirmSharedBody": "Esta ação apenas remove a ligação ao Cindy. Os modelos já descarregados no Ollama permanecem no disco e o serviço continua em execução. A partilha com outras pessoas também termina e terá de partilhar novamente depois de voltar a adicioná-lo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esta ação elimina os ficheiros do modelo descarregados deste computador e remove-os do Cindy. Pode voltar a descarregar o modelo mais tarde.",

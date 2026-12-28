@@ -9,7 +9,7 @@ import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending 
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
-import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
@@ -445,7 +445,7 @@ const ownedPorts: OwnedShareSnapshotPorts<Runtime> = {
   },
   remoteControlEnabled: () => readDeviceLinkSettings(false, 60_000).remoteControlEnabled,
   providerRemote: providerId => pluginEngineKeyFromProviderId(providerId)
-    ? isPluginEngineOfferedToGuests(providerId) : isRemoteProviderInvocationAllowed(providerId),
+    ? isPluginEngineOfferedToGuests(providerId) : isProviderShareInvocationAllowed(providerId),
   warn: (message, data) => log.warn(message, data),
 };
 
