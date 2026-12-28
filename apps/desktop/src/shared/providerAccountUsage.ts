@@ -1,3 +1,4 @@
+import type { CloudosUsageSnapshot } from './cloudosUsage';
 import type { MiniMaxPlanUsageSnapshot } from './minimaxPlanUsage';
 import type { VercelGatewayCreditsSnapshot } from './vercelGatewayUsage';
 import { copilotUsageDashboard, type CopilotUsageSnapshot } from './copilotUsage';
@@ -52,6 +53,7 @@ export interface DeepSeekAccountUsageSnapshot {
 }
 
 export type ProviderAccountUsageSnapshot =
+  | CloudosUsageSnapshot
   | DeepSeekAccountUsageSnapshot
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot

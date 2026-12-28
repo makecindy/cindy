@@ -46,7 +46,7 @@ export function buildUsageWidgetSnapshot(
   );
   logoOf.set(MENUBAR_CINDY_LOGO, 'cindy');
   const desktopOnly = new Set(sourceInputs.flatMap(source =>
-    source.kind === 'subscription' && source.family === 'qianfan-personal' ? [source.id] : []));
+    source.kind === 'subscription' && (source.family === 'cloudos' || source.family === 'qianfan-personal') ? [source.id] : []));
   const excluded = (id: string) => target === 'mobile' && desktopOnly.has(id);
   const project = (cell: MenubarSourceCell, detailId?: string): MobileUsageWidgetSource | null => {
     if (cell.kind === 'payg' || cell.fill === null) return null;

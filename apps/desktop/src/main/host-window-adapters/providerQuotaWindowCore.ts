@@ -85,6 +85,7 @@ function snapshot(s: Snapshot): Snapshot {
       windows: s.windows.map(w => fields(w, 'id', 'limited', 'usedPercent', 'resetsAt')) };
     case 'command-code-quota': return { ...fields(s, 'kind', 'fetchedAt', 'planId', 'monthlyCredits', 'monthlyCreditsGranted'),
       windows: s.windows.map(w => fields(w, 'id', 'usedPercent', 'resetsAt')) };
+    case 'cloudos-quota': return fields(s, 'kind', 'fetchedAt', 'usedPercent', 'resetsAt');
     case 'stepfun-plan-quota': return { ...fields(s, 'kind', 'fetchedAt'),
       buckets: s.buckets.map(b => fields(b, 'total', 'remaining', 'usedPercent', 'resetsAt', 'expiresAt')) };
     case 'mimo-token-plan-quota': return fields(s, 'kind', 'fetchedAt', 'planCode', 'periodStartAt', 'resetsAt',
@@ -112,7 +113,7 @@ function project(raw: Result, source: Source, provider: Provider): Result {
   if (raw.status === 'ready' && result.status === 'ready' && raw.agent && PROVIDER_ACCOUNT_USAGE_AGENTS.includes(raw.agent)) result.agent = raw.agent;
   const kind = raw.status === 'ready' ? raw.snapshot.kind : raw.usageKind;
   if (kind) {
-    if (typeof kind !== 'string' || !/^(?:(?:qianfan-personal|bailian-personal|bailian-coding|zhipu-coding-plan|kimi-coding|opencode-go|command-code|stepfun-plan|mimo-token-plan|copilot)-quota|deepseek-balance|vercel-gateway-credits)$/.test(kind)) deny();
+    if (typeof kind !== 'string' || !/^(?:(?:qianfan-personal|bailian-personal|bailian-coding|zhipu-coding-plan|kimi-coding|opencode-go|command-code|stepfun-plan|cloudos|mimo-token-plan|copilot)-quota|deepseek-balance|vercel-gateway-credits)$/.test(kind)) deny();
     if ((kind.startsWith('bailian-') ? 'bailian' : kind === 'qianfan-personal-quota' ? 'qianfan' : 'credential') !== source) deny();
     if (result.status === 'unavailable') result.usageKind = kind;
   }
