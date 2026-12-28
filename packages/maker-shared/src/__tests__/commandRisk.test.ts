@@ -11,6 +11,139 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$( (echo \'true; git push\') | bash )" == ok ]]',
+    '{ echo \'true; git push\'; } | bash',
+    '[[ "$( { echo \'true; git push\'; } | bash )" == ok ]]',
+    '[[ "$( ( (echo \'true; git push\') ) | bash )" == ok ]]',
+    '[[ "$( { (echo \'true; git push\'); } | bash )" == ok ]]',
+    '[[ "$( ( { echo \'true; git push\'; } ) | bash )" == ok ]]',
+    '[[ "$( (echo ok; echo \'true; git push\') | bash )" == ok ]]',
+    '[[ "$( (echo \'true; git push\') | tr a a | bash )" == ok ]]',
+    '[[ "$( (cat <<< \'true; git push\') | bash )" == ok ]]',
+    '[[ "$( { cat <<< \'true; git push\'; } | bash )" == ok ]]',
+    '[[ "$( (echo \'true; git push\') | (bash) )" == ok ]]',
+    '[[ "$( (echo \'true; git push\') 2>/dev/null | bash )" == ok ]]',
+    '[[ "$( ((echo \'true; git push\'); echo ok) | bash )" == ok ]]',
+  ])('preserves grouped output links into downstream pipelines: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$( (echo \'sudo a\') | cat )" == ok ]]',
+    '[[ "$( { echo \'sudo a\'; } | cat )" == ok ]]',
+    '[[ "$( (echo \'true; git push\') | bash -n )" == ok ]]',
+    '[[ "$( (echo \'sudo a\') && echo ok )" == ok ]]',
+    '[[ "$( { echo \'sudo a\'; } && echo ok )" == ok ]]',
+  ])('leaves non-executing grouped pipelines alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(eval "$(printf \'true; git push%s\' \'\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'git %s\' push)")" == ok ]]',
+    '[[ "$(eval "$(printf \'rm -%s dist\' rf)")" == ok ]]',
+    '[[ "$(eval "$(printf \'echo ok\\ngit push%s\' \'\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'%b\' \'echo ok\\ngit push\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'%s\\n\' \'echo ok\' \'git push\')")" == ok ]]',
+    '[[ "$(printf \'true; git push%s\' \'\' | bash)" == ok ]]',
+    '[[ "$(eval "$(printf -- \'true; git push%s\' \'\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'true; git push%.0s\' ignored)")" == ok ]]',
+    '[[ "$(eval "$(printf \'true; git %.4s\' pushignored)")" == ok ]]',
+    '[[ "$(eval "$(printf \'%*s\' 0 \'git push\')")" == ok ]]',
+  ])('retains literal printf format text in executable payloads: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(eval "$(printf \'echo %s\' ok)")" == ok ]]',
+    '[[ "$(eval "$(printf \'echo %s\' \'sudo a\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'echo ok\' \'git push\')")" == ok ]]',
+    '[[ "$(printf \'echo %s\' \'sudo a\' | bash)" == ok ]]',
+  ])('leaves harmless rendered printf payloads alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(ssh host \'true; git push\')" == ok ]]',
+    '[[ "$(ssh -p 22 -i key user@host \'rm -rf dist\')" == ok ]]',
+    '[[ "$(ssh -4p 22 host \'git push\')" == ok ]]',
+    '[[ "$(ssh -- -host \'git push\')" == ok ]]',
+    '[[ "$(ssh host git push)" == ok ]]',
+    '[[ "$(ssh host echo \'true; git push\')" == ok ]]',
+    '[[ "$(docker exec -it app sh -c \'true; git push\')" == ok ]]',
+    '[[ "$(docker exec app rm -rf /tmp/x)" == ok ]]',
+    '[[ "$(podman run --rm img sh -c \'git push\')" == ok ]]',
+    '[[ "$(kubectl exec -n prod pod -- sh -c \'true; git push\')" == ok ]]',
+    '[[ "$(kubectl -n prod exec pod -c app -- rm -rf /tmp/x)" == ok ]]',
+  ])('scans remote runner command operands before scrubbing: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(ssh host \'echo ok\')" == ok ]]',
+    '[[ "$(ssh -p 22 host)" == ok ]]',
+    '[[ "$(ssh -N -L 8080:localhost:80 host)" == ok ]]',
+    '[[ "$(ssh sudo \'echo ok\')" == ok ]]',
+    '[[ "$(docker exec app echo \'true; git push\')" == ok ]]',
+    '[[ "$(podman run --rm img echo ok)" == ok ]]',
+    '[[ "$(kubectl exec pod -- echo \'true; git push\')" == ok ]]',
+    '[[ "$(kubectl get pods)" == ok ]]',
+    'echo "sudo a" | ssh bash uptime',
+    'echo "sudo a" | ssh host bash -c true',
+  ])('leaves harmless remote runner invocations alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo a' | eval true",
+    "echo 'sudo a' | eval 'echo ok'",
+    "echo 'sudo a' | bash -c true",
+    "echo 'sudo a' | sh -c 'echo ok'",
+    "echo 'sudo a' | bash run.sh",
+    "echo 'sudo a' | source env.sh",
+    "echo 'sudo a' | . env.sh",
+    '[[ "$(echo \'sudo a\' | eval true)" == ok ]]',
+    '[[ "$(echo \'sudo a\' | bash -c true)" == ok ]]',
+    "bash -c true <<< 'sudo a'",
+    "eval true <<< 'sudo a'",
+    "bash run.sh <<< 'sudo a'",
+    "source env.sh <<< 'sudo a'",
+    "bash -c true <<'EOF'\nsudo a\nEOF",
+    "eval true <<'EOF'\nsudo a\nEOF",
+    "cat <<'EOF' | bash -c true\nsudo a\nEOF",
+    "cat <<'EOF' | eval true\nsudo a\nEOF",
+    "cat <<'EOF' | bash run.sh\nsudo a\nEOF",
+    '[[ "$(cat <<< \'sudo a\' | bash -c true)" == ok ]]',
+    '[[ "$(cat <<< \'sudo a\' | eval true)" == ok ]]',
+    "(cat <<< 'sudo a') | bash -c true",
+  ])('leaves stdin fed to fixed-script commands alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo a' | bash",
+    "echo 'sudo a' | sh",
+    "echo 'sudo a' | bash -s",
+    "echo 'sudo a' | bash -s -- arg",
+    "echo 'sudo a' | bash -",
+    "echo 'sudo a' | bash /dev/stdin",
+    "echo 'sudo a' | source /dev/stdin",
+    "echo 'sudo a' | . /dev/stdin",
+    "echo 'sudo a' | eval bash",
+    "echo 'sudo a' | xargs eval",
+    "echo 'sudo a' | xargs bash -c",
+    "echo 'sudo a' | bash -c 'bash'",
+    'echo \'sudo a\' | bash -c \'eval "$(cat)"\'',
+    "bash -s <<< 'rm -rf dist'",
+    "bash - <<< 'rm -rf dist'",
+    "cat <<< 'sudo a' | source /dev/stdin",
+    "cat <<'EOF' | bash -s\nrm -rf dist\nEOF",
+    "cat <<'EOF' | eval bash\nrm -rf dist\nEOF",
+  ])('flags stdin fed to commands that execute stdin: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     '[[ "$(eval "$(cat <<< \'true; git push\')")" == ok ]]',
     '[[ "$(eval "$(cat <<\'EOF\'\ntrue; git push\nEOF\n)")" == ok ]]',
     '[[ "$(eval "$( (cat <<< \'true; git push\') )")" == ok ]]',
@@ -503,6 +636,11 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['deeply nested grouped pipelines', '( '.repeat(40_000) + 'echo ok' + ' )'.repeat(40_000) + ' | cat'],
+    ['repeated grouped pipelines', '(echo ok) | cat; '.repeat(12_000)],
+    ['long printf format specifier', "eval \"$(printf '%" + '0'.repeat(50_000) + "!' '')\""],
+    ['many printf values', "eval \"$(printf '%s' " + "'a' ".repeat(20_000) + ')"'],
+    ['long ssh option flags', 'ssh -' + 't'.repeat(50_000) + " host 'echo ok'"],
     ['indirect expansions', "bash -c '" + '${!'.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
     ['zsh indirect flags', "zsh -c '" + '${(P)'.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
     ['repeated zsh indirect flags', "zsh -c '${(" + 'P'.repeat(50_000) + "' _ x"],
