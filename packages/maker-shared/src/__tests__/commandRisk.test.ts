@@ -11,6 +11,57 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    'rm -f $(echo -n -)$(echo -n r) dist',
+    'rm -f $(echo -n --)$(echo -n recursive) dist',
+    'rm -f $(echo -n -f)$(echo -n r) dist',
+    'rm -f $(echo -n)$(echo -n -)$(echo -n r) dist',
+    'rm -f $(echo -n -f -)$(echo -n r) dist',
+    'rm -f $(echo -e -)$(echo -e r) dist',
+    "rm -f $(echo -e '\\x2d')$(echo -n r) dist",
+    'rm -f $(echo -n -)$(echo "$part") dist',
+    'chmod $(echo -n -)$(echo -n R) 755 dir',
+    'git reset $(echo -n --)$(echo -n hard)',
+  ])('reconstructs effective echo output when joining substituted flags: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'rm -f $(echo -n -f)$(echo -n f) dist',
+    'rm -f $(echo -n -f) dist',
+    'rm -f $(echo -n server) dist',
+    'rm -f $(echo -n server)r dist',
+    'rm -f $(echo -n) dist',
+    'rm -f a$(echo -n -)$(echo -n r) dist',
+    'rm -f -- $(echo -n -)$(echo -n r) dist',
+  ])('does not false-positive on harmless joined echo substitutions: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    '[[ "$(mapfile -C \'true; git push; :\' -c 1 <<< x)" == ok ]]',
+    '[[ "$(readarray -C \'true; git push; :\' -c 1 <<< x)" == ok ]]',
+    '[[ "$(mapfile -tC \'true; git push; :\' -c 1 <<< x)" == ok ]]',
+    '[[ "$(mapfile -C\'true; git push; :\' <<< x)" == ok ]]',
+    '[[ "$(builtin mapfile -C \'true; git push; :\' -c 1 <<< x)" == ok ]]',
+    '[[ "$(cb=\'true; git push; :\'; mapfile -C "$cb" -c 1 <<< x)" == ok ]]',
+    '[[ "$(opt=-C; mapfile "$opt" \'true; git push; :\' -c 1 <<< x)" == ok ]]',
+    "mapfile -C 'true; git push; :' -c 1 <<< x",
+  ])('inspects executable mapfile and readarray callbacks before scrubbing conditionals: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(mapfile -C \'echo ok\' -c 1 <<< x)" == ok ]]',
+    '[[ "$(readarray -t arr <<< x)" == ok ]]',
+    '[[ "$(mapfile -d -C arr <<< x)" == ok ]]',
+    '[[ "$(mapfile -d-C arr <<< x)" == ok ]]',
+    '[[ "$(mapfile -- -C \'true; git push; :\' <<< x)" == ok ]]',
+    '[[ "$(mapfile -C \'\' -c 1 <<< x)" == ok ]]',
+  ])('leaves harmless mapfile and readarray invocations alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     '[[ "$(echo \'true; git push\' | source /dev/fd/3 3<&0)" == ok ]]',
     '[[ "$(echo \'true; git push\' | source /dev/fd/4 3<&0 4<&3)" == ok ]]',
     '[[ "$(echo \'true; git push\' | bash /dev/fd/3 3<&0)" == ok ]]',

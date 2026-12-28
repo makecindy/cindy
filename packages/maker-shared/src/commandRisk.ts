@@ -107,6 +107,8 @@ const COND_ARITH_OP = /^-(?:eq|ne|lt|le|gt|ge)$/;
 const UNKNOWN_OPTION = '\0option';
 const REDIRECT_MARK = '\0';
 const STDIN_REDIRECT_MARK = '\0<';
+const PRINTED_OPEN = '${\0';
+const PRINTED_CLOSE = '\0}';
 const ANSI_ESCAPES: Record<string, string> = {
   a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v',
   '\\': '\\', "'": "'", '"': '"', '?': '?',
@@ -178,10 +180,45 @@ function addFdAlias(command: ShellCommand, targetFd: number | null, sourceFd: nu
   set.add(sourceFd);
 }
 
+function echoOutput(args: readonly string[]): string | null {
+  let start = 0;
+  let interpretEscapes = false;
+  while (start < args.length && /^-[neE]+$/.test(args[start]!)) {
+    for (const flag of args[start]!.slice(1)) {
+      if (flag === 'e') interpretEscapes = true;
+      else if (flag === 'E') interpretEscapes = false;
+    }
+    start += 1;
+  }
+  if (start >= args.length) return null;
+  const output = args.slice(start).join(' ');
+  return interpretEscapes ? decodeBackslashEscapes(output, 'echo').text : output;
+}
+
+function encodePrintedOutput(text: string): string {
+  if (!text) return '{\0\0}';
+  if (text.includes('\0') || EXPANSION.test(text)) return '';
+  return `{\0${text.split(/[ \t\n]+/).join('\0')}\0}`;
+}
+
 function printedOptions([name, ...args]: readonly string[]): string {
   if (name !== 'echo' && args.includes('-')) return UNKNOWN_OPTION;
-  if (name !== 'echo' && name !== 'printf') return '';
-  return `{${args.filter((word) => word.startsWith('-') && !EXPANSION.test(word)).join()}}`;
+  if (name === 'echo') {
+    if (args.some((word) => EXPANSION.test(word))) return '';
+    return encodePrintedOutput(echoOutput(args) ?? '');
+  }
+  if (name === 'printf') {
+    if (args.some((word) => EXPANSION.test(word))) return '';
+    let start = 0;
+    if (args[0] === '--') start = 1;
+    else if (args[0]?.startsWith('-v')) return '{\0\0}';
+    const format = args[start];
+    if (format === undefined) return '{\0\0}';
+    const { rendered, uncertain } = formatPrintf(format, args.slice(start + 1));
+    if (uncertain) return '';
+    return encodePrintedOutput(rendered);
+  }
+  return '';
 }
 
 function decodeAnsiQuote(quoted: string): string | null {
@@ -1308,7 +1345,7 @@ function optionMayExpand(word: string): boolean {
 
 function expandsToRecursiveOption(word: string): boolean {
   if (word.includes(UNKNOWN_OPTION)) return true;
-  return EXPANSION.test(word) && /(?:[{,]|\$\{\w+:?[-=+])-[a-z]*r/i.test(word);
+  return EXPANSION.test(word) && /(?:[{,\0]|\$\{\w+:?[-=+])-[a-z]*r/i.test(word);
 }
 
 function deletesRecursively(word: string): boolean {
@@ -1323,23 +1360,46 @@ function changesRecursively(word: string): boolean {
     || optionMayExpand(option);
 }
 
-function joinedPrintedOption(word: string): string | null {
-  if (!word.startsWith('${-')) return null;
-  const close = word.indexOf('}');
-  if (close < 0) return null;
-  const options = word.slice(2, close).split(',');
-  const tail = word.slice(close + 1);
-  if (!tail) return null;
-  if (/^(?:\$\{-[^${}rR]*\})+$/.test(tail)) return null;
-  return `${options[options.length - 1]!}${tail}`;
+function expandedPrintedWords(word: string): string[] {
+  if (!word.includes(PRINTED_OPEN)) return [];
+  const words: string[] = [];
+  let currentParts: string[] = [];
+  let index = 0;
+  while (index < word.length) {
+    const start = word.indexOf(PRINTED_OPEN, index);
+    if (start < 0) {
+      currentParts.push(word.slice(index));
+      break;
+    }
+    if (start > index) currentParts.push(word.slice(index, start));
+    const close = word.indexOf(PRINTED_CLOSE, start + PRINTED_OPEN.length);
+    if (close < 0) {
+      currentParts.push(word.slice(start));
+      break;
+    }
+    const inner = word.slice(start + PRINTED_OPEN.length, close);
+    if (inner) {
+      const items = inner.split('\0');
+      currentParts.push(items[0]!);
+      if (items.length > 1) {
+        words.push(currentParts.join(''));
+        for (let i = 1; i < items.length - 1; i += 1) words.push(items[i]!);
+        currentParts = [items[items.length - 1]!];
+      }
+    }
+    index = close + PRINTED_CLOSE.length;
+  }
+  if (currentParts.length) words.push(currentParts.join(''));
+  return words;
 }
 
 function hasRiskyOption(args: readonly string[], matches: (word: string) => boolean): boolean {
   for (const word of args) {
     if (word === '--') break;
     if (matches(word)) return true;
-    const joined = joinedPrintedOption(word);
-    if (joined !== null && matches(joined)) return true;
+    for (const expanded of expandedPrintedWords(word)) {
+      if (matches(expanded)) return true;
+    }
   }
   return false;
 }
@@ -1517,6 +1577,44 @@ function trapHandler(args: readonly string[]): string | null {
   return action;
 }
 
+function mapfileCallbacks(args: readonly string[]): { callbacks: string[]; uncertain: boolean } {
+  const callbacks: string[] = [];
+  let uncertain = false;
+  let index = 0;
+  while (index < args.length) {
+    const word = args[index]!;
+    if (word === '--') break;
+    if (EXPANSION.test(word) && (word.startsWith('-') || index + 1 < args.length)) {
+      uncertain = true;
+      index += 1;
+      continue;
+    }
+    if (!word.startsWith('-') || word === '-') break;
+    let needsValue: 'other' | 'callback' | null = null;
+    for (let pos = 1; pos < word.length; pos += 1) {
+      const flag = word[pos]!;
+      if (flag === 'C') {
+        const inline = word.slice(pos + 1);
+        if (inline) callbacks.push(inline);
+        else needsValue = 'callback';
+        break;
+      }
+      if ('dnOsuc'.includes(flag)) {
+        if (pos === word.length - 1) needsValue = 'other';
+        break;
+      }
+    }
+    if (needsValue === 'callback') {
+      const value = args[index + 1];
+      if (value !== undefined) callbacks.push(value);
+      index += 2;
+      continue;
+    }
+    index += needsValue === 'other' ? 2 : 1;
+  }
+  return { callbacks, uncertain };
+}
+
 function isHighRiskInvocation(name: string, args: readonly string[], redirected: boolean, context: ScanContext): boolean {
   switch (name) {
     case 'sudo':
@@ -1541,6 +1639,11 @@ function isHighRiskInvocation(name: string, args: readonly string[], redirected:
     case 'trap': {
       const action = trapHandler(args);
       return action !== null && isHighRiskScript(action, { depth: context.depth + 1, outputShown: false });
+    }
+    case 'mapfile':
+    case 'readarray': {
+      const { callbacks } = mapfileCallbacks(args);
+      return callbacks.some((callback) => callback.length > 0 && isHighRiskScript(callback, { depth: context.depth + 1, outputShown: false }));
     }
     case 'ssh':
       return sshRemoteScripts(args).some((script) => isHighRiskScript(script, { depth: context.depth + 1, outputShown: false }));
@@ -2500,18 +2603,8 @@ function printedPayloads({ words }: ShellCommand): string[] {
   if (!head) return [];
   const name = commandName(head);
   if (name === 'echo') {
-    let start = 0;
-    let interpretEscapes = false;
-    while (start < args.length && /^-[neE]+$/.test(args[start]!)) {
-      for (const flag of args[start]!.slice(1)) {
-        if (flag === 'e') interpretEscapes = true;
-        else if (flag === 'E') interpretEscapes = false;
-      }
-      start += 1;
-    }
-    if (start >= args.length) return [];
-    const output = args.slice(start).join(' ');
-    return [interpretEscapes ? decodeBackslashEscapes(output, 'echo').text : output];
+    const output = echoOutput(args);
+    return output === null ? [] : [output];
   }
   if (name === 'printf') {
     const start = args[0] === '--' ? 1 : 0;
@@ -2543,6 +2636,10 @@ function hasUnresolvedExecutable(command: ShellCommand, intVars?: Set<string>): 
   if (name === 'trap') {
     const action = trapHandler(args);
     return action !== null && EXPANSION.test(action);
+  }
+  if (name === 'mapfile' || name === 'readarray') {
+    const { callbacks, uncertain } = mapfileCallbacks(args);
+    return uncertain || callbacks.some((callback) => EXPANSION.test(callback));
   }
   const arith = parseArithBuiltin(name, args);
   if (intVars) {
