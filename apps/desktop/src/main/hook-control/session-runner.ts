@@ -201,17 +201,20 @@ async function sendHookTurn(
   message: UserMessage,
   connectionId: string,
   options: NonNullable<Parameters<HookSession['send']>[1]>,
+  isCancelled?: () => boolean,
 ) {
   const prepare = readImRuntimePorts().prepareDirectTurn;
   const provisional: { abandon?: () => Promise<void> } = {};
-  const sendOptions: typeof options = prepare ? {
+  const check = () => { if (isCancelled?.()) throw new Error(imText('imBot.text.hook.run.cancelledBeforeRun')); };
+  check();
+  const sendOptions: typeof options = {
     ...options,
     async beforeProviderStart(...args) {
+      check();
       await options.beforeProviderStart?.(...args);
-      const abandon = await prepare(session.id);
-      if (abandon) provisional.abandon = abandon;
+      if (prepare) { provisional.abandon = (await prepare(session.id)) ?? undefined; check(); }
     },
-  } : options;
+  };
   let dispatched = false;
   try {
     const result = await session.send(message, sendOptions);
@@ -966,8 +969,9 @@ async function prepareInboundAttachments(
   attachments: HookRunRequest['attachments'],
   log: { warn(msg: string): void },
   writes = createAttachmentWriteReceipts(),
-  transfer?: Pick<HookRunRequest, 'telegramDownload' | 'onProgress' | 'cancelSignal'>,
+  transfer?: Pick<HookRunRequest, 'telegramDownload' | 'onProgress' | 'cancelSignal' | 'isCancelRequested'>,
 ) {
+  const isCancelled = (): boolean => Boolean(transfer?.isCancelRequested?.() || transfer?.cancelSignal?.aborted);
   const decoded =
     attachments && attachments.length > 0
       ? decodeAttachments(attachments.filter(a => !a.telegramDownload), log)
@@ -985,6 +989,7 @@ async function prepareInboundAttachments(
     return url;
   };
   for (const [index, img] of decoded.images.entries()) {
+    if (isCancelled()) break;
     try {
       const url = await recordAttachmentWrite(writes.imageUrls, index, () => ingest(img.bytes, img.mimeType));
       const { absPath } = ports.resolveCindyMediaUrl(url);
@@ -1006,6 +1011,7 @@ async function prepareInboundAttachments(
   const fileRefs: Array<{ name: string; path: string; mimeType?: string }> = [];
   const plainFiles: typeof decoded.files = [];
   for (const [index, file] of decoded.files.entries()) {
+    if (isCancelled()) break;
     const mimeType = file.mimeType.trim().toLowerCase().split(';', 1)[0] ?? '';
     if (!ports.isCindyMediaMime(mimeType)) {
       if (/^(?:image|audio|video|model)\//.test(mimeType)) {
@@ -1042,6 +1048,7 @@ async function prepareInboundAttachments(
     } else {
       let directoryReady: ReturnType<typeof fs.mkdir> | undefined;
       for (const [index, item] of downloads.entries()) {
+        if (isCancelled()) break;
         const ref = item.telegramDownload;
         const source = transfer?.telegramDownload;
         const name = sanitizeAttachmentName(item.name);
@@ -1058,12 +1065,13 @@ async function prepareInboundAttachments(
           readOnlyAttachmentPaths.push(target);
           fileRefs.push({ name, path: target, mimeType: item.mimeType });
         } catch {
-          transfer?.cancelSignal?.throwIfAborted();
+          if (isCancelled()) break;
           inboundAttachmentFailures++;
           log.warn('Telegram attachment download failed');
         }
       }
       for (const [index, file] of plainFiles.entries()) {
+        if (isCancelled()) break;
         const safeName = sanitizeAttachmentName(file.name);
         try {
           const absPath = await recordAttachmentWrite(writes.plainFilePaths, index, async () => {
@@ -1275,6 +1283,9 @@ export function createMakerHookSessionRunner(
         ...(errorReason ? { errorReason } : {}),
         durationMs: Date.now() - startedAt,
       });
+      let cancelLatched = false;
+      const isCancelled = (): boolean =>
+        (cancelLatched ||= Boolean(req.isCancelRequested?.() || req.cancelSignal?.aborted));
 
       const isOfficialGroupTurn =
         (req.source?.im === 'telegram' || req.source?.im === 'feishu' || req.source?.im === 'discord' ||
@@ -1793,6 +1804,11 @@ export function createMakerHookSessionRunner(
         }
       }
       try {
+        if (isCancelled()) {
+          const cancelled = fail(imText('imBot.text.hook.run.cancelledBeforeRun'));
+          if (req.isNew) cancelled.cancelledBeforeSessionCreation = true;
+          return cancelled;
+        }
         if (await readImRuntimePorts().sessionControl.prepareUnhealthySessionForSend(req.sessionId)) {
           createOpts.resumeSessionId = undefined;
           const recovered = await getSessionRowSnapshotStrict(req.sessionId);
@@ -1859,7 +1875,7 @@ export function createMakerHookSessionRunner(
         }
       }
 
-      if (req.isCancelRequested?.()) {
+      if (isCancelled()) {
         return {
           status: 'error',
           finalText: '',
@@ -2046,6 +2062,11 @@ export function createMakerHookSessionRunner(
         });
       let observer = attachAttemptObserver(session);
       activeObserver = observer;
+      const abortCancelledRun = (notify = false, reason?: string | null): HookRunOutcome => {
+        observer.stop(); sharedPresenter.stopProgress(); finalizeInteractions();
+        if (notify) notifyTurnTerminalOnce();
+        return fail(imText('imBot.text.hook.run.cancelledBeforeRun'), '', reason ?? undefined);
+      };
 
       const origin = {
         kind: 'scheduler',
@@ -2062,6 +2083,7 @@ export function createMakerHookSessionRunner(
       }
       const { inboundAttachmentFailures, imageBlocks, imageRefs, fileBlocks, fileRefs, readOnlyAttachmentPaths } =
         await prepareInboundAttachments(ports, session.id, req.attachments, log, preparation?.writes, req);
+      if (isCancelled()) return abortCancelledRun();
       const contextImageBlocks: UserContentBlock[] = [];
       for (const img of req.contextImages ?? []) {
         contextImageBlocks.push({ type: 'image', path: img.absPath, mimeType: img.mimeType });
@@ -2374,16 +2396,18 @@ export function createMakerHookSessionRunner(
             ? (prependNoteToWireUserMessage(withPlanReconcile, goalInactiveNote) as UserMessage)
             : withPlanReconcile;
           assertAccount?.();
+          if (isCancelled()) return abortCancelledRun();
           if (req.isNew && readImRuntimePorts().prepareDirectTurn) {
             currentReleaseSendLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
               session.id,
-              undefined,
+              req.cancelSignal,
               undefined,
               undefined,
               hasImages ? { hasImages: true } : undefined,
             );
             assertAccount?.();
           }
+          if (isCancelled()) return abortCancelledRun();
           const readHookAutoReviewHistory = readImRuntimePorts().readAutoReviewHistory;
           const outcome = await sendHookTurn(session, outgoingMessage, req.origin.connectionId, {
             origin,
@@ -2424,7 +2448,7 @@ export function createMakerHookSessionRunner(
               turnChangeSetStarted = true;
               void ports.touchUserSendInDb(session.id).catch(() => undefined);
             },
-          });
+          }, isCancelled);
           if (pendingHandoff && outcome.dispatched) {
             readImRuntimePorts().pendingHandoff.consume(session.id);
           }
@@ -2461,6 +2485,7 @@ export function createMakerHookSessionRunner(
           }
         } catch (err) {
           if (turnChangeSetStarted) clearPendingTurnChangeSets(session.id);
+          if (isCancelled()) return abortCancelledRun(userMessagePersisted);
           observer.stop();
           if (!userMessagePersisted && isSessionRunningError(err)) {
             return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
@@ -2539,7 +2564,7 @@ export function createMakerHookSessionRunner(
             return { ...outcome, ...collected };
           };
           const activeSessionControl = readImRuntimePorts().sessionControl;
-          const canEvaluateRecovery = !req.isCancelRequested?.() && accountStillCurrent();
+          const canEvaluateRecovery = !isCancelled() && accountStillCurrent();
           const [canSwitch, modelGroupAutoSwitch, botFallback] = canEvaluateRecovery
             ? await Promise.all([
                 fromStartupFailure
@@ -2553,7 +2578,7 @@ export function createMakerHookSessionRunner(
                   : Promise.resolve(false),
               ])
             : [false, false, false];
-          const recovery = canEvaluateRecovery && !req.isCancelRequested?.() && accountStillCurrent()
+          const recovery = canEvaluateRecovery && !isCancelled() && accountStillCurrent()
             ? decideChannelFallbackRecovery({
                 errorData: errData,
                 errorReason: errReason,
@@ -2611,10 +2636,10 @@ export function createMakerHookSessionRunner(
                     !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
                 })
               : { outcome: 'unchanged' as const };
-            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+            if (isCancelled() || !accountStillCurrent()) {
               if (!fromStartupFailure) notifyTurnTerminalOnce();
               return fail(
-                req.isCancelRequested?.()
+                isCancelled()
                   ? imText('imBot.text.hook.run.cancelledBeforeRun')
                   : (err instanceof Error ? err.message : String(err)),
                 '',
@@ -2643,8 +2668,7 @@ export function createMakerHookSessionRunner(
               `hook turn hit retryable upstream error; retrying (session=${session.id.slice(-8)}, attempt=${recovery.attempt}/${recovery.maxAttempts}, hasOutput=${hadAnyOutput}, canSwitchAccount=${canSwitch}, delayMs=${delayMs})`,
             );
             await new Promise<void>((resolve) => {
-              const shouldStop = (): boolean =>
-                Boolean(req.isCancelRequested?.()) || !accountStillCurrent() || req.cancelSignal?.aborted === true;
+              const shouldStop = (): boolean => isCancelled() || !accountStillCurrent();
               if (shouldStop()) {
                 resolve();
                 return;
@@ -2668,10 +2692,10 @@ export function createMakerHookSessionRunner(
               }, 200);
               poll.unref?.();
             });
-            if (req.isCancelRequested?.() || !accountStillCurrent()) {
+            if (isCancelled() || !accountStillCurrent()) {
               notifyTurnTerminalOnce();
               return fail(
-                req.isCancelRequested?.()
+                isCancelled()
                   ? imText('imBot.text.hook.run.cancelledBeforeRun')
                   : (err instanceof Error ? err.message : String(err)),
                 '',
@@ -2688,11 +2712,12 @@ export function createMakerHookSessionRunner(
             };
             releaseRetryLock = await readImRuntimePorts().sessionControl.acquirePendingAgentSwitchForDirectSend(
               req.sessionId,
-              undefined,
+              req.cancelSignal,
               undefined,
               undefined,
               Object.keys(directSendLockOptions).length > 0 ? directSendLockOptions : undefined,
             );
+            if (isCancelled()) return abortCancelledRun(true, errReason);
               let retryHandoff: string | undefined;
               const retryOption = !useContinuationPrompt
                 ? {
@@ -2737,11 +2762,9 @@ export function createMakerHookSessionRunner(
                 const synced = await syncCreateOptsForSameSourceRetry();
                 syncedRouteChanged = synced.routeChanged;
               }
-              if (req.isCancelRequested?.()) {
-                notifyTurnTerminalOnce();
-                return fail(imText('imBot.text.hook.run.cancelledBeforeRun'), '', observer.errorReason);
-              }
+              if (isCancelled()) return abortCancelledRun(true, observer.errorReason ?? errReason);
               session = await startSession(createOpts);
+              if (isCancelled()) return abortCancelledRun(true, errReason);
               if (session.agentKind !== 'acp') {
                 if (needsRouteRefresh || syncedRouteChanged) {
                   setSessionProvider(session.id, sessionProviderId);
@@ -2764,6 +2787,7 @@ export function createMakerHookSessionRunner(
                 session.id,
                 !useContinuationPrompt ? turnChangeAnchorClientId : undefined,
               );
+              if (isCancelled()) return abortCancelledRun(true, errReason);
               const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
               const retryBaseContent = useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
               const retryMessage: UserMessage = effectiveHandoff
@@ -2845,7 +2869,7 @@ export function createMakerHookSessionRunner(
                   );
                   retryTurnChangeSetStarted = true;
                 },
-              });
+              }, isCancelled);
               if (retryPendingHandoff && retryOutcome.dispatched) {
                 readImRuntimePorts().pendingHandoff.consume(session.id);
               }
@@ -2880,6 +2904,7 @@ export function createMakerHookSessionRunner(
               }
             } catch (retryErr) {
               if (retryTurnChangeSetStarted) clearPendingTurnChangeSets(session.id);
+              if (isCancelled()) return abortCancelledRun(true, errReason);
               observer.stop();
               const retryErrMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
               if (
