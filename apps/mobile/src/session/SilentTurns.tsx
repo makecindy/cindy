@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { useWindowDimensions, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
@@ -30,9 +30,12 @@ function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHei
 }) {
   const [landed, setLanded] = useState(!arriving);
   const [spaced, setSpaced] = useState(!replacesRows);
+  const [closedBefore, setClosedBefore] = useState(!arriving);
+  const { height: screenHeight } = useWindowDimensions();
   return (
     <ProcessDisclosureBody open={open || !landed} instant={instant} onVisibleHeight={onVisibleHeight}
-      onMeasured={() => setLanded(true)} onClosed={() => setSpaced(true)}>
+      travel={closedBefore ? screenHeight : undefined}
+      onMeasured={() => setLanded(true)} onClosed={() => { setSpaced(true); setClosedBefore(true); }}>
       <View style={spaced ? SPACED_MESSAGE_STACK : MESSAGE_STACK}>{children()}</View>
     </ProcessDisclosureBody>
   );

@@ -51,10 +51,11 @@ function ProcessChevron({ expanded }: { expanded: boolean }) {
   </Animated.View>;
 }
 
-export function ProcessDisclosureBody({ open, revision = open, instant = false, onVisibleHeight, onMeasured, onClosed, children }: {
+export function ProcessDisclosureBody({ open, revision = open, instant = false, travel, onVisibleHeight, onMeasured, onClosed, children }: {
   open: boolean;
   revision?: boolean;
   instant?: boolean;
+  travel?: number;
   onVisibleHeight?: (height: number) => void;
   onMeasured?: () => void;
   onClosed?: () => void;
@@ -65,6 +66,9 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const [mounted, setMounted] = useState(open);
   const [contentHeight, setContentHeight] = useState(0);
   const height = useRef(new Animated.Value(0)).current;
+  const uncovered = useRef(new Animated.Value(0)).current;
+  const atRest = useRef(true);
+  const furthest = travel === undefined ? contentHeight : Math.min(contentHeight, travel);
   const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
   if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant });
   const onClosedRef = useRef(onClosed);
@@ -73,9 +77,12 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     if (open || !disclosure.moving) setMounted(open);
     if (!disclosure.moving) {
       height.setValue(open ? contentHeight : 0);
+      atRest.current = true;
       return;
     }
-    const animation = Animated.timing(height, { toValue: open ? contentHeight : 0,
+    if (atRest.current && !open) height.setValue(furthest);
+    atRest.current = false;
+    const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
       if (!finished) return;
@@ -86,11 +93,16 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
       setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
     });
     return () => animation.stop();
-  }, [revision, open, contentHeight, height, reduceMotion, disclosure.moving]);
+  }, [revision, open, contentHeight, furthest, height, reduceMotion, disclosure.moving]);
   if (!open && !mounted) return null;
   return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
-    onLayout={event => onVisibleHeight?.(event.nativeEvent.layout.height)}
+    onLayout={event => {
+      const visible = event.nativeEvent.layout.height;
+      uncovered.setValue(visible);
+      onVisibleHeight?.(visible);
+    }}
     accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
+    <Animated.View style={travel !== undefined && open && disclosure.moving ? { height: uncovered, overflow: 'hidden' } : undefined}>
     <View style={disclosure.moving ? styles.measuredBody : undefined} onLayout={event => {
       const next = event.nativeEvent.layout.height;
       if (open && !disclosure.moving) height.setValue(next);
@@ -99,6 +111,7 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     }}>
       {children}
     </View>
+    </Animated.View>
   </Animated.View>;
 }
 

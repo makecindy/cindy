@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   reduceMotion: false as boolean | null,
   heightMotions: [] as number[],
+  startHeights: [] as number[],
+  screenHeight: 800,
   attention: null as { status: 'needs-action' | 'error'; label: string } | null,
 }));
 
 vi.mock('react-native', () => ({
+  useWindowDimensions: () => ({ height: h.screenHeight }),
   View: ({ children, onLayout }: any) => {
     useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
     return el('div', null, children);
@@ -31,7 +34,10 @@ vi.mock('react-native', () => ({
     },
     timing: (value: any, options: any) => ({
       start(done?: (result: { finished: boolean }) => void) {
-        if (!options.useNativeDriver && options.duration > 0) h.heightMotions.push(options.toValue);
+        if (!options.useNativeDriver && options.duration > 0) {
+          h.heightMotions.push(options.toValue);
+          h.startHeights.push(value.current);
+        }
         value.setValue(options.toValue);
         done?.({ finished: true });
       },
@@ -72,6 +78,8 @@ beforeEach(() => {
   inspect.mockClear();
   h.reduceMotion = false;
   h.heightMotions = [];
+  h.startHeights = [];
+  h.screenHeight = 800;
   h.attention = null;
   node = document.createElement('div');
   root = createRoot(node);
@@ -115,6 +123,16 @@ describe('the folded row', () => {
     expect(inspect).toHaveBeenLastCalledWith(0);
     await press();
     expect(inspect).toHaveBeenLastCalledWith(300);
+  });
+
+  it('moves only what fits on the screen and leaves taller content at its full height', async () => {
+    h.screenHeight = 200;
+    await show(fold(['one', 'two']));
+    await act(async () => header().click());
+    expect(h.heightMotions.at(-1)).toBe(200);
+    expect(node.querySelectorAll('[data-body-height]')[1]!.getAttribute('data-body-height')).toBe('auto');
+    await act(async () => header().click());
+    expect([h.startHeights.at(-1), h.heightMotions.at(-1)]).toEqual([200, 0]);
   });
 
   it('leaves out the separator when there is no closing text', async () => {
