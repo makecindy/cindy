@@ -490,6 +490,16 @@ describe('feishu outbound lane routing', () => {
     );
   });
 
+  it('quotes the transferred question first without consuming the waiting group trigger', async () => {
+    const lane = 'g/oc_group';
+    outbound.pushReplyAnchor(lane, 'om_a');
+    outbound.pushReplyAnchor(lane, 'om_b');
+    await outbound.sendInteractive(lane, { body: 'question', buttons: [] }, { replyToMessageId: 'om_b' });
+    await outbound.sendText(lane, 'answer', { replyToMessageId: 'om_a' });
+    expect(larkMocks.reply.mock.calls.map(call => (call[0] as { path: { message_id: string } }).path.message_id))
+      .toEqual(['om_b', 'om_a']);
+  });
+
   it.each([true, false])('keeps a question after a member stream off the next trigger (result-only %s)', async resultOnly => {
     const lane = 'g/oc_group';
     outbound.pushReplyAnchor(lane, 'om_first');

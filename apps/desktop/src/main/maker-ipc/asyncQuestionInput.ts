@@ -8,7 +8,7 @@ import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
-import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { hasChannelQuestionRoute, questionAnswerOwner, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 
 type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
@@ -20,7 +20,8 @@ export function submitIpcQuestionAnswer(session: Session, requestId: string, dec
   return rendererAnswer.run(trustedRenderer ? { session, requestId } : null, () => session.submitAsyncQuestionAnswer(requestId, decision));
 }
 
-export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId }: {
+export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, ownedInput }: {
+  ownedInput?(sessionId: string, clientId: string): { live(): boolean; stop(): Promise<void> };
   maker: Pick<Maker, 'getSession' | 'getSessionMeta'>;
   inputCoordinator: Pick<AgentInputCoordinator, 'getProjection' | 'getGeneration' | 'getInputAbortSignal' | 'ensureQueueRestored' |
     'isExecutionPaused' | 'steerControlInput' | 'enqueue' | 'isPausedForUncertainDelivery' | 'resume'>;
@@ -29,12 +30,13 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
 }) {
   return async (session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string, origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+    const owner = !sharedTask && origin ? questionAnswerOwner(origin) : undefined;
     const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
     const inputGeneration = inputCoordinator.getGeneration(session.id);
     const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
     await inputCoordinator.ensureQueueRestored(session.id);
     const assertCurrent = () => {
-      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
+      if (owner?.retired || signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
       if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
       if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
     };
@@ -69,9 +71,16 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
+    const input = owner && item.clientId ? ownedInput?.(session.id, item.clientId) : undefined;
+    const claimInput = () => {
+      assertCurrent();
+      if (!owner) return;
+      if (!input) throw new Error('Question input ownership unavailable');
+      owner.track(input);
+    };
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
+        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => claimInput(),
       });
       if (outcome === 'steered' || outcome === 'queued') {
         noteAsyncQuestionReplyClientId(requestId, item.clientId);
@@ -79,7 +88,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
       }
       if (outcome === 'rejected') throw new Error('Question answer was not accepted');
     }
-    assertCurrent();
+    claimInput();
     inputCoordinator.enqueue(session.id, item);
     noteAsyncQuestionReplyClientId(requestId, item.clientId);
     if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&

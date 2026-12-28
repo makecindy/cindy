@@ -36,7 +36,7 @@ export function findImQuestionReply(im: TextChannelIM, event: Reply,
 }
 
 export async function presentImQuestion(args: {
-  output: ImOutputDriver; lane: string; respondent: string; scope?: string;
+  output: ImOutputDriver; lane: string; respondent: string; scope?: string; replyToMessageId?: string;
   request: QuestionRequest; controls: QuestionControls; current(): boolean;
   warn(): void;
 }): Promise<void> {
@@ -63,6 +63,7 @@ export async function presentImQuestion(args: {
         attempted = true;
         messageId = (await output.im.sendInteractiveCard(args.lane, spec, {
           threadTs: args.scope, questionRespondentId: args.respondent,
+          ...(args.replyToMessageId ? { replyToMessageId: args.replyToMessageId } : {}),
         })).messageId;
         messages.add(messageId);
       }

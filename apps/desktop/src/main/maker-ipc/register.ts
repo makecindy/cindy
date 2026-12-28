@@ -27501,6 +27501,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
+    ownedInput: (sessionId, clientId) => ({
+      live: () => inputCoordinator.isInputLive(sessionId, clientId),
+      stop: () => botGroupChatDeps.abortLane(sessionId, clientId),
+    }),
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
   });
 

@@ -1059,9 +1059,13 @@ function ensureClient(): Lark.Client {
   return client;
 }
 
-export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
+function groupReplyTarget(userId: string, opts?: { threadTs?: string; replyToMessageId?: string }) {
   const pin = opts?.replyToMessageId && !opts.threadTs ? claimGroupReplyAnchor(userId, opts.replyToMessageId) : null;
-  return withSendTarget(userId, pin ? { ...opts, replyTo: pin } : opts, (target) => createMessage(target, 'text', JSON.stringify({ text })));
+  return pin ? { ...opts, replyTo: pin } : opts;
+}
+
+export async function sendText(userId: string, text: string, opts?: { threadTs?: string; replyToMessageId?: string }): Promise<{ messageId: string }> {
+  return withSendTarget(userId, groupReplyTarget(userId, opts), (target) => createMessage(target, 'text', JSON.stringify({ text })));
 }
 
 export interface FeishuProactiveTextOptions {
@@ -1381,7 +1385,7 @@ export function routesOwnerDmCard(userId: string): boolean {
 export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
-  opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
+  opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string; replyToMessageId?: string },
 ): Promise<{ messageId: string }> {
   const owner = ownerGuard.firstAllowed();
   if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
@@ -1393,7 +1397,7 @@ export async function sendInteractive(
   }
   const epoch = S().accountEpoch;
   const card = buildInteractiveCardV1(spec);
-  const result = await withSendTarget(userId, opts, (target) => createMessage(
+  const result = await withSendTarget(userId, groupReplyTarget(userId, opts), (target) => createMessage(
     target,
     'interactive',
     JSON.stringify(card),

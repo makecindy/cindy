@@ -6,7 +6,27 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 const log = createLogger('telegram-question');
 
+type AnswerInput = { live(): boolean; stop(): Promise<void> };
+
+export class GuestQuestionOwner {
+  retired = false;
+  private readonly inputs = new Set<AnswerInput>();
+
+  track(input: AnswerInput) {
+    for (const previous of this.inputs) if (!previous.live()) this.inputs.delete(previous);
+    this.inputs.add(input);
+  }
+
+  async retire() {
+    this.retired = true;
+    const pending = [...this.inputs].filter(input => input.live());
+    this.inputs.clear();
+    await Promise.all(pending.map(input => input.stop().catch(() => log.warn('Failed to stop retired IM answer'))));
+  }
+}
+
 interface QuestionRoute {
+  owner?: GuestQuestionOwner;
   kind: 'telegram' | 'channel' | 'guest-im';
   activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
@@ -35,12 +55,18 @@ export function telegramQuestionOrigin(
   return origin;
 }
 
+export function questionAnswerOwner(origin?: SendOrigin | null) {
+  return origin ? routes.get(origin)?.owner : undefined;
+}
+
 export function guestImQuestionOrigin(
   permissions?: QuestionRoute['permissions'],
+  owner?: GuestQuestionOwner,
 ): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
   const route: QuestionRoute = {
     kind: 'guest-im',
+    owner,
     activate: () => {},
     answerOrigin: { kind: 'user' },
     permissions,
@@ -108,6 +134,7 @@ export async function withTelegramQuestionPolicy(
   session: object,
   send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
 ): Promise<SessionSendResult> {
+  if (questionAnswerOwner(origin)?.retired) throw new Error('Question runtime changed');
   const permissions = origin && routes.get(origin)?.permissions;
   if (!permissions) return send({});
   if (permissions.session !== session) throw new Error('Question runtime changed');

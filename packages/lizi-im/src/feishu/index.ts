@@ -648,6 +648,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     spec: InteractiveCardSpec,
     opts?: {
       threadTs?: string;
+      replyToMessageId?: string;
       questionRespondentId?: string;
       fallbackOpenerId?: string;
       deliverToOwnerDm?: boolean;

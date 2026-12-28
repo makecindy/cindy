@@ -6,6 +6,7 @@ import {
 import {
   channelQuestionAnswerOrigin,
   guestImQuestionOrigin,
+  GuestQuestionOwner,
   hasChannelQuestionRoute,
   hasTelegramQuestionRoute,
   inheritTelegramQuestionRetry,
@@ -24,7 +25,7 @@ import {
   isAnsweredAsyncQuestionClientId,
 } from '@cindy/maker-shared/interaction';
 
-function harness() {
+function harness(ownedInput?: (sessionId: string, clientId: string) => { live(): boolean; stop(): Promise<void> }) {
   let paused = false;
   const generation = 1;
   let held = false;
@@ -46,11 +47,26 @@ function harness() {
   const run = createAsyncQuestionInputDispatcher({
     maker: { getSessionMeta: async () => ({}), getSession: () => session } as never,
     inputCoordinator: coordinator as never, buildSessionControlInputItem: build as never,
-    noteAsyncQuestionReplyClientId,
+    noteAsyncQuestionReplyClientId, ownedInput,
   });
   return { coordinator, build, noteAsyncQuestionReplyClientId, run: (text = 'Answer', origin?: SendOrigin, attachments?: unknown[]) => run(session as never, text, new AbortController().signal, 'q1', '> Q?\n\nAnswer', origin ?? null, attachments as never),
     pause: () => { paused = true; }, stop: () => { inputBoundary.abort(); paused = true; }, hold: () => { held = true; }, uncertainPause: () => { paused = true; uncertain = true; } };
 }
+
+it.each(['live', 'finished'])('retires only a live transferred answer (%s)', async state => {
+  const stop = vi.fn(async () => {});
+  const ownedInput = vi.fn(() => ({ live: () => state !== 'finished', stop }));
+  const h = harness(ownedInput);
+  const owner = new GuestQuestionOwner();
+  const origin = guestImQuestionOrigin(undefined, owner);
+  await h.run('answer', origin);
+  expect(ownedInput).toHaveBeenCalledWith('task', h.coordinator.enqueue.mock.calls[0][1].clientId);
+  await owner.retire();
+  await owner.retire();
+  expect(stop).toHaveBeenCalledTimes(state === 'finished' ? 0 : 1);
+  await expect(h.run('late', origin)).rejects.toThrow('Question session changed');
+  expect(h.coordinator.enqueue).toHaveBeenCalledOnce();
+});
 
 it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (outcome) => {
   const h = harness();
@@ -65,6 +81,17 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     'q1',
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
+});
+
+it('does not enqueue a transferred answer prepared across a group reset', async () => {
+  const owner = new GuestQuestionOwner();
+  const h = harness(() => ({ live: () => true, stop: vi.fn() }));
+  h.build.mockImplementationOnce(async params => {
+    await owner.retire();
+    return { ...params, text: params.message };
+  });
+  await expect(h.run('answer', guestImQuestionOrigin(undefined, owner))).rejects.toThrow('Question session changed');
+  expect(h.coordinator.enqueue).not.toHaveBeenCalled();
 });
 
 it('enqueues an idle answer with stable identity and the task execution settings', async () => {

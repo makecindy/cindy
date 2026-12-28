@@ -219,6 +219,7 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { questionAnswerOwner } from '../../../maker-ipc/telegramQuestionReply';
 import { findImQuestionReply } from '../questionPresentation';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
 import * as control from '../../../maker-ipc/register';
@@ -10017,6 +10018,8 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         return { reply, answer, dismiss: () => result.resolve({ kind: 'ask_user_question', answers: {}, dismissed: true }) };
       };
       const first = await open('om_q1');
+      expect(groupIm.sendInteractiveCard).toHaveBeenLastCalledWith('g/oc_group', expect.anything(),
+        expect.objectContaining({ replyToMessageId: 'om_b', questionRespondentId: 'ou_b' }));
       const last = await open('om_q2');
       member.emit({ type: 'done', data: {} });
       await waitForAssertion(() => expect(scope(member)).toBeNull());
@@ -10026,7 +10029,11 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await waitForAssertion(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }));
       await first.reply();
       expect(first.answer).toHaveBeenCalledOnce();
-      if (mode === 'answered') await last.reply();
+      const stop = vi.fn(async () => {});
+      if (mode === 'answered') {
+        await last.reply();
+        questionAnswerOwner(member.send.mock.calls[0][1]?.origin)!.track({ live: () => true, stop });
+      }
       await flushMicrotasks();
       if (mode === 'closed') {
         emitMakerEvent({ type: 'session:closed', sessionId: primary.session.id, session: primary.session, reason: 'requested' });
@@ -10039,6 +10046,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       await last.reply();
       expect(last.answer).toHaveBeenCalledTimes(mode === 'answered' ? 1 : 0);
       expect(member.session.close).toHaveBeenCalledTimes(mode === 'answered' ? 0 : 1);
+      expect(stop).toHaveBeenCalledTimes(mode === 'answered' ? 1 : 0);
       expect(mode === 'all' ? second.abort : second.session.close).toHaveBeenCalledOnce();
       last.dismiss();
     });

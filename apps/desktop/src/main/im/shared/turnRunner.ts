@@ -134,7 +134,7 @@ import {
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
 import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
-import { guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
+import { GuestQuestionOwner, guestImQuestionOrigin, telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { ChannelReplyUnavailableError, isRelayedChannelTurnSource, type ChannelReplyRequest, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
 import { listMessagesForAgentHandoff } from '../../localDb/agentHandoffHistory.js';
 import {
@@ -416,6 +416,7 @@ type BuiltinMakerSession = MakerSession;
 interface SessionState {
   memberDispatch?: QueuedSend;
   memberQuestions?: Map<QuestionControls, MakerSession>;
+  memberAnswers?: GuestQuestionOwner;
   preserveSessionConfig: boolean;
   waitingForAuthRetry?: boolean;
   disposalIntent?: 'runtime' | 'observation';
@@ -2530,7 +2531,7 @@ export function createTurnRunner(
                 void controls.settled.then(release, release);
               }
               await presentImQuestion({ output, lane: userId, respondent,
-                scope: noticeScope, request: question, controls, current,
+                scope: noticeScope, replyToMessageId: item.turn.groupTrigger, request: question, controls, current,
                 warn: () => log.warn('IM question update failed'),
               });
             },
@@ -3128,7 +3129,8 @@ export function createTurnRunner(
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
-      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
+      const owner = item.groupParent ? item.groupParent.memberAnswers ??= new GuestQuestionOwner() : undefined;
+      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined, owner) as { kind: 'user'; surface: 'im' };
     }
     return { kind: 'user', surface: 'im' };
   }
@@ -6523,7 +6525,7 @@ export function createTurnRunner(
             threadTs: scopeKey,
             ...(req.kind === 'permission'
               ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
-              : {}),
+              : activeTurn?.groupTrigger ? { replyToMessageId: activeTurn.groupTrigger } : {}),
           });
           messageId = result.messageId;
         } catch (err) {
@@ -7034,17 +7036,14 @@ export function createTurnRunner(
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }
-    const active = cancelMemberDispatch(state, 'dispose')?.pending;
-    if (!state.memberQuestions?.size) return active;
-    const pending = new Set(state.memberQuestions.values());
-    state.memberQuestions.clear();
-    const closes = active ? [active] : [];
-    for (const session of pending) {
+    const closes = [cancelMemberDispatch(state, 'dispose')?.pending, state.memberAnswers?.retire()];
+    for (const session of new Set(state.memberQuestions?.values())) {
       if (sessionStates.get(session.id)?.makerSession === session) {
         closes.push(disposeOneSession(session.id, session));
       }
     }
-    return Promise.all(closes).then(() => undefined);
+    state.memberQuestions?.clear();
+    if (closes.some(Boolean)) return Promise.all(closes).then(() => undefined);
   }
 
   return {
