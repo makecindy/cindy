@@ -7,6 +7,7 @@ import { checkGitReviewDispatch, GitRunError, runGit, runGitBuffer } from './git
 import { parseGitDiff } from './diffParser.js';
 import { LARGE_TEXT_THRESHOLD_BYTES, readFileDiff } from './diffReader.js';
 import { formatPatchForSelection, PatchFormatError } from './patchFormatter.js';
+import { lstatReviewWorktreePath } from './reviewFileRunner.js';
 import { getPorcelainObjectOids, readStatus } from './statusReader.js';
 import { computeWorktreeContentOid, sameRepoRoot, worktreePathExists } from './worktreeFingerprint.js';
 import { sha256Hex } from '../../shared/gitReviewDiscardSnapshot.js';
@@ -324,6 +325,48 @@ function normalizeDiscardStatus(status: DiffChangeKind, file: FileStatus): DiffC
   return status;
 }
 
+function unstagedStatusFromFile(file: FileStatus): DiffChangeKind {
+  if (file.isUntracked) return 'untracked';
+  const status = file.worktreeStatus ?? file.indexStatus;
+  switch (status) {
+    case 'added':
+    case 'modified':
+    case 'deleted':
+    case 'renamed':
+    case 'copied':
+    case 'typechange':
+    case 'unmerged':
+      return status;
+    default:
+      return 'unknown';
+  }
+}
+
+async function readIndexStageOid(repoRoot: string, gitPath: string): Promise<string | null> {
+  try {
+    const { stdout } = await runGit(['ls-files', '-s', '-z', '--', literalPathspec(gitPath)], {
+      cwd: repoRoot,
+      maxStdoutBytes: 1024 * 1024,
+    });
+    const record = stdout.split('\0').find(Boolean);
+    if (!record) return null;
+    const tab = record.indexOf('\t');
+    if (tab < 0) return null;
+    const oid = record.slice(0, tab).trim().split(/\s+/u)[1] ?? '';
+    return /^[0-9a-f]{4,64}$/iu.test(oid) ? normalizeOid(oid) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readWorktreeStatSize(repoRoot: string, gitPath: string): Promise<number | null> {
+  try {
+    return (await lstatReviewWorktreePath(repoRoot, gitPath)).size;
+  } catch {
+    return null;
+  }
+}
+
 async function assertFreshDiscardTarget(
   scope: ReviewScope,
   status: ReviewStatus,
@@ -333,18 +376,59 @@ async function assertFreshDiscardTarget(
 ): Promise<void> {
   const repoRoot = scope.repoRoot;
   if (!repoRoot) throw new GitReviewStageError('No git repository');
+  const porcelainOids = getPorcelainObjectOids(status);
+  if ((expected.status === 'untracked') !== file.isUntracked) {
+    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+  }
+  if (expected.kind === 'too-large') {
+    if (file.isSubmodule) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentStatus = unstagedStatusFromFile(file);
+    if (normalizeDiscardStatus(expected.status, file) !== normalizeDiscardStatus(currentStatus, file)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const currentOldOid = file.isUntracked
+      ? null
+      : (normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null) ?? await readIndexStageOid(repoRoot, file.path));
+    if (!sameOid(expected.oldOid, currentOldOid)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    if (expected.status === 'deleted') {
+      if (await worktreePathExists(repoRoot, file.path)) {
+        throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+      }
+      return;
+    }
+    const currentSize = await readWorktreeStatSize(repoRoot, file.path);
+    if (expected.size !== currentSize) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    const expectedNewOid = normalizeOid(expected.newOid);
+    const currentNewOid = await computeWorktreeContentOid(repoRoot, file.path);
+    if (!expectedNewOid || !currentNewOid || expectedNewOid !== currentNewOid) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+    return;
+  }
+  if (expected.status === 'deleted') {
+    if (await worktreePathExists(repoRoot, file.path)) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+  } else if (!file.isSubmodule) {
+    const currentSize = await readWorktreeStatSize(repoRoot, file.path);
+    if (expected.size !== currentSize) {
+      throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
+    }
+  }
   const currentDiff = await readFileDiff(scope, 'unstaged', file, {
     ignoreWhitespace: options.ignoreWhitespace === true,
   });
-  const porcelainOids = getPorcelainObjectOids(status);
   const currentOldOid =
     normalizeOid(currentDiff.index.oldOid) ??
     (file.isUntracked ? null : normalizeOid(porcelainOids?.get(file.path)?.indexOid ?? null));
 
   if (normalizeDiscardStatus(expected.status, file) !== normalizeDiscardStatus(currentDiff.status, file)) {
-    throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
-  }
-  if ((expected.status === 'untracked') !== file.isUntracked) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
   if (!sameOid(expected.oldOid, currentOldOid)) {

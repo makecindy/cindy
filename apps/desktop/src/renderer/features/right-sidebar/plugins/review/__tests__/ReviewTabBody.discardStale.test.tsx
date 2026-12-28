@@ -526,10 +526,11 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
     const repo = await createTempRepo('review-discard-control-');
     await fs.writeFile(path.join(repo, 'a.txt'), 'a-base\n');
     await fs.writeFile(path.join(repo, 'b.txt'), 'b-base\n');
+    await fs.writeFile(path.join(repo, 'c.txt'), 'c-base\n');
     await commitAll(repo, 'init');
     await fs.writeFile(path.join(repo, 'a.txt'), 'a-dirty\n');
     await fs.writeFile(path.join(repo, 'b.txt'), 'b-dirty\n');
-    await fs.writeFile(path.join(repo, 'new.txt'), 'new-dirty\n');
+    await fs.writeFile(path.join(repo, 'c.txt'), 'c-dirty\n');
 
     wireRealGitReviewBackend(() => repo);
     renderReviewTab('session-control', repo);
@@ -563,6 +564,6 @@ describe('ReviewTabBody whole-file and batch discard staleness protection', () =
       expect(screen.getByText('rightSidebar.review.emptyTitle')).toBeTruthy();
     });
     expect(await fs.readFile(path.join(repo, 'b.txt'), 'utf8')).toBe('b-base\n');
-    await expect(fs.access(path.join(repo, 'new.txt'))).rejects.toThrow();
+    expect(await fs.readFile(path.join(repo, 'c.txt'), 'utf8')).toBe('c-base\n');
   });
 });

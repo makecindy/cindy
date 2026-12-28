@@ -1253,5 +1253,95 @@ describe('git-review stageOps', () => {
       expect((await fs.lstat(linkPath)).isSymbolicLink()).toBe(true);
       expect(await fs.readlink(linkPath)).toBe('target.txt');
     });
+
+    it('validates capped too-large discard targets without invoking unbounded git diff', async () => {
+      const baseText = `${'a\n'.repeat(20_000)}`;
+      const seenText = `${'b\n'.repeat(20_000)}`;
+      const unseenSameSize = `c\n${'b\n'.repeat(19_999)}`;
+      await fs.writeFile(path.join(repoPath, 'many-lines.txt'), baseText);
+      await runGit(['add', 'many-lines.txt'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed many lines'], { cwd: repoPath });
+
+      await fs.writeFile(path.join(repoPath, 'many-lines.txt'), seenText);
+      const current = await status();
+      const cappedDiff = await readCappedFileDiff(scope(), current, 'unstaged', {
+        path: 'many-lines.txt',
+        oldPath: null,
+      });
+      expect(cappedDiff).not.toBeNull();
+      expect(cappedDiff?.kind).toBe('too-large');
+
+      const gitDiffCalls: string[][] = [];
+      const trackingBackend = {
+        run: (args: string[], opts: Parameters<typeof runLocalGit>[1]) => {
+          if (args[0] === 'diff') gitDiffCalls.push(args);
+          return runLocalGit(args, opts);
+        },
+        runBuffer: (args: string[], opts: Parameters<typeof runLocalGitBuffer>[1]) => {
+          if (args[0] === 'diff') gitDiffCalls.push(args);
+          return runLocalGitBuffer(args, opts);
+        },
+      };
+
+      await fs.writeFile(path.join(repoPath, 'many-lines.txt'), unseenSameSize);
+      const staleSummary = await withGitExecutionBackend(trackingBackend, async () =>
+        applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]),
+      );
+      expect(staleSummary.succeeded).toEqual([]);
+      expect(staleSummary.failed).toMatchObject([
+        { path: 'many-lines.txt', error: expect.stringContaining('diff is stale') },
+      ]);
+      expect(gitDiffCalls).toEqual([]);
+
+      await fs.writeFile(path.join(repoPath, 'many-lines.txt'), seenText);
+      const okSummary = await withGitExecutionBackend(trackingBackend, async () =>
+        applyFileBatch(scope(), await status(), 'discard', [discardTargetFromDiff(cappedDiff!)]),
+      );
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['many-lines.txt']);
+      expect(gitDiffCalls).toEqual([]);
+      expect(await fs.readFile(path.join(repoPath, 'many-lines.txt'), 'utf8')).toBe(baseText);
+    });
+
+    it('allows protected discards for tracked deleted and binary files whose names start with two dots', async () => {
+      const originalBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]);
+      const seenBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x04]);
+      const unseenBin = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x05]);
+      await fs.writeFile(path.join(repoPath, '..notes.txt'), 'note-base\n');
+      await fs.mkdir(path.join(repoPath, '..dir'), { recursive: true });
+      await fs.writeFile(path.join(repoPath, '..dir', '..blob.bin'), originalBin);
+      await runGit(['add', '..notes.txt', '..dir/..blob.bin'], { cwd: repoPath });
+      await runGit(['commit', '--no-gpg-sign', '-m', 'seed double-dot paths'], { cwd: repoPath });
+
+      await fs.rm(path.join(repoPath, '..notes.txt'));
+      await fs.writeFile(path.join(repoPath, '..dir', '..blob.bin'), seenBin);
+
+      const current = await status();
+      const unstaged = (await diffs()).unstaged;
+      const deletedDiff = unstaged.find((item) => item.path === '..notes.txt')!;
+      const binaryDiff = unstaged.find((item) => item.path === '..dir/..blob.bin')!;
+      expect(deletedDiff.status).toBe('deleted');
+      expect(binaryDiff.kind).toBe('binary');
+
+      await fs.writeFile(path.join(repoPath, '..notes.txt'), 'recreated\n');
+      await fs.writeFile(path.join(repoPath, '..dir', '..blob.bin'), unseenBin);
+      const staleSummary = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(deletedDiff),
+        discardTargetFromDiff(binaryDiff),
+      ]);
+      expect(staleSummary.succeeded).toEqual([]);
+      expect(staleSummary.failed).toHaveLength(2);
+
+      await fs.rm(path.join(repoPath, '..notes.txt'));
+      await fs.writeFile(path.join(repoPath, '..dir', '..blob.bin'), seenBin);
+      const okSummary = await applyFileBatch(scope(), await status(), 'discard', [
+        discardTargetFromDiff(deletedDiff),
+        discardTargetFromDiff(binaryDiff),
+      ]);
+      expect(okSummary.failed).toEqual([]);
+      expect(okSummary.succeeded).toEqual(['..notes.txt', '..dir/..blob.bin']);
+      expect(await fs.readFile(path.join(repoPath, '..notes.txt'), 'utf8')).toBe('note-base\n');
+      expect(Buffer.compare(await fs.readFile(path.join(repoPath, '..dir', '..blob.bin')), originalBin)).toBe(0);
+    });
   });
 });
