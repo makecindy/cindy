@@ -953,6 +953,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
+import { mobileRouteFocusStep } from '@/session/mobileQuestionJump';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -5989,6 +5990,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
 
     const existingItemKey = findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId);
+    const step = mobileRouteFocusStep({
+      inTimeline: Boolean(existingItemKey),
+      historyReady: historyView.snapshot.ready,
+      historyFailed: historyView.snapshot.error != null,
+    });
+    if (step === 'wait') return;
+    if (step === 'jump') {
+      if (loadedRouteFocusKeyRef.current === routeFocusKey) return;
+      loadedRouteFocusKeyRef.current = routeFocusKey;
+      appliedRouteFocusKeyRef.current = routeFocusKey;
+      void jumpToQuestion(routeFocusClientId);
+      return;
+    }
     if (existingItemKey) {
       if (appliedRouteFocusKeyRef.current !== routeFocusKey) {
         appliedRouteFocusKeyRef.current = routeFocusKey;
@@ -6058,7 +6072,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       cancelled = true;
       releasePendingRouteFocusLookup();
     };
-  }, [detachedReading, deviceId, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]);
+  }, [detachedReading, deviceId, historyView.snapshot.error, historyView.snapshot.ready, jumpToQuestion, maker, messageReloadRevision, renderItems, requestSync, routeFocusClientId, routeFocusKey, sessionId]);
 
   useEffect(() => {
     if (!routeFocusedItemKey || !routeFocusKey) return;
