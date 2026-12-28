@@ -2436,3 +2436,17 @@ it('treats dropped labels, files and task links from outside Cindy as plain text
     expect(editor.getText()).toBe('Shown name');
   }
 });
+
+it('keeps team details above the bottom draft so they do not shift the input on send', () => {
+  const view = renderComposer({
+    visualVariant: 'create-agent',
+    bottomDraft: true,
+    draftTeam: {
+      label: 'Team', membersLabel: 'Team members', notice: 'Review team', sendLabel: 'Send', onEdit: vi.fn(),
+    },
+  });
+  const input = view.container.querySelector('[data-split-group-composer-drop-target]')!;
+  for (const label of ['Team members', 'Review team']) {
+    expect(screen.getByText(label).compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+});

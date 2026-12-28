@@ -2810,6 +2810,11 @@
         "width": "Largura do conteúdo",
         "hint": "Usa o espaço entre as margens do chat. Painéis estreitos se ajustam automaticamente."
       },
+      "draftInputPosition": {
+        "label": "Posição do campo de entrada em novas conversas",
+        "center": "Centro",
+        "bottom": "Embaixo"
+      },
       "selectionMenuPlacement": {
         "label": "Posição do menu de seleção de texto",
         "auto": "Automático",
