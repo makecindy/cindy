@@ -41,6 +41,7 @@ vi.mock('@/lib/composerDraftStore', () => ({
 }));
 
 import { makerChatStore } from '@/lib/makerChatStore';
+import { toast } from '@/lib/toast';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { useRemoteSessionSync } from '@/features/cc-agent/hooks/useRemoteSessionSync';
@@ -68,6 +69,8 @@ let persisting: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let stopReply: ReturnType<typeof Promise.withResolvers<AgentInputProjection>> | undefined;
 let nextEnqueue: { gate: Promise<void>; error?: Error } | undefined;
 let held = false;
+let failUpsert = false;
+let savingNew: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 let releaseOnEnqueue = false;
 let sessionId: string;
 let serial = 0;
@@ -145,9 +148,9 @@ beforeEach(async () => {
   sessionId = 'late-query-' + ++serial;
   first = Promise.withResolvers<unknown>();
   reads = sequence = 0;
-  second = persisting = stopReply = undefined;
+  second = persisting = stopReply = savingNew = undefined;
   nextEnqueue = undefined;
-  held = releaseOnEnqueue = false;
+  held = releaseOnEnqueue = failUpsert = false;
   host.length = requests.length = 0;
   logged.length = 0;
   enqueueForeignPathLogCounts = [];
@@ -159,7 +162,9 @@ beforeEach(async () => {
     logToMain: (_level: string, _scope: string, message: string) => { logged.push(message); },
     remoteOutbox: {
       list: async () => [],
-      upsert: async (entry: { state: string }) => {
+      upsert: async (entry: { state: string; queued?: { content: string } }) => {
+        if (failUpsert) throw new Error('disk full');
+        if (entry.queued?.content === 'three') await savingNew?.promise;
         if (persisting && entry.state === 'confirming' && !held) {
           held = true;
           await persisting.promise;
@@ -724,6 +729,242 @@ it('keeps a stopped recovered message held when leaving the task view', async ()
   await advance(60_000);
   expect(host).toEqual([]);
 });
+
+const sentAfterStop = () => requests.filter((entry) => !entry.includes('maker:input:stop'));
+
+function stopRunningTurn() {
+  act(() => {
+    makerChatStore.__applyStatusUpdateForTest(sessionId, {
+      sessionId, status: 'Generating...', isRunning: true, tokenUsage: 0, contextTokens: 0, contextWindow: 0,
+    });
+    makerChatStore.stopSession(sessionId, { keepQueue: true, pauseQueue: true });
+  });
+}
+
+it.each(['sendMessage', 'steerMessage'] as const)(
+  'keeps stopped messages held when a later %s cannot be saved',
+  async (via) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    persisting = Promise.withResolvers<void>();
+    first.reject(timeout());
+    await advance(5000);
+    expect(held).toBe(true);
+    stopRunningTurn();
+    persisting.resolve();
+    await advance(60_000);
+    expect(sentAfterStop()).toEqual([]);
+    const reported = vi.spyOn(toast, 'error');
+    failUpsert = true;
+    let accepted: boolean | undefined;
+    await act(async () => {
+      accepted = await makerChatStore[via](sessionId, 'three', 'claude', '', 'default', '/synthetic');
+    });
+    failUpsert = false;
+    expect(accepted).toBe(false);
+    expect(reported).toHaveBeenCalledOnce();
+    await advance(60_000);
+    await link(false);
+    await link(true);
+    await advance(60_000);
+    expect(sentAfterStop()).toHaveLength(0);
+    expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+    expect(makerChatStore.getLightSnapshot(sessionId).pendingQueue.map((entry) => entry.text)).toEqual(['one', 'two']);
+    requests.length = 0;
+    await send('three', via);
+    expect(requests).toEqual(
+      [
+        ['maker:input:enqueue', 'one'],
+        ['maker:input:enqueue', 'two'],
+        [via === 'sendMessage' ? 'maker:input:enqueue' : 'maker:input:steer', 'three'],
+      ].map((request) => [device, sessionId, ...request].join('/')),
+    );
+  },
+);
+
+it.each(['sendMessage', 'steerMessage'] as const)(
+  'keeps a second stop that arrives while a %s is still being saved',
+  async (via) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    persisting = Promise.withResolvers<void>();
+    first.reject(timeout());
+    await advance(5000);
+    stopRunningTurn();
+    persisting.resolve();
+    await advance(60_000);
+    savingNew = Promise.withResolvers<void>();
+    let settled = false;
+    let sending: Promise<unknown> | undefined;
+    act(() => {
+      sending = Promise.resolve(makerChatStore[via](sessionId, 'three', 'claude', '', 'default', '/synthetic'))
+        .then(() => { settled = true; });
+    });
+    await advance(20);
+    expect(settled).toBe(false);
+    stopRunningTurn();
+    savingNew.resolve();
+    await act(async () => { await sending; });
+    await advance(60_000);
+    await link(false);
+    await link(true);
+    await advance(60_000);
+    expect(sentAfterStop()).toHaveLength(0);
+    expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  },
+);
+
+it.each([
+  ['after the reconnect', 'the late timeout'],
+  ['after the reconnect', 'a late answer'],
+  ['while still offline', 'the late timeout'],
+] as const)('does not send queued messages when stop is pressed %s and before %s', async (when, reply) => {
+  await link(false);
+  await queueTwo();
+  if (when === 'after the reconnect') await link(true);
+  stopRunningTurn();
+  await advance(20);
+  if (when === 'while still offline') await link(true);
+  if (reply === 'a late answer') first.resolve(projection());
+  else first.reject(timeout());
+  await advance(60_000);
+  await link(false);
+  await link(true);
+  await advance(60_000);
+  expect(sentAfterStop()).toHaveLength(0);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  act(() => makerChatStore.resumeQueue(sessionId));
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+  expect(sentAfterStop().filter((entry) => entry.includes('maker:input:enqueue'))).toHaveLength(2);
+});
+
+it.each(['sendMessage', 'steerMessage'] as const)(
+  'delivers a %s made after a stop that preceded the late timeout',
+  async (via) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    stopRunningTurn();
+    first.reject(timeout());
+    await advance(60_000);
+    expect(sentAfterStop()).toEqual([]);
+    await send('three', via);
+    expect(sentAfterStop()).toEqual(
+      [
+        ['maker:input:enqueue', 'one'],
+        ['maker:input:enqueue', 'two'],
+        [via === 'sendMessage' ? 'maker:input:enqueue' : 'maker:input:steer', 'three'],
+      ].map((request) => [device, sessionId, ...request].join('/')),
+    );
+  },
+);
+
+it('delivers a new message after a stop on a connection that never dropped', async () => {
+  first.resolve(projection());
+  await advance(20);
+  stopRunningTurn();
+  await advance(20);
+  await send('one');
+  expect(host.map((row) => row.text)).toEqual(['one']);
+});
+
+it('sends a stopped failed message when the user retries it by hand, and only that one', async () => {
+  await link(false);
+  await queueTwo();
+  await link(true);
+  const gate = Promise.withResolvers<void>();
+  nextEnqueue = { gate: gate.promise, error: new Error('unexpected failure') };
+  first.reject(timeout());
+  await advance(5000);
+  expect(nextEnqueue).toBeUndefined();
+  stopRunningTurn();
+  gate.resolve();
+  await advance(60_000);
+  const [head] = makerChatStore.getSnapshot(sessionId).pendingQueue;
+  expect(head?.remoteDelivery?.state).toBe('unconfirmed');
+  expect(host).toEqual([]);
+  await act(async () => {
+    await makerChatStore.retryRemotePendingMessage(sessionId, head!.clientId);
+  });
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one']);
+  expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+  act(() => makerChatStore.resumeQueue(sessionId));
+  await advance(60_000);
+  expect(host.map((row) => row.text)).toEqual(['one', 'two']);
+});
+
+const shownInputs = () => {
+  const snapshot = makerChatStore.getSnapshot(sessionId);
+  return [
+    ...snapshot.pendingQueue.map((item) => item.text),
+    ...snapshot.messages.map((message) => message.content),
+  ];
+};
+
+const stopWhileSaving = async (via: 'sendMessage' | 'steerMessage') => {
+  savingNew = Promise.withResolvers<void>();
+  let sending: Promise<unknown> | undefined;
+  act(() => {
+    sending = Promise.resolve(makerChatStore[via](sessionId, 'three', 'claude', '', 'default', '/synthetic'));
+  });
+  await advance(20);
+  stopRunningTurn();
+  savingNew.resolve();
+  await act(async () => { await sending; });
+  await advance(20);
+};
+
+it.each([
+  ['sendMessage', 'while still offline'],
+  ['sendMessage', 'after the reconnect'],
+  ['steerMessage', 'while still offline'],
+  ['steerMessage', 'after the reconnect'],
+] as const)(
+  'shows and delivers a %s once when stop is pressed %s while it is being saved',
+  async (via, when) => {
+    await link(false);
+    if (when === 'after the reconnect') await link(true);
+    await stopWhileSaving(via);
+    expect(shownInputs()).toEqual(['three']);
+    if (when === 'while still offline') await link(true);
+    first.reject(timeout());
+    await advance(60_000);
+    expect(shownInputs()).toEqual(['three']);
+    expect(sentAfterStop()).toEqual([
+      `${device}/${sessionId}/maker:input:${via === 'sendMessage' ? 'enqueue' : 'steer'}/three`,
+    ]);
+    expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(false);
+  },
+);
+
+it.each(['sendMessage', 'steerMessage'] as const)(
+  'keeps a %s behind the stopped messages when stop is pressed while it is being saved',
+  async (via) => {
+    await link(false);
+    await queueTwo();
+    await link(true);
+    await stopWhileSaving(via);
+    first.reject(timeout());
+    await advance(60_000);
+    expect(sentAfterStop()).toEqual([]);
+    expect(shownInputs().sort()).toEqual(['one', 'three', 'two']);
+    expect(makerChatStore.getLightSnapshot(sessionId).queuePaused).toBe(true);
+    act(() => makerChatStore.resumeQueue(sessionId));
+    await advance(60_000);
+    expect(sentAfterStop().filter((request) => !request.includes('/maker:input:resume'))).toEqual(
+      [
+        ['maker:input:enqueue', 'one'],
+        ['maker:input:enqueue', 'two'],
+        [via === 'sendMessage' ? 'maker:input:enqueue' : 'maker:input:steer', 'three'],
+      ].map((request) => [device, sessionId, ...request].join('/')),
+    );
+    expect(shownInputs().sort()).toEqual(['one', 'three', 'two']);
+  },
+);
 
 describe('shared-task peer', () => {
   beforeAll(() => {
