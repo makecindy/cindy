@@ -822,7 +822,7 @@ function readScriptArg(source: string, from: number): [string, number] {
         if (depth === 0) return [source.slice(from + 1, i), i - from + 1];
       }
     }
-    return [source.slice(from + 1), source.length - from];
+    return ['', 0];
   }
   if (source[from] === '\\') {
     const cmd = source.slice(from).match(/^\\[a-zA-Z]+/);

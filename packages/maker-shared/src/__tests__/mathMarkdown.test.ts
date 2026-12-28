@@ -787,6 +787,14 @@ describe('命令参数不丢结构(#27779 review)', () => {
     expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
   });
 
+  it.each([
+    ['半开区间的下标不吃掉后面的项', '\\textcolor{red}{a_{(0,1]}}+b', 'a(0,1]+b', 'a_((0,1])+b'],
+    ['半开区间的下标在普通公式里也不吃掉后面的项', 'a_{(0,1]}+b', 'a(0,1]+b', 'a_((0,1])+b'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
   it('畸形输入不会把分享预览卡住', () => {
     const malformed = `${'\\boxed'.repeat(24)}{x}`;
     expect(latexToUnicodeApproximation(malformed)).toContain('x');
