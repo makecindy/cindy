@@ -101,6 +101,7 @@ import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
+import { releaseYieldingHome, releaseYieldingHomeWhen, trackShownBody } from './homeYield';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { attachmentPreviewKind, hasVideoCover, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -1276,6 +1277,7 @@ export function MessageRenderer(incomingProps: {
   const [loadEarlierEvaluationVersion, setLoadEarlierEvaluationVersion] = useState(0);
   const regroupedHistoryContinuationRef = useRef(false);
   const visibleCompanionReplyKeysRef = useRef(new Set<string>());
+  const shownCompanionReplyAtRef = useRef(0);
   const prevHistoryViewportKeyRef = useRef(historyViewportKey);
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
@@ -1284,6 +1286,7 @@ export function MessageRenderer(incomingProps: {
     disclosureFollowSuspendedRef.current = false;
     disclosureViewportRef.current = null;
     visibleCompanionReplyKeysRef.current.clear();
+    shownCompanionReplyAtRef.current = 0;
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
     nearBottomRef.current = !shouldRestoreSavedPosition;
     anchoredTurnTopKeyRef.current = null;
@@ -1411,6 +1414,13 @@ export function MessageRenderer(incomingProps: {
   const listData = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.items
     : items;
+  const awaitingMessages = listData.length === 0 && syncingWhileEmpty === true;
+  useEffect(() => {
+    if (!historyActive || !historyPositioning || !listRevealed || awaitingMessages) return;
+    const stopWaiting = releaseYieldingHomeWhen(() => !reopeningAnchorRef.current);
+    const hide = trackShownBody();
+    return () => { stopWaiting(); hide(); };
+  }, [historyActive, historyPositioning, listRevealed, awaitingMessages]);
   useEffect(() => {
     if (!historyActive || !historyPositioning || !listRevealed || listData !== items
       || !sessionOpenFor(remoteDeviceId, scrollResetKey)) return;
@@ -1469,14 +1479,16 @@ export function MessageRenderer(incomingProps: {
   }, [companion, listData]);
   const acknowledgeCompanionRead = useCallback(() => {
     if (!companion || !onCompanionReadThrough || !listRevealed || !initialAnchorDoneRef.current
-      || isSessionStreaming || !historyActiveRef.current || !nearBottomRef.current
+      || isSessionStreaming || !historyActiveRef.current
       || isReadingPositionActive?.() === false) return;
+    for (const key of visibleCompanionReplyKeysRef.current) {
+      shownCompanionReplyAtRef.current = Math.max(shownCompanionReplyAtRef.current, companionReplyTimes.get(key) ?? 0);
+    }
+    if (!nearBottomRef.current) return;
     const { contentHeight, viewportHeight, offsetY } = scrollMetricsRef.current;
     if (viewportHeight <= 0 || contentHeight <= 0
       || contentHeight - viewportHeight - offsetY > mobileMessageListNearBottomThreshold(bottomOverlayHeight)) return;
-    let at = 0;
-    for (const key of visibleCompanionReplyKeysRef.current) at = Math.max(at, companionReplyTimes.get(key) ?? 0);
-    if (at > 0) onCompanionReadThrough(at);
+    if (shownCompanionReplyAtRef.current > 0) onCompanionReadThrough(shownCompanionReplyAtRef.current);
   }, [companion, onCompanionReadThrough, listRevealed, isSessionStreaming, isReadingPositionActive, companionReplyTimes, bottomOverlayHeight]);
   const acknowledgeCompanionReadRef = useRef(acknowledgeCompanionRead);
   acknowledgeCompanionReadRef.current = acknowledgeCompanionRead;
@@ -1829,7 +1841,10 @@ export function MessageRenderer(incomingProps: {
           return;
         }
         pending.nativeMissedFrames = undefined;
-        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) return;
+        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+          releaseYieldingHome();
+          return;
+        }
         pending.corrections++;
         markProgrammaticScroll(false);
         listRef.current?.getNativeScrollRef()?.scrollTo({ y: target, animated: false });
@@ -1850,6 +1865,7 @@ export function MessageRenderer(incomingProps: {
         pending.settle = waiting ? undefined : settle.sample;
         if (!waiting && settle.settled) {
           reopeningAnchorRef.current = null;
+          releaseYieldingHome();
           return;
         }
         if (!settle.scroll) return;
@@ -1874,6 +1890,7 @@ export function MessageRenderer(incomingProps: {
         const aligned = Math.abs(settle.sample.offset - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE;
         if (settle.settled && aligned) {
           reopeningAnchorRef.current = null;
+          releaseYieldingHome();
           return;
         }
         if (settle.sample.stableFrames === 0 ? believed : !settle.scroll) return;
@@ -1884,6 +1901,7 @@ export function MessageRenderer(incomingProps: {
           return;
         }
       } else if (Math.abs(state.scroll - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+        if (Math.abs(scrollMetricsRef.current.offsetY - target) <= MOBILE_ANCHOR_VERIFY_TOLERANCE) releaseYieldingHome();
         return;
       }
       pending.corrections++;
@@ -3504,6 +3522,7 @@ export function MessageRenderer(incomingProps: {
       metrics.contentHeight - metrics.offsetY - metrics.viewportHeight <= 1);
     scrollMetricsRef.current = metrics;
     loadNewerNearEnd();
+    let arrived = false;
     const reopening = reopeningAnchorRef.current;
     if (reopening) {
       const state = listRef.current?.getState();
@@ -3518,6 +3537,7 @@ export function MessageRenderer(incomingProps: {
           reopeningAnchorRef.current = null;
         }
         revealPositionedHistory();
+        arrived = true;
       } else if (
         (reopening.source === 'focus' || reopening.source === 'turn-top')
         && target !== null
@@ -3531,6 +3551,7 @@ export function MessageRenderer(incomingProps: {
       }
     }
     if (!historyActiveRef.current) return;
+    if (arrived) releaseYieldingHome();
     if (!isDragSample) reconcileDisclosureViewportShrink(previous, metrics);
     if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
       && Date.now() >= mvcpSettleAtRef.current

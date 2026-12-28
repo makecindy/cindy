@@ -37,6 +37,7 @@ import { SwipeableCompanionRow } from './SwipeableCompanionRow';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useRosterActivities, teammateAttention } from './useTeammateStatus';
+import { isTopicLatest, teammateLatestAt, teammateUnread } from './teammateUnread';
 import { comparePinnedTeammateRows, hostTeammatePinState, orderedTeammates, type TeammatePinState } from './teammateNavigation';
 import { parseMobileMarkdownInlines } from './messageMarkdown';
 import { TeammateGenerationLabel } from './TeammateGenerationLabel';
@@ -92,10 +93,11 @@ export function teammateRowState(row: HostedRemoteCollectionItem, input: {
   const generating = input.online && !!display.generation
     && display.teammateActivity?.phase !== 'needs-interaction' && input.activities.get(row.key) !== 'needs-interaction';
   const { attention, waiting } = teammateAttention(row, input.online, input.activities, input.language);
-  const unread = isRemoteResourceUnread(input.userId, row.host.deviceId, row.item.ref.id, display.lastReplyAt);
-  const status = resolveTeammateStatus({ online: input.connected, quietOffline: input.quiet, unread, waiting,
+  const { unread, count: unreadCount } = teammateUnread(input.userId, row.host.deviceId, row.item.ref.id, display);
+  const status = resolveTeammateStatus({ online: input.connected, quietOffline: input.quiet,
+    unread: unread && unreadCount === undefined, waiting,
     failed: !!attention, working: generating, activities: [display.teammateActivity, { phase: input.activities.get(row.key) ?? '' }] });
-  return { generating, attention, waiting, unread, status };
+  return { generating, attention, waiting, unread, unreadCount, status };
 }
 
 const UNPINNED: TeammatePinState = { pinned: false, pinnedAt: 0 };
@@ -170,7 +172,7 @@ export function useTeammateRowRenderer({
     const title = resolveRemoteText(display.title, i18n.language);
     const online = isOnline(row.host);
     const connected = connectionState ? connectionState(row.host) : online;
-    const { generating, attention, waiting, unread, status: baseStatus } = teammateRowState(row, {
+    const { generating, attention, waiting, unread, unreadCount, status: baseStatus } = teammateRowState(row, {
       online, connected, quiet: !!quietPresence?.(row), activities, userId: user?.id ?? '', language: i18n.language });
     const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
     const summary = tmKey && taskSummaries ? taskSummaries.get(tmKey) : undefined;
@@ -182,7 +184,9 @@ export function useTeammateRowRenderer({
     const taskDoneAck = { partnerKey: ackKey, acknowledgements: taskDoneAckByKey };
     const status = mergeTeammateTaskStatus(baseStatus, summary, 'bot', { taskDoneAck });
     const ambiguous = (duplicateNames.get(title.normalize('NFKC').toLocaleLowerCase(i18n.language)) ?? 0) > 1;
-    const timestamp = display.timestamp;
+    const timestamp = teammateLatestAt(display);
+    const topicPreview = isTopicLatest(display) && display.topicPreview
+      ? resolveRemoteText(display.topicPreview, i18n.language) : '';
     const nestedAwaitingCount = hasNestedTasks && summary ? summary.awaitingCount : 0;
     const rowActive = activeSelection.highlightSidebarSelection ? isTeammateRowActive(activeSelection, {
       botId: row.item.ref.id,
@@ -195,7 +199,8 @@ export function useTeammateRowRenderer({
     const rowEl = <TeammateRow rowKey={row.key} deviceId={row.host.deviceId} botId={row.item.ref.id}
       active={rowActive}
       title={title} device={ambiguous ? deviceDisplayName(row.host.deviceId, row.host.deviceName, deviceNameSources) : undefined}
-      rawPreview={!generating && (display.preview || row.chatPreview) ? resolveChatRowPreview(row, i18n.language) : ''}
+      rawPreview={generating ? '' : topicPreview
+        || (display.preview || row.chatPreview ? resolveChatRowPreview(row, i18n.language) : '')}
       subtitle={display.subtitle ? resolveRemoteText(display.subtitle, i18n.language) : ''}
       avatarKind={display.avatar?.kind} avatarValue={display.avatar?.value}
       avatarFallback={display.avatar?.fallbackText} avatarColor={display.avatar?.color}
@@ -203,7 +208,7 @@ export function useTeammateRowRenderer({
       startedAt={generating ? display.generation!.startedAt : null}
       status={status}
       connected={connected} quiet={!!quietPresence?.(row)} attention={attention} waiting={waiting}
-      unread={unread} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
+      unread={unread} unreadCount={unreadCount} timestamp={timestamp} last={last || (expandable && tasksExpanded)}
       pinned={pinned} swipeRegistry={swipeRegistry}
       nestedTasksKey={expandable ? tmKey : undefined}
       nestedToggleLabel={hasNestedTasks
@@ -334,7 +339,7 @@ interface TeammateRowProps {
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   generating: boolean; phase: string; startedAt: number | null;
   connected: boolean | null; quiet: boolean; attention: string; waiting: boolean;
-  unread: boolean; timestamp?: number; last: boolean; pinned: boolean;
+  unread: boolean; unreadCount?: number; timestamp?: number; last: boolean; pinned: boolean;
   swipeRegistry?: SwipeRowRegistry;
   nestedTasksKey?: string;
   nestedToggleLabel: string;
@@ -347,7 +352,7 @@ interface TeammateRowProps {
 const TeammateAvatar = memo(RemoteCompanionAvatar);
 const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, device, rawPreview, subtitle,
   avatarKind, avatarValue, avatarFallback, avatarColor, generating, phase, startedAt,
-  connected, quiet, attention, waiting, unread, timestamp, last, pinned, swipeRegistry,
+  connected, quiet, attention, waiting, unread, unreadCount, timestamp, last, pinned, swipeRegistry,
   nestedTasksKey, nestedToggleLabel, nestedTasksExpanded = true, onToggleNestedTasks,
   onSelect, onTogglePin, status, active: selected }: TeammateRowProps) {
   const { t } = useTranslation();
@@ -377,6 +382,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
     : connected === null ? t('devices.resources.connectionUnknown') : '';
   const prefix = status === 'awaiting' ? t('devices.companions.awaiting') : attention;
   const running = status === 'running';
+  const unreadLabel = unreadCount === undefined ? t('devices.companions.unread') : t('devices.detail.badge.unread', { count: unreadCount });
   const pinActionLabel = t(pinned ? 'devices.companions.unpin' : 'devices.companions.pin');
   return <SwipeableCompanionRow
     rowKey={`bot:${rowKey}`}
@@ -399,7 +405,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
           accessibilityLabel={[title, device, pinned ? t('devices.companions.pinned') : '', connection, prefix,
             status !== 'idle' && status !== 'awaiting' ? t(`devices.companions.avatarStatus.${status}`) : '',
             generating ? workingCopy : summary,
-            unread ? t('devices.companions.unread') : ''].filter(Boolean).join(', ')}
+            unread ? unreadLabel : ''].filter(Boolean).join(', ')}
           accessibilityActions={onTogglePin ? [{ name: 'togglePin', label: pinActionLabel }] : undefined}
           onAccessibilityAction={onTogglePin ? (event) => {
             if (event.nativeEvent.actionName === 'togglePin') togglePin();
@@ -431,7 +437,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
           previewTone={connection ? 'tertiary' : 'secondary'}
           previewPrefix={connection ? undefined : prefix || undefined}
           previewPrefixTestID={attention ? 'teammate.attention' : undefined}
-          unread={false} unreadLabel={t('devices.companions.unread')}
+          unread={unread && unreadCount !== undefined} unreadCount={unreadCount} unreadLabel={unreadLabel}
           active={active} selected={selected} opens={opens}
           last={last} onPress={press} onLongPress={onLongPress} />
       )}

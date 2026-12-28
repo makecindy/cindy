@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import type { LiziMcpProvider } from '@cindy/mcps';
+import type { LiziMcpProvider, SessionPathAuthorizationRequest } from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
 import {
   createGhostGateway,
@@ -74,6 +74,7 @@ interface GatewayOptions {
   pluginDevices: NonNullable<CindyGhostsHostDeps['pluginDevices']>;
   cards: Pick<McpAppsServicePorts, 'writeMessage' | 'publishMessage' | 'request' | 'review' | 'send' | 'captureNewInput' | 'allowPendingPage'>;
   composerSnapshots?: HostPluginWindowAppsPorts['composerSnapshots'];
+  remotePluginUi?: HostPluginWindowAppsPorts['remote'];
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
   assertWritable?(): void;
@@ -233,6 +234,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     service: () => service,
     currentOwner,
     readHostUi,
+    remote: options.remotePluginUi,
     snapshot: (...args) => runtime.nativeUi.snapshot(...args),
     composerSnapshots: options.composerSnapshots,
     settings: (input, assertCurrent) => createAppSettingsService(createPluginSettingsSections(
@@ -351,14 +353,14 @@ export function createHostPluginGateway(options: GatewayOptions) {
       checkHost(); signal.throwIfAborted();
     };
     await assertCurrent();
-    const page = grant.sessionId !== null && grant.pluginSession === true;
+    const page = grant.sessionId !== null && (grant.pluginSession === true || Boolean(grant.deviceId));
     const session = grant.sessionId === null || page ? undefined : await options.restoreSession(grant.sessionId, assertCurrent);
     await assertCurrent();
     if (session?.remoteHostId) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     const context = session ? { sessionId: session.id, sessionInstanceId: session.instanceId,
       agentKind: session.agentKind, workingDir: session.workDir }
-      : page ? { sessionId: grant.sessionId!, agentKind: '', workingDir: '' } : undefined;
-    const deps = gateway.getCindyGhostsMcpDeps(context, hostDeps, grant);
+      : page ? { sessionId: grant.sessionId!, ...(grant.deviceId ? { deviceId: grant.deviceId } : {}), agentKind: '', workingDir: '' } : undefined;
+    const deps = gateway.getCindyGhostsMcpDeps(context, grant.deviceId ? {} : hostDeps, grant);
     const result = await deps.callGhostTool({ ghostId: grant.instance, tool: grant.tool, args, signal });
     await assertCurrent(!result.ok && result.errorCode === 'PLUGIN_DELIVERY_UNKNOWN');
     return result.ok ? pluginAppResult(result.result) : { isError: true,
@@ -400,6 +402,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
+    authorizeSessionPath: (request: SessionPathAuthorizationRequest) =>
+      gateway.authorizeDesktopSessionPath(request, hostDeps.getLiveSessionGrantState),
     remoteGhostCallTracker,
     listLocalReadyPluginSnapshots: () => gateway.listLocalReadyPluginSnapshots(),
     readRemoteGhostManual: (request: RemoteGhostManualRequest) => gateway.readRemoteGhostManual(request),

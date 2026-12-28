@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants, promises as fs, lstatSync, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -27,11 +28,13 @@ import type {
   ReviewStatus,
 } from './types.js';
 
+type StageErrorKind = 'generic' | 'stale' | 'path-local';
+
 export class GitReviewStageError extends Error {
   readonly stderr?: string;
-  readonly kind: 'stale' | 'generic';
+  readonly kind: StageErrorKind;
 
-  constructor(message: string, stderr?: string, kind: 'stale' | 'generic' = 'generic') {
+  constructor(message: string, stderr?: string, kind: StageErrorKind = 'generic') {
     super(message);
     this.name = 'GitReviewStageError';
     this.stderr = stderr;
@@ -104,10 +107,92 @@ function toRepoFsPath(repoRoot: string, gitPath: string): string {
   }
   const abs = path.resolve(repoRoot, ...gitPath.split('/'));
   const rel = path.relative(repoRoot, abs);
-  if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new GitReviewStageError(`refusing to modify path outside repository: ${gitPath}`);
   }
   return abs;
+}
+
+const restorePathDenials = new Map([
+  ['EBUSY', 'resource busy'],
+  ['EPERM', 'operation not permitted'],
+  ['EACCES', 'permission denied'],
+]);
+
+function throwRestorePathError(error: NodeJS.ErrnoException, action: string, gitPath: string): never {
+  const reason = error.code && restorePathDenials.get(error.code);
+  if (!reason) throw error;
+  throw new GitReviewStageError(
+    `restore blocked: cannot ${action} ${gitPath}: ${reason} (${error.code})`,
+    undefined,
+    'path-local',
+  );
+}
+
+async function isGitlink(repoRoot: string, gitPath: string): Promise<boolean> {
+  return (await runGit(['ls-files', '--stage', '-z', '--', literalPathspec(gitPath)], { cwd: repoRoot })).stdout.startsWith('160000 ');
+}
+
+async function assertRestorePathUnoccupied(repoRoot: string, gitPath: string): Promise<void> {
+  const parts = gitPath.split('/');
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const prefix = parts.slice(0, depth).join('/');
+    const current = toRepoFsPath(repoRoot, prefix);
+    const entry = await fs.lstat(current, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throwRestorePathError(error, 'inspect', prefix);
+    });
+    if (!entry) return;
+    let occupant: string | null = null;
+    if (depth < parts.length) {
+      if (!entry.isDirectory()) occupant = `${entry.isSymbolicLink() ? 'a link' : 'a file'}, not a directory`;
+    } else if (entry.isDirectory() && !(await isGitlink(repoRoot, gitPath))) {
+      const inside = await fs.readdir(current, { recursive: true, withFileTypes: true })
+        .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'read directory', prefix));
+      if (inside.some((item) => !item.isDirectory())) occupant = 'a directory with files in it';
+    }
+    if (occupant) throw new GitReviewStageError(`restore blocked: ${prefix} is ${occupant}`, undefined, 'stale');
+  }
+}
+
+async function parkWindowsLink(repoRoot: string, target: string, gitPath: string): Promise<string> {
+  const parent = path.dirname(target);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const aside = path.join(parent, '.cindy-link-' + randomUUID());
+    const occupied = await fs.lstat(aside, { bigint: true }).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throwRestorePathError(error, 'check the temporary link name for', gitPath);
+    });
+    if (occupied) continue;
+    checkGitReviewDispatch(repoRoot, ['restore', '--', literalPathspec(gitPath)]);
+    await fs.rename(target, aside)
+      .catch((error: NodeJS.ErrnoException) => throwRestorePathError(error, 'temporarily move the link at', gitPath));
+    return aside;
+  }
+  throw new GitReviewStageError('restore blocked: could not find a free temporary link name', undefined, 'path-local');
+}
+
+async function restoreOverWindowsLink(repoRoot: string, gitPath: string, restore: () => Promise<unknown>): Promise<void> {
+  const target = toRepoFsPath(repoRoot, gitPath);
+  const isLink = process.platform === 'win32' && await fs.lstat(target, { bigint: true }).then((entry) => entry.isSymbolicLink(), () => false);
+  if (!isLink || await isGitlink(repoRoot, gitPath)) return void await restore();
+  const aside = await parkWindowsLink(repoRoot, target, gitPath);
+  await restore().catch(async (error: Error) => {
+    const vacant = await fs.lstat(target, { bigint: true }).then(() => false, (e: NodeJS.ErrnoException) => e.code === 'ENOENT');
+    if (vacant && await fs.rename(aside, target).then(() => true, () => false)) throw error;
+    throw new GitReviewStageError(
+      `${error.message}; the original link was not put back and is kept as ${path.basename(aside)}`,
+      error instanceof GitRunError ? error.stderr : undefined,
+    );
+  });
+  await fs.unlink(aside).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return;
+    throw new GitReviewStageError(
+      `file restored, but the original link could not be removed and is kept as ${path.basename(aside)}: ${error.message}`,
+      undefined,
+      'path-local',
+    );
+  });
 }
 
 const discardFromPinnedParent = String.raw`
@@ -516,7 +601,9 @@ async function executeDiscardFile(repoRoot: string, file: FileStatus): Promise<v
     await discardUntracked(repoRoot, file.path);
     return;
   }
-  await runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot });
+  await assertRestorePathUnoccupied(repoRoot, file.path);
+  await restoreOverWindowsLink(repoRoot, file.path, () =>
+    runGit(['restore', '--', ...currentPathspecForTarget(targetFromStatus(file, 'unstaged'))], { cwd: repoRoot }));
 }
 
 export async function discardFile(
@@ -873,7 +960,7 @@ export async function applyFileBatch(
           error: message,
           stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
         });
-        if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+        if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
       }
     }
     for (const { target, file } of validated) {
@@ -887,7 +974,7 @@ export async function applyFileBatch(
           error: message,
           stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
         });
-        if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+        if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
       }
     }
     summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;
@@ -904,7 +991,7 @@ export async function applyFileBatch(
         error: message,
         stderr: err instanceof GitReviewStageError ? err.stderr : err instanceof GitRunError ? err.stderr : undefined,
       });
-      if (!(err instanceof GitReviewStageError && err.kind === 'stale')) break;
+      if (!(err instanceof GitReviewStageError && (err.kind === 'stale' || err.kind === 'path-local'))) break;
     }
   }
   summary.partial = summary.succeeded.length > 0 && summary.failed.length > 0;

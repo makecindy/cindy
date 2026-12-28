@@ -6,6 +6,7 @@ import {
   isSharedTaskPeer,
   normalizeScheduleList,
   normalizeScheduleRuns,
+  remoteRunInterruptionKey,
   resolveRemoteText,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
@@ -48,7 +49,9 @@ export function managementText(locale, key, values = {}) {
   const template = lookup(managementMessages[directoryLanguage(locale)]) ?? lookup(managementMessages.en);
   return typeof template === 'string' ? template.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match)) : '';
 }
-export function taskErrorTitle(locale, reason) {
+export function taskErrorTitle(locale, reason, rawError = '', waitingForComputer = false) {
+  const remoteRunKey = remoteRunInterruptionKey(reason, rawError, waitingForComputer ? { reason: 'remote-device' } : null);
+  if (remoteRunKey) return managementText(locale, 'taskDetail.' + remoteRunKey);
   if (reason === 'codex_compaction_not_converging') return managementText(locale, 'taskDetail.codexCompactionNotConverging');
   if (reason === 'codex_compaction_not_converging_model_switch') {
     return managementText(locale, 'taskDetail.codexCompactionNotConvergingModelSwitch');

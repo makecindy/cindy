@@ -3208,16 +3208,17 @@ function OperationNotice({
     (summary?.succeeded.length ?? 0) === 0 &&
     failed.length > 0 &&
     failed.every((item) => isStaleReviewStageError(item.error));
-  const formatFailedItem = (item: ReviewStageOperationSummary['failed'][number]) =>
-    isStaleReviewStageError(item.error)
-      ? `${item.path}: ${t('rightSidebar.review.staleDiff')}`
-      : `${item.path}: ${item.stderr || item.error}`;
+  const formatFailedItem = ({ path, error, stderr }: ReviewStageOperationSummary['failed'][number]) => {
+    if (isStaleReviewStageError(error)) {
+      return `${path}: ${t('rightSidebar.review.staleDiff')}`;
+    }
+    const diagnostic = stderr?.trim();
+    const reason = diagnostic && !error.includes(diagnostic) ? `${error} (${diagnostic})` : error;
+    return `${path}: ${reason}`.replace(/\r?\n/g, ' ');
+  };
   const failedDetailText = allFailedStale
-    ? failed
-        .slice(0, 5)
-        .map((item) => item.path)
-        .join('\n')
-    : failed.slice(0, 5).map(formatFailedItem).join('\n');
+    ? failed.map((item) => item.path).join('\n')
+    : failed.map(formatFailedItem).join('\n');
   return (
     <ErrorNotice
       className="mt-2"

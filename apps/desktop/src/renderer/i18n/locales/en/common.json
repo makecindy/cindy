@@ -1413,6 +1413,9 @@
     "windowsmismatch": "The registered service does not match this version of Cindy.",
     "windowsrefused": "The service is running but did not accept the connection.",
     "windowsinstallRequired": "The lock screen components need to be prepared.",
+    "windowsRegistered": "Remote desktop is off. The lock screen service is still installed.",
+    "windowsPersistentHint": "With administrator approval, the service starts with Windows. This Windows user stays authorized across restarts and routine Cindy updates. You can remove the service at any time.",
+    "windowsPersistentReady": "This Windows user is authorized across restarts and routine Cindy updates. Remove the service to revoke access.",
     "windowsSessionHint": "Administrator approval lasts only while Cindy is running. Authorize again after restarting or updating Cindy.",
     "windowsunavailable": "Could not verify lock screen control. Check again.",
     "windowsEnable": "Authorize",
@@ -1554,6 +1557,8 @@
       "routeRelay": "Relay",
       "connectionRouteHint": "Auto follows network conditions. Switch to Relay when a cross-region direct link stutters.",
       "connectionRouteRelayUnavailable": "No relay is configured on this network. Falling back to direct connection.",
+      "floatingWindow": "Floating window",
+      "restoreWindow": "Restore window",
       "fullscreen": "Full screen",
       "exitFullscreen": "Exit full screen",
       "fps": "Frame rate",
@@ -7857,7 +7862,8 @@
           "failed": {
             "deploy": "Deployment did not complete",
             "upgrade": "Upgrade did not complete",
-            "uninstall": "Removal did not complete"
+            "uninstall": "Removal did not complete",
+            "update": "Update did not complete"
           },
           "elapsed": "Elapsed {{time}}",
           "logs": "Deployment log",
@@ -7883,7 +7889,9 @@
             "verify": "Check this computer can reach it",
             "finish": "Done",
             "remove": "Stop the service and delete files"
-          }
+          },
+          "updateIncompleteHint": "The last update did not complete. The relay configuration on the server may have changed; retry the update.",
+          "retryUpdate": "Retry Update"
         },
         "server": {
           "inUse": "In use",
@@ -11835,7 +11843,17 @@
         "anonymousAuthor": "Anonymous user",
         "noReviews": "No reviews yet",
         "publicName": "Will be public as {{name}}",
-        "signIn": "Sign in to review this plugin."
+        "signIn": "Sign in to review this plugin.",
+        "mood1": "Not for me",
+        "mood2": "Needs work",
+        "mood3": "It’s okay",
+        "mood4": "Really good",
+        "mood5": "Loved it",
+        "prompt1": "What went wrong or got in the way?",
+        "prompt2": "What felt rough or could work better?",
+        "prompt3": "Decent overall — what would make it better?",
+        "prompt4": "What stood out, and what else would you like?",
+        "prompt5": "What’s your favorite way to use it?"
       },
       "usage": {
         "downloadExplanation": "Cumulative download URL requests. Each package URL that is issued counts once, including updates, reinstalls and retries that request a new URL. This is not a count of completed installations.",
@@ -15796,6 +15814,16 @@
         "addTopicTitle": "Add topic title",
         "removeTopicTitle": "Remove topic title",
         "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "sendPlugin": "Send plugin",
+        "searchPlugins": "Search public plugins",
+        "noPlugins": "No matching plugins",
+        "morePlugins": "More plugins",
+        "publicPlugins": "Public plugins",
+        "organizationPlugins": "Organization plugins",
+        "searchOrganizationPlugins": "Search organization plugins",
+        "organizationPluginDenied": "Organization plugin · No access",
+        "pluginDetails": "View details",
+        "removePlugin": "Remove plugin",
         "newTopic": "New topic",
         "closeNewTopic": "Close topic composer",
         "slowmodeActive": "Slowmode: 1 message every {{duration}}",
@@ -20429,7 +20457,21 @@
       "jumpToSourceContext": "Jump to original question",
       "followedUpBelow": "Followed up below",
       "followUpSending": "Sending follow-up…",
-      "addFollowUp": "Add follow-up"
+      "addFollowUp": "Add follow-up",
+      "restoredTitle": "Questions from before restart · {{count}}",
+      "restoredAskedAt": "Asked {{time}}",
+      "restoredStale": "This question was already handled or is no longer available",
+      "restoredVerifyFailed": "Couldn't check this question right now. Try again.",
+      "restoredDismiss": "Stop reminding",
+      "restoredDismissHint": "No message is sent to the session; the cards stay in the chat history",
+      "restoredFollowUpDisclaimer": "Asked before the restart. The session will check whether your answer still applies.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Previous",
+      "restoredNext": "Next",
+      "restoredExpand": "Show questions from before restart",
+      "restoredCollapse": "Hide questions from before restart",
+      "restoredLoadFailed": "Couldn't load this question right now",
+      "restoredRetry": "Retry"
     },
     "planReviewBubble": {
       "title": "Plan review",
@@ -20673,6 +20715,9 @@
       "networkRecoveryAutoContinue": "Continues automatically when network returns",
       "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
       "networkRecoveryAutoContinueTitle": "This session will continue automatically once connectivity returns, unless you handle it first",
+      "remoteRunWaiting": "The run was interrupted. Waiting for the computer it was running on to recover, then the original conversation will continue.",
+      "remoteRunEnded": "The run was interrupted. If it does not continue on its own, you can continue the original conversation manually.",
+      "remoteRunManual": "The run was interrupted and will not continue on its own. Check the existing results, then continue the original conversation manually.",
       "usageLimitReached": "This model account has reached its usage limit",
       "usageLimitReachedWithReset": "This model account has reached its usage limit. Usage is expected to reset at {{resetAt}}.",
       "usageLimitReachedNoReset": "This model account has reached its usage limit. Wait for the limit to reset, or switch to another model before retrying.",
@@ -20908,6 +20953,54 @@
         "unknown": "Unknown error"
       },
       "dismissTitle": "Not now"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "Couldn’t fetch the latest base “{{target}}” due to a network error; using the local copy.",
+        "auth": "Couldn’t fetch the latest base “{{target}}” because Git authentication failed; using the local copy.",
+        "timeout": "Fetching the latest base “{{target}}” timed out; using the local copy.",
+        "notOnRemote": "Base branch “{{target}}” no longer exists on the remote; using the local copy.",
+        "localAhead": "This worktree started from a local branch ahead of “{{target}}” so unpushed commits stay intact.",
+        "noDefaultBranch": "Couldn’t resolve the remote default branch; using the local branch.",
+        "unknown": "Couldn’t fetch the latest base “{{target}}”; using the local copy."
+      },
+      "hints": {
+        "network": "Check network, proxy, or VPN access to the remote, then retry.",
+        "auth": "Refresh Git credentials or SSH keys for this repository, then retry.",
+        "timeout": "The remote didn’t respond in time. Retry when the connection is stable.",
+        "notOnRemote": "Confirm whether the remote branch was deleted or renamed, or switch the base branch.",
+        "localAhead": "Push local commits or keep working from this branch; retry to fast-forward once the remote catches up.",
+        "noDefaultBranch": "Verify the remote HEAD and connection, then retry.",
+        "unknown": "Check remote repository access and error details, then retry."
+      },
+      "fetchedNotFastForwardedTitle": "Fetched “{{target}}”, but didn’t fast-forward this worktree.",
+      "blocked": {
+        "dirty": "The workspace has uncommitted changes or untracked files, so it was left untouched to avoid overwriting anything.",
+        "unmerged": "The workspace has unresolved merge conflicts, so it was left untouched.",
+        "gitOperationInProgress": "A Git merge, rebase, or cherry-pick is in progress in this worktree, so it was left untouched.",
+        "localCommits": "This worktree branch already has local commits, so it wasn’t fast-forwarded automatically.",
+        "diverged": "This worktree branch has diverged from the remote base, so it wasn’t fast-forwarded automatically.",
+        "detachedHead": "This worktree is on a detached HEAD, so it wasn’t fast-forwarded automatically.",
+        "branchChanged": "This worktree is no longer on its original branch, so it wasn’t fast-forwarded automatically.",
+        "pendingCheckout": "This worktree is still pending checkout; check it out first before fast-forwarding.",
+        "backgroundCheckout": "This worktree is still finishing checkout; wait until checkout finishes and retry.",
+        "busy": "A turn is currently running in this worktree; wait until it finishes and retry.",
+        "noRemote": "No remote tracking branch was found for this worktree.",
+        "notFastForward": "The current branch cannot be fast-forwarded to the remote base.",
+        "noWorktree": "This session no longer has a managed worktree.",
+        "statusCheckFailed": "Couldn’t verify the workspace status, so it was left untouched."
+      },
+      "retryAction": "Retry",
+      "retrying": "Retrying…",
+      "retryTitle": "Fetch the remote base again and fast-forward if this worktree is clean and has no local commits",
+      "retryDisabledBusy": "Wait for the current turn to finish before retrying",
+      "retryInvokeFailed": "Failed to retry fetching the worktree base.",
+      "updated": "Worktree fast-forwarded to latest “{{target}}”.",
+      "updatedWithCount": "Worktree fast-forwarded to latest “{{target}}” (+{{count}} commits).",
+      "upToDate": "Worktree base “{{target}}” is already up to date.",
+      "showDetails": "Show Git error",
+      "hideDetails": "Hide Git error",
+      "dismissTitle": "Dismiss notice"
     },
     "media": {
       "clickToZoom": "Click to zoom",
@@ -21884,6 +21977,8 @@
       "mailRemoveAttachment": "Remove {{name}}",
       "mailUpdated": "Draft updated (read-only)",
       "mailLegacy": "Draft history (read-only)",
+      "mailBodyTooLong": "Message exceeds the length limit. Shorten it before sending.",
+      "mailBodyInvalidCharacter": "Message contains unsupported control characters. Remove them before sending.",
       "taskAutoArchived": "Archived “{{title}}”",
       "taskAutoArchivedUndo": "Undo",
       "taskAutoArchivePending": "Will archive when you leave this session",
@@ -22611,6 +22706,11 @@
       "taskInfoTip": {
         "tokens": "Total tokens",
         "cost": "Total cost"
+      },
+      "unmergedChanges": {
+        "label": "Unmerged",
+        "uncommitted": "Has uncommitted changes",
+        "unmerged": "Committed, but not merged into the target branch yet"
       },
       "dateGroup": {
         "today": "Today",
@@ -23533,6 +23633,7 @@
         "menuSave": "Save",
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
+        "externalChangeManualBlocked": "The file changed on disk. Save again to overwrite, or reopen the file to load the latest content.",
         "accessAcl": "Cannot preserve file permissions. Copy your draft, check the file permissions and ACL tools, then retry.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
         "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
