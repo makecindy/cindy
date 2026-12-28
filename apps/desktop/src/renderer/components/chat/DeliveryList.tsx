@@ -1,47 +1,53 @@
 import { DELIVERY_VISIBLE_LIMIT } from '@cindy/maker-shared';
 import { ChevronDown, ChevronUp, Download, RotateCcw } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { saveChatAttachmentWithToasts } from '@/lib/chatAttachmentSave';
+import { saveDelivery, useDeliverySave } from '@/lib/deliverySaves';
 import type { GeneratedFileRef } from '@/lib/generatedFiles';
-import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { useChatSessionFile } from './ChatSessionFileContext';
 import { CHAT_FOCUS_CLASS } from './chatChrome';
 
+const RING_RADIUS = 11;
+const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
+
+function ProgressRing({ percent }: { percent: number }) {
+  return (
+    <svg width={26} height={26} viewBox="0 0 26 26" fill="none" aria-hidden>
+      <circle cx={13} cy={13} r={RING_RADIUS} strokeWidth={2.25} stroke="var(--border-default)" />
+      {percent > 0 && (
+        <circle cx={13} cy={13} r={RING_RADIUS} strokeWidth={2.25} stroke="currentColor" strokeLinecap="round"
+          strokeDasharray={`${(RING_LENGTH * percent) / 100} ${RING_LENGTH}`} transform="rotate(-90 13 13)" />
+      )}
+      <rect x={9.5} y={9.5} width={7} height={7} rx={1.25} fill="currentColor" />
+    </svg>
+  );
+}
+
 function SaveDelivery({ file }: { file: GeneratedFileRef }) {
   const { t } = useTranslation();
   const ctx = useChatSessionFile();
-  const inFlight = useRef(false);
-  const [state, setState] = useState<'idle' | 'saving' | 'failed'>('idle');
-  const save = async () => {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setState('saving');
-    try {
-      const result = await saveChatAttachmentWithToasts(ctx, file);
-      setState(result === 'failed' ? 'failed' : 'idle');
-    } catch {
-      setState('failed');
-      toast.error(t('chat.userMessage.attachmentSaveFailed'));
-    } finally {
-      inFlight.current = false;
-    }
-  };
-  const retry = state === 'failed';
+  const save = useDeliverySave(ctx, file.path);
+  const cancel = save?.phase === 'saving' ? save.cancel : undefined;
+  const percent = save?.phase === 'saving' ? save.percent ?? 0 : 0;
+  const busy = save?.phase === 'saving' || save?.phase === 'canceling';
+  const retry = save?.phase === 'failed';
   const label = t('chat.userMessage.saveAttachmentAs', { name: file.name });
   const Icon = retry ? RotateCcw : Download;
+  const title = cancel ? t('chat.remoteFile.cancelTransfer') + ' · ' + percent + '%'
+    : retry ? t('chat.errorBanner.retry') : t('chat.media.saveAs');
   return (
     <button
       type="button"
-      title={retry ? t('chat.errorBanner.retry') : t('chat.media.saveAs')}
-      aria-label={retry ? t('chat.errorBanner.retry') + ' · ' + label : label}
-      disabled={state === 'saving'}
-      aria-busy={state === 'saving'}
-      onClick={() => void save()}
+      title={title}
+      aria-label={cancel ? t('chat.remoteFile.cancelTransfer') + ' · ' + file.name
+        : retry ? t('chat.errorBanner.retry') + ' · ' + label : label}
+      disabled={busy && !cancel}
+      aria-busy={busy}
+      onClick={cancel ?? (() => void saveDelivery(ctx, file))}
       className={cn(CHAT_FOCUS_CLASS, 'mr-2 grid size-9 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)] disabled:cursor-progress disabled:text-[var(--text-disabled)]')}
     >
-      <Icon size={17} strokeWidth={1.75} aria-hidden />
+      {cancel ? <ProgressRing percent={percent} /> : <Icon size={17} strokeWidth={1.75} aria-hidden />}
     </button>
   );
 }

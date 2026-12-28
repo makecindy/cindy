@@ -10,7 +10,7 @@ import type { DiscoveryOptions } from '../socketPorts.js';
 import { DiscoverySchedule } from '../discovery.js';
 import { LanDiscovery } from '../lan.js';
 import { AgentNetSocket } from '../portableSocket.js';
-import type { PeerChannel, TransportOptions } from '../types.js';
+import { DEFAULT_DIAL_TIMEOUT_MS, type PeerChannel, type TransportOptions } from '../types.js';
 
 vi.mock('node:dgram', async importOriginal => {
   const actual = await importOriginal<{ default: typeof dgram }>();
@@ -290,10 +290,11 @@ it.each(['changed', 'same', 'revoked'] as const)('rechecks the latest certified 
   const device: DeviceView = { certificate, name: 'other', online: false, remoteControlEnabled: true, capabilities: [] };
   let candidate!: DiscoveryOptions['onCandidate'], reject!: (error: Error) => void;
   const ports: number[] = [];
+  const onPeerDial = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate,
       identity, connect: async () => { throw new Error('offline'); } }, userId: bootstrap.ownerCertificate.subject,
-    cachedDirectory: [device], directoryExpiresAt: Date.now() + 60_000,
+    cachedDirectory: [device], directoryExpiresAt: Date.now() + 60_000, onPeerDial,
     bindings: { verifyCertificate, createTransport: async () => ({
       id: 'local', dial: { udp: { port: 4242 } }, close: async () => undefined,
       connect: async entry => {
@@ -318,6 +319,9 @@ it.each(['changed', 'same', 'revoked'] as const)('rechecks the latest certified 
     await vi.advanceTimersByTimeAsync(0);
     expect(ports).toEqual(mode === 'changed' ? [41000, 42000] : [41000]);
     expect(socket.pathTo('remote')).toBe(mode === 'changed' ? 'direct' : null);
+    if (mode === 'changed') expect(onPeerDial).toHaveBeenCalledExactlyOnceWith('remote', expect.objectContaining({
+      outcome: 'connected', route: 'lan', lanTried: true, timeoutMs: DEFAULT_DIAL_TIMEOUT_MS,
+    }));
   } finally { socket.close(); }
 });
 

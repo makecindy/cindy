@@ -92,10 +92,6 @@ patchedDependencies:
 importers:
 
   .:
-    dependencies:
-      gray-matter:
-        specifier: ^4.0.3
-        version: 4.0.3
     devDependencies:
       '@types/ws':
         specifier: ^8.18.1
@@ -188,6 +184,9 @@ importers:
       '@cindy/file-browser-core':
         specifier: workspace:*
         version: link:../../packages/file-browser-core
+      '@cindy/frontmatter':
+        specifier: workspace:*
+        version: link:../../packages/frontmatter
       '@cindy/github-client':
         specifier: workspace:*
         version: link:../../packages/github-client
@@ -482,9 +481,6 @@ importers:
       gifenc:
         specifier: 1.0.3
         version: 1.0.3
-      gray-matter:
-        specifier: ^4.0.3
-        version: 4.0.3
       harmonyos-sans-sc-webfont-splitted:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=272e3ded46880ee2f9eaff39327b8465de6df4072271de03caf73950e6e57822)(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.3)
@@ -787,6 +783,9 @@ importers:
       '@cindy/file-browser-core':
         specifier: workspace:*
         version: link:../../packages/file-browser-core
+      '@cindy/frontmatter':
+        specifier: workspace:*
+        version: link:../../packages/frontmatter
       '@cindy/maker-cc-manager':
         specifier: workspace:*
         version: link:../../packages/maker-cc-manager
@@ -1482,6 +1481,22 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/debug@4.1.13)(@types/node@25.9.5)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.51.4)(tsx@4.23.1)(yaml@2.9.0)
 
+  packages/frontmatter:
+    dependencies:
+      gray-matter:
+        specifier: ^4.0.3
+        version: 4.0.3
+    devDependencies:
+      '@types/node':
+        specifier: '*'
+        version: 25.9.5
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@25.9.5)(jiti@2.7.0)(jsdom@29.1.1(@noble/hashes@1.8.0))(lightningcss@1.33.0)(supports-color@8.1.1)(terser@5.51.4)(tsx@4.23.1)(yaml@2.9.0)
+
   packages/github-client:
     devDependencies:
       '@types/node':
@@ -1670,6 +1685,9 @@ importers:
       '@anthropic-ai/sdk':
         specifier: 0.93.0
         version: 0.93.0(zod@4.6.7)
+      '@cindy/frontmatter':
+        specifier: workspace:*
+        version: link:../frontmatter
       '@cindy/maker-shared':
         specifier: workspace:*
         version: link:../maker-shared
@@ -1682,9 +1700,6 @@ importers:
       diff:
         specifier: ^8.0.4
         version: 8.0.4
-      gray-matter:
-        specifier: ^4.0.3
-        version: 4.0.3
       js-yaml:
         specifier: ^4.3.3
         version: 4.3.3
@@ -1968,15 +1983,15 @@ importers:
 
   packages/project-context:
     dependencies:
+      '@cindy/frontmatter':
+        specifier: workspace:*
+        version: link:../frontmatter
       chalk:
         specifier: ^5.4.0
         version: 5.6.2
       commander:
         specifier: ^12.1.0
         version: 12.1.0
-      gray-matter:
-        specifier: ^4.0.3
-        version: 4.0.3
       ignore:
         specifier: ^5.3.2
         version: 5.3.2

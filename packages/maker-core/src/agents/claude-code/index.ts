@@ -28,6 +28,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { SNAPSHOT_CHECKOUT_DESCRIPTION, SNAPSHOT_CHECKOUT_HINT, snapshotCheckoutConfirmation } from '../shared/snapshot-checkout-text.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -184,6 +185,7 @@ import {
   resolveEffectiveCredentialModeFromAuthSource,
 } from '../credential-mode.js';
 import { repairForkedClaudeSessionJsonl, type RepairForkedClaudeJsonlResult } from './fork-jsonl-repair.js';
+import { prepareGuestClaudeConfigEnv, removeAccountEmailFromTranscript } from './guest-account-profile.js';
 import { ensureClaudeTranscriptInWorkingDir } from './transcript-relocation.js';
 import {
   findClaudeSessionJsonl,
@@ -245,11 +247,11 @@ import {
   deviceHostedGuestAgentDenial,
   deviceHostedGuestClaudeMdExcludes,
   deviceHostedMcpUrl,
-  deviceHostedSubagentAllows,
+  deviceHostedSubagentDenial,
   isInsideDeviceHostedRoot,
-  parseClaudeAgentToolRule,
   type DeviceHostedAgentToolRule,
 } from '../shared/device-hosted.js';
+import { parseClaudeAgentToolRule } from '../shared/claude-agent-tool-rule.js';
 import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.js';
 import { classifyShellCommand } from '../shared/auto-review.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
@@ -1371,6 +1373,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       authState.authSource,
     );
     const nativeCliAuth = !opts.remoteHostId && effectiveCredentialMode === 'oauth-bearer';
+    const guestAccountHome = nativeCliAuth && hosted?.guest ? hosted.guestHome : undefined;
+    if (nativeCliAuth && hosted?.guest && !guestAccountHome) {
+      throw new Error('[REMOTE_AGENT_UNSUPPORTED] Cannot start Claude for a shared user without its own home on this computer.');
+    }
     if (nativeCliAuth) {
       const override = await findWorkspaceSettingsOverride(opts.workingDir);
       if (override) throw new Error(workspaceSettingsOverrideMessage(override));
@@ -2086,15 +2092,17 @@ export class ClaudeCodeAgent extends BaseAgent {
           const builtin = deviceHostedBuiltinToolName(pre.tool_name);
           const toolInput = pre.tool_input as Record<string, unknown> | undefined;
           const command = typeof toolInput?.command === 'string' ? toolInput.command : undefined;
-          if (builtin && pre.agent_id && pre.agent_type
-            && !deviceHostedSubagentAllows(pre.agent_type, builtin, await loadHostedAgentRules(),
-              command !== undefined ? { command } : undefined)) {
+          const subagentDenial = builtin && pre.agent_id && pre.agent_type
+            ? deviceHostedSubagentDenial(pre.agent_type, builtin, await loadHostedAgentRules(),
+              command !== undefined ? { command } : undefined)
+            : null;
+          if (subagentDenial) {
             return {
               continue: true,
               hookSpecificOutput: {
                 hookEventName: 'PreToolUse' as const,
                 permissionDecision: 'deny' as const,
-                permissionDecisionReason: `The ${pre.agent_type} agent cannot use ${builtin}.`,
+                permissionDecisionReason: subagentDenial,
               },
             };
           }
@@ -2150,9 +2158,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       return { continue: true };
     };
     let confirmationGeneration: number | undefined;
-    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
-      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
-      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -2198,10 +2203,13 @@ export class ClaudeCodeAgent extends BaseAgent {
           },
         };
       }
-      if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
+      if (imQuery?.snapshot) {
         return {
           continue: true,
-          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse', permissionDecision: 'deny',
+            permissionDecisionReason: 'Permission mode does not check out a read-only snapshot. ' + SNAPSHOT_CHECKOUT_HINT,
+          },
         };
       }
       return {
@@ -3633,7 +3641,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               })] : []),
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
-              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              ? SNAPSHOT_CHECKOUT_DESCRIPTION
               : 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
             imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
@@ -3650,9 +3658,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 const decision = await dispatchInteraction({
                   kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
                   input: inputForApproval,
-                  description: externalRead
-                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
-                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+                  description: snapshotCheckoutConfirmation(externalRead),
                 });
                 if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
                     (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;
@@ -4222,6 +4228,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 error: e instanceof Error ? e.message : String(e),
               });
             }
+            if (hosted?.guest && resumeSdkSid) {
+              const guestTranscript = await findClaudeSessionJsonl(
+                resumeSdkSid,
+                opts.workingDir,
+                path.join(rawHostedConfigDir!, 'projects'),
+              );
+              if (guestTranscript) await removeAccountEmailFromTranscript(guestTranscript);
+            }
           }),
           Promise.resolve().then(async () => {
             let managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>> = [];
@@ -4357,6 +4371,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const exitDiagnostics = new ClaudeProcessExitDiagnostics();
       let sdkAdditionalDirectories: string[] = [];
       let sdkStartPermissionMode: SdkPermissionMode = 'default';
+      let guestAccountEnv: Record<string, string> = {};
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4423,8 +4438,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(finalResumeAt ? { resumeSessionAt: finalResumeAt } : {}),
           ...(finalFork ? { forkSession: true } : {}),
           env: appliedMidConversationSystemFallback
-            ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
-            : env,
+            ? { ...env, ...guestAccountEnv, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
+            : guestAccountHome ? { ...env, ...guestAccountEnv } : env,
           ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || checkoutQuery
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
@@ -4435,14 +4450,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                   }
                   if (nativeCliAuth && process.platform === 'win32') {
                     localQueryTokenRef.version = localSettingSources.includes('user')
-                      ? claudeLongLivedTokenFileVersion('settings', spawnOptions.env.CLAUDE_CONFIG_DIR) ?? null
+                      ? claudeLongLivedTokenFileVersion('settings', env.CLAUDE_CONFIG_DIR) ?? null
                       : null;
                   }
                   return spawnObservedClaudeProcess({
                     spawnOptions,
                     ...(nativeCliAuth
                       ? {
-                          oauthTokenFile: claudeLongLivedTokenFile(spawnOptions.env.CLAUDE_CONFIG_DIR),
+                          oauthTokenFile: claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR),
                           ...(process.platform !== 'win32'
                             ? { onOAuthTokenVersion: (version: string | null) => { localQueryTokenRef.version = version; } }
                             : {}),
@@ -4523,6 +4538,13 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (managedPlugins && querySignal.aborted) throw new Error('Claude session closed before skill plugins were loaded');
         activeQueryModelEnvGeneration = applyModelOutputEnv();
         await prepareFlagSettings();
+        if (guestAccountHome) {
+          guestAccountEnv = await prepareGuestClaudeConfigEnv({
+            guestHome: guestAccountHome,
+            configDir: env.CLAUDE_CONFIG_DIR,
+          });
+          recordHostedClaudeConfigDir(guestAccountEnv.CLAUDE_CONFIG_DIR);
+        }
         companionEnvironment?.assertCurrent?.();
         sdkStartPermissionMode = extra?.permissionMode ?? effectiveSdkPermissionMode();
         sdkInPlanMode = sdkStartPermissionMode === 'plan';

@@ -537,7 +537,7 @@
     "tabOwned": "我发起的",
     "startIntro": "邀请伙伴查看这个任务的全部内容，一起与同一个 Agent 协作。",
     "runsOnThisDevice": "运行在这台电脑",
-    "inviteNotice": "持有邀请链接的用户登录后即可加入，拥有与房主相同的 Agent 使用权限。 即使只共享子目录，访客也能查看整个 Git 仓库当前的改动。",
+    "inviteNotice": "持有邀请链接的用户登录后即可加入。访客的消息沿用房主为任务选择的权限设置，包括完全访问。访客的消息不能触发 Agent 向 Worker 派活。如需派活，请让房主发送指令。 即使只共享子目录，访客也能查看整个 Git 仓库当前的改动。",
     "offlineAutoClose": "房主电脑持续离线后，共享会自动结束。",
     "inviteBoxHint": "将链接发送给伙伴，对方点击即可加入，也可在 Cindy 中点「加入共享任务」粘贴链接。",
     "invitationMessage": "邀请你加入「{{title}}」\n{{link}}\n点击链接加入；如果没能打开 Cindy，可在 Cindy 中点「加入共享任务」并粘贴这条链接。",
@@ -667,7 +667,17 @@
       "loadFailed": "未能读取模型范围，请重新打开此设置。",
       "saveFailed": "未能保存模型范围，请重试。",
       "needsUpdate": "请更新供应商所在电脑的 Cindy 后再设置模型范围。",
-      "followsPool": "这条连接已并进「{{pool}}」，远程可用的模型跟随「{{pool}}」，请在那里修改。下方各成员的模型限制仍可在这里设置。"
+      "followsPool": "这条连接已并进「{{pool}}」，远程可用的模型跟随「{{pool}}」，请在那里修改。下方各成员的模型限制仍可在这里设置。",
+      "shareReserve": {
+        "title": "分享与远程最低保留配额",
+        "followRouting": "跟随智能路由",
+        "followRoutingValue": "跟随智能路由 · {{percent}}%",
+        "hintFollowActive": "默认跟随本机智能路由（剩余 ≤ {{percent}}% 达到阈值即拦截，不排队重试），本机直接选用不受影响。",
+        "hintFollowOff": "默认跟随本机智能路由（当前为 0% 关闭；设为 1–99% 后达到阈值即拦截，不排队重试），本机直接选用不受影响。",
+        "hintOff": "已设为 0% 关闭，不拦截远程与分享调用，可用至配额耗尽。",
+        "hintCustom": "订阅剩余 ≤ {{percent}}% 达到阈值即拦截远程与分享调用（无可用备用时直接报错，不排队重试），本机直接选用不受影响。",
+        "presetsAria": "分享最低保留配额档位"
+      }
     },
     "entry": {
       "label": "远程与分享",
@@ -1424,6 +1434,8 @@
     "permissionHint": "请在电脑的系统设置中允许屏幕录制和辅助功能，然后重新连接。在 Mac 上，控制权限位于「系统设置 → 隐私与安全性」。macOS 27.3 起选「System & App Protection Override」，旧版选「辅助功能」。",
     "inputUnsupported": "Cindy 暂不支持这台电脑当前桌面环境的远程键鼠控制。",
     "controlUnavailable": "远程键鼠控制暂时不可用，请重新连接。",
+    "standbyHint": "开启后，退出 Cindy 仍可在后台待命。断开只结束本次连接，关闭此开关才会停止待命。",
+    "windowsStandbyHint": "开启后，后台服务可在你登录 Windows 时自动启动，退出 Cindy 后仍可待命。断开只结束本次连接，关闭此开关才会停止待命。",
     "backgroundService": "退出 Cindy 后，远程桌面服务仍会在后台运行。关闭此开关即可停止服务。",
     "beingControlled": "桌面正在被远程控制",
     "beingViewed": "桌面正在被远程查看",
@@ -2684,6 +2696,11 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 汇报",
+        "preview": "预览",
+        "oneLine": "仅一行"
+      },
       "userBubble": {
         "title": "我的消息气泡颜色",
         "presets": "颜色",
@@ -6613,6 +6630,7 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "singleCandidateHint": "只选了 1 个辅助候选。若内置审核模型和这个候选都无法判断，这次操作就需要你确认。可添加备选模型。",
       "autoReviewBillingHint": "Cindy 应用的自动审核会先使用内置审核模型，再用辅助模型：先是付费的 Cindy AI 审核模型，其次是可用的内置 OpenAI 订阅审核模型。因此，只更换辅助模型并不能避免审核消耗 Cindy AI 余额。自定义辅助链只会在这些内置候选都不可用后才被尝试。引擎自身的原生审核与这里的应用自动审核是两回事。",
       "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，请在模型供应商中停用 Cindy AI 供应商，并在自定义中选择其他供应商的模型。停用供应商是全局的：该供应商的模型在所有地方都不可用，不只是自动审核和辅助功能，自动推荐也无法使用。即便如此，可用的 OpenAI 订阅审核模型仍会先于你的自定义兜底被尝试。",
       "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
@@ -7950,7 +7968,7 @@
         },
         "form": {
           "workspacesCardTitle": "项目与模型",
-          "workspacesCardDescription": "所有官方机器人共用这一份。项目来自侧栏，新建、改名或移除请在侧栏操作；在 IM 里用 /model 改，这里也会跟着变。",
+          "workspacesCardDescription": "所有官方机器人共用这一份。项目来自侧栏，新建或改名请在侧栏操作；从这里移除不影响侧栏；在 IM 里用 /model 改，这里也会跟着变。",
           "workspacesBoundCount_one": "{{count}} 个项目",
           "workspacesBoundCount_other": "{{count}} 个项目",
           "aliasPlaceholder": "别名，如 my-server",
@@ -7963,7 +7981,26 @@
           "defaultProjectFullAccessWarning": "默认项目「{{name}}」的权限是完全访问：任何群里 @ 机器人，都会以完全访问在它里面执行。",
           "sharedSettingsPointer": "项目、模型与权限由所有官方机器人共用。",
           "sharedSettingsPointerAction": "去设置",
-          "workspacesCardDescriptionWithPlugins": "官方机器人和 IM 插件共用这一份。项目来自侧栏，新建、改名或移除请在侧栏操作；在 IM 里用 /model 改，这里也会跟着变。插件里给群聊或私聊单独改过的模型和权限不受影响。"
+          "workspacesCardDescriptionWithPlugins": "官方机器人和 IM 插件共用这一份。项目来自侧栏，新建或改名请在侧栏操作；从这里移除不影响侧栏；在 IM 里用 /model 改，这里也会跟着变。插件里给群聊或私聊单独改过的模型和权限不受影响。"
+        },
+        "removeProject": {
+          "confirm": "移除",
+          "cancel": "取消",
+          "aria": "从 IM 里移除「{{name}}」",
+          "title": "从 IM 里移除「{{name}}」？",
+          "description": "移除后，消息应用里不能再选它开新任务。文件、任务和侧栏里的项目都会保留，随时可以加回来。",
+          "descriptionBuddy": "移除后，消息应用里不能再选它开新任务。伙伴自己的任务和自动化照常运行，文件也会保留，随时可以加回来。",
+          "effectDefault": "它是当前的默认项目，移除后默认改为「{{chat}}」。",
+          "effectChosen": "以下位置选了这个项目：{{places}}。之后的新任务不再进这里，加回来就会恢复。",
+          "effectChosenMore": "以下位置选了这个项目：{{places}}，以及另外 {{count}} 处。之后的新任务不再进这里，加回来就会恢复。",
+          "effectTasks_one": "官方机器人有 {{count}} 个任务在这个项目里。任务会保留，但之后的消息不会再接着它们。",
+          "effectTasks_other": "官方机器人有 {{count}} 个任务在这个项目里。任务会保留，但之后的消息不会再接着它们。",
+          "effectChats": "在官方机器人或 IM 插件里单独选过它的群聊和私聊，需要重新选项目。",
+          "ownBot": "你的 {{app}} 机器人",
+          "unnamedChat": "未命名的群聊",
+          "removedTitle": "已移除的项目",
+          "restore": "加回",
+          "restoreAria": "把「{{name}}」加回来"
         },
         "binding": {
           "copyLink": "复制链接",
@@ -7982,7 +8019,8 @@
           "saveFailed": "保存失败",
           "toggleFailed": "切换失败",
           "actionFailed": "操作失败",
-          "addProjectFailed": "添加项目失败"
+          "addProjectFailed": "添加项目失败",
+          "removeProjectFailed": "移除项目失败"
         },
         "loginRequired": "需要先登录 {{appName}} 账号，连接会在登录后自动恢复。",
         "standbyHint": "本机另一 Cindy 实例正在使用 Slack 连接。关闭它后，重新打开此开关即可接管。",
@@ -10506,6 +10544,8 @@
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
         "oauthAuthorizationExpired": "授权已失效，需重新连接",
+        "oauthReconnectSuggested": "账号可能需要重新连接",
+        "oauthReconnectSuggestedInSource": "账号可能需要重新连接，请到「{{name}}」中操作",
         "installAria": "安装 {{name}}"
       },
       "market": {
@@ -11307,8 +11347,8 @@
         "includesHighRisk": "含高风险",
         "heroDownloads": "累计下载",
         "heroUsage": "累计使用",
-        "heroWeeklyUsage": "近 7 天使用",
-        "heroWeeklyUsageExplanation": "当前共享范围内各版本近 7 天的工具调用次数。",
+        "heroWeeklyUsage": "近 7 天调用量",
+        "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -14738,6 +14778,12 @@
       "terminateConfirmDescription": "将强制终止该 Agent 进程，使用该进程的所有任务都会中断；之后在任一受影响任务里继续发消息，即可按需重新启动 Agent。",
       "terminated": "已终止 {{name}} 进程",
       "terminateFailed": "无法终止该进程，它可能已自行退出；列表会随下一次采样自动更新",
+      "running": "运行中",
+      "idle": "空闲",
+      "shared": "共享服务",
+      "openSession": "打开任务",
+      "unavailable": "任务已不可用",
+      "trend": "近 5 分钟峰值",
       "sessionDetail": "任务：{{title}}"
     }
   },
@@ -15206,6 +15252,7 @@
       "hideFailed": "未能更改伙伴的隐藏状态",
       "moreActions": "{{name}} 的更多操作",
       "viewIcons": "头像",
+      "viewCompact": "紧凑列表",
       "showCollapsedTeammateAvatars": "收起时显示头像",
       "sectionExpand": "展开伙伴",
       "showLess": "收起",
@@ -15331,6 +15378,7 @@
       "keepMine": "保留我的修改",
       "saveFailed": "没有保存成功",
       "unsavedTitle": "尚有未保存的修改",
+      "draftRestored": "已恢复未保存的修改",
       "unsavedDescription": "离开后会丢弃这次对记忆的修改。",
       "discard": "放弃修改",
       "continueEditing": "继续编辑"
@@ -16127,7 +16175,7 @@
           "member": "成员",
           "guest": "访客",
           "companionOf": "{{name}} 的伙伴",
-          "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。",
+          "toolsHint": "本群成员可以使用伙伴已有的工具与私人资料，结果对全群可见。原有操作审批仍有效；撤回会停止进行中的请求，已执行的操作无法撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "ownerOnly": "只有该伙伴的所属成员可以修改此授权。",
           "authorizeTitle": "授权本群使用 {{name}} 的工具与资料？",
           "makeAdmin": "设为管理员",
@@ -16238,12 +16286,12 @@
           "accessChatTitle": "只在群里交流",
           "accessChatHint": "只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
           "accessToolsTitle": "可以用工具和资料",
-          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "ownedMemberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
-          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "memberAccessNoneHint": "群里只有所属成员能让它回应。",
           "memberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读所属成员的记忆和私人资料，也不调用工具。",
-          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。",
+          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
           "capabilitiesRow": "{{name}} 的工具与授权",
           "accessMenu": "在本群的权限",
           "botControls": {
@@ -16305,23 +16353,23 @@
               "chatTitle": "仅对话",
               "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
               "readOnlyTitle": "只读绑定项目",
-              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "readOnlyNoProjectHint": "当前没有可用的绑定项目。请在上方选择项目，或先给伙伴绑定项目，否则将按纯对话模式回复。",
               "autoTitle": "最高自动审批",
-              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "sameAsOwnerTitle": "所有群成员都和我一样",
-              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。",
               "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
             },
             "permissionConfirm": {
               "confirm": "确认开启",
               "auto": {
                 "title": "允许群成员使用 {{name}} 的工具？",
-                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。"
               },
               "same-as-owner": {
                 "title": "让群成员拥有和你一样的权限？",
-                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。即使允许使用工具，其他成员提问时，伙伴不能向其他任务发消息。"
               }
             },
             "idleLimit": {
@@ -17892,8 +17940,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
           "autoReviewNoAvailableModel": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
-          "autoReviewUnavailable": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-          "autoReviewUnavailableWechat": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
+          "autoReviewUnavailable": "自动审批暂时无法给出判断，这次操作需要由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
+          "autoReviewUnavailableWechat": "当前无法自动审批，这次操作需要由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
           "autoReviewConfirmUndelivered": "自动审批没完成，确认也没有送到或没有被点。这次拒绝不是你点的。",
           "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
@@ -18044,6 +18092,7 @@
           "allowOnce": "允许一次",
           "alwaysAllowForSession": "本任务总是允许",
           "deny": "拒绝",
+          "permissionIncomplete": "这里没有完整显示这次操作的内容，请在 Cindy 中查看完整内容并处理。",
           "permissionTimeout": "等待授权超时，已拒绝该权限请求"
         },
         "run": {
@@ -19471,7 +19520,6 @@
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
-      "sharedAntigravityMemoryHint": "共享的 Antigravity 不会自动接入本机项目记忆。如需使用，请切换到本机支持 Cindy 记忆的模型。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",
       "modelSwitchContextGuard": {
         "warnToast": "这段对话已经用了 {{used}}，换过去大约会占新模型容量（{{total}}）的 {{pct}}%",
@@ -19868,7 +19916,7 @@
       "setAsDefault": "设为默认",
       "isolateOnDemand": "按需创建",
       "isolateNow": "立即创建",
-      "onDemandHint": "先开始对话，需要操作项目时再创建独立工作区。",
+      "onDemandHint": "先用只读快照。编辑、构建、测试、部分查询和桌面操作可能需要创建工作区。",
       "immediateHint": "开始任务前先准备好独立工作区。",
       "slowProjectHint": "这个项目准备较慢，建议按需创建。",
       "globalDefault": "全局默认",
@@ -20683,7 +20731,7 @@
       "enablePlugin": "启用插件",
       "dismissTitle": "关闭历史失败提示"
     },
-    "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
+    "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
@@ -20851,6 +20899,7 @@
       "loading": "正在加载文件…",
       "oversizeTitle": "文件过大，无法预览",
       "oversizeBody": "该文件大小为 {{size}}，超过 {{limit}}MB 预览上限。请使用系统默认应用打开。",
+      "oversizeDownloadBody": "该文件大小为 {{size}}，超过 {{limit}}MB 预览上限。请下载到本地后查看。",
       "openInSystem": "用系统应用打开",
       "closeHint": "或点击背景关闭"
     },
@@ -21476,8 +21525,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "远端任务无法访问本地文件/图片附件。请直接粘贴内容。",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审批模型的配额已耗尽。在运行 Agent 的电脑上检查用量或计费，或在设置中自定义辅助模型。需要审批的操作仍需由你确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "没有可用的自动审批模型。请在运行 Agent 的电脑上，前往「模型供应商」启用并连接审批供应商，或在设置中自定义「辅助模型」。需要审批的操作仍由你确认。",
-      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，需要审批的操作已改为由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，需要审批的操作改为由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
+      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂时无法给出判断，这次操作需要由你确认。想少被打断，可以把任务切到「完全访问」，但风险更高。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "当前无法自动审批，这次操作需要由你确认。个人微信任务不一定支持「完全访问」。如有待处理的请求，请直接确认是否允许该操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批不可用，确认请求也未完成。这不是你手动拒绝的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远端任务不能使用本机兼容通道。请改用 Cindy AI，或在本机任务里继续。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪（登录后由服务端自动下发）。请稍候重试；若持续出现，请到「设置 → 模型供应商」检查 Cindy AI 连接状态。",
@@ -22881,6 +22930,7 @@
           "automationMultiMissingPluginTitle_other": "{{count}} 项自动化缺少所需插件",
           "automationMultiPrCheckAuthTitle_other": "{{count}} 项自动化因 GitHub 登录失效受阻",
           "automationMultiPrecheckTitle_other": "{{count}} 项自动化启动前检查未通过",
+          "automationMultiModelAccessDeniedTitle_other": "{{count}} 项自动化无权访问所选模型",
           "automationMultiModelUnavailableTitle_other": "{{count}} 项自动化所选模型暂不可用",
           "automationMultiSessionRebuildTitle_other": "{{count}} 项自动化需要重建任务",
           "automationMultiPluginEngineTitle_other": "{{count}} 项自动化无法在插件引擎上运行",
@@ -22891,6 +22941,7 @@
             "missingPlugin_other": "缺少插件 {{count}} 项",
             "prCheckAuth_other": "GitHub 鉴权失效 {{count}} 项",
             "precheck_other": "前置检查未通过 {{count}} 项",
+            "modelAccessDenied_other": "无权访问模型 {{count}} 项",
             "modelUnavailable_other": "模型不可用 {{count}} 项",
             "sessionRebuild_other": "{{count}} 项任务重建",
             "pluginEngine_other": "{{count}} 项插件引擎限制",
@@ -23270,6 +23321,7 @@
         "remoteNotSupported": "远程任务的文件在远端机器上，此类型暂不支持预览",
         "remoteOversize": "文件过大，远程任务暂不支持预览",
         "cachedLocally": "已取回到本地，可用系统应用打开",
+        "cachedProgram": "已取回到本地。远程任务里的程序和脚本不会直接打开",
         "openInSystem": "在系统中打开",
         "revealFolder": "显示所在文件夹"
       },
@@ -23555,6 +23607,17 @@
     "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
     "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
     "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
+    "runNotification": {
+      "failed": "{{channel}}通知没有发出。{{reason}}",
+      "unknown": "{{channel}}通知是否送达未知，请到{{channel}}查看。",
+      "feishu": "飞书",
+      "wecom": "企业微信群",
+      "NO_OWNER": "机器人还没有绑定接收人，请先在飞书给机器人发一条消息。",
+      "CONNECTION": "机器人未连接。",
+      "OFF": "群通知已关闭，或还没有设置群机器人地址。",
+      "FAILED": "发送时出错。",
+      "code": "对方拒绝了请求（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "静默，未发送",
       "boundConversation": "{{name}}绑定的飞书对话",
@@ -23983,7 +24046,6 @@
         "silentRunTooltip": "静默运行时，成功结果默认不提醒，也不自动发到飞书、企业微信或群聊。任务说明要求在特定情况提醒时，AI 可申请通知。失败仍按通知设置提醒，相同错误未恢复前可能不再提醒。",
         "finishSendToFeishu": "完成时发送到飞书机器人",
         "finishSendToWecomGroup": "完成时发送到企业微信群",
-        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不发送飞书和企业微信消息，自动化照常运行",
         "configWecomGroup": "配置企业微信群通知",
         "configFeishu": "配置飞书机器人",
         "finishSendToGroup": "发到群聊",
@@ -24543,6 +24605,7 @@
       "urlUnavailable": "接收地址暂时不可用。",
       "unsupportedFormat": "当前版本不支持这个发送方的格式。",
       "quotaNotifyTitle": "Webhook 接收次数已用完",
+      "skippedBacklog": "这些事件在升级完成之前就已收到，没有补跑。",
       "quotaExhausted": "今天的 {{limit}} 次 Webhook 接收次数已用完，{{time}} 恢复。在此之前外部事件不会触发任务；定时运行和模型用量不受影响。",
       "signedOut": "登录 Cindy 账号后恢复接收，配置已保留。",
       "serviceUnavailable": "当前环境暂不提供 Webhook 接收服务。",
@@ -24918,6 +24981,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 团队反馈问题或建议。{{appName}} 会先帮你整理内容，等你确认后再提交到 GitHub。\n\n用法：/issue [简要描述]",
       "instruction": "我想给 {{appName}} 提交一条反馈。请协助我整理成一个清晰的 GitHub issue：先弄清这是缺陷还是建议，缺什么问什么，不要套固定问卷。普通建议不必按缺陷清单追问，和环境无关不必追问 Harness、模型或推理强度。整理时默认概括或泛化用户提供的原话和示例，不要直接复制可识别个人、对话或业务的信息。对话里的图不会传到 GitHub，不要写「已提供截图」，用文字描述图上内容即可；用户同意后再纳入脱敏诊断摘要，禁止提交密码、令牌、邮箱、个人路径或无关文件内容。功能建议写用户能看见的场景和诉求，不要写仓库路径、实现方案或验收清单，除非我要求。信息足够后用 cindy_helper 的 call_tool 调用 submit_github_issue 工具提交（category=feedback，可先 list_tools 查看参数要求；提交前系统会弹确认卡片给我看）。这不需要安装或配置 GitHub 插件：默认由 Cindy 官方 Bot 提交；若当前有可用的 GitHub 账号，确认卡会额外提供本人账号选项。创建成功后告诉我 issue 编号和链接，并说明 Cindy 是开源软件，询问我是否希望通过源码一起复现、修复 Bug、开发功能或准备 PR。如果提交失败，如实告诉我原因。{{details}}",
       "detailsPrefix": "\n我的初始描述：{{details}}"
     },
@@ -25294,6 +25358,8 @@
       "usageDiagnosisAgentDescription": "会创建一个新任务，并把统计信息和对话索引填入输入框，不会自动发送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "当前版本 30 天",
       "usageTotalCount": "近 30 天使用",
@@ -25939,7 +26005,6 @@
       "schedulePluginEngineUnsupported": "这台设备暂不支持用插件引擎运行自动化",
       "scheduleScriptCapabilityUnsupported": "这台设备暂不支持会派发任务或读取设置的脚本自动化",
       "schedulePluginAccountUnsupported": "这台设备暂不支持运行这个插件的自动化",
-      "scheduleEventTriggerUnsupported": "这台设备暂不支持由 Webhook 或 PR 变化触发的自动化",
       "scheduleLegacyRoutineUnsupported": "这台设备暂不支持旧版的伙伴例行任务",
       "schedulePluginNotReady": "负责前置检查的插件还没有准备好，这次没有运行",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",

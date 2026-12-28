@@ -1210,7 +1210,7 @@ function PermissionEvidence({
     if (!Object.keys(fields).length) return presentation.code;
     const action = describePermissionAction(presentation.toolName, fields as Record<string, unknown>);
     if (!action.files) return JSON.stringify(fields, null, 2);
-    const others = Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
+    const others = action.patch ? [] : Object.entries(fields).filter(([key, value]) => key !== 'changes' && value !== null);
     return [
       permissionPreviewText(action, { maxLength: Number.POSITIVE_INFINITY, localizer: mobilePresentationLocalizer }),
       ...(others.length ? [JSON.stringify(Object.fromEntries(others), null, 2)] : []),

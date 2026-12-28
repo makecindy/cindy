@@ -434,6 +434,19 @@ describe('PermissionPrompt 的完整内容', () => {
     expect(code(container)).not.toContain('-select 1');
   });
 
+  it('同时带补丁正文时仍先列出全部文件，点开能看到正文', () => {
+    const { container } = render(
+      <PermissionPrompt permission={request('patch', 'apply_patch', { changes, patch: '*** unique-patch' })} onRespond={vi.fn()} />,
+    );
+    const p = 'newChat.permissionPrompt';
+    for (const path of ['README.md', '.env', '备份.sql']) expect(code(container)).toContain(path);
+    expect(code(container)).not.toContain('unique-patch');
+    expect(screen.getByText(new RegExp(`${p}.hiddenCharacters:.*"hidden":\\d+`))).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: `${p}.viewAll` }));
+    expect(code(container)).toContain('-select 1');
+    expect(code(container)).toContain('unique-patch');
+  });
+
   it.each(['mcp__db__run', 'custom_tool'])('%s 的长参数可以查看全部', (toolName) => {
     const { container } = render(
       <PermissionPrompt permission={request('args', toolName, { sql: `${'x'.repeat(900)} TAIL` })} onRespond={vi.fn()} />,
@@ -446,5 +459,16 @@ describe('PermissionPrompt 的完整内容', () => {
   it('内容已经完整时不出现查看全部', () => {
     render(<PermissionPrompt permission={permission()} onRespond={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'newChat.permissionPrompt.viewAll' })).toBeNull();
+  });
+
+  it.each([
+    ['bash', { command: 'npm test', name: 'browser' }, 'titleCommand', 'npm test'],
+    ['write', { path: '/repo/a.ts', content: 'x', name: 'browser' }, 'titleFileWrite', '/repo/a.ts'],
+    ['read', { path: '/repo/a.ts', name: 'browser' }, 'titleFileRead', '/repo/a.ts'],
+    ['mcp__cindy_browser__call_tool', { name: 'browser', args: { action: 'status' } }, 'titleBrowser', 'status'],
+  ])('%s 的授权内容按工具类型显示', (toolName, input, title, shown) => {
+    const { container } = render(<PermissionPrompt permission={request('kind', toolName, input)} onRespond={vi.fn()} />);
+    expect(container.textContent).toContain(`newChat.permissionPrompt.${title}`);
+    expect(code(container)).toBe(shown);
   });
 });

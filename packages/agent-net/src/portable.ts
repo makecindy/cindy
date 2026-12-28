@@ -1,5 +1,5 @@
 export { AgentNetSocket } from './portableSocket.js';
-export type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
+export type { PeerDialReport, PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 export type { DiscoveryOptions, SocketDiscovery } from './socketPorts.js';
 export { DiscoverySchedule } from './discovery.js';
 export type { NetworkChangedOptions, PeerChannel, RosterEntry, Transport, TransportOptions, TransportDiagnostics, NatMappingKind, PortMapController, PortMappingEntry, PortMapProtocol } from './types.js';

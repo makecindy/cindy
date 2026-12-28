@@ -370,6 +370,32 @@ test('path escapes, sensitive files, the Cindy profile and hidden companion fold
   assert.deepEqual(await names(w.root, 'team'), ['companion']);
 });
 
+test('a sensitive folder that becomes a link while Host is running stays closed at its new place', async t => {
+  const w = setup(t);
+  const { call } = routed(t, w);
+  await refused(call('readFile', { workdir: home, relPath: '.ssh/note.txt' }));
+  const notes = path.join(home, 'notes'), moved = path.join(notes, 'moved');
+  fs.mkdirSync(notes, { recursive: true });
+  fs.writeFileSync(path.join(notes, 'plan.md'), PRIVATE);
+  fs.renameSync(w.ssh, moved);
+  fs.symlinkSync(moved, w.ssh, 'junction');
+  t.after(() => {
+    fs.unlinkSync(w.ssh);
+    fs.renameSync(moved, w.ssh);
+    fs.rmSync(notes, { recursive: true });
+  });
+  for (const [workdir, relPath] of [[home, 'notes/moved/note.txt'], [notes, 'moved/note.txt'], [moved, 'note.txt']] as const) {
+    for (const op of ['readFile', 'stat', 'thumbnail', 'exportFileStart', 'deleteEntry']) await refused(call(op, { workdir, relPath }));
+    await refused(call('writeFile', { workdir, relPath, content: 'late' }));
+  }
+  await refused(call('renameEntry', { workdir: home, fromRel: 'notes', toRel: 'open' }));
+  const names = (await call('listDir', { workdir: home, relPath: 'notes', includeIgnored: true }) as { name: string }[]).map(entry => entry.name);
+  assert.deepEqual(names, ['plan.md']);
+  assert.equal(fs.readFileSync(path.join(moved, 'note.txt'), 'utf8'), PRIVATE);
+  for (const [workdir, relPath] of [[home, 'notes/plan.md'], [w.plain, 'note.txt'], [w.repo, 'note.txt']] as const)
+    assert.match(JSON.stringify(await call('readFile', { workdir, relPath })), new RegExp(PRIVATE));
+});
+
 test('a large or binary file is uploaded for the device that asked, and only that device can follow it', async t => {
   const w = setup(t);
   commitVolatileAppSession('cloud', 'A', true);
@@ -431,14 +457,21 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   };
   fs.writeFileSync(path.join(w.repo, 'src', 'note.txt'), 'nested');
   if (process.platform !== 'win32') {
-    fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'src\\note.txt'));
+    const literal = path.join(w.repo, 'src\\note.txt');
+    fs.symlinkSync(path.join(w.companion, 'note.txt'), literal);
     fs.symlinkSync(path.join(w.companion, 'note.txt'), path.join(w.repo, 'direct-companion.txt'));
     fs.symlinkSync(path.join(w.ssh, 'note.txt'), path.join(w.repo, 'direct-ssh.txt'));
+    await refused(call('exportFileStart', { relPath: 'src\\note.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-companion.txt' }));
     await refused(call('exportFileStart', { relPath: 'direct-ssh.txt' }));
+    fs.unlinkSync(literal);
+    fs.writeFileSync(literal, 'literal-backslash');
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'literal-backslash');
+  } else {
+    assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
+    assert.equal(String(remote.puts[0]?.body), 'nested');
   }
-  assert.equal((await send({ relPath: 'src\\note.txt' })).state, 'done');
-  assert.equal(String(remote.puts[0]?.body), 'nested');
 
   const pub = path.join(w.root, 'public');
   fs.mkdirSync(pub, { recursive: true });
@@ -447,13 +480,17 @@ test('an upload rechecks maxBytes on the actual file, never follows redirects, a
   const fromRoot = path.relative(fsRoot, w.companion).split(path.sep).join('/');
   fs.mkdirSync(path.join(w.root, fromRoot), { recursive: true });
   fs.writeFileSync(path.join(w.root, fromRoot, 'open.txt'), 'visible-drive');
+  const mixed = 'team/companion/..\\..\\public\\x/../open.txt';
   for (const [relPath, expected] of [
-    ['team/companion/..\\..\\public\\x/../open.txt', 'visible'],
-    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'],
-  ] as const) {
+    ...(process.platform === 'win32' ? [[mixed, 'visible'] as const] : []),
+    [`./${fsRoot[0] === '/' ? 'C' : fsRoot[0]}:/../${fromRoot}/open.txt`, 'visible-drive'] as const,
+  ]) {
     const before = remote.puts.length;
     assert.equal((await send({ workdir: w.root, relPath })).state, 'done', relPath);
     assert.equal(String(remote.puts[before]?.body), expected, relPath);
+  }
+  if (process.platform !== 'win32') {
+    await refused(call('exportFileStart', { workdir: w.root, relPath: mixed }));
   }
   await refused(call('exportFileStart', { workdir: w.root, relPath: 'team\\companion\\note.txt' }));
 
@@ -719,7 +756,7 @@ test('protected symlinks neither consume maxEntries nor leak docMode across phon
 test('RIPGREP_CONFIG_PATH with --follow cannot traverse workspace symlinks into protected folders across phone, writable guest and read-only guest', { skip: !REAL_RG }, async t => {
   const w = setup(t);
   const { call, state } = routed(t, w, REAL_RG!);
-  fs.rmSync(path.join(w.repo, 'outside'), { force: true });
+  fs.unlinkSync(path.join(w.repo, 'outside'));
   const leak = 'marker-rg-follow-secret-99123';
   const inner = path.join(w.repo, 'inner');
   fs.mkdirSync(inner, { recursive: true });
@@ -958,7 +995,7 @@ test('every known Cindy profile dir is blocked across phone, writable guest and 
   }
 });
 
-test('inside a profile only the four workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
+test('inside a profile only the workspace layouts for the active owner are reachable, never owners or codex-home', async t => {
   const w = setup(t);
   const { call } = routed(t, w);
   const myKey = dataOwnerStorageKey('A');
@@ -977,6 +1014,9 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['sess-im-root', path.join(w.profileDir, 'im-working-dir')],
     ['sess-chat-root', path.join(w.profileDir, 'chat-workspaces')],
     ['sess-arbitrary', path.join(w.profileDir, 'workspaces', 'arbitrary')],
+    ['sess-copy-records', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'records')],
+    ['sess-copy-other-owner', path.join(w.profileDir, 'owners', otherKey, 'task-copies', 'project-one')],
+    ['sess-group-root', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-1')],
   ] as const;
   for (const [id, dir] of forbidden) {
     fs.mkdirSync(dir, { recursive: true });
@@ -1001,6 +1041,8 @@ test('inside a profile only the four workspace layouts for the active owner are 
     ['ok-owner-bot', path.join(w.profileDir, 'owners', myKey, 'bots', 'helper', 'workspace')],
     ['ok-owner-im', path.join(w.profileDir, 'owners', myKey, 'im-working-dir', 'slack-1')],
     ['ok-owner-chat', path.join(w.profileDir, 'owners', myKey, 'chat-workspaces', 'room-2')],
+    ['ok-owner-received', path.join(w.profileDir, 'owners', myKey, 'task-copies', 'project-one')],
+    ['ok-owner-group', path.join(w.profileDir, 'owners', myKey, 'bot-groups', 'group-2', 'files')],
   ] as const;
   for (const [id, dir] of allowed) {
     fs.mkdirSync(dir, { recursive: true });
@@ -1060,7 +1102,8 @@ test('file lists and searches leave out sensitive, profile and hidden files belo
   fs.mkdirSync(accented);
   w.sql.prepare("INSERT INTO sessions(id,status,working_dir,source) VALUES('accented','idle',stored(?),'bot')").run(accented);
   const names = ['home/.ssh/note.txt', ...[accented, w.companion, w.profileDir, w.plain].map(dir => path.join(path.relative(base, dir), 'note.txt'))];
-  const search = (honours: boolean) => fs.writeFileSync(rg, `#!${process.execPath}
+  fs.writeFileSync(rg, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o755 });
+  const search = (honours: boolean) => fs.writeFileSync(`${rg}.cjs`, `
 const args = process.argv.slice(2);
 const ascii = text => text.replace(/[A-Z]/g, letter => letter.toLowerCase());
 const left = ${honours} ? args.filter(arg => arg.startsWith('!/')).map(arg => ascii(arg.slice(2))) : [];
@@ -1068,7 +1111,7 @@ require('node:fs').writeFileSync(${JSON.stringify(rg)} + '.left', args.filter(ar
 const names = ${JSON.stringify(names)}.filter(name => !left.some(dir => (ascii(name) + '/').startsWith(dir + '/')));
 process.stdout.write(args[0] === '--files' ? names.map(name => './' + name + '\\0').join('') : names.map(name =>
   JSON.stringify({ type: 'match', data: { path: { text: ${JSON.stringify(base)} + '/' + name }, lines: { text: 'hit' }, line_number: 1, submatches: [] } }) + '\\n').join(''));
-`, { mode: 0o755 });
+`);
   const { call } = routed(t, w, rg);
   for (const honours of [false, true]) {
     search(honours);

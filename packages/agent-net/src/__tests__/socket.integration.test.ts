@@ -1325,7 +1325,7 @@ it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified p
       expect(incoming.has('a-host')).toBe(true);
     }, { timeout: 8000 });
     const firstOpening = guest.openLink('a-host', openPayload);
-    const rejected = expect(firstOpening).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
+    const rejected = expect(firstOpening).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
     outgoing.get('b-controller')!.channel.close({ drain: false });
     incoming.get('a-host')!.channel.close({ drain: false });
     outgoing.get('b-controller')!.admit();

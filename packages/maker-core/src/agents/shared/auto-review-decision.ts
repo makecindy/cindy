@@ -35,7 +35,7 @@ const AUTO_REVIEW_NO_AVAILABLE_MODEL_TEXT =
   + 'Actions that need review still require your confirmation.';
 
 const AUTO_REVIEW_UNAVAILABLE_FALLBACK_TEXT =
-  'Auto-review could not reach a decision, so actions that need review now need your '
+  'Auto-review could not reach a decision, so this action needs your '
   + 'confirmation. Switch this task to Full access if you would rather not be interrupted. '
   + 'That mode is higher risk.';
 

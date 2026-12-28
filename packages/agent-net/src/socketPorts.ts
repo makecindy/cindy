@@ -5,6 +5,7 @@ export interface SocketUplink {
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
   readonly relayRttMs?: number | null;
+  relayProbeAgeMs?(): number | null;
   probeRelay?(): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];
@@ -45,6 +46,19 @@ export interface DiscoveryOptions {
   certificateFor(deviceId: string): DeviceCertificate | undefined;
   onCandidate(deviceId: string, candidate: { address: string; port: number }): void;
 }
+export interface PeerDialReport {
+  outcome: 'connected' | 'failed' | 'superseded';
+  route: 'lan' | 'relay';
+  lanTried: boolean;
+  elapsedMs: number;
+  timeoutMs: number;
+  timeoutBasis: import('./relayDialBudget.js').RelayDialBasis;
+  rttMs: number | null;
+  reason: string | null;
+  attempt: number | null;
+  listedOnline: boolean;
+  relayConnected: boolean;
+}
 export interface PortableSocketOptions {
   client: SocketClient;
   assertCurrent?(): void;
@@ -66,6 +80,8 @@ export interface PortableSocketOptions {
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
+  onPeerDialSlow?(deviceId: string): void;
+  onPeerDial?(deviceId: string, report: PeerDialReport): void;
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
   onUdpRebound?(reason: import('./types.js').UdpRebindReason): void;
   onIdentityRefused?(reason: string): boolean;
