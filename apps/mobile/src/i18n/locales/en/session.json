@@ -611,7 +611,7 @@
     "useWorktree": "Use worktree",
     "isolateOnDemand": "On demand",
     "isolateNow": "Immediately",
-    "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+    "onDemandHint": "Start read-only. Edits, builds, tests, some queries and desktop actions may require a workspace.",
     "immediateHint": "Prepare a separate workspace before the session starts.",
     "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
     "worktreeShortLabel": "worktree",

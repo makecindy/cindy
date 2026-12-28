@@ -261,6 +261,14 @@ describe('planContextOverflowRollover', () => {
     ).toMatchObject({ action: 'stop', reason: 'has-side-effects' });
   });
 
+  it('never replays a user message that the engine reported from another client', () => {
+    const reported = { ...msg('user', 'remote question', 'u2', 2), agentMeta: { engineReported: true } };
+    const failure = msg('error', 'context overflow', 'e1', 3);
+    expect(planContextOverflowRollover([reported, failure])).toEqual({ action: 'stop', reason: 'no-user' });
+    expect(planContextOverflowRollover([msg('user', 'local question', 'u1', 1), reported, failure], null, true))
+      .toMatchObject({ action: 'rebuild', sourceUserClientId: 'u1' });
+  });
+
   it('does not treat a later error card as side effects', () => {
     const plan = planContextOverflowRollover([
       msg('user', '继续', 'u1'),
