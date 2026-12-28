@@ -327,7 +327,7 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private confirmedRelay = 0;
   relayEstablished(): boolean { return this.network.get(this.confirmedRelay)?.readyState === WebSocket.OPEN; }
   private relayDrop: Omit<RelayDropped, 'agoMs'> & { at: number } | null = null;
-  private unconfirmedRelayDrop: { id: number; drop: NonNullable<AgentNetWorkerSocket['relayDrop']> } | null = null;
+  private readonly unconfirmedRelayDrops = new Map<number, NonNullable<AgentNetWorkerSocket['relayDrop']>>();
   lastRelayDrop(): RelayDropped | null {
     if (!this.relayDrop) return null;
     const { at, ...drop } = this.relayDrop;
@@ -603,8 +603,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     }
     if (message.type === 'closed') { this.dispose(message.code, false, message.reason === PEER_RECOVERY_CLOSE_REASON ? PEER_RECOVERY_CLOSE_REASON : ''); return; }
     if (message.type === 'relay-connected') {
-      if (message.id > this.confirmedRelay) this.confirmedRelay = message.id;
-      if (this.unconfirmedRelayDrop?.id === message.id) this.relayDrop = this.unconfirmedRelayDrop!.drop;
+      if (message.id <= this.confirmedRelay) return;
+      this.confirmedRelay = message.id;
+      this.relayDrop = this.unconfirmedRelayDrops.get(message.id) ?? this.relayDrop;
+      for (const id of this.unconfirmedRelayDrops.keys()) if (id <= message.id) this.unconfirmedRelayDrops.delete(id);
       return;
     }
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
@@ -754,7 +756,10 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
               onlineForMs: Math.round(at - openedAt), at,
             };
             if (message.id === this.confirmedRelay) this.relayDrop = drop;
-            else this.unconfirmedRelayDrop = { id: message.id, drop };
+            else {
+              this.unconfirmedRelayDrops.set(message.id, drop);
+              if (this.unconfirmedRelayDrops.size > 4) this.unconfirmedRelayDrops.delete(this.unconfirmedRelayDrops.keys().next().value!);
+            }
           }
           relay('close', code);
         });

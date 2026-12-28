@@ -40,13 +40,21 @@ export function selectRelayDrop(session: RelayLayer, uplink: RelayLayer | null):
   return { state: uplink && !uplink.online ? 'never-online' : 'online' };
 }
 
-export function observePrimaryRelay(
-  primary: Pick<DeviceLinkClient, 'connectionFor' | 'getStatus' | 'getLastDrop'>,
+type PrimaryRelay = Pick<DeviceLinkClient, 'connectionFor' | 'getStatus' | 'getLastDrop'>;
+
+export function trackPrimaryRelay(
+  current: () => PrimaryRelay | null,
   deviceId: string,
-  uplink: RelayLayer | null,
-): RelayDropObservation | null {
-  if (primary.connectionFor(deviceId) !== primary) return null;
-  const status = primary.getStatus();
-  if (status === 'stopped') return { state: 'stopped' };
-  return selectRelayDrop({ online: status === 'online', drop: primary.getLastDrop() }, uplink);
+  uplink: () => RelayLayer | null,
+): () => RelayDropObservation | null {
+  const primary = current();
+  const owns = () => !primary || primary.connectionFor(deviceId) === primary;
+  const owned = owns();
+  return () => {
+    if (!owned || current() !== primary || !owns()) return null;
+    if (!primary) return { state: 'unavailable' };
+    const status = primary.getStatus();
+    if (status === 'stopped') return { state: 'stopped' };
+    return selectRelayDrop({ online: status === 'online', drop: primary.getLastDrop() }, uplink());
+  };
 }

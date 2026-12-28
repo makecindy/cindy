@@ -92,7 +92,7 @@ vi.mock('./index', () => ({
   }),
 }));
 vi.mock('../device-link/index', () => ({
-  observeRelayDrop: () => ({ state: 'unavailable' }),
+  trackRelayDrop: () => () => ({ state: 'unavailable' }),
   onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   noteControllerDisplayName: vi.fn(),

@@ -154,7 +154,7 @@ it('keeps the last drop when a redial is upgraded but never finishes its handsha
   await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: null, localReason: 'local-restart' }));
 });
 
-it('does not let a renewed connection closing late replace the drop of its successor', async () => {
+async function openWithUplinks() {
   const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
 parentPort.on('message', (m) => {
@@ -163,35 +163,62 @@ parentPort.on('message', (m) => {
 });
 `));
   const uplinks: Array<EventEmitter & { readyState: number }> = [];
+  let opened = 0;
   const client = {
     base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
     identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
     transport: { ownerPinnedHttp: false, createWebSocket: () => {
       const uplink = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, bufferedAmount: 0,
         ping: vi.fn(), send: vi.fn(), terminate: vi.fn(), close: vi.fn() });
-      uplinks.push(uplink); setImmediate(() => uplink.emit('open')); return uplink as unknown as WebSocket;
+      uplinks.push(uplink); setImmediate(() => { uplink.emit('open'); opened++; }); return uplink as unknown as WebSocket;
     } },
   } as unknown as AgentNetClient;
   const socket = await AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user',
     uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 } });
   cleanup.push(() => socket.terminate());
   const post = (value: unknown) => socket.send(JSON.stringify(value));
-  const open = async (id: number) => {
+  const dial = async (id: number) => {
+    const next = opened + 1;
     post({ type: 'ws-open', id, url: 'ws://relay.invalid/ws', headers: {} });
-    await vi.waitFor(() => expect(uplinks).toHaveLength(id));
-    post({ type: 'relay-connected', id });
-    await vi.waitFor(() => expect(socket.relayEstablished()).toBe(true));
+    await vi.waitFor(() => expect(opened).toBe(next));
   };
-  await open(1);
+  const close = (index: number, code: number) => {
+    uplinks[index].readyState = WebSocket.CLOSED;
+    uplinks[index].emit('close', code, Buffer.alloc(0));
+  };
+  const confirm = async (id: number) => {
+    post({ type: 'relay-connected', id });
+    const seen = once(socket, 'message');
+    post({ type: 'frame-in', frame: '{}' });
+    await seen;
+  };
+  return { socket, post, dial, close, confirm };
+}
+
+it('does not let a renewed connection closing late replace the drop of its successor', async () => {
+  const { socket, post, dial, close, confirm } = await openWithUplinks();
+  await dial(1);
+  await confirm(1);
   post({ type: 'ws-close', id: 1, code: 1000 });
   await vi.waitFor(() => expect(socket.relayEstablished()).toBe(false));
-  await open(2);
-  post({ type: 'relay-connected', id: 1 });
-  uplinks[1].readyState = WebSocket.CLOSED;
-  uplinks[1].emit('close', 4409, Buffer.from('replaced'));
+  await dial(2);
+  await confirm(2);
+  await confirm(1);
+  expect(socket.relayEstablished()).toBe(true);
+  close(1, 4409);
   expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null });
-  uplinks[0].readyState = WebSocket.CLOSED;
-  uplinks[0].emit('close', 1000, Buffer.alloc(0));
+  close(0, 1000);
+  expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null });
+});
+
+it('keeps the drop of a connection confirmed after it and a later unconfirmed dial closed', async () => {
+  const { socket, dial, close, confirm } = await openWithUplinks();
+  await dial(1);
+  await dial(2);
+  close(0, 4409);
+  close(1, 1006);
+  expect(socket.lastRelayDrop()).toBeNull();
+  await confirm(1);
   expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null });
 });
 

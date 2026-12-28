@@ -61,7 +61,7 @@ function rawErrorText(error: unknown): string | undefined {
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
-  observeRelay?: (deviceId: string) => RelayDropObservation | null,
+  trackRelay?: (deviceId: string) => () => RelayDropObservation | null,
   noteObservationFailure?: () => void,
 ) {
   const salt = randomBytes(32);
@@ -126,6 +126,7 @@ export function createDeviceLinkIpcDiagnostics(
     operation: Operation,
     channel: string,
     code: string,
+    readRelay: (() => RelayDropObservation | null) | null,
     rawError?: string,
     args?: unknown[],
   ): void {
@@ -158,14 +159,14 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      const relay = code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED' ? relayObservation(deviceId) : null;
+      const relay = code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED' ? observeRelay(readRelay) : null;
       notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError, ...(relay ? { relay } : {}) });
     }
   }
 
-  function relayObservation(deviceId: string): RelayDropObservation | null {
+  function observeRelay<T>(read: (() => T) | null): T | null {
     try {
-      return observeRelay?.(deviceId) ?? null;
+      return read?.() ?? null;
     } catch {
       const repeated = relayObservationFailed;
       relayObservationFailed = true;
@@ -195,6 +196,7 @@ export function createDeviceLinkIpcDiagnostics(
   ): Promise<T> {
     let code = 'OK';
     let rawError: string | undefined;
+    const readRelay = observeRelay(() => trackRelay?.(deviceId) ?? null);
     try {
       const result = await call();
       if (result && typeof result === 'object' && 'ok' in result && result.ok === false) {
@@ -209,7 +211,7 @@ export function createDeviceLinkIpcDiagnostics(
       throw error;
     } finally {
       try {
-        record(windowId, deviceId, operation, channel, code, rawError, args);
+        record(windowId, deviceId, operation, channel, code, readRelay, rawError, args);
       } catch {
       }
     }

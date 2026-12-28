@@ -11,7 +11,7 @@ import { WebSocket } from 'ws';
 import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 import type { DeviceLinkIpcDeps } from '../ipc';
 import { createDeviceLinkIpcDiagnostics } from '../ipcDiagnostics';
-import { observePrimaryRelay, uplinkDrop, type RelayLayer } from '../relayDropObservation';
+import { trackPrimaryRelay, uplinkDrop, type RelayLayer } from '../relayDropObservation';
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const dispose of cleanup.splice(0).reverse()) await dispose(); });
@@ -50,7 +50,7 @@ function connect(url: string, credential: string, legacyUrl?: string) {
   return { client };
 }
 
-async function report(client: RoutedDeviceLinkClient, peer: string, uplink: RelayLayer | null = null, failure?: Error) {
+async function report(client: RoutedDeviceLinkClient, peer: string, uplink: RelayLayer | null = null, call?: () => Promise<never>) {
   const reporter = new StructuredDiagnosticsReporter({
     storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
     sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
@@ -59,11 +59,11 @@ async function report(client: RoutedDeviceLinkClient, peer: string, uplink: Rela
   });
   await reporter.start();
   setStructuredDiagnosticRecorder(input => reporter.record(input));
-  const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), undefined, deviceId => observePrimaryRelay(client, deviceId, uplink));
+  const diagnostics = createDeviceLinkIpcDiagnostics(vi.fn(), undefined, deviceId => trackPrimaryRelay(() => client, deviceId, () => uplink));
   cleanup.push(() => diagnostics.flush());
   const channel = 'maker:remote-resources:list';
   const observed = diagnostics.forWindow({
-    invoke: (deviceId: string, name: string, args: unknown[]) => failure ? Promise.reject(failure) : client.invoke(deviceId, { channel: name, args }),
+    invoke: (deviceId: string, name: string, args: unknown[]) => call ? call() : client.invoke(deviceId, { channel: name, args }),
   } as unknown as DeviceLinkIpcDeps, 1);
   await expect(observed.invoke(peer, channel, [{ collectionId: 'teammates' }])).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
   return reporter.peekQueue().map(({ event }) => event);
@@ -113,6 +113,21 @@ it('leaves the relay fields out for an old device reached through the compatibil
   for (const field of RELAY_FIELDS) expect(event?.meta).not.toHaveProperty(field);
 });
 
+it('leaves the relay fields out when the route moves to the primary while the request waits', async () => {
+  const { relay, credential } = await startRelay();
+  const { client } = connect(relay.localUrl, credential, 'http://127.0.0.1:1');
+  client.start();
+  await client.waitUntilOnline(3_000);
+  const route = vi.spyOn(client, 'connectionFor');
+  const [event] = await report(client, 'old-device', null, async () => {
+    route.mockReturnValue(client);
+    throw new DeviceLinkError('NOT_CONNECTED', 'not online within budget');
+  });
+  expect(client.connectionFor('old-device')).toBe(client);
+  expect(event).toMatchObject({ code: 'SYNC_NOT_CONNECTED' });
+  for (const field of RELAY_FIELDS) expect(event?.meta).not.toHaveProperty(field);
+});
+
 it('reports a takeover of the encrypted uplink while the outer session stays online', async () => {
   const { relay, credential } = await startRelay();
   const { client } = connect(relay.localUrl, credential);
@@ -120,7 +135,7 @@ it('reports a takeover of the encrypted uplink while the outer session stays onl
   await client.waitUntilOnline(3_000);
   const drop = uplinkDrop({ closeCode: 4409, localReason: null, serverReason: null, onlineForMs: 60_000, agoMs: 1_000 });
   const [event] = await report(client, 'peer-device', { online: false, drop },
-    new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet'));
+    () => Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'peer is listed online but could not be reached yet')));
   expect(event?.meta).toMatchObject({ code: 'RELAY_REPLACED', connection: 'CLOSE_4409', stage: 'ONLINE_50S_TO_75S', transport: 'encrypted_uplink' });
 });
 

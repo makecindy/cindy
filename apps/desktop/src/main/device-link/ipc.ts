@@ -104,7 +104,7 @@ import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
   hasOfflineDirectPath,
-  observeRelayDrop,
+  trackRelayDrop,
   isDeviceDataPathAvailable,
   isPeerControlAvailable,
   getPeerControlState,
@@ -314,12 +314,12 @@ export interface DeviceLinkIpcDeps {
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
   getSelfDeviceId?(): string | null;
-  observeRelayDrop?(deviceId: string): RelayDropObservation | null;
+  trackRelayDrop?(deviceId: string): () => RelayDropObservation | null;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {
   return {
-    observeRelayDrop,
+    trackRelayDrop,
     hasOfflineDirectPath,
     isDeviceDataPathAvailable,
     isPeerControlAvailable,
@@ -2267,7 +2267,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   const diagnostics = createDeviceLinkIpcDiagnostics((event, fields, level) =>
     level === 'debug' ? diagnosticsLog.debug(event, fields) : diagnosticsLog.info(event, fields),
     undefined,
-    deps.observeRelayDrop,
+    deps.trackRelayDrop,
     () => log.warn('relay observation failed stage=observe-relay-drop'),
   );
   onQuit('device-link-ipc-diagnostics', diagnostics.flush, 'sync');

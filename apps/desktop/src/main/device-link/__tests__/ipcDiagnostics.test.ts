@@ -243,7 +243,7 @@ describe('device-link IPC diagnostics', () => {
     const observeRelay = vi.fn(() => ({ state: 'dropped' as const, layer: 'session' as const, drop }));
     const emit = vi.fn();
     const noteFailure = vi.fn();
-    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, observeRelay, noteFailure);
+    const diagnostics = createDeviceLinkIpcDiagnostics(emit, onFailure, () => observeRelay, noteFailure);
     const invoke = vi.fn<DeviceLinkIpcDeps['invoke']>();
     const deps = { invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), openLink: vi.fn() } as unknown as DeviceLinkIpcDeps;
     const observed = diagnostics.forWindow(deps, 1);
@@ -251,7 +251,7 @@ describe('device-link IPC diagnostics', () => {
     for (let i = 0; i < 3; i++) await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toThrow();
     invoke.mockRejectedValue(new DeviceLinkError('BACKPRESSURE', 'busy'));
     await expect(observed.invoke('private-peer', CHANNEL, [])).rejects.toThrow();
-    expect(observeRelay).toHaveBeenCalledExactlyOnceWith('private-peer');
+    expect(observeRelay).toHaveBeenCalledOnce();
     expect(onFailure.mock.calls.map(([failure]) => [failure.code, failure.relay])).toEqual([
       ['NOT_CONNECTED', { state: 'dropped', layer: 'session', drop }], ['BACKPRESSURE', undefined],
     ]);
@@ -271,6 +271,10 @@ describe('device-link IPC diagnostics', () => {
     expect(JSON.stringify([emit.mock.calls, onFailure.mock.calls])).not.toMatch(/client replaced|observ/);
     expect(isAllowedScope('device-link:ipc')).toBe(false);
     diagnostics.flush();
+    const broken = createDeviceLinkIpcDiagnostics(emit, onFailure, () => { throw new Error('client replaced'); }, noteFailure);
+    invoke.mockResolvedValue({ ok: true, result: [] });
+    await expect(broken.forWindow(deps, 1).invoke('private-peer', CHANNEL, [])).resolves.toEqual({ ok: true, result: [] });
+    broken.flush();
   });
 
   it('separates remote resource failures by static collection without leaking request content', async () => {

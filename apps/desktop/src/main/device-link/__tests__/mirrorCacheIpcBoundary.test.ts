@@ -99,7 +99,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(),
 }));
 vi.mock('../index', () => ({
-  observeRelayDrop: () => ({ state: 'unavailable' }),
+  trackRelayDrop: () => () => ({ state: 'unavailable' }),
   onRemoteLinkClosed: () => () => undefined,
   getDeviceLinkStatus: () => 'online',
   getDeviceLinkPeerLinks: () => ({ links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }], relayRttMs: 40 }),
