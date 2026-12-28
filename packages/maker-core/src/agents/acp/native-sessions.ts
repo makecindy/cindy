@@ -158,7 +158,7 @@ export async function listAcpNativeSessions(opts: ListAcpNativeSessionsOptions):
       truncated: truncated || sessions.size > LIST_MAX_SESSIONS,
     };
   } finally {
-    void connection.close().catch((error: unknown) => {
+    await connection.close().catch((error: unknown) => {
       opts.logger?.warn('acp: could not confirm endpoint exit', { error: String(error) });
     });
   }

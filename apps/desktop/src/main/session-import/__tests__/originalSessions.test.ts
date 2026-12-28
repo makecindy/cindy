@@ -14,7 +14,7 @@ import { createDbClientForHandle } from '../../localDb/client/createDbClientForH
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
 import { newPluginEngineAccountId } from '../../plugin-engine-accounts/paths.js';
-import { writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
+import { updatePluginEnginePool, writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { listOriginalSessions, openOriginalSession } from '../originalSessionsCore.js';
 import { installImportRuntime } from '../sessionImportOwnership.js';
@@ -173,9 +173,26 @@ it('does not open a session that belongs to another account of the engine', asyn
   expect(f.count()).toBe(0);
 });
 
+it('leaves sessions of background tasks alone', async () => {
+  f.sessions.push({ sessionId: 'n2', cwd: f.root });
+  await f.list();
+  f.addTask('background', providerId, 'n1', "UPDATE sessions SET hidden_at = 1 WHERE id = 'background'");
+  expect(await f.open()).toMatchObject({ taskId: null, issue: 'not-listed' });
+  expect((await f.list()).sessions.map(session => session.id)).toEqual(['n2']);
+  expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
+});
+
+it('offers nothing while the default account is paused, because replies would go to another account', async () => {
+  await f.list();
+  await updatePluginEnginePool(engine.key, pool => ({ ...pool, accounts: pool.accounts.map(account => ({ ...account, paused: true })) }));
+  expect(await f.open()).toMatchObject({ taskId: null, issue: 'engine-unavailable' });
+  expect(await f.list()).toMatchObject({ sessions: [], issue: 'engine-unavailable' });
+  expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
+});
+
 it('recovers when the app quit half-way through reopening', async () => {
   f.db.exec(`INSERT INTO sessions(id, status, hidden_at) VALUES ('leftover', 'active', 1);
-    INSERT INTO session_imports(session_id, source, source_session_id, mode, status) VALUES ('leftover', '${providerId}', 'opening:n1', 'native', 'importing')`);
+    INSERT INTO session_imports(session_id, source, source_session_id, mode, status) VALUES ('leftover', 'opening:${providerId}', 'n1', 'native', 'importing')`);
   await f.list();
   expect(await f.open()).toMatchObject({ history: 'shown' });
   expect(f.task('leftover')).toBeUndefined();

@@ -19,7 +19,7 @@ import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { createLogger } from '../logger.js';
 import type { listPluginEngineViewsForAdmission } from '../maker-ipc/pluginEnginesIpc.js';
-import { readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
+import { effectivePluginEnginePool, readPluginEngineBinding } from '../plugin-engine-accounts/store.js';
 import { checkImportDirectory } from './checkImportDirectory.js';
 import { pickPluginEngineRoute } from './executor.js';
 import { invalidateImportScan } from './scan.js';
@@ -74,7 +74,9 @@ async function findEngine(ports: OriginalSessionsPorts, providerId: string) {
   const engines = ref && !ref.suffix && !ref.hostProviderId ? await ports.engines(providerId) : [];
   const engine = engines.find(view => view.providerId === providerId);
   const maker = ports.maker();
-  if (!ref || !engine || !maker || !offersOriginalSessions(engine)) throw new OriginalSessionError('engine-unavailable');
+  const usable = !!engine && offersOriginalSessions(engine)
+    && effectivePluginEnginePool(engine.key).accounts.some(account => account.id === 'default' && !account.paused);
+  if (!ref || !engine || !maker || !usable) throw new OriginalSessionError('engine-unavailable');
   return { ref, engine, maker, engines };
 }
 
@@ -94,15 +96,18 @@ async function readTaskLinks(request: ImportRequest, engine: PluginEngineView, i
       FROM session_imports i JOIN sessions s ON s.id = i.session_id
       WHERE s.status != 'deleted' AND s.hidden_at IS NULL AND i.source IN (${sources.map(() => '?').join(',')})
     `, sources) : [],
-    request.dbClient.query<{ taskId: string; providerId: string; id: string }>(`
-      SELECT id AS taskId, provider_id AS providerId, sdk_session_id AS id
+    request.dbClient.query<{ taskId: string; providerId: string; id: string; hidden: number }>(`
+      SELECT id AS taskId, provider_id AS providerId, sdk_session_id AS id, hidden_at IS NOT NULL AS hidden
       FROM sessions
-      WHERE agent_kind = ? AND status != 'deleted' AND hidden_at IS NULL AND sdk_session_id IS NOT NULL
+      WHERE agent_kind = ? AND status != 'deleted' AND sdk_session_id IS NOT NULL
         AND remote_host_id IS NULL AND agent_device_id IS NULL
     `, [PLUGIN_ENGINE_AGENT_KIND]),
   ]);
+  const linked = bound.filter(task => ids.has(task.id) && runsOnDefaultAccount(task.providerId, task.id, engine));
+  const tasks = new Map(linked.filter(task => !task.hidden).map(task => [task.id, task.taskId]));
   return {
-    tasks: new Map(bound.filter(task => ids.has(task.id) && runsOnDefaultAccount(task.providerId, task.id, engine)).map(task => [task.id, task.taskId])),
+    tasks,
+    inBackground: new Set(linked.filter(task => task.hidden && !tasks.has(task.id)).map(task => task.id)),
     copies: new Set(copied.map(copy => copy.id)),
   };
 }
@@ -119,13 +124,13 @@ export async function listOriginalSessions(
     const known = listedSessions(request, input.providerId);
     if (!input.cwd) known.clear();
     for (const session of result.sessions) known.set(session.sessionId, session);
-    const { tasks, copies } = await readTaskLinks(request, engine, new Set(result.sessions.map(session => session.sessionId)));
+    const { tasks, copies, inBackground } = await readTaskLinks(request, engine, new Set(result.sessions.map(session => session.sessionId)));
     request.preSend();
     return {
       listable: result.supported,
       canContinue: result.access !== 'none',
       truncated: result.truncated,
-      sessions: result.sessions.map(session => ({
+      sessions: result.sessions.filter(session => !inBackground.has(session.sessionId)).map(session => ({
         id: session.sessionId,
         title: makeTitle(session.title ?? '', '') || null,
         cwd: session.cwd,
@@ -160,12 +165,12 @@ function toRow(message: AcpHistoryMessage, index: number): NormalizedMessage {
 
 async function attach(ports: OriginalSessionsPorts, request: ImportRequest, providerId: string, id: string): Promise<OriginalSessionOpening> {
   const { ref, engine, engines, maker } = await findEngine(ports, providerId);
-  const { tasks } = await readTaskLinks(request, engine, new Set([id]));
+  const { tasks, inBackground } = await readTaskLinks(request, engine, new Set([id]));
   request.preSend();
   const existing = tasks.get(id);
   if (existing) return { taskId: existing, history: null, issue: null, detail: null };
   const session = listedSessions(request, providerId).get(id);
-  if (!session) throw new OriginalSessionError('not-listed');
+  if (!session || inBackground.has(id)) throw new OriginalSessionError('not-listed');
   if ((boundAccount(engine, id) ?? 'default') !== 'default') throw new OriginalSessionError('other-account');
   const directory = path.isAbsolute(session.cwd) && await checkImportDirectory(session.cwd, new AbortController().signal);
   request.preSend();
@@ -204,7 +209,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
         updatedAt,
       },
       record: {
-        source: providerId, sourceSessionId: `opening:${id}`, fingerprint: null, version: null,
+        source: `opening:${providerId}`, sourceSessionId: id, fingerprint: null, version: null,
         mode: 'native', originalCwd: session.cwd, requestId: null, replaceInterrupted: true,
       },
     });
@@ -225,7 +230,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
     });
     await runImportTx({
       action: 'commit', sessionId: taskId, now: Date.now(), status: 'ready', mode: 'native', issue: null, unhide: true,
-      sourceSessionId: id,
+      source: providerId,
       sessionPatch: { sdkSessionId: id, onlyIfHidden: true },
     });
   } catch (error) {

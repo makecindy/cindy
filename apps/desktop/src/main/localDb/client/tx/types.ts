@@ -1672,7 +1672,7 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
-      sourceSessionId?: string;
+      source?: string;
       sessionPatch?: {
         sdkSessionId?: string | null;
         workingDir?: string;

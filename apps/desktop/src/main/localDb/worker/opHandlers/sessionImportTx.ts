@@ -222,13 +222,13 @@ export function runSessionImportTransaction(db: Database.Database, raw: unknown)
         ).run(required(marker.id, 'marker.id'), required(marker.clientId, 'marker.clientId'), sessionId,
           required(marker.content, 'marker.content'), createdAt, createdAt);
       }
-      const sourceSessionId = text(body.sourceSessionId);
-      if (sourceSessionId) {
+      const source = text(body.source);
+      if (source) {
         db.prepare(`
-          DELETE FROM session_imports WHERE session_id != ? AND source_session_id = ?
-            AND source = (SELECT source FROM session_imports WHERE session_id = ?)
-        `).run(sessionId, sourceSessionId, sessionId);
-        db.prepare('UPDATE session_imports SET source_session_id = ? WHERE session_id = ?').run(sourceSessionId, sessionId);
+          DELETE FROM session_imports WHERE session_id != ? AND source = ?
+            AND source_session_id = (SELECT source_session_id FROM session_imports WHERE session_id = ?)
+        `).run(sessionId, source, sessionId);
+        db.prepare('UPDATE session_imports SET source = ? WHERE session_id = ?').run(source, sessionId);
       }
       db.prepare('UPDATE session_imports SET mode = COALESCE(?, mode), status = ?, issue = ?, updated_at = ? WHERE session_id = ?')
         .run(body.mode === 'native' || body.mode === 'handoff' ? body.mode : null, status, text(body.issue), now, sessionId);
