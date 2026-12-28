@@ -372,6 +372,7 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
+import { REQUEST_DELTA_PATH, requestDeltaApiOptions } from '../../desktop/src/main/model-access/requestDeltaStatusCore.js';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
@@ -1740,6 +1741,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   refreshByokOwner();
   const providerSecrets = providerConfig.builtinStore;
   const modelKeyWriter = providerConfig.builtinApiKeyWriter(ownerId);
+  let modelAccessApiBaseUrl: string | undefined;
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
     cloudAuthenticated: !localOwner,
     readKey: () => providerSecrets.get('xd'),
@@ -1751,10 +1753,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     request: (route, method, signal) => {
       const baseUrl = readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl;
+      modelAccessApiBaseUrl = baseUrl;
       if (!baseUrl) throw new Error('Model access endpoint is unavailable');
       const beforeDispatch = modelOperation.current();
       return serverApi(route, { baseUrl, method, signal, redactErrorDetails: true, beforeDispatch,
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
+    },
+    requestDelta: {
+      baseUrl: () => modelAccessApiBaseUrl,
+      query: (baseUrl, signal) => serverApi(REQUEST_DELTA_PATH, requestDeltaApiOptions(baseUrl, signal)),
     },
     publish: status => {
       eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status,

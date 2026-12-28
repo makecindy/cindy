@@ -69,7 +69,7 @@ async function fixture(t, owner, negotiate = false) {
   let gatewayKey = GATEWAY_KEY;
   const start = async (extra = {}) => {
     const runtime = createHostClaudeProxyRuntime({ ...extra, profileDir: profile,
-      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint }),
+      gateway: () => ({ credential: gatewayKey, endpoint: gatewayEndpoint, requestDeltaEnabled: true }),
       fastRequestPolicy: { subscriptionRequestAllowsFast: () => false, withSubscriptionFastRequestPolicy: decision => decision },
       isOpenAiSubscriptionProviderId: id => id === 'openai',
       resolveTaskId: sdk => tasks.get(sdk) ?? null,

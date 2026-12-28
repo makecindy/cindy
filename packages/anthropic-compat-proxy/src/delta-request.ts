@@ -165,9 +165,13 @@ export class RequestDeltaStore {
 
   clear(): void {
     this.generation++;
+    this.credentialScope = '';
+    this.discardBases();
+  }
+
+  discardBases(): void {
     for (const scope of this.scopes.values()) this.dropBase(scope);
     this.scopes.clear();
-    this.credentialScope = '';
     this.cooldownUntil = 0;
     this.scheduleExpiry();
   }
@@ -361,3 +365,5 @@ export class RequestDeltaStore {
 
 export const requestDeltas = new RequestDeltaStore();
 export const clearManagedRequestDeltas = (): void => requestDeltas.clear();
+
+export const discardManagedRequestDeltaBases = (): void => requestDeltas.discardBases();

@@ -229,6 +229,7 @@ interface CodexImageGenerationLogParams {
 }
 
 export interface CodexProxyHostPorts {
+  isRequestDeltaEnabled(): boolean;
   diagnoseLocalResponsesLifecycle?: boolean;
   hasAttestedCodexDescendantMcpContext?(threadId: string, rootThreadId: string, sessionId: string): boolean;
   canCodexDescendantCallGhost?(threadId: string, rootThreadId: string, sessionId: string): Promise<boolean>;
@@ -4933,6 +4934,7 @@ async function createCodexProxyHandle(
   };
   const handle = await createAnthropicCompatProxy({
     upstream: () => buildCodexGatewayBaseUrl(),
+    isRequestDeltaEnabled: () => ports.isRequestDeltaEnabled(),
     resolveDeltaContext: ({ request, route }) => {
       if (isAppSessionBoundaryPending() || guestProviderId || route?.upstreamOverride
         || isCodexCustomProviderNamespacePath(request.url)) return null;

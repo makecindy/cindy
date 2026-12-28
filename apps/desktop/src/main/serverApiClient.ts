@@ -40,6 +40,7 @@ export interface ApiFetchOptions {
   beforeHop?: (resolvedBaseUrl: string) => void;
   prepareHop?: () => Promise<void> | void;
   beforeDispatch?: () => void;
+  honorRetryAfterOnServerError?: boolean;
   onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
   onResponseDate?: (rawDate: string, statusCode: number) => void;
   timeoutMs?: number;
@@ -208,7 +209,7 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions, timing?: Retr
     });
     if (timing) headersMs = Math.max(0, Date.now() - startedAt);
     const retryAt =
-      response.status === 429 || response.status === 503
+      response.status === 429 || response.status === 503 || (opts.honorRetryAfterOnServerError && response.status >= 500)
         ? retryAfterDeadline(response)
         : undefined;
     responseRetryAt = retryAt;

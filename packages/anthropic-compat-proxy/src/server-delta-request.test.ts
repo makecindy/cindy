@@ -6,7 +6,7 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Headers } from 'undici';
-import { clearManagedRequestDeltas, createAnthropicCompatProxy } from './index.js';
+import { clearManagedRequestDeltas, createAnthropicCompatProxy, discardManagedRequestDeltaBases } from './index.js';
 import { closeTestConnections, fetchOverTestConnections as fetch, listenOnAvailableLoopbackPort } from './test-loopback-server.js';
 import { requestDeltas } from './delta-request.js';
 import type { ProxyOptions } from './types.js';
@@ -173,6 +173,58 @@ function deltaHeaders(headers: IncomingHttpHeaders | Headers): string[] {
 }
 
 describe('managed delta HTTP forwarding', () => {
+  it.each(['applied', 'miss'] as const)('keeps business dispatch correct when rolling off an in-flight %s', async result => {
+    let enabled = false;
+    const disable = () => { enabled = false; discardManagedRequestDeltaBases(); };
+    const { post, calls, executed } = await setup([
+      {}, {}, { beforeReply: disable, ...(result === 'miss' ? { rejectDelta: 'miss' } : {}) },
+    ], () => ({ isRequestDeltaEnabled: () => enabled }));
+    await (await post(body('disabled'))).text();
+    expect(deltaHeaders(calls[0].headers)).toEqual([]);
+    expect(calls[0].wire.toString()).toBe(body('disabled'));
+    enabled = true;
+    await (await post(body('seed'))).text();
+    expect(calls[1].headers['x-delta-accept']).toBe('1');
+    const during = await post(body('during'));
+    expect(during.status).toBe(200);
+    await during.text();
+    expect(calls[2].headers['x-delta-base']).toBeDefined();
+    if (result === 'miss') {
+      expect(deltaHeaders(calls[3].headers)).toEqual([]);
+      expect(calls[3].wire.toString()).toBe(body('during'));
+    }
+    expect(executed).toEqual(['disabled', 'seed', 'during'].map(marker => body(marker)));
+    await (await post(body('after'))).text();
+    expect(deltaHeaders(calls.at(-1)!.headers)).toEqual([]);
+    enabled = true;
+    await (await post(body('after reactivation'))).text();
+    expect(calls.at(-1)!.headers['x-delta-session']).not.toBe(calls[1].headers['x-delta-session']);
+    expect(calls.at(-1)!.headers['x-delta-base']).toBeUndefined();
+  });
+
+  it('sends a full body once if rollout closes during delta preparation', async () => {
+    let enabled = true;
+    const { post, calls, executed } = await setup([], () => ({ isRequestDeltaEnabled: () => enabled }));
+    await (await post(body('seed'))).text();
+    const prepare = requestDeltas.prepare.bind(requestDeltas);
+    const spy = vi.spyOn(requestDeltas, 'prepare').mockImplementation(async (...args) => {
+      const result = await prepare(...args);
+      enabled = false;
+      discardManagedRequestDeltaBases();
+      return result;
+    });
+    try {
+      const response = await post(body('during preparation'));
+      expect(response.status).toBe(200);
+      await response.text();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(executed).toEqual([body('seed'), body('during preparation')]);
+      expect(deltaHeaders(calls[1].headers)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('negotiates and retries the real beta Messages path without mixing baselines', async () => {
     const { post, calls, executed } = await setup([{}, {}, { rejectDelta: 'miss' }]);
     const beta = '/v1/messages?beta=true';

@@ -915,6 +915,7 @@ function decodeBodyForLog(buf: Buffer, contentEncoding: string | undefined, maxO
 
 interface DeltaForward {
   resolve: NonNullable<ProxyOptions['resolveDeltaContext']>;
+  isEnabled(): boolean;
   route: RoutingDecision | null;
   retried: boolean;
   fence?: {
@@ -1060,7 +1061,7 @@ async function sendForward(
   }
   if (context && deltaForward && deltaRetryMode !== 'cooldown' &&
     !hasDuplicateDeltaCredentials(Object.keys(headerOverride ?? {})) &&
-    canSendDelta(method, upstreamPath, actualHeaders, body)) {
+    canSendDelta(method, upstreamPath, actualHeaders, body) && deltaForward.isEnabled()) {
     const resolve = deltaForward.resolve;
     const readDeltaContext = (ctx: typeof context) => {
       try { return resolve(ctx); }
@@ -1106,7 +1107,7 @@ async function sendForward(
     return;
   }
 
-  if (delta && !requestDeltas.markSent(delta)) delta = undefined;
+  if (delta && (!deltaForward?.isEnabled() || !requestDeltas.markSent(delta))) delta = undefined;
   const bodyBytes = body.length;
   let wireBody: Buffer | undefined = delta?.wireBody ?? body;
   if (delta) delta.wireBody = undefined;
@@ -1250,7 +1251,7 @@ async function sendForward(
     const deltaResult = upstreamRes.headers['x-delta-result'];
     const rejection = status === 409 && delta?.sentDelta ? deltaRejection(deltaResult) : undefined;
     if (!skipRecovery && delta) {
-      if (!validateDeltaContext?.() || (delta.sentDelta && deltaResult !== 'applied')) {
+      if (!deltaForward?.isEnabled() || !validateDeltaContext?.() || (delta.sentDelta && deltaResult !== 'applied')) {
         requestDeltas.invalidate(delta);
       } else if (pendingBody && (!delta.sentDelta || (status >= 200 && status < 300))) {
         requestDeltas.settle(delta, pendingBody, status, upstreamRes.headers['x-delta-version']);
@@ -3865,7 +3866,12 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestSizeController && !sizeControlEnabled ? undefined : requestSizeController
         ? recoverSize : opts.requestSizeRetry,
       requestCtx,
-      opts.resolveDeltaContext && !hasDuplicateCredentials ? { resolve: opts.resolveDeltaContext, route: decision, retried: false } : undefined,
+      opts.resolveDeltaContext && !hasDuplicateCredentials ? {
+        resolve: opts.resolveDeltaContext,
+        isEnabled: () => !opts.isRequestDeltaEnabled || opts.isRequestDeltaEnabled() === true,
+        route: decision,
+        retried: false,
+      } : undefined,
     );
   };
 

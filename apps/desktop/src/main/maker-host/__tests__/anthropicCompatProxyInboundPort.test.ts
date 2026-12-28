@@ -26,6 +26,7 @@ import { clearUsagePricing, registerClaudeRequestStartedAt } from '../model-usag
 const requestSizeController: ReturnType<AnthropicCompatProxyHostPorts['createRequestSizeController']> = { control: async () => null };
 
 const ports = (): AnthropicCompatProxyHostPorts => ({
+  isRequestDeltaEnabled: () => false,
   createRequestSizeController: () => requestSizeController,
   createAttachmentRecovery: () => null,
   outboundFetch: async () => new Response(null),

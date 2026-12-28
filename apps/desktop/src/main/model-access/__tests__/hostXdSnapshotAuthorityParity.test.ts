@@ -3,9 +3,10 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => {
   type Pending = { resolve: (value: unknown) => void; reject: (error: unknown) => void };
   const state = {
-    auth: { isAuthenticated: true, user: { id: 'user-a' } } as { isAuthenticated: boolean; user: { id: string } | null },
+    auth: { isAuthenticated: true, user: { id: 'user-a' } } as { mode?: string; isAuthenticated: boolean; user: { id: string } | null },
     authListeners: [] as Array<(auth: { isAuthenticated: boolean; user: { id: string } | null }) => void>,
-    onStatusChange: null as null | ((status: { state: string }) => void),
+    onStatusChange: null as null | ((status: { state: string; source?: string }) => void),
+    policy: [] as Array<Pending & { signal?: AbortSignal }>,
     pending: [] as Pending[],
   };
   const listExecutableMediaModelsSpy = vi.fn(async () => ({ unavailable: [] }));
@@ -22,13 +23,16 @@ vi.mock('../../authManager.js', () => ({
   onAuthStateChange: (listener: (auth: typeof h.state.auth) => void) => { h.state.authListeners.push(listener); },
   getAuthState: () => h.state.auth,
   getActiveAuthRealm: () => 'global',
+  isPassiveSharedUserDataInstance: () => false,
 }));
 vi.mock('../../serverApiClient.desktop.js', () => ({
-  serverApiFetch: () => h.next(),
+  serverApiFetch: (path: string, options?: { signal?: AbortSignal }) => path === '/api/model-access/request-delta'
+    ? new Promise((resolve, reject) => { h.state.policy.push({ resolve, reject, signal: options?.signal }); })
+    : h.next(),
   ServerApiError: class ServerApiError extends Error {},
 }));
 vi.mock('../credentialsSync.js', () => ({
-  createCredentialsSync: (deps: { onStatusChange: (status: { state: string }) => void }) => {
+  createCredentialsSync: (deps: { onStatusChange: (status: { state: string; source?: string }) => void }) => {
     h.state.onStatusChange = deps.onStatusChange;
     return {
       getStatus: () => ({ state: 'ok' }), sync: async () => ({ state: 'ok' }), retry: async () => ({ state: 'ok' }),
@@ -57,7 +61,7 @@ vi.mock('../byokIpc.js', () => ({ registerByokIpc: () => {} }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: () => {} }));
 vi.mock('../byokRuntime.js', () => ({ createByokRuntime: () => ({ setOwner: () => {}, sync: async () => {}, getStatus: () => ({}) }) }));
 vi.mock('../byokCache.js', () => ({ createByokCache: () => ({}) }));
-vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () => ({}) }));
+vi.mock('../credentialsStore.js', () => ({ getModelAccessCredentialsStore: () => ({ getServerEndpoint: () => 'http://gateway.example.test' }) }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
 vi.mock('../gatewayKeyRejection.js', () => ({ installCindyGatewayKeyRejectionReporter: () => {}, noteCindyGatewayKeyReplaced: () => {} }));
 vi.mock('../../cindy-brain/ghostSetupChangeBus.js', () => ({ getGhostSetupChangeBus: () => ({ emitAll: () => {} }) }));
@@ -68,6 +72,7 @@ vi.mock('../../maker-host/model-disable-store.js', () => ({
 }));
 
 import { initModelAccess, resetModelAccessForTest } from '../index.js';
+import { desktopRequestDeltaStatus } from '../requestDeltaStatus.desktop.js';
 import { parseModelsSyncPayload } from '../modelsSyncRefresh.js';
 import {
   getActiveCatalog, getXdGatewayModelAccessSnapshot, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels,
@@ -240,3 +245,30 @@ describe('Host XD snapshot authority matches the desktop', () => {
   });
 });
 
+
+it('keeps the Desktop delta gate off with cached credentials until authenticated credentials are confirmed', async () => {
+  h.state.auth = { mode: 'cloud', isAuthenticated: true, user: { id: 'rollout-user' } };
+  h.state.authListeners = [];
+  initModelAccess();
+  try {
+    h.state.onStatusChange!({ state: 'failed', source: 'server' });
+    await settle();
+    expect(h.state.policy).toHaveLength(0);
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
+
+    h.state.onStatusChange!({ state: 'ok', source: 'server' });
+    await settle();
+    expect(h.state.policy).toHaveLength(1);
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
+    h.state.policy.shift()!.resolve({ enabled: true });
+    answer('ok');
+    await settle();
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(true);
+
+    h.state.auth = { mode: 'local', isAuthenticated: false, user: null };
+    for (const listener of h.state.authListeners) listener(h.state.auth);
+    expect(desktopRequestDeltaStatus.isEnabled()).toBe(false);
+  } finally {
+    resetModelAccessForTest();
+  }
+});

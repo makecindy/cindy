@@ -27,6 +27,7 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => ({
 import { createCodexProxyHost, type CodexProxyHostPorts } from '../codex-proxy-host.js';
 
 const ports = (): CodexProxyHostPorts => ({
+  isRequestDeltaEnabled: () => false,
   bearerKeyFromHeaders: () => null,
   reportCindyGatewayKeyRejected: () => {},
   createAttachmentRecovery: () => null,

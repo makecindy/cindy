@@ -512,6 +512,7 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     outboundFetch?: typeof fetch;
   }) {
     const host = createCodexProxyHost({
+      isRequestDeltaEnabled: () => false,
       bearerKeyFromHeaders: () => null,
       reportCindyGatewayKeyRejected: () => {},
       createAttachmentRecovery: () => () => null,

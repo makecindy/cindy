@@ -155,6 +155,7 @@ export interface ManagedDeltaContext {
 }
 
 export interface ProxyOptions {
+  isRequestDeltaEnabled?: () => boolean;
   resolveDeltaContext?: (ctx: OutboundDeltaContext) => ManagedDeltaContext | null;
   upstream: string | null | undefined | (() => string | null | undefined);
   transformRequest?: RequestTransform[];
