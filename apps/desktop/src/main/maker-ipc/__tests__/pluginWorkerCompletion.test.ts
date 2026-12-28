@@ -4,7 +4,8 @@ import {readFileSync} from 'node:fs';
 import Database from 'better-sqlite3';
 import {drizzle} from 'drizzle-orm/better-sqlite3';
 import {and, desc, eq, inArray, isNull, sql} from 'drizzle-orm';
-import {integer, sqliteTable, text} from 'drizzle-orm/sqlite-core';
+import {getTableConfig, integer, sqliteTable, text} from 'drizzle-orm/sqlite-core';
+import {sessions as schemaSessions, messages as schemaMessages} from '../../localDb/schema.js';
 import ts from 'typescript';
 import {ORCA_WORKER_READY_MESSAGE} from '../orcaLifecycleService.js';
 import {createOrcaTeamService, type OrcaTeamServiceDeps} from '../orcaTeamService.js';
@@ -415,5 +416,37 @@ it.each(['no-error-row', 'earlier-error-later-turn', 'synthetic-plus-one'] as co
   await expect(release('plugin',{kind:'releaseWorker',taskId:'lead',workerId:'worker-1',completedAt:endedAt})).resolves.toMatchObject({ok:true,workerId:'worker-1'});
   expect(archiveSessionCalls).toHaveBeenCalledTimes(1);
   await expect(release('plugin',{kind:'releaseWorker',taskId:'lead',workerId:'worker-1',completedAt:endedAt - 1})).rejects.toMatchObject({code:'STALE_REVISION'});
+ } finally {sqlite.close();}
+});
+
+it('ignores persisted compactBoundary rows after a worker final reply in both Desktop and Core completion anchors', async () => {
+ const sqlite = new Database(':memory:');
+ try {
+  const sessionCols = getTableConfig(schemaSessions).columns.map(col => `"${col.name}"`).join(', ');
+  const messageCols = getTableConfig(schemaMessages).columns.map(col => `"${col.name}"`).join(', ');
+  sqlite.exec(`CREATE TABLE sessions(${sessionCols}); CREATE TABLE messages(${messageCols});`);
+  const sessions = sqliteTable('sessions', {id:text('id'),status:text('status'),activeTurnStartedAt:integer('active_turn_started_at'),lastTurnEndedAt:integer('last_turn_ended_at'),clearedAt:integer('cleared_at')});
+  const messages = sqliteTable('messages', {id:text('id'),sessionId:text('session_id'),role:text('role'),createdAt:integer('created_at'),agentMeta:text('agent_meta'),rewindAt:integer('rewind_at'),content:text('content')});
+  sqlite.prepare('INSERT INTO sessions (id, status, active_turn_started_at, last_turn_ended_at, cleared_at) VALUES (?, ?, 100, 200, NULL)').run('worker', 'active');
+  const insert = sqlite.prepare('INSERT INTO messages(id, session_id, role, created_at, agent_meta, rewind_at, content) VALUES (?, ?, ?, ?, ?, NULL, ?)');
+  insert.run('u-1', 'worker', 'user', 90, '{}', JSON.stringify('Finish task'));
+  insert.run('a-1', 'worker', 'assistant', 190, '{"turnCompleted":true}', JSON.stringify('Completed work'));
+  insert.run('cb-1', 'worker', 'assistant', 210, JSON.stringify({compactBoundary:{trigger:'auto',preTokens:524080,postTokens:58565}}), JSON.stringify(''));
+  const epoch = {client:{drizzle:drizzle(sqlite)}};
+
+  const registerSource = readFileSync(new URL('../register.ts',import.meta.url),'utf8');
+  const start = registerSource.indexOf('  const readPluginWorkerCompletion =');
+  const code = registerSource.slice(start, registerSource.indexOf('  const handlePluginTask =',start));
+  const deps = {sessions,messages,and,desc,eq,inArray,isNull,sql,pluginWorkerCompletedAt,pluginWorkerFailedAt,getCurrentDbClientSnapshot:()=>epoch,createOrcaDiagnosticsDeps:()=>({getWorkerFlowStatus:async()=>({isWorking:false,queuedCount:0,queuePaused:false})})};
+  const readDesktop = new Function(...Object.keys(deps),ts.transpileModule(`${code}\nreturn readPluginWorkerCompletion;`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText)(...Object.values(deps));
+  const desktopResult = await readDesktop(epoch,'worker','idle');
+  expect(desktopResult).toMatchObject({completedAt:200,status:'done'});
+
+  const {readPluginWorkerCompletionFromDb} = await import('../pluginTaskCore.js');
+  const coreResult = await readPluginWorkerCompletionFromDb({
+   getCurrentDbClientSnapshot: () => epoch as unknown as CurrentDbClientSnapshot,
+   getWorkerFlowStatus: async () => ({isWorking:false,willQueue:false,queuedCount:0,queuePaused:false}),
+  }, epoch as unknown as CurrentDbClientSnapshot, 'worker', 'idle');
+  expect(coreResult).toMatchObject({completedAt:200,status:'done'});
  } finally {sqlite.close();}
 });

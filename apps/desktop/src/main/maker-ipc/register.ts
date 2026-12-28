@@ -11259,6 +11259,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(messages.sessionId, workerSessionId),
           eq(messages.role, 'assistant'),
           isNull(messages.rewindAt),
+          sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -11593,7 +11594,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [row] = await getDbClient()
       .drizzle.select({ id: messages.id })
       .from(messages)
-      .where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'assistant')))
+      .where(
+        and(
+          eq(messages.sessionId, sessionId),
+          eq(messages.role, 'assistant'),
+          sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
+        ),
+      )
       .limit(1);
     return Boolean(row);
   }
@@ -20130,7 +20137,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const [row] = await epoch.client.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     const safeMeta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
     const [anchor] = await epoch.client.drizzle.select({role:messages.role, createdAt:messages.createdAt, agentMeta:messages.agentMeta, content:messages.content, rowid:sql<number>`rowid`}).from(messages)
-      .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), inArray(messages.role, ['user', 'assistant']), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`))
+      .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), inArray(messages.role, ['user', 'assistant']), sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`, sql`json_type(${safeMeta}, '$.compactBoundary') IS NULL`))
       .orderBy(desc(messages.createdAt), desc(sql`rowid`)).limit(1);
     const [taskInput] = anchor ? await epoch.client.drizzle.select({createdAt:messages.createdAt, content:messages.content}).from(messages)
       .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), eq(messages.role, 'user'),

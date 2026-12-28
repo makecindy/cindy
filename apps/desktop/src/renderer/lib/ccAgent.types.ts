@@ -374,6 +374,7 @@ export interface CompactBoundaryMeta {
   postTokens?: number;
   contextWindow?: number;
   durationMs?: number;
+  turnScope?: 'background';
 }
 
 export interface Message {

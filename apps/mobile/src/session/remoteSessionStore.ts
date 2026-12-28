@@ -7411,7 +7411,10 @@ export const remoteSessionStore = {
           agentMeta: null,
           createdAt,
           systemCardType: 'compact',
-          systemCardData: data,
+          systemCardData: {
+            ...data,
+            ...(backgroundCompact ? { turnScope: 'background' } : {}),
+          },
         },
       ]));
       bumpMessageVersion(sessionId);

@@ -1050,6 +1050,7 @@ export async function readPluginWorkerCompletionFromDb(
       isNull(messages.rewindAt),
       inArray(messages.role, ['user', 'assistant']),
       sql`json_extract(${safeMeta}, '$.parentUuid') IS NULL`,
+      sql`json_type(${safeMeta}, '$.compactBoundary') IS NULL`,
     ))
     .orderBy(desc(messages.createdAt), desc(sql`rowid`))
     .limit(1);

@@ -10,7 +10,7 @@ import type { Maker } from '@cindy/maker-core';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readHostCollaborationSettings } from '../../../desktop/src/main/maker-host/collaborationSettingsCore.js';
 import type { ProviderView } from '@cindy/model-providers';
-import { and, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 
 import { dbToMakerEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import { isOrcaPeerDeliveryItem, type AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
@@ -1377,7 +1377,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
           const [row] = await owner!.client.drizzle
             .select({ content: messages.content })
             .from(messages)
-            .where(and(eq(messages.sessionId, id), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
+            .where(and(
+              eq(messages.sessionId, id),
+              eq(messages.role, 'assistant'),
+              isNull(messages.rewindAt),
+              sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
+            ))
             .orderBy(desc(messages.createdAt), desc(messages.id))
             .limit(1);
           return visibleMessageTextForConversationSearch('assistant', row?.content ?? '');

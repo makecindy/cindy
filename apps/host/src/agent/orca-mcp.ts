@@ -1,7 +1,7 @@
 import type { AgentKind, Effort, Maker } from '@cindy/maker-core';
 import { createWorkerBatchStore, type OrcaMcpDeps } from '@cindy/mcps';
 import type { ProviderView } from '@cindy/model-providers';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -110,7 +110,12 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     },
     async readLatestAssistantMessage(id) {
       const [row] = await getDbClient().drizzle.select({ content: messages.content }).from(messages)
-        .where(and(eq(messages.sessionId, id), eq(messages.role, 'assistant'), isNull(messages.rewindAt)))
+        .where(and(
+          eq(messages.sessionId, id),
+          eq(messages.role, 'assistant'),
+          isNull(messages.rewindAt),
+          sql`(NOT json_valid(${messages.agentMeta}) OR json_type(${messages.agentMeta}, '$.compactBoundary') IS NULL)`,
+        ))
         .orderBy(desc(messages.createdAt), desc(messages.id)).limit(1);
       return visibleMessageTextForConversationSearch('assistant', row?.content ?? '');
     },

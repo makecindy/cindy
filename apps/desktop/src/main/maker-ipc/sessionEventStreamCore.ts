@@ -39,7 +39,6 @@ export function persistSessionStreamEventCore(
     enqueueDurableWrite,
     flushAssistantBlock,
     onAssistantTextEvent,
-    onCompactBoundaryEvent,
     onAssistantAttemptFailure,
     onAssistantSamplingAccepted,
     onAgentTaskUpdateEvent,
@@ -207,13 +206,15 @@ export function persistSessionStreamEventCore(
       eventAgentMeta,
     );
   } else if (event.type === 'compact_boundary') {
-    if (event.turnScope !== 'background') {
+    const scope = event.turnScope === 'background' ? 'background' : 'turn';
+    if (scope !== 'background') {
       flushAssistantBlock(session.id, eventAgentMeta);
     }
-    persistId = onCompactBoundaryEvent?.(
+    persistId = deps.persistence.onCompactBoundaryEvent?.(
       session.id,
       event.data,
       eventAgentMeta,
+      scope,
     );
   }
   if (event.type === 'agent_task_update') {

@@ -6413,6 +6413,20 @@ it('persists compact_boundary in order, flushes prior in-turn text, deduplicates
       },
     },
   });
+  expect(compactRows[0].agentMeta?.compactBoundary?.turnScope).toBeUndefined();
+  expect(compactRows[2]).toMatchObject({
+    role: 'assistant',
+    content: '',
+    agentMeta: {
+      compactBoundary: {
+        boundaryId: 'cb-bg',
+        trigger: 'manual',
+        preTokens: 120,
+        postTokens: 20,
+        turnScope: 'background',
+      },
+    },
+  });
   expect(createdRows.findIndex((row) => row.clientId === preCompact.persistId)).toBeLessThan(
     createdRows.findIndex((row) => row.clientId === autoCompact.persistId),
   );

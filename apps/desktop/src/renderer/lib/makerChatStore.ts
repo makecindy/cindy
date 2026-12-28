@@ -7969,7 +7969,10 @@ export function handleStreamEvent(
             isStreaming: false,
             systemCardType: 'compact',
             ...(persistId ? {} : { isLocalSystemCard: true }),
-            systemCardData: data as unknown as Record<string, unknown>,
+            systemCardData: {
+              ...(data as unknown as Record<string, unknown>),
+              ...(background ? { turnScope: 'background' } : {}),
+            },
             createdAt,
           },
         ],

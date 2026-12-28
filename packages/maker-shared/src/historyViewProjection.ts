@@ -489,11 +489,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     isSealedAnswer: (item) => item.type === 'source' && completesHistoryTurn(item.row),
     canPrependToAnswer: (item) => item.type !== 'source'
       || (item.row.agentMeta as Record<string, unknown> | null | undefined)?.assistantPhase !== 'commentary',
-    isCompactBoundary: (item) => item.type === 'source' && (
-      item.row.role === 'system'
-      || (item.row.role === 'assistant'
-        && Boolean((item.row.agentMeta as Record<string, unknown> | null | undefined)?.compactBoundary))
-    ),
+    isCompactBoundary: (item) => {
+      if (item.type !== 'source') return false;
+      if (item.row.role === 'system') return true;
+      if (item.row.role !== 'assistant') return false;
+      const boundary = (item.row.agentMeta as { compactBoundary?: unknown } | null | undefined)?.compactBoundary;
+      if (!boundary || typeof boundary !== 'object' || Array.isArray(boundary)) return false;
+      return (boundary as { turnScope?: unknown }).turnScope !== 'background';
+    },
     isActivity: (item): item is SourceItem<T> => item.type === 'source' && item.activity,
     isArchivable: (item): item is SourceItem<T> => item.type === 'source' && item.archivable,
     foldAnswerTail: false,

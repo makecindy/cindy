@@ -2200,4 +2200,31 @@ describe('history projection properties from fix history', () => {
     };
     expect(handoff.reconcile(persistedSnapshot, [liveCompact]).tail.has('compact:cb-1')).toBe(false);
   });
+
+  it('does not let a persisted background compactBoundary seal an active streaming work group', () => {
+    const backgroundCompactRow: HistoryMessageSource = {
+      ...row(3, 'assistant', ''),
+      clientId: 'compact:cb-bg-1',
+      agentMeta: {
+        compactBoundary: {
+          trigger: 'manual',
+          preTokens: 120_000,
+          postTokens: 20_000,
+          turnScope: 'background',
+        },
+      },
+    };
+    const items = projectHistoryView([
+      row(1, 'user', 'Start newer turn'),
+      row(2, 'thinking', 'Still working on newer turn'),
+      backgroundCompactRow,
+    ], true, false);
+
+    expect(items.map((item) => item.type)).toEqual(['messages', 'work', 'messages']);
+    expect(items[1]).toMatchObject({ type: 'work', summary: { isStreaming: true } });
+    expect(items[2]).toMatchObject({
+      type: 'messages',
+      messages: [expect.objectContaining({ clientId: 'compact:cb-bg-1' })],
+    });
+  });
 });

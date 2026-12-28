@@ -1572,9 +1572,13 @@ function isAssistantAnswerCandidate<
 function isCompactBoundaryItem<TMessage extends MessageRenderNormalizedMessage>(
   item: MessageRenderItem<TMessage>,
 ): item is MessageRenderMessageItem<TMessage> {
-  return item.type === 'message'
-    && item.message.kind === 'system'
-    && item.message.label === 'system:compact';
+  if (item.type !== 'message' || item.message.kind !== 'system' || item.message.label !== 'system:compact') {
+    return false;
+  }
+  const sourceMeta = item.message.source.agentMeta as { compactBoundary?: { turnScope?: unknown } } | null | undefined;
+  if (sourceMeta?.compactBoundary?.turnScope === 'background') return false;
+  const sourceCardData = (item.message.source as { systemCardData?: { turnScope?: unknown } }).systemCardData;
+  return sourceCardData?.turnScope !== 'background';
 }
 
 const DELIVERY_PROSE_MIN_LENGTH = 600;

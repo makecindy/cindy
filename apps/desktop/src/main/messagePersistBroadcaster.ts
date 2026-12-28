@@ -2882,8 +2882,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     rawData: unknown,
     agentMeta: AgentMeta | null = null,
+    scope: 'turn' | 'background' = 'turn',
   ): string {
-    const compactBoundary = normalizeCompactBoundaryData(rawData);
+    const normalized = normalizeCompactBoundaryData(rawData);
+    const compactBoundary: NonNullable<AgentMeta['compactBoundary']> = {
+      ...normalized,
+      ...(scope === 'background' ? { turnScope: 'background' as const } : {}),
+    };
     const persistId = compactBoundary.boundaryId
       ? `compact:${compactBoundary.boundaryId}`
       : `compact:${createId()}`;

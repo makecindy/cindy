@@ -217,7 +217,8 @@ function isCompactBoundaryItem(it: RenderItem): it is MessageRenderItem {
   return (
     it.type === 'message' &&
     it.message.role === 'assistant' &&
-    it.message.systemCardType === 'compact'
+    it.message.systemCardType === 'compact' &&
+    it.message.systemCardData?.turnScope !== 'background'
   );
 }
 
