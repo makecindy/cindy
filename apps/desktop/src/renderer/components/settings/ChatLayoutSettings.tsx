@@ -7,7 +7,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsBlock, SettingsRow } from '@/components/ui/settings-rows';
 import { Slider } from '@/components/ui/slider';
 import { TrackbarRow } from '@/components/ui/trackbar-row';
-import { CHAT_WIDTH_PERCENT, useChatLayoutPreference } from '@/hooks/useChatLayoutPreference';
+import { CHAT_WIDTH_PERCENT, setWorkerReports, useChatLayoutPreference, useWorkerReports } from '@/hooks/useChatLayoutPreference';
 import { getChatColumnWidths, STANDARD_CHAT_MESSAGE_WIDTH } from '@/hooks/useProportionalWidth';
 
 import { appearanceSettings } from './AppearanceSection.settings-search';
@@ -49,6 +49,8 @@ export function ChatLayoutSettings() {
   } = useChatLayoutPreference();
   const layout = appearanceSettings.chatLayout;
   const contentWidth = appearanceSettings.chatWidth;
+  const workerReports = useWorkerReports();
+  const reports = appearanceSettings.workerReports;
   const selectionMenu = appearanceSettings.selectionMenuPlacement;
   const hintId = `${contentWidth.targetId}-hint`;
   const displayWidth = `${width}%`;
@@ -115,6 +117,24 @@ export function ChatLayoutSettings() {
           </div>
         </SettingsBlock>
       )}
+      <SettingsRow
+        id={appearanceSettings.workerReports.targetId}
+        className="cindy-segmented-row"
+        wrap
+        title={t(reports.titleKey)}
+        trailing={
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+            <DefaultOverrideControls isCustomized={workerReports !== 'preview'} onReset={() => setWorkerReports('preview')} />
+            <SegmentedControl
+              data-setting-id={reports.id}
+              aria-label={t(reports.titleKey)}
+              value={workerReports}
+              onValueChange={setWorkerReports}
+              options={reports.options.map(({ value, labelKey }) => ({ value, label: t(labelKey) }))}
+            />
+          </div>
+        }
+      />
       <SettingsRow
         id={appearanceSettings.selectionMenuPlacement.targetId}
         className="cindy-segmented-row"

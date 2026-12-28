@@ -19,11 +19,15 @@ export function tokenBrokerIssuesClientId(slug: string | undefined): boolean {
   return slug !== undefined && CLIENT_ISSUING_TOKEN_BROKERS.has(slug);
 }
 
-const UPSTREAM_REJECTION_CODES: ReadonlySet<string> = new Set([
+export const UPSTREAM_REJECTION_CODES: ReadonlySet<string> = new Set([
   'FEISHU_OAUTH_FAILED',
   'JIRA_OAUTH_FAILED',
   'SLACK_OAUTH_FAILED',
 ]);
+
+const JIRA_REAUTHORIZATION_SUGGESTED = 'JIRA_REAUTHORIZATION_SUGGESTED';
+
+export const RELAYED_BROKER_ERROR_CODES: readonly string[] = [...UPSTREAM_REJECTION_CODES, JIRA_REAUTHORIZATION_SUGGESTED];
 
 interface BrokerTokenResponse {
   accessToken?: unknown;
@@ -108,7 +112,10 @@ export function createGhostOauthBrokerClient(deps: GhostOauthBrokerDeps): GhostO
             status: err.statusCode,
             code: err.code,
           });
-          return { ok: false, error: 'SERVICE_UNAVAILABLE', invalidGrant: false };
+          const reauthorizationSuggested = slug === 'jira' && action === 'refresh' &&
+            err.statusCode === 502 && err.code === JIRA_REAUTHORIZATION_SUGGESTED;
+          return { ok: false, error: 'SERVICE_UNAVAILABLE', invalidGrant: false,
+            ...(reauthorizationSuggested ? { reauthorizationSuggested } : {}) };
         }
         const invalidGrant = err.statusCode === 401 && UPSTREAM_REJECTION_CODES.has(err.code);
         deps.logger?.warn('ghost oauth broker 调用被拒', {

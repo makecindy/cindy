@@ -3561,7 +3561,7 @@ export function createTurnRunner(
       () => richIm.sendInteractiveCard(userId, spec, { threadTs: scopeKey,
         ...(req.kind === 'permission' ? groupApprovalOwnerDmOptions(migratedSourceMessageId) : {}) }),
       { owner: pendingOwner, ...(req.kind === 'permission'
-        ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } } : askMultiExtras(req)) },
+        ? { permissionRequest: req, permissionCard: spec } : askMultiExtras(req)) },
       message => log.error(message), async () => {
         if (
           req.kind === 'permission' &&
@@ -6335,7 +6335,7 @@ export function createTurnRunner(
             return sent;
           },
           resolved: (decision) => cards.buildResolvedPermissionCard(
-            { title: permissionSpec.title ?? '', body: permissionSpec.body },
+            permissionSpec,
             decision.kind === 'permission' && decision.behavior === 'allow'
               ? isAlwaysAllowPermissionDecision(decision) ? permissionUi.resolvedAllowAlways : permissionUi.resolvedAllowOnce
               : isExpiredPermissionDecision(decision) ? permissionExpiredText() : permissionUi.resolvedDeny,
@@ -6400,7 +6400,7 @@ export function createTurnRunner(
             {
               owner: pendingOwner,
               ...(req.kind === 'permission'
-                ? { permissionRequest: req, permissionCard: { title: spec.title ?? '', body: spec.body } }
+                ? { permissionRequest: req, permissionCard: spec }
                 : askMultiExtras(req)),
             },
           );

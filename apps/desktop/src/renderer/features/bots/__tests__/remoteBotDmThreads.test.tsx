@@ -259,10 +259,12 @@ afterEach(() => {
 describe('remote companion private topics', () => {
   it('offers the topic action for user and assistant messages in a writable supported remote chat', async () => {
     render(<RemoteBotSessionView />);
-    expect(await screen.findByRole('button', { name: 'user-start-topic' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'assistant-start-topic' })).toBeTruthy();
+    await waitFor(() => {
+      expect(invokeCalls('local-db:bots:dm-thread:list', 'home')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'user-start-topic' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'assistant-start-topic' })).toBeTruthy();
+    });
     expect(invokeCalls('local-db:bots:get', 'home')).toHaveLength(1);
-    expect(invokeCalls('local-db:bots:dm-thread:list', 'home')).toHaveLength(1);
     expect(h.localList).not.toHaveBeenCalled();
     expect(h.localEnsure).not.toHaveBeenCalled();
     expect(h.localGet).not.toHaveBeenCalled();
