@@ -654,6 +654,7 @@ export interface RemoteAgentWireSendOptions {
   retryTranscriptUserEntryId?: string;
   userName?: string;
   planMode?: boolean;
+  preservePlanMode?: boolean;
   throwOnStartFailure?: boolean;
   origin?: unknown;
   turnAttemptToken?: number;
@@ -704,6 +705,7 @@ export async function encodeSendOptions(
     retryTranscriptUserEntryId: opts.retryTranscriptUserEntryId,
     userName: opts.userName,
     planMode: opts.planMode,
+    preservePlanMode: opts.preservePlanMode,
     throwOnStartFailure: opts.throwOnStartFailure,
     origin: jsonSafe(opts.origin),
     turnAttemptToken: opts.turnAttemptToken,
@@ -807,6 +809,7 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     retryTranscriptUserEntryId: optString(value.retryTranscriptUserEntryId, 256),
     userName: optString(value.userName, 256),
     planMode: optBool(value.planMode),
+    preservePlanMode: optBool(value.preservePlanMode),
     throwOnStartFailure: optBool(value.throwOnStartFailure),
     origin: isRecord(value.origin) && ['user', 'scheduler', 'goal'].includes(value.origin.kind as string) ? value.origin : undefined,
     turnAttemptToken: optNumber(value.turnAttemptToken),

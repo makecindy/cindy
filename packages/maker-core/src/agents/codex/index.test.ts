@@ -35953,6 +35953,80 @@ describe('CodexAgent plan mode', () => {
 
     await handle.close();
   });
+
+  it('preserves armed plan mode across plan review revisions and approval when preservePlanMode is set', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installTurnHost(agent);
+    const handle = await startPlanSession(agent, host, 'session-plan-preserve-revision');
+    const seen: AgentEvent[] = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async () => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add rollback steps' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    runPlanTurn(host, 'turn-1', '1. draft plan');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(2);
+    });
+    const [, reviseParams] = turnStartCalls(host)[1] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(reviseParams.input).toEqual([{ type: 'text', text: 'Add rollback steps' }]);
+    expect(reviseParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    runPlanTurn(host, 'turn-2', '1. revised plan\n2. rollback');
+
+    await vi.waitFor(() => {
+      expect(turnStartCalls(host)).toHaveLength(3);
+    });
+    const [, implParams] = turnStartCalls(host)[2] as [string, {
+      input: Array<{ type: string; text?: string }>;
+      collaborationMode?: { mode: string };
+    }];
+    expect(implParams.input).toEqual([{ type: 'text', text: 'Implement the plan.' }]);
+    expect(implParams.collaborationMode?.mode).toBe('default');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const handlers = host.getThreadHandlers();
+    handlers?.turnCompleted?.({
+      threadId: 'start-thread-id',
+      turn: { id: 'turn-3', status: 'completed', items: [] },
+    });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'done')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    const [, nextTurnParams] = turnStartCalls(host)[3] as [string, {
+      collaborationMode?: { mode: string };
+    }];
+    expect(nextTurnParams.collaborationMode?.mode).toBe('plan');
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
 });
 
 describe('CodexAgent upstream-response-idle watchdog', () => {

@@ -2436,4 +2436,50 @@ describe('Plan entry follows the mode Claude last confirmed', () => {
 
     await handle.close();
   });
+
+  it('preserves armed plan mode across ExitPlanMode revision and approval when preservePlanMode is set', async () => {
+    const { handle, fakeQuery, queryOptions } = await startPlanSession(true, {}, 'acceptEdits');
+    const seen: Array<{ type: string; data?: unknown }> = [];
+    void (async () => {
+      for await (const ev of handle.events()) seen.push(ev);
+    })();
+    let reviewCount = 0;
+    handle.setInteractionResolver(async (): Promise<InteractionDecision> => {
+      reviewCount += 1;
+      return reviewCount === 1
+        ? { kind: 'plan_review', behavior: 'deny', reason: 'Add tests' }
+        : { kind: 'plan_review', behavior: 'allow' };
+    });
+
+    await handle.send(
+      { type: 'user', content: 'retried plan message' },
+      { planMode: true, preservePlanMode: true },
+    );
+    const canUseTool = queryOptions.canUseTool;
+    if (!canUseTool) throw new Error('expected canUseTool');
+
+    const reviseResult = await canUseTool('ExitPlanMode', { plan: '1. draft' }, { toolUseID: 'tool-1' });
+    expect(reviseResult.behavior).toBe('deny');
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    const approveResult = await canUseTool('ExitPlanMode', { plan: '1. draft\n2. tests' }, { toolUseID: 'tool-2' });
+    expect(approveResult.behavior).toBe('allow');
+    await vi.waitFor(() => {
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith('acceptEdits');
+    });
+    expect(handle.getPlanMode?.()).toBe(true);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([]);
+
+    await handle.send({ type: 'user', content: 'next composer message' });
+    await vi.waitFor(() => {
+      expect(seen.some((ev) => ev.type === 'plan_mode_changed')).toBe(true);
+    });
+    expect(handle.getPlanMode?.()).toBe(false);
+    expect(seen.filter((ev) => ev.type === 'plan_mode_changed')).toEqual([
+      expect.objectContaining({ type: 'plan_mode_changed', data: { enabled: false } }),
+    ]);
+
+    await handle.close();
+  });
 });
