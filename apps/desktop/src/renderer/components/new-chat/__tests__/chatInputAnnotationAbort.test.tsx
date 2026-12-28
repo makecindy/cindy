@@ -2492,12 +2492,17 @@ it.each(['being classified', 'queued'])('keeps text typed before a folder that i
   const classified = Promise.withResolvers<{ kind: 'directory' }>();
   const sessionShare = { classifyPath: () => classified.promise };
   window.electronAPI = Object.create(api, { localDb: { value: Object.create(api.localDb, { sessionShare: { value: sessionShare } }) } });
+  const expectTypedTextFirst = () => {
+    expect(h.editor!.state.doc.firstChild!.firstChild!.text!.trim()).toBe('$other freshly typed');
+    expect(h.editor!.state.doc.textContent.trim()).toBe('$other freshly typed');
+  };
   const page = renderReferenceComposer({ sessionId: referenceA });
   await page.settleTimers();
   if (state === 'being classified') await page.dropUnclassified();
   await page.type('$other freshly typed');
   expect(shownReferences()).toEqual([]);
   if (state === 'being classified') {
+    act(() => { h.editor!.commands.setTextSelection({ from: 1, to: '$other'.length + 1 }); });
     await act(async () => classified.resolve({ kind: 'directory' }));
     await page.settleTimers();
   } else {
@@ -2506,11 +2511,11 @@ it.each(['being classified', 'queued'])('keeps text typed before a folder that i
     await page.show({ sessionId: referenceA });
   }
   const references = state === 'queued' ? queuedReferences : ['/controller/docs'];
-  expect(h.editor!.state.doc.textContent.trim()).toBe('$other freshly typed');
+  expectTypedTextFirst();
   expect(shownReferences()).toEqual(references);
   await page.show({ sessionId: referenceA, hidden: true });
   await page.show({ sessionId: referenceA });
-  expect(h.editor!.state.doc.textContent.trim()).toBe('$other freshly typed');
+  expectTypedTextFirst();
   expect(shownReferences()).toEqual(references);
 });
 
