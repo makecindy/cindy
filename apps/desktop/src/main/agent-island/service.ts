@@ -1412,9 +1412,17 @@ export class AgentIslandService {
       if (releasedHold) this.publish();
       return releasedHold;
     }
+    if (this.deferredCompletions.has(sessionId)) {
+      this.notifyQueueEmptied(sessionId);
+      if (this.deferredCompletions.has(sessionId)) {
+        if (releasedHold) this.publish();
+        return releasedHold;
+      }
+      if (releasedHold) this.publish();
+      return true;
+    }
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
-    this.deferredCompletions.delete(sessionId);
     this.clearDeferredRemoteAuthError(sessionId);
     this.deletePermissionRequestsForSession(sessionId);
     removeAgentIslandSession(this.state, sessionId);

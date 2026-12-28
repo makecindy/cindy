@@ -11214,4 +11214,86 @@ describe('AgentIslandService.reconcileSessionIdle', () => {
     expect(service.reconcileSessionIdle('bg-task')).toBe(false);
     expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1 });
   });
+
+  it('preserves pending deferred completions during idle reconciliation until queue empties', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    let deferCompletion = true;
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void frameOrFrames;
+      return state.visible;
+    });
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const onSessionActivityChange = vi.fn();
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+      onSessionActivityChange,
+    });
+    service.setCompletionDeferResolver(() => deferCompletion);
+    syncEnabledForTest(service, publish);
+    service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        complete: customSound('complete.wav'),
+      },
+    });
+
+    const pendingMeta = { sessionId: 'deferred-pending', agentKind: 'codex' as const };
+    service.handleUserPrompt(pendingMeta, 'finish first turn');
+    service.handleAgentEvent(pendingMeta, doneEvent());
+    playSound.mockClear();
+
+    expect(service.reconcileSessionIdle('deferred-pending')).toBe(false);
+    expect(playSound).not.toHaveBeenCalled();
+    expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ sessionId: 'deferred-pending', phase: 'running', attention: false }),
+    ]);
+
+    deferCompletion = false;
+    service.notifyQueueEmptied('deferred-pending');
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
+    expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ sessionId: 'deferred-pending', phase: 'completed', attention: true }),
+    ]);
+  });
+
+  it('replays a ready deferred completion during idle reconciliation instead of deleting it', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    let deferCompletion = true;
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void frameOrFrames;
+      return state.visible;
+    });
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const onSessionActivityChange = vi.fn();
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish, playSound },
+      onSessionActivityChange,
+    });
+    service.setCompletionDeferResolver(() => deferCompletion);
+    syncEnabledForTest(service, publish);
+    service.setSoundSettings({
+      volume: DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.volume,
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        complete: customSound('complete.wav'),
+      },
+    });
+
+    const readyMeta = { sessionId: 'deferred-ready', agentKind: 'codex' as const };
+    service.handleUserPrompt(readyMeta, 'finish second turn');
+    service.handleAgentEvent(readyMeta, doneEvent());
+    playSound.mockClear();
+
+    deferCompletion = false;
+    expect(service.reconcileSessionIdle('deferred-ready')).toBe(true);
+    expect(playSound).toHaveBeenCalledWith(customSound('complete.wav'), 0.58);
+    expect(onSessionActivityChange.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ sessionId: 'deferred-ready', phase: 'completed', attention: true }),
+    ]);
+  });
 });

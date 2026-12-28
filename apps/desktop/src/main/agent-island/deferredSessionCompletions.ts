@@ -31,6 +31,10 @@ export class DeferredSessionCompletions {
     if (completion) completion.suppressAttention = true;
   }
 
+  has(sessionId: string): boolean {
+    return this.entries.has(sessionId);
+  }
+
   delete(sessionId: string): void {
     this.entries.delete(sessionId);
   }
