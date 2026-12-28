@@ -14,6 +14,9 @@ import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation
 import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import {
+  isOrcaCommunicationObject,
+  isSingleKeyTextObject,
+  isSingleTextBlockObject,
   isStructuredAssistantContentObject,
   isStructuredContentBlockArray,
   isStructuredUserContentObject,
@@ -249,7 +252,12 @@ function tryUnwrapSerializedJsonString(value: string): string | null {
 
 function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unknown): string {
   if (role === 'user') {
-    if (isStructuredUserContentObject(parsed) || isStructuredContentBlockArray(parsed)) {
+    if (
+      isStructuredUserContentObject(parsed) ||
+      isOrcaCommunicationObject(parsed) ||
+      isSingleTextBlockObject(parsed) ||
+      isStructuredContentBlockArray(parsed)
+    ) {
       return userVisibleText(parsed);
     }
     return isSyntheticTriggerText(raw) ? '' : raw;
@@ -258,14 +266,8 @@ function roleVisibleTextFromParsedString(role: string, raw: string, parsed: unkn
     if (isStructuredContentBlockArray(parsed)) {
       return textBlocksText(parsed);
     }
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      (parsed as { type?: unknown }).type === 'text' &&
-      typeof (parsed as { text?: unknown }).text === 'string'
-    ) {
-      return (parsed as { text: string }).text;
+    if (isSingleTextBlockObject(parsed) || isSingleKeyTextObject(parsed)) {
+      return parsed.text;
     }
     if (isStructuredAssistantContentObject(parsed)) {
       return assistantVisibleText(parsed);
@@ -282,15 +284,19 @@ export function visibleMessageText(
 ): string {
   let rawText: string;
   if (typeof content === 'string') {
-    const unwrapped = !options?.alreadyProjected ? tryUnwrapSerializedJsonString(content) : null;
-    if (unwrapped !== null) {
-      rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+    if (options?.alreadyProjected) {
+      rawText = roleVisibleText(role, content);
     } else {
-      const parsed = tryParseJsonLike(content);
-      rawText =
-        parsed === content
-          ? roleVisibleText(role, content)
-          : roleVisibleTextFromParsedString(role, content, parsed);
+      const unwrapped = tryUnwrapSerializedJsonString(content);
+      if (unwrapped !== null) {
+        rawText = role === 'user' && isSyntheticTriggerText(unwrapped) ? '' : unwrapped;
+      } else {
+        const parsed = tryParseJsonLike(content);
+        rawText =
+          parsed === content
+            ? roleVisibleText(role, content)
+            : roleVisibleTextFromParsedString(role, content, parsed);
+      }
     }
   } else {
     rawText = roleVisibleText(role, content);

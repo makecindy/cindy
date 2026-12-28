@@ -13,13 +13,20 @@ export const LIST_PREVIEW_EXTRACT_SQL = `CASE
   WHEN m.role = 'user' AND json_type(m.content) = 'object' AND json_type(m.content, '$.text') = 'text'
     AND NOT EXISTS (
       SELECT 1 FROM json_each(m.content)
-      WHERE key NOT IN ('text', 'images', 'files', 'attachments', 'quotesEncoded', 'pastedTextRanges', 'slashCommandRanges', 'sessionReferences', 'agentReferences', 'replyQuote')
+      WHERE key NOT IN ('text', 'images', 'files', 'attachments', 'ghostAgent', 'quotesEncoded', 'pastedTextRanges', 'slashCommandRanges', 'sessionReferences', 'agentReferences', 'replyQuote')
     ) THEN substr(json_extract(m.content, '$.text'), 1, ${LIST_PREVIEW_EXTRACT_CHARS})
   WHEN m.role = 'user' AND json_type(m.content) = 'object'
     AND (json_type(m.content, '$.images') = 'array' OR json_type(m.content, '$.files') = 'array' OR json_type(m.content, '$.attachments') = 'array')
     AND NOT EXISTS (
       SELECT 1 FROM json_each(m.content)
-      WHERE key NOT IN ('text', 'images', 'files', 'attachments', 'quotesEncoded', 'pastedTextRanges', 'slashCommandRanges', 'sessionReferences', 'agentReferences', 'replyQuote')
+      WHERE key NOT IN ('text', 'images', 'files', 'attachments', 'ghostAgent', 'quotesEncoded', 'pastedTextRanges', 'slashCommandRanges', 'sessionReferences', 'agentReferences', 'replyQuote')
+    ) THEN NULL
+  WHEN m.role = 'user' AND json_type(m.content) = 'object'
+    AND json_extract(m.content, '$.orcaSource') IN ('lead', 'worker')
+    AND json_type(m.content, '$.content') = 'text'
+    AND NOT EXISTS (
+      SELECT 1 FROM json_each(m.content)
+      WHERE key NOT IN ('orcaSource', 'content')
     ) THEN NULL
   WHEN m.role IN ('user', 'assistant') AND json_type(m.content) IN ('integer', 'real', 'true', 'false', 'null')
     THEN substr(m.content, 1, ${LIST_PREVIEW_EXTRACT_CHARS})

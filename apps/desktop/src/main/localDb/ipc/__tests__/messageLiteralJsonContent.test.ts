@@ -466,4 +466,82 @@ describe('literal JSON and numeric message content round-trip', () => {
       systemCardData: expect.objectContaining({ fromAgentKind: 'cc', toAgentKind: 'codex' }),
     });
   });
+
+  it('preserves ghostAgent, Orca, attachment-only, and single-block structured envelopes without rewrapping', async () => {
+    const ghostEnvelope = {
+      text: 'Card says: go',
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'plugin-a',
+        ghostVersion: '1.0.0',
+        mode: 'new',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: 'go',
+        eventJson: '{}',
+      },
+    };
+    const orcaEnvelope = { orcaSource: 'lead' as const, content: 'Review changes' };
+    const filesOnlyEnvelope = { files: [{ name: 'notes.txt', path: '/work/notes.txt' }] };
+    const imagesOnlyEnvelope = { images: [{ url: 'xdt-image://s1/shot.png', mimeType: 'image/png', originalName: 'shot.png' }] };
+
+    await createMessage('s1', { clientId: 'ghost-1', role: 'user', content: JSON.stringify(ghostEnvelope), createdAt: 1 });
+    await createMessage('s1', { clientId: 'orca-1', role: 'user', content: JSON.stringify(orcaEnvelope), createdAt: 2 });
+    await createMessage('s1', { clientId: 'files-1', role: 'user', content: JSON.stringify(filesOnlyEnvelope), createdAt: 3 });
+    await createMessage('s1', { clientId: 'images-1', role: 'user', content: JSON.stringify(imagesOnlyEnvelope), createdAt: 4 });
+
+    expect(JSON.parse(rawRow('ghost-1').content)).toEqual(ghostEnvelope);
+    expect(JSON.parse(rawRow('orca-1').content)).toEqual(orcaEnvelope);
+    expect(JSON.parse(rawRow('files-1').content)).toEqual(filesOnlyEnvelope);
+    expect(JSON.parse(rawRow('images-1').content)).toEqual(imagesOnlyEnvelope);
+
+    const rows = await readMessagesList('s1', {}, true);
+    expect(rows.find((r) => r.clientId === 'ghost-1')?.content).toEqual(ghostEnvelope);
+    expect(rows.find((r) => r.clientId === 'orca-1')?.content).toEqual(orcaEnvelope);
+    expect(rows.find((r) => r.clientId === 'files-1')?.content).toEqual(filesOnlyEnvelope);
+    expect(rows.find((r) => r.clientId === 'images-1')?.content).toEqual(imagesOnlyEnvelope);
+
+    const rendered = mapServerMessages(rows);
+    expect(rendered.find((r) => r.clientId === 'ghost-1')?.content).toBe('Card says: go');
+    expect(extractMessagePreview(rawRow('ghost-1').content, 'user')).toBe('Card says: go');
+    expect(sqlListPreview('ghost-1')).toBe('Card says: go');
+    expect(extractMessagePreview(rawRow('orca-1').content, 'user')).toBeNull();
+    expect(sqlListPreview('orca-1')).toBeNull();
+    expect(visibleMessageText('user', rawRow('ghost-1').content)).toBe('Card says: go');
+    expect(visibleMessageText('user', rawRow('orca-1').content)).toBe('Review changes');
+    expect(visibleMessageText('user', JSON.stringify({ type: 'text', text: '/learn release steps' }))).toBe(
+      '/learn release steps',
+    );
+    expect(visibleMessageText('assistant', JSON.stringify({ text: 'done: tests pass' }))).toBe('done: tests pass');
+
+    await createMessage('s1', {
+      clientId: 'lit-single-text',
+      role: 'assistant',
+      content: JSON.stringify({ text: 'done: tests pass' }),
+      createdAt: 5,
+    });
+    const litRows = await readMessagesList('s1', {}, true);
+    const litProjected = litRows.find((r) => r.clientId === 'lit-single-text')!;
+    expect(litProjected.content).toBe('{"text":"done: tests pass"}');
+    expect(visibleMessageText('assistant', rawRow('lit-single-text').content)).toBe('{"text":"done: tests pass"}');
+    expect(visibleMessageText('assistant', litProjected.content, { alreadyProjected: true })).toBe(
+      '{"text":"done: tests pass"}',
+    );
+  });
+
+  it('keeps multiline plain IM text raw so SQLite FTS token boundaries are preserved', async () => {
+    const multiline = 'first line\nregressionneedle';
+    await createMessage('s1', {
+      clientId: 'im-multiline',
+      role: 'user',
+      content: buildPersistedUserContent(multiline, []),
+      createdAt: 10,
+    });
+
+    expect(rawRow('im-multiline').content).toBe(multiline);
+    const hits = h.sqlite!
+      .prepare('SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?')
+      .all('regressionneedle') as Array<{ message_id: string }>;
+    expect(hits).toHaveLength(1);
+  });
 });

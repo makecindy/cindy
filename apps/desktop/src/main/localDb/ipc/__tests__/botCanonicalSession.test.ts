@@ -12,6 +12,7 @@ import { setModelVisibilityMirror } from '../../../maker-host/model-visibility-m
 import { setMainLocale } from '../../../i18n.desktop';
 import Database from 'better-sqlite3';
 import { createMessage } from '../messages';
+import { projectStoredMessageContent, serializeMessageContent } from '../../mapper';
 import { setSessionRestoreObserver } from '../../sessionRestoreRetention';
 import { restoreArchivedTaskForSend } from '../../archivedTaskRestore';
 import type { ProviderView } from '@cindy/model-providers';
@@ -6710,7 +6711,9 @@ describe('Teammate task delivery and group lane messages', () => {
       const first = await service.sendToUser(input);
       expect(first).toMatchObject({ ok: true, delivered: true });
       if (!first.ok) throw new Error(first.message);
-      expect(h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId)).toBe(message);
+      const storedContent = h.sqlite!.prepare('SELECT content FROM messages WHERE id=?').pluck().get(first.messageId) as string;
+      expect(storedContent).toBe(serializeMessageContent('assistant', message));
+      expect(projectStoredMessageContent('assistant', storedContent)).toBe(message);
       expect(await service.sendToUser(input)).toEqual(first);
       expect(await service.sendToUser({ ...input, message: message + ' changed' }))
         .toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });

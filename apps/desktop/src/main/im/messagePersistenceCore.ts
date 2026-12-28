@@ -6,6 +6,7 @@ import type { createMessage, patchMessageAgentMeta, broadcastMessageAgentMetaUpd
 import type { enqueueDurableWrite } from '../messagePersistBroadcaster.desktop';
 import type { ImMessageSource } from '../../shared/imMessageSource';
 import type { AutoResumeInfo } from '../../shared/agentInputQueue';
+import { isValidJsonString } from '../../shared/messageContentShape.js';
 import { createLogger } from '../logger';
 
 const log = createLogger('im:msg-persist');
@@ -85,7 +86,7 @@ export function buildPersistedUserContent(
   attachments: readonly IMAttachment[],
 ): unknown {
   if (attachments.length === 0) {
-    return { text };
+    return isValidJsonString(text) ? { text } : text;
   }
   return {
     text,

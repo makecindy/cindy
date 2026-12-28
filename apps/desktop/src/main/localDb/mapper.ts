@@ -61,10 +61,12 @@ import type { SessionSource } from '../../shared/sessionSource.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 import {
+  isOrcaCommunicationObject,
   isSerializedUserContentEnvelope,
   isStructuredAssistantContentObject,
   isStructuredContentBlockArray,
   isStructuredUserContentObject,
+  isValidJsonString,
 } from '../../shared/messageContentShape.js';
 import {
   addRegionalMoney,
@@ -188,7 +190,7 @@ export function extractMessagePreview(
     } else if (role === 'user') {
       if (isStructuredUserContentObject(parsed)) {
         if (typeof parsed.text === 'string') text = parsed.text;
-      } else if (!isStructuredContentBlockArray(parsed)) {
+      } else if (!isStructuredContentBlockArray(parsed) && !isOrcaCommunicationObject(parsed)) {
         text = raw;
       }
     } else if (role === 'assistant') {
@@ -361,7 +363,7 @@ function parseJsonOrText(rawContent: string): unknown {
   }
 }
 
-function parseStoredContent(role: string, rawContent: string): unknown {
+export function parseStoredContent(role: string, rawContent: string): unknown {
   let content: unknown;
   try {
     content = JSON.parse(rawContent);
@@ -381,7 +383,11 @@ function parseStoredContent(role: string, rawContent: string): unknown {
   }
   if (role === 'user') {
     if (typeof content === 'string') return rawContent === rawContent.trim() ? content : rawContent;
-    if (isStructuredUserContentObject(content) || isStructuredContentBlockArray(content)) {
+    if (
+      isStructuredUserContentObject(content) ||
+      isOrcaCommunicationObject(content) ||
+      isStructuredContentBlockArray(content)
+    ) {
       return content;
     }
     return rawContent;
@@ -674,14 +680,7 @@ function isoToMs(iso: string | null): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-export function isValidJsonString(value: string): boolean {
-  try {
-    JSON.parse(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
+export { isValidJsonString };
 
 export function serializeMessageContent(role: string | undefined, value: unknown): string {
   if (typeof value !== 'string') return safeStringify(value);
