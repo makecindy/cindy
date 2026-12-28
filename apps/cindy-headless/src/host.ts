@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { errorMonitor } from 'node:events';
 import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -155,8 +156,31 @@ function piAuth(profile: HeadlessProfile): AuthAdapter {
   };
 }
 
-function jsonLogger(): Logger {
-  const write = (level: string, message: string, context?: Record<string, unknown>) => process.stderr.write(`${JSON.stringify({ level, message, ...context })}\n`);
+const brokenLogStreams = new WeakSet<NodeJS.WritableStream>();
+
+function isBrokenPipe(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPIPE' || code === 'EOF';
+}
+
+export function jsonLogger(stream: NodeJS.WritableStream = process.stderr): Logger {
+  const onWrite = (error?: Error | null) => {
+    if (!error || !isBrokenPipe(error) || brokenLogStreams.has(stream)) return;
+    brokenLogStreams.add(stream);
+    stream.once(errorMonitor, (emitted: Error) => {
+      if (emitted === error) stream.once('error', () => {});
+    });
+  };
+  const write = (level: string, message: string, context?: Record<string, unknown>) => {
+    if (brokenLogStreams.has(stream)) return;
+    const line = `${JSON.stringify({ level, message, ...context })}\n`;
+    try {
+      stream.write(line, onWrite);
+    } catch (error) {
+      if (!isBrokenPipe(error)) throw error;
+      brokenLogStreams.add(stream);
+    }
+  };
   const result: Logger = { trace: (m, c) => write('trace', m, c), debug: (m, c) => write('debug', m, c), info: (m, c) => write('info', m, c), warn: (m, c) => write('warn', m, c), error: (m, c) => write('error', m, c), fatal: (m, c) => write('fatal', m, c), child: () => result };
   return result;
 }
@@ -411,6 +435,17 @@ function sumNormalizedUsage(values: NormalizedUsage[]): NormalizedUsage {
   }), { ...EMPTY_NORMALIZED_USAGE });
 }
 
+function hasSeparateSubagentUsage(events: AgentEvent[], backend: 'codex' | 'pi'): boolean {
+  return events.some(event => {
+    if (event.type !== 'account_usage') return false;
+    const receipt = event.data as { type?: string; isSubagent?: boolean; usage?: { settlementId?: unknown } } | null;
+    if (backend === 'codex') return receipt?.type === 'codex/usage_receipt' && receipt.isSubagent === true;
+    return receipt?.type === 'pi/request_usage'
+      && typeof receipt.usage?.settlementId === 'string'
+      && receipt.usage.settlementId.startsWith('pi-subagent:');
+  });
+}
+
 export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKind = 'claude-code'): ExtractedProviderUsage {
   const doneRecords = events.flatMap((event, eventIndex) => {
     if (event.type !== 'done' || !event.data || typeof event.data !== 'object') return [];
@@ -437,14 +472,14 @@ export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKi
     const normalizedUsage = sumNormalizedUsage(doneRecords.map(({ usage }) => ({
       inputTokens: usageNumber(usage, 'promptTokens'),
       cacheReadTokens: usageNumber(usage, 'cachedTokens'),
-      cacheCreationTokens: 0,
+      cacheCreationTokens: usageNumber(usage, 'cacheCreationTokens'),
       outputTokens: usageNumber(usage, 'completionTokens'),
       costUsd: 0,
     })));
     return {
       rawProviderUsage: { aggregation: 'per-turn', backend: agentBackend, turns, totals: normalizedUsage },
       normalizedUsage,
-      usageComplete: true,
+      usageComplete: !hasSeparateSubagentUsage(events, agentBackend),
     };
   }
   if (agentBackend === 'pi') {
@@ -472,7 +507,7 @@ export function extractProviderUsage(events: AgentEvent[], agentBackend: AgentKi
     return {
       rawProviderUsage: { aggregation: 'per-turn', backend: agentBackend, turns, totals: normalizedUsage },
       normalizedUsage,
-      usageComplete: true,
+      usageComplete: !hasSeparateSubagentUsage(events, agentBackend),
     };
   }
   if (doneRecords.length === 0) {

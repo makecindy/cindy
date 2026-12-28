@@ -191,7 +191,13 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
   patchSessionMetaInDb: mocks.patchSessionMetaInDb,
 }));
 
-vi.mock('../../localDb/sessionInboxFacts.js', () => ({ readSessionInboxFacts: mocks.readSessionInboxFacts }));
+vi.mock('../../localDb/sessionInboxFacts.js', () => ({
+  readSessionInboxFacts: mocks.readSessionInboxFacts,
+  readSessionInboxFactsBatch: async (ids: readonly string[]) => new Map(
+    (await Promise.all(ids.map(async (id) => [id, await mocks.readSessionInboxFacts(id)] as const)))
+      .flatMap(([id, facts]) => (facts ? [[id, facts] as const] : [])),
+  ),
+}));
 
 vi.mock('../../localDb/sessionFlagRegistry', () => ({
   isSessionNotificationsMutedSync: mocks.isSessionNotificationsMutedSync,
@@ -931,6 +937,34 @@ describe('AgentIslandService native publishing', () => {
     expect(enabledChanges).toEqual([false]);
     service.setEnabled(true);
     expect(publish.mock.calls.at(-1)![0].quota).toBeUndefined();
+    service.resetRuntimeState();
+  });
+
+  it('keeps group avatar requests pending for the in-chat preview after queued approvals', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const publish = vi.fn<(state: AgentIslandDisplayState) => boolean>(() => true);
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish } });
+    syncEnabledForTest(service, publish);
+    const resolver = vi.fn(() => true);
+    service.setPermissionResolver(resolver);
+    const meta = { sessionId: 'lane' };
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'first', toolName: 'Bash', input: { command: 'pwd' },
+    });
+    handleInteractionRequestForTest(service, meta, {
+      kind: 'permission', requestId: 'avatar', toolName: 'cindy.group.avatar',
+      description: 'Change group picture · Product', input: { preview: 'data:image/jpeg;base64,YQ==' },
+    });
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]?.permissionAction?.requestId).toBe('first');
+    service.handleInteractionDismissed('lane', 'first');
+    expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
+      phase: 'needs-interaction', interactionKind: 'permission', attention: true,
+      detail: 'Change group picture · Product', permissionAction: null,
+    });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allow' });
+    service.handlePermissionAction({ requestId: 'avatar', action: 'allowForSession' });
+    expect(resolver).not.toHaveBeenCalled();
+    expect(service.handleInteractionDismissedByRequestId('avatar')).toBe(true);
     service.resetRuntimeState();
   });
 

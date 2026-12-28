@@ -1,5 +1,8 @@
+import { localizeSubscriptionSelectionError } from '@cindy/maker-shared/subscription-selection';
 import { ACP_ACTION_REQUIRED_REASON, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
+import { ModelGroupRecoveryDetails } from './ModelGroupRecoveryDetails';
 import { PluginActionRequiredNotice } from './PluginActionRequiredNotice';
+import type { ModelGroupRecoveryStop } from '../../../shared/modelGroupRecoveryStop';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
@@ -30,7 +33,6 @@ import {
   redactSensitiveText,
   parseAgentErrorCode,
   parseGeminiInputRateLimit,
-  localizeSubscriptionAccountError,
   localizeUnavailableModelGroup,
 } from '@cindy/maker-shared/error-redaction';
 import { modelSwitchErrorText } from '@/utils/modelSwitchError';
@@ -42,7 +44,7 @@ import { isOverloadErrorMessage } from '@/utils/overloadError';
 import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaError';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
-import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
+import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
 import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
@@ -58,6 +60,7 @@ export function ErrorMessageCard({
   providers,
   usageResetAt,
   reconnectHandoff,
+  modelGroupRecoveryStop,
   toolLoop,
   outputLimit,
   actionRequired,
@@ -82,6 +85,7 @@ export function ErrorMessageCard({
   providers?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   usageResetAt?: number;
   reconnectHandoff?: ReconnectHandoff;
+  modelGroupRecoveryStop?: ModelGroupRecoveryStop;
   toolLoop?: ToolLoopErrorDetails;
   outputLimit?: OutputLimitDetails;
   actionRequired?: AcpActionRequiredDetails;
@@ -152,7 +156,7 @@ export function ErrorMessageCard({
   );
   const accountGuidance = pluginManagedSignIn
     ? t('chat.errorBanner.pluginLoginRequired', { pluginName: pluginManagedSignIn.name })
-    : localizeSubscriptionAccountError(message, t, i18n.resolvedLanguage ?? i18n.language);
+    : localizeSubscriptionSelectionError(message, t, i18n.resolvedLanguage ?? i18n.language);
   const geminiGuidance = parseGeminiInputRateLimit(message) === null ? null :
     t(reason === 'gemini-input-retry-exhausted' ? 'chat.geminiRateLimit.exhausted' : 'chat.geminiRateLimit.title');
   const upstreamStatusError = !isProviderSafetyRefusal ? parseUpstreamStatusError(decoded) : null;
@@ -343,10 +347,12 @@ export function ErrorMessageCard({
           {savedInterruptedReply ? <Play size={12} /> : <RotateCcw size={12} />}
           {t(savedInterruptedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry')}
         </Button>
-      ) : canConfigureAutoReview && parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
+      ) : canConfigureAutoReview && kind === 'reply-error' && hasAutoReviewRecoveryActions(remoteKey)
         ? <AutoReviewRecoveryActions /> : undefined}
       onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: diagnosticDetails, reason }) : undefined}
       data-testid="error-message-card"
-    />
+    >
+      {modelGroupRecoveryStop && <ModelGroupRecoveryDetails detail={modelGroupRecoveryStop} />}
+    </ErrorNotice>
   );
 }

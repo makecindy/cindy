@@ -1,4 +1,4 @@
-import { AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerResponseError } from './app-server/client.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -25,6 +25,7 @@ import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
 import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
+import { withProjectCheckout } from '../shared/project-checkout.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
@@ -98,6 +99,8 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     private readonly lineHandlers = new Set<LineHandler>();
     private readonly stderrHandlers = new Set<StderrHandler>();
     private readonly closeHandlers = new Set<CloseHandler>();
+    private readonly exitConfirmedHandlers = new Set<() => void>();
+    private exitConfirmed = false;
     private readonly responseOverrides = new Map<string, {
       result?: unknown;
       error?: { code: number; message: string; data?: unknown };
@@ -257,6 +260,26 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
     onClose(handler: CloseHandler): () => void {
       this.closeHandlers.add(handler);
       return () => this.closeHandlers.delete(handler);
+    }
+
+    onExitConfirmed(handler: () => void): () => void {
+      if (this.exitConfirmed) {
+        let active = true;
+        queueMicrotask(() => {
+          if (active) handler();
+        });
+        return () => { active = false; };
+      }
+      this.exitConfirmedHandlers.add(handler);
+      return () => this.exitConfirmedHandlers.delete(handler);
+    }
+
+    confirmMockExit(): void {
+      if (this.exitConfirmed) return;
+      this.exitConfirmed = true;
+      const handlers = [...this.exitConfirmedHandlers];
+      this.exitConfirmedHandlers.clear();
+      for (const handler of handlers) handler();
     }
 
     async close(reason = 'MockCodexTransport.close()'): Promise<void> {
@@ -2375,6 +2398,7 @@ type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
 type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
 
 async function startCodexSnapshotSession(options: {
+  message?: string;
   snapshot?: Partial<ImProjectSnapshot> | null;
   query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
   deps?: Partial<AgentDeps>;
@@ -2416,7 +2440,7 @@ async function startCodexSnapshotSession(options: {
     readOnlyTools: true,
     imProjectQuery: query,
   });
-  await handle.send({ type: 'user', content: 'Inspect the project.' }, options.sendOptions);
+  await handle.send({ type: 'user', content: options.message ?? 'Inspect the project.' }, options.sendOptions);
   const handlers = host.getThreadHandlers()!;
   const callTool = (
     tool: string,
@@ -3110,7 +3134,7 @@ describe('CodexAgent permissions', () => {
       if (mode === 'ordinary') {
         expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'permission', toolName: 'cindy_request_worktree', input: {},
-          description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+          description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
         }));
       }
       expect(imProjectQuery.requested).toBe(true);
@@ -3165,30 +3189,153 @@ describe('CodexAgent permissions', () => {
     }
   });
 
+  it('explains blocked Windows snapshot tools without suggesting checkout for invalid review reads', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+      for (const namespace of [null, 'cindy']) {
+        expect.soft(await session.callTool('ghost_call', {}, { namespace })).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(await session.callTool('review_read_file', {})).toMatchObject({
+        success: false, contentItems: [{ text: expect.stringContaining('Review refused this read') }],
+      });
+      expect(session.query.requested).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await session.handle.close();
+    }
+  });
+
+  it('explains blocked snapshot tools and restores the plugin catalog for the original query after checkout', async () => {
+    const agent = new CodexAgent(createDeps());
+    const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const snapshot = { commit: 'b'.repeat(40), read: vi.fn(), activate: vi.fn(), isOwnerTurn: () => true };
+    const query = { requested: false, snapshot, invoke: vi.fn() };
+    const opts = { sessionId: 'query', sessionInstanceId: 'query-instance', model: 'gpt-5.5',
+      workingDir: await fs.mkdtemp(path.join(os.tmpdir(), 'codex-query-')) };
+    tempRoots.push(opts.workingDir);
+    let turns = 0;
+    const buildSessionMcpConfig = vi.fn(() => ({ 'mcp_servers.cindy.command': 'fixture' }));
+    const host = installFakeHost(agent, method => {
+      if (method === Method.ThreadStart || method === Method.ThreadResume) return { thread: { id: threadId }, model: opts.model };
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + ++turns } };
+      if (method === Method.McpServerStatusList) return { data: !buildSessionMcpConfig.mock.calls.length ? [] : [
+        { name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {}, ghost_call: {} } },
+      ], nextCursor: null };
+    }, { userAgent: 'mock-codex/0.156.0', buildSessionMcpConfig });
+    const initial = await agent.startSession({ ...opts, readOnlyTools: true, imProjectQuery: query });
+    const handle = withProjectCheckout(initial, query, previous => agent.startSession({ ...opts, resumeSessionId: previous.id }));
+    const results: unknown[] = [];
+    const events = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'tool_result_full') results.push(event.data);
+      }
+    })();
+    try {
+      const message = 'Read local request history with the plugin.';
+      handle.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+      await handle.send({ type: 'user', content: message });
+      const starts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params);
+      expect.soft(starts()[0]).toMatchObject({ input: [expect.objectContaining({ text: expect.stringContaining('desktop actions') })] });
+      expect(host.getSessionMcpConfig).not.toHaveBeenCalled();
+      const handlers = host.getThreadHandlers()!;
+      const call = (tool: string, args: unknown) => handlers.dynamicToolCall!({
+        threadId, turnId: 'turn-1', callId: tool, namespace: null, tool, arguments: args,
+      }, { requestId: tool });
+      for (const tool of ['ghost_call', 'desktop_click']) {
+        expect.soft(await call(tool, {})).toMatchObject({
+          success: false, contentItems: [{ text: expect.stringMatching(/cindy_request_worktree.*desktop actions.*external_read/) }],
+        });
+      }
+      expect(query.requested).toBe(false);
+      expect(await call('cindy_request_worktree', { purpose: 'external_read' })).toMatchObject({ success: true });
+      handlers.turnCompleted!({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+      await vi.waitFor(() => expect(starts()).toHaveLength(2));
+      expect(snapshot.activate).toHaveBeenCalledOnce();
+      expect(host.getSessionMcpConfig).toHaveBeenCalled();
+      expect(starts()[1]).toMatchObject({ threadId, input: [expect.objectContaining({ text: expect.stringContaining(message) })] });
+      expect((await handle.readMcpServerTools!('cindy'))?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+      const resumed = host.getThreadHandlers()!;
+      const item = { type: 'mcpToolCall', id: 'history', server: 'cindy', tool: 'ghost_call',
+        arguments: { ghost_id: 'fixture', tool: 'get_gemini_requests', args: {} } };
+      resumed.itemStarted!({ threadId, turnId: 'turn-2', item });
+      resumed.itemCompleted!({ threadId, turnId: 'turn-2', item: {
+        ...item, status: 'completed', result: { content: [{ type: 'text', text: 'one request' }] },
+      } });
+      await vi.waitFor(() => expect(results).toContainEqual(expect.objectContaining({
+        toolUseId: 'history', isError: false, fullText: 'one request',
+      })));
+      resumed.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    } finally {
+      await handle.close();
+      await events;
+      await agent.dispose();
+    }
+  });
+
+  it.each(['allow', 'deny', 'cancel'] as const)('requires checkout confirmation for a desktop action from a snapshot: %s', async outcome => {
+    const session = await startCodexSnapshotSession({ message: 'Click 7 in the open Calculator app.' });
+    try {
+      const start = session.host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
+      expect(start).toMatchObject({
+        permissions: 'cindy-review-readonly',
+        dynamicTools: expect.arrayContaining([expect.objectContaining({
+          name: 'cindy_request_worktree',
+          description: expect.stringMatching(/purpose "task" for .*explicitly requested desktop actions .*snapshot cannot perform/),
+          inputSchema: expect.objectContaining({
+            properties: { purpose: expect.objectContaining({ description: expect.stringMatching(/"task".*desktop actions/) }) },
+          }),
+        })]),
+      });
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'task' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+        description: expect.stringContaining('continue this task'),
+      })));
+      expect(session.query.requested).toBe(false);
+      if (outcome === 'cancel') await session.handle.abort();
+      decision.resolve({ kind: 'permission', behavior: outcome === 'deny' ? 'deny' : 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: outcome === 'allow',
+        contentItems: [{ text: expect.stringContaining(outcome === 'allow' ? 'continue the request' : 'Stay in the snapshot') }],
+      });
+      expect(session.query.requested).toBe(outcome === 'allow');
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
   it.each([
     {
       label: 'empty',
       input: {},
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'missing',
       input: undefined,
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'task',
       input: { purpose: 'task' },
       approval: {},
-      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue this task. This does not approve commands, network access, plugin calls or desktop actions.',
     },
     {
       label: 'external_read',
       input: { purpose: 'external_read' },
       approval: { purpose: 'external_read' },
-      description: 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.',
+      description: 'Check out an isolated project copy to continue the external query. This does not approve commands, network access, plugin calls or desktop actions.',
     },
   ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
     const session = await startCodexSnapshotSession();
@@ -11641,6 +11788,180 @@ describe('CodexAgent MCP thread context hooks', () => {
     await agent.dispose();
   });
 
+  it('settles a failed single-session account host retirement automatically once late process exit is confirmed', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-late-exit',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      await expect(handle.close()).rejects.toThrow('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const unrelatedQuery = {
+        sessionId: 'unrelated-schedule',
+        threadId: 'thread-unrelated',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).rejects.toThrow('exit was not confirmed after SIGKILL');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      transport.confirmMockExit();
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(createdTransports).toHaveLength(1);
+      await expect(agent.requiresCodexThreadHostTransfer(unrelatedQuery)).resolves.toBe(false);
+    } finally {
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('settles retirement when late exit confirmation arrives before the initial retirement rejection settles', async () => {
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-exit-race',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      let closeCalls = 0;
+      const closeSpy = vi.spyOn(transport, 'close').mockImplementation(async () => {
+        closeCalls += 1;
+        if (closeCalls === 1) {
+          transport.confirmMockExit();
+          throw new Error('Codex runtime cleanup failed: app-server exit was not confirmed after SIGKILL');
+        }
+      });
+
+      await expect(handle.close()).rejects.toThrow('exit was not confirmed after SIGKILL');
+      await vi.waitFor(() => expect(internals.retiringHosts.size).toBe(0));
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      await expect(agent.requiresCodexThreadHostTransfer({
+        sessionId: 'unrelated-after-race',
+        threadId: 'thread-after-race',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      })).resolves.toBe(false);
+    } finally {
+      await agent.dispose();
+    }
+  });
+
+  it('retries an idle failed retirement during requiresCodexThreadHostTransfer even without onExitConfirmed and stays fail-closed until exit succeeds', async () => {
+    MockCodexTransport.onCreate = (transport) => {
+      (transport as { onExitConfirmed?: unknown }).onExitConfirmed = undefined;
+    };
+    const agent = new CodexAgent(createDeps({}, { isCodexAccountProvider: (id) => id === 'account-a' }));
+    const internals = agent as unknown as {
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+    };
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'account-no-exit-hook',
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      const transport = createdTransports[0]!;
+      const closeSpy = vi.spyOn(transport, 'close');
+      MockCodexTransport.closeError = new Error('exit not confirmed');
+      await expect(handle.close()).rejects.toThrow('exit not confirmed');
+      expect(internals.retiringHosts.size).toBe(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const query = {
+        sessionId: 'other-session',
+        threadId: 'thread-other',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+      };
+      await expect(agent.requiresCodexThreadHostTransfer(query)).rejects.toThrow('exit not confirmed');
+      expect(closeSpy).toHaveBeenCalledTimes(2);
+      expect(internals.retiringHosts.size).toBe(1);
+
+      MockCodexTransport.closeError = null;
+      await expect(agent.requiresCodexThreadHostTransfer(query)).resolves.toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(3);
+      expect(internals.retiringHosts.size).toBe(0);
+    } finally {
+      MockCodexTransport.onCreate = null;
+      MockCodexTransport.closeError = null;
+      await agent.dispose();
+    }
+  });
+
+  it('does not retry a live-observed writer that fails retirement mid-flight during requiresCodexThreadHostTransfer', async () => {
+    const deps = createDeps({}, {
+      isCodexAccountProvider: (id) => id === 'account-a',
+      resolveCodexLocalAuthPolicy: async () => ({ policy: 'legacy-shared' as const, isCurrent: () => true }),
+    });
+    const agent = new CodexAgent(deps);
+    const internals = agent as unknown as {
+      hosts: Map<string, AppServerHost>;
+      retiringHosts: Map<string, { host: AppServerHost; promise: Promise<void> | null }>;
+      retireHostKey(key: string, reason: string, opts: { failIfActive: boolean; logPrefix: string }): Promise<void>;
+    };
+    let releaseResolve = () => {};
+    const resolveGate = new Promise<void>((resolve) => { releaseResolve = resolve; });
+    try {
+      const source = await agent.startSession({
+        sessionId: 'live-source',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        workingDir: '/repo',
+      });
+      await source.close();
+      const host = internals.hosts.get('local')!;
+      const retireSpy = vi.spyOn(host, 'retire').mockRejectedValue(new Error('mid-flight writer exit failed'));
+      let entered = false;
+      const originalResolve = deps.resolveCodexLocalAuthPolicy!;
+      deps.resolveCodexLocalAuthPolicy = async (...args) => {
+        entered = true;
+        await resolveGate;
+        return originalResolve(...args);
+      };
+
+      const decision = agent.requiresCodexThreadHostTransfer({
+        sessionId: 'live-source',
+        threadId: source.id,
+        providerId: 'account-a',
+        model: 'gpt-5.4',
+      });
+      await vi.waitFor(() => expect(entered).toBe(true));
+      await internals.retireHostKey('local', 'mid-flight retire', { failIfActive: false, logPrefix: 'test' });
+      expect(internals.retiringHosts.has('local')).toBe(true);
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      releaseResolve();
+      await expect(decision).rejects.toThrow('mid-flight writer exit failed');
+      expect(retireSpy).toHaveBeenCalledTimes(1);
+
+      retireSpy.mockRestore();
+      await host.retire('cleanup');
+    } finally {
+      releaseResolve();
+      await agent.dispose();
+    }
+  });
+
   it('collapses in-flight turn state with a terminal transport error when the local host is force-retired', async () => {
     const agent = new CodexAgent(createDeps());
 
@@ -14298,7 +14619,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         if (method === 'thread/read') return { thread: { id: nativeId, modelProvider: savedProvider } };
         if (method === Method.TurnInterrupt) return {};
         return undefined;
-      }, { codexProxyActive: true, cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
+      }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai',
+        cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
@@ -14371,6 +14693,122 @@ describe('CodexAgent MCP thread context hooks', () => {
       additionalDetails: body + trailer,
       codexErrorInfo: 'other' as const,
     });
+    it.each([
+      'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
+      new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'currently overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'at capacity' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'overloaded_error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 500 Internal Server Error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'broken pipe' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'Cannot fork thread', data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Cannot fork thread',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      ...[-32600, -32601, -32602, -32603].map(code =>
+        new AppServerResponseError(Method.ThreadFork, { code, message: 'Cannot fork thread' })),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: `no rollout found for thread id ${nativeId}`,
+        data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'no rollout found for thread id 0199ae4e-d6b0-7755-a755-66754cd7a848' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'failed to load configuration: Model provider `other` not found' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found: connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Request timed out' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'failed to load configuration',
+        data: { reason: 'cloudRequirements', action: 'relogin' } }),
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async failure => {
+      const { host, handle, events } = await start();
+      try {
+        const error = typeof failure === 'string' ? new Error(failure) : failure;
+        const original = host.request.getMockImplementation()!;
+        host.request.mockImplementation(async (method, params) => {
+          if (method === Method.ThreadFork) throw error;
+          return original(method, params);
+        });
+        compact(host);
+        fail(host, 'turn-1', { message: compactPrefix
+          + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
+        const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: ${String(error)}` });
+        expect(handle.isTurnRunning?.()).toBe(false);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { code: -32601, message: 'Method not found' },
+      { code: -32600, message: `no rollout found for thread id ${nativeId}` },
+      { code: -32600, message: `session ${nativeId} is archived. Run \`codex unarchive ${nativeId}\` to unarchive it first.` },
+      { code: -32600, message: 'failed to load configuration: Model provider `cindy_summary` not found' },
+      'mismatch', 'start', 'rpc-start', 'response', 'completion',
+    ] as const)(
+      'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
+        const { agent, host } = setup();
+        const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
+          model: 'gpt-6.3-astra', workingDir: '/repo' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        try {
+          await handle.send({ type: 'user', content: 'Adjust vocals and verify the mix.' });
+          expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
+            .toMatchObject({ modelProvider: 'cindy_openai' });
+          const original = host.request.getMockImplementation()!;
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) {
+              if (typeof stage === 'object') {
+                const transport = new MockCodexTransport();
+                transport.setMockResponse(method, { error: stage });
+                const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
+                client.start();
+                try { return await client.request(method, params); }
+                finally { await client.close(); }
+              }
+              if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
+            }
+            if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
+              const message = 'unexpected status 413 Payload Too Large: ' + detail(397063340) + trailer;
+              throw stage === 'start' ? new Error(message) : new AppServerResponseError(method, { code: -32600, message });
+            }
+            return original(method, params);
+          });
+          host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
+            item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
+          compact(host);
+          fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
+          const threadId = 'fork-thread-id';
+          const forkFailed = typeof stage === 'object' || stage === 'mismatch';
+          if (!forkFailed) {
+            await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
+              .toMatchObject({ threadId, input: [] }));
+          }
+          if (stage === 'response' || stage === 'completion') {
+            await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+            const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
+              reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
+            if (stage === 'completion') {
+              host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+            } else fail(host, 'turn-2', error, threadId);
+          }
+          const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+          await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+          expect(terminal()[0].data).toMatchObject({
+            message: compactPrefix + detail(forkFailed ? 346732205 : 397063340),
+          });
+          expect(handle.isTurnRunning?.()).toBe(false);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(forkFailed ? 1 : 2);
+        } finally { await handle.close(); }
+      },
+    );
     it.each([
       { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
       { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },

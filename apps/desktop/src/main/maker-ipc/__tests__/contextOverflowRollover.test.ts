@@ -261,6 +261,14 @@ describe('planContextOverflowRollover', () => {
     ).toMatchObject({ action: 'stop', reason: 'has-side-effects' });
   });
 
+  it('never replays a user message that the engine reported from another client', () => {
+    const reported = { ...msg('user', 'remote question', 'u2', 2), agentMeta: { engineReported: true } };
+    const failure = msg('error', 'context overflow', 'e1', 3);
+    expect(planContextOverflowRollover([reported, failure])).toEqual({ action: 'stop', reason: 'no-user' });
+    expect(planContextOverflowRollover([msg('user', 'local question', 'u1', 1), reported, failure], null, true))
+      .toMatchObject({ action: 'rebuild', sourceUserClientId: 'u1' });
+  });
+
   it('does not treat a later error card as side effects', () => {
     const plan = planContextOverflowRollover([
       msg('user', '继续', 'u1'),
@@ -699,6 +707,19 @@ describe('createContextOverflowRollover', () => {
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source, botRole, contextTokens });
     await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(false);
     expect(deps.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds before the next companion input when Claude Code returns no assistant summary', async () => {
+    const deps = makeDeps([
+      msg('user', 'save the game', 'u1'),
+      msg('assistant', 'Game saved', 'a1'),
+      msg('error', { message: 'Error during compaction: no assistant message in summarization response' }, 'e1'),
+    ], 'claude-code');
+    deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical' });
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s1')).resolves.toBe(true);
+    expect(deps.commitRebuild).toHaveBeenCalledOnce();
+    expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('Game saved');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
   it.each([

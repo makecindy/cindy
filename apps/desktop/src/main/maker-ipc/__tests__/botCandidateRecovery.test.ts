@@ -6,7 +6,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
-  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
+  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isConnectionUnreachableError, isModelGroupConnectionOutOfCredit,
   isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
@@ -29,7 +29,7 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -1192,6 +1192,27 @@ describe('model group failure handling', () => {
     }]);
   });
 
+  it('releases only the final route evaluation after two ACP retries', async () => {
+    const h = groupHarness();
+    const quota = { reason: 'acp-usage-limit', message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };
+    const transient = { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Internal error: OpenCode Go is active. Switch to an OpenCode Go model to keep going.' };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    const first = await h.fail(quota);
+    for (const attempt of [1, 2]) {
+      expect(await h.fail(transient, true)).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt } });
+    }
+    expect(h.finalize).not.toHaveBeenCalled();
+    const modelGroupRecoveryStop = {
+      stop: 'candidates-exhausted', candidates: [{ modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }],
+    };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted', modelGroupRecoveryStop });
+    const last = await h.fail(transient, true);
+    expect(h.finalize).toHaveBeenCalledExactlyOnceWith('s', 4, { surfaceBanner: true, modelGroupRecoveryStop });
+    expect(first?.recovery).toMatchObject({ failureReason: 'limited', accountUnavailable: false });
+    expect(last?.recovery).toMatchObject({ failureReason: 'retryLimit', accountUnavailable: false });
+    expect(h.resume).toHaveBeenCalledTimes(3);
+  });
+
   it('records budget exhaustion before trying another model-group candidate', async () => {
     const h = groupHarness();
     const quota = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
@@ -1202,6 +1223,7 @@ describe('model group failure handling', () => {
     }
     expect(await h.fail(quota)).toBeNull();
     expect(h.fallback).toHaveBeenCalledTimes(budget);
+    expect(recoveryStopForError(quota)).toEqual({ stop: 'recovery-budget-exhausted', budget: 'episode' });
     expect(h.log.debug).toHaveBeenCalledWith('interrupted-turn auto-resume not granted',
       expect.objectContaining({ stop: 'recovery-budget-exhausted', budget: 'episode' }));
   });
@@ -1877,6 +1899,23 @@ it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', '
     const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
     expect(modelGroupFailureScope(failure)).toBe('model');
     expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);
+
+it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed', 'quota exceeded'])(
+  'does not cool down or switch a provider for an MCP setup failure (%s)',
+  (label) => {
+    const diagnostic = `ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "${label}" could not initialize or sync tools, so this task did not start. Check this connection in Settings → Tools → External tools, then retry.`;
+    for (const reason of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED', 'agent-start-failed']) {
+      const failure = { reason, message: `${reason}: ${diagnostic}` };
+      expect(isConnectionUnreachableError(failure)).toBe(false);
+      expect(isModelGroupConnectionOutOfCredit(failure)).toBe(false);
+      expect(isBotCandidateUnavailable(failure)).toBe(false);
+      expect(modelGroupFailureScope(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure, 'connection')).toBeNull();
+      expect(modelGroupSwitchCause(failure, null)).toBe('failed');
+    }
   },
 );
 

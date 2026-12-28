@@ -4284,24 +4284,65 @@ describe('anthropic-compat-proxy request body limit(超限回可读 413,不斩�
 });
 
 describe('anthropic-compat-proxy 客户端中断传播', () => {
+  it('客户端在上游响应前取消时记录零字节和空的末块时间', async () => {
+    const controller = new AbortController();
+    let sawClose!: () => void;
+    const upstreamClosed = new Promise<void>((resolve) => { sawClose = resolve; });
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.once('close', sawClose);
+      controller.abort();
+    });
+    upstreamClose = upstream.close;
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      logger: {
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
+    });
+
+    await expect(fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    await upstreamClosed;
+    expect(disconnects).toEqual([expect.objectContaining({
+      bytes: 0, lastChunkBytes: 0, lastChunkAt: null, elapsedMs: expect.any(Number),
+    })]);
+  });
+
   it('客户端在流式响应中途断开时,同步掐掉上游请求(费用泄漏止血)', async () => {
     let sawAbort!: () => void;
     const upstreamAborted = new Promise<void>((r) => { sawAbort = r; });
     const errorLogs: string[] = [];
+    const disconnects: Array<Record<string, unknown> | undefined> = [];
+    const first = 'event: message_start\ndata: {"text":"示例"}\n\n';
+    const second = ':';
+    let sendSecond!: () => void;
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write('event: message_start\ndata: {}\n\n');
+      sendSecond = () => res.write(second);
+      res.write(first);
       res.on('close', () => sawAbort());
     });
     upstreamClose = upstream.close;
     proxy = await createAnthropicCompatProxy({
       upstream: upstream.url,
       transformRequest: [],
-      logger: { error: (msg) => { errorLogs.push(msg); } },
+      logger: {
+        error: (msg) => { errorLogs.push(msg); },
+        info: (msg, ctx) => {
+          if (msg.includes('client disconnected')) disconnects.push(ctx);
+        },
+      },
     });
 
     const controller = new AbortController();
-    const res = await fetch(`${proxy.url}/v1/messages`, {
+    const res = await fetch(`${proxy.url}/v1/messages?source=private`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model: 'test-model' }),
@@ -4309,10 +4350,30 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     });
     expect(res.status).toBe(200);
     const reader = (res.body as ReadableStream<Uint8Array>).getReader();
-    await reader.read();
+    let readBytes = 0;
+    while (readBytes < Buffer.byteLength(first)) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      readBytes += value.byteLength;
+    }
+    expect(readBytes).toBe(Buffer.byteLength(first));
+    const beforeSecond = Date.now();
+    sendSecond();
+    expect((await reader.read()).value?.byteLength).toBe(Buffer.byteLength(second));
     controller.abort();
     await upstreamAborted;
     expect(errorLogs.filter((m) => m.includes('upstream response stream error'))).toHaveLength(0);
+    expect(disconnects).toEqual([{
+      reqId: expect.anything(),
+      method: 'POST',
+      path: '/v1/messages',
+      bytes: Buffer.byteLength(first + second),
+      lastChunkBytes: Buffer.byteLength(second),
+      lastChunkAt: expect.any(Number),
+      elapsedMs: expect.any(Number),
+    }]);
+    expect(disconnects[0]?.lastChunkAt).toBeGreaterThanOrEqual(beforeSecond);
+    expect(disconnects[0]?.elapsedMs).toBeGreaterThanOrEqual(0);
   });
 
   it.each([
@@ -5113,6 +5174,10 @@ describe('streaming response validity gate (#2242)', () => {
     { name: 'HTML containing an SSE line', body: '<html>\ndata: fake\n</html>', headers: {} },
     { name: 'explicit HTML MIME with SSE bytes', body: SSE_BODY, headers: { 'content-type': 'text/html' } },
     { name: 'comment-only body without MIME', body: ': keepalive\n\n', headers: {} },
+    { name: 'metadata without data', body: 'retry: 3000\n\nid: 42\n\n', headers: {} },
+    { name: 'invalid retry before data', body: 'retry: later\ndata: {}\n\n', headers: {} },
+    { name: 'an ID containing a null byte', body: 'id: a\0b\ndata: {}\n\n', headers: {} },
+    { name: 'an ID before unfinished data', body: 'id: 42\ndata: {}\n', headers: {} },
     { name: 'truncated data field', body: 'data: upstream timeout', headers: {} },
     { name: 'data line without event boundary', body: 'data: upstream timeout\n', headers: {} },
     { name: 'event-only block', body: 'event: response.created\n\n', headers: {} },
@@ -5131,8 +5196,12 @@ describe('streaming response validity gate (#2242)', () => {
     expect(transformResponse).not.toHaveBeenCalled();
   });
 
-  it.each(['\n', '\r\n'])('infers a complete data event across chunk boundaries (%j)', async (newline) => {
-    const body = `: keepalive${newline}${newline}event: response.created${newline}data: {}${newline}${newline}`;
+  it.each([
+    { name: 'LF', body: ': keepalive\n\nevent: response.created\ndata: {}\n\n' },
+    { name: 'CRLF', body: ': keepalive\r\n\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+    { name: 'leading ID', body: 'id: 42\ndata: {}\n\n' },
+    { name: 'retry block', body: 'retry: 3000\r\n\r\n: ping\r\nevent: response.created\r\ndata: {}\r\n\r\n' },
+  ])('infers a complete data event across chunk boundaries ($name)', async ({ body }) => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(200);
       const chunks = [...Buffer.from(body)];

@@ -95,6 +95,11 @@
       "followAppHint": "Aplica-se a todo o app com este amigo. Seguindo o papel de parede do app: {{name}}.",
       "companionHint": "Aplica-se a todo o app com este amigo. Escolha Seguir o app para restaurar o papel de parede do app."
     },
+    "workerReports": {
+      "title": "Relatórios dos Workers",
+      "preview": "Prévia",
+      "oneLine": "Uma linha"
+    },
     "userBubble": {
       "title": "Cor do balão das minhas mensagens",
       "presets": "Cor",
@@ -690,7 +695,9 @@
     "cameraNeeded": "O Cindy precisa da câmera para escanear",
     "grantCamera": "Permitir câmera",
     "openSettings": "Abrir Ajustes",
-    "wrongCode": "Este não é um código de entrada do Cindy"
+    "wrongCode": "Este não é um código de entrada do Cindy",
+    "switchMessage": "Se você continuar, este celular mudará para a conta conectada naquele computador. Cancele se não foi você que iniciou isso no seu próprio computador.",
+    "switchDevice": "Nome do computador no link (não verificado): {{name}}"
   },
   "voice": {
     "sectionTitle": "Voz",

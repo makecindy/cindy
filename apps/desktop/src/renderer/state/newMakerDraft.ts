@@ -14,7 +14,7 @@ import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFr
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
 import { sanitizeAgentDeviceId } from '../../shared/agentDeviceId';
 import { isSharedPermissionMode, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
-import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
+import { withPluginEngineConfig, type PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { useSyncExternalStore } from 'react';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
@@ -194,6 +194,7 @@ function syncPluginEnginePermission(
     modelId: pluginEngine.modelId,
     ...(permissionMode && isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
     ...(pluginEngine.effort ? { effort: pluginEngine.effort } : {}),
+    ...(pluginEngine.fastMode ? { fastMode: pluginEngine.fastMode } : {}),
   };
 }
 
@@ -576,8 +577,8 @@ function sanitize(raw: unknown): NewMakerDraft {
 
 function sanitizePluginEngine(value: unknown): NewMakerDraft['pluginEngine'] {
   if (!value || typeof value !== 'object') return null;
-  const { providerId, modelId, permissionMode, effort, deviceId } = value as {
-    providerId?: unknown; modelId?: unknown; permissionMode?: unknown; effort?: unknown; deviceId?: unknown;
+  const { providerId, modelId, permissionMode, effort, fastMode, deviceId } = value as {
+    providerId?: unknown; modelId?: unknown; permissionMode?: unknown; effort?: unknown; fastMode?: unknown; deviceId?: unknown;
   };
   if (deviceId !== undefined && (
     typeof deviceId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(deviceId)
@@ -593,6 +594,7 @@ function sanitizePluginEngine(value: unknown): NewMakerDraft['pluginEngine'] {
     modelId,
     ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
     ...(isPluginEngineEffort(effort) ? { effort } : {}),
+    ...(fastMode === true || fastMode === 'ultrafast' ? { fastMode } : {}),
   };
 }
 
@@ -1046,6 +1048,7 @@ export function setNewMakerDraftOwner(ownerId: string | null): void {
   if (activeDataOwnerId === normalized) return;
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = normalized;
   unpersistedProviderDeletions.clear();
   currentDraft = loadFromStorage();
@@ -1347,7 +1350,7 @@ function rebaseFromSingleStoredSnapshot(): boolean {
 }
 
 export function updatePluginEngineEffortIfCurrent(
-  selection: Pick<PluginEngineSelection, 'providerId' | 'deviceId' | 'modelId' | 'effort'>,
+  selection: Pick<PluginEngineSelection, 'providerId' | 'deviceId' | 'modelId' | 'effort' | 'fastMode'>,
   expectedRouting?: PluginEngineEffortExpectedRouting,
 ): boolean {
   const rebased = rebaseFromSingleStoredSnapshot();
@@ -1368,13 +1371,9 @@ export function updatePluginEngineEffortIfCurrent(
     if (rebased) emit();
     return false;
   }
-  const effort = selection.effort ?? previous!.effort;
   currentDraft = {
     ...currentDraft,
-    pluginEngine: {
-      ...previous!,
-      ...(effort ? { effort } : {}),
-    },
+    pluginEngine: withPluginEngineConfig(previous!, selection),
   };
   scheduleWrite({
     preserveStoredWorktreePreference: false,
@@ -1511,7 +1510,7 @@ export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | 
       providerId: draft.pluginEngine.providerId,
       model: draft.pluginEngine.modelId,
       effort: draft.pluginEngine.effort ?? '',
-      fastMode: false,
+      fastMode: draft.pluginEngine.fastMode ?? false,
       ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
       ...(localModelGroup ? { modelGroup: localModelGroup } : {}),
     };
@@ -1632,7 +1631,6 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
     ?? normalizeLocalBuiltinVendor(persistedDraftVendor(activeDataOwnerId, base.vendor));
   let next: NewMakerDraft;
   if (route.harness === 'acp') {
-    if (route.fastMode) return false;
     if (route.effort && !isPluginEngineEffort(route.effort)) return false;
     const permissionMode = base.permissionMode ?? base.pluginEngine?.permissionMode ?? getDraftPermissionPreference(base);
     const pluginEngine = sanitizePluginEngine({
@@ -1641,6 +1639,7 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
       modelId: route.model.trim(),
       ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
       ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+      fastMode: route.fastMode,
     });
     if (!pluginEngine) return false;
     next = {
@@ -1734,11 +1733,22 @@ export function applyAppDefaultModelSelection(selection: AppDefaultModelSelectio
 }
 
 let pendingLocalPluginEngineNavigation = false;
+let skipNextDraftMoveOnStorageKeyChange = false;
 
 export function consumePendingLocalPluginEngineNavigation(): boolean {
   if (!pendingLocalPluginEngineNavigation) return false;
   pendingLocalPluginEngineNavigation = false;
   return true;
+}
+
+export function consumeSkipDraftMoveOnStorageKeyChange(): boolean {
+  if (!skipNextDraftMoveOnStorageKeyChange) return false;
+  skipNextDraftMoveOnStorageKeyChange = false;
+  return true;
+}
+
+export function clearSkipDraftMoveOnStorageKeyChange(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
 }
 
 export function applyRemoteDraftModelGroupPreference(
@@ -1839,6 +1849,7 @@ export function applyRemoteDraftPluginEnginePreference(
     providerId: string;
     modelId: string;
     effort?: string;
+    fastMode?: boolean | 'ultrafast';
     deviceId?: string;
   } | null,
 ): boolean {
@@ -1870,6 +1881,7 @@ export function applyRemoteDraftPluginEnginePreference(
     : sameEngineModel
       ? previous?.effort
       : undefined;
+  const fastMode = selection.fastMode ?? (sameEngineModel ? previous?.fastMode : undefined);
   const permissionMode = currentDraft.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(currentDraft);
   const nextPluginEngine: PluginEngineSelection = {
     providerId,
@@ -1877,6 +1889,7 @@ export function applyRemoteDraftPluginEnginePreference(
     ...(deviceId ? { deviceId } : {}),
     ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
     ...(effort ? { effort } : {}),
+    ...(fastMode ? { fastMode } : {}),
   };
   const isLocalTaskDraft = !currentDraft.deviceLinkDeviceId && !currentDraft.remoteHostId;
   const alreadyActive =
@@ -1922,6 +1935,7 @@ export function applyPluginEngineDraftRoute(route: {
   providerId: string;
   modelId: string;
   effort?: string;
+  fastMode?: boolean | 'ultrafast';
 }): boolean {
   if (!pluginEngineKeyFromProviderId(route.providerId) || !route.modelId.trim()) return false;
   rebaseStoredDefaultTuplePreference();
@@ -1929,6 +1943,7 @@ export function applyPluginEngineDraftRoute(route: {
   const previous = current.pluginEngine;
   const effort = isPluginEngineEffort(route.effort) ? route.effort : previous?.effort;
   const permissionMode = current.permissionMode ?? previous?.permissionMode ?? getDraftPermissionPreference(current);
+  if (current.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     ...(current.vendor === 'orca' ? { vendor: 'cc' } : {}),
     pluginEngine: {
@@ -1936,6 +1951,7 @@ export function applyPluginEngineDraftRoute(route: {
       modelId: route.modelId,
       ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
       ...(effort ? { effort } : {}),
+      ...(route.fastMode ? { fastMode: route.fastMode } : {}),
     },
     pluginModel: null,
     modelGroup: null,
@@ -1953,6 +1969,7 @@ export function applyLocalBuiltinDraftRoute(
 ): void {
   rebaseStoredDefaultTuplePreference();
   resetRemoteDraftEngineFollow();
+  if (currentDraft.deviceLinkDeviceId) skipNextDraftMoveOnStorageKeyChange = true;
   patchDraft({
     pluginEngine: null,
     pluginModel: null,
@@ -2264,6 +2281,7 @@ export function setFastModeForModel(modelId: string, enabled: boolean | 'ultrafa
 }
 
 export function clearDraft(): void {
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   scheduleWrite({
     preserveStoredWorktreePreference: false,
@@ -2308,6 +2326,8 @@ export function getPersistedVendorModel(vendor: MakerVendor): string {
 export function __resetForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
+  pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   currentDraft = makeDefault();
   activeDataOwnerId = null;
   if (typeof window !== 'undefined') {
@@ -2324,6 +2344,7 @@ export function __reloadForTest(): void {
   unpersistedProviderDeletions.clear();
   resetRemoteDraftEngineFollow();
   pendingLocalPluginEngineNavigation = false;
+  skipNextDraftMoveOnStorageKeyChange = false;
   activeDataOwnerId = null;
   preferenceSyncFallback = null;
   listeners.clear();
