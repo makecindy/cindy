@@ -955,3 +955,77 @@ it('does not overwrite personal-upstream on abandon when another update already 
     await h.clean();
   }
 }, 60_000);
+
+it('preserves an intentional deletion of a v2-added file in a legacy applied-but-uncommitted checkout through v2 and v3 syncs', async () => {
+  const h = await fixture(false);
+  try {
+    await writeFile(path.join(h.remote, 'upstream-keep.txt'), 'keep from v2\n');
+    await writeFile(path.join(h.remote, 'upstream-deleted.txt'), 'remove in personal\n');
+    await h.commit(h.remote, 'official v2 with two added files');
+    const v2 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+
+    await h.git(['fetch', '--no-tags', h.remote, v2], h.source);
+    await h.git(['branch', '--force', 'main', v2], h.source);
+    await writeFile(path.join(h.source, 'upstream.txt'), 'upstream fix\n');
+    await writeFile(path.join(h.source, 'upstream-keep.txt'), 'keep from v2\n');
+    await h.git(['update-ref', PERSONAL_UPSTREAM_REF, v2], h.source);
+
+    const syncedV2 = await prepareUpstreamMerge(
+      h.userData,
+      { ...h.state, id: randomUUID(), upstreamCommit: v2 },
+      h.git,
+      async () => {},
+    );
+    expect(syncedV2.status).toBe('merged');
+    expect(await readFile(path.join(h.source, 'upstream.txt'), 'utf8')).toBe('upstream fix\n');
+    expect(await readFile(path.join(h.source, 'upstream-keep.txt'), 'utf8')).toBe('keep from v2\n');
+    expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('local feature\n');
+    await expect(stat(path.join(h.source, 'upstream-deleted.txt'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await cleanupMergedCandidate(h.userData, syncedV2, h.git)).toBe(true);
+
+    await writeFile(path.join(h.remote, 'upstream-v3.txt'), 'new in v3\n');
+    await h.commit(h.remote, 'official v3');
+    const v3 = (await h.git(['rev-parse', 'HEAD'], h.remote)).trim();
+
+    const syncedV3 = await prepareUpstreamMerge(
+      h.userData,
+      { ...h.state, id: randomUUID(), upstreamCommit: v3 },
+      h.git,
+      async () => {},
+    );
+    expect(syncedV3.status).toBe('merged');
+    expect(await readFile(path.join(h.source, 'upstream-keep.txt'), 'utf8')).toBe('keep from v2\n');
+    expect(await readFile(path.join(h.source, 'upstream-v3.txt'), 'utf8')).toBe('new in v3\n');
+    expect(await readFile(path.join(h.source, 'feature.txt'), 'utf8')).toBe('local feature\n');
+    await expect(stat(path.join(h.source, 'upstream-deleted.txt'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await cleanupMergedCandidate(h.userData, syncedV3, h.git)).toBe(true);
+  } finally {
+    await h.clean();
+  }
+}, 60_000);
+
+it('rejects an ambiguous checkout where official files diverged without matching personal-upstream', async () => {
+  const h = await fixture(false);
+  try {
+    await h.git(['fetch', '--no-tags', h.remote, h.state.upstreamCommit], h.source);
+    await h.git(['update-ref', PERSONAL_UPSTREAM_REF, h.state.upstreamCommit], h.source);
+    await writeFile(path.join(h.source, 'upstream.txt'), 'custom divergent content\n');
+
+    await expect(commitPersonalFiles(h.git, h.source)).rejects.toMatchObject({
+      code: 'baselineChanged',
+    });
+    expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(h.baselineCommit);
+    expect((await h.git(['rev-parse', PERSONAL_UPSTREAM_REF], h.source)).trim()).toBe(
+      h.state.upstreamCommit,
+    );
+    expect(await readFile(path.join(h.source, 'upstream.txt'), 'utf8')).toBe(
+      'custom divergent content\n',
+    );
+  } finally {
+    await h.clean();
+  }
+}, 60_000);

@@ -144,19 +144,21 @@ async function diffTreeEntries(
   return entries;
 }
 
-async function workingTreeReflectsRecordedUpstream(
+type RecordedUpstreamClassification = 'adopt' | 'rewind' | 'ambiguous';
+
+async function classifyRecordedUpstreamWorkingTree(
   git: ContentGit,
   source: string,
   base: string,
   recorded: string,
   head: string,
   diskTree: string,
-): Promise<boolean> {
+): Promise<RecordedUpstreamClassification> {
   const baseTree = (await git(['rev-parse', base + '^{tree}'], source)).trim();
   const recordedTree = (await git(['rev-parse', recorded + '^{tree}'], source)).trim();
   const headTree = (await git(['rev-parse', head + '^{tree}'], source)).trim();
-  if (![baseTree, recordedTree, headTree].every((value) => HASH.test(value))) return false;
-  if (baseTree === recordedTree || diskTree === headTree) return false;
+  if (![baseTree, recordedTree, headTree].every((value) => HASH.test(value))) return 'ambiguous';
+  if (baseTree === recordedTree || diskTree === headTree) return 'rewind';
   const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-history-diff-'));
   try {
     const official = await diffTreeEntries(
@@ -180,23 +182,23 @@ async function workingTreeReflectsRecordedUpstream(
       diskTree,
       path.join(temporary, 'working.diff'),
     );
-    if (!official || !personal || !working || official.size === 0) return false;
+    if (!official || !personal || !working || official.size === 0) return 'ambiguous';
     let matchedOfficial = 0;
+    let divergedOfficial = 0;
     for (const [filePath, officialChange] of official) {
       const headChange = personal.get(filePath);
       const diskChange = working.get(filePath);
       const headEntry = headChange ? headChange.after : officialChange.before;
       const diskEntry = diskChange ? diskChange.after : headEntry;
-      if (!headChange) {
-        if (diskEntry === officialChange.before) return false;
-        if (diskEntry === officialChange.after) matchedOfficial += 1;
-      } else if (diskEntry === officialChange.after) {
+      if (diskEntry === officialChange.after && headEntry !== officialChange.after) {
         matchedOfficial += 1;
-      } else if (!diskChange || diskEntry === officialChange.before) {
-        return false;
+      } else if (diskEntry !== headEntry) {
+        divergedOfficial += 1;
       }
     }
-    return matchedOfficial > 0;
+    if (matchedOfficial > 0) return 'adopt';
+    if (divergedOfficial === 0) return 'rewind';
+    return 'ambiguous';
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
@@ -233,26 +235,30 @@ export async function commitPersonalFiles(
         })
       ).trim();
       const diskTree = options.adoptRecordedUpstream ? '' : await snapshotContent(git, source);
-      const shouldAdopt =
-        options.adoptRecordedUpstream === true ||
-        (HASH.test(mergeBase) &&
-          (await workingTreeReflectsRecordedUpstream(
-            git,
-            source,
-            mergeBase,
-            recorded,
-            head,
-            diskTree,
-          )));
-      if (shouldAdopt) {
+      const classification: RecordedUpstreamClassification =
+        options.adoptRecordedUpstream === true
+          ? 'adopt'
+          : HASH.test(mergeBase)
+            ? await classifyRecordedUpstreamWorkingTree(
+                git,
+                source,
+                mergeBase,
+                recorded,
+                head,
+                diskTree,
+              )
+            : 'ambiguous';
+      if (classification === 'adopt') {
         const saved = await backupLocalHistory(git, source);
         if (saved.head !== head || (!options.adoptRecordedUpstream && saved.tree !== diskTree))
           throw historyError('baselineChanged');
         await git(['reset', '--mixed', recorded], source);
         if ((await snapshotContent(git, source)) !== saved.tree)
           throw historyError('baselineChanged');
-      } else if (HASH.test(mergeBase)) {
+      } else if (classification === 'rewind') {
         await git(['update-ref', PERSONAL_UPSTREAM_REF, mergeBase, recorded], source);
+      } else {
+        throw historyError('baselineChanged');
       }
     }
   }
