@@ -133,6 +133,38 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('rejects encoded virtual paths before an absolute alias round trip', async () => {
+    const home = path.join(root, 'alice');
+    const workingDir = path.join(home, 'project');
+    const mirrorRoot = path.join(home, 'Library', 'Application Support', 'CindyGlobal', 'remote-agent', 'workspaces', 'task', 'fs');
+    fs.mkdirSync(workingDir, { recursive: true });
+    const workspace = new ExecutorWorkspace({ workingDir, aliases: [{ from: path.join(mirrorRoot, 'home'), to: home }] });
+    workspace.setVirtualRoot(mirrorRoot);
+    const executor = new RemoteExecutor({ workspace, gate: new ExecutorGate(workspace, 'full'), rgPath: 'unused' });
+    const encodedPath = path.join(
+      home,
+      'Library',
+      'Application%20Support',
+      'CindyGlobal',
+      'remote-agent',
+      'workspaces',
+      'task',
+      'fs',
+      'workspace',
+      'p',
+      'p',
+      'new.txt',
+    );
+    try {
+      expect(() => workspace.resolve(encodedPath)).toThrow(/URL-encode/);
+      const write = await executor.callTool('Write', { file_path: encodedPath, content: 'must not write' });
+      expect(write.isError).toBe(true);
+      expect(fs.existsSync(encodedPath)).toBe(false);
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('rejects unmapped Windows absolute paths without writing into the project', async () => {
     const { workingDir, executor } = setup();
     const mappedWorkspace = new ExecutorWorkspace({

@@ -1884,13 +1884,6 @@ export class ExecutorWorkspace {
     if (local !== null) {
       return path.resolve(this.mapAlias(baseDir), local);
     }
-    if (path.isAbsolute(expanded) && !this.isInsideVirtualRoot(normalized)) {
-      const projected = this.toAgentPath(normalized);
-      const canonical = projected === normalized ? null : this.localPathFromAgent(projected);
-      if (canonical !== null && samePhysicalPath(expanded, canonical)) {
-        return path.resolve(this.mapAlias(baseDir), canonical);
-      }
-    }
     if (/%[0-9A-Fa-f]{2}/.test(expanded)) {
       const decodedRaw = decodePercentSequences(expanded);
       const decoded = normalizeAgentInputPath(decodedRaw);
@@ -1905,6 +1898,17 @@ export class ExecutorWorkspace {
         throw new ExecutorPathError(
           `Path appears to URL-encode the remote workspace path (for example %20 instead of a space). Use the literal workspace path: ${this.toAgentPath(this.workingDir)}`,
         );
+      }
+    }
+    if (path.isAbsolute(expanded) && !this.isInsideVirtualRoot(normalized)) {
+      const projected = this.toAgentPath(normalized);
+      const canonical = projected === normalized ? null : this.localPathFromAgent(projected);
+      if (
+        canonical !== null
+        && path.resolve(expanded) !== path.resolve(canonical)
+        && samePhysicalPath(expanded, canonical)
+      ) {
+        return path.resolve(this.mapAlias(baseDir), canonical);
       }
     }
     if (this.isInsideVirtualRoot(normalized) || this.isInsideVirtualRoot(expanded)) {
