@@ -19,6 +19,7 @@ const RECENT_CAPACITY: Duration = Duration::from_secs(30);
 
 struct ReportWindow {
     since: Instant,
+    updated: Instant,
     first_sequence: u32,
     latest_sequence: u32,
     lost: i32,
@@ -168,6 +169,7 @@ impl VideoBitrate {
         let lost = ((report.total_lost << 8) as i32) >> 8;
         let fresh = ReportWindow {
             since: now,
+            updated: now,
             first_sequence: sequence,
             latest_sequence: sequence,
             lost,
@@ -209,28 +211,57 @@ impl VideoBitrate {
             return;
         }
         self.pending_delay = None;
-        let elapsed = now.duration_since(window.since);
+        let gap = now.saturating_duration_since(window.updated);
+        if gap > FEEDBACK_EXPIRY {
+            self.window = Some(fresh);
+            return;
+        }
+        window.updated = now;
+        let elapsed = now.saturating_duration_since(window.since);
         if elapsed < Duration::from_millis(500) {
             return;
         }
         let packets = sequence.wrapping_sub(window.first_sequence);
         let missing = (lost - window.lost).max(0) as u64;
-        self.window = Some(fresh);
-        if elapsed > FEEDBACK_EXPIRY {
-            return;
-        }
         let current = self.target.load(Ordering::Relaxed);
         let recent = self
             .clean_peak
             .filter(|(_, at)| now.duration_since(*at) < RECENT_CAPACITY)
             .map_or(0, |(bps, _)| bps);
         let constrained = current < recent.max(self.initial);
-        let min_packets = if constrained && missing == 0 { 8 } else { 32 };
-        if packets < min_packets {
-            return;
+        let jitter_ms = report.jitter / 90;
+        if packets < 32 {
+            if missing > 0 {
+                if constrained && packets >= 8 && (jitter_ms >= 50 || queued_ms >= 100) {
+                    self.window = Some(fresh);
+                    let keep = if queued_ms >= 200 { 55 } else { 75 };
+                    self.decrease(current / 100 * keep, now);
+                    return;
+                }
+                if elapsed <= FEEDBACK_EXPIRY {
+                    if jitter_ms >= 25 || queued_ms >= 45 {
+                        self.next_probe = self.next_probe.max(now + PROBE_INTERVAL);
+                    }
+                    return;
+                }
+                self.window = Some(fresh);
+                if packets < 8 {
+                    self.next_probe = self.next_probe.max(now + RECOVERY_DELAY);
+                    return;
+                }
+            } else {
+                self.window = Some(fresh);
+                if elapsed > FEEDBACK_EXPIRY || !constrained || packets < 8 {
+                    return;
+                }
+            }
+        } else {
+            self.window = Some(fresh);
+            if elapsed > FEEDBACK_EXPIRY && missing == 0 {
+                return;
+            }
         }
         let loss = missing * 256 / u64::from(packets);
-        let jitter_ms = report.jitter / 90;
         if loss >= 8 || jitter_ms >= 50 || queued_ms >= 100 {
             let keep = if loss >= 20 || queued_ms >= 200 {
                 55
@@ -689,5 +720,53 @@ mod tests {
         assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
         c.observe(&rr(220, 0, 0), start + Duration::from_secs(10), false);
         assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
+    }
+
+    #[test]
+    fn constrained_stream_accumulates_low_packet_loss_before_recovering() {
+        let start = Instant::now();
+        let mut c = controller(start, "auto", 30, 2560);
+        let target = c.target();
+        assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
+        c.on_queue_growth(1_600_000, start);
+        assert_eq!(target.load(Ordering::Relaxed), 1_200_000);
+        c.observe(&rr(100, 0, 0), start + Duration::from_secs(1), false);
+        let mut lost = 0_u32;
+        for i in 1..=8_u32 {
+            if i % 2 == 1 {
+                lost += 1;
+            }
+            c.observe(
+                &rr(100 + i * 12, lost, 0),
+                start + Duration::from_secs(u64::from(i) + 1),
+                false,
+            );
+            assert!(target.load(Ordering::Relaxed) <= 1_200_000);
+        }
+        assert!(target.load(Ordering::Relaxed) < 1_200_000);
+        for j in 1..=6_u32 {
+            c.observe(
+                &rr(196 + j * 12, lost, 0),
+                start + Duration::from_secs(u64::from(j) + 9),
+                false,
+            );
+        }
+        assert_eq!(target.load(Ordering::Relaxed), 4_000_000);
+
+        let mut slow = controller(start, "auto", 30, 2560);
+        slow.on_queue_growth(1_600_000, start);
+        slow.observe(&rr(100, 0, 0), start + Duration::from_secs(1), false);
+        slow.observe(&rr(110, 1, 0), start + Duration::from_secs(3), false);
+        assert_eq!(slow.target().load(Ordering::Relaxed), 1_200_000);
+        slow.observe(&rr(120, 1, 0), start + Duration::from_secs(5), false);
+        assert_eq!(slow.target().load(Ordering::Relaxed), 1_200_000);
+        slow.observe(&rr(130, 2, 0), start + Duration::from_secs(7), false);
+        assert_eq!(slow.target().load(Ordering::Relaxed), 900_000);
+
+        let mut jittered = controller(start, "auto", 30, 2560);
+        jittered.on_queue_growth(1_600_000, start);
+        jittered.observe(&rr(100, 0, 0), start + Duration::from_secs(1), false);
+        jittered.observe(&rr(112, 1, 5400), start + Duration::from_secs(2), false);
+        assert_eq!(jittered.target().load(Ordering::Relaxed), 900_000);
     }
 }
