@@ -1643,8 +1643,16 @@ it("requireDirectStream uploads over Agent-Net direct stream and never downgrade
     path = "relay";
     const viaRelay = await state.upload("device", "file:///cache/small.bin", metadata, undefined, undefined, { requireAgentNetStream: true });
     expect(viaRelay).toMatch(/^cindy-peer-attach:/);
+    for (const event of ["direct transfer connected", "peer attachment uploaded"]) {
+      expect(state.log).toHaveBeenCalledWith("debug", "files", event, expect.objectContaining({
+        path: "relay", requireDirectStream: false,
+      }));
+    }
     path = "direct";
     const ref = await state.upload("device", "file:///cache/direct.bin", metadata, undefined, undefined, { requireDirectStream: true });
+    expect(state.log).toHaveBeenCalledWith("debug", "files", "peer attachment uploaded", expect.objectContaining({
+      path: "direct", requireDirectStream: true,
+    }));
     expect(ref).toMatch(/^cindy-peer-attach:\/\//);
     expect(offers()).toHaveLength(0);
   } finally {

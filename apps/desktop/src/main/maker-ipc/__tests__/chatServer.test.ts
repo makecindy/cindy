@@ -5687,6 +5687,76 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
+  it.each([
+    ['dispatch-return', 'conversation', 'complete'],
+    ['dispatch-throw', 'conversation', 'complete'],
+    ['settle-undispatched', 'conversation', 'complete'],
+    ['settle-undispatched', 'talk', 'fail'],
+  ] as const)('posts READ_ONLY_ENGINE_UNSUPPORTED notice when %s fails in %s', async (mode, kind, action) => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'lane-ro' }));
+    deps.onStepSettled = vi.fn();
+    let capturedClientId = '';
+    if (mode === 'dispatch-return') {
+      deps.dispatch = vi.fn(async () => ({
+        ok: false as const,
+        errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: 'READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine',
+      }));
+    } else if (mode === 'dispatch-throw') {
+      deps.dispatch = vi.fn(async () => {
+        throw new Error('READ_ONLY_ENGINE_UNSUPPORTED: Read-only project access requires a supported local engine');
+      });
+    } else {
+      deps.dispatch = vi.fn(async (input) => {
+        capturedClientId = input.clientId ?? '';
+        await input.onAccepted?.();
+        return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+      });
+    }
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000002';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Read the project', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Read', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+        origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Read the project' }] };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: source };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    if (mode === 'settle-undispatched') {
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+      await settleUndispatchedBotGroupTurn(
+        service,
+        'lane-ro',
+        capturedClientId,
+        'failed',
+        'LAZY_CREATE_FAILED: Read-only project access is not supported by plugin engines',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:READ_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'READ_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([action]);
+  });
+
   it.each(['conversation', 'work'] as const)('explains a chat-only engine refusal and settles %s', async kind => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
     deps.onStepSettled = vi.fn();
@@ -9081,6 +9151,160 @@ describe('Chat Server result delivery and refresh', () => {
           await vi.advanceTimersByTimeAsync(1);
           expect(fixture.sockets).toHaveLength(2);
         } finally { random.mockRestore(); }
+      });
+
+      describe('reconnect pacing', () => {
+        let random: ReturnType<typeof vi.spyOn>;
+        let listState: () => unknown;
+        let rooms: () => unknown;
+        const failed = () => ({ status: 503, body: { error: { code: 'UNAVAILABLE' } } });
+        const synced = () => ({ body: [] });
+        beforeEach(() => {
+          random = vi.spyOn(Math, 'random').mockReturnValue(1);
+          listState = failed;
+          rooms = synced;
+          const base = fixture.handle.getMockImplementation()!;
+          fixture.handle.mockImplementation((route, method, body) => {
+            if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { conversationListStateVersion: 1 } } };
+            if (route.startsWith('/conversation-list-state?')) return listState();
+            if (route.startsWith('/conversations?')) return rooms();
+            return base(route, method, body);
+          });
+        });
+        afterEach(() => { random.mockRestore(); });
+
+        async function acceptSocket() {
+          const socket = fixture.sockets.at(-1)!;
+          let closedAt: number | undefined;
+          socket.on('close', () => { closedAt ??= Date.now(); });
+          Object.defineProperty(socket, 'readyState', { value: 1 });
+          socket.emit('open');
+          socket.emit('message', JSON.stringify({ type: 'ready', heartbeatSeconds: 20 }));
+          await vi.advanceTimersByTimeAsync(0);
+          return { socket, closedAt: () => closedAt };
+        }
+        async function nextSocketDelay(closedAt: number) {
+          const count = fixture.sockets.length;
+          while (fixture.sockets.length === count && Date.now() - closedAt < 60_000) await vi.advanceTimersByTimeAsync(1);
+          expect(fixture.sockets).toHaveLength(count + 1);
+          return Date.now() - closedAt;
+        }
+        async function failSyncs(times: number) {
+          const delays: number[] = [];
+          for (let round = 0; round < times; round += 1) {
+            const { closedAt } = await acceptSocket();
+            expect(closedAt()).toBeDefined();
+            delays.push(await nextSocketDelay(closedAt()!));
+          }
+          return delays;
+        }
+
+        it.each([
+          [0, [250, 500, 1_000, 2_000, 4_000, 7_500, 7_500]],
+          [1, [500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]],
+        ])('keeps backing off when every ready connection fails its list sync (random %s)', async (value, expected) => {
+          random.mockReturnValue(value);
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(await failSyncs(expected.length)).toEqual(expected);
+        });
+
+        it.each([
+          ['drops just before it is stable', 9_999, 4_000],
+          ['has been stable', 10_000, 500],
+        ])('continues or restarts the backoff when a synced connection %s', async (_name, uptime, expected) => {
+          await vi.advanceTimersByTimeAsync(2_000);
+          await failSyncs(3);
+          listState = synced;
+          const { socket, closedAt } = await acceptSocket();
+          await vi.advanceTimersByTimeAsync(uptime);
+          expect(closedAt()).toBeUndefined();
+          socket.emit('close', 1006);
+          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+        });
+
+        it('does not count uptime spent on a list sync that finally fails', async () => {
+          await vi.advanceTimersByTimeAsync(2_000);
+          await failSyncs(3);
+          let fail!: () => void;
+          listState = () => new Promise(resolve => { fail = () => resolve(failed()); });
+          const { closedAt } = await acceptSocket();
+          await vi.advanceTimersByTimeAsync(12_000);
+          expect(closedAt()).toBeUndefined();
+          fail();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(await nextSocketDelay(closedAt()!)).toBe(4_000);
+        });
+
+        it.each([[0, 1_000], [1, 10_000]])('spreads reconnects after a service restart close (random %s)', async (value, expected) => {
+          listState = synced;
+          await vi.advanceTimersByTimeAsync(2_000);
+          const { socket, closedAt } = await acceptSocket();
+          await vi.advanceTimersByTimeAsync(30_000);
+          random.mockReturnValue(value);
+          socket.emit('close', 1012);
+          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+        });
+
+        it.each([[0, 2_000], [1, 10_000]])('never shortens an earned backoff after a service restart close (random %s)', async (value, expected) => {
+          await vi.advanceTimersByTimeAsync(2_000);
+          await failSyncs(3);
+          listState = synced;
+          const { socket, closedAt } = await acceptSocket();
+          random.mockReturnValue(value);
+          socket.emit('close', 1012);
+          expect(await nextSocketDelay(closedAt()!)).toBe(expected);
+        });
+
+        it('restarts the backoff after a long connection whose best-effort room check failed', async () => {
+          listState = synced;
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect((await service.getGroup(roomId)).ok).toBe(true);
+          listState = failed;
+          await failSyncs(3);
+          listState = synced;
+          rooms = failed;
+          fixture.handle.mockClear();
+          const { socket, closedAt } = await acceptSocket();
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(fixture.handle.mock.calls.some(([route]) => route.startsWith('/conversations?'))).toBe(true);
+          expect(closedAt()).toBeUndefined();
+          socket.emit('close', 1006);
+          expect(await nextSocketDelay(closedAt()!)).toBe(500);
+        });
+
+        it('serves a manual refresh and a network change at once during the service restart wait', async () => {
+          withConnectivityWatch();
+          listState = synced;
+          await vi.advanceTimersByTimeAsync(2_000);
+          const { socket } = await acceptSocket();
+          socket.emit('close', 1012);
+          const count = fixture.sockets.length;
+          fixture.handle.mockClear();
+          expect((await service.listGroups()).ok).toBe(true);
+          expect(fixture.handle.mock.calls.some(([route]) => route.startsWith('/conversations?'))).toBe(true);
+          expect(fixture.sockets).toHaveLength(count);
+          connectivityChanged!();
+          expect(fixture.sockets).toHaveLength(count + 1);
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(fixture.sockets).toHaveLength(count + 1);
+        });
+
+        it.each(['signs out', 'switches account'])('drops the pending reconnect when the user %s', async change => {
+          let accountCurrent = true;
+          deps.captureOwnerScope = () => ({}) as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
+          deps.isOwnerScopeCurrent = () => accountCurrent;
+          service.dispose();
+          service = startServer();
+          listState = synced;
+          await vi.advanceTimersByTimeAsync(2_000);
+          const { socket } = await acceptSocket();
+          socket.emit('close', 1012);
+          const count = fixture.sockets.length;
+          if (change === 'signs out') service.dispose();
+          else accountCurrent = false;
+          await vi.advanceTimersByTimeAsync(60_000);
+          expect(fixture.sockets).toHaveLength(count);
+        });
       });
     });
 

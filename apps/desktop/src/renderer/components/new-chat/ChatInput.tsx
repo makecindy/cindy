@@ -35,7 +35,7 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
 import { ComposerFolderTransfers, useComposerFolderTransfers } from './ComposerFolderTransfers';
-import type { PendingFolder } from '@/hooks/useAttachments';
+import type { PendingFolder, UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { FullAccessConfirmContent } from './FullAccessConfirmContent';
 import { useEditor, EditorContent } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -502,6 +502,8 @@ import {
   type SessionFavoriteAnchor,
 } from '@/state/favoriteAnchorMemory';
 import {
+  clearSkipDraftMoveOnStorageKeyChange,
+  consumeSkipDraftMoveOnStorageKeyChange,
   getDraft,
   patchVendorPrefs,
   patchVendorPrefsFromTaskModelSwitch,
@@ -741,6 +743,7 @@ interface ChatInputProps {
     pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
+    captureFilePicker?: UseAttachmentsReturn['captureFilePicker'];
     addClipboardImage: (blob: Blob) => Promise<void>;
     rejections: { id: string; message: string }[];
     dismissRejection: (id: string) => void;
@@ -1466,6 +1469,7 @@ export function ChatInput({
     deviceLinkDeviceId,
   });
   const suggestionFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingFilePicker = useRef<ReturnType<UseAttachmentsReturn['captureFilePicker']> | null>(null);
 
   const syntheticAtAnchorRef = useRef<number | null>(null);
   const syntheticAtRangeEndRef = useRef<number | null>(null);
@@ -3827,6 +3831,9 @@ export function ChatInput({
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
+      if (!hasHydratedRef.current && moveDraftOnStorageKeyChangeRef.current) {
+        clearSkipDraftMoveOnStorageKeyChange();
+      }
       if (storageKey !== undefined) {
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
@@ -3949,6 +3956,7 @@ export function ChatInput({
 
     const movedToNextDraft =
       moveDraftOnStorageKeyChangeRef.current &&
+      !consumeSkipDraftMoveOnStorageKeyChange() &&
       !pendingStopAndSend &&
       !voiceInputBusyRef.current &&
       prevEditorKey !== undefined &&
@@ -9728,10 +9736,13 @@ export function ChatInput({
                     multiple
                     disabled={composerMutationLocked}
                     className="hidden"
+                    onClick={() => { pendingFilePicker.current = attachmentState.captureFilePicker?.() ?? addFiles; }}
                     onChange={(event) => {
+                      const receive = pendingFilePicker.current ?? addFiles;
+                      pendingFilePicker.current = null;
                       const files = Array.from(event.currentTarget.files ?? []);
                       event.currentTarget.value = '';
-                      if (files.length > 0) void addFiles(files);
+                      if (files.length > 0) void receive(files);
                     }}
                   />
                 )}

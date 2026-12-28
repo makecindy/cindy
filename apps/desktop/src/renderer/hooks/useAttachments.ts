@@ -108,6 +108,8 @@ export interface UseAttachmentsReturn {
   pendingImages?: readonly PendingImage[];
   hasAttachments: boolean;
   addFiles: (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void>;
+  captureFilePicker: () => (files: readonly File[]) => Promise<void>;
+  settleFilePickerDraft: (draftKey: string, sessionId: string) => void;
   getAttachmentsCount: () => number;
   addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
@@ -586,8 +588,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
 
   const readAddedFiles = useCallback(
     async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void) => {
-      const attachmentCountAtStart = attachmentsRef.current.length;
-      setRejections([]);
+      const current = isAttachmentOperationScopeCurrent(operationScope);
+      const attachmentCountAtStart = current ? attachmentsRef.current.length
+        : operationScope.storageKey ? getComposerDraft(operationScope.storageKey)?.attachments.length ?? 0 : 0;
+      if (current) setRejections([]);
       type RawFile = { name: string; path: string; size: number; file: File };
       const rawFiles: RawFile[] = [];
       const earlyErrors: { name: string; reason: string }[] = [];
@@ -1022,14 +1026,39 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     [getAttachmentDestination, registerPendingFile, isAttachmentOperationScopeCurrent, pushScopedRejections, settleUserAddedAttachments, t],
   );
 
-  const addFiles = useCallback(async (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => {
-    const scope = attachmentOperationScopeRef.current;
+  const addFilesToScope = useCallback(async (
+    scope: AttachmentOperationScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void,
+  ) => {
     if (!isAttachmentDraftScopeActive(scope)) return;
     await withAttachmentDestination(scope, scope.storageKey, async tracked => {
-      try { await readAddedFiles(tracked, fileList, options?.onBeforeCommit); }
+      try { await readAddedFiles(tracked, fileList, onBeforeCommit); }
       finally { finishImages(tracked); }
     });
   }, [finishImages, readAddedFiles]);
+
+  const addFiles = useCallback<UseAttachmentsReturn['addFiles']>(
+    (files, options) => addFilesToScope(attachmentOperationScopeRef.current, files, options?.onBeforeCommit),
+    [addFilesToScope],
+  );
+
+  const openPickerRef = useRef<{ scope: AttachmentOperationScope } | null>(null);
+  const captureFilePicker = useCallback(() => {
+    const picker = { scope: attachmentOperationScopeRef.current };
+    openPickerRef.current = picker;
+    return (files: readonly File[]) => {
+      if (openPickerRef.current === picker) openPickerRef.current = null;
+      const live = attachmentOperationScopeRef.current;
+      return addFilesToScope(isSameAttachmentDraftScope(live, picker.scope) ? live : picker.scope, files);
+    };
+  }, [addFilesToScope]);
+
+  const settleFilePickerDraft = useCallback((draftKey: string, sessionId: string) => {
+    const picker = openPickerRef.current;
+    if (picker?.scope.storageKey !== draftKey || !isAttachmentDraftScopeActive(picker.scope)) return;
+    picker.scope = {
+      ...picker.scope, sessionId, storageKey: sessionId, discardToken: captureDraftDiscardToken(sessionId),
+    };
+  }, []);
 
   const getAttachmentsCount = useCallback(() => attachmentsRef.current.length, []);
 
@@ -1112,6 +1141,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     pendingImages: pendingImages.length ? pendingImages : undefined,
     hasAttachments: attachments.length > 0,
     addFiles,
+    captureFilePicker,
+    settleFilePickerDraft,
     getAttachmentsCount,
     addClipboardImage,
     rejections,

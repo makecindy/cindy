@@ -65,7 +65,7 @@ import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
 import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
-import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
+import { CHAT_BACKGROUND_SEND_BUDGET_MS, useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
 import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
@@ -1032,6 +1032,46 @@ it('does not retry a background chat send after its window closes', async () => 
     expect(posts().length).toBeGreaterThan(1);
   } finally {
     h.backgroundBudgetMs = 25_000;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('keeps a group message receipt that arrives after the background window closed', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  const operations: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path !== `/v1/conversations/${id}/messages` || (options as any)?.method !== 'POST') return original(path, options);
+    const operationId = (options as any).body.operationId;
+    operations.push(operationId);
+    if (operationId === 'late-receipt') {
+      if (operations.length > 1) throw Object.assign(new Error('Rejected'), { status: 422 });
+      await held;
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    for (const clientId of ['late-receipt', 'next-message']) await enqueueChatMessage(mobileDurableOutbox, account, id,
+      { clientId, text: clientId, mentions: { all: false, botIds: [] } }, 0);
+    await render(Bridge);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(operations).toEqual(['late-receipt']);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHAT_BACKGROUND_SEND_BUDGET_MS + 1); });
+    await act(async () => release());
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(operations).toEqual(['late-receipt', 'next-message']);
+    expect(mobileDurableOutbox.getSnapshot().some(row => row.state === 'failed')).toBe(false);
+  } finally {
+    release();
     h.appState = 'active';
     await act(async () => h.foreground.forEach(fn => fn('active')));
   }
@@ -2078,6 +2118,47 @@ it('does not retry a rate-limited POST when a later room settles during delivery
   expect(store.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: true });
   await runner.send(false);
   expect(attempts).toBe(2);
+});
+
+it.each([false, true])('cancels a queued chat image during upload persistence without posting or restoring it (unmount: %s)', async unmount => {
+  showChat = true;
+  await render();
+  const account = getMobileAuthOwner().accountKey;
+  const clientId = 'cancel-image';
+  const file = { name: 'photo.jpg', mimeType: 'image/jpeg', size: 42 };
+  await act(async () => {
+    await enqueueChatMessage(mobileDurableOutbox, account, id, {
+      clientId, text: '', mentions: { all: false, botIds: [] },
+    }, 0, undefined, undefined, {
+      item: buildOutboxItem({ clientId, sessionId: id, text: '', permissionModeAtSend: 'default', readyAttachments: [],
+        claimedUploads: [{ localId: 'picked', failed: false, kind: 'image', name: file.name }] }),
+      uploads: [{ ...file, slot: 0, fileName: 'slot-0.jpg', kind: 'image' }],
+    });
+  });
+  expect(chat.pending?.[0]).toMatchObject({ state: 'queued', enqueueStarted: false });
+  const { default: storage } = await import('@react-native-async-storage/async-storage');
+  let cancellation: Promise<unknown> | undefined;
+  vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+    if (JSON.parse(value).item?.attachmentSlots[0]) {
+      cancellation = chat.pendingAction!(clientId, 'cancel').catch(error => error);
+      if (unmount) { root!.unmount(); root = undefined; }
+    }
+    h.disk.set(key, value);
+  });
+  const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+  const runner = createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true,
+    canRun: () => true, accessLost: forgetChatMessages,
+    upload: async () => ({ ...file, id: self, ext: '.jpg', category: 'image', path: '' }) });
+  await act(async () => {
+    await runner.send(false);
+    expect(cancellation).toBeDefined();
+    expect.soft(await cancellation).toBeUndefined();
+    await mobileDurableOutbox.activate('');
+    await mobileDurableOutbox.activate(account);
+    await runner.send(true);
+  });
+  expect.soft(h.auth.apiFetch.mock.calls.filter(([path, options]) => path.endsWith('/messages') && options?.method === 'POST')).toHaveLength(0);
+  expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
 });
 
 it.each([400, 403])('can cancel a definitely refused %s send after reload and unblock the next message', async status => {
