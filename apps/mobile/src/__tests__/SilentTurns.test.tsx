@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   reduceMotion: false as boolean | null,
   heightMotions: [] as number[],
+  openingHeights: [] as number[],
   startHeights: [] as number[],
   screenHeight: 800,
   attention: null as { status: 'needs-action' | 'error'; label: string } | null,
@@ -22,6 +23,7 @@ vi.mock('react-native', () => ({
   }, children),
   ActivityIndicator: () => null,
   StyleSheet: { create: (styles: unknown) => styles },
+  Easing: { ease: (t: number) => t * t, inOut: (curve: (t: number) => number) => (t: number) => t < 0.5 ? curve(t * 2) / 2 : 1 - curve((1 - t) * 2) / 2 },
   Animated: {
     View: ({ children, onLayout, style }: any) => {
       useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
@@ -30,6 +32,7 @@ vi.mock('react-native', () => ({
     Value: class {
       constructor(public current: number) {}
       setValue(value: number) { this.current = value; }
+      stopAnimation(read: (value: number) => void) { read(this.current); }
       interpolate() { return '0deg'; }
     },
     timing: (value: any, options: any) => ({
@@ -56,6 +59,16 @@ vi.mock('@/session/CompanionTaskLinks', () => ({
   useStartedTasksAttention: () => h.attention,
   TaskAttentionDot: ({ status }: any) => el('i', { 'data-status': status }),
 }));
+vi.mock('@/session/disclosureOpening', async importOriginal => {
+  const { animateDisclosureOpening } = await importOriginal<typeof import('@/session/disclosureOpening')>();
+  return { animateDisclosureOpening: (height: any, toValue: number, onOpened: () => void) => {
+    h.heightMotions.push(toValue);
+    h.startHeights.push(height.current);
+    const setValue = height.setValue.bind(height);
+    height.setValue = (value: number) => { h.openingHeights.push(value); setValue(value); };
+    return animateDisclosureOpening(height, toValue, onOpened);
+  } };
+});
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn(), deleteItemAsync: vi.fn() }));
 
 import { __test_internals as memory } from '@/session/expandedBlockMemory';
@@ -72,6 +85,7 @@ const gate = { isEntering: (turnId: string) => entering.has(turnId), settle };
 const inspect = vi.fn();
 
 beforeEach(() => {
+  vi.useFakeTimers();
   memory.reset();
   entering.clear();
   settle.mockClear();
@@ -79,12 +93,13 @@ beforeEach(() => {
   h.reduceMotion = false;
   h.heightMotions = [];
   h.startHeights = [];
+  h.openingHeights = [];
   h.screenHeight = 800;
   h.attention = null;
   node = document.createElement('div');
   root = createRoot(node);
 });
-afterEach(async () => { await act(async () => root.unmount()); });
+afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
 
 const fold = (turnIds: string[], preview = 'Filed'): MobileSilentTurnsItem => ({
   type: 'silent_turns', key: `silent-turns-${turnIds[0]}`, preview,
@@ -97,7 +112,10 @@ const show = (item: MobileSilentTurnsItem, revealKey: string | null = null, foll
   }))));
 const header = () => node.querySelector('button')!;
 const shown = () => [...node.querySelectorAll('[data-key]')].map(child => child.getAttribute('data-key'));
-const press = () => act(async () => header().click());
+const tap = () => act(async () => header().click());
+const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const stall = (ms: number) => { vi.setSystemTime(Date.now() + ms); };
+const press = async () => { await tap(); await pass(1000); };
 const partsOf = (...turnIds: string[]) => turnIds.flatMap(id => [`${id}-letter`, `${id}-work`, `${id}-reply`]);
 
 describe('the folded row', () => {
@@ -136,7 +154,7 @@ describe('the folded row', () => {
   it('moves only what fits on the screen and leaves taller content at its full height', async () => {
     h.screenHeight = 200;
     await show(fold(['one', 'two']));
-    await act(async () => header().click());
+    await press();
     expect(h.heightMotions.at(-1)).toBe(200);
     expect(node.querySelectorAll('[data-body-height]')[1]!.getAttribute('data-body-height')).toBe('auto');
     await act(async () => header().click());
@@ -154,6 +172,35 @@ describe('the folded row', () => {
     await act(async () => header().click());
     expect(followOpening).toHaveBeenCalledTimes(1);
     expect(shown).not.toHaveBeenCalled();
+  });
+
+  it('keeps opening step by step when the phone is busy, instead of skipping to the end', async () => {
+    await show(fold(['one', 'two']));
+    await tap();
+    stall(170);
+    await pass(20);
+    await pass(60);
+    stall(170);
+    await pass(400);
+    const steps = h.openingHeights.map((height, index) => height - (h.openingHeights[index - 1] ?? 0));
+    expect(h.openingHeights.at(-1)).toBe(300);
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...steps)).toBeLessThan(300 * 0.2);
+  });
+
+  it('turns around from the height it has reached when tapped again on the way open', async () => {
+    await show(fold(['one', 'two']));
+    await tap();
+    await pass(100);
+    const reached = h.openingHeights.at(-1)!;
+    expect(reached).toBeGreaterThan(0);
+    expect(reached).toBeLessThan(300);
+    await tap();
+    expect([h.startHeights.at(-1), h.heightMotions.at(-1)]).toEqual([reached, 0]);
+    const drawn = h.openingHeights.length;
+    await pass(1000);
+    expect(h.openingHeights).toHaveLength(drawn);
+    expect(shown()).toEqual([]);
   });
 
   it('leaves out the separator when there is no closing text', async () => {

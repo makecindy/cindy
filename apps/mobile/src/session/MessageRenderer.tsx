@@ -2850,14 +2850,14 @@ export function MessageRenderer(incomingProps: {
     scrollToOffsetProgrammatically(Math.max(0, scrollMetricsRef.current.offsetY + delta), true);
   }, [scrollToOffsetProgrammatically]);
   const followDisclosureOpening = useCallback((header: ViewInstance | null) => {
-    const startedAt = Date.now();
+    let showingSince = Infinity;
     let edges: Omit<Parameters<typeof disclosureOpeningShift>[0], 'shownHeight'> | null = null;
     let offsetY = 0;
     let shownHeight = 0;
     let shifted = 0;
     let generation = programmaticScrollGenerationRef.current;
     const follow = () => {
-      if (!edges || generation !== programmaticScrollGenerationRef.current || !historyActiveRef.current || isUserControllingScroll() || Date.now() - startedAt > DISCLOSURE_OPENING_FOLLOW_MS) return;
+      if (!edges || generation !== programmaticScrollGenerationRef.current || !historyActiveRef.current || isUserControllingScroll() || Date.now() - showingSince > DISCLOSURE_OPENING_FOLLOW_MS) return;
       const shift = disclosureOpeningShift({ ...edges, shownHeight });
       if (shift - shifted < 1) return;
       shifted = shift;
@@ -2876,6 +2876,7 @@ export function MessageRenderer(incomingProps: {
     });
     return (next: number) => {
       shownHeight = next;
+      if (next > 0) showingSince = Math.min(showingSince, Date.now());
       follow();
     };
   }, [isUserControllingScroll, scrollToOffsetProgrammatically]);

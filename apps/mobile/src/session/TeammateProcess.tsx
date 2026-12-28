@@ -7,6 +7,7 @@ import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { spacing, typeScale, lineHeight, listDisclosureMotion, iconSize } from '@/theme/tokens';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { animateDisclosureOpening } from './disclosureOpening';
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
 
@@ -68,7 +69,8 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
   const height = useRef(new Animated.Value(0)).current;
   const [uncovered, setUncovered] = useState(0);
   const atRest = useRef(true);
-  const furthest = travel === undefined ? contentHeight : Math.min(contentHeight, travel);
+  const bounded = travel !== undefined;
+  const furthest = bounded ? Math.min(contentHeight, travel) : contentHeight;
   const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
   if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant });
   const onClosedRef = useRef(onClosed);
@@ -83,6 +85,8 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
     if (open && contentHeight === 0) return;
     if (atRest.current && !open) height.setValue(furthest);
     atRest.current = false;
+    const settled = () => setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
+    if (open && bounded && reduceMotion === false) return animateDisclosureOpening(height, furthest, settled);
     const animation = Animated.timing(height, { toValue: open ? furthest : 0,
       duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
     animation.start(({ finished }) => {
@@ -92,19 +96,19 @@ export function ProcessDisclosureBody({ open, revision = open, instant = false, 
         setUncovered(0);
         onClosedRef.current?.();
       }
-      setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
+      settled();
     });
     return () => animation.stop();
-  }, [revision, open, contentHeight, furthest, height, reduceMotion, disclosure.moving]);
+  }, [revision, open, contentHeight, bounded, furthest, height, reduceMotion, disclosure.moving]);
   if (!open && !mounted) return null;
   return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
     onLayout={event => {
       const visible = event.nativeEvent.layout.height;
-      if (travel !== undefined) setUncovered(visible);
+      if (bounded) setUncovered(visible);
       onVisibleHeight?.(visible);
     }}
     accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
-    <View style={travel !== undefined && open && disclosure.moving ? { height: uncovered, overflow: 'hidden' } : undefined}>
+    <View style={bounded && open && disclosure.moving ? { height: uncovered, overflow: 'hidden' } : undefined}>
     <View style={disclosure.moving ? styles.measuredBody : undefined} onLayout={event => {
       const next = event.nativeEvent.layout.height;
       if (open && !disclosure.moving) height.setValue(next);

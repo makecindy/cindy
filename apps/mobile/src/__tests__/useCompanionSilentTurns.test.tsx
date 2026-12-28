@@ -38,6 +38,7 @@ function Probe(props: Input) {
   return null;
 }
 let revealed: boolean;
+let chats = 0;
 const render = (patch: Partial<Input>) => {
   input = { ...input, ...patch };
   act(() => root.render(<Probe {...input} />));
@@ -51,7 +52,7 @@ beforeEach(() => {
   memory.reset();
   revealed = true;
   root = createRoot(document.createElement('div'));
-  input = { items: [], hiddenTurnStarts: NO_STARTS, enabled: true, scope: 'companion', onScreen: true, detached: false,
+  input = { items: [], hiddenTurnStarts: NO_STARTS, enabled: true, scope: `companion-${chats += 1}`, onScreen: true, detached: false,
     accountGeneration: 1, deviceId: 'mac' };
 });
 afterEach(() => {
@@ -175,6 +176,40 @@ it('folds a turn at once when the topics arrive before the list is uncovered', (
   revealed = true;
   render({});
   expect(folded()).toEqual([['person']]);
+});
+
+describe('a new page that takes over a list which is already uncovered', () => {
+  const reopen = (patch: Partial<Input> = {}) => {
+    act(() => root.unmount());
+    root = createRoot(document.createElement('div'));
+    render(patch);
+  };
+
+  it('starts with the topics the last page knew, so their turns stay folded', () => {
+    render({ items: topicHandoff(), onScreen: false });
+    act(() => result.noteTopics(TOPICS));
+    reopen({ onScreen: true });
+    expect(folded()).toEqual([['person']]);
+    act(() => result.noteTopics(new Map(TOPICS)));
+    expect(folded()).toEqual([['person']]);
+  });
+
+  it('shows the turn in full as soon as the list says the topic is gone, and on every later visit', () => {
+    render({ items: topicHandoff(), onScreen: false });
+    act(() => result.noteTopics(TOPICS));
+    reopen({ onScreen: true });
+    act(() => result.noteTopics(undefined));
+    expect(folded()).toEqual([]);
+    reopen();
+    expect(folded()).toEqual([]);
+  });
+
+  it('never borrows the topics of another chat', () => {
+    render({ items: topicHandoff(), onScreen: false });
+    act(() => result.noteTopics(TOPICS));
+    reopen({ scope: `${input.scope}-of-another-account`, onScreen: true });
+    expect(folded()).toEqual([]);
+  });
 });
 
 it('leaves a turn alone when the cover is already gone by the time the topics arrive', () => {
