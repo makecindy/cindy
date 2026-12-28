@@ -169,6 +169,7 @@ describe('prepareShareMessageClone', () => {
       'https://example.com/a%22%3Cb%3E.png?x=1&y=2',
     );
     expect(clone?.querySelector('img.bad')?.hasAttribute('src')).toBe(false);
+    expect((clone?.querySelector('img.bad') as HTMLElement | null)?.style.display).toBe('none');
     expect(clone?.querySelector('iframe')?.hasAttribute('src')).toBe(false);
   });
 
@@ -194,6 +195,7 @@ describe('prepareShareMessageClone', () => {
       'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E',
     );
     expect(clone?.querySelector('img.html')?.hasAttribute('src')).toBe(false);
+    expect((clone?.querySelector('img.html') as HTMLElement | null)?.style.display).toBe('none');
   });
 });
 

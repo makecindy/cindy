@@ -6,7 +6,108 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Tip } from '@/components/ui/tooltip';
 import { domToPngBlob, resolveExportBackground } from '@/lib/rasterizeToImage';
+import {
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
+  SHARE_PENDING_IMAGE_ATTR,
+  buildShareStageMotionFreeze,
+  revealPendingImages,
+  stripCloneAnchors,
+  stripInteractiveElements,
+} from '@/lib/shareConversationImage';
 import { useCopyAsImage } from './useCopyAsImage';
+
+const PENDING_OR_DEFERRED_IMAGE_SELECTOR =
+  `img[${SHARE_PENDING_IMAGE_ATTR}], img[${SHARE_DEFERRED_IMAGE_SRC_ATTR}]`;
+const CLONE_IMAGE_LOAD_TIMEOUT_MS = 10_000;
+
+async function waitForCloneImage(img: HTMLImageElement): Promise<void> {
+  if (!img.getAttribute('src')) return;
+  let timer: number | undefined;
+  const withTimeout = (pending: Promise<void>) =>
+    Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = window.setTimeout(resolve, CLONE_IMAGE_LOAD_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    });
+
+  if (typeof img.decode === 'function') {
+    await withTimeout(img.decode().catch(() => undefined));
+    return;
+  }
+  if (img.complete) return;
+  await withTimeout(
+    new Promise<void>((resolve) => {
+      const done = () => {
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+        resolve();
+      };
+      img.addEventListener('load', done, { once: true });
+      img.addEventListener('error', done, { once: true });
+      if (img.complete) done();
+    }),
+  );
+}
+
+async function rasterizeCopyBlock(node: HTMLElement): Promise<Blob> {
+  const background = resolveExportBackground(node);
+  if (!node.querySelector(PENDING_OR_DEFERRED_IMAGE_SELECTOR)) {
+    return domToPngBlob(node, { background });
+  }
+
+  const host = document.createElement('div');
+  host.setAttribute('data-share-export-host', '');
+  host.setAttribute('aria-hidden', 'true');
+  host.style.position = 'fixed';
+  host.style.left = '-99999px';
+  host.style.top = '0';
+  host.style.zIndex = '-1';
+  host.style.pointerEvents = 'none';
+  host.appendChild(buildShareStageMotionFreeze());
+
+  const stage = document.createElement('div');
+  stage.setAttribute('data-share-export', '');
+  if (node.closest('.msg-markdown')) {
+    stage.className = 'msg-markdown';
+  }
+  const computed = window.getComputedStyle(node);
+  if (computed.color) stage.style.color = computed.color;
+  if (computed.fontFamily) stage.style.fontFamily = computed.fontFamily;
+  if (computed.fontSize) stage.style.fontSize = computed.fontSize;
+  if (computed.lineHeight) stage.style.lineHeight = computed.lineHeight;
+  if (computed.letterSpacing) stage.style.letterSpacing = computed.letterSpacing;
+  if (computed.direction) stage.style.direction = computed.direction;
+  const liveWidth = Math.max(node.clientWidth, node.scrollWidth);
+  if (liveWidth > 0) {
+    stage.style.width = `${liveWidth}px`;
+  }
+
+  const clone = node.cloneNode(true) as HTMLElement;
+  stripInteractiveElements(clone);
+  revealPendingImages(clone);
+  stripCloneAnchors(clone);
+  for (const img of clone.querySelectorAll('img')) {
+    if (img.getAttribute('src')) img.setAttribute('loading', 'eager');
+  }
+  stage.appendChild(clone);
+  host.appendChild(stage);
+
+  try {
+    document.body.appendChild(host);
+    await Promise.all(Array.from(clone.querySelectorAll('img')).map(waitForCloneImage));
+    if (clone.scrollWidth > clone.clientWidth) {
+      clone.style.overflowX = 'visible';
+      clone.style.width = 'max-content';
+      clone.style.maxWidth = 'none';
+    }
+    return await domToPngBlob(clone, { background });
+  } finally {
+    host.remove();
+  }
+}
 
 interface CopyAsImageBlockProps {
   children: ReactNode;
@@ -57,9 +158,7 @@ export function CopyAsImageBlock({
     useCopyAsImage(async () => {
       const node = contentRef.current;
       if (!node) throw new Error('content not mounted');
-      const blob = await domToPngBlob(node, {
-        background: resolveExportBackground(node),
-      });
+      const blob = await rasterizeCopyBlock(node);
       return { blob, plainText: extractPlainText?.(node) };
     });
 

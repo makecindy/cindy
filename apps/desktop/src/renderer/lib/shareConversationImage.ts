@@ -126,16 +126,24 @@ function sanitizeDeferredImageSrc(value: string): string | null {
 }
 
 export function revealPendingImages(root: HTMLElement): void {
-  root.querySelectorAll<HTMLImageElement>(`img[${SHARE_PENDING_IMAGE_ATTR}]`).forEach((el) => {
-    el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
-    el.style.removeProperty('display');
-    const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-    if (deferredSrc) {
-      el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
-      const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
-      if (safeSrc) el.setAttribute('src', safeSrc);
-    }
-  });
+  root
+    .querySelectorAll<HTMLImageElement>(
+      `img[${SHARE_PENDING_IMAGE_ATTR}], img[${SHARE_DEFERRED_IMAGE_SRC_ATTR}]`,
+    )
+    .forEach((el) => {
+      el.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
+      const deferredSrc = el.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+      if (deferredSrc !== null) {
+        el.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+        const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+        if (!safeSrc) return;
+        el.setAttribute('src', safeSrc);
+      }
+      if (el.getAttribute('src')) {
+        el.style.removeProperty('display');
+        el.setAttribute('loading', 'eager');
+      }
+    });
 }
 
 export function stripCloneAnchors(root: HTMLElement): void {
