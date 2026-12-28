@@ -10,6 +10,7 @@ import { buildRegistry, type Catalog, type CatalogModel, type Provider } from '@
 import type { Session } from '@cindy/maker-core';
 import { LOCAL_DATA_OWNER_ID, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -116,7 +117,8 @@ async function setupFixture(t: TestContext, opts: {
   process.env.CINDY_HOST_APP_DATA_DIR = profile;
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, mode: 'local', ownerId: OWNER });
-  const ownerDir = ownerScopedUserDataPath(profile);
+  const ownerDir = ownerScopedUserDataPath();
+  assert.equal(ownerDir, ownerScopedPath(profile, OWNER));
   await fs.mkdir(ownerDir, { recursive: true });
   cleanup.after(() => {
     configureHostOwner({ userDataDir: profile, ownerId: null });
