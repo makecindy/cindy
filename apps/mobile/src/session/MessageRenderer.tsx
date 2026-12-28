@@ -609,6 +609,7 @@ const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
 const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
 const SILENT_TURN_RELEASE_DELAY_MS = 80;
+const SILENT_TURN_FOLD_RENDER_MS = 100;
 const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 export const MessageHeavyContentVisibilityContext = createContext(true);
@@ -4430,7 +4431,7 @@ export function MessageRenderer(incomingProps: {
         useNativeDriver: true,
       });
       initialRevealAnimationRef.current = revealAnimation;
-      setSilentTurnsRevealedAtRef.current?.(Date.now() + MOBILE_INITIAL_REVEAL_MAX_MS);
+      setSilentTurnsRevealedAtRef.current?.(Date.now() + MOBILE_INITIAL_REVEAL_MAX_MS - SILENT_TURN_FOLD_RENDER_MS);
       revealAnimation.start(() => {
         if (initialRevealAnimationRef.current === revealAnimation) {
           initialRevealAnimationRef.current = null;

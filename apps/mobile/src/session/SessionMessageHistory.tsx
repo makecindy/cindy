@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
+import { useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
 import { useCompanionThreads, type CompanionThreads } from './CompanionThreads';
 import { MessageRenderer } from './MessageRenderer';
 import { useMessageHistoryActive } from './messageHistoryActivity';
@@ -57,7 +57,7 @@ export function SessionMessageHistory({ companionThreadOptions, onCompanionTopic
   const store = storeRef.current;
   const companionThreads = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const topics = companionThreadOptions.enabled ? companionThreads?.threads : undefined;
-  useEffect(() => { if (active) onCompanionTopics?.(topics); }, [active, topics, onCompanionTopics]);
+  useLayoutEffect(() => { if (active) onCompanionTopics?.(topics); }, [active, topics, onCompanionTopics]);
   return (
     <>
       {companionThreadOptions.enabled ? (
