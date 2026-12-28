@@ -457,7 +457,9 @@ export async function runModelGroupBeforeSend(
       const keepsPluginEngine = evaluationCurrent.agentKind === 'acp'
         && evaluationCurrent.providerId === switchDecision.target.providerId
         && (evaluationCurrent.agentDeviceId ?? null) === (switchDecision.target.agentDeviceId ?? null);
-      const nextFastMode = switchDecision.target.agentKind === 'acp' && !keepsPluginEngine
+      const leavesPluginSpeed = !keepsPluginEngine
+        && (evaluationCurrent.agentKind === 'acp' || switchDecision.target.agentKind === 'acp');
+      const nextFastMode = leavesPluginSpeed
         ? selectedFastMode ?? false
         : (selectedFastMode ?? fallbackFastMode);
 

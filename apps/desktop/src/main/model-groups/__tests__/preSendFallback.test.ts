@@ -93,9 +93,9 @@ describe('smart routing pre-send fallback', () => {
     });
     expect(getSessionRuntimeControlSnapshot(id).visitedRoutes).toContain(modelGroupCandidateKey(pi));
 
-    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const performCrossSwitch = vi.fn(async (_params: object) => ({ switched: true }));
     const ports: Parameters<typeof runModelGroupBeforeSend>[0] = {
-      readSession: async () => ({ ...agy, source: 'bot' }),
+      readSession: async () => ({ ...agy, source: 'bot', fastMode: true }),
       evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
         readBinding: () => bindingsState.binding,
         config: () => config,
@@ -116,6 +116,7 @@ describe('smart routing pre-send fallback', () => {
     startSessionRuntimeFallbackTurn(id);
     await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
     expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
+    expect(performCrossSwitch.mock.calls[0]).not.toHaveProperty('0.fastMode', true);
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {

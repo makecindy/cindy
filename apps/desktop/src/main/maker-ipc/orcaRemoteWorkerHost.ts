@@ -213,7 +213,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         effort: route.effort,
         ...(route.agentKind === 'acp'
           ? { fastMode: undefined, carriedFastMode: request.fastMode ?? request.carriedFastMode ?? route.fastMode }
-          : { fastMode: request.fastMode ?? request.carriedFastMode ?? route.fastMode ?? false }),
+          : { fastMode: request.fastMode ?? route.fastMode ?? false }),
         agentDeviceId: route.agentDeviceId,
       };
     }

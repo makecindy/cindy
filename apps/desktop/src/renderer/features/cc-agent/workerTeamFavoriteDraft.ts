@@ -60,7 +60,7 @@ export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: 
   const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
   const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
-  const fast = pluginEngine ? pluginEngine.fastMode : values.fast;
+  const fast = pluginEngine ? !values.modelGroup && pluginEngine.fastMode : values.fast;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined

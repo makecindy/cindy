@@ -3,6 +3,7 @@ import {
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   acpProviderIdForHarness,
+  acpStartCapabilitiesOf,
   isTerminalTurnEvent,
   type AcpAgentDeps,
   type AgentDeps,
@@ -295,6 +296,8 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             handle = await target.startSession(options);
           } catch (error) {
             untrack();
+            const capabilities = acpStartCapabilitiesOf(error);
+            if (capabilities) observeModels?.(capabilities);
             throw error;
           } finally {
             opening = false;

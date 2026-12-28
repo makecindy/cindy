@@ -49,7 +49,6 @@ import {
   AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
-  AcpSpeedUnavailableError,
   type AcpBriefingWithFootprint,
   type AcpClientInfo,
   type AcpContextSnapshot,
@@ -752,9 +751,6 @@ export class AcpAgent extends BaseAgent {
         : error;
       if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
         this.acpDeps.observeResumeSupport?.(harnessKey, false);
-      }
-      if (!hostProviderId && cause instanceof AcpSpeedUnavailableError && cause.startCapabilities) {
-        this.acpDeps.onSessionCapabilities?.(harnessKey, cause.startCapabilities);
       }
       throw error;
     }

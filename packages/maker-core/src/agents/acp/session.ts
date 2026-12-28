@@ -467,6 +467,15 @@ export class AcpSpeedUnavailableError extends Error {
   }
 }
 
+export function acpStartCapabilitiesOf(error: unknown): Capabilities | undefined {
+  const seen = new Set<unknown>();
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = (cause as { cause?: unknown }).cause) {
+    seen.add(cause);
+    if (cause instanceof AcpSpeedUnavailableError) return cause.startCapabilities;
+  }
+  return undefined;
+}
+
 export class AcpModelCatalogUnavailableError extends Error {
   constructor(readonly requestedModel: string, readonly cause?: unknown) {
     super(

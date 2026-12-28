@@ -464,7 +464,8 @@ export function resolveSendToSessionPluginEngineConfig(params: {
 
   const offered = listedModel?.efforts ?? [];
   const saved = engine.modelEfforts?.[model];
-  const speeds = engine.models.find((item) => item.id === model)?.speeds;
+  const speeds = pluginEngineHostProviderIdFromProviderId(providerId)
+    ? undefined : engine.models.find((item) => item.id === model)?.speeds;
   if (overrides.fastMode !== undefined && !offersFastMode(speeds, overrides.fastMode)) {
     return {
       ok: false,
