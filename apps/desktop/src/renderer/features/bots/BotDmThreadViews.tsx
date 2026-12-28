@@ -8,6 +8,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { isWindowShown } from '@/hooks/useWindowVisible';
+import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { makerChatStore, mapServerMessages, type ChatMessage } from '@/lib/makerChatStore';
 import { ApiError } from '@/lib/httpClient';
 import { aroundClientId } from '@/lib/messageService';
@@ -141,9 +142,11 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (!panelRef.current?.contains(document.activeElement)) return;
-      if (document.activeElement?.closest('[role="dialog"],[role="menu"]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const focused = document.activeElement;
+      if (!focused || !panelRef.current?.contains(focused)) return;
+      if (isEditableKeyboardTarget(event.target) || isEditableKeyboardTarget(focused)) return;
+      if (focused.closest('[role="dialog"],[role="menu"]')) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);
