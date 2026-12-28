@@ -18417,6 +18417,7 @@
           "allowOnce": "Permitir uma vez",
           "alwaysAllowForSession": "Sempre permitir nesta tarefa",
           "deny": "Negar",
+          "permissionIncomplete": "O conteúdo completo desta ação não aparece aqui. Confira-o e responda no Cindy.",
           "permissionTimeout": "O tempo de espera pela autorização esgotou. A solicitação de permissão foi negada."
         },
         "run": {

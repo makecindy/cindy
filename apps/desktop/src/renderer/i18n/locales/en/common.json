@@ -18212,6 +18212,7 @@
           "allowOnce": "Allow once",
           "alwaysAllowForSession": "Always allow for this session",
           "deny": "Deny",
+          "permissionIncomplete": "The full content of this action isn’t shown here. Review it and respond in Cindy.",
           "permissionTimeout": "Timed out waiting for approval. The permission request was denied."
         },
         "run": {

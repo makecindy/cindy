@@ -18089,6 +18089,7 @@
           "allowOnce": "允許一次",
           "alwaysAllowForSession": "本任務總是允許",
           "deny": "拒絕",
+          "permissionIncomplete": "這裡沒有完整顯示這次操作的內容，請在 Cindy 中查看完整內容並處理。",
           "permissionTimeout": "等待授權逾時，已拒絕該權限請求"
         },
         "run": {

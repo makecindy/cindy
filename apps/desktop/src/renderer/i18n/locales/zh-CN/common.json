@@ -18089,6 +18089,7 @@
           "allowOnce": "允许一次",
           "alwaysAllowForSession": "本任务总是允许",
           "deny": "拒绝",
+          "permissionIncomplete": "这里没有完整显示这次操作的内容，请在 Cindy 中查看完整内容并处理。",
           "permissionTimeout": "等待授权超时，已拒绝该权限请求"
         },
         "run": {

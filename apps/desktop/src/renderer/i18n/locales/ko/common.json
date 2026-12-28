@@ -18089,6 +18089,7 @@
           "allowOnce": "한 번 허용",
           "alwaysAllowForSession": "이 작업에서 항상 허용",
           "deny": "거부",
+          "permissionIncomplete": "이 작업의 전체 내용이 여기에 표시되지 않았습니다. Cindy에서 전체 내용을 확인하고 처리해 주세요.",
           "permissionTimeout": "승인 대기 시간이 초과되어 이 권한 요청을 거부했습니다"
         },
         "run": {

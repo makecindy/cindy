@@ -18089,6 +18089,7 @@
           "allowOnce": "一度だけ許可",
           "alwaysAllowForSession": "このタスクで常に許可",
           "deny": "拒否",
+          "permissionIncomplete": "この操作の内容はここにすべて表示されていません。Cindy で全文を確認して対応してください。",
           "permissionTimeout": "承認待ちがタイムアウトしたため、この権限リクエストを拒否しました"
         },
         "run": {
