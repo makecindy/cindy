@@ -1,5 +1,7 @@
 import { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from '@/lib/toast';
+import { createLogger } from '@/lib/logger';
 import { storedCustomProviderId, type CustomProviderConfig } from '@cindy/model-providers';
 
 import { Button } from '@/components/ui/button';
@@ -21,6 +23,23 @@ type Auth = ReturnType<typeof useCloudAuthorization>;
 type Phase = Extract<ManagementResult, { kind: 'operation' }>['phase'];
 type Agent = 'claude-code' | 'codex' | 'pi';
 const AGENTS: Agent[] = ['claude-code', 'codex', 'pi'];
+const log = createLogger('CloudProviderSetup');
+const SETUP_RESULT_FAILURE_CODES = new Set(['INVALID_RECEIPT', 'UNAVAILABLE', 'CLOUD_SETTINGS_UNAVAILABLE']);
+const setupResultFailureCode = (error: unknown) =>
+  error instanceof Error && SETUP_RESULT_FAILURE_CODES.has(error.message)
+    ? error.message
+    : 'UNKNOWN';
+let lastSetupResultLogAt = -Infinity;
+const logSetupResultFailure = (error: unknown) => {
+  const now = Date.now();
+  if (now >= lastSetupResultLogAt && now - lastSetupResultLogAt < 60_000) return;
+  lastSetupResultLogAt = now;
+  log.warn('provider setup read failed', {
+    operation: 'setup-result',
+    stage: 'read',
+    code: setupResultFailureCode(error),
+  });
+};
 
 const hasHeaders = (headers: unknown) =>
   !!headers && typeof headers === 'object' && Object.keys(headers).length > 0;
@@ -66,12 +85,16 @@ function splitProbe<T extends { apiKey?: string | null; headers?: Record<string,
 
 export function useCloudProviderSetup({
   supported,
+  scopeKey,
   send,
   auth,
+  onUnknown,
 }: {
   supported: boolean;
+  scopeKey?: string;
   send: (request: CloudProviderWrite) => Promise<CloudProviderSettingsWriteReceipt>;
   auth: Auth;
+  onUnknown?: () => void;
 }): {
   source: ProviderSetupSource | null;
   nativeLogin(
@@ -83,6 +106,11 @@ export function useCloudProviderSetup({
   sendRef.current = send;
   const authRef = useRef(auth);
   authRef.current = auth;
+  const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const onUnknownRef = useRef(onUnknown);
+  onUnknownRef.current = onUnknown;
   const used = useRef(new Set<string>());
   const value = async <T,>(request: CloudProviderWrite): Promise<T> =>
     (await sendRef.current(request)).value as T;
@@ -135,10 +163,19 @@ export function useCloudProviderSetup({
           { confirmed: true, settled: resolve },
         ),
     );
+    if (phase === 'unknown') {
+      onUnknownRef.current?.();
+      throw new Error('SETUP_UNKNOWN');
+    }
     if (phase !== 'succeeded') throw new Error(`SETUP_${phase.toUpperCase()}`);
     const result = await value<{ status: string; value?: unknown }>({
       op: 'setup-result',
       stageId,
+    }).catch((error) => {
+      logSetupResultFailure(error);
+      onUnknownRef.current?.();
+      toast.warning(tRef.current('settings.ghosts.remote.unknown'));
+      throw new Error('SETUP_UNKNOWN');
     });
     if (result.status !== 'done') throw new Error('SETUP_FAILED');
     return result.value;
@@ -248,6 +285,7 @@ export function useCloudProviderSetup({
     source: supported
       ? {
           ...methods,
+          ...(scopeKey ? { scopeKey } : {}),
           loginPrompt:
             auth.operationItem === CLOUD_PROVIDER_SETUP_ITEM ? (
               <CloudLoginPrompt auth={auth} />

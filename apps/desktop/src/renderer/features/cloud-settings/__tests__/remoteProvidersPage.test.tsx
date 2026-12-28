@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
@@ -24,7 +24,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
 }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => false) }) }));
+const confirmAnswer = vi.hoisted(() => ({ value: false }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useOptionalConfirmDialog: () => null, useConfirmDialog: () => ({ confirm: vi.fn(async () => confirmAnswer.value) }) }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 
 vi.mock('@/hooks/useProviders', spyModule(['useProviders']));
@@ -310,6 +311,7 @@ beforeEach(() => {
   deviceLinkTargets = [];
   instanceValues = {};
   listAnswer = null;
+  confirmAnswer.value = false;
 });
 
 afterEach(() => {
@@ -614,3 +616,72 @@ describe('remote providers page', () => {
   });
 });
 
+describe('remote providers page disconnect results', () => {
+  const connectedClaude = { ...anthropic, connected: true } as ProviderView;
+  const xai = {
+    id: 'xai', name: 'xAI', source: 'builtin', agents: ['codex'], auth: { method: 'oauth', native: 'xai' },
+    routing: {}, models: { codex: [] }, connected: true,
+  } as unknown as ProviderView;
+  const oauthProvider = {
+    id: 'github-copilot', name: 'GitHub Copilot', source: 'builtin', agents: ['codex'],
+    auth: { method: 'oauth', oauth: {} }, routing: {}, models: { codex: [] }, connected: true,
+  } as unknown as ProviderView;
+  const gemini = {
+    id: 'gemini', name: 'Gemini', source: 'builtin', agents: ['pi'], auth: { method: 'apiKey' },
+    routing: {}, models: { pi: [] }, connected: true,
+  } as unknown as ProviderView;
+  const entries: Array<[string, ProviderView, string, 'header' | 'menu']> = [
+    ['Claude header', connectedClaude, 'settings.connections.claude.toast.logoutFailed', 'header'],
+    ['xAI header', xai, 'settings.connections.xai.toast.logoutFailed', 'header'],
+    ['OAuth provider header', oauthProvider, 'settings.providers.genericOAuth.toast.logoutFailed', 'header'],
+    ['built-in key header', gemini, 'settings.providers.builtinApiKey.toast.disconnectFailed', 'header'],
+    ['custom provider header', custom, 'settings.providers.genericOAuth.toast.logoutFailed', 'header'],
+    ['remove menu item', connectedClaude, 'settings.providers.custom.toast.deleteFailed', 'menu'],
+  ];
+
+  async function disconnectEnding(phase: string, provider: ProviderView, control: 'header' | 'menu') {
+    confirmAnswer.value = true;
+    const ticket = {
+      id: '00000000-0000-4000-8000-000000000009', label: 'disconnect', intent: 'disconnect', expiresAt: 9e15, fields: [],
+    };
+    const items = ['provider', 'builtin-key'].map((kind) => ({
+      id: `${kind}:${provider.id}`, label: provider.name, status: 'connected', group: 'management.providers', actions: [ticket],
+    }));
+    const manage = vi.fn(async (request: { operation: string; operationId?: string }) =>
+      request.operation === 'list'
+        ? { kind: 'page', section: 'providers', items }
+        : { kind: 'operation', operationId: request.operationId, phase });
+    (window as unknown as { electronAPI: unknown }).electronAPI = recordingApi(
+      electronCalls, instance([provider], allOps, ALL_SHARE_ACTIONS));
+    render(
+      <MemoryRouter initialEntries={[`/cloud-settings?connect=${provider.id}`]}>
+        <RemoteProvidersPage client={{ manage } as unknown as CloudSettingsClient} name="Cloud" online active deviceId={DEVICE} />
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('provider-detail-scroll');
+    await settle();
+    if (control === 'menu') {
+      fireEvent.keyDown(await screen.findByRole('button', { name: 'settings.providers.detail.moreActionsAria' }), { key: 'Enter' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.providers.custom.deleteAria' }));
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.button.disconnect' }));
+    }
+    await waitFor(() => expect(manage.mock.calls.some(([request]) => request.operation === 'run')).toBe(true));
+    await settle();
+    await settle();
+  }
+
+  it.each(entries)('%s shows only the unconfirmed notice when the disconnect result is unknown', async (_name, provider, _key, control) => {
+    await disconnectEnding('unknown', provider, control);
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('settings.ghosts.remote.unknown'));
+    await settle();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it.each(entries)('%s still reports a disconnect that failed', async (_name, provider, key, control) => {
+    await disconnectEnding('failed', provider, control);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(key));
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+});

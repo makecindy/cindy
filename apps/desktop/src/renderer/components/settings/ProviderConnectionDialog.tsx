@@ -62,7 +62,8 @@ import {
   piCatalogProviderIdAfterRouteEdit,
   type RuntimeKeys,
 } from '@/lib/customProviders';
-import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
+import { cloudScopedProviderId, isCloudSetupUnknownError, localProviderSetup, useProviderSetupSource } from './providerSetupSource';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { CodexImageGenerationRestartPolicy } from '@/../shared/customProviderUpdate';
 import { uniqueCustomProviderId } from '@/lib/customProviderId';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
@@ -491,6 +492,8 @@ export function ProviderConnectionDialog({
     notifySaved();
   }), [completeGuideConnection, dialog.close, notifySaved]);
   const editing = !!initial;
+  const pendingCreateRef = useRef<{ id: string; owner: ReturnType<typeof getDataOwnerGeneration>; scope?: string } | null>(null);
+  useEffect(() => { pendingCreateRef.current = null; }, [initial, setupSource?.scopeKey]);
   const simpleAdding = !editing && !!onDetected;
   const [manualOpen, setManualOpen] = useState(false);
   const catalogModelsRef = useRef(catalogModels);
@@ -1653,6 +1656,10 @@ export function ProviderConnectionDialog({
       )
         return;
       if (requestId) connectionTestRef.current = null;
+      if (isCloudSetupUnknownError(e)) {
+        setTest((prev) => ({ ...prev, [agent]: IDLE_TEST }));
+        return;
+      }
       const ipc = extractIpcError(e);
       setTest((prev) => ({ ...prev, [agent]: { status: 'fail', code: 'UNKNOWN',
         ...(useSaved ? {} : { modelId: firstModel }) } }));
@@ -1827,6 +1834,7 @@ export function ProviderConnectionDialog({
       )
         return;
       showFetchError();
+      if (isCloudSetupUnknownError(e)) return;
       const ipc = extractIpcError(e);
       toast.error(ipc?.message ?? t('settings.providers.custom.fetch.failed'));
     } finally {
@@ -2187,10 +2195,10 @@ export function ProviderConnectionDialog({
     } else if (authMode === 'none') {
       auth = { method: 'none' };
     }
-    const id =
-      editing && initial
-        ? initial.id
-        : uniqueCustomProviderId(trimmedName, new Set(existingIds ?? []));
+    const saved = pendingCreateRef.current;
+    const reusedId = !editing && saved && isDataOwnerGenerationCurrent(saved.owner) && saved.scope === setupSource?.scopeKey ? saved.id : null;
+    const id = editing && initial ? initial.id : reusedId ?? cloudScopedProviderId(uniqueCustomProviderId(trimmedName, new Set(existingIds ?? [])), setupSource?.scopeKey);
+    const useUpdate = editing || (reusedId !== null && (existingIds ?? []).includes(reusedId));
     const config: CustomProviderConfig = {
       id,
       name: trimmedName,
@@ -2200,29 +2208,23 @@ export function ProviderConnectionDialog({
     savingRef.current = true;
     setSaving(true);
     try {
-      if (editing) {
-        const result = await api.updateCustomProvider(config, keys, { source: 'manual-settings' });
-        if (result?.ok === false) {
-          setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
-          savingRef.current = false;
-          setSaving(false);
-          return;
-        }
-        toast.success(t('settings.providers.custom.toast.updated'));
-      } else {
-        const result = await api.createCustomProvider(config, keys, { source: 'manual-settings' });
-        if (result?.ok === false) {
-          setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
-          savingRef.current = false;
-          setSaving(false);
-          return;
-        }
-        toast.success(t('settings.providers.custom.toast.created'));
+      const result = await (useUpdate ? api.updateCustomProvider : api.createCustomProvider)(config, keys, { source: 'manual-settings' });
+      if (result?.ok === false) {
+        setImageGenerationReloadConfirmation({ config, keys, busyCount: result.busyCount });
+        savingRef.current = false;
+        setSaving(false);
+        return;
       }
+      pendingCreateRef.current = null;
+      toast.success(t(editing ? 'settings.providers.custom.toast.updated' : 'settings.providers.custom.toast.created'));
       onSaved();
     } catch (e) {
-      const ipc = extractIpcError(e);
-      toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+      if (isCloudSetupUnknownError(e)) {
+        if (!editing) pendingCreateRef.current = { id, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+      } else {
+        const ipc = extractIpcError(e);
+        toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+      }
       savingRef.current = false;
       setSaving(false);
     }
@@ -2249,6 +2251,7 @@ export function ProviderConnectionDialog({
     keyHydrationFailed,
     showAdvanced,
     savedBaselineFor,
+    setupSource?.scopeKey,
     t,
   ]);
 
@@ -2263,9 +2266,8 @@ export function ProviderConnectionDialog({
           source: 'manual-settings' as const,
           codexImageGenerationRestartPolicy: policy,
         };
-        const result = editing
-          ? await api.updateCustomProvider(pending.config, pending.keys, options)
-          : await api.createCustomProvider(pending.config, pending.keys, options);
+        const useUpdate = editing || (pendingCreateRef.current?.id === pending.config.id && (existingIds ?? []).includes(pending.config.id));
+        const result = await (useUpdate ? api.updateCustomProvider : api.createCustomProvider)(pending.config, pending.keys, options);
         if (result.ok === false) {
           const next = { ...pending, busyCount: result.busyCount };
           imageGenerationReloadConfirmationRef.current = next;
@@ -2274,6 +2276,7 @@ export function ProviderConnectionDialog({
           setSaving(false);
           return;
         }
+        pendingCreateRef.current = null;
         toast.success(
           t(
             editing
@@ -2283,13 +2286,17 @@ export function ProviderConnectionDialog({
         );
         onSaved();
       } catch (error) {
-        const ipc = extractIpcError(error);
-        toast.error(customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+        if (isCloudSetupUnknownError(error)) {
+          if (!editing) pendingCreateRef.current = { id: pending.config.id, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+        } else {
+          const ipc = extractIpcError(error);
+          toast.error(customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+        }
         savingRef.current = false;
         setSaving(false);
       }
     },
-    [editing, onSaved, t],
+    [editing, existingIds, onSaved, setupSource?.scopeKey, t],
   );
 
   const detectionAuthFailed = !editing && detection?.signature === detectionSignature &&

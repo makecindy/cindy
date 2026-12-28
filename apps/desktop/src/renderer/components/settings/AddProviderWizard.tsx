@@ -23,7 +23,7 @@ import { toast } from '@/lib/toast';
 import { Spinner } from '@/components/ui/spinner';
 import { customProviderPartialSaveMessage, providerViewToCustomProviderConfig, type RuntimeKeys } from '@/lib/customProviders';
 import { GEMINI_API_PRESET_ID, newGeminiConnectionId } from '../../../shared/geminiApiConnection';
-import { localProviderSetup, useProviderSetupSource } from './providerSetupSource';
+import { cloudScopedProviderId, isCloudSetupUnknownError, localProviderSetup, useProviderSetupSource } from './providerSetupSource';
 import { isWizardOAuthChoice, isWizardApiKeyChoice, presetChoiceMeta, builtinChoiceMeta, type ProviderSearchTarget } from './providerSearch';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { configuredPresetAgents } from '../../../shared/piRuntimeInitialization';
@@ -829,6 +829,14 @@ export function AddProviderWizard({
   }, [entry, presets, presetsLoadState, pickPreset, onEntryUnavailable]);
 
   const localLoginRef = useRef<{ cancel: () => void } | null>(null);
+  const pendingOAuthRef = useRef<{ brand: string; domain?: string; id: string; created: boolean; owner: ReturnType<typeof getDataOwnerGeneration>; scope?: string } | null>(null);
+  const pendingCreateRef = useRef<{ id: string; owner: ReturnType<typeof getDataOwnerGeneration>; scope?: string } | null>(null);
+  const pendingOAuthResetRef = useRef(0);
+  useEffect(() => {
+    pendingOAuthResetRef.current += 1;
+    pendingOAuthRef.current = null;
+    pendingCreateRef.current = null;
+  }, [sel, setupSource?.scopeKey]);
   const sourceAccountLogin = async (kind: 'claude' | 'codex') => {
     setLoggingIn(true);
     const login = { cancel: () => setupSource?.cancelLocalAccountLogin?.() };
@@ -839,8 +847,8 @@ export function AddProviderWizard({
       if (result.ok) onDone(kind === 'claude' ? 'anthropic' : 'openai');
       else if (result.reason !== 'login_cancelled')
         toast.error(t(kind === 'claude' ? 'settings.connections.claude.toast.loginFailed' : 'settings.providers.openai.localUnavailable'));
-    } catch {
-      if (localLoginRef.current === login)
+    } catch (error) {
+      if (localLoginRef.current === login && !isCloudSetupUnknownError(error))
         toast.error(t(kind === 'claude' ? 'settings.connections.claude.toast.loginFailed' : 'settings.providers.openai.localUnavailable'));
     } finally {
       if (localLoginRef.current === login) {
@@ -899,6 +907,7 @@ export function AddProviderWizard({
       const selected = sel?.kind === 'oauth' ? sel.provider : undefined;
       if (!selected || (method === 'local' && (setupSource || selected.id !== PI_GOOGLE_AI_ULTRA_PROVIDER))) return;
       const attempt = ++oauthAttemptRef.current;
+      const pendingResetAtStart = pendingOAuthResetRef.current;
       let id = selected.id;
       const preset = presets.find(p => p.id === id && providerPresetOAuth(p.id));
       if (copilotEnterpriseMissing) return;
@@ -907,25 +916,37 @@ export function AddProviderWizard({
       setLoggingIn(true);
       setXaiDeviceLogin(selected.id === 'xai' && method === 'device');
       let failureReason: string | undefined;
+      let keepEntry = false;
+      let reusedEntry = false;
+      let signedIn: typeof pendingOAuthRef.current = null;
       try {
         let ok = false;
         if (id === 'openai' || id === 'anthropic' || id === 'xai' || preset) {
           const brand = id;
           const native = brand === 'openai' ? 'codex' as const : brand === 'anthropic' ? 'claude' as const : 'xai' as const;
-          id = `${brand}-${crypto.randomUUID().slice(0, 8)}`;
+          const savedOAuth = pendingOAuthRef.current;
+          const reused = savedOAuth && savedOAuth.brand === brand && savedOAuth.domain === enterpriseDomain
+            && isDataOwnerGenerationCurrent(savedOAuth.owner) && savedOAuth.scope === setupSource?.scopeKey
+            ? savedOAuth
+            : null;
+          reusedEntry = reused !== null;
+          id = reused?.id ?? `${brand}-${crypto.randomUUID().slice(0, 8)}`;
           const login = { providerId: id, ownerId: crypto.randomUUID() };
           accountLoginRef.current = login;
-          let created = false;
+          let created = reused !== null && (reused.created || providers.some((p) => p.id === reused.id));
+          let outcomeUnknown = false;
           try {
-            await api.createCustomProvider({ id, name: enterpriseDomain ? `${selected.name} (${enterpriseDomain})` : selected.name,
-              auth: enterpriseDomain ? { method: 'oauth', oauth: githubCopilotOAuth(enterpriseDomain) }
-                : preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
-              runtimes: preset ? enterpriseDomain ? githubCopilotEnterpriseRuntimes(providerPresetOAuthRuntimes(preset), enterpriseDomain)
-                : providerPresetOAuthRuntimes(preset) : brand === 'anthropic'
-                ? { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } }
-                : { codex: { baseUrl: brand === 'openai' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
-            }, {});
-            created = true;
+            if (!created) {
+              await api.createCustomProvider({ id, name: enterpriseDomain ? `${selected.name} (${enterpriseDomain})` : selected.name,
+                auth: enterpriseDomain ? { method: 'oauth', oauth: githubCopilotOAuth(enterpriseDomain) }
+                  : preset ? { method: 'oauth', oauth: providerPresetOAuth(preset.id)! } : { method: 'oauth', native },
+                runtimes: preset ? enterpriseDomain ? githubCopilotEnterpriseRuntimes(providerPresetOAuthRuntimes(preset), enterpriseDomain)
+                  : providerPresetOAuthRuntimes(preset) : brand === 'anthropic'
+                  ? { 'claude-code': { baseUrl: 'https://api.anthropic.com', wireProtocol: 'anthropic-messages', models: [] } }
+                  : { codex: { baseUrl: brand === 'openai' ? 'https://chatgpt.com/backend-api/codex' : 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } },
+              }, {});
+              created = true;
+            }
             if (accountLoginRef.current !== login) return;
             const result = await api.providerOAuthLogin(id, {
               ownerId: login.ownerId,
@@ -934,12 +955,28 @@ export function AddProviderWizard({
             if (accountLoginRef.current !== login || result.reason === 'login_cancelled') return;
             failureReason = result.reason;
             ok = result.ok;
+          } catch (error) {
+            if (isCloudSetupUnknownError(error) && accountLoginRef.current === login) {
+              outcomeUnknown = true;
+              pendingOAuthRef.current = { brand, domain: enterpriseDomain, id, created, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+            }
+            throw error;
           } finally {
             if (accountLoginRef.current === login) {
               accountLoginRef.current = null;
               clearGenericDeviceCode();
             }
-            if (created && !ok) await api.deleteCustomProvider(id);
+            if (created && !ok && !outcomeUnknown) {
+              if (pendingOAuthRef.current?.id === id) pendingOAuthRef.current = null;
+              keepEntry = reused !== null && await api.readProvider(id).then((view) => view?.connected === true, () => true);
+              if (!keepEntry) await api.deleteCustomProvider(id);
+              else if (pendingResetAtStart === pendingOAuthResetRef.current)
+                pendingOAuthRef.current ??= reused && { ...reused, created: true };
+            }
+          }
+          if (ok) {
+            if (preset) signedIn = { brand, domain: enterpriseDomain, id, created: true, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+            pendingOAuthRef.current = reusedEntry ? signedIn : null;
           }
         } else {
           const ownedLogin = beginGenericOwnedLogin();
@@ -961,8 +998,12 @@ export function AddProviderWizard({
         }
         if (ok && preset) {
           const connected = await api.readProvider(id);
-          if (oauthAttemptRef.current !== attempt) { await api.deleteCustomProvider(id); return; }
-          if (!connected) { await api.deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
+          if (oauthAttemptRef.current !== attempt) {
+            if (!reusedEntry) await api.deleteCustomProvider(id);
+            else if (pendingResetAtStart === pendingOAuthResetRef.current) pendingOAuthRef.current ??= signedIn;
+            return;
+          }
+          if (!connected) { signedIn = null; await api.deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
           const config = providerViewToCustomProviderConfig(connected);
           oauthDraftRef.current = config;
           const choices: typeof picks = new Map();
@@ -1001,9 +1042,18 @@ export function AddProviderWizard({
               ? t('settings.providers.localAccount.piUnavailable')
               : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
-      } catch {
-        if (preset && id !== preset.id && !oauthDraftRef.current) await api.deleteCustomProvider(id).catch(() => undefined);
-        toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+      } catch (error) {
+        if (signedIn && !reusedEntry && oauthAttemptRef.current !== attempt) {
+          await api.deleteCustomProvider(id).catch(() => undefined);
+          return;
+        }
+        const keep = keepEntry || signedIn !== null;
+        if (signedIn && pendingResetAtStart === pendingOAuthResetRef.current) pendingOAuthRef.current ??= signedIn;
+        if (!isCloudSetupUnknownError(error)) {
+          if (!keep && pendingOAuthRef.current?.id === id) pendingOAuthRef.current = null;
+          if (preset && id !== preset.id && !oauthDraftRef.current && !keep) await api.deleteCustomProvider(id).catch(() => undefined);
+          toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
+        }
       } finally {
         if (oauthAttemptRef.current === attempt && !accountLoginRef.current && !localLoginRef.current) {
           setLoggingIn(false);
@@ -1011,7 +1061,7 @@ export function AddProviderWizard({
         }
       }
     },
-    [sel, presets, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, setupSource, t],
+    [sel, presets, providers, copilotEnterpriseMissing, copilotEnterpriseDomain, clearGenericDeviceCode, beginGenericOwnedLogin, onDone, setupSource, t],
   );
 
   const cancelAuthorize = useCallback(() => {
@@ -1450,8 +1500,9 @@ export function AddProviderWizard({
       await api.builtinApiKeyStore(id, key);
       toast.success(t('settings.providers.wizard.authorizedToast', { name: sel.provider.name }));
       onDone(id);
-    } catch {
-      toast.error(t('settings.providers.wizard.authorizeFailed', { name: sel.provider.name }));
+    } catch (error) {
+      if (!isCloudSetupUnknownError(error))
+        toast.error(t('settings.providers.wizard.authorizeFailed', { name: sel.provider.name }));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -1494,15 +1545,19 @@ export function AddProviderWizard({
     oauthDraftRef.current = null;
     savingRef.current = true;
     setSaving(true);
+    let attemptedCreateId: string | null = null;
     try {
       const existing = new Set(providers.map((p) => p.id));
-      const id = bindGeminiImages ? newGeminiConnectionId() : oauthDraft?.id ?? (
+      const savedCreate = pendingCreateRef.current;
+      const reusedId = !oauthDraft && savedCreate && isDataOwnerGenerationCurrent(savedCreate.owner) && savedCreate.scope === setupSource?.scopeKey ? savedCreate.id : null;
+      const id = bindGeminiImages ? reusedId ?? newGeminiConnectionId() : oauthDraft?.id ?? reusedId ?? (
         preset.id === 'lmstudio' && !detected
           ? MANAGED_LMSTUDIO_PROVIDER_ID
-          : uniqueCustomProviderId(
+          : cloudScopedProviderId(uniqueCustomProviderId(
               name.trim() || presetDisplayName(preset, i18n.language),
               existing,
-            ));
+            ), setupSource?.scopeKey));
+      if (!oauthDraft) attemptedCreateId = id;
       if (!detected && preset.id === 'lmstudio' && existing.has(MANAGED_LMSTUDIO_PROVIDER_ID)) {
         onDone(MANAGED_LMSTUDIO_PROVIDER_ID);
         return;
@@ -1587,12 +1642,15 @@ export function AddProviderWizard({
         ...(preset.authMethod === 'none' ? { auth: { method: 'none' as const } } : {}),
         runtimes,
       };
-      if (bindGeminiImages) {
+      if (bindGeminiImages && !(reusedId !== null && existing.has(reusedId))) {
         const result = await api.createCustomProvider(config, keys, { bindGeminiImages: true });
         if (!result.ok) throw new Error('Gemini connection was not saved');
       } else {
-        await (oauthDraft ? api.updateCustomProvider : api.createCustomProvider)(config, keys);
+        await (oauthDraft || (reusedId !== null && existing.has(reusedId))
+          ? api.updateCustomProvider
+          : api.createCustomProvider)(config, keys);
       }
+      pendingCreateRef.current = null;
       toast.success(
         t('settings.providers.wizard.createdToast', {
           name: name.trim() || presetDisplayName(preset, i18n.language),
@@ -1601,12 +1659,16 @@ export function AddProviderWizard({
       onDone(id);
     } catch (error) {
       if (oauthDraft) oauthDraftRef.current = oauthDraft;
-      toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.wizard.createFailed'));
+      if (isCloudSetupUnknownError(error)) {
+        if (attemptedCreateId) pendingCreateRef.current = { id: attemptedCreateId, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+      } else {
+        toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.wizard.createFailed'));
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-  }, [sel, picks, name, apiKey, presetBaseUrls, providers, onDone, t, i18n.language, detected, bindGeminiImages]);
+  }, [sel, picks, name, apiKey, presetBaseUrls, providers, onDone, t, i18n.language, detected, bindGeminiImages, setupSource?.scopeKey]);
 
   const totalSteps = sel == null || sel.kind === 'preset' || (sel.kind === 'oauth' && providerPresetOAuth(sel.provider.id)) ? 3 : 2;
   const stepLabels = [

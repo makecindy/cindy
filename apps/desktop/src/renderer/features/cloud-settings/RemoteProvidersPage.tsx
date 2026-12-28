@@ -83,8 +83,10 @@ function RemoteProvidersContent({
   const auth = useCloudAuthorization(props, 'providers', { all: true });
   const setup = useCloudProviderSetup({
     supported: catalog.supportedOps.includes('setup-stage'),
+    scopeKey: props.deviceId,
     send: catalog.send,
     auth,
+    onUnknown: () => void catalog.load(),
   });
   const [routing, setRouting] = useState(false);
   const { store: modelGroups, supported: smartRouting } = useRemoteModelGroupsStore({

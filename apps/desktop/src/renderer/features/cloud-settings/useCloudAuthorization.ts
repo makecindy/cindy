@@ -6,9 +6,16 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import type { ManagementItem, ManagementResult } from '../../../shared/settingsManagement';
 import type { CloudSettingsClient } from './client';
 import { toast } from '@/lib/toast';
+import { CLOUD_PROVIDER_SETUP_ITEM } from '../../../shared/cloudProviderSettings';
 type Operation = Extract<ManagementResult, { kind: 'operation' }>;
 type Action = ManagementItem['actions'][number];
-type Unknown = { operationId: string; itemId?: string; intent?: Action['intent']; until?: number };
+type Unknown = {
+  operationId: string;
+  client: CloudSettingsClient;
+  itemId?: string;
+  intent?: Action['intent'];
+  until?: number;
+};
 const activeOperation = (op?: Operation) => !!op && ['running', 'waiting'].includes(op.phase);
 export const supportedActions = (item: ManagementItem) =>
   item.actions.filter(
@@ -71,17 +78,27 @@ export function useCloudAuthorization(
     settled.current.delete(op.operationId);
     resolve?.(op.phase);
   };
+  const finishUnknown = (operationId: string, warn: boolean) => {
+    if (!settled.current.has(operationId)) return;
+    if (warn && alive.current && scope.current.client === client) {
+      toast.warning(t('settings.ghosts.remote.unknown'));
+    }
+    finish({ kind: 'operation', operationId, phase: 'unknown' });
+  };
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
       sequence.current++;
+      operationRef.current = undefined;
+      setOperation(undefined);
+      setOperationItem(undefined);
       for (const resolve of settled.current.values()) resolve('unknown');
       settled.current.clear();
     };
   }, [client]);
   const current = () => alive.current && scope.current.client === client && scope.current.online;
-  const accept = (result: ManagementResult, id: string) => {
+  const accept = (result: ManagementResult, id: string, warnUnknown = true) => {
     if (result.kind !== 'operation' || result.operationId !== id) throw new Error('SCOPE_CHANGED');
     if (current()) {
       const ended = !activeOperation(result) && result.phase !== 'unknown';
@@ -90,7 +107,8 @@ export function useCloudAuthorization(
       operationRef.current = result;
       setOperation(result);
     }
-    finish(result);
+    if (result.phase === 'unknown') finishUnknown(id, warnUnknown);
+    else finish(result);
     return result;
   };
   const listAll = async (seq: number): Promise<ManagementItem[] | undefined> => {
@@ -154,17 +172,33 @@ export function useCloudAuthorization(
         }
       } catch {
       }
-      const listed = await listAll(++sequence.current);
-      const item = listed?.find((entry) => entry.id === pending.itemId);
-      if (!item) throw new Error('UNREADABLE');
-      viaList.current = true;
-      const took =
-        pending.intent === 'disconnect' ? item.status !== 'connected' : item.status === 'connected';
-      if (took) return 'done';
-      return pending.until !== undefined && Date.now() < pending.until ? 'pending' : 'notDone';
+      const listSeq = ++sequence.current;
+      try {
+        const listed = await listAll(listSeq);
+        const item = listed?.find((entry) => entry.id === pending.itemId);
+        if (!item) throw new Error('UNREADABLE');
+        viaList.current = true;
+        const took =
+          pending.intent === 'disconnect' ? item.status !== 'connected' : item.status === 'connected';
+        if (took) return 'done';
+        return pending.until !== undefined && Date.now() < pending.until ? 'pending' : 'notDone';
+      } finally {
+        if (current() && sequence.current === listSeq) setLoading(false);
+      }
     },
     onSettled: (verdict, pending) => {
-      if (!current() || operationRef.current?.operationId !== pending.operationId) return;
+      if (!current() || operationRef.current?.operationId !== pending.operationId) {
+        if (pending.client === scope.current.client) {
+          finishUnknown(pending.operationId, !scope.current.online);
+        }
+        return;
+      }
+      if (viaList.current && pending.itemId === CLOUD_PROVIDER_SETUP_ITEM) {
+        operationRef.current = undefined;
+        setOperation(undefined);
+        finishUnknown(pending.operationId, true);
+        return;
+      }
       if (verdict === 'done' && !viaList.current) {
         if (!activeOperation(operationRef.current)) void load();
         return;
@@ -176,17 +210,35 @@ export function useCloudAuthorization(
       if (verdict === 'notDone' && section === 'bots') setFailure('authNotDone');
       finish({ kind: 'operation', operationId: pending.operationId, phase });
     },
+    onUnreadable: (pending) => {
+      if (pending.client !== scope.current.client) return;
+      if (!settled.current.has(pending.operationId)) return;
+      unknown.stop();
+      if (operationRef.current?.operationId === pending.operationId) {
+        operationRef.current = undefined;
+        setOperation(undefined);
+      }
+      finishUnknown(pending.operationId, true);
+    },
   });
-  const settle = (pending: Unknown) => {
+  const settle = (pending: Omit<Unknown, 'client'>) => {
     const op = { kind: 'operation', operationId: pending.operationId, phase: 'unknown' } as const;
     operationRef.current = op;
     setOperation(op);
-    void unknown.start(pending);
+    void unknown.start({ ...pending, client });
   };
   useEffect(() => () => unknown.stop(), [client]);
   useEffect(() => {
     if (active && online && !activeOperation(operationRef.current)) void load();
   }, [client, online, active, refresh]);
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    const reconnected = !wasOnline.current && online;
+    wasOnline.current = online;
+    if (reconnected && section === 'providers' && unknown.state === 'unreadable') {
+      void unknown.reload();
+    }
+  }, [online, section, unknown.state, unknown.reload]);
   useEffect(() => {
     if (!online) {
       sequence.current++;
@@ -246,7 +298,7 @@ export function useCloudAuthorization(
         if (!activeOperation(next)) await load();
       } catch {
         if (current()) settle({ operationId, itemId: item.id, intent: action.intent });
-        else finish({ kind: 'operation', operationId, phase: 'unknown' });
+        else finishUnknown(operationId, true);
       }
     } finally {
       pending.current = false;
@@ -268,7 +320,7 @@ export function useCloudAuthorization(
           ? { operation: kind, operationId: id, value }
           : { operation: kind, operationId: id },
       );
-      accept(result, id);
+      accept(result, id, kind !== 'cancel');
       if (kind === 'cancel' && current()) {
         if (section === 'bots') setFailure('authCancelled');
         setOperation(undefined);
