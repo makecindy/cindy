@@ -622,7 +622,8 @@ async function createDraftAssemblyFixture(context: TestContext) {
   const assembly = createHostAssemblyContext(sources);
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === 'wave4-ssh');
   const bindings = assembleHostFamilies(manifest, assembly)['wave4-ssh'];
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 19);
+  assert.ok(entries.some(entry => entry.channel === 'worktree:generate-name:v2'));
   for (const channel of ['ssh-device-hosts:request', 'maker:remote-ssh:generate-key', 'maker:remote-ssh:add-key-to-agent',
     'maker:remote-ssh:add', 'maker:remote-ssh:update', 'maker:remote-ssh:remove', 'maker:remote-ssh:sync-codex-auth'] as const) {
     const entry = entries.find(item => item.channel === channel);

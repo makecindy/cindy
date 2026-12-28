@@ -98,4 +98,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },
+  { ...write, channel: 'worktree:generate-name:v2',
+    params: [{ type: 'object', properties: { taskText: text, prefix: { ...text, optional: true } } }],
+    result: { type: 'object', properties: { name: { ...text, nullable: true } } } },
 ];

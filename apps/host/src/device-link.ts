@@ -1111,7 +1111,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   registry.register('worktree:suggest-name', async ([raw]) => {
     assertCurrent();
     const body = requireObject(raw);
-    const name = await worktrees.suggestName(requireString(body.baseRepo, 'baseRepo'));
+    const repo = requireString(body.baseRepo, 'baseRepo');
+    const name = body.requestedName === undefined ? await worktrees.suggestName(repo)
+      : await worktrees.suggestName(repo, undefined, requireString(body.requestedName, 'requestedName'));
     assertCurrent();
     return { name };
   });
@@ -1128,6 +1130,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const scope = captureDeviceWorktreeWrite();
     const body = requireObject(raw);
     const request: CreateWorktreeReq = {
+      ...(body.expectedBranch !== undefined ? { expectedBranch: requireString(body.expectedBranch, 'expectedBranch') } : {}),
       sessionId: requireString(body.sessionId, 'sessionId'),
       baseRepo: requireString(body.baseRepo, 'baseRepo'),
       name: requireString(body.name, 'name'),

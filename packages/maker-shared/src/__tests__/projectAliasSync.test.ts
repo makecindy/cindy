@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  normalizeWorktreeBranchPrefix,
+  resolveWorktreeBranchPrefix,
   cachedProjectAliases,
   createProjectAliasMirror,
   isSessionProjectNotificationsMuted,
@@ -751,5 +753,25 @@ describe('project import job schema parsing', () => {
         isRepositoryImport: true,
       }),
     ).toBe('importErrors.directoryNotEmpty');
+  });
+});
+
+describe('project worktree branch prefixes', () => {
+  it('normalizes only valid paths', () => {
+    expect(normalizeWorktreeBranchPrefix(' users/quan/ ')).toBe('users/quan');
+    for (const input of ['', ' ', 'cindy/']) expect(normalizeWorktreeBranchPrefix(input)).toBe('cindy');
+    for (const input of [null, 1, '/', 'a//', '/b', 'a//b', 'a/.b', 'a/-b', 'a.lock', 'a.', '@', 'a..b', 'a@{', 'a b', 'refs/heads/test', 'a/'.repeat(9), 'a'.repeat(65)]) {
+      expect(normalizeWorktreeBranchPrefix(input)).toBeNull();
+    }
+    expect(normalizeWorktreeBranchPrefix('a'.repeat(64))).toHaveLength(64);
+    expect(normalizeWorktreeBranchPrefix('a/'.repeat(8))).toBe('a/'.repeat(8).slice(0, -1));
+  });
+
+  it('filters cached overrides to visible projects', () => {
+    const data = parseHostProjectAliasesSnapshot({ ...snapshot(null), settingsSupported: true,
+      settingsVersion: 13, worktreeBranchPrefixes: { 'local:/repo': 'users/q', 'local:/other': 'feature' } });
+    const visible = cachedProjectAliases(projectAliasesForSessionList(data ?? undefined, [{ workingDir: '/repo' }]));
+    expect(resolveWorktreeBranchPrefix(visible, 'local:/repo')).toBe('users/q');
+    expect(resolveWorktreeBranchPrefix(visible, 'local:/other')).toBe('cindy');
   });
 });

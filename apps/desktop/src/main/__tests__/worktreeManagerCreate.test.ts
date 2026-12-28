@@ -103,7 +103,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === '--list-cmds=builtins') return { stdout: 'hook\n', stderr: '' };
       if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
-        const meta = [...storeMap.values()].find((value) => value.path === cwd);
+        const meta = [...storeMap.values()].find((value) => value.path === cwd || (cwd !== undefined && value.quarantinePath === cwd));
         return { stdout: `refs/heads/${meta?.branch ?? 'main'}\n`, stderr: '' };
       }
       if (args[0] === '--version') {
@@ -579,7 +579,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'worktree' && args[1] === 'move') fs.renameSync(args[2]!, args[3]!);
       if (args[0] === 'worktree' && args[1] === 'remove') fs.rmdirSync(args.at(-1)!);
       if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'abc123\n', stderr: '' };
-      if (args[0] === 'for-each-ref') return { stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' };
+      if (args[0] === 'for-each-ref' && args[1] === '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)') return { stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' };
       if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
       return previousGit(args, ...rest);
     });
@@ -1649,7 +1649,7 @@ describe('createWorktree naming authority', () => {
       if (args[0] === 'rev-parse' && args[1] === '--verify') {
         return Promise.resolve({ stdout: 'abc123\n', stderr: '' });
       }
-      if (args[0] === 'for-each-ref') {
+      if (args[0] === 'for-each-ref' && args[1] === '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)') {
         return Promise.resolve({ stdout: `${args[2]}\0abc123\0\0\n`, stderr: '' });
       }
       if (args[0] === 'rev-list') {

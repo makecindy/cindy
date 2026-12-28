@@ -226,9 +226,9 @@ function creation(repo: string, name = 'new-tree') {
     recoveryKey: 'fixture-recovery-key-0001' };
 }
 
-test('the three write channels are registered once, with the worktree-lifecycle reply scope', () => {
+test('the versioned write channels are registered once, with the worktree-lifecycle reply scope', () => {
   const channels = HOST_IPC_FAMILIES['worktree-lifecycle'].map(entry => entry.channel).sort();
-  assert.deepEqual(channels, ['worktree:cancel-precreated', 'worktree:create', 'worktree:discard-precreated']);
+  assert.deepEqual(channels, ['worktree:cancel-precreated', 'worktree:create', 'worktree:create:v2', 'worktree:discard-precreated']);
   const family = HOST_FAMILY_ASSEMBLY.find(entry => entry.family === 'worktree-lifecycle')!;
   assert.deepEqual([...family.replyChannels ?? []].sort(), channels);
   const claims = [...HOST_FAMILY_ASSEMBLY, ...HOST_INLINE_REPLY_SCOPES].flatMap(claim => claim.replyChannels ?? []);
@@ -308,6 +308,21 @@ function addLocalRecoveryMetadata(profile: string, sessionId: string) {
   fs.writeFileSync(registry, JSON.stringify(stored));
 }
 
+test('Host resolves the project prefix for a legacy request and exposes ownership only in v2', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const { writeProjectPrefix } = await import('../../../desktop/src/main/projectBranchPrefixStore.js');
+  await writeProjectPrefix('local:' + f.repo, 'users/quan', () => {});
+  const request = creation(f.repo, 'prefix');
+  const legacy = await f.read('create', request);
+  assert.equal(legacy.ok, true, f.explain(legacy));
+  assert.equal(legacy.meta.branch, 'users/quan/prefix');
+  assert.equal(legacy.meta.managedBranch, undefined);
+  const extended = await f.read('get-for-session:v2', request.sessionId);
+  assert.equal(extended.managedBranch, legacy.meta.branch);
+  assert.equal(execFileSync('git', ['symbolic-ref', 'HEAD'], { cwd: legacy.meta.path, encoding: 'utf8' }).trim(),
+    'refs/heads/users/quan/prefix');
+});
+
 test('Host keeps local recovery metadata out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const request = creation(f.repo);
@@ -315,6 +330,11 @@ test('Host keeps local recovery metadata out of replayed receipts and registry r
   assert.equal(created.ok, true, f.explain(created));
   const visible = await f.read('get-for-session', request.sessionId);
   const listed = await f.read('list-all');
+  assert.equal(created.meta.managedBranch, undefined);
+  assert.equal(visible.managedBranch, undefined);
+  const extended = await f.read('create:v2', request);
+  assert.equal(extended.meta.managedBranch, created.meta.branch);
+  assert.equal((await f.read('get-for-session:v2', request.sessionId)).managedBranch, created.meta.branch);
   addLocalRecoveryMetadata(f.profile, request.sessionId);
   assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
   assert.deepEqual(await f.read('list-all'), listed);

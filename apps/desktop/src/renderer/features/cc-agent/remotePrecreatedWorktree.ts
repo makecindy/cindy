@@ -66,6 +66,7 @@ export interface RemoteWorktreeDiscardFailure {
 }
 
 export interface RemoteWorktreeCreateRequest {
+  expectedBranch?: string;
   sessionId: string;
   baseRepo: string;
   name: string;
@@ -909,6 +910,8 @@ export interface PrecreateRemoteDraftWorktreeInput {
   makeRecoveryKey: () => string;
   invoke: RemoteWorktreeInvoke;
   isCurrent: () => boolean;
+  enforcePreview?: boolean;
+  preview?: (name: string) => Promise<string>;
   progress: { start: (name: string) => void; named: (name: string) => void; end: () => void };
 }
 
@@ -962,12 +965,15 @@ export async function precreateRemoteDraftWorktree(
         deviceId,
       });
     }
-    input.progress.start(name);
+    input.progress.start(input.preview ? '' : name);
     try {
       name = await input.resolveName(name);
       assertCurrent(isCurrent);
-      input.progress.named(name);
+      const preview = input.preview ? await input.preview(name) : name;
+      assertCurrent(isCurrent);
+      input.progress.named(preview);
       const createRequest: RemoteWorktreeCreateRequest = {
+        ...(input.enforcePreview && preview ? { expectedBranch: preview } : {}),
         sessionId: input.sessionId,
         baseRepo: input.baseRepo,
         name,

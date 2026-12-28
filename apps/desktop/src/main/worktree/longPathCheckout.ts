@@ -1,7 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
-import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches';
 import { inspectGitOperationState, isValidGitOid } from './conflictSnapshot';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
@@ -11,7 +11,7 @@ import type { WorktreeMeta } from './types';
 export function canRetryLongPathCheckout(meta: WorktreeMeta, failure?: Error): boolean {
   if (os.platform() !== 'win32' || !meta.backgroundCheckoutPending || !meta.generation || meta.creationMs == null
     || meta.pendingCommit || meta.activatingBranch || meta.multibox || meta.sparseProfile || meta.quarantinePath
-    || meta.pendingSessionTransfer || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return false;
+    || meta.pendingSessionTransfer || !ownsManagedBranch(meta)) return false;
   if (!failure) return true;
   return isConfirmedLongPathCheckoutFailure(failure);
 }

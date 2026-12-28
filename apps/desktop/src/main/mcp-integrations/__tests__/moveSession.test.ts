@@ -27,6 +27,7 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ ...h.owner }),
   isAppSessionBoundaryPending: () => false,
 }));
+vi.mock('../../projectBranchPrefixStore.js', () => ({ readBranchPrefixes: () => ({}) }));
 vi.mock('../../projectNotificationMuteStore.js', () => ({ readMutedProjects: () => [] }));
 vi.mock('../../localDb/client/current.js', async () => {
   const { botSessionLinks, recentWorkdirs } = await import('../../localDb/schema.js');

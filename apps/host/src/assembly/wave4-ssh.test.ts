@@ -242,7 +242,8 @@ async function fixture(context: TestContext, omit: readonly string[] = []) {
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 18);
+  assert.equal(entries.length, 19);
+  assert.ok(entries.some(entry => entry.channel === 'worktree:generate-name:v2'));
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const offered = entries.filter(item => !omit.includes(item.channel));
   const token = randomUUID();

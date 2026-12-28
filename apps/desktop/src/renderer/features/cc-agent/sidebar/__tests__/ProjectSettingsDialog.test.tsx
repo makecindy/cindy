@@ -400,6 +400,30 @@ describe('ProjectSettingsDialog', () => {
     );
   });
 
+  it('validates and saves the normalized prefix only on a capable device', async () => {
+    const snapshot = { ...makeSnapshot([]), settingsVersion: 12 };
+    invoke.mockImplementation(async () => snapshot);
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    const legacy = await renderDialog(makeProject(), vi.fn());
+    expect(legacy.queryByPlaceholderText('cindy/')).toBeNull();
+    legacy.unmount();
+    const next = { ...snapshot, settingsVersion: 13 };
+    invoke.mockImplementation(async () => next);
+    await remoteProjectAliases.refresh(DEVICE_ID, () => true, true);
+    const view = await renderDialog(makeProject(), vi.fn());
+    const input = await view.findByPlaceholderText('cindy/');
+    fireEvent.change(input, { target: { value: 'a//' } });
+    expect(view.getByRole('alert').textContent).toContain('worktreePrefixError');
+    const save = view.getByRole('button', { name: 'projectSettings.save' });
+    expect(save.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(input, { target: { value: ' users/quan/ ' } });
+    expect(view.getByText('users/quan/fix-login')).toBeTruthy();
+    await act(async () => { fireEvent.click(save); });
+    expect(invoke).toHaveBeenCalledWith(DEVICE_ID, PROJECT_SETTINGS_SET_CHANNEL, [
+      expect.objectContaining({ field: 'profile', value: { worktreeBranchPrefix: 'users/quan' } }),
+    ]);
+  });
+
   it('shows and saves project notification mute toggle only when host supports settingsVersion >= 9', async () => {
     await seedRemoteSnapshot([]);
     const oldView = await renderDialog(makeProject(), vi.fn());

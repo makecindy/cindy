@@ -1,3 +1,4 @@
+import { ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
 import { CANDIDATE_SIZE_BUDGET_MS, STORAGE_CHECKOUT_SAMPLE, STORAGE_OVERVIEW_PROBE_CANDIDATES, STORAGE_PROBE_CANDIDATES, startWorktreeProbeMetric, withWorktreeProbeEntry, readWorktreeStorageCursor, writeWorktreeStorageCursor, shareWorktreeProbeScan, worktreeViewSignal } from './worktreeProbeDemand.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -69,7 +70,7 @@ let runtimeGuard: RuntimeGuard = (task) => task(() => false);
 export function configureWorktreeCleanupRuntimeGuard(next: RuntimeGuard): void { runtimeGuard = next; }
 const log = createLogger('idleWorktreeCleanup');
 
-const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\//;
+const CINDY_BRANCH_PATTERN = /^(?:cindy|xdt)\/[^/]+$/;
 const DU_TIMEOUT_MS = 2_000;
 const BACKGROUND_DU_TIMEOUT_MS = 45_000;
 const WINDOWS_SIZE_TIMEOUT_MS = 120_000;
@@ -2090,6 +2091,19 @@ async function cleanupWorktrees(
           }
 
           const matchingStoreRecords = await findMatchingStoreRecords(targetKey);
+          const registeredCheckout = matchingStoreRecords.length === 1 ? matchingStoreRecords[0] : undefined;
+          let customTip: string | undefined;
+          if (registeredCheckout && fresh.branch && !CINDY_BRANCH_PATTERN.test(fresh.branch) &&
+              registeredCheckout.branch === fresh.branch && ownsManagedBranch(registeredCheckout) &&
+              !registeredCheckout.pendingCommit && !registeredCheckout.activatingBranch && !registeredCheckout.backgroundCheckoutPending &&
+              normalizePathKey(registeredCheckout.baseRepo) === normalizePathKey(physicalRepo) && !freshMissingGitLink) {
+            const journal = await readRecycleRecord(registeredCheckout.path);
+            const head = await exec(['symbolic-ref', '--quiet', 'HEAD'], fresh.path, GIT_READ_OPTS);
+            if ((!journal || journal.generation !== registeredCheckout.generation) &&
+                head.stdout.trim() === 'refs/heads/' + registeredCheckout.branch) {
+              customTip = (await exec(['rev-parse', '--verify', 'HEAD'], fresh.path, GIT_READ_OPTS)).stdout.trim();
+            }
+          }
           if (automatic && matchingStoreRecords.some(meta => meta.pendingCommit !== undefined)) {
             return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'active-session' };
           }
@@ -2246,10 +2260,18 @@ async function cleanupWorktrees(
           if (
             deleteMergedBranches &&
             fresh.branch &&
-            CINDY_BRANCH_PATTERN.test(fresh.branch) &&
+            (CINDY_BRANCH_PATTERN.test(fresh.branch) || customTip) &&
             (actualMerged || actualUnpushedCommits === 0)
           ) {
             try {
+              if (customTip && registeredCheckout) {
+                const ref = 'refs/heads/' + registeredCheckout.branch;
+                const current = await exec(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref],
+                  physicalRepo, GIT_READ_OPTS);
+                if (store.get(registeredCheckout.sessionId) || current.stdout.trimEnd() !== [ref, customTip, '', ''].join('\0')) {
+                  throw new Error('Branch ownership changed during cleanup');
+                }
+              }
               await exec(['branch', '-d', fresh.branch], physicalRepo, GIT_READ_OPTS);
               branchDeleted = true;
             } catch {

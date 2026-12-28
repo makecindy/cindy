@@ -16,5 +16,6 @@
   "maker:remote-ssh:update": "f8cd99f8724faeb0",
   "ssh-access:request": "25b88cf88f3e667c",
   "ssh-device-hosts:request": "fb7dd9f6d9700b50",
-  "worktree:generate-name": "ac1b6645ecc1ff7a"
+  "worktree:generate-name": "ac1b6645ecc1ff7a",
+  "worktree:generate-name:v2": "0115fb2554c9c463"
 }

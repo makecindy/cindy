@@ -16,6 +16,7 @@ vi.mock('../projectCreation.js', async (importOriginal) => {
 });
 const h = vi.hoisted(() => ({
   stamp: { dataOwnerId: 'a', ownerGeneration: 1 },
+  root: '',
   pending: false,
   icons: { 'local:/repo': '🚀' },
   read: vi.fn(),
@@ -39,7 +40,8 @@ const h = vi.hoisted(() => ({
   restoreVisibility: vi.fn(),
 }));
 vi.mock('../appSessionState.js', () => ({
-  ownerScopedUserDataPath: (file: string) => '/mock/' + file,
+  activeOwnerScopeKey: () => h.stamp.dataOwnerId,
+  ownerScopedUserDataPath: (file: string) => h.root ? path.join(h.root, h.stamp.dataOwnerId + '-' + file) : '/mock/' + file,
   getActiveDataOwnerPushStamp: () => h.stamp,
   isAppSessionBoundaryPending: () => h.pending,
 }));
@@ -1183,4 +1185,28 @@ it('re-registers an already registered folder without rewriting its alias, icon 
   expect(h.setMuted).not.toHaveBeenCalled();
   expect(h.setDirectories).not.toHaveBeenCalled();
   expect(h.unregister).not.toHaveBeenCalled();
+});
+
+it('persists prefixes per project and owner, preserving them through legacy writes', async () => {
+  h.root = await fs.mkdtemp(path.join(os.tmpdir(), 'project-prefix-'));
+  try {
+    const request = { ...h.stamp, projectKey: 'local:/repo', field: 'profile' };
+    const save = (worktreeBranchPrefix: unknown) => saveFromHost({ ...request, value: { worktreeBranchPrefix } });
+    expect((await save(' users/quan/ ')).worktreeBranchPrefixes).toEqual({ 'local:/repo': 'users/quan' });
+    await expect(save('a//')).rejects.toThrow();
+    await expect(save(null)).rejects.toThrow();
+    h.setMuted.mockRejectedValueOnce(new Error('mute failed'));
+    await expect(saveFromHost({ ...request, value: { worktreeBranchPrefix: 'other', notificationsMuted: true } }))
+      .rejects.toThrow('mute failed');
+    expect((await saveFromHost({ ...request, value: { name: 'Other' } })).worktreeBranchPrefixes)
+      .toEqual({ 'local:/repo': 'users/quan' });
+    h.stamp.dataOwnerId = 'b';
+    expect((await readProjectInfo()).worktreeBranchPrefixes).toBeUndefined();
+    h.stamp.dataOwnerId = 'a';
+    expect((await readProjectInfo()).worktreeBranchPrefixes).toEqual({ 'local:/repo': 'users/quan' });
+    expect((await save(' ')).worktreeBranchPrefixes).toBeUndefined();
+  } finally {
+    await fs.rm(h.root, { recursive: true, force: true });
+    h.root = '';
+  }
 });

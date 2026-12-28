@@ -4,7 +4,7 @@ import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, sho
 import { readDirectoryIdentity, residualFilesCovered, residualFilesCoveredForUnmergedDiscard, type ResidualArchiveVerifier } from './residualRecovery';
 import { removeDirectoryWithBoundedRetries } from './removeDirectory';
 import { isManagedWorktreePath } from './safety';
-import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
+import { isManagedWorktreeBranchForName, ownsManagedBranch } from '../../shared/managedWorktreeBranches';
 import type { WorktreeMeta } from './types';
 import { withWorktreeRecycleSlot } from './recycleQueue';
 import { isReservationReleased } from './checkoutReservationCore';
@@ -1515,14 +1515,24 @@ async function isBranchUnclaimedForCleanup(baseRepo: string, headRef: string, he
 async function cleanupCleanManagedBranch(
   record: WorktreeRecycleRecord,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
+  save: typeof writeRecycleRecord,
 ): Promise<boolean> {
   const headRef = snapshot.headRef;
   if (!headRef || !headRef.startsWith('refs/heads/')) return false;
   const branchName = headRef.slice('refs/heads/'.length);
-  if (!isManagedWorktreeBranchForName(branchName, record.meta.name)) return false;
+  const meta = record.meta;
+  if (meta.branch !== branchName || !ownsManagedBranch(meta) || meta.pendingCommit || meta.activatingBranch ||
+      meta.backgroundCheckoutPending || record.generation !== worktreeGeneration(meta)) return false;
+  const custom = !isManagedWorktreeBranchForName(branchName, meta.name);
+  if (custom && record.branchOwnership !== 'retained') return false;
   const containing = await listContainingRefs(record.meta.baseRepo, snapshot.head, ['refs/heads', 'refs/remotes']);
   if (!containing || !containing.some((ref) => ref !== headRef)) return false;
   if (!(await isBranchUnclaimedForCleanup(record.meta.baseRepo, headRef, snapshot.head))) return false;
+  if (custom) {
+    record.branchOwnership = 'revoked';
+    await save(record);
+    if (!(await isBranchUnclaimedForCleanup(record.meta.baseRepo, headRef, snapshot.head))) return false;
+  }
   try {
     await gitExec(['update-ref', '-d', headRef, snapshot.head, '--no-deref'], record.meta.baseRepo);
     return true;
@@ -1539,6 +1549,8 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
   } else if (removedByCindy && !record.discardRecovery && record.snapshot) {
     const snapshot = record.snapshot;
     if (await isSnapshotClean(record.meta.baseRepo, record, snapshot)) {
+      const deleted = await cleanupCleanManagedBranch(record, snapshot, save);
+      if (!deleted && record.branchOwnership === 'revoked') log.warn('[recycle] branch deletion not confirmed');
       if (snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
         const headRef = `${snapshot.ref}-head`;
         try {
@@ -1550,7 +1562,6 @@ async function finishRemoval(record: WorktreeRecycleRecord, removedByCindy: bool
         record.discardedSnapshot = { ref: snapshot.ref, commit: snapshot.commit };
         record.snapshot = { ...snapshot, commit: snapshot.head, ref: headRef };
       }
-      await cleanupCleanManagedBranch(record, snapshot);
     }
   }
   delete record.discardRecovery;

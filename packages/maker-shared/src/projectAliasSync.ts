@@ -31,7 +31,8 @@ export const PROJECT_IMPORTS_LIST_CHANNEL = 'sidebar-settings:list-project-impor
 export const PROJECT_IMPORTS_CANCEL_CHANNEL = 'sidebar-settings:cancel-project-import';
 export const PROJECT_IMPORTS_DISMISS_CHANNEL = 'sidebar-settings:dismiss-project-import';
 export const PROJECT_IMPORTS_CHANGED_CHANNEL = 'sidebar-settings:project-imports-changed';
-export const HOST_PROJECT_SETTINGS_VERSION = 12 as const;
+export const HOST_PROJECT_SETTINGS_VERSION = 13 as const;
+export const HOST_PROJECT_SETTINGS_VERSION_BRANCH_PREFIX = 13 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED = 9 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS = 10 as const;
 export const HOST_PROJECT_SETTINGS_VERSION_RICH_COLORS = 11 as const;
@@ -62,7 +63,42 @@ export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number |
   );
 }
 
+export function normalizeWorktreeBranchPrefix(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return 'cindy';
+  const value = trimmed.replace(/\/$/, '');
+  const parts = value.split('/');
+  if (parts[0] === 'refs' || parts.length > 8 || [...value].length > 64) return null;
+  for (const part of parts) {
+    if (!part || part === '@' || /^[.-]|\.$|\.lock$|\.\.|@\{|[\s~^:?*[\\]|\p{Cc}|\p{Cs}/u.test(part)) return null;
+  }
+  return value;
+}
+
+function prefixIndex(raw: unknown, platform: string): Map<string, string> {
+  const result = new Map<string, string>();
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [key, input] of Object.entries(raw)) {
+      const id = projectAliasComparisonKey(key, platform);
+      const value = normalizeWorktreeBranchPrefix(input);
+      if (id && value && value !== 'cindy' && !result.has(id)) result.set(id, value);
+    }
+  }
+  return result;
+}
+
+export function resolveWorktreeBranchPrefix(
+  snapshot: Pick<HostProjectAliasesSnapshot, 'worktreeBranchPrefixes' | 'platform'> | undefined,
+  key: string,
+): string {
+  if (!snapshot) return 'cindy';
+  const id = projectAliasComparisonKey(key, snapshot.platform);
+  return (id && prefixIndex(snapshot.worktreeBranchPrefixes, snapshot.platform).get(id)) || 'cindy';
+}
+
 export interface HostProjectAliasesSnapshot {
+  worktreeBranchPrefixes?: Readonly<Record<string, string>>;
   aliases: readonly { projectKey: string; alias: string }[];
   icons?: Readonly<Record<string, string>>;
   directories?: Readonly<Record<string, readonly ProjectDirectory[]>>;
@@ -80,7 +116,7 @@ export interface HostProjectAliasesSnapshot {
 
 export type CachedProjectAliases = Pick<
   HostProjectAliasesSnapshot,
-  'aliases' | 'platform' | 'mutedProjects' | 'icons' | 'settingsVersion'
+  'worktreeBranchPrefixes' | 'aliases' | 'platform' | 'mutedProjects' | 'icons' | 'settingsVersion'
 >;
 
 export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undefined {
@@ -89,11 +125,13 @@ export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undef
     aliases: unknown;
     platform: unknown;
     mutedProjects?: unknown;
+    worktreeBranchPrefixes?: unknown;
     icons?: unknown;
     settingsVersion?: unknown;
   };
   const snapshot = parseHostProjectAliasesSnapshot({
     aliases: record.aliases,
+    worktreeBranchPrefixes: record.worktreeBranchPrefixes,
     platform: record.platform,
     ...(record.mutedProjects !== undefined ? { mutedProjects: record.mutedProjects } : {}),
   });
@@ -122,6 +160,7 @@ export function cachedProjectAliases(raw: unknown): CachedProjectAliases | undef
   }
   return {
     aliases: snapshot.aliases,
+    ...(snapshot.worktreeBranchPrefixes ? { worktreeBranchPrefixes: snapshot.worktreeBranchPrefixes } : {}),
     platform: snapshot.platform,
     ...(snapshot.mutedProjects?.length ? { mutedProjects: snapshot.mutedProjects } : {}),
     ...(hasIcons ? { icons } : {}),
@@ -160,6 +199,8 @@ export function projectAliasesForSessionList(
   const icons = new Map<string, string>();
   const mutedProjects = new Set<string>();
   const index = aliasIndex(snapshot);
+  const prefixes = prefixIndex(snapshot.worktreeBranchPrefixes, snapshot.platform);
+  const visible = new Map<string, string>();
   const iconMap = iconIndex(snapshot);
   const muted = mutedProjectIndex(snapshot);
   let hasProjectSession = false;
@@ -172,6 +213,8 @@ export function projectAliasesForSessionList(
     if (!key) continue;
     const name = index.get(key);
     if (name) aliases.set(key, name);
+    const prefix = prefixes.get(key);
+    if (prefix) visible.set(key, prefix);
     const icon = iconMap.get(key);
     if (icon) icons.set(key, icon);
     if (muted.has(key)) mutedProjects.add(key);
@@ -181,6 +224,7 @@ export function projectAliasesForSessionList(
   return {
     platform: snapshot.platform,
     aliases: Array.from(aliases, ([projectKey, alias]) => ({ projectKey, alias })),
+    ...(visible.size ? { worktreeBranchPrefixes: Object.fromEntries(visible) } : {}),
     ...(icons.size ? { icons: Object.fromEntries(icons) } : {}),
     ...(mutedProjects.size ? { mutedProjects: Array.from(mutedProjects) } : {}),
     ...(keepSettingsVersion !== undefined ? { settingsVersion: keepSettingsVersion } : {}),
@@ -256,6 +300,7 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
         directories[key] = parsed;
     }
   }
+  const prefixes = prefixIndex(value.worktreeBranchPrefixes, value.platform);
   const mutedProjects: string[] = [];
   if (Array.isArray(value.mutedProjects)) {
     const seenMuted = new Set<string>();
@@ -273,6 +318,7 @@ export function parseHostProjectAliasesSnapshot(raw: unknown): HostProjectAliase
     ...(typeof value.creationRoot === 'string' ? { creationRoot: value.creationRoot } : {}),
     ...(typeof value.createdProjectKey === 'string' && projectAliasComparisonKey(value.createdProjectKey, value.platform) ? { createdProjectKey: value.createdProjectKey } : {}),
     ...(value.directories !== undefined ? { directories } : {}),
+    ...(prefixes.size ? { worktreeBranchPrefixes: Object.fromEntries(prefixes) } : {}),
     ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: value.platform,
     ...(ownerStamp ? { ownerStamp } : {}),
@@ -434,6 +480,7 @@ function snapshotsEqual(
     a.ownerStamp?.ownerGeneration === b.ownerStamp?.ownerGeneration &&
     a.settingsSupported === b.settingsSupported &&
     a.settingsVersion === b.settingsVersion &&
+    JSON.stringify(a.worktreeBranchPrefixes ?? {}) === JSON.stringify(b.worktreeBranchPrefixes ?? {}) &&
     a.creationRoot === b.creationRoot &&
     a.creationRootSource === b.creationRootSource &&
     JSON.stringify(a.directories ?? {}) ===

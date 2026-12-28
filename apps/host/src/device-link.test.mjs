@@ -1,3 +1,5 @@
+import { readProjectInfo } from '../../desktop/src/main/projectInfoCore.ts';
+import { createHostProjectInfoUpdate } from './project-info.ts';
 import { holdError, releaseFailure } from './agent/profile-hold.ts';
 import { createHostSessionUpdate } from './agent/session-update.ts';
 import test from 'node:test';
@@ -171,6 +173,113 @@ const discordStatusOp = 'channels.im.personalDiscord.status';
 const discordListOp = 'channels.im.personalDiscord.listChannels';
 const discordEditOp = 'channels.im.personalDiscord.setChannelAccess';
 const discordConnection = 'fixture-discord-connection';
+
+test('Device Link saves a project prefix on the target and creates the previewed Git branch', async t => {
+  const profile = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-link-prefix-')));
+  const ownerId = 'project-prefix-fixture';
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  const sqlite = new Database(':memory:');
+  sqlite.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, botDirectMessageThreads, botDirectMessages, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots, pluginTaskRequests]) {
+    const columns = Object.values(getTableColumns(table)).map(column => '"' + column.name + '" ' + column.getSQLType());
+    sqlite.exec('CREATE TABLE "' + getTableName(table) + '" (' + columns.join(',') + ')');
+  }
+  sqlite.exec('CREATE TABLE im_bindings (target_session_id TEXT)');
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, ownerId);
+  t.after(() => { clearCurrentDbClient(db); sqlite.close(); });
+  const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop', 'android'] });
+  const hub = createEventHub();
+  const invoke = createHostService({
+    readProjectInfo,
+    updateProjectInfo: createHostProjectInfoUpdate({
+      platform: () => null, profileHold: () => null,
+      changed: catalogChanged => hub.publish({ type: 'project_aliases_changed', catalogChanged }),
+    }),
+  });
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke, subscribe: hub.subscribe,
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const controller = (deviceName, platform) => new DeviceLinkClient({
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-' + deviceName,
+    getHello: () => ({ deviceName, platform, appVersion: 'test', remoteControlEnabled: false }),
+    createWebSocket: (address, headers) => new WebSocket(address, { headers }),
+  });
+  const desktop = controller('desktop', 'darwin');
+  const phone = controller('android', 'android');
+  t.after(async () => {
+    phone.stop();
+    desktop.stop();
+    await host.stop();
+    await relay.close();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  await host.setEnabled(true);
+  desktop.start();
+  phone.start();
+  await waitFor(() => host.state().status === 'online' && desktop.getStatus() === 'online');
+  await desktop.openLink('host', { controllerName: 'desktop', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  assert.equal((await desktop.invoke('host', { channel: 'device-link:subscribe', args: [{ topics: ['sessions'] }] })).ok, true);
+  await waitFor(() => phone.getStatus() === 'online');
+  await phone.openLink('host', { controllerName: 'android', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  const repo = path.join(profile, 'repo');
+  fs.mkdirSync(repo);
+  const git = (cwd, ...args) => execFileSync('git', [
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args,
+  ], { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' } }).trim();
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'commit', '--allow-empty', '-qm', 'base');
+  git(repo, 'branch', 'users/q/example');
+  const call = async (channel, ...args) => {
+    const response = await desktop.invoke('host', { channel, args }, undefined, { noResultCache: true });
+    assert.equal(response.ok, true, JSON.stringify(response.error));
+    return response.result;
+  };
+  let pushes = 0;
+  t.after(desktop.onFrame(frame => {
+    if (frame.kind === 'push' && frame.payload?.channel === 'local-db:project-aliases:changed') pushes++;
+  }));
+  const snapshot = await call('sidebar-settings:get-project-aliases');
+  assert.ok(snapshot.settingsVersion >= 13);
+  const projectKey = 'local:' + repo;
+  const save = worktreeBranchPrefix => call('sidebar-settings:set-project-info', {
+    ...snapshot.ownerStamp, projectKey, field: 'profile', value: { worktreeBranchPrefix },
+  });
+  await save(' users/q/ ');
+  await waitFor(() => pushes > 0);
+  const persisted = await call('sidebar-settings:get-project-aliases');
+  assert.equal(persisted.worktreeBranchPrefixes[projectKey], 'users/q');
+  const suggestion = await call('worktree:suggest-name', { baseRepo: repo, requestedName: 'example' });
+  assert.equal(suggestion.name, 'example-2');
+  const expectedBranch = 'users/q/' + suggestion.name;
+  const result = await call('worktree:create', {
+    sessionId: 'link-prefix', baseRepo: repo, name: 'example', sourceBranch: 'main', expectedBranch,
+  });
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  assert.equal(result.meta.branch, expectedBranch);
+  assert.equal(git(result.meta.path, 'symbolic-ref', 'HEAD'), 'refs/heads/' + expectedBranch);
+  assert.equal(git(repo, 'rev-parse', 'refs/heads/users/q/example'), git(repo, 'rev-parse', 'HEAD'));
+  const mobile = await phone.invoke('host', { channel: 'worktree:create', args: [{
+    sessionId: 'phone-prefix', baseRepo: repo, name: 'mobile', sourceBranch: 'main',
+  }] });
+  assert.equal(mobile.ok, true, JSON.stringify(mobile.error));
+  assert.equal(mobile.result.ok, true, JSON.stringify(mobile.result.error));
+  assert.equal(git(mobile.result.meta.path, 'symbolic-ref', 'HEAD'), 'refs/heads/users/q/mobile');
+  await save('');
+  const cleared = await call('sidebar-settings:get-project-aliases');
+  assert.equal(cleared.worktreeBranchPrefixes?.[projectKey], undefined);
+  const next = await call('worktree:create', {
+    sessionId: 'cleared-prefix', baseRepo: repo, name: 'after-clear', sourceBranch: 'main',
+  });
+  assert.equal(next.ok, true, JSON.stringify(next.error));
+  assert.equal(git(next.meta.path, 'symbolic-ref', 'HEAD'), 'refs/heads/cindy/after-clear');
+  assert.equal(git(result.meta.path, 'symbolic-ref', 'HEAD'), 'refs/heads/' + expectedBranch);
+});
 
 test('forwards cloud project creation and stamped removal to the desktop project list', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-project-catalog-'));

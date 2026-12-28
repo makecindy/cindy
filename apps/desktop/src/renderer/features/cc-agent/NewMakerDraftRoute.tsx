@@ -1,3 +1,4 @@
+import { resolveWorktreeBranchPrefix } from '@cindy/maker-shared/project-alias-sync';
 import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -1066,17 +1067,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [wtCreatingInfo, setWtCreatingInfo] = useState<{ branch: string; startedAt: number; sessionId?: string } | null>(null);
   const wtCreatingState = useWorktreeCreation(wtCreatingInfo?.sessionId);
   const wtCreatingProgress = wtCreatingState?.status === 'creating' ? wtCreatingState.progress : undefined;
-  const makeRemoteWorktreeProgress = useCallback(() => {
-    let startedAt = 0;
-    return {
-      start: (name: string) => {
-        startedAt = Date.now();
-        setWtCreatingInfo({ branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(name), startedAt });
-      },
-      named: (name: string) => setWtCreatingInfo({ branch: getBranchName(name), startedAt }),
-      end: () => setWtCreatingInfo(null),
-    };
-  }, []);
   const wtCreating = wtCreatingInfo !== null;
   const [wtCheckoutBusy, setWtCheckoutBusy] = useState(false);
   const wtCheckoutBusyRef = useRef(false);
@@ -5398,6 +5388,34 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveFastMode, selectedFavoriteUid, handleUnifiedDraftSelect]);
 
   const projectInfo = useProjectInfo(effectiveDeviceLinkDeviceId ?? null);
+  const prefixForRepo = useCallback((repo: string) =>
+    resolveWorktreeBranchPrefix(projectInfo, projectIdentityKey('local', repo, null)), [projectInfo]);
+  const previewBranch = useCallback((repo: string, name: string) =>
+    projectInfo ? getBranchName(name, prefixForRepo(repo)) : '', [prefixForRepo, projectInfo]);
+  const supportsBranchPreview = (projectInfo?.settingsVersion ?? 0) >= 13;
+  const resolvePreview = useCallback(async (baseRepo: string, requestedName: string,
+    invoke?: (channel: string, args: unknown[]) => Promise<unknown>) => {
+    if (!supportsBranchPreview) return previewBranch(baseRepo, requestedName);
+    const request = { baseRepo, requestedName };
+    const result = invoke ? await invoke('worktree:suggest-name', [request])
+      : await window.electronAPI.worktreeSuggestName(request);
+    if (!result || typeof result !== 'object' || !('name' in result) || typeof result.name !== 'string' || !result.name) {
+      throw new Error('Unable to preview worktree branch');
+    }
+    return previewBranch(baseRepo, result.name);
+  }, [previewBranch, supportsBranchPreview]);
+  const makeRemoteWorktreeProgress = useCallback(() => {
+    let startedAt = 0;
+    return {
+      start: () => {
+        startedAt = Date.now();
+        setWtCreatingInfo({ branch: '', startedAt });
+      },
+      named: (branch: string) => setWtCreatingInfo({ branch, startedAt }),
+      end: () => setWtCreatingInfo(null),
+    };
+  }, []);
+
   const canCreateProject = projectInfo
     ? (projectInfo.settingsVersion ?? 0) >= 6
     : !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId &&
@@ -6382,9 +6400,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   name = suggested.name?.trim() || `auto-${Date.now().toString(36).slice(-6)}`;
                 }
                 if (!isCurrentDataOwner()) return;
-                name = await resolveTaskWorktreeName(message, name);
+                name = await resolveTaskWorktreeName(message, name, prefixForRepo(baseRepo));
                 if (!isCurrentDataOwner()) return;
-                worktreeCreationStore.set(presetSessionId, { status: 'creating', name });
+                const branch = await resolvePreview(baseRepo, name);
+                if (!isCurrentDataOwner()) return;
+                worktreeCreationStore.set(presetSessionId, { status: 'creating', name: branch });
                 session = await createSessionRow({
                   id: presetSessionId, ...createFields, permissionMode: enginePermissionMode,
                   fastMode: false, planModeEnabled: false, workingDir: baseRepo, workspaceKind: 'project',
@@ -6459,10 +6479,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   name: selectedWorktree.name,
                   sourceBranch,
                   ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
-                  resolveName: (name) => resolveTaskWorktreeName(message, name),
+                  resolveName: (name) => resolveTaskWorktreeName(message, name, prefixForRepo(baseRepo)),
                   makeRecoveryKey: makeDraftSessionId,
                   invoke: invokeRemote,
                   isCurrent: isCurrentDataOwner,
+                  enforcePreview: supportsBranchPreview,
+                  preview: name => resolvePreview(baseRepo!, name, invokeRemote),
                   progress: makeRemoteWorktreeProgress(),
                 });
                 if (!precreated.ok) {
@@ -6985,7 +7007,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       navigate,
       attachmentState,
       markSendInFlight,
-      makeRemoteWorktreeProgress,
+      makeRemoteWorktreeProgress, prefixForRepo, resolvePreview, supportsBranchPreview,
       resolveDetectedProjectWorktreeMode,
       createSessionRow,
       t,
@@ -7705,10 +7727,12 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   sourceBranch: wt.sourceBranch,
                   ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
                   ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
-                  resolveName: (name) => resolveTaskWorktreeName(message, name),
+                  resolveName: (name) => resolveTaskWorktreeName(message, name, prefixForRepo(wt.baseRepo!)),
                   makeRecoveryKey: makeDraftSessionId,
                   invoke: invokeRemote,
                   isCurrent: isCurrentDataOwner,
+                  enforcePreview: supportsBranchPreview,
+                  preview: name => resolvePreview(wt.baseRepo!, name, invokeRemote),
                   progress: makeRemoteWorktreeProgress(),
                 });
                 if (!precreated.ok) {
@@ -7995,7 +8019,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             if (!name) name = `auto-${Date.now().toString(36).slice(-6)}`;
 
             if (!dataOwnerAtSend.dataOwnerId || !isCurrentDataOwner()) return;
-            let branchName = getBranchName(name);
+            let branchName = getWorktreeModelNamingEnabled() ? '' : await resolvePreview(baseRepo, name);
+            if (!isCurrentDataOwner()) return;
             const newSession = await createSession({
               id: sessionId,
               agentKind: persistedAgentKind,
@@ -8102,13 +8127,14 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   rehomedFiles,
                 );
                 if (namingWithModel) {
-                  name = await resolveTaskWorktreeName(message, name);
+                  name = await resolveTaskWorktreeName(message, name, prefixForRepo(baseRepo));
                   if (!isCurrentDataOwner()) {
                     worktreeCreationStore.clear(newSession.id);
                     clearSessionStarting(newSession.id);
                     return;
                   }
-                  branchName = getBranchName(name);
+                  branchName = await resolvePreview(baseRepo, name);
+                  if (!isCurrentDataOwner()) return;
                   worktreeCreationStore.set(newSession.id, {
                     status: 'creating',
                     name: branchName,
@@ -8119,6 +8145,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   sessionId: newSession.id,
                   baseRepo,
                   name,
+                  ...(supportsBranchPreview && branchName ? { expectedBranch: branchName } : {}),
                   sourceBranch: wt.sourceBranch.trim() || 'HEAD',
                   ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
                 });
@@ -8935,7 +8962,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       crossAgentDialog.runMigrationFlow,
       attachmentState,
       refreshWorktreeForSession,
-      makeRemoteWorktreeProgress,
+      makeRemoteWorktreeProgress, prefixForRepo, resolvePreview, supportsBranchPreview,
       t,
     ],
   );
@@ -9325,18 +9352,21 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 });
               }
               const startedAt = Date.now();
-              setWtCreatingInfo({ branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(name), startedAt });
+              setWtCreatingInfo({ branch: '', startedAt });
               try {
                 let resp: ReturnType<typeof parseRemoteWorktreeCreateResult>;
                 try {
-                  name = await resolveTaskWorktreeName(objective, name);
+                  name = await resolveTaskWorktreeName(objective, name, prefixForRepo(selectedWorktree.baseRepo!));
                   if (!isCurrentPage()) {
                     await forgetPendingRemotePrecreatedWorktree(reservation, isCurrentDataOwner);
                     return;
                   }
                   if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
-                  setWtCreatingInfo({ branch: getBranchName(name), startedAt });
+                  const branch = await resolvePreview(selectedWorktree.baseRepo!, name, invokeRemote);
+                  if (!isCurrentPage()) return;
+                  setWtCreatingInfo({ branch, startedAt });
                   const createRequest: RemoteWorktreeCreateRequest = {
+                    ...(supportsBranchPreview && branch ? { expectedBranch: branch } : {}),
                     sessionId: presetSessionId,
                     baseRepo: selectedWorktree.baseRepo,
                     name,
@@ -9683,14 +9713,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           if (!goalWorktreeName) goalWorktreeName = `auto-${Date.now().toString(36).slice(-6)}`;
           const startedAt = Date.now();
           setWtCreatingInfo({
-            branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
+            branch: '',
             startedAt,
             sessionId: goalSessionId,
           });
-          goalWorktreeName = await resolveTaskWorktreeName(objective, goalWorktreeName);
+          goalWorktreeName = await resolveTaskWorktreeName(objective, goalWorktreeName, prefixForRepo(baseRepo));
           if (!isCurrentPage()) return;
           if (!isCurrentDataOwner()) throw new RemotePrecreatedWorktreeOwnerChangedError();
-          goalWorktreeBranchName = getBranchName(goalWorktreeName);
+          goalWorktreeBranchName = await resolvePreview(baseRepo, goalWorktreeName);
+          if (!isCurrentPage() || !isCurrentDataOwner()) return;
           setWtCreatingInfo({ branch: goalWorktreeBranchName, startedAt, sessionId: goalSessionId });
         }
         if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
@@ -9740,7 +9771,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
             ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
             createWorktree: async (request) => {
-              const resp = await window.electronAPI.worktreeCreate(request);
+              const resp = await window.electronAPI.worktreeCreate({
+                ...request, ...(supportsBranchPreview && goalWorktreeBranchName ? { expectedBranch: goalWorktreeBranchName } : {}),
+              });
               if (resp.ok && resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
               if (resp.ok && resp.meta.multiboxWarnings?.length) {
                 toast.warning(resp.meta.multiboxWarnings.join('\n'));

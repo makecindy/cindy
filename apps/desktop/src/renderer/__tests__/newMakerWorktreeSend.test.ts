@@ -90,7 +90,8 @@ describe('NewMakerDraftRoute worktree send flow', () => {
   });
 
   it('uses the shared Cindy branch helper and adopts the authoritative created branch', () => {
-    const previewBranch = source.indexOf('let branchName = getBranchName(name);');
+    expect(source).toContain('getBranchName(name, prefixForRepo(repo))');
+    const previewBranch = source.indexOf('await resolvePreview(baseRepo, name);');
     const worktreeCreate = source.indexOf('window.electronAPI.worktreeCreate', previewBranch);
     const authoritativeBranch = source.indexOf('branchName = resp.meta.branch;', worktreeCreate);
     const creatingStateRefresh = source.indexOf("status: 'creating'", authoritativeBranch);

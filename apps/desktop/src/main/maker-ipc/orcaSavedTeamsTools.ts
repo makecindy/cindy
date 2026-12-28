@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { getManagedWorktreeNameFromBranch } from '../../shared/managedWorktreeBranches.js';
+import { getManagedWorktreeNameFromBranch, ownsManagedBranch } from '../../shared/managedWorktreeBranches.js';
 import { qualifyLocalWorkerBranch, qualifyWorkerRemoteSource } from '../../shared/orca-worker-project.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 import type { WorktreeMeta } from '../worktree/types.js';
@@ -39,7 +39,8 @@ function storageFailure(reason: OrcaSavedTeamsFailure) {
 
 type WorkerPlacement = Pick<OrcaTeamFavoriteMember, 'workerDialogue' | 'workingDir' | 'worktree'>;
 
-type ManagedWorktreePlacement = Partial<Pick<WorktreeMeta, 'path' | 'baseRepo' | 'branch' | 'sourceBranch'>>;
+type PlacementFields = Pick<WorktreeMeta, 'path' | 'baseRepo' | 'branch' | 'sourceBranch'>;
+type ManagedWorktreePlacement = Partial<PlacementFields & Pick<WorktreeMeta, 'managedBranch' | 'generation' | 'name' | 'pendingCommit' | 'activatingBranch'>>;
 
 function isAbsoluteDirectory(directory: string | null | undefined, paths: typeof path.posix = path): directory is string {
   return typeof directory === 'string' && paths.isAbsolute(directory);
@@ -53,13 +54,15 @@ function relativeWithin(root: string, directory: string, paths: typeof path.posi
 function isCompleteWorktree(
   meta: ManagedWorktreePlacement | null,
   paths: typeof path.posix = path,
-): meta is Required<ManagedWorktreePlacement> {
+): meta is PlacementFields & ManagedWorktreePlacement {
   return Boolean(meta && isAbsoluteDirectory(meta.path, paths) && isAbsoluteDirectory(meta.baseRepo, paths)
-    && typeof meta.branch === 'string' && meta.branch && typeof meta.sourceBranch === 'string');
+    && typeof meta.branch === 'string' && meta.branch && typeof meta.sourceBranch === 'string'
+    && (!('managedBranch' in meta) || (!meta.pendingCommit && !meta.activatingBranch &&
+      ownsManagedBranch({ ...meta, branch: meta.branch, name: meta.name ?? '' }))));
 }
 
 function reusableWorktreeSource(
-  worktree: Required<ManagedWorktreePlacement>,
+  worktree: PlacementFields & ManagedWorktreePlacement,
   entries: readonly ManagedWorktreePlacement[],
   paths: typeof path.posix = path,
 ): string | undefined {
@@ -93,6 +96,7 @@ export function createSavedTeamWorkerPlacementReader(options: {
   readSession(id: string): Promise<SessionRowSnapshot | null>;
   readWorktree(id: string): ManagedWorktreePlacement | null;
   listWorktrees(): readonly ManagedWorktreePlacement[];
+  listRecycled?: () => Promise<readonly { generation: string; phase: string; meta: WorktreeMeta; branchOwnership?: string }[]>;
   dialogueRoots(): readonly string[];
 }) {
   return async (worker: OrcaWorkerRecord): Promise<WorkerPlacement | undefined> => {
@@ -110,6 +114,13 @@ export function createSavedTeamWorkerPlacementReader(options: {
       if (relativeWithin(meta.path, project, paths) !== undefined) return;
       const sourceBranch = reusableWorktreeSource(meta, options.listWorktrees(), paths);
       if (!sourceBranch) return;
+      if (options.listRecycled && !sourceBranch.startsWith('refs/remotes/')) {
+        const name = sourceBranch.replace(/^refs\/heads\//, '');
+        const records = await options.listRecycled();
+        if (records.some(record => record.phase !== 'restored' && record.branchOwnership === 'retained'
+          && record.generation === record.meta.generation && record.meta.branch === name && ownsManagedBranch(record.meta)
+          && paths.relative(meta.baseRepo, record.meta.baseRepo) === '')) return;
+      }
       return { workingDir: project, worktree: { sourceBranch } };
     }
     if (worker.executionDevice) return worker.executionDevice.workingDir ? { workingDir: worker.executionDevice.workingDir } : {};

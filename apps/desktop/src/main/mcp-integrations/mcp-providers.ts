@@ -1,3 +1,4 @@
+import { listRecycleRecords as listRecycledWorktrees } from '../worktree/recycleJournal.js';
 import { desktopCatalogContext } from '../model-groups/catalogDesktop.js';
 import { describeModelCatalog } from '../model-groups/modelCatalog.js';
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace.js';
@@ -3032,7 +3033,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         readWorkers: listWorkersByLead,
         readWorkerPlacement: createSavedTeamWorkerPlacementReader({
           readSession: getSessionRowSnapshotStrict, readWorktree: WorktreeManager.getForSession,
-          listWorktrees: WorktreeManager.listAll, dialogueRoots: dialogueWorkspaceRoots,
+          listWorktrees: WorktreeManager.listAll, dialogueRoots: dialogueWorkspaceRoots, listRecycled: listRecycledWorktrees,
         }),
         confirmDelete: (id, target, signal) => confirmTaskAction(id, 'delete_saved_team',
           { saved_team_id: target.id, name: target.name, expected_revision: target.revision }, { server: 'cindy_orca' }, signal),

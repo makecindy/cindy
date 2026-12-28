@@ -1,3 +1,4 @@
+import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches.js';
 import {
   clearSnapshotRef,
   getRestorableAutoStashSha,
@@ -299,6 +300,11 @@ export async function restoreWorktreeFromPlan(
   }
   const parsed = plan.parsed!;
   const branch = plan.branch!;
+  const registration = store.get(sessionId);
+  if (registration?.managedBranch && registration.branch === branch &&
+      !isManagedWorktreeBranchForName(branch, registration.name)) {
+    throw new Error('无法确认分支连续归属，请手动恢复 ' + branch);
+  }
   let snapshotApplied: boolean;
 
   try {

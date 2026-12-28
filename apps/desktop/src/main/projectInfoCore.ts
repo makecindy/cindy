@@ -1,3 +1,5 @@
+import { normalizeWorktreeBranchPrefix } from '@cindy/maker-shared/project-alias-sync';
+import { projectPrefix, writeProjectPrefix, readBranchPrefixes } from './projectBranchPrefixStore.js';
 import {
   inspectProjectFolder,
   prepareNewProject,
@@ -88,6 +90,7 @@ export async function readProjectInfo(previewName?: unknown): Promise<HostProjec
     current.ownerGeneration !== ownerStamp.ownerGeneration
   )
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
+  const worktreeBranchPrefixes = readBranchPrefixes();
   const mutedProjects = readMutedProjects();
   return {
     aliases: aliases
@@ -102,6 +105,7 @@ export async function readProjectInfo(previewName?: unknown): Promise<HostProjec
     creationRootSource,
     ...(folderAvailability && { folderAvailability }),
     directories: readProjectDirectories(),
+    ...(Object.keys(worktreeBranchPrefixes).length ? { worktreeBranchPrefixes } : {}),
     ...(mutedProjects.length > 0 ? { mutedProjects } : {}),
     platform: process.platform,
     ownerStamp,
@@ -205,10 +209,14 @@ async function writeProjectInfoCore(
         key !== 'name' &&
         key !== 'icon' &&
         key !== 'directories' &&
+        key !== 'worktreeBranchPrefix' &&
         key !== 'notificationsMuted',
     )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid project setting');
+  const prefix = 'worktreeBranchPrefix' in changes ? normalizeWorktreeBranchPrefix(changes.worktreeBranchPrefix) : undefined;
+  if (prefix === null || (body.create && prefix !== undefined))
+    throwIpcError('INVALID_PARAMS', 'Use a valid branch prefix such as feature/ with up to 8 segments and 64 characters on an existing project');
   if ('notificationsMuted' in changes && typeof changes.notificationsMuted !== 'boolean')
     throwIpcError('INVALID_PARAMS', 'Invalid project notificationsMuted');
   if ('name' in changes && (typeof changes.name !== 'string' || changes.name.trim().length > 80))
@@ -562,11 +570,17 @@ async function writeProjectInfoCore(
       let previousProjectRoot: Awaited<ReturnType<typeof refreshProjectRoot>> = null;
       let directoriesWritten = false;
       let iconWritten = false;
+      const previousPrefix = prefix !== undefined ? projectPrefix(projectKey) : undefined;
+      let prefixWritten = false;
       let mutedWritten = false;
       try {
         if ('icon' in changes) {
           await setProjectIcon(projectKey, icon, assertCurrent);
           iconWritten = true;
+        }
+        if (prefix !== undefined) {
+          await writeProjectPrefix(projectKey, prefix, assertCurrent);
+          prefixWritten = true;
         }
         if ('notificationsMuted' in changes) {
           await setProjectNotificationsMuted(projectKey, changes.notificationsMuted, assertCurrent);
@@ -637,8 +651,9 @@ async function writeProjectInfoCore(
           }
           if (directoriesWritten)
             await setProjectDirectories(projectKey, previousDirectories, assertCurrent, previousIdentities);
-          if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
           if (mutedWritten) await setProjectNotificationsMuted(projectKey, previousMuted, assertCurrent);
+          if (prefixWritten && previousPrefix !== undefined) await writeProjectPrefix(projectKey, previousPrefix, assertCurrent);
+          if (iconWritten) await setProjectIcon(projectKey, previousIcon, assertCurrent);
           if ('icon' in changes)
             await releasePreviousProjectImages(projectKey, previousIcon, assertCurrent, ...dispatchGuard).catch(
               () => {},

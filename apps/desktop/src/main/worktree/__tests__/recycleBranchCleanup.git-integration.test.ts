@@ -19,9 +19,12 @@ vi.mock('../liveSessionRefs', async () => {
 
 import { commitVolatileAppSession } from '../../appSessionState';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
+import { withLegacyWorktreeRuntimeGuard } from '../legacyRuntimeGuard';
+import { cleanupIdleWorktrees } from '../idleWorktreeCleanup';
 import { captureWorktreeContent } from '../contentSnapshot';
 import { recycleManagedWorktree } from '../managedRecycle';
-import { newRecycleRecord, writeRecycleRecord } from '../recycleJournal';
+import { restoreRecordedWorktree } from '../restoreRecovery';
+import { readRecycleRecord, newRecycleRecord, writeRecycleRecord } from '../recycleJournal';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
 
@@ -67,6 +70,7 @@ async function createSnapshotRecord(
   name: string,
   branch: string,
   worktreePath: string,
+  managedBranch?: string,
 ) {
   const meta: WorktreeMeta = {
     sessionId,
@@ -74,6 +78,7 @@ async function createSnapshotRecord(
     path: worktreePath,
     baseRepo: repoDir,
     branch,
+    ...(managedBranch ? { managedBranch } : {}),
     sourceBranch: 'main',
     createdAt: new Date().toISOString(),
     generation: randomUUID(),
@@ -131,4 +136,80 @@ it('keeps a managed branch still checked out in another worktree when finishing 
   expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
   expect(git(repoDir, 'rev-parse', '--verify', `refs/heads/${branch}`)).toBe(head);
   expect(git(otherPath, 'symbolic-ref', 'HEAD')).toBe(`refs/heads/${branch}`);
+}, 30_000);
+
+it('revokes ownership before deleting a custom ref and rejects same-tip recreation', async () => {
+  const { repoDir, head, name, worktreePath } = await initRepo('custom');
+  const branch = 'feature/' + name;
+  git(worktreePath, 'branch', '-m', branch);
+  const { meta } = await createSnapshotRecord(repoDir, 'custom', name, branch, worktreePath, branch);
+  git(repoDir, 'worktree', 'remove', worktreePath);
+  expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+  expect(git(repoDir, 'branch', '--list', branch)).toBe('');
+  expect((await readRecycleRecord(worktreePath))?.branchOwnership).toBe('revoked');
+  git(repoDir, 'branch', branch, head);
+  await expect(restoreRecordedWorktree('custom', worktreePath)).rejects.toThrow('手动');
+  expect(git(repoDir, 'rev-parse', 'refs/heads/' + branch)).toBe(head);
+  expect((await readRecycleRecord(worktreePath))?.snapshot?.head).toBe(head);
+}, 30_000);
+
+it('keeps the retained branch and snapshot when continuity cannot be proven', async () => {
+  const { repoDir, name, worktreePath } = await initRepo('retained');
+  const branch = 'users/q/' + name;
+  git(worktreePath, 'branch', '-m', branch);
+  git(worktreePath, 'commit', '--allow-empty', '-qm', 'unique');
+  const head = git(worktreePath, 'rev-parse', 'HEAD');
+  const { meta } = await createSnapshotRecord(repoDir, 'retained', name, branch, worktreePath, branch);
+  git(repoDir, 'worktree', 'remove', worktreePath);
+  expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+  expect((await readRecycleRecord(worktreePath))?.branchOwnership).toBe('retained');
+  git(repoDir, 'branch', '-m', branch, 'manual-backup');
+  git(repoDir, 'branch', branch, head);
+  await expect(restoreRecordedWorktree('retained', worktreePath)).rejects.toThrow('手动');
+  expect(git(repoDir, 'rev-parse', 'refs/heads/' + branch)).toBe(head);
+  expect((await readRecycleRecord(worktreePath))?.snapshot?.head).toBe(head);
+}, 30_000);
+
+it('atomically recreates an absent custom branch in a new generation', async () => {
+  const { repoDir, name, worktreePath, head } = await initRepo('restore');
+  const branch = 'feature/' + name;
+  git(worktreePath, 'branch', '-m', branch);
+  const { meta } = await createSnapshotRecord(repoDir, 'restore', name, branch, worktreePath, branch);
+  git(repoDir, 'worktree', 'remove', worktreePath);
+  expect(await recycleManagedWorktree(meta, { canRemove: async () => true })).toBe(true);
+  expect(git(repoDir, 'branch', '--list', branch)).toBe('');
+  expect(await restoreRecordedWorktree('restore', worktreePath)).toBe(true);
+  expect(store.get('restore')?.managedBranch).toBe(branch);
+  expect(store.get('restore')?.generation).not.toBe(meta.generation);
+  expect(git(worktreePath, 'symbolic-ref', 'HEAD')).toBe('refs/heads/' + branch);
+  expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+}, 30_000);
+
+it.each(['registered', 'drifted', 'unregistered'])('checks real branch ownership before idle cleanup for %s', async mode => {
+  const { repoDir, name, worktreePath, head } = await initRepo(mode);
+  const branch = 'feature/' + name;
+  git(worktreePath, 'branch', '-m', branch);
+  if (mode !== 'unregistered') {
+    await store.set(mode, {
+      sessionId: mode, name, branch, managedBranch: branch, generation: randomUUID(), path: worktreePath,
+      sourceBranch: 'main', baseRepo: repoDir, ownerStamp: { dataOwnerId: OWNER_ID }, createdAt: new Date().toISOString(),
+    }, undefined, { syncDb: false });
+  }
+  if (mode === 'drifted') git(worktreePath, 'switch', '-c', 'feature/manual');
+  const result = await cleanupIdleWorktrees({
+    baseRepo: repoDir, paths: [worktreePath], allowUnpushed: false, deleteMergedBranches: true,
+  }, {
+    withLegacyGuard: withLegacyWorktreeRuntimeGuard,
+    readActiveSessionPaths: async () => [], readDefaultRef: async () => 'refs/heads/main',
+    listFailedRecyclePaths: async () => [], listKeptRecyclePaths: async () => [],
+    estimateDiskBytes: async () => ({ bytes: 0, approximate: false }),
+  });
+  if (mode === 'registered') {
+    expect(result.results[0], JSON.stringify(result.results)).toMatchObject({ ok: true, branchDeleted: true });
+    expect(git(repoDir, 'branch', '--list', branch)).toBe('');
+  } else {
+    expect(result.results[0].branchDeleted).not.toBe(true);
+    expect(git(repoDir, 'rev-parse', 'refs/heads/' + branch)).toBe(head);
+    if (mode === 'drifted') expect(git(repoDir, 'rev-parse', 'refs/heads/feature/manual')).toBe(head);
+  }
 }, 30_000);

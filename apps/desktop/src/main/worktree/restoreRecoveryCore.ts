@@ -1,3 +1,4 @@
+import { ownsManagedBranch, isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches.js';
 import { constants, type BigIntStats } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -254,8 +255,24 @@ export async function restoreRecordedWorktreeWith(
     const headRef = record.snapshot.headRef;
     if (headRef != null && (typeof headRef !== 'string' || !headRef.startsWith('refs/heads/'))) return false;
     if (await physicalWorktreeKey(record.meta.path) !== await physicalWorktreeKey(worktreePath)) return false;
+    const custom = !isManagedWorktreeBranchForName(record.meta.branch, record.meta.name);
+    if ((headRef && headRef !== 'refs/heads/' + record.meta.branch && !isManagedWorktreeBranchForName(
+        headRef.slice('refs/heads/'.length), record.meta.name)) ||
+        ('managedBranch' in record.meta && !ownsManagedBranch(record.meta))) {
+      throw new Error('快照与登记分支不一致，已保留快照，请手动恢复');
+    }
+    if (custom && (!ownsManagedBranch(record.meta) || record.meta.pendingCommit || record.meta.activatingBranch ||
+        record.meta.backgroundCheckoutPending || record.generation !== record.meta.generation ||
+        record.meta.sessionId !== sessionId || headRef !== 'refs/heads/' + record.meta.branch ||
+        !['retained', 'revoked'].includes(record.branchOwnership ?? ''))) {
+      throw new Error('无法确认分支归属，已保留分支和快照，请手动恢复');
+    }
     const registered = store.get(sessionId);
     if (registered && worktreeGeneration(registered) === record.restoredGeneration) {
+      if (custom && (!ownsManagedBranch(registered) || registered.branch !== record.meta.branch ||
+          registered.path !== record.meta.path || registered.baseRepo !== record.meta.baseRepo ||
+          await readWorktreeHeadRef(worktreePath) !== headRef ||
+          (await gitExec(['rev-parse', 'HEAD'], worktreePath)).stdout.trim() !== record.snapshot.head)) return false;
       return finishRestore(record, legacyGuardHeld);
     }
     if (registered && worktreeGeneration(registered) !== record.generation) return false;
@@ -318,7 +335,15 @@ export async function restoreRecordedWorktreeWith(
     if (record.archive) await verifyRecoveryArchive(record.archive);
     if (!legacyGuardHeld()) return false;
     if (headRef) {
-      try {
+      if (custom) {
+        const existing = await gitExec(['for-each-ref', '--format=%(refname)', headRef], record.meta.baseRepo);
+        if (existing.stdout.trim()) throw new Error('无法确认分支归属，已保留快照，请手动处理 ' + record.meta.branch);
+        record.branchOwnership = 'revoked';
+        record.restoredGeneration = randomUUID();
+        await writeRecycleRecord(record);
+        if (!legacyGuardHeld()) return false;
+        await gitExec(['update-ref', '--no-deref', headRef, record.snapshot.head, '0'.repeat(record.snapshot.head.length)], record.meta.baseRepo);
+      } else try {
         await gitExec(['show-ref', '--verify', '--quiet', headRef], record.meta.baseRepo);
       } catch (error) {
         if (!(error instanceof GitExecError) || error.exitCode !== 1) throw error;
