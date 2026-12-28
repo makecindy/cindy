@@ -266,6 +266,7 @@ import {
 } from '@/lib/remoteDataOwnerPushFence';
 import {
   buildUserMessageAttachmentPayload,
+  countPathsFromOtherDevice,
   type RenderImageAttachment,
 } from '@/lib/messageAttachmentPayload';
 import {
@@ -16389,6 +16390,10 @@ function sendMessage(
   );
 }
 
+function recordPathsFromOtherDevice(entry: 'send' | 'queue' | 'steer', count: number): void {
+  if (count > 0) log.warn('attachment path from another device', { entry, count });
+}
+
 async function sendMessageCore(
   sessionId: string,
   text: string,
@@ -16415,6 +16420,11 @@ async function sendMessageCore(
   }
   const starPromptOwner = getDataOwnerGeneration();
 
+  const pathsFromOtherDevice = countPathsFromOtherDevice(
+    files,
+    remoteProjectsStore.getSessionDeviceId(sessionId),
+    remoteScopeAtStart?.companionImageDeviceId,
+  );
   const queued = buildQueuedMessage(
     sessionId,
     text,
@@ -16464,7 +16474,9 @@ async function sendMessageCore(
   const current = getOrCreateState(sessionId);
   const wasFirst = current.isFirstMessage;
   const waitingForPrevious = remoteRecord && firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
-  if (isSendBusyForQueue(current) || waitingForPrevious) {
+  const queues = isSendBusyForQueue(current) || waitingForPrevious;
+  recordPathsFromOtherDevice(queues ? 'queue' : 'send', pathsFromOtherDevice);
+  if (queues) {
     const entry = remoteRecord ? remoteQueueEntry(remoteRecord, waitingForPrevious) : { ...queued, isPendingEnqueue: true };
     setState(sessionId, (s) =>
       s.pendingQueue.some((item) => item.clientId === queued.clientId)
@@ -16864,6 +16876,11 @@ async function steerMessageCore(
     return false;
   }
   const starPromptOwner = getDataOwnerGeneration();
+  const pathsFromOtherDevice = countPathsFromOtherDevice(
+    files,
+    remoteProjectsStore.getSessionDeviceId(sessionId),
+    remoteScopeAtStart?.companionImageDeviceId,
+  );
   const queued = buildQueuedMessage(
     sessionId,
     text,
@@ -16908,6 +16925,7 @@ async function steerMessageCore(
     }
     remoteRecord.outboxPersistence = undefined;
   }
+  recordPathsFromOtherDevice('steer', pathsFromOtherDevice);
   if (deviceLinkRemote) {
     setState(sessionId, (s) =>
       s.messages.some((message) => message.clientId === queued.clientId)

@@ -6,6 +6,7 @@ import type {
 import type { FileRef, ImageRef, PersistedImageRef } from '@/lib/imageRef';
 import { persistAnnotationMarks } from '@cindy/maker-shared/image-annotation-marks';
 import { getAgentInputAttachmentBlockType } from '../../shared/agentInputQueue';
+import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
 export type InlineImageAttachment = {
   base64: string;
@@ -77,6 +78,21 @@ export function isRemoteMaterializationValid(
     return false;
   }
   return true;
+}
+
+export function countPathsFromOtherDevice(
+  files?: readonly AttachedFile[],
+  targetRemoteDeviceId?: string | null,
+  imageTargetRemoteDeviceId = targetRemoteDeviceId,
+): number {
+  return (files ?? []).filter((file) => {
+    const deviceId = file.category === 'image' ? imageTargetRemoteDeviceId : targetRemoteDeviceId;
+    return Boolean(file.remoteTargetDeviceId && file.path) &&
+      file.path === file.remoteStagedPath &&
+      !readLegacyInlineFields(file).base64 &&
+      (!file.url || (!deviceId && isRemoteMediaUrl(file.url))) &&
+      !isRemoteMaterializationValid(file, deviceId);
+  }).length;
 }
 
 function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string | null): string | undefined {
