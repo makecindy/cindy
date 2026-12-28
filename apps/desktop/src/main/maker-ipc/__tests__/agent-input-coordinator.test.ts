@@ -32199,7 +32199,8 @@ describe('session-running retry ownership', () => {
     await t.finish();
     await t.wait(1_000);
     t.idle();
-    await t.wait(45 * 60_000);
+    vi.advanceTimersByTime(45 * 60_000);
+    await flush();
     expect(t.sent()).toEqual(['a', 'b']);
     t.h.setRunning(false);
     t.h.setObservedCurrentTurnTerminal({ kind: 'error', generation: 2, message: 'stalled', reason: info.reason });
