@@ -1,11 +1,14 @@
 import {
   createHostMemorySampler,
+  createV8HeapPressureRecheck,
   evaluateMemoryPressure,
   evaluateV8HeapPressure,
+  isV8HeapPressureUnconfirmed,
   pressureLogFields,
   readProcessV8HeapSnapshot,
   readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
+  V8_HEAP_PRESSURE_RECHECK_MS,
   type HostMemoryReader,
   type V8PressureSnapshot,
 } from '../remote-agent/host/idleReclaimPolicy.js';
@@ -31,7 +34,7 @@ export interface ClaudeIdleReleaseDeps {
   listSessions(): IdleClaudeSession[];
   getSession(id: string): IdleClaudeSession | undefined;
   readMinutes(): number;
-  memoryPressure?(report?: ReportPressure): boolean | Promise<() => boolean>;
+  memoryPressure?(report?: ReportPressure, reportUnconfirmed?: () => void): boolean | Promise<() => boolean>;
   isOrdinaryTask(id: string, sdkSessionId: string): Promise<boolean>;
   isBotBound?(id: string, sdkSessionId: string): Promise<boolean>;
   hasPendingInput(id: string): Promise<boolean>;
@@ -75,32 +78,35 @@ export function createIdleReleaseMemoryPressure(
   const v8HeapOnly = options?.v8HeapOnly === true;
   if (v8HeapOnly && !reader) {
     let pressured = false;
-    return (report?: ReportPressure) => {
+    return (report?: ReportPressure, reportUnconfirmed?: () => void) => {
       const sample = readProcessV8HeapSnapshot();
       pressured = sample ? evaluateV8HeapPressure(sample, pressured, policy) : false;
       if (pressured && sample) report?.(sample);
+      else if (sample && isV8HeapPressureUnconfirmed(sample, policy)) reportUnconfirmed?.();
       return pressured;
     };
   }
   const memory = createHostMemorySampler(reader, {
-    now, sampleIntervalMs: policy.memorySampleIntervalMs, maxAgeMs: policy.memorySampleMaxAgeMs,
+    now, sampleIntervalMs: Math.min(policy.memorySampleIntervalMs, V8_HEAP_PRESSURE_RECHECK_MS / 2), maxAgeMs: policy.memorySampleMaxAgeMs,
   });
   let pressured = false;
   let processPressured = false;
   const usesProcessFallback = () => !reader && !v8HeapOnly && process.platform === 'darwin';
-  const processPressureActive = (report?: ReportPressure) => {
+  const processPressureActive = (report?: ReportPressure, reportUnconfirmed?: () => void) => {
     const sample = readValidProcessV8Pressure();
     processPressured = sample ? evaluateV8HeapPressure(sample, processPressured, policy) : false;
     if (processPressured && sample) report?.(sample);
+    else if (sample && isV8HeapPressureUnconfirmed(sample, policy)) reportUnconfirmed?.();
     return processPressured;
   };
-  return async (report?: ReportPressure) => {
+  return async (report?: ReportPressure, reportUnconfirmed?: () => void) => {
     const sample = await memory.sampleFresh(now(), MEMORY_READ_TIMEOUT_MS);
-    if (!sample) return usesProcessFallback() ? () => processPressureActive(report) : () => false;
+    if (!sample) return usesProcessFallback() ? () => processPressureActive(report, reportUnconfirmed) : () => false;
     const observedAt = now();
     const evaluation = v8HeapOnly ? undefined : evaluateMemoryPressure(sample, pressured, policy);
     pressured = evaluation?.active ?? evaluateV8HeapPressure(sample, pressured, policy);
     if (pressured) report?.(sample, evaluation?.systemSources);
+    else if (isV8HeapPressureUnconfirmed(sample, policy)) reportUnconfirmed?.();
     if (usesProcessFallback()) {
       processPressured = pressured && evaluateV8HeapPressure(sample, processPressured, policy);
     }
@@ -170,10 +176,21 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     if (questions.length > 0 && botBound) return 'busy';
     return questions.length ? 'pending' : 'idle';
   };
+  const releasableAtRecheck = (session: IdleClaudeSession) => {
+    const state = tracked.get(session);
+    if (!state || deps.now() + V8_HEAP_PRESSURE_RECHECK_MS - state.since < policy.memoryPressureMinIdleMs) return false;
+    try {
+      return activity(session) === 'idle';
+    } catch {
+      return false;
+    }
+  };
+  const recheck = createV8HeapPressureRecheck(() => { void scanNow(); });
   const scanNow = async () => {
     if (scanning) return;
     scanning = true;
     const scanEpoch = epoch;
+    let pressureUnconfirmed = false;
     try {
       const minutes = deps.readMinutes();
       if (!Number.isFinite(minutes) || minutes <= 0) {
@@ -199,7 +216,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       let pressureDetails: PressureDetails | undefined;
       const signal = sessions.length > 0 && (deps.memoryPressure ?? defaultPressure)((sample, sources) => {
         pressureDetails = { trigger: 'memory-pressure', ...pressureLogFields(sample, policy, sources) };
-      });
+      }, () => { pressureUnconfirmed = true; });
       const pressureActive = typeof signal === 'boolean' ? () => signal : await signal;
       if (scanEpoch !== epoch) return;
       const pressure = pressureActive();
@@ -281,7 +298,10 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       if (scanEpoch === epoch) drainingToTarget = excess > 0 && idle.size > policy.targetIdleResident;
     } catch {
       deps.warn(`${label} idle release scan failed`);
-    } finally { scanning = false; }
+    } finally {
+      scanning = false;
+      if (scanEpoch === epoch) recheck.update(pressureUnconfirmed && [...tracked.keys()].some(releasableAtRecheck));
+    }
   };
   return {
     scanNow,
@@ -294,6 +314,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
       epoch += 1;
       if (timer) clearInterval(timer);
       timer = undefined;
+      recheck.cancel();
       resetTracking();
     },
   };

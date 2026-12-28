@@ -315,6 +315,83 @@ describe('default macOS sampling failure', () => {
     expect(f.closes).toEqual(closes);
   });
 
+  describe('rechecking a heap above the enter line that the last full collection does not confirm', () => {
+    const engines = [
+      ['claude-code', 'ample'], ['codex', 'ample'], ['acp', 'ample'], ['codex', 'fail'], ['acp', 'fail'],
+    ] as const;
+    const watch = (kind: 'claude-code' | 'codex' | 'acp', mode: 'ample' | 'fail') => {
+      vmStat = mode;
+      heap = 0.6;
+      probe.retainedHeap.mockReturnValue(0.27 * heapLimit);
+      return fixture(unusedReader, kind, createIdleReleaseMemoryPressure(undefined, Date.now, { v8HeapOnly: kind === 'claude-code' }));
+    };
+
+    it.each(engines)('releases an idle %s runtime within ten seconds of confirmation (vm_stat %s)', async (kind, mode) => {
+      const f = watch(kind, mode);
+      await f.watcher.scanNow();
+      f.watcher.start();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(f.closes).toEqual([]);
+      probe.retainedHeap.mockReturnValue(0.56 * heapLimit);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.closes).toEqual([310_000]);
+      f.watcher.stop();
+    });
+
+    it.each(engines)('keeps checking %s every ten seconds without releasing it while the heap is only garbage (vm_stat %s)', async (kind, mode) => {
+      const f = watch(kind, mode);
+      await f.watcher.scanNow();
+      vi.setSystemTime(300_000);
+      await f.watcher.scanNow();
+      probe.retainedHeap.mockClear();
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(probe.retainedHeap).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probe.retainedHeap).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(290_000);
+      expect(f.closes).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      heap = 0.3;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(vi.getTimerCount()).toBe(0);
+      f.watcher.stop();
+    });
+
+    it('keeps one pending recheck across repeated scans and drops it on stop', async () => {
+      const f = watch('claude-code', 'ample');
+      await f.watcher.scanNow();
+      vi.setSystemTime(300_000);
+      await f.watcher.scanNow();
+      await f.watcher.scanNow();
+      expect(vi.getTimerCount()).toBe(1);
+      f.watcher.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not schedule a recheck when the watcher stops during a scan', async () => {
+      const f = watch('codex', 'ample');
+      await f.watcher.scanNow();
+      vi.setSystemTime(300_000);
+      const scan = f.watcher.scanNow();
+      f.watcher.stop();
+      await scan;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+      { reason: 'is busy', at: 300_000, busy: true },
+      { reason: 'has not been idle long enough', at: 200_000, busy: false },
+    ])('does not schedule a recheck when the only runtime $reason', async ({ at, busy }) => {
+      const f = watch('claude-code', 'ample');
+      f.session.isTurnRunning = () => busy;
+      await f.watcher.scanNow();
+      vi.setSystemTime(at);
+      await f.watcher.scanNow();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   function idle(kind: 'codex' | 'acp' = 'codex', pressure = createIdleReleaseMemoryPressure(), count = 3) {
     const f = fixture(unusedReader, kind, pressure);
     for (let i = 1; i < count; i++) f.live.push({ ...f.session, id: `${kind}-${i}` });

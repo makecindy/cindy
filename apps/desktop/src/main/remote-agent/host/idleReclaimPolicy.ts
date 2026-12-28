@@ -252,6 +252,38 @@ export function evaluateV8HeapPressure(
   return currentlyActive;
 }
 
+export const V8_HEAP_PRESSURE_RECHECK_MS = 10_000;
+
+export function isV8HeapPressureUnconfirmed(
+  snapshot: V8PressureSnapshot,
+  policy: Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio'> = DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+): boolean {
+  const enter = policy.v8HeapDangerEnterRatio;
+  const heapRatio = v8HeapRatio(snapshot, enter);
+  const usedRatio = v8HeapRatio({ ...snapshot, v8HeapRetainedBytes: undefined }, enter);
+  return enter > 0 && heapRatio !== undefined && usedRatio !== undefined && usedRatio >= enter && heapRatio < enter;
+}
+
+export function createV8HeapPressureRecheck(run: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  return {
+    update(needed: boolean): void {
+      if (!needed) return cancel();
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, V8_HEAP_PRESSURE_RECHECK_MS);
+      timer.unref?.();
+    },
+    cancel,
+  };
+}
+
 export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
   const stats = v8.getHeapStatistics();
   if (!Number.isFinite(stats.used_heap_size) || !Number.isFinite(stats.heap_size_limit) || stats.heap_size_limit <= 0) {

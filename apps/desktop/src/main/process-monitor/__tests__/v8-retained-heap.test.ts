@@ -1,7 +1,7 @@
 import { PerformanceObserver } from 'node:perf_hooks';
 import v8 from 'node:v8';
 import vm from 'node:vm';
-import { beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { readV8RetainedHeapBytes, startV8RetainedHeapTracking } from '../v8-retained-heap.js';
 
@@ -31,6 +31,8 @@ beforeAll(() => {
   collect = vm.runInNewContext('gc') as typeof collect;
   startV8RetainedHeapTracking();
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it('follows retained objects up and down across full collections', () => {
   collect();
@@ -64,4 +66,29 @@ it('keeps the last full reading through a minor collection', () => {
   collect({ type: 'minor' });
   expect(readRetained()).toBe(before);
   expect(held).toHaveLength(BLOCK_MB * MB / 8);
+});
+
+it('drops the last reading when a full collection was notified but not recorded, until the next one', async () => {
+  collect();
+  readRetained();
+  const stop = v8.GCProfiler.prototype.stop;
+  const notified = nextGcNotification();
+  vi.spyOn(v8.GCProfiler.prototype, 'stop').mockImplementationOnce(function (this: v8.GCProfiler) {
+    const result = stop.call(this);
+    collect();
+    return result;
+  });
+  readRetained();
+  await notified;
+  expect(readV8RetainedHeapBytes()).toBeUndefined();
+  collect();
+  expect(readRetained()).toBeGreaterThan(0);
+});
+
+it('keeps a reading taken before its own notification arrives', async () => {
+  const notified = nextGcNotification();
+  collect();
+  const reading = readRetained();
+  await notified;
+  expect(readRetained()).toBe(reading);
 });

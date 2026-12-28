@@ -27,8 +27,11 @@ import { isFrozenBuiltinPluginAllowed, isFrozenMcpServerAllowed } from './codexB
 import { AppToolCancellation, type AppToolCallIdentity } from '../mcp-apps/toolCancellation.js';
 import { runTaskActionRequest } from '../maker-ipc/taskActionAuthorization.js';
 import {
+  createV8HeapPressureRecheck,
   evaluateV8HeapPressure,
+  isV8HeapPressureUnconfirmed,
   readProcessV8HeapSnapshot,
+  V8_HEAP_PRESSURE_RECHECK_MS,
 } from '../remote-agent/host/idleReclaimPolicy.js';
 
 
@@ -327,11 +330,14 @@ async function startCodexHttpBridge(
   const sweepIntervalMs = opts.sweepIntervalMs ?? ORPHAN_TRANSPORT_SWEEP_INTERVAL_MS;
   const maxRequestBodyBytes = opts.maxRequestBodyBytes ?? POST_INIT_BODY_MAX_BYTES;
   let ownedPressureActive = false;
+  let ownedPressureUnconfirmed = false;
   const isOwnedTransportPressure = (): boolean => {
     if (opts.memoryPressure) return opts.memoryPressure() === true;
+    ownedPressureUnconfirmed = false;
     try {
       const snapshot = readProcessV8HeapSnapshot();
       ownedPressureActive = snapshot ? evaluateV8HeapPressure(snapshot, ownedPressureActive) : false;
+      ownedPressureUnconfirmed = snapshot !== null && !ownedPressureActive && isV8HeapPressureUnconfirmed(snapshot);
       return ownedPressureActive;
     } catch {
       ownedPressureActive = false;
@@ -353,8 +359,7 @@ async function startCodexHttpBridge(
     entry.activeRequests > 0
     || (ownedTransportHandshakeGraceMs > 0 && now - entry.initializedAt < ownedTransportHandshakeGraceMs);
 
-  const pruneOwnedTransportsUnderPressure = (now: number, protectedSessionId?: string): void => {
-    if (!isOwnedTransportPressure()) return;
+  const listTransportsReleasableUnderPressure = (now: number, protectedSessionId?: string) => {
     const entries: Array<{
       serverName: string;
       transports: Map<string, SessionTransport>;
@@ -371,10 +376,23 @@ async function startCodexHttpBridge(
     entries.sort((a, b) => compareTransportActivity(a.entry, b.entry));
     const newestByOwner = new Map<string, string>();
     for (const item of entries) newestByOwner.set(item.ownerKey, item.sessionId);
-    for (const { serverName, transports, sessionId, entry, ownerKey } of entries) {
-      if (isTransportBusy(entry, now) || sessionId === protectedSessionId) continue;
-      if (newestByOwner.get(ownerKey) === sessionId) continue;
-      if (now - entry.lastActivityAt < ownedTransportIdleTimeoutMs) continue;
+    return entries.filter(({ sessionId, entry, ownerKey }) =>
+      !isTransportBusy(entry, now) && sessionId !== protectedSessionId
+      && newestByOwner.get(ownerKey) !== sessionId
+      && now - entry.lastActivityAt >= ownedTransportIdleTimeoutMs);
+  };
+
+  const pressureRecheck = createV8HeapPressureRecheck(() => {
+    pruneOwnedTransportsUnderPressure(Date.now());
+    syncOrphanSweepTimer();
+  });
+
+  const pruneOwnedTransportsUnderPressure = (now: number, protectedSessionId?: string): void => {
+    const pressured = isOwnedTransportPressure();
+    pressureRecheck.update(!shuttingDown && ownedPressureUnconfirmed
+      && listTransportsReleasableUnderPressure(now + V8_HEAP_PRESSURE_RECHECK_MS).length > 0);
+    if (!pressured) return;
+    for (const { serverName, transports, sessionId, entry } of listTransportsReleasableUnderPressure(now, protectedSessionId)) {
       closeTransport(transports, sessionId, 'heap_pressure');
       log.info('evicted owned MCP transport', {
         serverName,
@@ -911,6 +929,7 @@ async function startCodexHttpBridge(
 
   const shutdown = async (): Promise<void> => {
     shuttingDown = true;
+    pressureRecheck.cancel();
     liveBridges.delete(bridge);
     if (orphanSweepTimer) {
       clearInterval(orphanSweepTimer);
