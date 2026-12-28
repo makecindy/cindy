@@ -182,15 +182,15 @@ async function executeCodexFileRestorePlanLocked(
   }
 
   let applied: WorktreeApplyResult;
-  let mutationStarted = false;
+  let mutatedPaths: string[] = [];
   try {
     applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d, {
       preRollbackCommit,
-      onMutationStart: () => { mutationStarted = true; },
+      onMutationStart: (paths) => { mutatedPaths = paths; },
     });
   } catch (err) {
-    if (mutationStarted) {
-      await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
+    if (mutatedPaths.length > 0) {
+      await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, mutatedPaths, d).catch(
         (healErr) => {
           log.warn('[file-restore] self-heal after failed restore also failed', {
             repoRoot: plan.repoRoot,
@@ -241,13 +241,15 @@ async function compensateCodexFileRestoreExecutionLocked(
   sessionId: string,
   deps: Partial<CodexFileRestoreExecutorDeps>,
 ): Promise<void> {
+  const mutatedPaths = [...new Set([...execution.restoredFiles, ...execution.deletedFiles])];
+  if (mutatedPaths.length === 0) return;
   const d = { ...defaultDeps, ...deps };
   await ensureNoActiveGitOperation(execution.repoRoot, d);
   try {
     await makeWorktreeMatchCommit(
       execution.repoRoot,
       execution.preRollbackCommit,
-      execution.affectedPaths,
+      mutatedPaths,
       d,
     );
   } catch (err) {
@@ -309,7 +311,7 @@ async function makeWorktreeMatchCommit(
   targetCommit: string,
   paths: readonly string[],
   deps: CodexFileRestoreExecutorDeps,
-  protection?: { preRollbackCommit: string; onMutationStart: () => void },
+  protection?: { preRollbackCommit: string; onMutationStart: (mutatedPaths: string[]) => void },
 ): Promise<WorktreeApplyResult> {
   const pathspecs = paths.map((p) => `:(literal)${p}`);
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
@@ -389,7 +391,7 @@ async function makeWorktreeMatchCommit(
     collisionsToClear.push({ filePath, realAbs: resolved.realAbs });
   }
 
-  protection?.onMutationStart();
+  protection?.onMutationStart(changedPaths);
   for (const { realAbs } of deletions) {
     deps.beforeWrite?.();
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {

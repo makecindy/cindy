@@ -1045,4 +1045,94 @@ describe('executeCodexFileRestorePlan', () => {
       '--git-path', 'REVERT_HEAD',
     ]);
   }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('compensates and self-heals only mutated paths when an affected filtered asset was returned to baseline and restaged', async () => {
+    const probeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'xdt-restore-comp-filter-'));
+    try {
+      const cleanScript = path.join(probeDir, 'clean.cjs');
+      const smudgeScript = path.join(probeDir, 'smudge.cjs');
+      await fs.writeFile(
+        cleanScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(fs.readFileSync(0).toString("base64") + "\\n");\n',
+        'utf8',
+      );
+      await fs.writeFile(
+        smudgeScript,
+        'const fs = require("node:fs");\nprocess.stdout.write(Buffer.from(fs.readFileSync(0, "utf8").trim(), "base64"));\n',
+        'utf8',
+      );
+      const nodeBin = process.execPath.replace(/\\/g, '/');
+      await gitExec(['config', 'filter.b64.clean', `"${nodeBin}" "${cleanScript.replace(/\\/g, '/')}"`], repoPath);
+      await gitExec(['config', 'filter.b64.smudge', `"${nodeBin}" "${smudgeScript.replace(/\\/g, '/')}"`], repoPath);
+
+      await writeFile('.gitattributes', '*.dat filter=b64\n');
+      await writeFile('secret.dat', 'baseline payload\n');
+      await writeFile('doc.txt', 'doc baseline\n');
+      await commitAll('seed filtered asset and doc');
+
+      await writeFile('secret.dat', 'staged drift\n');
+      await gitExec(['add', 'secret.dat'], repoPath);
+      await writeFile('secret.dat', 'baseline payload\n');
+      const baselineCommit = await shadowSavepoint('turn-start');
+      expect(await gitStdout(['show', `${baselineCommit}:secret.dat`])).toBe('baseline payload\n');
+
+      await writeFile('secret.dat', 'turn edit payload\n');
+      await writeFile('doc.txt', 'doc pre-rewind edit\n');
+      await writeFile('created.txt', 'created during turn\n');
+      const afterEdit = await shadowSavepoint('after-edit', { baselineCommit });
+
+      await writeFile('secret.dat', 'baseline payload\n');
+      const past = new Date(Date.now() - 10_000);
+      await fs.utimes(path.join(repoPath, 'secret.dat'), past, past);
+      await gitExec(['add', 'secret.dat'], repoPath);
+      const currentHead = await head();
+      const plan = buildPlan([{ commit: afterEdit, baselineCommit }], currentHead);
+
+      const onCompensationError = vi.fn();
+      await expect(
+        executeCodexFileRestorePlanWithThreadRollback(
+          plan,
+          SESSION,
+          {
+            commitThreadRollback: async (execution) => {
+              expect(execution?.affectedPaths).toEqual(expect.arrayContaining(['secret.dat', 'doc.txt', 'created.txt']));
+              expect(execution?.restoredFiles).toEqual(['doc.txt']);
+              expect(execution?.deletedFiles).toEqual(['created.txt']);
+              expect(await gitStdout(['show', `${execution!.preRollbackCommit}:secret.dat`])).toBe(
+                `${Buffer.from('baseline payload\n').toString('base64')}\n`,
+              );
+              throw new Error('simulated thread rollback failure');
+            },
+            onCompensationError,
+          },
+          { createRollbackId: () => 'rb-comp-filtered-unchanged' },
+        ),
+      ).rejects.toThrow('simulated thread rollback failure');
+
+      expect(onCompensationError).not.toHaveBeenCalled();
+      expect(await readFile('doc.txt')).toBe('doc pre-rewind edit\n');
+      expect(await readFile('created.txt')).toBe('created during turn\n');
+      expect(await readFile('secret.dat')).toBe('baseline payload\n');
+
+      let restoreAttempts = 0;
+      await expect(
+        executeCodexFileRestorePlan(plan, {
+          createRollbackId: () => 'rb-selfheal-filtered-unchanged',
+          gitExec: async (args, cwd, opts) => {
+            if (args[0] === 'restore' && ++restoreAttempts === 1) {
+              throw new Error('simulated mid-mutation restore failure');
+            }
+            return isolatedGitExec(args, cwd, opts);
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'REWIND_GIT_FAILED' });
+
+      expect(restoreAttempts).toBe(2);
+      expect(await readFile('doc.txt')).toBe('doc pre-rewind edit\n');
+      expect(await readFile('created.txt')).toBe('created during turn\n');
+      expect(await readFile('secret.dat')).toBe('baseline payload\n');
+    } finally {
+      await fs.rm(probeDir, { recursive: true, force: true });
+    }
+  }, REAL_GIT_TEST_TIMEOUT_MS);
 });
