@@ -160,3 +160,69 @@ describe('RemoteHost.exec maxOutputBytes', () => {
     expect(ch.signals).toEqual([]);
   });
 });
+
+describe('RemoteHost.execStream listener snapshot dispatch', () => {
+  it('does not invoke an onDrain listener registered synchronously during a drain callback in the same round', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const stream = await host.execStream('cat');
+    const ch = channels[0];
+
+    let firstCalls = 0;
+    let secondCalls = 0;
+    let unsubscribeFirst: (() => void) | null = null;
+    unsubscribeFirst = stream.onDrain(() => {
+      firstCalls += 1;
+      unsubscribeFirst?.();
+      stream.onDrain(() => {
+        secondCalls += 1;
+      });
+    });
+
+    ch.emit('drain');
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(0);
+
+    ch.emit('drain');
+    expect(firstCalls).toBe(1);
+    expect(secondCalls).toBe(1);
+  });
+
+  it('snapshots stdout, stderr, error, and close listeners during dispatch', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const stream = await host.execStream('cat');
+    const ch = channels[0];
+
+    let lateStdoutBytes = 0;
+    let lateStdout = 0;
+    let lateStderr = 0;
+    let lateError = 0;
+    let lateClose = 0;
+
+    stream.onStdoutBytes(() => {
+      stream.onStdoutBytes(() => { lateStdoutBytes += 1; });
+    });
+    stream.onStdout(() => {
+      stream.onStdout(() => { lateStdout += 1; });
+    });
+    stream.onStderr(() => {
+      stream.onStderr(() => { lateStderr += 1; });
+    });
+    stream.onError(() => {
+      stream.onError(() => { lateError += 1; });
+    });
+    stream.onClose(() => {
+      stream.onClose(() => { lateClose += 1; });
+    });
+
+    ch.emit('data', Buffer.from('hello'));
+    ch.stderr.emit('data', Buffer.from('warn'));
+    ch.emit('error', new Error('boom'));
+    ch.emit('close', 0, null);
+
+    expect(lateStdoutBytes).toBe(0);
+    expect(lateStdout).toBe(0);
+    expect(lateStderr).toBe(0);
+    expect(lateError).toBe(0);
+    expect(lateClose).toBe(0);
+  });
+});

@@ -640,3 +640,204 @@ describe('SSH handshake timeout covers execStream phase', () => {
     }
   });
 });
+
+describe('SSH write backpressure and drain handling', () => {
+  function makeBackpressureChannel(writeImpl: (data: string) => boolean) {
+    const drainListeners = new Set<() => void>();
+    const handlers: {
+      onClose?: (info: { code: number | null; signal: string | null }) => void;
+      onError?: (err: unknown) => void;
+      onStderr?: (s: string) => void;
+      onStdoutBytes?: (chunk: Buffer) => void;
+    } = {};
+    const payloadWrites: string[] = [];
+    const handle = {
+      write: vi.fn((data: string) => {
+        if (data === '\n\n') return true;
+        payloadWrites.push(data);
+        return writeImpl(data);
+      }),
+      kill: vi.fn(),
+      onDrain: vi.fn((cb: () => void) => {
+        drainListeners.add(cb);
+        return () => {
+          drainListeners.delete(cb);
+        };
+      }),
+      onStderr: vi.fn((cb: (s: string) => void) => {
+        handlers.onStderr = cb;
+        return () => {};
+      }),
+      onClose: vi.fn((cb: (info: { code: number | null; signal: string | null }) => void) => {
+        handlers.onClose = cb;
+        return () => {};
+      }),
+      onError: vi.fn((cb: (err: unknown) => void) => {
+        handlers.onError = cb;
+        return () => {};
+      }),
+      onStdoutBytes: vi.fn((cb: (chunk: Buffer) => void) => {
+        handlers.onStdoutBytes = cb;
+        return () => {};
+      }),
+    };
+    const emitDrain = (maxInvocations = 10): number => {
+      let count = 0;
+      for (const cb of [...drainListeners]) {
+        count += 1;
+        if (count > maxInvocations) break;
+        cb();
+      }
+      return count;
+    };
+    const emitDrainUnsafeSet = (maxInvocations = 10): number => {
+      let count = 0;
+      for (const cb of drainListeners) {
+        count += 1;
+        if (count > maxInvocations) break;
+        cb();
+      }
+      return count;
+    };
+    return { drainListeners, emitDrain, emitDrainUnsafeSet, handlers, handle, payloadWrites };
+  }
+
+  it('writes a backpressured large line once, cleans up onDrain, and does not re-enter on drain', async () => {
+    const { drainListeners, emitDrainUnsafeSet, handlers, handle, payloadWrites } = makeBackpressureChannel(() => false);
+    const transport = createSshPiTransport({
+      remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+      binaryPath: '/remote/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/remote/workdir',
+      env: {},
+      logger: fakeLogger() as never,
+    });
+    await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+
+    const largeLine = JSON.stringify({ type: 'prompt', payload: 'x'.repeat(64) });
+    let settled = false;
+    const writePromise = transport.writeLine(largeLine).then(() => {
+      settled = true;
+    });
+
+    expect(payloadWrites).toEqual([`${largeLine}\n`]);
+    expect(drainListeners.size).toBe(1);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    const invocations = emitDrainUnsafeSet();
+    await expect(writePromise).resolves.toBeUndefined();
+    expect(invocations).toBe(1);
+    expect(payloadWrites).toEqual([`${largeLine}\n`]);
+    expect(drainListeners.size).toBe(0);
+    expect(emitDrainUnsafeSet()).toBe(0);
+    expect(payloadWrites).toHaveLength(1);
+  });
+
+  it('queues subsequent writes while waiting for drain and flushes each line once in FIFO order', async () => {
+    const writeResults = [false, false, true];
+    const { drainListeners, emitDrain, handlers, handle, payloadWrites } = makeBackpressureChannel(
+      () => writeResults.shift() ?? true,
+    );
+    const transport = createSshPiTransport({
+      remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+      binaryPath: '/remote/pi',
+      args: ['--mode', 'rpc'],
+      cwd: '/remote/workdir',
+      env: {},
+      logger: fakeLogger() as never,
+    });
+    await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+
+    const order: number[] = [];
+    const p1 = transport.writeLine('{"id":1}').then(() => order.push(1));
+    const p2 = transport.writeLine('{"id":2}').then(() => order.push(2));
+    const p3 = transport.writeLine('{"id":3}').then(() => order.push(3));
+
+    expect(payloadWrites).toEqual(['{"id":1}\n']);
+    expect(drainListeners.size).toBe(1);
+
+    const firstRound = emitDrain();
+    await p1;
+    expect(firstRound).toBe(1);
+    expect(payloadWrites).toEqual(['{"id":1}\n', '{"id":2}\n']);
+    expect(drainListeners.size).toBe(1);
+    expect(order).toEqual([1]);
+
+    const secondRound = emitDrain();
+    await Promise.all([p2, p3]);
+    expect(secondRound).toBe(1);
+    expect(payloadWrites).toEqual(['{"id":1}\n', '{"id":2}\n', '{"id":3}\n']);
+    expect(drainListeners.size).toBe(0);
+    expect(order).toEqual([1, 2, 3]);
+  });
+
+  it('unsubscribes onDrain, clears timers, and rejects draining and queued writes on channel close', async () => {
+    vi.useFakeTimers();
+    try {
+      const { drainListeners, handlers, handle } = makeBackpressureChannel(() => false);
+      const transport = createSshPiTransport({
+        remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+        binaryPath: '/remote/pi',
+        args: ['--mode', 'rpc'],
+        cwd: '/remote/workdir',
+        env: {},
+        logger: fakeLogger() as never,
+      });
+      const closed: PiTransportCloseInfo[] = [];
+      transport.onClose((info) => closed.push(info));
+      await vi.waitFor(() => expect(handlers.onClose).toBeDefined());
+
+      const p1 = transport.writeLine('{"id":1}');
+      const p2 = transport.writeLine('{"id":2}');
+      expect(drainListeners.size).toBe(1);
+
+      handlers.onClose!({ code: 1, signal: null });
+      await expect(p1).rejects.toThrow(/pi ssh transport closed/);
+      await expect(p2).rejects.toThrow(/pi ssh transport closed/);
+      expect(drainListeners.size).toBe(0);
+      expect(closed).toHaveLength(1);
+
+      vi.advanceTimersByTime(35_000);
+      expect(closed).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes the transport, unsubscribes onDrain, and rejects writes when backpressure times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { drainListeners, handlers, handle } = makeBackpressureChannel(() => false);
+      const transport = createSshPiTransport({
+        remoteHost: { id: 'test-host', execStream: vi.fn().mockResolvedValue(handle) } as unknown as RemoteHost,
+        binaryPath: '/remote/pi',
+        args: ['--mode', 'rpc'],
+        cwd: '/remote/workdir',
+        env: {},
+        logger: fakeLogger() as never,
+      });
+      const closed: PiTransportCloseInfo[] = [];
+      transport.onClose((info) => closed.push(info));
+      await vi.waitFor(() => expect(handlers.onStdoutBytes).toBeDefined());
+      handlers.onStdoutBytes!(Buffer.from('{"type":"ready"}\n'));
+
+      const p1 = transport.writeLine('{"id":1}');
+      const p2 = transport.writeLine('{"id":2}');
+      expect(drainListeners.size).toBe(1);
+
+      vi.advanceTimersByTime(29_999);
+      expect(closed).toHaveLength(0);
+
+      vi.advanceTimersByTime(1);
+      await expect(p1).rejects.toThrow(/backpressure timeout/);
+      await expect(p2).rejects.toThrow(/backpressure timeout/);
+      expect(closed).toHaveLength(1);
+      expect(closed[0].reason).toMatch(/backpressure timeout/);
+      expect(drainListeners.size).toBe(0);
+      expect(handle.kill).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

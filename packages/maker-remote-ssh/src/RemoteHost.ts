@@ -336,37 +336,37 @@ function wrapChannel(channel: ClientChannel): ExecStreamHandle {
 
   channel.on('data', (chunk: Buffer) => {
     if (stdoutBytesListeners.size > 0) {
-      for (const cb of stdoutBytesListeners) cb(chunk);
+      for (const cb of [...stdoutBytesListeners]) cb(chunk);
     }
     if (stdoutListeners.size > 0) {
       const s = stdoutDecoder.write(chunk);
       if (s.length > 0) {
-        for (const cb of stdoutListeners) cb(s);
+        for (const cb of [...stdoutListeners]) cb(s);
       }
     }
   });
   channel.stderr.on('data', (chunk: Buffer) => {
     const s = stderrDecoder.write(chunk);
     if (s.length > 0) {
-      for (const cb of stderrListeners) cb(s);
+      for (const cb of [...stderrListeners]) cb(s);
     }
   });
   channel.on('close', (code: number | null, signal: string | null) => {
     const tail = stdoutDecoder.end();
     if (tail.length > 0) {
-      for (const cb of stdoutListeners) cb(tail);
+      for (const cb of [...stdoutListeners]) cb(tail);
     }
     const tailErr = stderrDecoder.end();
     if (tailErr.length > 0) {
-      for (const cb of stderrListeners) cb(tailErr);
+      for (const cb of [...stderrListeners]) cb(tailErr);
     }
-    for (const cb of closeListeners) cb({ code, signal });
+    for (const cb of [...closeListeners]) cb({ code, signal });
   });
   channel.on('error', (err: Error) => {
-    for (const cb of errorListeners) cb(err);
+    for (const cb of [...errorListeners]) cb(err);
   });
   channel.on('drain', () => {
-    for (const cb of drainListeners) cb();
+    for (const cb of [...drainListeners]) cb();
   });
 
   return {
