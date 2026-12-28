@@ -3701,4 +3701,51 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('invalidates pending open and focus control claims when clearSessionMarks runs mid-flight', async () => {
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://pending-claim.test' }));
+    Object.assign(wc, { id: 304 });
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 304 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-pending', webContentsId: 304 });
+
+    let resolveFocus!: (value: { reqId: string; ok: true; tabId: string }) => void;
+    dispatchTabOpSpy.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFocus = resolve; }),
+    );
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const pendingFocus = backend.call({
+      action: 'focus',
+      __mcpSessionId: 's1',
+      targetId: 't-pending',
+    } as never);
+
+    backend.clearSessionMarks('s1');
+    resolveFocus({ reqId: 'req-1', ok: true, tabId: 't-pending' });
+
+    const focusRes = await pendingFocus;
+    expect(focusRes.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-pending')).toBe(false);
+
+    dispatchTabOpSpy.mockResolvedValueOnce({ reqId: 'req-2', ok: true, tabId: 't-pending' });
+    const nextFocus = await backend.call({
+      action: 'focus',
+      __mcpSessionId: 's1',
+      targetId: 't-pending',
+    } as never);
+    expect(nextFocus.ok).toBe(true);
+    expect(realRegistry.isAutomationControlled('t-pending')).toBe(true);
+
+    await backend.dispose();
+  });
 });

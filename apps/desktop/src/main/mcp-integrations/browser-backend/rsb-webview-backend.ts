@@ -172,6 +172,12 @@ export class RsbWebviewBackend implements BrowserBackend {
   private readonly inFlightControlByTab = new Map<string, number>();
   private readonly idleClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly tabControlLeases = new Map<string, AutomationControlLease>();
+  private readonly activeCallsBySession = new Map<string, number>();
+  private readonly sessionClearGeneration = new Map<string, number>();
+  private readonly requestSessionStamp = new WeakMap<
+    BackendRequest,
+    { sessionId: string; generation: number }
+  >();
   private controlGeneration = 0;
   private cursorSeq = 0;
   private readonly lifecycleAbort = new AbortController();
@@ -205,6 +211,17 @@ export class RsbWebviewBackend implements BrowserBackend {
         'BROWSER_RUNTIME_UNAVAILABLE',
       );
     }
+    const requestSessionId = this.resolveSessionId(request);
+    if (requestSessionId) {
+      this.activeCallsBySession.set(
+        requestSessionId,
+        (this.activeCallsBySession.get(requestSessionId) ?? 0) + 1,
+      );
+      this.requestSessionStamp.set(request, {
+        sessionId: requestSessionId,
+        generation: this.sessionClearGeneration.get(requestSessionId) ?? 0,
+      });
+    }
     const operation = (async (): Promise<BackendResult> => {
       try {
         const result = await this.dispatch(request);
@@ -236,6 +253,15 @@ export class RsbWebviewBackend implements BrowserBackend {
       return await operation;
     } finally {
       this.activeCalls.delete(operation);
+      if (requestSessionId) {
+        const remaining = (this.activeCallsBySession.get(requestSessionId) ?? 1) - 1;
+        if (remaining > 0) {
+          this.activeCallsBySession.set(requestSessionId, remaining);
+        } else {
+          this.activeCallsBySession.delete(requestSessionId);
+          this.sessionClearGeneration.delete(requestSessionId);
+        }
+      }
     }
   }
 
@@ -732,7 +758,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       return actionFailed(req.action, result.error);
     }
     if (result.tabId) {
-      this.claimTabControl(sessionId, result.tabId, false);
+      this.claimTabControl(sessionId, result.tabId, false, req);
       this.trackBackground(this.observeOpenedTab(result.tabId));
     }
     return actionOk(req.action, {
@@ -754,7 +780,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       () => this.assertActive(),
     );
     if (!result.ok) return actionFailed(req.action, result.error);
-    this.claimTabControl(sessionId, tabId, false);
+    this.claimTabControl(sessionId, tabId, false, req);
     return actionOk(req.action, { tabId });
   }
 
@@ -950,7 +976,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       this.automation.assertResource(tabId, inner.url);
       const sessionId = this.resolveSessionId(requestWithInnerTarget);
       if (!sessionId) return actionFailed(req.action, 'no active RSB session');
-      return this.withControlledTabPin(requestWithInnerTarget, tabId, async () => {
+      return this.withControlledTabPin(req, tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
         const captured = await this.artifacts!.capture(
           wc,
@@ -976,7 +1002,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       if (typeof inner.fn !== 'string' || inner.fn === '') {
         return actionFailed(req.action, 'evaluate.fn (JS expression source) required');
       }
-      return this.withControlledTabPin(requestWithInnerTarget, tabId, async () => {
+      return this.withControlledTabPin(req, tabId, async () => {
         await this.tryObservePageSignals(wc, tabId);
         let captured: { value: unknown; downloads: BrowserArtifact[] };
         try {
@@ -1006,7 +1032,7 @@ export class RsbWebviewBackend implements BrowserBackend {
       });
     }
 
-    return this.withControlledTabPin(requestWithInnerTarget, tabId, async (retainTabPin) => {
+    return this.withControlledTabPin(req, tabId, async (retainTabPin) => {
       await this.tryObserveNetwork(wc, tabId);
       const opening = await this.tryWatchPageDialog(wc, tabId);
       const pendingDialog = opening ? this.dialogs.pending(wc) : undefined;
@@ -1406,6 +1432,12 @@ export class RsbWebviewBackend implements BrowserBackend {
 
   clearSessionMarks(sessionId: string): void {
     if (this.disposing) return;
+    if ((this.activeCallsBySession.get(sessionId) ?? 0) > 0) {
+      this.sessionClearGeneration.set(
+        sessionId,
+        (this.sessionClearGeneration.get(sessionId) ?? 0) + 1,
+      );
+    }
     const tabId = this.controlledTabBySession.get(sessionId);
     if (!tabId) return;
     this.controlledTabBySession.delete(sessionId);
@@ -1415,12 +1447,24 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
   }
 
+  private isSessionClaimInvalidated(
+    req: BackendRequest | undefined,
+    sessionId: string | null,
+  ): boolean {
+    if (!req) return false;
+    const stamp = this.requestSessionStamp.get(req);
+    if (!stamp) return false;
+    const targetSessionId = sessionId ?? stamp.sessionId;
+    if (targetSessionId !== stamp.sessionId) return false;
+    return (this.sessionClearGeneration.get(stamp.sessionId) ?? 0) !== stamp.generation;
+  }
+
   private async withControlledTabPin<T>(
     req: BackendRequest,
     tabId: string,
     body: (retainTabPin: () => (() => void)) => Promise<T>,
   ): Promise<T> {
-    const releaseControl = this.claimTabControl(this.resolveSessionId(req), tabId, true);
+    const releaseControl = this.claimTabControl(this.resolveSessionId(req), tabId, true, req);
     try {
       return await this.withTabPin(tabId, body);
     } finally {
@@ -1480,8 +1524,10 @@ export class RsbWebviewBackend implements BrowserBackend {
     sessionId: string | null,
     tabId: string,
     holdInFlight: boolean,
+    req?: BackendRequest,
   ): () => void {
     if (this.disposing) return () => undefined;
+    if (this.isSessionClaimInvalidated(req, sessionId)) return () => undefined;
     const generation = this.controlGeneration;
     this.clearIdleTimer(tabId);
     if (sessionId) {
@@ -1533,6 +1579,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     this.idleClearTimers.clear();
     this.controlledTabBySession.clear();
     this.inFlightControlByTab.clear();
+    this.sessionClearGeneration.clear();
     const leases = [...this.tabControlLeases.values()];
     this.tabControlLeases.clear();
     for (const release of leases) {
