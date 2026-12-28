@@ -277,6 +277,7 @@ export class NetworkRecoveryAutoResume {
   private lastConfirmedOnlineAt = Number.NEGATIVE_INFINITY;
   private recoveryProbeSample: { result: Promise<boolean>; validUntil: number } | null = null;
   private readonly remoteDeviceProbeSamples = new Map<string, RemoteDeviceProbeSample>();
+  private suspendEpoch = 0;
   private disposed = false;
 
   constructor(private readonly deps: NetworkRecoveryAutoResumeDeps) {}
@@ -301,8 +302,10 @@ export class NetworkRecoveryAutoResume {
     sleepHeld = false,
   ): Promise<boolean> {
     if (this.disposed) return false;
+    const suspendEpoch = this.suspendEpoch;
     let isOffline = signals.isOffline ?? this.deps.isLocallyOffline?.() ?? false;
     let reason = sleepHeld ? 'network' as const : classifyNetworkRecoveryReason({ ...signals, isOffline });
+    let generation: number | null = null;
     if (
       !reason &&
       !isOffline &&
@@ -313,8 +316,13 @@ export class NetworkRecoveryAutoResume {
         signals.reason === 'LAZY_CREATE_FAILED' ||
         signals.reason === 'REHYDRATE_FAILED')
     ) {
+      generation = this.bumpGeneration(sessionId);
       const online = await this.deps.probeConnectivity().catch(() => false);
-      if (this.disposed) return false;
+      if (this.disposed || this.suspendEpoch !== suspendEpoch) return false;
+      if (this.generations.get(sessionId) !== generation) {
+        this.deps.cancel(sessionId, candidateToken);
+        return false;
+      }
       if (!online) {
         isOffline = true;
         reason = classifyNetworkRecoveryReason({ ...signals, isOffline: true });
@@ -348,25 +356,29 @@ export class NetworkRecoveryAutoResume {
       return false;
     }
 
-    const generation = this.bumpGeneration(sessionId);
+    const armedGeneration = generation ?? this.bumpGeneration(sessionId);
     try {
       const armed = await this.armWait(sessionId, {
         token: candidateToken,
-        generation,
+        generation: armedGeneration,
         reason,
         firstFailedAt,
         expiresAt,
         onlineAttempts,
         sleepHeld,
       });
-      if (!armed) this.deps.cancel(sessionId, candidateToken);
+      if (!armed && !this.disposed && this.suspendEpoch === suspendEpoch) {
+        this.deps.cancel(sessionId, candidateToken);
+      }
       return armed;
     } catch (err) {
       this.deps.log('network-recovery arming failed', {
         sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
-      this.deps.cancel(sessionId, candidateToken);
+      if (!this.disposed && this.suspendEpoch === suspendEpoch) {
+        this.deps.cancel(sessionId, candidateToken);
+      }
       return false;
     }
   }
@@ -823,15 +835,22 @@ export class NetworkRecoveryAutoResume {
     }
 
     const generation = this.generations.get(sessionId);
+    const suspendEpoch = this.suspendEpoch;
+    const isStale = () =>
+      this.disposed ||
+      this.suspendEpoch !== suspendEpoch ||
+      this.generations.get(sessionId) !== generation ||
+      this.waits.get(sessionId) !== wait;
     const outboundProbeGeneration = this.outboundProbeGeneration;
     wait.firing = true;
     try {
       if (!(await (wait.sleepHeld ? this.deps.isEligible(sessionId, token, true) : this.deps.isEligible(sessionId, token)))) {
+        const stale = isStale();
         this.clearSessionWait(sessionId, wait);
-        this.deps.cancel(sessionId, token);
+        if (!stale) this.deps.cancel(sessionId, token);
         return;
       }
-      if (this.disposed || this.generations.get(sessionId) !== generation || !this.deps.isCurrent(sessionId, token)) {
+      if (isStale() || !this.deps.isCurrent(sessionId, token)) {
         this.clearSessionWait(sessionId, wait);
         return;
       }
@@ -867,13 +886,19 @@ export class NetworkRecoveryAutoResume {
           sessionId,
           error: err instanceof Error ? err.message : String(err),
         });
+        const stale = isStale();
         this.clearSessionWait(sessionId, wait);
-        this.deps.cancel(sessionId, token);
+        if (!stale) this.deps.cancel(sessionId, token);
+        return;
+      }
+
+      if (isStale()) {
+        this.clearSessionWait(sessionId, wait);
         return;
       }
 
       if (outcome === 'capacity-wait') {
-        if (this.disposed || !this.deps.isCurrent(sessionId, token)) {
+        if (!this.deps.isCurrent(sessionId, token)) {
           this.clearSessionWait(sessionId, wait);
           return;
         }
@@ -913,6 +938,7 @@ export class NetworkRecoveryAutoResume {
   }
 
   suspend(): void {
+    this.suspendEpoch += 1;
     for (const id of this.generations.keys()) this.bumpGeneration(id);
     for (const sessionId of [...this.waits.keys()]) this.clearSessionWait(sessionId);
     this.tracks.clear();

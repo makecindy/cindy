@@ -123,6 +123,7 @@ export interface SetEnabledResult {
 }
 
 interface PooledEntry {
+  retireMergedSource: () => void;
   scopeKey: string;
   storageDir: string;
   localProject: boolean;
@@ -626,6 +627,7 @@ export class MakerMemoryManager {
 
     const db = this.deps.sqliteFactory(dbPath);
     this.openingStores.set(db, independentScope);
+    let mergedSource = false;
     const store = new MakerMemoryStore({
       storageDir,
       absWorkdir: scopePath,
@@ -637,12 +639,16 @@ export class MakerMemoryManager {
         : this.deps.config ? { config: this.deps.config } : {}),
       scopeCheck: () => {
         checkDirectory();
+        if (mergedSource) throw unknownMemoryScope(storageDir);
         if (this.deps.ownerScopeKey) this.assertStoreOperable(scopeAtEntry, generationAtEntry, independentScope);
       },
     });
     try {
       await store.init();
       checkDirectory();
+      if (localProject && fs.existsSync(path.join(storageDir, SUBSCOPE_MERGE_RECEIPT))) {
+        throw unknownMemoryScope(storageDir);
+      }
     } catch (e) {
       try {
         db.close();
@@ -702,6 +708,7 @@ export class MakerMemoryManager {
     }
     this.stores.delete(storeKey);
     this.stores.set(storeKey, {
+      retireMergedSource: () => { mergedSource = true; },
       scopeKey: scopePath,
       storageDir,
       localProject,
@@ -1007,6 +1014,13 @@ export class MakerMemoryManager {
           `${JSON.stringify({ schemaVersion: 1, mergedInto, mergedAt: new Date().toISOString() })}\n`,
           'utf8',
         );
+        const source = localMemoryPathIdentity(dir);
+        for (const [key, entry] of this.stores) {
+          if (!entry.localProject || localMemoryPathIdentity(entry.storageDir) !== source) continue;
+          entry.retireMergedSource();
+          this.stores.delete(key);
+          entry.db.close();
+        }
         this.logger.info('memory scope merged', { merged });
       } catch (e) {
         this.logger.warn('memory scope merge failed (source kept, will retry next launch)', {

@@ -36,7 +36,7 @@ import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertLocalQueueEditAdmitted, prepareLocalQueueEdit } from './wave4/inputQueueEditAdmissionCore.ts';
 import { stampLocalQueuedTextEdit } from './wave4/inputTextEditCore.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
-import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { createHostAutoResume } from './auto-resume.ts';
 import { createHostProductTurn } from './product-turn.ts';
@@ -60,6 +60,7 @@ import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/se
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, inheritSnapshotLoadedDbClient, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { botGroupRuntimeFailureCode, isReadOnlyEngineUnsupportedError } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
@@ -85,7 +86,7 @@ export function storedSessionOptions(stored) {
     permissionMode: stored.permissionMode || undefined, providerId: stored.providerId ?? undefined,
     fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined,
     resumeSessionId: stored.sdkSessionId || undefined,
-    ...(isScheduledDeviceAgentTask(stored) ? { agentDeviceId: stored.agentDeviceId } : {}) };
+    ...(isDeviceAgentTask(stored) ? { agentDeviceId: stored.agentDeviceId } : {}) };
 }
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
@@ -636,6 +637,7 @@ export function createInputQueue(deps) {
       isInputGenerationCurrent: (id, generation) => coordinator.isGenerationCurrent(id, generation),
       isExecutionPaused: id => coordinator.isExecutionPaused(id),
       isStoppingRuntime: () => closing,
+      isOwnerStopping: () => ownerStopping,
       persistMessage: deps.persistMessage ?? (async () => {}),
       onPersistenceError: persistenceFailed,
       assertGroupLaneAdmission(id, row) {
@@ -672,7 +674,7 @@ export function createInputQueue(deps) {
       if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
       if (!mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
     };
-    const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
+    const remoteStartupRecovery = deps.supportsDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
             if (signal.aborted || closing || ownerStopping || profileHold || !isCurrent()) return false;
@@ -683,7 +685,7 @@ export function createInputQueue(deps) {
             if (signal.aborted || closing || ownerStopping || profileHold || !isCurrent()) return false;
             const liveState = states.get(id);
             if (liveState?.closed || liveState?.deleted) return false;
-            return Boolean(row && row.status !== 'archived' && (isScheduledDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true));
+            return Boolean(row && row.status !== 'archived' && (isDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true));
           },
           ...(deps.remoteStartupRecoveryDelayMs ? { delayMs: deps.remoteStartupRecoveryDelayMs } : {}),
           ...(deps.remoteStartupRecoverySetTimer ? { setTimer: deps.remoteStartupRecoverySetTimer } : {}),
@@ -710,10 +712,12 @@ export function createInputQueue(deps) {
         return run ? withGroupInput(id, run, send) : send();
       },
       onGroupDispatchRejected(id, item, error, queueHead) {
-        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(error);
+        const failure = error ?? coordinator.getProjection(id).error;
+        const unsupported = item.toolsDisabled && isAcpToolFreeTurnUnsupportedError(failure);
         if (queueHead && (!unsupported || !getGroupRun(id, item.clientId) || !coordinator.discardRejectedInput(id, item))) return;
         finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
-          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true,
+          resultText: '', failureCode: botGroupRuntimeFailureCode(failure), undispatched: true,
+          readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(failure),
           ...(unsupported ? { capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } : {}) });
       },
       mayStartQueuedDispatch,
@@ -1939,11 +1943,11 @@ export function createInputQueue(deps) {
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
             const group = deps.providerGroupSend?.claim(id, stored) ?? null;
-            const scheduledDeviceAgent = (deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored))
+            const deviceAgent = (deps.supportsDeviceAgent === true && isDeviceAgentTask(stored))
               || deps.groupDeviceMember?.(id, stored) === true;
-            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, scheduledDeviceAgent);
+            assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, deviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            if (!scheduledDeviceAgent && !group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!deviceAgent && !group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);
@@ -2357,7 +2361,7 @@ export function createInputQueue(deps) {
             caller?.assertInputDeliveryAccess?.();
             assertExpectedClearBoundary(id, expected);
             assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true,
-              (deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(row)) || deps.groupDeviceMember?.(id, row) === true);
+              (deps.supportsDeviceAgent === true && isDeviceAgentTask(row)) || deps.groupDeviceMember?.(id, row) === true);
             if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
               throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
             const result = await coordinator.mutateUnsentInput(id, mutation);
@@ -2909,6 +2913,10 @@ export function createInputQueue(deps) {
           }
           if (retry) state.writing = state.writing.catch(() => {});
           try { await stop(id, undefined, 'service-shutdown'); }
+          catch (error) {
+            if (!deps.getMaker()?.getSession(id)?.agentDeviceId) throw error;
+            log.warn('remote task did not confirm its stop during shutdown', { sessionId: id, error: errorText(error) });
+          }
           finally {
             coordinator.onSessionClosed(id);
             try {

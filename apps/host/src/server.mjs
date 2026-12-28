@@ -25,6 +25,7 @@ import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writ
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
 import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_START_FAILURE_REASONS } from '../../desktop/src/shared/hostStartFailure.ts';
+import { hostRemoteTargetCapability } from '../../desktop/src/shared/hostRemoteTargets.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
@@ -58,6 +59,7 @@ import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-
 import { wallpaperUploadLimit } from './assembly/appearanceUpload.ts';
 import { readControlStopIntent } from './agent/hostStopCore.ts';
 import { runHostRequest } from './agent/profile-hold.ts';
+import { webRosterEvent } from './plugins/web-roster.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -559,7 +561,8 @@ export function createHostServer(input) {
           ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
-          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync',
+            hostRemoteTargetCapability('device'), hostRemoteTargetCapability('share'), ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {
@@ -855,7 +858,7 @@ export function createHostServer(input) {
         ) : undefined;
         const avatarEdit = (url.pathname === hostIpcPath(PROFILE_UPDATE_CHANNEL)
           || url.pathname === hostIpcPath('maker:chat-server:manage')) && isTrustedNativeClient();
-        const pluginAppCall = url.pathname === hostIpcPath('plugin-ui:views') && isTrustedNativeClient();
+        const pluginAppCall = ['plugin-ui:views', 'plugin-ui:actions'].some(name => url.pathname === hostIpcPath(name)) && isTrustedNativeClient();
         const body = await readJson(request, wallpaperUploadLimit(url.pathname, isTrustedNativeClient)
           ?? (avatarEdit ? PROFILE_UPDATE_BODY_LIMIT : skillEdit ? 6 * (1024 * 1024 + 32768) + 4096
             : pluginAppCall ? 4 * 1024 * 1024 + 65536 : undefined));
@@ -1076,7 +1079,8 @@ export function createHostServer(input) {
           }) : undefined;
         const regionalSlot = Symbol();
         const pendingRegional = new Map();
-        const writeEvent = (event, live = false) => {
+        const writeEvent = (hostEvent, live = false) => {
+          const event = native ? hostEvent : webRosterEvent(hostEvent);
           if (live && event[regionalSlot]) {
             const pending = pendingRegional.get(event[regionalSlot]);
             if (pending?.current()) {

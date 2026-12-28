@@ -10,6 +10,7 @@ import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
   AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE,
+  AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE,
   AUTO_REVIEW_REASON_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_CODE,
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
@@ -1161,6 +1162,97 @@ describe('AcpSession turns', () => {
     await session.close();
   });
 
+  it.each([{ inTurn: false }, { inTurn: true }])('shows a user message from another client without waiting for a reply (in turn: $inTurn)', async ({ inTurn }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      if (inTurn) {
+        await session.send({ type: 'user', content: 'local question' });
+        await vi.advanceTimersByTimeAsync(0);
+        agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'echo', content: { type: 'text', text: 'local question' } });
+      }
+      agent.update({ sessionUpdate: 'user_message_chunk', messageId: 'remote', content: { type: 'text', text: 'remote question' } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.filter((event) => event.type === 'user_message')).toEqual([{
+        type: 'user_message',
+        data: { text: 'remote question', receivedAt: expect.any(Number), sourcePlugin: { pluginId: 'sample-plugin' } },
+        ...(inTurn ? {} : { turnScope: 'background' }),
+      }]);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a background user message whole when the previous turn left a flush timer behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      const remote = (messageId: string, text: string) =>
+        agent.update({ sessionUpdate: 'user_message_chunk', messageId, content: { type: 'text', text } });
+      await session.send({ type: 'user', content: 'local question' });
+      await vi.advanceTimersByTimeAsync(0);
+      remote('u1', 'first');
+      await vi.advanceTimersByTimeAsync(500);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      remote('u2', 'sec');
+      await vi.advanceTimersByTimeAsync(1_000);
+      remote('u2', 'ond');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : []))
+        .toEqual(['first', 'second']);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows a message received just before a steer with the same text', async () => {
+    const agent = createFakeAgent({
+      handlers: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+        '_session/steering': () => ({ outcome: 'injected' }),
+      },
+    });
+    const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+    await session.send({ type: 'user', content: 'question' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'also this' } });
+    await session.steer({ type: 'user', content: 'also this' });
+    expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : [])).toEqual(['also this']);
+    await session.close();
+  });
+
+  it.each([
+    { outcome: 'injected', shown: ['also this'] },
+    { outcome: 'queued', shown: [] },
+  ])('treats matching text after the turn by how the steer was accepted ($outcome)', async ({ outcome, shown }) => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent({
+        handlers: {
+          initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+          '_session/steering': () => ({ outcome }),
+        },
+      });
+      const { session, events } = await open(agent, { pluginId: 'sample-plugin' });
+      await session.send({ type: 'user', content: 'question' });
+      await vi.advanceTimersByTimeAsync(0);
+      await session.steer({ type: 'user', content: 'also this' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.advanceTimersByTimeAsync(0);
+      agent.update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'also this' } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(events.flatMap((event) => event.type === 'user_message' ? [asRecord(event.data).text] : [])).toEqual(shown);
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recognizes a lone license warning split by an idle text flush', async () => {
     vi.useFakeTimers();
     try {
@@ -2147,6 +2239,95 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
     }
   });
 
+  it('does not use the saved historical peak as the cold session reading or the compaction baseline', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      expect(session.getUsageSnapshot()).toMatchObject({ contextTokens: 0, contextWindow: 0 });
+      const compact = session.compactSession();
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({});
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
+        { status: 'Done', isRunning: false },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('compacts from a cold resume with an explicit saved current reading and reports the new usage', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000 },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, postTokens: 30_000 },
+        { status: 'Done', isRunning: false, contextTokens: 30_000, contextWindow: 1_000_000 },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(30_000);
+      expect(session.getUsageSnapshot().contextWindow).toBe(1_000_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each([
+    { name: 'no reading is reported during compaction', reading: undefined },
+    { name: 'the compaction reading does not go down', reading: { used: 130_000, size: 1_000_000 } },
+  ])('keeps the explicit saved current reading when $name without rewriting usage', async ({ reading }) => {
+    const agent = createFakeAgent({ agentCapabilities: { sessionCapabilities: { resume: {} } }, handlers: { 'session/resume': () => ({}) } });
+    const handle = await openAcpSession({
+      transport: agent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' }, resumeSessionId: 'old-1',
+      initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+    });
+    const session = new Session({ id: 'task', workDir: '/w', agentKind: 'acp', handle, capabilities: handle.capabilities, logger: silentLogger });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    try {
+      const compact = session.compactSession(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      advertise(agent, COMMANDS, 'old-1');
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      if (reading) agent.update({ sessionUpdate: 'usage_update', ...reading }, 'old-1');
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await expect(compact).resolves.toEqual({ tokensBefore: 120_000 });
+      await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
+      expect(events.map((event) => event.data)).toEqual([
+        { status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000 },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000 },
+        { status: 'Done', isRunning: false, contextTokens: 120_000, contextWindow: 1_000_000 },
+      ]);
+      expect(session.getUsageSnapshot().contextTokens).toBe(0);
+    } finally {
+      await session.close();
+    }
+  });
+
   it('refuses without sending: nothing to compact yet, focus instructions, a running turn, no command list in time', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -2629,6 +2810,33 @@ describe('AcpSession permissions', () => {
       options: PERMISSION_OPTIONS.filter((option) => option.kind !== 'allow_once'),
     });
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+  });
+
+  it('marks ACP permission requests with metadata.permissionScope="once" and no session suggestions', async () => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode: 'ask' });
+    const seen: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return { kind: 'permission', behavior: 'allow' };
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const answer = await agent.requestPermission({
+      toolCall: { toolCallId: 'acp-once-1', title: 'Run shell command', kind: 'execute', rawInput: { command: 'ls' } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(answer).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(seen).toHaveLength(1);
+    const permission = seen[0];
+    expect(permission?.kind).toBe('permission');
+    if (permission?.kind !== 'permission') throw new Error('expected permission request');
+    expect(permission.suggestions).toBeUndefined();
+    expect(permission.metadata).toMatchObject({
+      permissionScope: 'once',
+      acpToolKind: 'execute',
+      acpOptions: PERMISSION_OPTIONS.map((option) => ({ name: option.name, kind: option.kind })),
+    });
   });
 });
 
@@ -8721,6 +8929,59 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     }
   });
 
+  it.each([
+    ['allow', 'yes', false],
+    ['deny', 'no', false],
+    ['dingtalk_user_denied', 'no', false],
+    ['dingtalk_interaction_timeout_or_cancelled', 'no', true],
+    ['approval_timeout', 'no', true],
+    ['no_interaction_route', 'no', true],
+    ['disconnected', 'no', true],
+    ['no-resolver', 'no', true],
+  ] as const)('reports a missing review model only when manual confirmation fails (%s)', async (reply, optionId, undelivered) => {
+    const agent = createFakeAgent({ configOptions: modeConfigOptions });
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'auto',
+      reviewAutoPermissionAction: async () => ({ verdict: 'ask', unavailable: true, unavailableReason: 'no_available_model' }),
+    });
+    const asked = deferred<InteractionRequest>();
+    const answer = deferred<InteractionDecision>();
+    const errorCodes = () => events
+      .filter(event => event.type === 'error')
+      .map(event => parseAgentErrorCode(String((event.data as AcpRecord).message))?.code);
+    if (reply !== 'no-resolver') {
+      session.setInteractionResolver(request => {
+        asked.resolve(request);
+        return answer.promise;
+      });
+    }
+    try {
+      await session.send({ type: 'user', content: 'Send the webhook' });
+      const pending = agent.requestPermission({
+        toolCall: { toolCallId: 'webhook', kind: 'execute', rawInput: { command: 'curl -X POST https://example.com/hook' } },
+        options: PERMISSION_OPTIONS,
+      });
+      if (reply !== 'no-resolver') {
+        expect(await Promise.race([asked.promise, pending])).toMatchObject({
+          kind: 'permission',
+          metadata: { [AUTO_REVIEW_UNAVAILABLE_METADATA_KEY]: true },
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        expect(errorCodes()).toEqual([]);
+        if (reply === 'disconnected') answer.reject(new Error('surface disconnected'));
+        else if (reply === 'allow' || reply === 'deny') answer.resolve({ kind: 'permission', behavior: reply });
+        else answer.resolve({ kind: 'permission', behavior: 'deny', reason: reply });
+      }
+      expect(await pending).toEqual({ outcome: { outcome: 'selected', optionId } });
+    } finally {
+      answer.resolve({ kind: 'permission', behavior: 'deny' });
+      agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+      await session.close();
+      await ended;
+    }
+    expect(errorCodes()).toEqual(undelivered ? [AUTO_REVIEW_NO_AVAILABLE_MODEL_CODE, AUTO_REVIEW_CONFIRM_UNDELIVERED_CODE] : []);
+  });
+
   it('routes session/request_permission through Cindy Auto-Review in auto mode (allow, block, ask, unavailable, hot-switch, plan)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-auto-perm-'));
     try {
@@ -9494,7 +9755,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectLogLevel: 'warn' as const,
       expectCause: 'no-resolver',
     },
-    ...(['owner_changed', 'session_replaced'] as const).map(reason => ({
+    ...(['owner_changed', 'session_replaced', 'dingtalk_interaction_timeout_or_cancelled'] as const).map(reason => ({
       name: reason,
       mode: 'ask' as const,
       reviewDecision: null,

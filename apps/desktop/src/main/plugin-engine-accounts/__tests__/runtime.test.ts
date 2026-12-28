@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
+import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { makerChatStore } from '../../../renderer/lib/makerChatStore.js';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +14,8 @@ import {
   AcpActionRequiredError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  openAcpSession,
+  type AcpTransportClosed,
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
@@ -103,6 +107,7 @@ const {
   refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
   bindSessionPluginEngineAccount,
+  pluginEngineAccountOffered,
   clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
@@ -3319,6 +3324,26 @@ describe('plugin engine account pool', () => {
     ]));
   });
 
+  it('shows a truncated quota report but does not let it clear a cooldown', async () => {
+    const now = Date.now();
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.cooling = { [ENGINE]: { [A]: { 'model:gemini-4-neon': now + 86_400_000 } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const complete = {
+      updatedAt: now + 1_000,
+      windows: [{ label: 'Gemini · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] }],
+    };
+    const truncated = { ...complete, windowsTruncated: true as const };
+    h.usage.set(A, truncated);
+    const view = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(view.accounts.find(account => account.id === A)?.usage?.plugin).toEqual(truncated);
+    expect(h.clearCooling).not.toHaveBeenCalled();
+
+    h.usage.set(A, complete);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon']);
+  });
+
   it('invalidates cached quota on sign-out without resetting backoff on repeated signed-out reads', async () => {
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
     h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
@@ -3769,6 +3794,15 @@ it.each([A, B, undefined])('checks the native account before reusing a task pin 
   expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe(native);
 });
 
+it('tells a removed account from one the task can use', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: id === B, limit: 4, weight: 1 })),
+  }));
+  expect([A, B].map(id => pluginEngineAccountOffered(PROVIDER, id))).toEqual([true, true]);
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(item => item.id !== B) }));
+  expect(pluginEngineAccountOffered(PROVIDER, B)).toBe(false);
+});
+
 it('keeps the previous pin if the selected account is removed during recovery', async () => {
   await updatePluginEnginePool(ENGINE, pool => ({
     ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
@@ -3816,6 +3850,25 @@ it('clears a session plugin-engine account binding without affecting other tasks
   expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
   expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
   expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
+});
+
+it.each([
+  { name: 'an empty model list', kept: { label: 'Gemini · 5h', models: [] as string[] }, dropped: { label: 'Gemini · 7d', models: ['gemini-4-neon'] } },
+  { name: 'only a group label', kept: { label: 'Claude and GPT models · weekly' }, dropped: { label: 'Gemini Models · weekly' } },
+])('never blocks an account on a shortened report whose exhausted windows have $name', ({ kept, dropped }) => {
+  const now = Date.now();
+  const report = (exhausted: number) => parseGhostHarnessUsage({
+    updatedAt: now,
+    windows: [
+      ...Array.from({ length: exhausted }, () => ({ ...kept, remainingPercent: 0 })),
+      { ...dropped, remainingPercent: 80 },
+    ],
+  });
+  const engine = 'antigravity:agy';
+  expect(pluginUsageState(report(23), 'gemini-4-neon', now, engine)).toMatchObject({ limited: false, minWindowLeft: 80 });
+  const shortened = pluginUsageState(report(24), 'gemini-4-neon', now, engine);
+  expect(shortened.limited).toBe(false);
+  expect(shortened).not.toHaveProperty('minWindowLeft');
 });
 
 it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
@@ -4061,7 +4114,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
     expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
   });
 
-  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'truncated windows', 'oversized pool'])(
     'preserves per-model cooling for %s', async scenario => {
       const now = Date.now();
       const resetsAt = now + 3_600_000;
@@ -4071,7 +4124,7 @@ describe('Antigravity shared Gemini cooldowns', () => {
       const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
       if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
       const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
-      await hitLimit({ updatedAt: now, windows }, reset, key);
+      await hitLimit({ updatedAt: now, windows, ...(scenario === 'truncated windows' ? { windowsTruncated: true as const } : {}) }, reset, key);
       expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
       expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
     },
@@ -4376,6 +4429,154 @@ describe('plugin engine account model snapshots', () => {
     } finally {
       h.onUsageRead = undefined;
       h.ownerKey = 'owner-a:1';
+    }
+  });
+});
+
+describe('plugin engine account wrapped native compaction', () => {
+  function createFakeAcpEngine() {
+    const lineListeners = new Set<(line: string) => void>();
+    const closeListeners = new Set<(info: AcpTransportClosed) => void>();
+    const send = (message: unknown) => {
+      const line = JSON.stringify(message);
+      for (const listener of [...lineListeners]) listener(line);
+    };
+    const prompts: Array<{ params: Record<string, unknown>; resolve: (value: unknown) => void }> = [];
+    const transport = {
+      write(line: string) {
+        const message = JSON.parse(line) as { id?: number; method?: string; params?: Record<string, unknown> };
+        if (typeof message.method !== 'string') return;
+        queueMicrotask(() => {
+          if (message.method === 'initialize') {
+            send({ jsonrpc: '2.0', id: message.id, result: {
+              protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [],
+            } });
+          } else if (message.method === 'session/prompt') {
+            prompts.push({
+              params: message.params ?? {},
+              resolve: (value) => send({ jsonrpc: '2.0', id: message.id, result: value }),
+            });
+          } else {
+            send({ jsonrpc: '2.0', id: message.id, result: {} });
+          }
+        });
+      },
+      onLine(listener: (line: string) => void) {
+        lineListeners.add(listener);
+        return () => lineListeners.delete(listener);
+      },
+      onClose(listener: (info: AcpTransportClosed) => void) {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
+      async close() {},
+    };
+    return {
+      transport,
+      prompts,
+      update(update: Record<string, unknown>, sessionId: string) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+      },
+    };
+  }
+
+  it('forwards the saved current reading from the account-wrapped handle to the underlying compactSession', async () => {
+    await writePluginEngineBindings(ENGINE, ['task:account-reading'], A, PROVIDER);
+    const received: unknown[] = [];
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession() {
+        return {
+          id: 'native-account-reading',
+          model: 'test-model',
+          send: async () => undefined,
+          compactSession: async (_instructions?: string, beforeDispatch?: () => Promise<void>, reading?: unknown) => {
+            await beforeDispatch?.();
+            received.push(reading);
+            return { tokensBefore: 120_000, estimatedTokensAfter: 30_000 };
+          },
+          events: async function* () {},
+          close: async () => undefined,
+        } as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+    const handle = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'account-reading', workingDir: '/w',
+    } as StartSessionOptions);
+    try {
+      const reading = { contextTokens: 120_000, contextWindow: 1_000_000 };
+      await expect(handle.compactSession!(undefined, undefined, reading))
+        .resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      expect(received).toEqual([reading]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('shows one manual compaction divider with 120k to 30k and updates the context reading to 30k', async () => {
+    const engine = createFakeAcpEngine();
+    await writePluginEngineBindings(ENGINE, ['task:wrapped-compact'], A, PROVIDER);
+    const agent = withPluginEngineAccounts({
+      kind: 'acp',
+      async startSession() {
+        const session = await openAcpSession({
+          transport: engine.transport,
+          cwd: '/w',
+          clientInfo: { name: 'cindy', version: 'test' },
+          resumeSessionId: 'old-1',
+          initialContextWatermark: { peakContextTokens: 200_000, contextWindow: 1_000_000, briefingRefreshPending: false },
+        });
+        return session as unknown as AgentSessionHandle;
+      },
+    } as unknown as BaseAgent);
+    const sessionId = 'wrapped-compact';
+    const handle = await agent.startSession({ providerId: PROVIDER, sessionId, workingDir: '/w' } as StartSessionOptions);
+    const events: AgentEvent[] = [];
+    const pump = (async () => { for await (const event of handle.events()) events.push(event); })();
+    try {
+      const compaction = handle.compactSession!(undefined, undefined, { contextTokens: 120_000, contextWindow: 1_000_000 });
+      engine.update({
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [{ name: 'compact', description: 'Compact the conversation now' }],
+      }, 'old-1');
+      await vi.waitFor(() => expect(engine.prompts).toHaveLength(1));
+      engine.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 }, 'old-1');
+      engine.prompts[0]!.resolve({ stopReason: 'end_turn' });
+      await expect(compaction).resolves.toEqual({ tokensBefore: 120_000, estimatedTokensAfter: 30_000 });
+      await vi.waitFor(() => expect(events.filter(event =>
+        event.type === 'compact_boundary'
+        || (event.type === 'status' && (event.data as { status?: unknown }).status === 'Done'))).toHaveLength(2));
+      const compactEvents = events.filter(event =>
+        event.type === 'compact_boundary'
+        || (event.type === 'status' && ((event.data as { manualCompact?: unknown }).manualCompact === true
+          || (event.data as { status?: unknown }).status === 'Done')));
+      expect(compactEvents.map(({ type, data }) => ({ type, data }))).toEqual([
+        { type: 'status', data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000,
+        } },
+        { type: 'compact_boundary', data: {
+          boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, postTokens: 30_000,
+        } },
+        { type: 'status', data: { status: 'Done', isRunning: false, contextTokens: 30_000, contextWindow: 1_000_000 } },
+      ]);
+      for (const event of compactEvents) {
+        if (event.type === 'status' && event.turnScope === 'background') {
+          makerChatStore.__applyBackgroundStatusForTest(sessionId, event.data as Record<string, unknown>);
+        } else {
+          makerChatStore.__applyStreamEventForTest(sessionId, { sessionId, ...event } as Parameters<typeof makerChatStore.__applyStreamEventForTest>[1]);
+        }
+      }
+      const state = makerChatStore.getSnapshot(sessionId);
+      const dividers = state.messages.filter(message => message.systemCardType === 'compact');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0]!.systemCardData).toMatchObject({ trigger: 'manual', preTokens: 120_000, postTokens: 30_000 });
+      expect(state.messages.filter(message => message.systemCardType === 'context-rebuild')).toHaveLength(0);
+      expect(state.agentStatus).toMatchObject({ contextTokens: 30_000, contextWindow: 1_000_000, isRunning: false });
+      expect(formatCompactTokens(120_000)).toBe('120.0k');
+      expect(formatCompactTokens(30_000)).toBe('30.0k');
+    } finally {
+      await handle.close();
+      await pump;
     }
   });
 });
