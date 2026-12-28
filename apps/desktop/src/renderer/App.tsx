@@ -389,6 +389,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
                 ...(deviceId ? { deviceId } : {}),
               });
             } else {
@@ -396,6 +397,7 @@ export function App() {
                 providerId: resolvedProviderId,
                 modelId: resolvedModelId,
                 effort,
+                ...(fast !== undefined ? { fastMode: fast } : {}),
               });
             }
             if (permissionMode !== undefined) {

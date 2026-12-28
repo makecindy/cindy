@@ -23,7 +23,12 @@ it('shows document changes after its repository is trusted', async () => {
   const target = { sessionId: 'task', workingDir: '/shared', relPath: 'notes.md' };
   render(<DocumentGitChanges target={target} />);
   await screen.findByText('rightSidebar.review.disabled.non-git.title');
-  fileDiff.mockResolvedValue({ scope, diff: null });
+  const pending: Array<() => void> = [];
+  fileDiff.mockImplementation(() => new Promise(resolve => pending.push(() => resolve({ scope, diff: null }))));
   await act(() => trustRepository());
+  expect(screen.getByText('rightSidebar.review.loadingTitle')).toBeTruthy();
+  await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+  fileDiff.mockResolvedValue({ scope, diff: null });
+  await act(async () => pending.forEach(finish => finish()));
   expect(await screen.findByText('rightSidebar.review.emptyTitle')).toBeTruthy();
 });

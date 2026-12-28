@@ -63,6 +63,7 @@ export interface HostCodexCustomProviderHostChange {
 export interface HostProviderAdminDeps {
   enqueueDisableWrite<T>(run: () => T | Promise<T>): Promise<T>;
   withAvailabilityPolicyMutation<T>(providerId: string, run: () => Promise<T>): Promise<T>;
+  stageClearRemoteProviderAccess(providerId: string): () => boolean;
   codexHostChange(): HostCodexCustomProviderHostChange | null;
   hasProviderGroup(providerId: string): boolean;
   withProviderGroupMutation<T>(run: () => Promise<T>, options: { assertWritable: () => void }): Promise<T>;
@@ -149,6 +150,7 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
     cancelCodexCustomProviderHostChange: () => cancelPrepared(currentCall()),
     retireCodexAccount: providerId => { admit(); return current().config.codexAccounts.retireCodexAccount(providerId); },
     stageClearProviderOrder: staged(stageProviderOrderClear),
+    stageClearRemoteProviderAccess: staged(providerId => deps.stageClearRemoteProviderAccess(providerId)),
     listPresets: () => getActiveCatalog().presets ?? [],
     getModelCatalog: () => getActiveCatalog(),
     oauthCancel: providerId => {

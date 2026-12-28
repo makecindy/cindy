@@ -2179,6 +2179,7 @@ describe('team favorites', () => {
               modelId: values.pluginEngine.modelId,
               permissionMode: 'auto',
               effort: values.pluginEngine.effort ?? null,
+              fastMode: values.pluginEngine.fastMode ?? false,
             }
           : null,
         modelGroupsAllowed: true,
