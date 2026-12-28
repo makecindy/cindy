@@ -1630,6 +1630,10 @@ process.stdin.on('end', () => process.exit(0));
     expect(completed.restoreCheckoutPath).toBeUndefined();
     const listed = await git(repo, 'worktree', 'list', '--porcelain');
     expect(listed).not.toContain('cindy-worktree-restore-');
-    expect(listed.split(/\r?\n/).filter((line) => line === `worktree ${meta.path}`)).toHaveLength(1);
+    expect(
+      listed
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('worktree ') && path.resolve(line.slice(9)) === path.resolve(meta.path)),
+    ).toHaveLength(1);
   }, 30_000);
 });
