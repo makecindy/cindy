@@ -360,7 +360,8 @@ type VoiceInputModelSelectionResultData = {
       | 'custom-asr-config-missing'
       | 'custom-asr-key-missing'
       | 'custom-asr-provider-unavailable'
-      | 'codex-realtime-unsupported';
+      | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
   };
   customAsrApiKeyConfigured: boolean;
   customAsrReusableProviders?: Array<{
@@ -2174,7 +2175,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -2189,7 +2191,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     getOverlayStartChecks?: () => Promise<{
@@ -5434,6 +5437,12 @@ interface ElectronAPI {
       }
     | { state: 'gone'; worktreePath: string }
   >;
+  worktreeBaseStatus?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus>;
+  worktreeRefreshBase?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult>;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;
