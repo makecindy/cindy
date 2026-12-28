@@ -806,7 +806,7 @@ describe('TeammatesSection header', () => {
     expect(row().querySelector('.w-9')).toBeTruthy();
     expect(row().textContent).toContain('Draft ready');
     expect(row().querySelector('[data-teammate-timestamp]')?.textContent).toBeTruthy();
-    expect(row().querySelector('[data-teammate-status="unread"]')).toBeTruthy();
+    expect(rowCount('Writer')).toBe('1');
     openViewMenu();
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' }));
     fireEvent.click(header());
