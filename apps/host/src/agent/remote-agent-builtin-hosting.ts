@@ -39,6 +39,7 @@ export interface HostRemoteModelAccess {
 }
 
 export interface HostBuiltinRemoteHostingPorts {
+  textAdmission?: RemoteAgentHostDeps['textAdmission'];
   getOneShot?(): { requestExplicitUtilityText: GenerateRemoteText } | undefined;
   getMaker(): Pick<Maker, 'listAvailableAgents' | 'startHostedAgentSession' | 'forkSdkSession'> | null;
   readProviders(): Promise<readonly ProviderView[]>;
@@ -83,7 +84,7 @@ export type HostBuiltinRemoteHosting = Required<Pick<RemoteAgentHostDeps,
   | 'ownerModelAllowed'
   | 'readHostedSessionProvider'
   | 'purgeHostedTranscripts'
->> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator'>;
+>> & Pick<RemoteAgentHostDeps, 'settleContextWindowBudget' | 'checkHostedReserve' | 'getTextGenerator' | 'textAdmission'>;
 
 const DEFAULT_PURGE: NonNullable<HostBuiltinRemoteHostingPorts['purge']> = {
   claudeTranscripts: ids => purgeClaudeHostedTranscripts(ids),
@@ -105,7 +106,8 @@ export function createHostBuiltinRemoteHosting(ports: HostBuiltinRemoteHostingPo
     catch { return false; }
   };
   return {
-    getTextGenerator: () => ports.getOneShot?.()?.requestExplicitUtilityText,
+    textAdmission: ports.textAdmission,
+    getTextGenerator: () => ports.textAdmission ? ports.getOneShot?.()?.requestExplicitUtilityText : undefined,
     isAgentAvailable: kind => {
       try { return ports.getMaker()?.listAvailableAgents().includes(kind) === true; }
       catch { return false; }

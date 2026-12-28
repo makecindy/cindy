@@ -296,6 +296,7 @@ type HostedModelList<Model> = (controller: string, isGuest: boolean,
 
 export interface RemoteAgentHostDeps {
   getTextGenerator?(): GenerateRemoteText | undefined;
+  textAdmission?: { holdGeneration(): number; assertWritable(): void };
   runtimeSelectionDeviceId?(): string | null | undefined;
   managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
   nativeHistory?(scope: string, command: unknown, workingDir: string, assertCurrent: () => void,

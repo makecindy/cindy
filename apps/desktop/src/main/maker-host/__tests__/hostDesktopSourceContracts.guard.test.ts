@@ -241,6 +241,8 @@ describe('remote text production wiring', () => {
   it('resolves the current Host one-shot port when remote hosting requests it', () => {
     const hosting = call(read(path.join(hostSrc, 'main.ts')), 'createHostBuiltinRemoteHosting(');
     expect(hosting).toMatch(/getOneShot:\(\)=>agentGraph\?\.autoReview\.oneShot[,}]/);
+    expect(hosting).toContain('holdGeneration:inputQueue.profileHoldGeneration');
+    expect(hosting).toContain('assertWritable:()=>{maintenance.assertAccepting();assertHostIpcWritable();}');
   });
 });
 

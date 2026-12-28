@@ -106,13 +106,13 @@ it('wires Desktop hosting to the explicit local text entry', async () => {
   }
 });
 
-it('resolves the live Host generator and reads its exact result in chunks without a Desktop runtime', async () => {
-  let generate: GenerateRemoteText | undefined;
-  const builtin = createHostBuiltinRemoteHosting({
+function hostPorts(getOneShot: () => { requestExplicitUtilityText: GenerateRemoteText } | undefined,
+  holdGeneration = () => 0, assertWritable = () => {}) {
+  return createHostBuiltinRemoteHosting({
     readInheritedReserve: () => 0,
     readBoundSubscriptionBelowReserve: async () => undefined,
     readBoundPluginEngineBelowReserve: async () => undefined,
-    getMaker: () => null, getOneShot: () => generate && ({ requestExplicitUtilityText: generate }), piAgentHome: () => 'unused',
+    getMaker: () => null, getOneShot, textAdmission: { holdGeneration, assertWritable }, piAgentHome: () => 'unused',
     isRemoteProviderInvocationAllowed: () => true, modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
     readProviders: async () => [{
       id: start.providerId, name: 'Sample', source: 'builtin', agents: ['pi'], connected: true,
@@ -120,6 +120,11 @@ it('resolves the live Host generator and reads its exact result in chunks withou
       models: { pi: [{ id: start.model, name: 'Sample' }] },
     } as unknown as ProviderView],
   });
+}
+
+it('resolves the live Host generator and reads its exact result in chunks without a Desktop runtime', async () => {
+  let generate: GenerateRemoteText | undefined;
+  const builtin = hostPorts(() => generate && ({ requestExplicitUtilityText: generate }));
   const host = setup(async () => { throw new Error('unexpected'); }, { getTextGenerator: undefined, ...builtin });
   expect(await host.handle('a', { op: 'caps' })).not.toHaveProperty('text');
   const text = '字'.repeat(REMOTE_TEXT_CHUNK_CHARS) + '尾';
@@ -134,4 +139,90 @@ it('resolves the live Host generator and reads its exact result in chunks withou
   }));
   await host.handle('a', release);
   await expect(host.handle('a', read)).rejects.toThrow();
+});
+
+it.each(['success', 'failure', 'cancel'])('accounts for every billed attempt on %s', async outcome => {
+  const recordOwnerUsage = vi.fn();
+  let notify!: () => void;
+  const started = new Promise<void>(resolve => { notify = resolve; });
+  let finish!: () => void;
+  const reported = new Promise<void>(resolve => { finish = resolve; });
+  const host = setup(async (_, options) => {
+    notify();
+    if (outcome === 'cancel') await new Promise<void>(resolve =>
+      options.signal.addEventListener('abort', () => resolve(), { once: true }));
+    await options.onUsage?.({ inputTokens: 7, cacheReadTokens: 3 }, { model: 'resolved' });
+    await options.onUsage?.({ outputTokens: 4, cacheCreateTokens: 2 }, {});
+    finish();
+    return outcome === 'success' ? { ok: true, text: 'answer' } : { ok: false };
+  }, { recordOwnerUsage });
+  await host.handle('a', start);
+  await started;
+  if (outcome === 'cancel') await host.handle('a', release);
+  await reported;
+  expect(recordOwnerUsage.mock.calls).toEqual([
+    ['a', { kind: 'pi', providerId: start.providerId, memberKey: 'local', samples: [{
+      model: 'resolved', turns: 1, inputTokens: 7, outputTokens: 0, cacheReadTokens: 3, cacheCreateTokens: 0, sdkCostUsd: 0,
+    }] }],
+    ['a', { kind: 'pi', providerId: start.providerId, memberKey: 'local', samples: [{
+      model: start.model, turns: 0, inputTokens: 0, outputTokens: 4, cacheReadTokens: 0, cacheCreateTokens: 2, sdkCostUsd: 0,
+    }] }],
+  ]);
+});
+
+it.each(['resolution', 'held', 'resumed', 'writable'])('checks Host write admission at dispatch after %s', async stage => {
+  let generation = 1;
+  let held = false;
+  const dispatch = vi.fn();
+  const generate: GenerateRemoteText = async (_, options) => {
+    if (stage === 'held') held = true;
+    if (stage === 'resumed') generation++;
+    if (!await options.beforeDispatch()) return { ok: false };
+    dispatch();
+    return { ok: true, text: 'answer' };
+  };
+  const builtin = hostPorts(() => ({ requestExplicitUtilityText: generate }), () => generation, () => {
+    if (held) throw new Error('paused');
+  });
+  const host = setup(generate, { ...builtin, providerAccess: {
+    isAllowed: () => true,
+    resolve: async () => {
+      if (stage === 'resolution') generation++;
+      return start.providerId;
+    },
+  } });
+  await host.handle('a', start);
+  if (stage === 'writable') {
+    expect(await host.handle('a', read)).toEqual({ text: 'answer', done: true });
+    expect(dispatch).toHaveBeenCalledOnce();
+  } else {
+    await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+    expect(dispatch).not.toHaveBeenCalled();
+  }
+});
+
+it('does not charge a new owner for a late usage report', async () => {
+  const recordOwnerUsage = vi.fn();
+  let current = true;
+  const host = setup(async (_, options) => {
+    current = false;
+    await options.onUsage({ inputTokens: 5 }, {});
+    return { ok: true, text: 'old' };
+  }, { isOwnerCurrent: () => current, recordOwnerUsage });
+  await host.handle('a', start);
+  await expect(host.handle('a', read)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  expect(recordOwnerUsage).not.toHaveBeenCalled();
+});
+
+it('counts a successful turn without a usage receipt only once', async () => {
+  const recordOwnerUsage = vi.fn();
+  const host = setup(async (_, options) => {
+    await options.onUsage({ inputTokens: 0 }, {});
+    return { ok: true, text: 'ok' };
+  }, { recordOwnerUsage });
+  await host.handle('a', start);
+  expect(await host.handle('a', read)).toEqual({ text: 'ok', done: true });
+  expect(recordOwnerUsage).toHaveBeenCalledExactlyOnceWith('a', expect.objectContaining({
+    samples: [expect.objectContaining({ turns: 1, model: start.model, inputTokens: 0 })],
+  }));
 });

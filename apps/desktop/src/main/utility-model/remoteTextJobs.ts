@@ -2,6 +2,9 @@ import {
   isScopedPeer, REMOTE_AGENT_READ_WAIT_MS, REMOTE_TEXT_CHUNK_CHARS, REMOTE_TEXT_OUTPUT_CHARS,
   type RemoteAgentRequest, type RemoteTextReply,
 } from '@cindy/device-link';
+import { usageTokenCount, type AuxiliaryTokens } from '../../shared/auxiliaryUsage.js';
+import { PROVIDER_GROUP_LOCAL_MEMBER_KEY } from '../../shared/providerGroup.js';
+import type { UtilityTextUsageObserver } from './oneShotCandidatesCore.js';
 import type { RemoteAgentHostDeps } from '../remote-agent/host/runHost.js';
 
 type Request = Extract<RemoteAgentRequest, { op: 'text' }>;
@@ -14,6 +17,7 @@ export type GenerateRemoteText = (
     signal: AbortSignal;
     beforeDispatch: () => Promise<boolean>;
     onText: (text: string) => void;
+    onUsage: UtilityTextUsageObserver;
   },
 ) => Promise<{ ok: true; text: string } | { ok: false }>;
 
@@ -53,10 +57,13 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
   function start(controller: string, key: string, request: Start, generate: GenerateRemoteText) {
     if (jobs.has(key) || jobs.size >= 16) throw new Error('[REMOTE_AGENT_BUSY] Remote text busy');
     const owner = deps.captureOwner();
+    const admission = deps.textAdmission;
+    const generation = admission?.holdGeneration();
     const { providerId, model, agentKind, prompt, systemPrompt, maxTokens, disableReasoning } = request;
     const allowed = () => {
       try {
-        return deps.isOwnerCurrent(owner) && trusted(controller)
+        admission?.assertWritable();
+        return admission?.holdGeneration() === generation && deps.isOwnerCurrent(owner) && trusted(controller)
           && deps.providerAccess?.isAllowed(providerId, controller, model) === true;
       } catch { return false; }
     };
@@ -77,6 +84,28 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
       job.done = done;
       job.wake?.();
     };
+    let countedTurn = false;
+    function recordUsage(tokens: AuxiliaryTokens, reportedModel?: string, successful = false) {
+      if (!deps.recordOwnerUsage || !deps.isOwnerCurrent(owner)) return;
+      const inputTokens = usageTokenCount(tokens.inputTokens) ?? 0;
+      const outputTokens = usageTokenCount(tokens.outputTokens) ?? 0;
+      const cacheReadTokens = usageTokenCount(tokens.cacheReadTokens) ?? 0;
+      const cacheCreateTokens = usageTokenCount(tokens.cacheCreateTokens) ?? 0;
+      if (!successful && !inputTokens && !outputTokens && !cacheReadTokens && !cacheCreateTokens) return;
+      const turns = countedTurn ? 0 : 1;
+      countedTurn = true;
+      try {
+        deps.recordOwnerUsage(controller, {
+          kind: agentKind, providerId, memberKey: PROVIDER_GROUP_LOCAL_MEMBER_KEY,
+          samples: [{
+            model: reportedModel?.trim() || model, turns, inputTokens, outputTokens,
+            cacheReadTokens, cacheCreateTokens, sdkCostUsd: 0,
+          }],
+        });
+      } catch {
+        deps.log?.warn('remote text usage record failed', { requestId: request.requestId });
+      }
+    }
     async function run() {
       const selected = await deps.providerAccess?.resolve(agentKind, model, providerId, controller);
       if (selected !== providerId || !current()) return release(key, job);
@@ -84,7 +113,9 @@ export function createRemoteTextJobs(deps: RemoteAgentHostDeps) {
         providerId, model, agentKind, systemPrompt, maxTokens, disableReasoning,
         source: 'remote-text', timeoutMs: 60_000, signal: job.abort.signal,
         beforeDispatch: async () => current(), onText: text => update(text.trim(), false),
+        onUsage: (tokens, route) => recordUsage(tokens, route.model),
       });
+      if (result.ok && !countedTurn) recordUsage({}, model, true);
       if (result.ok) update(result.text, true);
       else release(key, job);
     }
