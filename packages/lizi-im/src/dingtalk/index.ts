@@ -454,7 +454,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       spec: visible,
       closed: false,
     };
-    await this.sendCompleteCommand(api, record.target, visible);
+    const ownerUserId = this.ownerUserId;
+    const assertDelivery = () => {
+      if (this.api !== api || this.ownerUserId !== ownerUserId) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    await this.sendCompleteCommand(api, record.target, visible, assertDelivery);
     const options = cardChoiceOptions(visible);
     let bodySent = false;
     if (visible.buttons.length > 0 && options && this.templates.question && !this.cardsUnavailable) {
@@ -463,7 +467,7 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       try {
         const text = questionCardText(visible);
         if (text.overflow) {
-          await this.sendMarkdownTo(api, record.target, text.overflow);
+          await this.sendMarkdownTo(api, record.target, text.overflow, assertDelivery);
           bodySent = true;
         }
         await api.createAndDeliverCard(record.target, {
@@ -471,10 +475,11 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
           outTrackId,
           params: questionCardParams({ questionId, title: text.title, desc: text.desc, options }),
           callback: true,
-        });
+        }, assertDelivery);
         this.rememberCard(outTrackId, { ...record, mode: "question", questionId });
         return { messageId: outTrackId };
       } catch (error) {
+        assertDelivery();
         this.noteCardFailure(error);
       }
     }
@@ -486,17 +491,18 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
           outTrackId,
           params: aiCardParams(cardContent(cardMarkdown(visible)), "finished"),
           callback: false,
-        });
+        }, assertDelivery);
         this.rememberCard(outTrackId, { ...record, mode: "ai", questionId: null });
         return { messageId: outTrackId };
       } catch (error) {
+        assertDelivery();
         this.noteCardFailure(error);
       }
     }
     const messageId = newOutTrackId("t");
     await this.sendMarkdownTo(api, record.target, visible.buttons.length > 0
       ? textChoicePrompt(bodySent ? { ...visible, body: "" } : visible)
-      : cardMarkdown(visible));
+      : cardMarkdown(visible), assertDelivery);
     this.rememberCard(messageId, { ...record, mode: "text", questionId: null });
     if (visible.buttons.length > 0) this.textChoices.set(replyLane, messageId);
     return { messageId };
@@ -837,27 +843,25 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     api: DingTalkApiClient,
     target: DingTalkOutboundTarget,
     markdown: string,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const text = markdown.trim();
     if (!text) return;
     const chunks = hasSupportedMarkdown(text) ? chunkMarkdownText(text) : null;
     if (chunks) {
-      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk));
+      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk, assertCurrent));
       return;
     }
-    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk));
+    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk, assertCurrent));
   }
 
   private async sendCompleteCommand(
     api: DingTalkApiClient,
     target: DingTalkOutboundTarget,
     { title, verbatim }: InteractiveCardSpec,
+    assertDelivery: () => void,
   ): Promise<void> {
     if (!verbatim || verbatim.full === verbatim.text) return;
-    const ownerUserId = this.ownerUserId;
-    const assertDelivery = () => {
-      if (this.api !== api || this.ownerUserId !== ownerUserId) throw new Error("DINGTALK_NOT_CONNECTED");
-    };
     const text = [title?.trim(), verbatim.full].filter(Boolean).join("\n\n");
     if (text.length <= OUTBOUND_CHUNK_SIZE) {
       await api.sendText(target, text, assertDelivery);

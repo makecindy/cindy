@@ -1370,11 +1370,8 @@ export function routesOwnerDmCard(userId: string): boolean {
 async function sendCardWithCompleteCommand(
   target: SendTarget,
   spec: InteractiveCardSpec,
+  assertCurrent: () => void,
 ): Promise<{ messageId: string }> {
-  const owner = ownerGuard.firstAllowed();
-  const assertCurrent = () => {
-    if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
-  };
   if (spec.verbatim && spec.verbatim.full !== spec.verbatim.text) {
     await sendCompleteCommand(target, spec, spec.verbatim.full, assertCurrent);
   }
@@ -1405,15 +1402,19 @@ export async function sendInteractive(
   opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
 ): Promise<{ messageId: string }> {
   const owner = ownerGuard.firstAllowed();
+  const assertCurrent = () => {
+    if (ownerGuard.firstAllowed() !== owner) throw new Error('[feishu/outbound] owner changed — send aborted');
+  };
   if (opts?.deliverToOwnerDm && decodeLaneUserId(userId) && owner) {
     const dmSpec: InteractiveCardSpec = opts.ownerDmNote
       ? { ...spec, body: `${opts.ownerDmNote}\n\n${spec.body}` }
       : spec;
     return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
-      sendCardWithCompleteCommand({ kind: 'open_id', id: owner }, dmSpec));
+      sendCardWithCompleteCommand({ kind: 'open_id', id: owner }, dmSpec, assertCurrent));
   }
   const epoch = S().accountEpoch;
-  const result = await withSendTarget(userId, opts, (target) => sendCardWithCompleteCommand(target, spec));
+  const result = await withSendTarget(userId, opts, (target) =>
+    sendCardWithCompleteCommand(target, spec, assertCurrent));
   if (epoch === S().accountEpoch) {
     registerCardLane(opts?.threadTs?.startsWith('feishu-root:') ? opts.threadTs : userId, result.messageId);
   }

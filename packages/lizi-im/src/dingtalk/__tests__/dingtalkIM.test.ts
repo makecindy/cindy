@@ -1629,6 +1629,31 @@ describe("DingTalkIM rich output", () => {
       } finally { await im.dispose(); }
     });
 
+    it.each([undefined, null])("短命令的卡片发出前所属用户换了, 就不再发给原来的用户 %#", async (question) => {
+      const api = richApi();
+      const im = await setup(api, question as null | undefined);
+      try {
+        const sending = im.sendInteractiveCard("g/cid-1", cardSpec("ls"), { deliverToOwnerDm: true });
+        im.presetOwnerUserId("owner-2");
+        await expect(sending).rejects.toThrow();
+        expect(api.cards("instances/createAndDeliver")).toEqual([]);
+        expect(api.sent()).toEqual([]);
+      } finally { await im.dispose(); }
+    });
+
+    it("卡片没发成时所属用户换了, 就不再改发文字选项", async () => {
+      const api = richApi({ card: () => {
+        im.presetOwnerUserId("owner-2");
+        return new Response("{}", { status: 500 });
+      } });
+      const im = await setup(api);
+      try {
+        await expect(im.sendInteractiveCard("g/cid-1", cardSpec("ls"), { deliverToOwnerDm: true })).rejects.toThrow();
+        expect(api.cards("instances/createAndDeliver")).toHaveLength(1);
+        expect(api.sent()).toEqual([]);
+      } finally { await im.dispose(); }
+    });
+
     it.each(["rm -rf **/dist/** `date`", "cat <<E\n```\n**a** `b`\n```\nE"])("卡片和处理后的卡片都原样显示命令 %#", async (command) => {
       const api = richApi();
       const im = await setup(api);

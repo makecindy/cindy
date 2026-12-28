@@ -655,6 +655,20 @@ describe('feishu outbound lane routing', () => {
       } finally { owner.mockReturnValue('ou_owner'); }
     });
 
+    it('私聊话题的短命令卡片发出前所属用户换了, 就不再发', async () => {
+      const { firstAllowed } = await import('../ownerGuard.js');
+      const owner = vi.mocked(firstAllowed);
+      try {
+        const sending = outbound.sendInteractive('ou_owner', {
+          ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
+        }, { threadTs: 'feishu-root:om_root:oc_p2p' });
+        owner.mockReturnValue('ou_other');
+        await expect(sending).rejects.toThrow();
+        expect(larkMocks.reply).not.toHaveBeenCalled();
+        expect(larkMocks.create).not.toHaveBeenCalled();
+      } finally { owner.mockReturnValue('ou_owner'); }
+    });
+
     it('命令能完整显示时只发卡片', async () => {
       await outbound.sendInteractive('ou_owner', {
         ...cardSpec(''), body: '```\nls\n```', verbatim: { text: 'ls', full: 'ls' },
