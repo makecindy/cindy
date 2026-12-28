@@ -429,7 +429,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       if (!isDataOwnerGenerationCurrent(owner)) return null;
       if (attempt && state && (state.teamId || state.workers.length)) localEnableAttempt = undefined;
       const failed = state?.failedLocalTeam;
-      if (attempt && attempt === localEnableAttempt && failed && failed.id !== attempt.previousFailure
+      if (attempt && attempt === localEnableAttempt && failed?.workerCleanupConfirmed && failed.id !== attempt.previousFailure
           && attempt.startedAt <= failed.createdAt && failed.createdAt <= failed.completedAt
           && failed.completedAt <= attempt.endedAt && canSend()) {
         localEnableAttempt = undefined;

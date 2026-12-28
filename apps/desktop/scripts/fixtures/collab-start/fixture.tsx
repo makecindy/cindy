@@ -664,6 +664,7 @@ void mountPage({
             getCollaborationSettings: async () => appendEntry ? { workerHardLimit: ['append-composer-limit', 'append-composer-archive'].includes(ctx.case) ? 2 : ctx.case === 'append-hard-limit' ? 3 : 6, workerSoftLimit: 4 } : { workerHardLimit: 5, workerSoftLimit: 3 },
             getByLeadSession: async () => rollbackAt ? {
               id: 'rolled-back', leadSessionId: 'fixture-lead', status: 'failed', createdAt: rollbackAt, completedAt: rollbackAt,
+              localWorkerCleanupConfirmed: true,
             } : null,
             archiveWorker: async (_leadSessionId: string, workerId: string) => {
               const index = appendWorkers.findIndex(member => member.id === workerId);

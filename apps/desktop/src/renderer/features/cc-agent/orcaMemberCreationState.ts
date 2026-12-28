@@ -8,7 +8,7 @@ export type OrcaCreationRosterWorker = Pick<WorkerInfo, 'workerId' | 'sessionId'
 
 export interface OrcaActiveTeamRoster<Worker extends OrcaCreationRosterWorker = OrcaCreationRosterWorker> {
   teamId: string | null;
-  failedLocalTeam?: { id: string; createdAt: number; completedAt: number };
+  failedLocalTeam?: { id: string; createdAt: number; completedAt: number; workerCleanupConfirmed: boolean };
   workers: readonly Worker[];
 }
 
@@ -50,7 +50,10 @@ async function readEmptyRosterTeam(
         && team.status === 'failed' && team.id && team.completedAt) {
       return {
         teamId: null,
-        failedLocalTeam: { id: team.id, createdAt: Date.parse(team.createdAt), completedAt: Date.parse(team.completedAt) },
+        failedLocalTeam: {
+          id: team.id, createdAt: Date.parse(team.createdAt), completedAt: Date.parse(team.completedAt),
+          workerCleanupConfirmed: team.localWorkerCleanupConfirmed === true,
+        },
       };
     }
   }

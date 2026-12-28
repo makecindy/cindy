@@ -56,7 +56,7 @@ describe('reconciling a failed local team enable', () => {
   function setup(remoteWorker = false) {
     const ipc = stubIpc();
     const failed = {
-      id: 'failed-attempt', leadSessionId, status: 'failed',
+      id: 'failed-attempt', leadSessionId, status: 'failed', localWorkerCleanupConfirmed: true,
       createdAt: new Date().toISOString(), completedAt: new Date().toISOString(),
     };
     ipc.listWorkersByLead.mockResolvedValue([]);
@@ -100,6 +100,22 @@ describe('reconciling a failed local team enable', () => {
     expect((await retry).members.map(row => row.progress.status)).toEqual(['created', 'created']);
     expect(ipc.enableOrca).toHaveBeenCalledTimes(2);
     expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an empty active roster locked until the failed team itself has no workers', async () => {
+    const { ipc, queue, failed, append } = setup();
+    ipc.getByLeadSession.mockResolvedValueOnce({ ...failed, localWorkerCleanupConfirmed: undefined });
+    const pending = queue.start();
+    await vi.runAllTimersAsync();
+    expect((await pending).members[0].progress.status).toBe('uncertain');
+    expect(queue.canEditFailedEnable()).toBe(false);
+    expect(queue.canRetry('tester')).toBe(false);
+    const checked = queue.reconcileUncertain();
+    await vi.runAllTimersAsync();
+    await checked;
+    expect(queue.canRetry('tester')).toBe(true);
+    expect(ipc.enableOrca).toHaveBeenCalledTimes(1);
+    expect(append).not.toHaveBeenCalled();
   });
 
   it.each(['unchanged', 'old', 'later', 'missing', 'active', 'role', 'worker', 'timeout', 'offline', 'remote', 'host'])(
