@@ -341,7 +341,7 @@ function MermaidLightboxContent({ svg, source, menu, onAnnotate, onClose }: Merm
                   .saveMediaAs({ url: reader.result })
                   .catch(() => toast.error(t('chat.media.saveFailed')));
             };
-            reader.readAsDataURL(svgToBlob(svg));
+            reader.readAsDataURL(svgToBlob(svg, cardRef.current));
           }}
           menu={
             source ? (

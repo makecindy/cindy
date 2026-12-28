@@ -12,7 +12,8 @@ import { Text } from '@/components/AppText';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
 import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
-import { SessionSidebarToggleButton, type SessionSidebarToggleState } from './SessionSidebarToggleButton';
+import { SessionSidebarToggle } from './SessionSidebarToggle';
+import type { SessionSidebarToggleState } from './sessionSidebarIntent';
 
 export const CHAT_HEADER_MARK_SIZE = 32;
 export const CHAT_HEADER_MIN_HEIGHT = 52;
@@ -53,7 +54,7 @@ export function ChatIdentityHeader({
   const identityAction = onOpenIdentity ?? onOpenSettings;
   const openIdentity = () => { if (controlsReady && identityAction) { Keyboard.dismiss(); identityAction(); } };
   const back = showBack ? <NativeChromeBackButton testID={`${testIDPrefix}.back`} label={t('shared.back')} onPress={() => { Keyboard.dismiss(); onBack(); }} /> : null;
-  const sidebarButton = sidebarToggle ? <SessionSidebarToggleButton collapsed={sidebarToggle.collapsed} onPress={sidebarToggle.onToggle} testID={`${testIDPrefix}.sidebarToggle`} /> : null;
+  const sidebarButton = sidebarToggle ? <SessionSidebarToggle toggle={sidebarToggle} testID={`${testIDPrefix}.sidebarToggle`} /> : null;
   const identity = <Pressable style={({ pressed }) => [styles.identity, pressed && styles.pressed]} accessibilityRole={identityAction ? 'button' : 'header'}
       accessibilityLabel={identityLabel} accessibilityHint={identityAction ? identityHint : undefined}
       accessibilityState={identityAction ? { disabled: !controlsReady } : undefined}

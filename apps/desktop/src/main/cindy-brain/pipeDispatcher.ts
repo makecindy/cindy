@@ -110,6 +110,7 @@ export function toolNotFoundMessage(
 
 export class GhostPipeDispatcher {
   private readonly pending = new Map<string, PendingCall>();
+  private readonly waitingForStartup = new Set<{ ghostId: string }>();
   private readonly sessionCalls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly deps: PipeDispatcherDeps) {}
@@ -119,6 +120,9 @@ export class GhostPipeDispatcher {
   }
 
   hasPendingCallsFor(ghostId: string): boolean {
+    for (const call of this.waitingForStartup) {
+      if (call.ghostId === ghostId) return true;
+    }
     for (const entry of this.pending.values()) {
       if (entry.ghostId === ghostId) return true;
     }
@@ -235,9 +239,15 @@ export class GhostPipeDispatcher {
       this.deps.log?.info('ghost tool waiting for sandbox readiness', {
         ghostId: storagePart, tool, callId, state: this.deps.runtimeStateOf(storagePart),
       });
-      const spawned = await this.deps.spawn(ghost);
-      if (!spawned.ok) {
-        return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
+      const call = { ghostId: storagePart };
+      this.waitingForStartup.add(call);
+      try {
+        const spawned = await this.deps.spawn(ghost);
+        if (!spawned.ok) {
+          return { ok: false, errorCode: 'GHOST_CRASHED', message: `插件启动失败:${spawned.reason}` };
+        }
+      } finally {
+        this.waitingForStartup.delete(call);
       }
     }
     if (!this.ownerScopeUsable(storagePart, ownerScopeSnapshot)) {
