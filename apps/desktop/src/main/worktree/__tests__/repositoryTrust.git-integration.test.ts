@@ -200,4 +200,33 @@ describe('worktrees that Cindy manages', () => {
     }
     expect(trustedDirectories()).toEqual([spelled(repo)]);
   });
+
+  it('require confirmation and never run foreign config when admin commondir points to another repository', async () => {
+    const repo = createRepository('repo');
+    const foreign = createRepository('foreign');
+    const marker = path.join(root, 'foreign-program-ran');
+    const program = path.join(root, 'foreign-program.sh');
+    fs.writeFileSync(program, `#!/bin/sh\necho ran > '${marker.replace(/\\/g, '/')}'\n`, { mode: 0o755 });
+    git(foreign, 'config', 'core.fsmonitor', program.replace(/\\/g, '/'));
+    const redirectedAbs = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'redirected-abs'));
+    const redirectedRel = addWorktree(repo, path.join(repo, '.cindy-worktrees', 'redirected-rel'));
+    fs.writeFileSync(path.join(repo, '.git', 'worktrees', 'redirected-abs', 'commondir'), `${path.join(foreign, '.git')}\n`);
+    fs.writeFileSync(path.join(repo, '.git', 'worktrees', 'redirected-rel', 'commondir'), '../../../../foreign/.git\n');
+    git(root, 'config', '--global', '--add', 'safe.directory', spelled(repo));
+    actAsAnotherAccount();
+
+    for (const worktree of [redirectedAbs, redirectedRel]) {
+      const asked = await resolveRepositoryTrust(worktree);
+      expect(asked).toMatchObject({ status: 'confirm' });
+      expect(asked.status === 'confirm' && path.resolve(asked.repository)).toBe(worktree);
+      await expect(detectCwdForHostRead(worktree, {})).resolves.toMatchObject({
+        isGitRepo: false, dubiousOwnership: true,
+      });
+      await expect(gitExec(['status', '--porcelain'], worktree)).rejects.toMatchObject({
+        stderr: expect.stringContaining('dubious ownership'),
+      });
+    }
+    expect(trustedDirectories()).toEqual([spelled(repo)]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
 });
