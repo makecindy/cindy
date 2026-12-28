@@ -47,7 +47,7 @@ import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
 import { downloadTaskAttachments as readTaskAttachments, settleBounded, settledValues, TURN_DOWNLOAD_CONCURRENCY } from './chatTaskAttachments.js';
 import { createGroupAssistantTasks, formatGroupRequest, GroupAssistantTaskStartError } from './groupAssistantTask.js';
 import { GROUP_TEAMMATE_HANDOFF_GUIDANCE } from './groupCollaborationSkillContent.js';
-import { requestRepository, type GroupProjectFolders } from './groupProjectFolder.js';
+import { requestRepositories, type GroupProjectFolders } from './groupProjectFolder.js';
 import { createGroupTaskCards, type GroupTaskCardsDeps } from './groupTaskCards.js';
 import { formatGroupTaskName } from './groupTaskNaming.js';
 import { createChatExecutionPlans } from './chatExecutionPlans.js';
@@ -1029,7 +1029,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       const threadRootId = effectiveThreadRootId(s.room, execution, source) ?? undefined;
       const task = await assistantTasks.forRequest(s.room, () => running.get(execution.id) === run && !run.settlement, threadRootId,
-        source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null, titleSubject);
+        source.authorId === ports.selfId && !source.maskAttribution ? requestRepositories(bodyText(source)) : null, titleSubject);
       if (!live()) throw new Error('STALE_EXECUTOR');
       if (task.sessionChanged) changed(roomId);
       const sessionId = task.sessionId;
@@ -1230,7 +1230,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const followsProject = !localBotSettings || localBotSettings.projectMode === 'follow';
         const folder = followsProject
           ? await projectFolders.forWork(s.room, { botId: bot.id,
-            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
+            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepositories(bodyText(source)) : null,
             isCurrent: () => current() && running.get(execution.id) === run })
           : { dir: null, continueConversation: false };
         let projectDir = folder.dir;

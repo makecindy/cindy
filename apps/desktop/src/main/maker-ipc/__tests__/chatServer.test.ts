@@ -2376,6 +2376,63 @@ describe('Chat Server result delivery and refresh', () => {
 
   });
 
+  it('ignores ordinary web links and GitHub non-repo links when routing companion lanes', async () => {
+    deps.findProjectDirsForRepo = vi.fn(async repo => {
+      if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/projects/cindy'];
+      if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/projects/app'];
+      return [];
+    });
+    deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+    const messages = new Map<string, string>([
+      ['50000000-0000-4000-8000-000000000011', '看一下 https://github.com/makecindy/cindy/pull/42 参考 https://docs.google.com/document/d/abc/edit'],
+      ['50000000-0000-4000-8000-000000000012', '按这个改 https://example.feishu.cn/docx/AbCdEf123/xyz'],
+      ['50000000-0000-4000-8000-000000000013', '检查 https://github.com/settings/tokens'],
+      ['50000000-0000-4000-8000-000000000014', '改看自建仓 https://gitlab.example.com/team/app/-/merge_requests/12'],
+    ]);
+    const queue = [...messages.keys()].map((sourceMessageId, index) => ({
+      ...execution,
+      id: `20000000-0000-4000-8000-00000000001${index + 1}`,
+      source_message_id: sourceMessageId,
+      context_seq: String(index + 1),
+      access_mode: 'owner',
+    }));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupProject: 1 } } };
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members: [], messages: [], cursor: '1' } };
+      const msgMatch = /\/messages\/([^/]+)$/.exec(route);
+      if (msgMatch && messages.has(msgMatch[1]!)) {
+        return {
+          body: {
+            id: msgMatch[1]!, seq: '1', authorId: selfId,
+            author: { kind: 'human', name: 'Me' },
+            content: [{ type: 'text', text: messages.get(msgMatch[1]!)! }],
+            deleted: false, threadRootId: null,
+          },
+        };
+      }
+      return response(route);
+    });
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(2000);
+      const latest = vi.mocked(deps.dispatch).mock.calls.at(-1)?.[0];
+      if (latest) {
+        await service.settleLaneTurn({ ...terminal, sessionId: latest.targetSessionId, activeInputClientId: latest.clientId ?? null, resultText: 'Done' });
+      }
+    }
+    const calls = vi.mocked(deps.ensureLane).mock.calls.map(([arg]) => arg);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]).toMatchObject({ projectDir: '/projects/cindy' });
+    expect(calls[0]?.continueConversation).toBeUndefined();
+    expect(calls[1]?.projectDir).toBeUndefined();
+    expect(calls[1]?.continueConversation).toBe(true);
+    expect(calls[2]?.projectDir).toBeUndefined();
+    expect(calls[2]?.continueConversation).toBe(true);
+    expect(calls[3]).toMatchObject({ projectDir: '/projects/app' });
+    expect(calls[3]?.continueConversation).toBeUndefined();
+  });
+
   it('names main-group companion tasks from the first request, falls back to quote/room, and preserves title on reuse', async () => {
     deps.refineTopicTitle = vi.fn();
     const catMember = {
@@ -4597,6 +4654,45 @@ describe('Chat Server result delivery and refresh', () => {
       await ask(5, 'Where are the docs?');
       expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: 'Group chat·Cindy · Where are the docs?', projectDir: '/buddy/cindy' });
       expect(deps.executorProject).toHaveBeenCalledWith('cindy-default');
+    });
+
+    it('keeps the group assistant project across web links and finds a PR repo alongside a doc link', async () => {
+      project = null;
+      deps.findProjectDirsForRepo = vi.fn(async repo => {
+        if (repo.kind === 'github' && repo.repo === 'makecindy/cindy') return ['/projects/cindy'];
+        if (repo.kind === 'git' && repo.host === 'gitlab.example.com' && repo.path === 'team/app') return ['/projects/app'];
+        return [];
+      });
+      deps.validateProjectDir = vi.fn(async (dir: string) => ({ ok: true as const, dir }));
+      deps.executorProject = vi.fn(async () => null);
+
+      const send = async (n: number, text: string) => {
+        await ask(n, text);
+        const input = dispatched().at(-1)!;
+        await service.settleLaneTurn({ ...terminal, sessionId: input.targetSessionId, activeInputClientId: input.clientId, resultText: 'Done' });
+        return input;
+      };
+
+      const first = await send(2, '看一下 https://github.com/makecindy/cindy/pull/42 按这个改 https://docs.google.com/document/d/abc/edit');
+      expect(first.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withGoogleDoc = await send(3, '补充下 https://docs.google.com/document/d/def/edit');
+      expect(withGoogleDoc.targetSessionId).toBe('group-task-1');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ sessionId: 'group-task-1', title: expect.any(String), projectDir: '/projects/cindy' });
+
+      const withFeishuDoc = await send(4, '看飞书 https://example.feishu.cn/docx/AbCdEf123/xyz');
+      expect(withFeishuDoc.targetSessionId).toBe('group-task-1');
+
+      const withGithubSettings = await send(5, '检查 https://github.com/settings/tokens');
+      expect(withGithubSettings.targetSessionId).toBe('group-task-1');
+
+      const continued = await send(6, '继续');
+      expect(continued.targetSessionId).toBe('group-task-1');
+
+      const switchedGitlab = await send(7, '换看 https://gitlab.example.com/team/app/-/merge_requests/12');
+      expect(switchedGitlab.targetSessionId).toBe('group-task-2');
+      expect(deps.ensureGroupAssistantSession).toHaveBeenLastCalledWith({ title: expect.any(String), projectDir: '/projects/app' });
     });
 
     it('keeps the request when a heartbeat does not get through while its task is prepared', async () => {
