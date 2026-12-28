@@ -61,14 +61,8 @@ export interface AutoPermissionReviewerDeps {
     namespace?: string | null;
     tool: string;
   }): boolean | null;
-  hostAskText?(ask: AutoReviewHostAsk): string;
+  hostAskText(ask: AutoReviewHostAsk): string;
 }
-
-const DEFAULT_HOST_ASK_TEXT: Readonly<Record<AutoReviewHostAsk, string>> = {
-  noRequest: 'No request from you covers this step.',
-  guestNoRequest: "Someone else started this, and their message doesn't say what to do.",
-  guestMemory: 'Someone else wants to read or change your saved memory.',
-};
 
 const MAX_REASON_CHARS = 240;
 const MAX_REVIEW_OUTPUT_CHARS = 1_024;
@@ -601,11 +595,10 @@ export function createAutoPermissionReviewer(
       });
       return null;
     }
-    const hostAskText = deps.hostAskText ?? ((ask: AutoReviewHostAsk) => DEFAULT_HOST_ASK_TEXT[ask]);
     const policy = requesterPolicy(request);
     if (policy.confirmMemoryAccess && isMemoryAction(request)) {
       reportDirectAsk(request, { cause: 'guest_memory_access' });
-      return { verdict: 'ask', reason: hostAskText('guestMemory') };
+      return { verdict: 'ask', reason: deps.hostAskText('guestMemory') };
     }
     const resolvePublicRootGhost = deps.isPublicRootGhostTool ?? isConfirmedPublicRootGhostTool;
     if (
@@ -616,7 +609,7 @@ export function createAutoPermissionReviewer(
       reportDirectAsk(request, { cause: 'no_user_request' });
       return {
         verdict: 'ask',
-        reason: hostAskText(policy.userIntentAuthority === 'guest' ? 'guestNoRequest' : 'noRequest'),
+        reason: deps.hostAskText(policy.userIntentAuthority === 'guest' ? 'guestNoRequest' : 'noRequest'),
         hostReason: true,
       };
     }
