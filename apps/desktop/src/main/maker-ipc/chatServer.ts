@@ -1054,7 +1054,7 @@ function createChatServer(
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard, onErrorHandled?: () => void): Promise<T> {
+  async function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false, guard?: GroupMessageWriteGuard, replay?: { onErrorHandled?: () => void; callSite?: Error }): Promise<T> {
     if (!current()) throw new Error('OWNER_CHANGED');
     if (guard?.prepare) {
       await guard.prepare();
@@ -1068,7 +1068,7 @@ function createChatServer(
     const token = getAccessToken();
     if (!token) return Promise.reject(new Error('AUTH_REQUIRED'));
     const started = Date.now();
-    const callSite = new Error();
+    const callSite = replay?.callSite ?? new Error();
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -1108,8 +1108,11 @@ function createChatServer(
         checkRoomAccess(write, room);
         if (await refreshRejectedToken(token, !!gate) && current()) {
           replayedAfterRefresh = true;
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard, () => {
-            replayedErrorHandled = true;
+          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, guard, {
+            onErrorHandled: () => {
+              replayedErrorHandled = true;
+            },
+            callSite,
           });
         }
       }
@@ -1118,13 +1121,16 @@ function createChatServer(
       return value as T;
     }).catch(error => {
       if (replayedErrorHandled) {
-        onErrorHandled?.();
+        replay?.onErrorHandled?.();
         throw error;
       }
       if (!replayedAfterRefresh && method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard, onErrorHandled);
+        return request<T>(route, method, data, actorId, retried, successStatus, gate, true, guard, {
+          onErrorHandled: replay?.onErrorHandled,
+          callSite,
+        });
       }
-      onErrorHandled?.();
+      replay?.onErrorHandled?.();
       if (!isSlowmodeLimitedError(error)) gate?.observe(error);
       if (error instanceof ChatResponseError && error.status === 429 && !isSlowmodeLimitedError(error)) backgroundGate.observe(error);
       if (error instanceof WorkRequestDeferred || error instanceof ChatOfflineError) throw error;
