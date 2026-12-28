@@ -16396,6 +16396,8 @@
         "readersFailed": "No se pudo cargar quién lo ha leído",
         "readersHeading": "Leído",
         "readersOfTotal": "Leído {{read}}/{{total}}",
+        "readersUnreadHeading": "No leído",
+        "readersRelevantNote": "Solo menciones, participantes y admins",
         "readerUnknown": "Miembro desconocido",
         "invite": "Invitar al grupo",
         "groupCreated": "Chat grupal creado",
@@ -23832,6 +23834,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {

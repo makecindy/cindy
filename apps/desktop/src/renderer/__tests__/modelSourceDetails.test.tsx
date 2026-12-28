@@ -1173,7 +1173,7 @@ describe('model source second line', () => {
         expect(view.container.querySelector('[data-model-source-details]')?.getAttribute('title')).toContain('34');
         expect(view.container.textContent).not.toContain('a@example.test');
       }
-      expect(reads.claude).not.toHaveBeenCalledWith(true, 'anthropic');
+      expect(reads.claude.mock.calls.some(([enabled, id]) => enabled && id === 'anthropic')).toBe(false);
     },
   );
 
@@ -1663,7 +1663,7 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(view.container.textContent).toContain('b@example.test · Max');
     expect(view.container.textContent).toContain('80%');
     expect(view.container.textContent).not.toMatch(/a@example|Pro|7%/);
-    expect(reads.claude).not.toHaveBeenCalledWith(true, 'anthropic');
+    expect(reads.claude.mock.calls.some(([enabled, id]) => enabled && id === 'anthropic')).toBe(false);
     expect(reads.remoteClaude).not.toHaveBeenCalledWith('group-member', 'anthropic');
     const query = { action: 'session', providerId: 'anthropic', sessionId: taskId, nativeSessionId: 'sdk-1' };
     if (deviceId) expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:subscription-accounts', [query]);
@@ -1824,7 +1824,7 @@ describe('synthetic source-route providers never query per-provider usage or poo
           </ModelSourceUsageProvider>,
         );
         await act(async () => {});
-        expect(reads.codex).not.toHaveBeenCalledWith(true, expect.stringMatching(/^sroute:/));
+        expect(reads.codex.mock.calls.some(([enabled, id]) => enabled && /^sroute:/.test(id))).toBe(false);
         expect(reads.web).not.toHaveBeenCalledWith(
           undefined,
           'codex',
