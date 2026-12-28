@@ -507,6 +507,7 @@ type MessageStreamProps = {
   includeCloudScrollback?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
+  unrecordedSubagentsStopped?: boolean;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   onLoadMore?: (automatic?: boolean) => Promise<boolean>;
@@ -1603,6 +1604,7 @@ export function buildRenderItems(
     cindyMakeSessionId?: string;
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
+    unrecordedSubagentsStopped?: boolean;
     pendingAskUserRequestIds?: ReadonlySet<string>;
   },
 ): {
@@ -2134,11 +2136,14 @@ export function buildRenderItems(
           }
           j++;
         }
+        const lostRun = opts?.unrecordedSubagentsStopped === true
+          && !update && result === undefined && resultTsMs === undefined
+          && isAgentTaskToolCall(toolName, msg, update);
         const durableStatus = lookupSubagentRunStatus(
           opts?.subagentRunStatuses,
           msg.toolUseId,
           update,
-        );
+        ) ?? (lostRun ? 'stopped' : undefined);
         if (msg.toolUseId) renderedTaskKeys.add(msg.toolUseId);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
         if (update?.parentToolUseId) renderedTaskKeys.add(update.parentToolUseId);
@@ -2461,6 +2466,7 @@ export function buildCachedRenderItems(
     opts?.suppressStartedTasks,
     opts?.activeVoiceCallId,
     opts?.subagentRunStatuses,
+    opts?.unrecordedSubagentsStopped,
     opts?.historyArtifacts,
     opts?.cindyMakeSessionId,
     opts?.cindyMakeCompletionInComposer,
@@ -2697,6 +2703,7 @@ export function buildMessageStreamRenderProjection({
         historyClearedAtMs,
         renderOptions?.activeVoiceCallId,
         renderOptions?.subagentRunStatuses,
+        renderOptions?.unrecordedSubagentsStopped,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
         renderOptions?.pendingAskUserRequestIds,
@@ -3327,6 +3334,7 @@ export function MessageStream({
   includeCloudScrollback = simplifiedBotConversation,
   taskUpdates,
   subagentRunStatuses,
+  unrecordedSubagentsStopped,
   isSessionStreaming: tailStreaming = false,
   isPlanTurnWorking: tailPlanWorking = false,
   continuationTurnClientId = null,
@@ -3654,7 +3662,7 @@ export function MessageStream({
       suppressStartedTasks: sharedGuest,
       activeVoiceCallId,
       markdownImageTargetCache,
-      cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
+      cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses, unrecordedSubagentsStopped,
       pendingAskUserRequestIds,
     },
     buildRaw: () => streamProjection(
@@ -3676,6 +3684,7 @@ export function MessageStream({
         cindyMakeSessionId,
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
+        unrecordedSubagentsStopped,
         pendingAskUserRequestIds,
         historyView,
       ],
@@ -3693,6 +3702,7 @@ export function MessageStream({
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
+          unrecordedSubagentsStopped,
           pendingAskUserRequestIds,
         }),
       !simplifiedBotConversation && !historyView,
@@ -3711,6 +3721,7 @@ export function MessageStream({
     isSessionStreaming,
     taskUpdates,
     subagentRunStatuses,
+    unrecordedSubagentsStopped,
     pendingAskUserRequestIds,
     ghostCardSnapshot,
     historyLoaded,

@@ -141,7 +141,7 @@ import {
 } from '@cindy/model-providers';
 import type { SubagentRunsListResponse } from '@cindy/maker-shared/subagent-workspace';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
-import { useSubagentRunStatusIndex } from '@/hooks/useSubagentRunStatusIndex';
+import { useSubagentRunStatuses } from '@/hooks/useSubagentRunStatusIndex';
 import {
   AlertCircle,
   ArrowDown,
@@ -1436,7 +1436,7 @@ function CCAgentSessionContent({
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
   }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
-  const subagentRunStatuses = useSubagentRunStatusIndex({
+  const subagentRuns = useSubagentRunStatuses({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
     enabled: !awaitingCreation && rightSidebarDeviceLinkDeviceId !== undefined,
@@ -7471,7 +7471,9 @@ function CCAgentSessionContent({
     historyCleared: Boolean(session?.clearedAt),
     historyClearedAtMs: session?.clearedAt ? Date.parse(session.clearedAt) : null,
     taskUpdates,
-    subagentRunStatuses,
+    subagentRunStatuses: subagentRuns.index,
+    unrecordedSubagentsStopped: subagentRuns.complete
+      && !isStreaming && !pluginEngineBackgroundWork && !agentStatus.isRunning,
     isSessionStreaming: isStreaming || pluginEngineBackgroundWork,
     isPlanTurnWorking,
     continuationTurnClientId,
