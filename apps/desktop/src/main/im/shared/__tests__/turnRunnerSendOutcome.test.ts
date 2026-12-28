@@ -219,6 +219,7 @@ vi.mock('../fbotTitle', () => ({
 }));
 
 import { getActiveInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { createAsyncQuestionInputDispatcher } from '../../../maker-ipc/asyncQuestionInput';
 import { questionAnswerOwner } from '../../../maker-ipc/telegramQuestionReply';
 import { findImQuestionReply } from '../questionPresentation';
 import { readChannelToolScope, type ChannelToolScope } from '../channelToolScope';
@@ -9995,6 +9996,57 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(decide({ kind: 'permission', behavior: 'allow' })).toBe(false);
       expect(member.send).toHaveBeenCalledOnce();
       await waitForAssertion(() => expect(scope(primary)).toBeNull());
+    });
+
+    it.each(['finish', 'stop', 'reset'])('shares the member slot with a delayed answer (%s)', async action => {
+      const { primary, member, second, local, send, permission, decisions, scope, findMember } = groupQueueHarness();
+      await send('ou_a', 'om_a');
+      const waiting = permission(primary, 'a');
+      await waitForAssertion(() => expect(decisions.has('a')).toBe(true));
+      await send('ou_b', 'om_b');
+      await waitForAssertion(() => expect(scope(member)).toMatchObject({ respondent: 'ou_b' }));
+      const origin = member.send.mock.calls[0][1]!.origin!;
+      member.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(scope(member)).toBeNull());
+      findMember.mockResolvedValueOnce({ ...await findMember(), id: second.session.id });
+      await send('ou_c', 'om_c');
+      await waitForAssertion(() => expect(scope(second)).toMatchObject({ respondent: 'ou_c' }));
+      const enqueue = vi.fn();
+      let live = true;
+      const submit = createAsyncQuestionInputDispatcher({
+        maker: { getSession: () => member.session, getSessionMeta: async () => ({}) } as never,
+        inputCoordinator: {
+          getProjection: () => ({ queuePaused: true }), getGeneration: () => 1,
+          getInputAbortSignal: () => new AbortController().signal, ensureQueueRestored: async () => {},
+          isExecutionPaused: () => false, isPausedForUncertainDelivery: () => false, resume: vi.fn(), enqueue,
+        } as never,
+        buildSessionControlInputItem: async args => ({ ...args, text: args.message }) as never,
+        noteAsyncQuestionReplyClientId: vi.fn(),
+        ownedInput: () => ({ live: () => live, stop: async () => { live = false; } }),
+      });
+      const result = submit(member.session, 'answer', new AbortController().signal, 'q', 'answer', origin)
+        .then(() => 'sent', (error: Error) => error.message);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(enqueue).not.toHaveBeenCalled();
+      if (action === 'reset') await local.disposeOneSession(primary.session.id);
+      if (action === 'stop') await local.stopActiveTurn({ botContextId: 'bot', userId: 'g/oc_group' });
+      second.emit({ type: 'done', data: {} });
+      if (action === 'finish') {
+        expect(await result).toBe('sent');
+        expect(enqueue).toHaveBeenCalledOnce();
+        await send('ou_d', 'om_d');
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(member.send).toHaveBeenCalledOnce();
+        live = false;
+        await vi.waitFor(() => expect(member.send).toHaveBeenCalledTimes(2), { timeout: 2000 });
+        member.emit({ type: 'done', data: {} });
+        decisions.get('a')!({ kind: 'permission', behavior: 'deny' });
+      } else {
+        expect(await result).toBe('Question session changed');
+        expect(enqueue).not.toHaveBeenCalled();
+      }
+      primary.emit({ type: 'done', data: {} });
+      await waiting;
     });
 
     it.each(['reset', 'closed', 'answered', 'stop', 'all'])('keeps async member questions separate from the dispatch slot (%s)', async mode => {

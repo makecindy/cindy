@@ -3141,8 +3141,9 @@ export function createTurnRunner(
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy) as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
-      const owner = item.groupParent ? item.groupParent.memberAnswers ??= new GuestQuestionOwner() : undefined;
-      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined, owner) as { kind: 'user'; surface: 'im' };
+      const parent = item.groupParent;
+      const owner = parent ? parent.memberAnswers ??= new GuestQuestionOwner(() => advanceMemberAnswers(parent)) : undefined;
+      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined, owner, item.independentMember) as { kind: 'user'; surface: 'im' };
     }
     return { kind: 'user', surface: 'im' };
   }
@@ -3241,9 +3242,15 @@ export function createTurnRunner(
     state.unsubscribers.push(current.onEvent(handleEventFor(current.id, userId)));
   }
 
+  function advanceMemberAnswers(state: SessionState): void {
+    if (state.memberAnswers?.advance(state.memberDispatch?.rowId)) armDispatchRetry(state, state.userId);
+  }
+
   function waitsForMemberDispatch(state: SessionState, item: QueuedSend): boolean {
     const busy = state.memberDispatch;
-    return !!busy && (item.hasGroupParent === true || item.turn.questionRespondentId === busy.independentMember);
+    const member = item.turn.questionRespondentId;
+    if (busy && (item.hasGroupParent || member === busy.independentMember)) return true;
+    return !!(item.hasGroupParent || member) && !!state.memberAnswers?.has(item.hasGroupParent ? undefined : member);
   }
 
   function tryDispatchGroupMember(state: SessionState, active: TurnState): void {
@@ -3255,6 +3262,7 @@ export function createTurnRunner(
       && !queue.slice(0, index).some(earlier => earlier.turn.questionRespondentId === item.independentMember));
     const scope = next?.channelToolScope;
     if (!next?.independentMember || scope?.channel !== 'feishu') return;
+    if (state.memberAnswers?.has()) return armDispatchRetry(state, state.userId);
     const parent = state.makerSession;
     const origin = active.overloadRetryItem?.channelToolScope;
     if (origin?.channel !== 'feishu' || origin.botId !== scope.botId || origin.im !== scope.im
@@ -3339,12 +3347,16 @@ export function createTurnRunner(
   }
 
   function maybeDispatchNextQueued(state: SessionState, userId: string): void {
+    advanceMemberAnswers(state);
     if (state.waitingForAuthRetry || state.sendQueue.length === 0) return;
     if (state.queue.length > 0) {
       tryDispatchGroupMember(state, state.queue[0]);
       return;
     }
-    if (waitsForMemberDispatch(state, state.sendQueue[0])) return;
+    if (waitsForMemberDispatch(state, state.sendQueue[0])) {
+      if (!state.memberDispatch) armDispatchRetry(state, userId);
+      return;
+    }
     if (state.scheduledTranspond || state.pendingTranspondFinals > 0) return;
     if (state.makerSession.isTurnRunning()) {
       armDispatchRetry(state, userId);

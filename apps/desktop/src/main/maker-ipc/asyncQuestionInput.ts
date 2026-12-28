@@ -8,7 +8,7 @@ import { stampSharedTaskInput } from './sharedTaskInput.js';
 import { stampMobileClientOrigin } from './mobileClientPromptNote.js';
 import { stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin } from './queuedInputOrigin.js';
 import type { AgentInputCoordinator } from './agent-input-coordinator.js';
-import { hasChannelQuestionRoute, questionAnswerOwner, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { type GuestQuestionOwner, hasChannelQuestionRoute, questionAnswerOwner, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 
 type Input = { targetSessionId: string; message: string; persistedContent: string; clientId: string;
   meta: NonNullable<Awaited<ReturnType<Maker['getSessionMeta']>>>; inheritTargetPlanMode: true;
@@ -30,18 +30,18 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
 }) {
   type Answer = [session: Session, text: string, signal: AbortSignal, requestId: string, displayText: string,
     origin: SendOrigin | null, attachments?: AskUserQuestionImageAttachment[]];
-  const dispatch = async (owner: ReturnType<typeof questionAnswerOwner>, stopped: AbortSignal | undefined,
+  const dispatch = async (preparing: ReturnType<GuestQuestionOwner['prepare']> | undefined, inputGeneration: number,
     [session, text, signal, requestId, displayText, origin, attachments]: Answer) => {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
-    const inputGeneration = inputCoordinator.getGeneration(session.id);
-    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
-    await inputCoordinator.ensureQueueRestored(session.id);
+    if (preparing) await preparing.ready;
     const assertCurrent = () => {
-      if (owner?.retired || stopped?.aborted || signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
+      if (preparing?.signal.aborted || signal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
       if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
       if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
     };
+    if (preparing) assertCurrent();
+    await inputCoordinator.ensureQueueRestored(session.id);
     const meta = await maker.getSessionMeta(session.id);
     assertCurrent();
     if (!meta) throw new Error('Question session is no longer available');
@@ -73,12 +73,12 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     assertCurrent();
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    const input = owner && item.clientId ? ownedInput?.(session.id, item.clientId) : undefined;
+    const input = preparing && item.clientId ? ownedInput?.(session.id, item.clientId) : undefined;
     const claimInput = () => {
       assertCurrent();
-      if (!owner) return;
+      if (!preparing) return;
       if (!input) throw new Error('Question input ownership unavailable');
-      owner.track(input);
+      preparing.claim(input);
     };
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
       const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
@@ -98,9 +98,12 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
   };
   return async (...[session, text, signal, requestId, displayText, origin, attachments]: Answer) => {
     const owner = getDeviceLinkInvokeContext()?.sharedTask ? undefined : questionAnswerOwner(origin);
-    const preparing = owner?.prepare();
+    const generation = inputCoordinator.getGeneration(session.id);
+    const boundary = inputCoordinator.getInputAbortSignal(session.id, generation);
+    const current = AbortSignal.any([signal, boundary]);
+    const preparing = origin && owner ? owner.prepare(session.id, origin, current) : undefined;
     try {
-      await dispatch(owner, preparing?.signal, [session, text, signal, requestId, displayText, origin, attachments]);
+      await dispatch(preparing, generation, [session, text, current, requestId, displayText, origin, attachments]);
     } finally {
       preparing?.release();
     }

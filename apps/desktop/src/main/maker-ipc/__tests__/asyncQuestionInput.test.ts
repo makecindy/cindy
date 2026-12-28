@@ -25,13 +25,13 @@ import {
   isAnsweredAsyncQuestionClientId,
 } from '@cindy/maker-shared/interaction';
 
-function harness(ownedInput?: (sessionId: string, clientId: string) => { live(): boolean; stop(): Promise<void> }) {
+function harness(ownedInput?: (sessionId: string, clientId: string) => { live(): boolean; stop(): Promise<void> }, id = 'task') {
   let paused = false;
   const generation = 1;
   let held = false;
   let uncertain = false;
   const inputBoundary = new AbortController();
-  const session = { id: 'task', getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null };
+  const session = { id, getTurnGeneration: () => 3, getCurrentTurnOrigin: () => null };
   const coordinator = {
     ensureQueueRestored: vi.fn(async () => {}),
     isExecutionPaused: () => held,
@@ -81,6 +81,27 @@ it.each(['steered', 'queued'])('does not replay or unpause a %s answer', async (
     'q1',
     expect.stringMatching(/^question-reply:answered:q1:/),
   );
+});
+
+it('admits one member session across answers, aborts and later submissions', async () => {
+  const owner = new GuestQuestionOwner();
+  const origin = guestImQuestionOrigin(undefined, owner);
+  let live = true;
+  const first = harness(() => ({ live: () => live, stop: vi.fn() }), 'first');
+  const second = harness(() => ({ live: () => true, stop: vi.fn() }), 'second');
+  const cancelled = harness(() => ({ live: () => true, stop: vi.fn() }), 'cancelled');
+  await first.run('one', origin);
+  const pending = second.run('two', origin);
+  const abandoned = cancelled.run('aborted', origin);
+  cancelled.stop();
+  await expect(abandoned).rejects.toThrow('Question session changed');
+  expect(cancelled.coordinator.enqueue).not.toHaveBeenCalled();
+  expect(second.coordinator.enqueue).not.toHaveBeenCalled();
+  live = false;
+  owner.advance();
+  await pending;
+  expect(second.coordinator.enqueue).toHaveBeenCalledOnce();
+  await owner.retire();
 });
 
 it('keeps a failed answer stop retryable without repeating successful stops', async () => {

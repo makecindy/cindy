@@ -8,21 +8,71 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 const log = createLogger('telegram-question');
 
 type AnswerInput = { live(): boolean; stop(): Promise<void> };
+type MemberAnswer = AnswerInput & { sessionId?: string; memberId?: string; admit?: () => void };
 
 export class GuestQuestionOwner {
   retired = false;
-  private readonly inputs = new Map<AnswerInput, Promise<void> | undefined>();
+  private readonly inputs = new Map<MemberAnswer, Promise<void> | undefined>();
 
-  prepare() {
+  constructor(private readonly schedule?: () => void) {}
+
+  prepare(sessionId: string, origin: SendOrigin, signal: AbortSignal) {
     const controller = new AbortController();
-    const entry = { live: () => !controller.signal.aborted, stop: async () => controller.abort() };
+    let preparing = true;
+    let input: AnswerInput | undefined;
+    const cancel = () => { controller.abort(); entry.admit?.(); };
+    const entry: MemberAnswer = {
+      sessionId, memberId: routes.get(origin)?.memberId,
+      live: () => (preparing && !controller.signal.aborted) || !!input?.live(),
+      stop: async () => { cancel(); if (input?.live()) await input.stop(); },
+    };
+    const ready = new Promise<void>(resolve => { entry.admit = resolve; });
     this.track(entry);
-    return { signal: controller.signal, release: () => this.inputs.delete(entry) };
+    if (this.retired || signal.aborted) cancel();
+    else {
+      signal.addEventListener('abort', cancel, { once: true });
+      if (this.schedule) this.schedule();
+      else this.advance();
+    }
+    return {
+      ready, signal: controller.signal,
+      claim: (accepted: AnswerInput) => { input = accepted; },
+      release: () => {
+        signal.removeEventListener('abort', cancel);
+        preparing = false;
+        if (!entry.live()) this.inputs.delete(entry);
+      },
+    };
   }
 
-  track(input: AnswerInput) {
-    for (const [previous, stopping] of this.inputs) if (!stopping && !previous.live()) this.inputs.delete(previous);
-    if (!this.inputs.has(input)) this.inputs.set(input, undefined);
+  track(input: MemberAnswer) {
+    this.inputs.set(input, undefined);
+  }
+
+  has(memberId?: string) {
+    for (const [input, stopping] of this.inputs) {
+      if (!stopping && !input.live()) this.inputs.delete(input);
+      else if (!memberId || input.memberId === memberId) return true;
+    }
+    return false;
+  }
+
+  advance(sessionId?: string) {
+    if (this.retired) return false;
+    let current = sessionId;
+    for (const [input, stopping] of this.inputs) {
+      if (!stopping && !input.live()) this.inputs.delete(input);
+      else if (!input.admit || stopping) current ??= input.sessionId;
+    }
+    let blocked = false;
+    for (const input of this.inputs.keys()) {
+      if (!input.admit) continue;
+      if (current && current !== input.sessionId) { blocked = true; continue; }
+      current = input.sessionId;
+      input.admit();
+      input.admit = undefined;
+    }
+    return blocked && !sessionId;
   }
 
   stopLive() {
@@ -61,6 +111,7 @@ export class GuestQuestionOwner {
 
 interface QuestionRoute {
   owner?: GuestQuestionOwner;
+  memberId?: string;
   kind: 'telegram' | 'channel' | 'guest-im';
   activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
@@ -96,11 +147,12 @@ export function questionAnswerOwner(origin?: SendOrigin | null) {
 export function guestImQuestionOrigin(
   permissions?: QuestionRoute['permissions'],
   owner?: GuestQuestionOwner,
+  memberId?: string,
 ): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
   const route: QuestionRoute = {
     kind: 'guest-im',
-    owner,
+    owner, memberId,
     activate: () => {},
     answerOrigin: { kind: 'user' },
     permissions,
