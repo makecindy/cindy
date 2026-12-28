@@ -26773,7 +26773,8 @@
       "starting": "생성 중…",
       "cancel": "취소",
       "failed": "목표 생성 실패",
-      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요."
+      "busy": "생성이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+      "attachmentsNotIncluded": "입력창의 첨부 파일, 이미지, 페이지 주석은 목표에 포함되지 않으며 생성 후에도 입력창에 그대로 남습니다."
     },
     "usageLimitedUntil": "{{time}} 재개",
     "capacityRetryAt": "{{time}}에 다시 시도",
