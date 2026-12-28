@@ -22,6 +22,7 @@ import {
   saveCancelledInputDelivery,
 } from '../../localDb/agentInputQueueSnapshots.js';
 import { createOrcaPeerCollabStore } from '../../localDb/orcaPeerCollabStore.js';
+import { archiveSingleWorkerSession, bindOrcaTeamStoreOutput } from '../../localDb/orcaTeamStore.js';
 import * as schema from '../../localDb/schema.js';
 import {
   runOrcaPeerCollabTransaction,
@@ -3102,5 +3103,95 @@ describe('Orca peer collab hub & storage (PR 3)', () => {
       expect(retryUncRes.errorCode).toBe('DELIVERY_UNKNOWN');
       expect(retryUncRes.effectiveMessage?.deliveryStatus).toBe('uncertain');
     }
+  });
+
+  it('stale archive authority leaves queued peer messages intact while valid archive forwards assertCurrent and voids pending messages', async () => {
+    const h = createDesktopHubHarness();
+    activeDisposers.push(() => h.dispose(true));
+    const compactions: Array<{ sessionId: string; assertCurrent?: () => void }> = [];
+    bindOrcaTeamStoreOutput({
+      broadcastSessionPatch: () => {},
+      compactSessionToolResults: async (input) => {
+        compactions.push(input);
+      },
+    });
+    activeDisposers.push(async () => {
+      bindOrcaTeamStoreOutput({
+        broadcastSessionPatch: () => {},
+        compactSessionToolResults: async () => {},
+      });
+    });
+
+    seedTeam(h.rawDb, 'team-arch-guard', 'lead-arch-guard', [
+      { workerId: 'w-a', sessionId: 'sess-a', label: 'Alice' },
+      { workerId: 'w-b', sessionId: 'sess-b', label: 'Bob' },
+    ]);
+    await h.hub.setTeamLinks({
+      teamId: 'team-arch-guard',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sess-a', memberBSessionId: 'sess-b', action: 'connect' }],
+    });
+    h.setBusy('sess-b', true);
+    const queued = await h.hub.sendPeerMessage({
+      senderSessionId: 'sess-a',
+      recipientSessionId: 'sess-b',
+      requestId: 'arch-guard-q1',
+      body: 'QUEUED_BEFORE_STALE_ARCHIVE',
+    });
+    expect(queued.ok).toBe(true);
+    if (!queued.ok) return;
+
+    const runArchiveWrapper = async (
+      sessionId: string,
+      beforeMutation?: () => Promise<void>,
+      assertCurrent?: () => void,
+    ) => {
+      assertCurrent?.();
+      await archiveSingleWorkerSession(sessionId, beforeMutation, assertCurrent);
+      await beforeMutation?.();
+      assertCurrent?.();
+      await h.hub.handleWorkerArchivedOrRemoved({ workerSessionId: sessionId });
+    };
+
+    const expiredAuthority = () => {
+      throw new Error('expired archive authority');
+    };
+    await expect(
+      runArchiveWrapper('sess-b', async () => {}, expiredAuthority),
+    ).rejects.toThrow('expired archive authority');
+    await expect(
+      runArchiveWrapper(
+        'sess-b',
+        async () => {
+          throw new Error('beforeMutation rejected');
+        },
+        () => {},
+      ),
+    ).rejects.toThrow('beforeMutation rejected');
+
+    const afterStale = await h.store.getMessageById({
+      teamId: 'team-arch-guard',
+      messageId: queued.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(afterStale.message?.deliveryStatus).toBe('queued');
+    expect(h.coordinator.hasPendingQueueItem('sess-b', queued.message.id)).toBe(true);
+    expect(compactions.length).toBe(0);
+
+    const liveAuthority = () => {};
+    await runArchiveWrapper('sess-b', async () => {
+      liveAuthority();
+    }, liveAuthority);
+    expect(compactions.at(-1)?.sessionId).toBe('sess-b');
+    expect(compactions.at(-1)?.assertCurrent).toBe(liveAuthority);
+    const afterValid = await h.store.getMessageById({
+      teamId: 'team-arch-guard',
+      messageId: queued.message.id,
+      callerSessionId: 'sess-a',
+      callerRole: 'worker',
+    });
+    expect(afterValid.message?.deliveryStatus).toBe('voided_disconnected');
+    expect(h.coordinator.hasPendingQueueItem('sess-b', queued.message.id)).toBe(false);
   });
 });

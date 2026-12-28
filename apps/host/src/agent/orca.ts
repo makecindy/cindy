@@ -653,9 +653,12 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     hasSendToSessionLock: hasSessionRouteLock,
     withSessionSendLock: withSessionRouteLock,
-    archiveWorkerSession: async (sessionId, beforeMutation) => {
+    archiveWorkerSession: async (sessionId, beforeMutation, assertCurrent) => {
+      assertCurrent?.();
+      await store.archiveSingleWorkerSession(sessionId, beforeMutation, assertCurrent);
+      await beforeMutation?.();
+      assertCurrent?.();
       await peerCollabHub.handleWorkerArchivedOrRemoved({ workerSessionId: sessionId }).catch(() => undefined);
-      await store.archiveSingleWorkerSession(sessionId, beforeMutation);
     },
     getManualInterrupt, clearManualInterrupt,
     restoreManualInterrupt: (id, snapshot) => restoreManualInterrupt(id, snapshot as Parameters<typeof restoreManualInterrupt>[1]),

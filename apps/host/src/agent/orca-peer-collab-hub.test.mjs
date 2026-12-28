@@ -1652,7 +1652,13 @@ test('3.07-N & 3.03-N review #5: real createHostOrca + createInputQueue delivers
     });
     orcaRef = orca;
     await orca.initialize();
-    bindOrcaTeamStoreOutput({ broadcastSessionPatch: () => {}, compactSessionToolResults: async () => {} });
+    const compactions = [];
+    bindOrcaTeamStoreOutput({
+      broadcastSessionPatch: () => {},
+      compactSessionToolResults: async (input) => {
+        compactions.push(input);
+      },
+    });
 
     seedTeam(opened.db, 'team-real', 'lead-real', [
       { workerId: 'wr-a', sessionId: 'sr-a', label: 'DevA' },
@@ -1801,6 +1807,94 @@ test('3.07-N & 3.03-N review #5: real createHostOrca + createInputQueue delivers
     });
     assert.equal(readAdopt.ok, true);
     assert.deepEqual(readAdopt.adoptedMessages.map((m) => m.id), [directRes.message.id, queuedRes.message.id]);
+
+    const reconnectForArchive = await orca.peerCollabHub.setTeamLinks({
+      teamId: 'team-real',
+      actor: 'user',
+      changes: [{ memberASessionId: 'sr-a', memberBSessionId: 'sr-b', action: 'connect' }],
+    });
+    assert.equal(reconnectForArchive.ok, true);
+    const liveBAfterDisconnect = maker.getSession('sr-b');
+    if (liveBAfterDisconnect?.isTurnRunning()) {
+      liveBAfterDisconnect.emit({ type: 'done' });
+    }
+    await settleUntil(() => !input.isTurnRunning('sr-b'), 'sr-b idle before archive guard send');
+    const activeForArchive = await orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sr-a',
+      recipientSessionId: 'sr-b',
+      requestId: 'real-archive-active-1',
+      body: 'REAL_HOST_ARCHIVE_ACTIVE',
+    });
+    assert.equal(activeForArchive.ok, true, JSON.stringify(activeForArchive));
+    await settleUntil(
+      () => (deliveredBySession.get('sr-b') ?? []).some((txt) => txt.includes('REAL_HOST_ARCHIVE_ACTIVE')),
+      `real host active message before archive arrived (${activeForArchive.dispatchMode})`,
+    );
+    const queuedForArchive = await orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sr-a',
+      recipientSessionId: 'sr-b',
+      requestId: 'real-archive-queued-2',
+      body: 'REAL_HOST_ARCHIVE_QUEUED',
+    });
+    assert.equal(queuedForArchive.ok, true);
+    assert.equal(queuedForArchive.dispatchMode, 'queued');
+
+    let staleBeforeCalls = 0;
+    const staleArchiveCheck = () => {
+      throw new Error('stale archive authority');
+    };
+    await assert.rejects(
+      () =>
+        orca.team.archiveWorker({
+          callerLeadSessionId: 'lead-real',
+          workerId: 'wr-b',
+          assertCurrent: staleArchiveCheck,
+          beforeArchive: async () => {
+            staleBeforeCalls += 1;
+            if (staleBeforeCalls >= 5) throw new Error('stale archive beforeMutation');
+          },
+        }),
+      /stale archive/,
+    );
+    const afterStaleArchive = await orca.peerCollabHub.listTeamMessages({
+      teamId: 'team-real',
+      callerSessionId: 'lead-real',
+    });
+    assert.equal(
+      afterStaleArchive.messages.find((m) => m.id === queuedForArchive.message.id)?.deliveryStatus,
+      'queued',
+    );
+    assert.equal(
+      input.orcaCoordinator().getQueueControlSnapshot('sr-b').pendingQueue.some((item) => item.clientId === queuedForArchive.message.id),
+      true,
+    );
+
+    const liveArchiveCheck = () => {};
+    const validArchive = await orca.team.archiveWorker({
+      callerLeadSessionId: 'lead-real',
+      workerId: 'wr-b',
+      assertCurrent: liveArchiveCheck,
+      beforeArchive: async () => {
+        liveArchiveCheck();
+      },
+    });
+    assert.equal(validArchive.ok, true, JSON.stringify(validArchive));
+    const archiveCompaction = compactions.at(-1);
+    assert.equal(archiveCompaction?.sessionId, 'sr-b');
+    assert.equal(archiveCompaction?.assertCurrent, liveArchiveCheck);
+    assert.doesNotThrow(archiveCompaction.assertCurrent);
+    const afterValidArchive = await orca.peerCollabHub.listTeamMessages({
+      teamId: 'team-real',
+      callerSessionId: 'lead-real',
+    });
+    assert.equal(
+      afterValidArchive.messages.find((m) => m.id === queuedForArchive.message.id)?.deliveryStatus,
+      'voided_disconnected',
+    );
+    assert.equal(
+      input.orcaCoordinator().getQueueControlSnapshot('sr-b').pendingQueue.some((item) => item.clientId === queuedForArchive.message.id),
+      false,
+    );
   } finally {
     if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
     else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
