@@ -629,7 +629,7 @@ const makeStyles = (colors: ThemeColors) =>
       fontSize: typeScale.caption,
       lineHeight: lineHeight.caption,
     },
-    notice: { color: colors.statusError, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
+    notice: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
     footerActions: {
       flexDirection: 'row',
       justifyContent: 'flex-end',
