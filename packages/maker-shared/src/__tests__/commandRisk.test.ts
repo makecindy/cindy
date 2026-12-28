@@ -11,6 +11,56 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(eval "$(cat <<< \'true; git push\')")" == ok ]]',
+    '[[ "$(eval "$(cat <<\'EOF\'\ntrue; git push\nEOF\n)")" == ok ]]',
+    '[[ "$(eval "$( (cat <<< \'true; git push\') )")" == ok ]]',
+    '[[ "$(eval "$(cat <<< \'true; git push\' | tr a a)")" == ok ]]',
+    '[[ "$(eval "$(echo \'true; git push\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'%s\' \'true; git push\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'%s %s\' git push)")" == ok ]]',
+    '[[ "$(bash -c "$(echo \'true; git push\')")" == ok ]]',
+    '[[ "$(echo \'true; git push\' | bash)" == ok ]]',
+    '[[ "$(echo -n \'git push\' | sh)" == ok ]]',
+    'eval "$(cat <<< \'git push\')"',
+  ])('scans substitution and pipeline payloads consumed by eval or shells: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(eval "$(cat <<< \'echo ok\')")" == ok ]]',
+    '[[ "$(eval "$(echo \'echo ok\')")" == ok ]]',
+    '[[ "$(eval "$(printf \'%s\' \'echo ok\')")" == ok ]]',
+    '[[ "$(echo \'sudo a\')" == ok ]]',
+    'cat <<< "sudo a"\neval "echo ok"',
+    'echo "sudo a" && eval "echo ok"',
+    'echo "git push" | bash -n',
+    '[[ "$(echo \'true; git push\' | bash -n)" == ok ]]',
+  ])('leaves safe or non-executed substitution payloads alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'declare -a tools=(sudo pkill)', 'tools=(sudo pkill)', 'tools+=(sudo rm -rf dist)',
+    'A=1 tools=(sudo pkill)', 'local -a tools=(sudo pkill)', 'typeset -a tools=(sudo pkill)',
+    'readonly -a tools=(sudo pkill)', 'export tools=(sudo pkill)',
+    'declare -A map=([a]=sudo [b]="git push")', 'declare -a a=(sudo) b=(pkill)',
+    'if true; then local -a tools=(sudo pkill); fi', 'tools=(\n  sudo\n  # comment )\n  pkill\n)',
+    'tools=(@(a|b) sudo)', 'tools=(")" sudo)', "bash -c 'declare -a tools=(sudo pkill)'",
+    "bash -c 'tools=(sudo pkill)'", "zsh -lc 'tools=(sudo pkill)'",
+  ])('excludes ordinary array assignment elements from executable commands: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'declare -a tools=(ok "$(sudo a)")', 'tools=($(git push))', 'tools=(`git push`)',
+    'tools=(<(sudo a))', 'tools=(>(sudo a))', 'tools=($(eval \'true; git push\'))',
+    'declare -a tools=(sudo pkill) && git push', 'tools=(sudo pkill); sudo a',
+    'tools=(sudo pkill) sudo a', 'tools=(sudo\nrm -rf dist',
+  ])('keeps checking substitutions and following commands around array assignments: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     'rm -f $(echo -)r dist', 'rm $(echo -)r dist', 'rm -f $(echo -f)r dist',
     'rm -f $(echo --)recursive dist', 'rm -f $(echo -n -)r dist', 'rm -f $(echo -)$(echo r) dist',
     'rm -f $(echo -f)$(echo -r) dist', 'rm -f "$(echo -)r" dist', "rm -f $(printf '%s' -f)r dist",
@@ -463,6 +513,9 @@ describe('command risk', () => {
     ['quoted heredoc delimiters', 'cat <<E"OF"\nsudo make install\nEOF\n'.repeat(5_000)],
     ['repeated literal braces', 'echo ' + '{ sudo } '.repeat(20_000)],
     ['repeated here-strings', 'cat <<< "sudo a"\n'.repeat(10_000)],
+    ['large subshell after double paren', '(( ' + ':;'.repeat(130_000) + '); :)'],
+    ['unclosed double paren with many commands', '(( ' + ':;'.repeat(130_000)],
+    ['repeated array assignments', 'declare -a ' + 'a=(sudo pkill) '.repeat(15_000)],
     ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['case arms', 'case x in\n' + 'foo|sudo) echo ok ;;\n'.repeat(10_000) + 'esac'],
     ['unused substitutions', 'bash -c true ' + '"$(echo ok)" '.repeat(15_000)],
