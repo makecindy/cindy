@@ -46,7 +46,8 @@ const h = vi.hoisted(() => ({
   leaveDecision: (async () => false) as () => Promise<boolean>,
   confirm: vi.fn(),
   leave: vi.fn(),
-  focused: true, themeMode: 'light', accountGeneration: 1,
+  focused: true, themeMode: 'light', accountGeneration: 1, userId: 'owner',
+  storage: new Map<string, string>(),
   nativeMenus: true,
   appState: 'active',
   appStateListeners: new Set<(state: string) => void>(),
@@ -102,8 +103,21 @@ const h = vi.hoisted(() => ({
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
 }));
 
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
+import {
+  clearPersistedBotGroupDrafts,
+  flushBotGroupDraftWrites,
+  resetBotGroupDraftStoreForTest,
+} from '@/session/botGroupDraftStore';
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => h.storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { h.storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { h.storage.delete(key); }),
+    getAllKeys: vi.fn(async () => [...h.storage.keys()]),
+  },
+}));
 vi.mock('@/session/NativeResidentHistory', async original => ({
   ...await original<typeof import('@/session/NativeResidentHistory')>(),
   get sessionPanesCanSlide() { return h.panesSlide; },
@@ -351,7 +365,7 @@ vi.mock('@/theme', async () => {
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.processRead, subscribe: h.processSubscribe, unsubscribe: h.processUnsubscribe,
   openLink: h.openLink, onRemoteResourceChanged: h.resourceChanged, getPresenceAvailability: h.availability }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
-  user: { id: 'owner' }, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
+  user: h.userId ? { id: h.userId } : null, accountGeneration: h.accountGeneration, getAccessToken: async () => 'token', apiFetch: h.apiFetch,
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
@@ -707,7 +721,9 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 beforeEach(() => {
   h.holdInformationalAlert = false;
   h.keyboardVisible = false; h.keyboardHeight = 0;
-  h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1;
+  h.translate = null; h.themeMode = 'light'; h.accountGeneration = 1; h.userId = 'owner';
+  h.storage.clear();
+  resetBotGroupDraftStoreForTest();
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.omitPinnedCells = false; h.speakerDisclosure = false; h.nativeMentionLayout = null; h.paneEdge = undefined; h.run = null; h.runHeights = {}; h.runLayout = null; h.syncLayout = () => {};
   h.retainListCells = false; h.listAtEnd = false; h.listFailure = null; h.nativeRows = null;
   h.nativeMenus = true;
@@ -11167,5 +11183,258 @@ describe('group tail read receipts when content changes without a size or scroll
     await render(data(10), 'ready', undefined, '');
     await frames();
     expect(h.chat.markRead).not.toHaveBeenCalled();
+  });
+});
+
+describe('group composer draft persistence', () => {
+  const remount = async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    node = document.createElement('div');
+    root = createRoot(node);
+  };
+
+  const setAccount = (accountId: string | null) => {
+    h.userId = accountId ?? '';
+    h.accountGeneration += 1;
+    setMobileAuthOwner(accountId);
+  };
+
+  const typeDraft = async (value: string) => {
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText(value);
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: value.length, end: value.length } } });
+    });
+  };
+
+  beforeEach(() => {
+    setAccount('owner-a');
+  });
+
+  afterEach(() => {
+    setMobileAuthOwner(null);
+  });
+
+  it('restores hosted group draft text, reply quote, and tracked mention across unmount and clears after send', async () => {
+    const originalId = '11111111-1111-4111-8111-111111111111';
+    const members = [
+      { botId: 'mimi', name: 'Ann', avatar: '🐱', avatarColor: 'red', status: 'active' as const, isOwned: true },
+      { botId: 'abu', name: 'Ann', avatar: '🦉', avatarColor: 'blue', status: 'active' as const, isOwned: true },
+    ];
+    const hosted = group({
+      id: 'g-hosted',
+      serverBacked: true,
+      openPlan: null,
+      members,
+      messages: [
+        message(originalId, 1, { authorName: 'Ann', authorBotId: 'abu', content: '请核对接口字段' }),
+      ],
+    });
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-hosted');
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+    expect(h.row.value).toBe('@Ann ');
+    await typeDraft('@Ann 先看这里');
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-hosted');
+
+    expect(h.row.value).toBe('@Ann 先看这里');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('请核对接口字段');
+
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Ann 先看这里',
+      mentions: { all: false, botIds: ['abu'] },
+      quote: { messageId: originalId },
+    }));
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-hosted');
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
+  it('restores direct topic-mode title/body and thread drafts across unmount without cross-room leakage', async () => {
+    h.chat.server = true;
+    const rootId = '22222222-2222-4222-8222-222222222222';
+    const otherRootId = '33333333-3333-4333-8333-333333333333';
+    const topicGroup = group({
+      id: 'g-direct',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [
+        message(rootId, 1, { authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '话题一', content: '首帖' }),
+        message(otherRootId, 2, { authorKind: 'user', authorBotId: 'u-self', authorName: '我', title: '话题二', content: '另一个首帖' }),
+      ],
+    });
+    const otherGroup = group({
+      id: 'g-other',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    await render(topicGroup, 'ready', undefined, '', 'g-direct');
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('发布前核对');
+      h.row.onChangeText('补充灰度回滚步骤');
+    });
+
+    await remount();
+    await render(topicGroup, 'ready', rootId, '', 'g-direct');
+    expect(h.row.value).toBe('');
+    await typeDraft('话题一草稿');
+
+    await remount();
+    await render(topicGroup, 'ready', otherRootId, '', 'g-direct');
+    expect(h.row.value).toBe('');
+
+    await remount();
+    await render(otherGroup, 'ready', undefined, '', 'g-other');
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+
+    await remount();
+    await render(topicGroup, 'ready', undefined, '', 'g-direct');
+    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('发布前核对');
+    expect(h.row.value).toBe('补充灰度回滚步骤');
+
+    await remount();
+    await render(topicGroup, 'ready', rootId, '', 'g-direct');
+    expect(h.row.value).toBe('话题一草稿');
+  });
+
+  it('isolates drafts across computers and accounts and clears when emptied manually', async () => {
+    const sharedGroup = group({ id: 'g-shared', openPlan: null });
+    await render(sharedGroup, 'ready', undefined, 'mac-1', 'g-shared');
+    await typeDraft('Mac 1 账号 A 草稿');
+
+    await remount();
+    await render(sharedGroup, 'ready', undefined, 'mac-2', 'g-shared');
+    expect(h.row.value).toBe('');
+
+    await remount();
+    setAccount('owner-b');
+    await render(sharedGroup, 'ready', undefined, 'mac-1', 'g-shared');
+    expect(h.row.value).toBe('');
+
+    await remount();
+    setAccount('owner-a');
+    await render(sharedGroup, 'ready', undefined, 'mac-1', 'g-shared');
+    expect(h.row.value).toBe('Mac 1 账号 A 草稿');
+
+    await typeDraft('');
+    await remount();
+    await render(sharedGroup, 'ready', undefined, 'mac-1', 'g-shared');
+    expect(h.row.value).toBe('');
+  });
+
+  it('hydrates drafts from AsyncStorage after a cold restart and clears persisted drafts on logout', async () => {
+    h.chat.server = true;
+    const originalId = '44444444-4444-4444-8444-444444444444';
+    const topicGroup = group({
+      id: 'g-cold-topic',
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      openPlan: null,
+      messages: [
+        message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '冷启动引用原文' }),
+      ],
+    });
+    const standardGroup = group({
+      id: 'g-cold-standard',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(originalId, 1, { authorName: '咪咪', authorBotId: 'mimi', content: '冷启动引用原文' }),
+      ],
+    });
+
+    await render(topicGroup, 'ready', undefined, '', 'g-cold-topic');
+    await click('botGroup.composer.newTopic');
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('重启后保留标题');
+      h.row.onChangeText('重启后保留话题正文');
+    });
+    await remount();
+
+    await render(standardGroup, 'ready', undefined, 'mac-1', 'g-cold-standard');
+    await openTopicMenu(originalId);
+    await click(`botGroup.thread.context.${originalId}.action.quote`);
+    await typeDraft('@咪咪 重启后保留正文');
+    await remount();
+
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    await render(topicGroup, 'ready', undefined, '', 'g-cold-topic');
+    await act(async () => { await Promise.resolve(); });
+    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('重启后保留标题');
+    expect(h.row.value).toBe('重启后保留话题正文');
+    await remount();
+
+    await render(standardGroup, 'ready', undefined, 'mac-1', 'g-cold-standard');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('@咪咪 重启后保留正文');
+    expect(byId('botGroup.cancelReply')).not.toBeNull();
+    expect(byId('botGroup.quote')?.textContent).toContain('冷启动引用原文');
+
+    await remount();
+    const ownerAKey = getMobileAuthOwner().accountKey;
+    setAccount(null);
+    await clearPersistedBotGroupDrafts(ownerAKey);
+    setAccount('owner-a');
+    await render(topicGroup, 'ready', undefined, '', 'g-cold-topic');
+    await act(async () => { await Promise.resolve(); });
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+    await remount();
+
+    await render(standardGroup, 'ready', undefined, 'mac-1', 'g-cold-standard');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('');
+    expect(byId('botGroup.cancelReply')).toBeNull();
+  });
+
+  it('retains draft after send failure and clears draft if unmounted while send succeeds', async () => {
+    const hosted = group({ id: 'g-inflight', serverBacked: true, openPlan: null });
+    h.chat.act.mockRejectedValueOnce(new Error('NETWORK_ERROR'));
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight');
+    await typeDraft('发送失败保留草稿');
+    await click('botGroup.composer.send');
+    expect(h.row.value).toBe('发送失败保留草稿');
+
+    await remount();
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight');
+    expect(h.row.value).toBe('发送失败保留草稿');
+
+    let resolveSend!: () => void;
+    h.chat.act.mockImplementationOnce(() => new Promise<void>((resolve) => { resolveSend = resolve; }));
+    await click('botGroup.composer.send');
+    await remount();
+    await act(async () => { resolveSend(); });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-inflight');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('');
   });
 });

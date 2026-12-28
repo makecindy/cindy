@@ -160,6 +160,7 @@ import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { clearCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { clearPersistedMessageReadingPositions } from '@/session/messageReadingPosition';
+import { clearPersistedBotGroupDrafts } from '@/session/botGroupDraftStore';
 import { clearAllMobileVoiceCredentials } from '@/session/mobileVoiceCredentialStore';
 import { clearMobileSpeakerFilterForAccount, retryPendingMobileSpeakerFilterCleanup } from '@/session/mobileSpeakerFilterStorage';
 import {
@@ -3228,6 +3229,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearMobileChatHistoryStore().catch(() => undefined),
         clearHistoryDisk(),
         clearPersistedMessageReadingPositions().catch(() => undefined),
+        clearPersistedBotGroupDrafts(cleanupAccountKey || undefined).catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
         clearPersistedDeviceDirectoryCache().catch(() => undefined),
         clearPersistedAutomationsCache().catch(() => undefined),
