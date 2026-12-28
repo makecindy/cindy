@@ -20,23 +20,22 @@ interface TurnSegment {
   items: MobileMessageRenderItem[];
 }
 
-function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHeight, children }: {
+function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHeight, onClosed, children }: {
   open: boolean;
   arriving: boolean;
   replacesRows: boolean;
   instant: boolean;
   onVisibleHeight(height: number): void;
+  onClosed(): void;
   children(): ReactNode;
 }) {
   const [landed, setLanded] = useState(!arriving);
-  const [spaced, setSpaced] = useState(!replacesRows);
-  const [closedBefore, setClosedBefore] = useState(!arriving);
   const { height: screenHeight } = useWindowDimensions();
   return (
     <ProcessDisclosureBody open={open || !landed} instant={instant} onVisibleHeight={onVisibleHeight}
-      travel={closedBefore ? screenHeight : undefined}
-      onMeasured={() => setLanded(true)} onClosed={() => { setSpaced(true); setClosedBefore(true); }}>
-      <View style={spaced ? SPACED_MESSAGE_STACK : MESSAGE_STACK}>{children()}</View>
+      travel={arriving ? undefined : screenHeight}
+      onMeasured={() => setLanded(true)} onClosed={onClosed}>
+      <View style={replacesRows ? MESSAGE_STACK : SPACED_MESSAGE_STACK}>{children()}</View>
     </ProcessDisclosureBody>
   );
 }
@@ -66,6 +65,7 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
   }, [revealing, revealKey, blockIds]);
 
   const [arrivals] = useState(() => new Set<string>());
+  const [, setMerged] = useState(0);
   if (animates) for (const { turnId } of item.turns) if (gate.isEntering(turnId)) arrivals.add(turnId);
   const [replacesRows] = useState(() => item.turns.every(turn => arrivals.has(turn.turnId)));
   const [headerShown, setHeaderShown] = useState(!replacesRows);
@@ -108,7 +108,11 @@ export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, 
       </ProcessDisclosureBody>
       {segments.map((segment, index) => (
         <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing}
-          replacesRows={replacesRows && index === 0}
+          replacesRows={segment.arriving && replacesRows && index === 0}
+          onClosed={() => {
+            segmentHeights.delete(segment.key);
+            if (arrivals.delete(segment.key)) setMerged(count => count + 1);
+          }}
           onVisibleHeight={height => {
             segmentHeights.set(segment.key, height);
             followRef.current?.(shownHeight());

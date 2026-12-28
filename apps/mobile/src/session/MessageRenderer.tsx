@@ -1307,6 +1307,12 @@ export function MessageRenderer(incomingProps: {
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
+  const setSilentTurnsRevealedAt = silentTurns?.setRevealedAt;
+  const setSilentTurnsRevealedAtRef = useRef(setSilentTurnsRevealedAt);
+  setSilentTurnsRevealedAtRef.current = setSilentTurnsRevealedAt;
+  useLayoutEffect(() => {
+    if (listRevealed) setSilentTurnsRevealedAt?.(Date.now());
+  }, [setSilentTurnsRevealedAt, listRevealed]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1686,6 +1692,7 @@ export function MessageRenderer(incomingProps: {
     initialRevealAnimationRef.current = null;
     animation.stop();
     initialRevealProgress.setValue(1);
+    setSilentTurnsRevealedAtRef.current?.(Date.now());
     setListRevealed(true);
   }, [initialRevealProgress]);
 
@@ -4423,6 +4430,7 @@ export function MessageRenderer(incomingProps: {
         useNativeDriver: true,
       });
       initialRevealAnimationRef.current = revealAnimation;
+      setSilentTurnsRevealedAtRef.current?.(Date.now() + MOBILE_INITIAL_REVEAL_MAX_MS);
       revealAnimation.start(() => {
         if (initialRevealAnimationRef.current === revealAnimation) {
           initialRevealAnimationRef.current = null;
@@ -4815,8 +4823,6 @@ export function MessageRenderer(incomingProps: {
     focusTarget: silentTurnFocusRef.current,
     followOpening: followDisclosureOpening,
   }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey, followDisclosureOpening]);
-  const setSilentTurnsRevealed = silentTurns?.setRevealed;
-  useLayoutEffect(() => { setSilentTurnsRevealed?.(listRevealed); }, [setSilentTurnsRevealed, listRevealed]);
   const holdListSizeRef = useRef<(() => void) | null>(null);
   const silentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueSilentTurnRelease = useCallback(() => {

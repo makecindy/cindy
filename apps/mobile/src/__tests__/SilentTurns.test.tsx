@@ -215,6 +215,17 @@ describe('a turn that folds in front of the reader', () => {
     expect(header().getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('opens as one piece after turns folded one by one', async () => {
+    entering.add('one');
+    await show(fold(['one']));
+    entering.add('two');
+    await show(fold(['one', 'two']));
+    h.heightMotions = [];
+    await press();
+    expect(shown()).toEqual(partsOf('one', 'two'));
+    expect(h.heightMotions).toEqual([300]);
+  });
+
   it('does not animate a turn that folded while the reader was away', async () => {
     await show(fold(['one']));
     h.heightMotions = [];

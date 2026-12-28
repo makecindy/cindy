@@ -41,7 +41,7 @@ let revealed: boolean;
 const render = (patch: Partial<Input>) => {
   input = { ...input, ...patch };
   act(() => root.render(<Probe {...input} />));
-  act(() => result.control?.setRevealed(revealed));
+  act(() => result.control?.setRevealedAt(revealed ? Date.now() : Number.POSITIVE_INFINITY));
 };
 const folded = () => result.items.flatMap((item: MobileMessageRenderItem) =>
   item.type === 'silent_turns' ? [item.turns.map(entry => entry.turnId)] : []);
@@ -175,6 +175,15 @@ it('folds a turn at once when the topics arrive before the list is uncovered', (
   revealed = true;
   render({});
   expect(folded()).toEqual([['person']]);
+});
+
+it('leaves a turn alone when the cover is already gone by the time the topics arrive', () => {
+  revealed = false;
+  render({ items: topicHandoff() });
+  act(() => result.control!.setRevealedAt(Date.now() + 300));
+  vi.setSystemTime(Date.now() + 320);
+  act(() => result.noteTopics(TOPICS));
+  expect(folded()).toEqual([]);
 });
 
 it('announces each newly finished turn, but not one that was already open on arrival', () => {

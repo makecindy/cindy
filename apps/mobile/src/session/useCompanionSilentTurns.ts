@@ -21,7 +21,7 @@ const ENTERING_EXPIRES_MS = 1000;
 export interface CompanionSilentTurnsControl {
   gate: SilentTurnGate;
   held: boolean;
-  setRevealed(revealed: boolean): void;
+  setRevealedAt(at: number): void;
   release(beforeFolding?: () => void): void;
 }
 
@@ -38,14 +38,9 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   noteTopics(topics: SilentTurnTopics | undefined): void } {
   const [noted, setNoted] = useState({ scope, topics: NO_SILENT_TURN_TOPICS });
   const topics = noted.scope === scope ? noted.topics : NO_SILENT_TURN_TOPICS;
-  const noteTopics = useCallback((next: SilentTurnTopics | undefined) => setNoted(previous => {
-    const known = previous.scope === scope ? previous.topics : NO_SILENT_TURN_TOPICS;
-    const reused = reuseSilentTurnTopics(known, next);
-    return previous.scope === scope && reused === previous.topics ? previous : { scope, topics: reused };
-  }), [scope]);
   const gate = useMemo(createSilentTurnGate, [scope]);
   const leftAsOpened = useMemo(() => new Set<string>(), [scope]);
-  const revealedRef = useRef(false);
+  const reveal = useMemo(() => ({ at: Number.POSITIVE_INFINITY }), [scope]);
   const [releases, setReleases] = useState(0);
   const committedRef = useRef(NO_ITEMS);
   const projection = useMemo((): CompanionSilentTurnProjection | null => {
@@ -58,19 +53,27 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   projectionRef.current = projection;
   const noteShown = useCallback(() => {
     const shown = projectionRef.current;
-    if (!shown || !onScreen || detached || !revealedRef.current) return;
+    if (!shown || !onScreen || detached || Date.now() < reveal.at) return;
     for (const turnId of shown.shownFinishedTurnIds) if (!gate.keepOpen(turnId)) leftAsOpened.add(turnId);
     gate.noteShown(shown.shownTurnIds);
-  }, [onScreen, detached, gate, leftAsOpened]);
+  }, [onScreen, detached, gate, leftAsOpened, reveal]);
   useLayoutEffect(() => {
     committedRef.current = projection?.items ?? NO_ITEMS;
     heldRef.current = projection?.heldTurns ?? NO_TURNS;
     noteShown();
   }, [projection, noteShown]);
-  const setRevealed = useCallback((revealed: boolean) => {
-    revealedRef.current = revealed;
+  const setRevealedAt = useCallback((at: number) => {
+    reveal.at = at;
     noteShown();
-  }, [noteShown]);
+  }, [noteShown, reveal]);
+  const noteTopics = useCallback((next: SilentTurnTopics | undefined) => {
+    noteShown();
+    setNoted(previous => {
+      const known = previous.scope === scope ? previous.topics : NO_SILENT_TURN_TOPICS;
+      const reused = reuseSilentTurnTopics(known, next);
+      return previous.scope === scope && reused === previous.topics ? previous : { scope, topics: reused };
+    });
+  }, [scope, noteShown]);
 
   useEffect(() => {
     if (onScreen) return;
@@ -106,7 +109,7 @@ export function useCompanionSilentTurns({ items, hiddenTurnStarts, enabled, scop
   }, [accountGeneration, deviceId, gate, leftAsOpened]);
 
   const waiting = projection?.heldTurns.flatMap(turn => leftAsOpened.has(turn.turnId) ? [] : [turn.turnId]).join() ?? '';
-  const control = useMemo(() => enabled ? { gate, held: waiting !== '', setRevealed, release } : undefined,
-    [enabled, gate, waiting, setRevealed, release]);
+  const control = useMemo(() => enabled ? { gate, held: waiting !== '', setRevealedAt, release } : undefined,
+    [enabled, gate, waiting, setRevealedAt, release]);
   return { items: projection?.items ?? items, control, noteTopics };
 }
