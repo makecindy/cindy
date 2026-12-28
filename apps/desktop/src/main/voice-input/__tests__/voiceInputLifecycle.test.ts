@@ -1146,10 +1146,18 @@ describe('dictation that must stay on this computer', () => {
     m.cloud = false;
     m.gatewayKey = 'gateway-test-key';
     m.offlineEnabled = offlineEnabled;
+    m.offlineAlwaysLocal = false;
     m.offlineReady = offlineReady;
     m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
     const pending = invoke('start', windowEvent(), { refinementEnabled: true });
-    await m.refinerReadinessGate.entered.promise;
+    let entered = false;
+    await Promise.race([
+      m.refinerReadinessGate.entered.promise.then(() => { entered = true; }),
+      pending.then((result: unknown) => {
+        if (!entered) throw new Error(`start finished before provider readiness: ${JSON.stringify(result)}`);
+        return new Promise<never>(() => {});
+      }),
+    ]);
     try {
       m.offlineEnabled = true;
       m.offlineAlwaysLocal = true;
@@ -1167,9 +1175,18 @@ describe('dictation that must stay on this computer', () => {
   it('stops with the local-model message if providers finish preparing after local-only becomes blocked', async () => {
     m.cloud = false;
     m.gatewayKey = 'gateway-test-key';
+    m.offlineEnabled = false;
+    m.offlineAlwaysLocal = false;
     m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
     const pending = invoke('start', windowEvent(), { refinementEnabled: true });
-    await m.refinerReadinessGate.entered.promise;
+    let entered = false;
+    await Promise.race([
+      m.refinerReadinessGate.entered.promise.then(() => { entered = true; }),
+      pending.then((result: unknown) => {
+        if (!entered) throw new Error(`start finished before provider readiness: ${JSON.stringify(result)}`);
+        return new Promise<never>(() => {});
+      }),
+    ]);
     try {
       m.offlineEnabled = true;
       m.offlineAlwaysLocal = true;
