@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
@@ -5,8 +6,22 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { listAllFilesWalk } from '../listAllFiles.js';
+import { listAllFiles, listAllFilesWalk } from '../listAllFiles.js';
 import { __clearCacheForTesting, loadIgnoreMatcher } from '../ignore.js';
+
+function resolveRealRg(): string | null {
+  const exe = process.platform === 'win32' ? 'rg.exe' : 'rg';
+  const bundled = path.resolve(
+    import.meta.dirname,
+    '../../../../apps/ripgrep-bin',
+    `${process.platform}-${process.arch}`,
+    exe,
+  );
+  for (const candidate of ['rg', bundled]) {
+    if (spawnSync(candidate, ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0) return candidate;
+  }
+  return null;
+}
 
 describe('listAllFilesWalk', () => {
   let workdir: string;
@@ -118,4 +133,31 @@ describe('listAllFilesWalk', () => {
       spy.mockRestore();
     }
   });
+});
+
+describe('filename listing with Git metadata', () => {
+  const rgPath = resolveRealRg();
+
+  for (const backend of ['walk', 'rg']) {
+    it.skipIf(backend === 'rg' && !rgPath)(`excludes Git directories before applying the cap using ${backend}`, async () => {
+      const workdir = await mkdtemp(path.join(os.tmpdir(), 'git-file-list-'));
+      try {
+        const visible = ['.env', '.github/workflow.yml', '.gitignore', 'src/main.ts'];
+        for (const file of [...visible, '.git/config', 'src/.git/objects/ab/cd']) {
+          const destination = path.join(workdir, file);
+          await mkdir(path.dirname(destination), { recursive: true });
+          await writeFile(destination, '');
+        }
+        const list = (cap: number) => backend === 'rg'
+          ? listAllFiles({ workdir, rgPath: rgPath!, cap })
+          : listAllFilesWalk({ workdir, cap });
+        const result = await list(visible.length);
+        expect(result.truncated).toBe(false);
+        expect(result.files.sort()).toEqual(visible);
+        expect((await list(visible.length - 1)).truncated).toBe(true);
+      } finally {
+        await rm(workdir, { recursive: true, force: true });
+      }
+    });
+  }
 });
