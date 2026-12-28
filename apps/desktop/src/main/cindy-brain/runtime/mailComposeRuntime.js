@@ -1575,7 +1575,24 @@ var cindyMail = (function () {
         );
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
-        if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && edit.revision === attachmentRevision) {
+        if (!waitingShown && liveForAttachment() && !edit.error && !edit.savedAttachments?.has(message.mailAttachment) && (
+          edit.revision === attachmentRevision ||
+          (message.mailAttachment.contentId && !(typeof edit.fields.bodyHtml === 'string' && edit.fields.bodyHtml.includes('src="cid:' + message.mailAttachment.contentId + '"')))
+        )) {
+          let failedRecord = null;
+          await navigator.locks.request("mail-compose:" + key, async () => {
+            if (!liveForAttachment() || edit.savedAttachments?.has(message.mailAttachment)) return;
+            const records = await mailRecords().catch(() => null);
+            failedRecord = records?.[key] ?? null;
+          }).catch(() => {});
+          if (!liveForAttachment())
+            return { ok: false, execution: 'not_executed', message: copy.failed };
+          if (edit.savedAttachments?.has(message.mailAttachment))
+            return { ok: true, accepted: true };
+          if (failedRecord && failedRecord.state !== 'draft') {
+            edit.error = recordFailure(failedRecord.state);
+            return edit.error;
+          }
           await rollbackAttachment(copy.failed);
           return { ok: false, execution: 'not_executed', message: copy.failed };
         }
