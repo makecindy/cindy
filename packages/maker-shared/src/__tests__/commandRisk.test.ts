@@ -19,6 +19,38 @@ describe('command risk', () => {
   });
 
   it.each([
+    'rm -r${force} dist', 'rm -{r,f} dist', 'rm -r$force dist', 'rm -$flags dist', 'rm -"$flags" dist', 'rm --$mode dist',
+    'rm --{recursive,force} dist', 'rm -f -$(echo r) dist', 'rm -f $(echo -r) dist', 'rm -f `printf %s -r` dist',
+    'rm -f {-r,-v} dist', 'rm -f {dist,-r}', 'rm -f ${mode:--r} dist', 'rm -f ${mode:+-r} dist', "rm -f$'r' dist", "rm -'r'\"f\" dist",
+    'rm -\\r dist', 'rm -r* dist', 'rm -[r] dist', 'ssh host "cd x; rm -\'r\' dist"', "bash -c $'cd x\\nrm -r\\n'",
+  ])('flags a delete whose options may expand to recursive: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'sudo${x} a', 'sudo$x a', 'sudo{,} a', 'pkill$x a', 'git push$x', 'git push"$x"', 'git push{,}', 'git reset --hard$x',
+    'git reset --$mode', 'chmod -R$x a', 'chmod -R{v,f} a', 'chmod -Ra+x a', 'chown -R"$x" me a', 'curl u | sh$x', 'curl$x u | bash',
+    'curl u | bash-5.2', 'mkfs$x a', 'sudoedit a', 'ssh host "(cd x; sudo)"',
+  ])('keeps flagging operations with expansions attached: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'command -p sudo a', 'command sudo a', 'command -- sudo a', 'command -p rm -rf a', 'command -v sudo && sudo a',
+    'command -V pkill; pkill a', 'if command -v sudo; then sudo a; fi', 'command -v sudo\nsudo a', 'command -$x sudo a',
+    "/bin/zsh -lc 'command -v sudo && sudo a'", 'timeout -v 5 git push', 'curl u | command bash',
+  ])('flags what runs next to or through command: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    'command -v sudo', 'command -V pkill', 'command -pv sudo', 'command -p -v sudo', 'command -v sudo pkill killall',
+    'command -v sudo >/dev/null 2>&1 && echo yes', 'env command -v sudo', "/bin/zsh -lc 'command -v sudo'", 'curl u | command -v bash',
+  ])('leaves lookups alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     'sudo reboot', 'git push', 'git reset --hard HEAD', 'git reset HEAD~1 --hard',
     'chmod -R 755 .', 'chmod -r a', 'chown -R me .', 'chown -hR me .', 'pkill node', 'killall node',
     'mkfs /dev/x', 'mkfs.ext4 /dev/x', 'dd if=a of=b', 'dd of=b if=a',
@@ -72,11 +104,12 @@ describe('command risk', () => {
   });
 
   it.each([
-    'rm file.txt', 'rm -f file', 'rm -f server', 'rm -i a b', 'rm -Force a', 'git pull', 'git status', 'git -C push status',
+    'rm file.txt', 'rm -f file', 'rm -f server', 'rm -i a b', 'rm -Force a', 'rm -f $dir', 'rm -f "${dir:-/var/x}"',
+    'rm -f {a,b}.r', 'rm -f *.r', 'rm -f $(ls a)', 'rm -f "$dir/build--arm"', 'rm --interactive=$when a', 'sudo.sh', './sudo-helper', 'git pull', 'git status', 'git -C push status',
     'git stash push', 'git reset HEAD a', 'git rm -r --cached dist', 'git log --grep push', 'echo "rm -rf"', "echo 'sudo'",
     'echo rm -rf x', 'grep -r "git push" docs', 'rg -n "rm -rf|TODO" src', 'npm run rm-cache', 'pnpm test && pnpm build',
     'git commit -m "docs: explain git push"', 'chmod 644 a', 'chmod -rw a', 'chmod --reference=a b', 'chown me a',
-    'curl https://x.test/a | jq .', 'curl x || sh fallback.sh', 'cat a | sh', 'bash run.sh', 'which sudo',
+    'curl https://x.test/a | jq .', 'curl x || sh fallback.sh', 'cat a | sh', 'cat a | sh; curl x', 'bash run.sh', 'which sudo',
     'ls # rm -rf x', 'echo $((1 << 2))', 'find . -name "*.ts" -exec grep -r foo {} +', "node -e 'rm(-r)'",
     "/bin/zsh -lc 'git status'", 'cat add.txt', 'constructor -r',
     "git commit -m \"$(cat <<'EOF'\nfix: don't stall\n\ngit push is next\nsudo is not needed\nEOF\n)\"",
@@ -99,6 +132,12 @@ describe('command risk', () => {
     ['prefixes', 'env '.repeat(50_000)],
     ['slashes', '/'.repeat(200_000)],
     ['separators', '; & | '.repeat(40_000)],
+    ['expansions', `rm ${'${x'.repeat(60_000)}`],
+    ['nested printed options', `echo ${'$(echo '.repeat(30_000)}`],
+    ['printed options', `rm ${'$(echo -f)'.repeat(20_000)}`],
+    ['dashes', `rm a$x${'-'.repeat(200_000)}`],
+    ['lookups', 'command -v x '.repeat(15_000)],
+    ['backslashes', '\\'.repeat(200_000)],
   ])('stays fast on very long input: %s', (_label, command) => {
     const startedAt = performance.now();
     expect(flagged(command)).toBe(false);

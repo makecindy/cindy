@@ -34,7 +34,7 @@ it('says how much of a long command the watch leaves out and keeps short ones wh
 });
 
 it.each([
-  'rm -rf dist', 'echo a\ngit push', "/bin/zsh -lc 'rm -rf dist'", 'mkfs.ext4 /dev/x', 'dd if=a of=b',
+  'rm -rf dist', 'rm -r${force} dist', 'echo a\ngit push', "/bin/zsh -lc 'rm -rf dist'", 'mkfs.ext4 /dev/x', 'dd if=a of=b',
 ])('marks a high-risk command and sends it to the phone: %s', (command) => {
   for (const [toolName, input] of [['Bash', { command, cwd: '/repo' }], ['terminal', { command }]] as const) {
     const item = project(toolName, input);
@@ -44,7 +44,7 @@ it.each([
   }
 });
 
-it.each(['git status', 'rm -f dist.zip', 'echo "rm -rf"', "/bin/zsh -lc 'git status'"])(
+it.each(['git status', 'rm -f dist.zip', 'echo "rm -rf"', 'command -v sudo', "/bin/zsh -lc 'git status'"])(
   'does not mark an ordinary command as high-risk: %s', (command) => {
     expect(project('Bash', { command, cwd: '/repo' }).riskSummary).toBeUndefined();
     expect(project('terminal', { command }).riskSummary).toBeUndefined();

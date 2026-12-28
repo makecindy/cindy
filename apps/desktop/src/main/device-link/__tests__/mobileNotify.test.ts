@@ -286,6 +286,10 @@ describe('buildPermissionAlert', () => {
     expect(buildPermissionAlert(input, question)).toBeUndefined();
   });
 
+  it('只查询命令位置时仍可直接批准', () => {
+    expect(buildPermissionAlert(request('Bash', { command: 'command -v sudo' }), question)?.body).toBe('Q:command\ncommand -v sudo');
+  });
+
   it('多文件改动放得下就全部写出,放不下就不带操作内容', () => {
     const changes = (diff: string) => [
       { path: 'README.md', kind: { type: 'update' }, diff },
