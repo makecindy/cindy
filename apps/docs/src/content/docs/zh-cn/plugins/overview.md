@@ -7,7 +7,7 @@ sources:
   - "apps/mobile/src/plugins/PluginSetupNativeForm.tsx"
   - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
-   - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
+  - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
