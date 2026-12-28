@@ -120,6 +120,7 @@ export interface ProviderMutationDeps {
   hasAppliedCodexCustomProviderImageGeneration?(providerId: string): boolean;
   listBusyLocalCodexSessionIds?(): string[];
   stageClearProviderOrder(providerId: string): () => boolean;
+  stageClearRemoteProviderAccess(providerId: string): () => boolean;
   listPresets(): ProviderPreset[];
   getModelCatalog(): Pick<Catalog, 'modelRegistry' | 'presets'> & Partial<Pick<Catalog, 'providers'>>;
   oauthCancel(providerId: string): void;
@@ -891,6 +892,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           commitRouteMutation,
         );
         try {
+          deps.stageClearRemoteProviderAccess(runtimeCustomProviderId(config.id));
           await store.createCustomProvider(separated.config);
           assertProviderMutationOwner(ownerAtIngress);
           if (options.bindGeminiImages) {
@@ -1211,6 +1213,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           assertProviderMutationOwner(ownerAtIngress);
           deps.oauthCancel(providerId);
           let restoreOAuthCredentials: (() => boolean) | null = null;
+          let restoreRemoteAccess: (() => boolean) | null = null;
           let restoreDisableOverrides: (() => boolean) | null = null;
           let restorePriceOverrides: (() => boolean) | null = null;
           let restoreOrder: (() => boolean) | null = null;
@@ -1234,6 +1237,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 { deferUnrecoverableRemovals: true },
               );
               try {
+                if (previous) restoreRemoteAccess = deps.stageClearRemoteProviderAccess(runtimeProviderId);
                 restoreDisableOverrides =
                   deps.stageClearProviderDisableOverrides?.(runtimeProviderId) ?? null;
                 restorePriceOverrides =
@@ -1260,7 +1264,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
                 const compactionRestored = !restoreCompactionOverrides || restoreCompactionOverrides();
                 const oauthRestored = !restoreOAuthCredentials || restoreOAuthCredentials();
                 const credentialsRestored = restoreProviderCredentials(providerId, credentialSnapshots);
-                if (!oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
+                const remoteAccessRestored = !restoreRemoteAccess || restoreRemoteAccess();
+                if (!remoteAccessRestored || !oauthRestored || !credentialsRestored || !overridesRestored || !pricesRestored || !compactionRestored || !orderRestored) {
                   commitRouteMutation();
                   throwIpcError(
                     'INTERNAL',

@@ -4946,6 +4946,7 @@
         "deleteConfirm": {
           "title": "プロバイダーを削除しますか？",
           "description": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。",
+          "sharedDescription": "Cindy は「{{name}}」を使用できなくなります。メッセージ履歴は保持され、後から再追加できます。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
           "confirm": "削除",
           "cancel": "キャンセル"
         },
@@ -5626,6 +5627,7 @@
         "deleteFromCindy": "Cindy から削除",
         "deleteConfirmTitle": "Cindy から Ollama を削除しますか？",
         "deleteConfirmBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。",
+        "deleteConfirmSharedBody": "Cindy 側の接続だけを削除します。Ollama にダウンロード済みのモデルはディスクに残り、サービスも停止しません。ほかの人との共有も停止し、再追加したあとは改めて共有する必要があります。",
         "deleteModel": "このモデルを削除",
         "deleteModelConfirmTitle": "{{name}} を削除しますか？",
         "deleteModelConfirmBody": "このパソコンからダウンロード済みのモデルファイルを削除し、Cindy からも取り除きます。必要ならあとから再ダウンロードできます。",
