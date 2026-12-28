@@ -163,7 +163,9 @@ export class RemoteMcpAppViews {
         !raw || Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_INVALID_REQUEST');
     const device = deviceId as string;
-    const { deviceId: _device, ...operation } = raw as Record<string, unknown>;
+    const rawOperation = raw as Record<string, unknown>;
+    const { deviceId: _device, ...stripped } = rawOperation;
+    const operation = this.deps.host && rawOperation.op === 'open-resource' ? rawOperation : stripped;
     const parsed = mcpAppOperationSchema.safeParse(operation);
     if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
     const input = parsed.data;
