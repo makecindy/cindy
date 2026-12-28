@@ -29,6 +29,7 @@ export interface SessionQueueInspectionEntry {
   content: string;
   consuming: boolean;
   held: boolean;
+  keepQueued?: boolean;
 }
 
 export interface SessionQueueCountDeps {
@@ -85,6 +86,7 @@ export function projectSessionQueueForInspection(
           : item.text,
       consuming,
       held: item.held === true,
+      ...(item.keepQueued ? { keepQueued: true } : {}),
     });
   };
 

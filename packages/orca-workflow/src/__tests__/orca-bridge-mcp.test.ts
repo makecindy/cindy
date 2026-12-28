@@ -344,8 +344,8 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('final report or one blocking question');
     expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('After a question, stop and wait for send_to_worker');
     expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('do not send progress');
-    expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('delivery=steer');
-    expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('otherwise keep the default');
+    expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('Reports default to delivery=steer.');
+    expect(SEND_TO_LEAD_TOOL_DESCRIPTION).toContain('Use queue only when the user explicitly requests the next turn.');
     expect(SEND_TO_LEAD_TOOL_DESCRIPTION).not.toContain('root Orca Worker');
     expect(SEND_TO_LEAD_TOOL_DESCRIPTION.length).toBeLessThan(700);
   });
@@ -887,7 +887,7 @@ describe('orca_worker_bridge MCP helpers', () => {
     expect(queue.update).toHaveBeenCalledTimes(1);
   });
 
-  it('forwards explicit send_to_lead delivery and omits it when the worker keeps the default', async () => {
+  it('defaults send_to_lead to steer and forwards explicit delivery', async () => {
     const dispatch = vi.fn<NonNullable<OrcaBridgeMcpDeps['dispatchInterAgentMessage']>>(async () => ({
       ok: true,
       mode: 'queued',
@@ -896,7 +896,7 @@ describe('orca_worker_bridge MCP helpers', () => {
     const h = makeWorkerBridgeLeadHarness(makeSession('lead-1'), dispatch);
 
     await h.server._registeredTools.send_to_lead.handler({ worker_id: 'worker-1', message: 'plain report' });
-    expect(dispatch.mock.calls[0]?.[0]).not.toHaveProperty('delivery');
+    expect(dispatch.mock.calls[0]?.[0]).toHaveProperty('delivery', 'steer');
 
     await h.server._registeredTools.send_to_lead.handler({
       worker_id: 'worker-1', message: 'urgent correction', delivery: 'steer',

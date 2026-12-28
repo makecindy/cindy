@@ -541,7 +541,7 @@ export function createSessionHandoffHandler(deps: {
     const sendParams: SessionHandoffSendParams = {
       autoReviewUserText: plugin ? body : { kind: 'agent-request', request: requestSource ?? { userText: null } },
       clientId: `remote-task-action:${receiptId}`,
-      ...(delivery === 'steer' ? { delivery: 'steer' as const } : {}),
+      ...(!creation ? { delivery } : {}),
       forceQueue: true,
       taskActionDeliveryGuard,
       targetSessionId,

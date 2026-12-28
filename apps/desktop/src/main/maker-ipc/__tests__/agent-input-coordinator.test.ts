@@ -14052,6 +14052,109 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
   const queuedIds = (h: ReturnType<typeof createHarness>) =>
     h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId);
 
+  it('steers eligible arrivals in order across retained inputs without manual intervention', async () => {
+    const { h } = await waitingHarness({ supportsSameTurnSteer: () => true });
+    for (const item of [
+      { ...makeItem('keep', 'next turn'), keepQueued: true as const },
+      makeItem('held', 'later'),
+      { ...makeItem('quiet', 'quiet'), silent: true as const },
+      { ...makeItem('report', 'worker'), origin: { kind: 'orca' as const, senderLabel: 'Worker' } },
+      { ...makeItem('plugin', 'plugin'), sourcePlugin: { pluginId: 'p', name: 'P' } },
+      { ...makeItem('task', 'task'), origin: { kind: 'session' as const, senderSessionId: 's', displayText: 'task' } },
+      makeItem('desktop', 'user'),
+    ]) h.coordinator.enqueue(sid, item);
+    h.coordinator.hold(sid, 'held');
+    await vi.waitFor(() => expect(queuedIds(h)).toEqual(['keep', 'held', 'quiet']));
+    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['worker', 'plugin', 'task', 'user']);
+    expect(queuedIds(h)).toEqual(['keep', 'held', 'quiet']);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries the original row when a switch starts while the live hint is pending', async () => {
+    const ready = deferred<void>();
+    const reading = deferred<void>();
+    let switching = false;
+    const { h } = await waitingHarness({
+      supportsSameTurnSteer: () => true,
+      hasPendingAgentSwitch: () => switching,
+      sendToSessionHint: async (_id, receiver) => {
+        if (receiver === 'live') {
+          reading.resolve();
+          await ready.promise;
+        }
+        return undefined;
+      },
+    });
+    h.coordinator.enqueue(sid, makeItem('first', 'first'));
+    await reading.promise;
+    switching = true;
+    ready.resolve();
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['first']);
+    switching = false;
+    h.coordinator.wakeSession(sid, 'switch-cleared');
+    h.coordinator.enqueue(sid, makeItem('second', 'second'));
+    await vi.waitFor(() => expect(h.steerToAgent).toHaveBeenCalledTimes(2));
+    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['first', 'second']);
+    expect(queuedIds(h)).toEqual([]);
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('bounds repeated pre-handoff blocks without dropping the queued input', async () => {
+    let switching = false;
+    let attempts = 0;
+    const { h } = await waitingHarness({
+      supportsSameTurnSteer: () => true,
+      hasPendingAgentSwitch: () => switching,
+      sendToSessionHint: async (_id, receiver) => {
+        if (receiver === 'live') {
+          attempts++;
+          switching = true;
+        }
+        return undefined;
+      },
+    });
+    h.coordinator.enqueue(sid, makeItem('blocked', 'blocked'));
+    await flush();
+    for (let i = 0; i < 4; i++) {
+      switching = false;
+      h.coordinator.wakeSession(sid, 'switch-cleared');
+      await flush();
+    }
+    expect(attempts).toBe(3);
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['blocked']);
+  });
+
+  it('does not repeat a queued steer after an uncertain engine acknowledgement', async () => {
+    const { h } = await waitingHarness({ supportsSameTurnSteer: () => true });
+    h.steerToAgent.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
+    h.coordinator.enqueue(sid, makeItem('uncertain', 'report'));
+    await flush();
+    h.coordinator.wakeSession(sid, 'engine-ready');
+    await flush();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(queuedIds(h)).toEqual(['uncertain']);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('rechecks the queue after a blocked boundary and respects withdrawal', async () => {
+    let switching = true;
+    const { h } = await waitingHarness({ supportsSameTurnSteer: () => true, hasPendingAgentSwitch: () => switching });
+    h.coordinator.enqueue(sid, makeItem('withdraw', 'withdraw'));
+    h.coordinator.enqueue(sid, makeItem('live', 'live'));
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    h.coordinator.remove(sid, 'withdraw');
+    switching = false;
+    h.coordinator.wakeSession(sid, 'ready');
+    await flush();
+    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['live']);
+    expect(queuedIds(h)).toEqual([]);
+  });
+
   it('delivers a new user message without waiting for the background task', async () => {
     const { h, setAwaiting } = await waitingHarness();
     setAwaiting(true);

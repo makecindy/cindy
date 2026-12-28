@@ -33,7 +33,7 @@ import { refreshLocalThemes } from '@/themes/local-themes';
 const persisted: Record<Exclude<keyof AppPreferencePatch, 'language'>, { key: string; absent?: unknown }> = {
   theme: { key: 'theme' }, themeFamily: { key: 'theme.familyId' },
   notifications: { key: 'notifications.enabled' }, sendShortcut: { key: 'chat.sendShortcutPreference', absent: 'enter' },
-  followUpBehavior: { key: 'chat.followUpBehavior', absent: 'queue' },
+  followUpBehavior: { key: 'chat.followUpBehavior', absent: 'steer' },
   webLinks: { key: 'chat.webLinkOpenPreference', absent: 'external' },
   localLinks: { key: 'chat.localLinkOpenPreference', absent: 'sidebar' },
   streamFade: { key: 'chat.streamFadePreference', absent: 'on' },

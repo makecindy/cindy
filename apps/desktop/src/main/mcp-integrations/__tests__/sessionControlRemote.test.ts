@@ -162,6 +162,7 @@ function createRoundTripFixture(
       sessionId === 'studio-task'
         ? {
             ok: true,
+            autoSteerManaged: true,
             queueStall: { queuedMessageId: 'q-1', reason: 'dispatch_blocked' },
             messages: queue.map((item, position) => ({
               queuedMessageId: item.clientId,
@@ -366,6 +367,7 @@ describe('createRemoteSessionControl', () => {
       });
       expect(await f.remote.listSessionQueue('studio-1', 'studio-task')).toMatchObject({
         ok: true,
+        autoSteerManaged: true,
         queueStall: { queuedMessageId: 'q-1', reason: 'dispatch_blocked' },
         messages: [{ queuedMessageId: 'q-1', content: 'initial prompt' }],
       });

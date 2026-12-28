@@ -59,7 +59,7 @@ interface TaskHandoff {
   onFirstGroupInputAccepted?(): void;
   handoffFirstInput?: true;
   taskActionDeliveryGuard(): Promise<void>;
-  delivery?: 'steer';
+  delivery?: 'steer' | 'queue';
   inheritTargetPlanMode?: true;
   revalidatesOnAccept?: true;
   onSteerAccepted?(turn: { session: object; turnGeneration: number } | null): void;
@@ -263,7 +263,7 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         autoReviewUserText: content.delegated ? { kind: 'delegated-continuation' } : text,
         inheritTargetPlanMode: true,
         revalidatesOnAccept: true,
-        ...(delivery === 'steer' ? { delivery } : {}),
+        delivery,
         async validateTarget() {
           await guard();
           return { ok: true };

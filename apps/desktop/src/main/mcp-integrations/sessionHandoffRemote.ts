@@ -216,6 +216,7 @@ export function createRemoteSessionHandoff(deps: {
     let response: InvokeResultPayload;
     let taskActionReceipt: string | undefined;
     let replyAccess: ReplyAccessBlock | undefined;
+    const delivery: SessionHandoffDelivery = request.delivery ?? 'steer';
     let supportsRemoteSteer = false;
     let mutationStarted = false;
     let preSendRejection: 'account' | 'action' | undefined;
@@ -303,7 +304,7 @@ export function createRemoteSessionHandoff(deps: {
         sessionId: target.sessionId,
         ...(creation ? { action: 'create' as const, create: creation } : {}),
         message: body,
-        ...(!creation && request.delivery === 'steer' && supportsRemoteSteer ? { delivery: 'steer' as const } : {}),
+        ...(!creation && supportsRemoteSteer ? { delivery } : {}),
         ...(source && (source.plainBody ? source.delegatedText !== undefined : source.userText != null)
           ? { requestSource: source } : {}),
         sender,

@@ -17,6 +17,7 @@ export interface SessionQueuedMessageEntry {
   content: string;
   consuming: boolean;
   held?: boolean;
+  keepQueued?: boolean;
 }
 
 export type SessionQueueListErrorCode =
@@ -40,6 +41,7 @@ export interface SessionQueueDeps {
   ) => Promise<
     ControlResult<{
       messages: SessionQueuedMessageEntry[];
+      autoSteerManaged?: boolean;
       queueStall?: { queuedMessageId: string; reason: "dispatch_blocked" | "delivery_unknown" | "retry_required" };
     }, SessionQueueListErrorCode>
   >;
@@ -188,6 +190,7 @@ export function registerListSessionQueueTool(
         ...(queued_message_id !== undefined ? { queued_message_id, expiry_receipt: receipt ?? null } : {}),
         session_id: normalized.sessionId,
         ...runtimeFields,
+        ...(result.autoSteerManaged === true ? { auto_steer_managed: true } : {}),
         queued_count: result.messages.length,
         queue: result.messages.filter(entry => queued_message_id === undefined || queued_message_id === entry.queuedMessageId).map((entry) => {
           const summary = summarizeContent(entry.content);
@@ -202,6 +205,8 @@ export function registerListSessionQueueTool(
             content_summary: summary.text,
             truncated: summary.truncated,
             consuming: entry.consuming,
+            ...(entry.held !== undefined ? { held: entry.held } : {}),
+            ...(entry.keepQueued !== undefined || result.autoSteerManaged ? { keep_queued: entry.keepQueued === true } : {}),
           };
           if (entry.sourceLabel !== null) out.source_label = entry.sourceLabel;
           return out;

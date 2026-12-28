@@ -813,7 +813,7 @@ describe('plugin target queries and delivery', () => {
     const f = fixture();
     const request = { ...f.request, delivery };
     expect(await f.call(request)).toMatchObject({ accepted: true, delivery: 'queue' });
-    expect(f.send.mock.calls[0]?.[6]).toBe(delivery ?? 'queue');
+    expect(f.send.mock.calls[0]?.[6]).toBe(delivery ?? 'steer');
     await expect(f.call({ ...request, delivery: delivery === 'steer' ? 'queue' : 'steer' }))
       .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
     expect(f.send).toHaveBeenCalledOnce();

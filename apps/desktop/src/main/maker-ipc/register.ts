@@ -4973,7 +4973,7 @@ interface OrcaCollabService {
   listSessionQueue: (
     sessionId: string,
   ) => Promise<
-    | { ok: true; messages: SessionQueueInspectionEntry[] }
+    | { ok: true; messages: SessionQueueInspectionEntry[]; autoSteerManaged?: boolean }
     | { ok: false; errorCode: 'NOT_FOUND' | 'HOST_NOT_READY' | 'INTERNAL'; message: string }
   >;
   readExpiredSessionInput: typeof readExpiredSessionInput;
@@ -17080,6 +17080,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           inputCoordinator.setInteractionLock(targetSessionId, admissionLock, true);
         }
         await enqueueSendToSessionMessage({
+          delivery: params.delivery,
           targetSessionId,
           message,
           persistedContent: persistedContent ?? message,
@@ -17171,6 +17172,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (live.isTurnRunning?.()) {
           lockStage = 'enqueue-queued-message';
           await enqueueSendToSessionMessage({
+            delivery: params.delivery,
             targetSessionId,
             message,
             persistedContent: persistedContent ?? message,
@@ -17301,6 +17303,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               );
             }
             await enqueueSendToSessionMessage({
+              delivery: params.delivery,
               targetSessionId,
               message,
               persistedContent: persistedContent ?? message,
@@ -17437,6 +17440,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             );
           }
           await enqueueSendToSessionMessage({
+            delivery: params.delivery,
             targetSessionId,
             message,
             persistedContent: persistedContent ?? message,
@@ -17489,6 +17493,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const welcomeDispatchReceipts = createQueuedDispatchReceipts();
   const dispatchBotSessionMessage = async (params: {
+    delivery?: 'steer' | 'queue';
     autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
     channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
     targetSessionId: string;
@@ -20551,6 +20556,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await validate();
         const result = await sendToSessionInternal({ targetSessionId: taskId, clientId, message: message.text,
           pastedTextRanges: message.pastedTextRanges, files,
+          ...(delivery === 'queue' ? { delivery } : {}),
           autoReviewUserText: receipt?.delegation ? { kind: 'delegated-continuation' } : text, forceQueue: true,
           resumeWithStoredPermissionMode: true,
           inheritTargetPlanMode: true,
@@ -20819,6 +20825,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function enqueueSendToSessionMessage(params: {
+    delivery?: 'queue' | 'steer';
     handoffFirstInput?: true;
     expiresAtMs?: number;
     feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
@@ -20855,6 +20862,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const inputOwner = getCurrentDbClientSnapshot();
     await assertBotDmThreadInputAllowed(params.targetSessionId, inputOwner);
     const queued = await buildSessionControlInputItem(params);
+    if (params.delivery === 'queue') queued.keepQueued = true;
     const enqueuedPermissions = {
       permissionMode: queued.createOpts.permissionMode,
       planMode: queued.createOpts.planMode,
@@ -23825,7 +23833,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!isDataOwnerBroadcastScopeCurrent(scope)) {
         return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Session owner changed' };
       }
-      return { ok: true, messages: inputCoordinator.getQueueInspection(sessionId), ...(queueStall && { queueStall }) };
+      return { ok: true, autoSteerManaged: true, messages: inputCoordinator.getQueueInspection(sessionId), ...(queueStall && { queueStall }) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return {
@@ -26821,6 +26829,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return null;
       }
     },
+    canAutoSteer: (sessionId, item) => {
+      if (getPendingSessionRuntimeMutation(sessionId) !== null || handoffProvisioningHolder?.isBlocked(sessionId)) return false;
+      const live = getStableSessionForTurnBoundary(sessionId);
+      if (!live || live.remoteHostId) return false;
+      return item.origin?.kind !== 'orca' || live.agentKind !== 'acp' || !!live.agentDeviceId ||
+        (!acpLeadBriefings.hasPending(sessionId) && isOrcaMcpHydrated(sessionId));
+    },
     isAwaitingBackgroundTasks: (sessionId) =>
       getPendingSessionRuntimeMutation(sessionId) === null &&
       getStableSessionForTurnBoundary(sessionId)?.isAwaitingBackgroundTasks() === true,
@@ -27604,6 +27619,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throwIpcError('INVALID_PARAMS', 'queued.createOpts.agentKind invalid');
     }
     const normalized: AgentInputQueuedMessage = { ...msg };
+    if (normalized.keepQueued !== true) delete normalized.keepQueued;
     if (normalized.origin?.kind === 'orca') {
       const origin = { ...normalized.origin };
       delete origin.autoBridge;

@@ -15377,6 +15377,7 @@ function buildQueuedMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    keepQueued?: boolean;
     voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
@@ -15461,6 +15462,7 @@ function buildQueuedMessage(
     createOpts,
     userName: currentUserName,
     ...(opts?.bypassGhostHooks ? { bypassGhostHooks: true } : {}),
+    ...(opts?.keepQueued === true ? { keepQueued: true as const } : {}),
     ...(opts?.voiceDictation === true ? { voiceDictation: true as const } : {}),
   };
 }
@@ -16294,6 +16296,7 @@ type SendMessageOpts = {
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
+  keepQueued?: boolean;
   voiceDictation?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
@@ -16816,6 +16819,7 @@ function steerMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    keepQueued?: boolean;
     voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];

@@ -355,7 +355,7 @@ export function createHostSessionControl(ports: {
       );
       check();
       const live = liveQueue();
-      if (live) return { ok: true as const, messages: live, ...(queueStall && { queueStall }) };
+      if (live) return { ok: true as const, autoSteerManaged: true, messages: live, ...(queueStall && { queueStall }) };
       const [{ items }, row] = await Promise.all([
         loadAgentInputQueueSnapshotState(id, { repair: false }),
         getSessionRowSnapshotStrict(id),
@@ -367,7 +367,7 @@ export function createHostSessionControl(ports: {
       const pending = items.filter(item => !committed.has(item.clientId)
         && !isUnrestorableLegacyBotQueueClientId(item.clientId)
         && (clearedAt === null || (item.hostAcceptedAtMs ?? 0) > clearedAt));
-      return { ok: true as const, messages: liveQueue() ?? projectSessionQueueForInspection(pending, []) };
+      return { ok: true as const, autoSteerManaged: true, messages: liveQueue() ?? projectSessionQueueForInspection(pending, []) };
     }),
     steerSession: (params: Parameters<typeof service.steerSession>[0]) =>
       write(params.targetSessionId, check => service.steerSession({ ...params, beforeMutation: before(check, params.beforeMutation) })),

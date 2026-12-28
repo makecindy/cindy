@@ -437,7 +437,7 @@ export const SEND_TO_LEAD_TOOL_DESCRIPTION = [
   'Call once per turn, only with the final report or one blocking question.',
   'After a question, stop and wait for send_to_worker.',
   'Combine all results; do not send progress, partial findings, or same-turn corrections.',
-  'If the Lead is blocked waiting on this report, delivery=steer delivers it into the Lead\'s current turn; otherwise keep the default.',
+  'Reports default to delivery=steer. Use queue only when the user explicitly requests the next turn.',
 ].join(' ');
 
 export const GET_LEAD_QUEUE_STATUS_TOOL_DESCRIPTION = [
@@ -1042,7 +1042,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           delivery: z
             .enum(['queue', 'steer'])
             .optional()
-            .describe('queue (default) = deliver now or queue behind the Lead\'s current turn; steer = try to enter the Lead\'s current turn.'),
+            .describe('默认优先插话，明确要求等下一轮才传 queue。'),
           silent: z
             .boolean()
             .optional()
@@ -1051,7 +1051,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .describe('Optional 2-3 line conclusion. Reports over 1000 chars reach the Lead model as a notice with this summary; it reads the full text by report_id only when needed.'),
           outcome: z.enum(['done', 'failed', 'blocked']).optional(),
         },
-        async ({ message, worker_id, delivery, silent, summary, outcome }) => {
+        async ({ message, worker_id, delivery = 'steer', silent, summary, outcome }) => {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           if (deps.dispatchInterAgentMessage) {

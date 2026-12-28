@@ -16,7 +16,7 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
   assertActionCurrent(): Promise<void>;
   invoke(peer: string, channel: string, args: unknown[], options: { preSend: () => void }): Promise<InvokeResultPayload>;
 }): Delivery {
-  return async ({ target: value, message, deliveryId: previousId, context }) => {
+  return async ({ target: value, message, keepQueued, deliveryId: previousId, context }) => {
     const target = parseSharedTaskTarget(value);
     const fail = (errorCode: string, message: string, deliveryId?: string) => ({
       ok: false as const, errorCode, message,
@@ -90,7 +90,7 @@ export function createSharedTaskDelivery(deps: SharedTaskCallerAccess & {
       if (previousId) return fail('DELIVERY_UNKNOWN', '尚无法确认原消息的投递状态。保留此 ID 继续对账，不要换新 ID 或重发。', deliveryId);
       if (before !== 'unknown') return fail('UNSUPPORTED_CAPABILITY', '对方版本未提供可靠消息回执，消息未发送。');
       const item: AgentInputQueuedMessage = {
-        clientId: deliveryId, durableDelivery: true, text: message, persistedContent: message,
+        clientId: deliveryId, durableDelivery: true, ...(keepQueued ? { keepQueued } : {}), text: message, persistedContent: message,
         model: '', effort: '', permissionMode: 'ask', workingDir: '',
         createOpts: { agentKind, workingDir: '', model: '' },
         chatMessage: { clientId: deliveryId, role: 'user', content: message },

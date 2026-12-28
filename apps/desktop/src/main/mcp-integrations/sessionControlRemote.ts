@@ -581,6 +581,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         (raw) => {
           if (raw.ok !== true || !Array.isArray(raw.messages)) return null;
           const result: QueueResult = { ok: true, messages: raw.messages };
+          if (raw.autoSteerManaged === true) result.autoSteerManaged = true;
           const stall = raw.queueStall;
           if (stall && typeof stall === 'object' && 'queuedMessageId' in stall && 'reason' in stall
             && typeof stall.queuedMessageId === 'string'

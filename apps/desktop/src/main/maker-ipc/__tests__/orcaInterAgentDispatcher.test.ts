@@ -852,7 +852,7 @@ describe('sender-chosen steering into an active turn', () => {
         const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
           ...report, rawContent: raw, source: source === 'lead' ? 'lead' : 'worker',
           senderLabel: source === 'lead' ? 'Lead' : 'Worker',
-          ...(queued ? {} : { delivery: 'steer' as const }),
+          delivery: queued ? 'queue' : 'steer',
           ...(source === 'auto-bridge' ? { autoBridge: true as const } : {}),
         });
         expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'steered' });
@@ -937,15 +937,15 @@ describe('sender-chosen steering into an active turn', () => {
     expect(h.deps.createDbMessage).not.toHaveBeenCalled();
     expect(h.deps.beginDirectTurnChangeSet).not.toHaveBeenCalled();
   });
-  it.each(['worker', 'lead'] as const)('keeps %s messages queued unless the sender asks to steer', async (source) => {
+  it.each(['worker', 'lead'] as const)('steers %s by default and preserves explicit queue intent', async source => {
     const h = setup();
-    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source }))
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source, delivery: 'queue' }))
       .toMatchObject({ ok: true, mode: 'queued' });
-    const [, queued] = vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0] ?? [];
-    expect(queued).toBeDefined();
+    expect(vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0]?.[1]).toMatchObject({ keepQueued: true });
     expect(h.steer).not.toHaveBeenCalled();
     expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...report, source }))
-      .not.toHaveProperty('steerFallbackReason');
+      .toMatchObject({ ok: true, mode: 'steered' });
+    expect(h.steer).toHaveBeenCalledOnce();
   });
   it('steers Lead messages into a worker turn when chosen', async () => {
     const h = setup();
@@ -1874,6 +1874,7 @@ describe('Orca lead/worker dispatcher', () => {
     expect(result).toEqual({
       ok: true,
       mode: 'queued',
+      steerFallbackReason: 'INPUT_BOUNDARY_BUSY',
       clientId: 'client-1',
       dispatchOutcome: {
         kind: 'session-dispatch',

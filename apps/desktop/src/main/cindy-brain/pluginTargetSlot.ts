@@ -327,7 +327,8 @@ export class PluginTargetSlot {
         }
         await validateTarget();
         const actualDelivery = await adapter.send(
-          pluginId, taskId, receipt.id, request.text, guard, validateTarget, delivery, images,
+          pluginId, taskId, receipt.id, request.text, guard, validateTarget,
+          request.delivery ?? (target.kind === 'project' || delegation ? 'queue' : 'steer'), images,
           request.context ? { context: request.context } : undefined,
         );
         authorized();

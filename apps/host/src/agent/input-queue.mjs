@@ -158,6 +158,7 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   const content = typeof item.persistedContent === 'string' ? item.persistedContent : text;
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
   const result = { clientId: item.clientId, text, persistedContent: content,
+    ...(item.keepQueued === true || handoff?.delivery === 'queue' ? { keepQueued: true } : {}),
     model, workingDir, effort, permissionMode,
     chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
     createOpts: { agentKind, model, workingDir, effort: effort || undefined,

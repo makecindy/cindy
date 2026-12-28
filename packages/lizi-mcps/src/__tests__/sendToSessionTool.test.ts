@@ -715,6 +715,7 @@ describe('send_to_session tool', () => {
     expect(sendToSession).toHaveBeenCalledWith({
       targetSessionId: UUID,
       message: '增量',
+      delivery: 'steer',
       dispatcherSessionId: 'disp-1',
       title: undefined,
     });
@@ -918,7 +919,7 @@ describe('send_to_session → 另一台电脑上的任务', () => {
       target_session_id: remoteId, message: 'hi', use_worktree: true, title: 'ignored',
     }));
     expect(s.sendToRemoteSession).toHaveBeenCalledWith({
-      deviceId: 'mbp', sessionId: 'sess-9', message: 'hi', dispatcherSessionId: 'disp-1',
+      deviceId: 'mbp', sessionId: 'sess-9', message: 'hi', dispatcherSessionId: 'disp-1', delivery: 'steer',
     });
     expect(s.sendToSession).not.toHaveBeenCalled();
     expect(sent).toEqual({
@@ -1373,7 +1374,7 @@ describe('send_to_session · sessionUrl receipt', () => {
     expect(sendToSharedTask).not.toHaveBeenCalled();
   });
 
-  it('supports delivery="steer" on existing local and remote tasks, maps receipts, and rejects create/shared targets', async () => {
+  it('supports delivery="steer" on existing local and remote tasks, maps receipts, and routes shared input via its authorized queue', async () => {
     const sendToSession = vi.fn<SendToSessionCallback>()
       .mockResolvedValueOnce({
         ok: true,
@@ -1434,13 +1435,15 @@ describe('send_to_session · sessionUrl receipt', () => {
     const createRejected = parse(await registry.call('send_to_session', { message: 'new task', delivery: 'steer' }));
     expect(createRejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
 
-    const sharedRejected = parse(await registry.call('send_to_session', {
+    sendToSharedTask.mockResolvedValueOnce({ ok: true, target_session_id: 'shared', task_link: 'shared',
+      delivery_id: 'same', delivery_state: 'pending', wake_kind: 'queued' });
+    const shared = parse(await registry.call('send_to_session', {
       target_session_id: 'cindy://session/shared?device=scoped',
       message: 'redirect shared',
       delivery: 'steer',
     }));
-    expect(sharedRejected).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
-    expect(sendToSharedTask).not.toHaveBeenCalled();
+    expect(shared).toMatchObject({ ok: true, delivery_id: 'same', wake_kind: 'queued' });
+    expect(sendToSharedTask).toHaveBeenCalledOnce();
 
     const localSteered = parse(await registry.call('send_to_session', {
       target_session_id: UUID,
