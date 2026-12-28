@@ -153,6 +153,7 @@ import { homedir } from 'node:os';
 import { stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { connect as connectTcp } from 'node:net';
 import { connect as connectTls } from 'node:tls';
@@ -5856,6 +5857,20 @@ export default async function cindyBridge(piApi: any) {
     }
     return contents === payload.contents ? payload : { ...payload, contents };
   }
+  const toolRequest = new AsyncLocalStorage<{ overflow?: Error }>();
+  let windowRecoveryAttempted = false;
+  pi.on('agent_settled', () => { windowRecoveryAttempted = false; });
+  function guardToolContinuation(context: any, options: any) {
+    if (!process.env.CINDY_PI_TURN_TOOL_POLICY || CINDY_HOSTED || localHostToolsOnly
+        || !Array.isArray(context?.messages) || context.messages.at(-1)?.role !== 'toolResult'
+        || typeof options?.onPayload !== 'function') return options;
+    return { ...options, onPayload: async (...args: any[]) => {
+      const request: { overflow?: Error } = {};
+      const payload = await toolRequest.run(request, () => options.onPayload(...args));
+      if (request.overflow) throw request.overflow;
+      return payload;
+    } };
+  }
   function fitToolRequest(payload: any, model: any) {
     const window = model?.contextWindow;
     if (!Number.isSafeInteger(window) || window <= 0) return payload;
@@ -5952,7 +5967,8 @@ export default async function cindyBridge(piApi: any) {
       const messages = project(limit);
       const remaining = window - measure(messages);
       if (remaining >= reserve) return withOutputLimit({ ...payload, [field]: messages }, remaining);
-      if (limit === 32) return null;
+      if (limit === 32) return new Error('Estimated tool request exceeds the context window before sending: '
+        + (window - remaining) + ' input tokens + ' + reserve + ' reserved, limit ' + window + '.');
     }
   }
   pi.on('before_provider_request', async (event, ctx) => {
@@ -5988,7 +6004,17 @@ export default async function cindyBridge(piApi: any) {
     next = lunaChatToolPayload(next, model);
     next = stripNulFromProviderPayload(next);
     const fitted = fitToolRequest(next, model);
-    if (fitted === null) {
+    if (fitted instanceof Error) {
+      const request = toolRequest.getStore();
+      if (request && !windowRecoveryAttempted && !ctx.signal?.aborted) {
+        let enabled = false;
+        try { enabled = pi.getSettings().compaction?.enabled !== false; } catch {}
+        if (enabled) {
+          windowRecoveryAttempted = true;
+          request.overflow = fitted;
+          return;
+        }
+      }
       try {
         ctx.ui.setStatus(${JSON.stringify(CINDY_PI_WINDOW_STATUS)}, 'overflow');
       } finally {
@@ -6115,7 +6141,7 @@ export default async function cindyBridge(piApi: any) {
     const terminal = normalizePiBalanceRejection(message.errorMessage);
     if (terminal) return { message: { ...message, errorMessage: terminal } };
   });
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery, guardToolContinuation);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis

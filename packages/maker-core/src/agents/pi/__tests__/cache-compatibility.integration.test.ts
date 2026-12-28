@@ -28,6 +28,116 @@ function responses() {
 describe.skipIf(!existsSync(binary))('Pi cache recovery over real native RPC/HTTP', () => {
   const smallPng = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAAAAAA6mKC9AAAADUlEQVR4nGNgGAXIAAABEAABoJMRpQAAAABJRU5ErkJggg==';
   const thresholdPng = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
+  it.each(['success', 'no-history', 'failed', 'still-large', 'cancelled'])('recovers a locally oversized tool continuation at most once (%s)', async mode => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-window-'));
+    const home = path.join(root, 'agent');
+    const image = path.join(root, 'image.png');
+    writeFileSync(image, Buffer.from(smallPng, 'base64'));
+    const result = 'a'.repeat(40);
+    let toolCalls = 0;
+    const received: string[] = [];
+    const server = createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      if (req.url === '/mcp') {
+        const rpc = JSON.parse(raw);
+        if (rpc.id === undefined) { res.writeHead(202).end(); return; }
+        if (rpc.method === 'tools/call') toolCalls++;
+        const value = rpc.method === 'initialize'
+          ? { protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+          : rpc.method === 'tools/list'
+            ? { tools: [{ name: 'list_machines', description: 'Fixture', inputSchema: { type: 'object', properties: {} } }] }
+            : { content: [{ type: 'text', text: result }] };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: value }));
+        return;
+      }
+      received.push(raw);
+      if (received.length === 3 && mode === 'failed') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Summary refused' } }));
+        return;
+      }
+      if (received.length === 3 && mode === 'cancelled') {
+        await handle!.abort();
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      if (received.length !== 2) { res.end(responses()); return; }
+      const item = { type: 'function_call', id: 'fc_once', call_id: 'call_once', name: 'list_machines', arguments: '{}' };
+      for (const event of [
+        { type: 'response.created', response: { id: 'resp_once', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+        { type: 'response.function_call_arguments.delta', output_index: 0, delta: item.arguments },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response: { id: 'resp_once', status: 'completed', output: [item], usage: { input_tokens: 222386, output_tokens: 5 } } },
+      ]) res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      res.end();
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address(); if (!address || typeof address === 'string') throw new Error('missing listener');
+      const agent = new PiAgent({
+        binaryPath: binary, logger,
+        auth: { getState: async () => ({ authenticated: true, identity: 'fixture', authSource: 'api-key' }),
+          triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:0' }, resolvePiAgentHome: () => path.join(root, 'agent'),
+        resolvePiNativeProviders: async () => ({ providers: [{ id: 'fixture', name: 'Fixture', api: 'openai-responses',
+          baseUrl: 'http://127.0.0.1:' + address.port + '/v1', apiKeyEnvVar: 'CINDY_PI_KEY_FIXTURE',
+          models: [{ id: 'fixture', contextWindow: 272000, maxTokens: 4096, input: ['text', 'image'] }] }],
+          env: { CINDY_PI_KEY_FIXTURE: 'fixture-key' } }),
+        preparePiExtraSpawnConfig: async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, XDG_CONFIG_HOME: path.join(root, 'xdg') },
+          mcpBridge: { token: 'fixture-token', servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:' + address.port + '/mcp' }] } }),
+      });
+      handle = await agent.startSession({ sessionId: 'window', workingDir: root, model: 'fixture',
+        providerId: 'fixture', permissionMode: 'bypassPermissions' });
+      const finish = async () => {
+        for await (const event of handle!.events()) {
+          if (event.type === 'error' || event.type === 'done') return event;
+        }
+        throw new Error('Missing terminal event');
+      };
+      await handle.send({ type: 'user', content: [
+        { type: 'text', text: '界'.repeat(mode === 'no-history' ? 136000 : 128000) }, { type: 'image', path: image }, { type: 'image', path: image },
+      ] });
+      expect(await finish()).toMatchObject({ type: 'done', data: { status: 'completed' } });
+      const recent = mode === 'no-history' ? '' : mode === 'still-large' ? '界'.repeat(136000) : 'B'.repeat(81000);
+      await handle.send({ type: 'user', content: 'List machines exactly once' + recent });
+      const terminal = await finish();
+      expect(toolCalls).toBe(1);
+      expect(received[1].match(/input_image/g)).toHaveLength(2);
+      if (mode === 'success' || mode === 'cancelled') {
+        expect(terminal).toMatchObject({ type: 'done', data: { status: mode === 'success' ? 'completed' : 'cancelled' } });
+      } else {
+        expect(terminal).toMatchObject({ type: 'error', data: { reason: 'context-overflow', isTerminal: true } });
+      }
+      if (mode === 'no-history' || mode === 'failed') {
+        expect(terminal.data).toMatchObject({ message: expect.stringContaining('limit 272000') });
+        expect(terminal.data).toMatchObject({ message: expect.stringContaining(
+          mode === 'failed' ? 'Native compaction failed' : 'Pi did not start compaction',
+        ) });
+      }
+      expect(received).toHaveLength(mode === 'success' ? 4 : mode === 'no-history' ? 2 : 3);
+      if (mode === 'success') {
+        expect(received.at(-1)).toContain(result);
+        expect(received.at(-1)).not.toContain('界'.repeat(100));
+      }
+      const dir = path.join(home, 'sessions');
+      const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.jsonl'));
+      expect(files).toHaveLength(1);
+      const entries = readFileSync(path.join(dir, files[0]), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      expect(entries.filter(e => e.type === 'compaction')).toHaveLength(mode === 'success' || mode === 'still-large' ? 1 : 0);
+      expect(entries.filter(e => e.message?.role === 'user')).toHaveLength(2);
+      expect(entries.filter(e => e.message?.role === 'toolResult')).toHaveLength(1);
+      if (mode === 'success') expect(entries.at(-1).message.content).toContainEqual(expect.objectContaining({ type: 'text', text: 'OK' }));
+    } finally {
+      await handle?.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   it.each([
     { model: 'grok-4.7', image: smallPng, omitted: true },
     { model: 'grok-4.7', image: thresholdPng, omitted: false },

@@ -4,6 +4,7 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "packages/maker-core/src/agents/pi/cindy-bridge-source.ts"
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/features/bots/BotHomeComputerSetting.tsx"
   - "apps/desktop/src/renderer/features/bots/CloudCompanionOfflineView.tsx"
@@ -189,6 +190,12 @@ verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 桌面端本机任务中，Codex 远程压缩请求超过本机 Proxy 上限时，Cindy 会尝试用摘要压缩或根据已保存的记录重建上下文。若仍未恢复，提示会列出请求大小和上限。数字前的 `>` 表示实际大小超过该值。
 
 点**继续任务**，或在原任务里发一条消息，说明还要核对哪些结果。原对话仍可查看。重建的上下文可能省略媒体和较长的工具输出。
+
+## Pi 在工具执行后提示上下文超限
+
+上下文占比可能来自上一次成功请求。工具返回后，Cindy 会重新估算下一次请求的大小。即使上次占比还没到自动压缩阈值，这次请求也可能放不下。
+
+在支持恢复的本机 Pi 任务中，如果缩短工具结果后仍然超限，且已开启自动压缩、有可压缩的历史，Pi 会尝试压缩一次，再用已有的工具结果继续。若仍无法继续，可减少图片或缩小查询范围。重试前请先核对已完成的操作，避免重复提交。
 
 ## 压缩插件引擎的上下文
 
