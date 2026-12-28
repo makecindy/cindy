@@ -418,4 +418,127 @@ describe('Agent prewarm lifecycle', () => {
     finishSecond();
     await Promise.resolve();
   });
+
+  it('reclaims a stale pre-reset start when a serialized replacement skips because the runtime is already live', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, timers } = harness({ maxWarm: 2 });
+    let lockChain = Promise.resolve();
+    const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = lockChain.then(fn, fn);
+      lockChain = next.then(() => {}, () => {});
+      return next;
+    };
+    let finishStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      finishStale = resolve;
+    });
+    start.mockImplementation((id) => withLock(async () => {
+      if (liveRuntimes.has(id)) return false;
+      if (start.mock.calls.length === 1) await staleGate;
+      liveRuntimes.add(id);
+      return true;
+    }));
+    closeIfUnused.mockImplementation((id, stillUnused) => withLock(async () => {
+      if (!stillUnused()) return;
+      liveRuntimes.delete(id);
+    }));
+
+    const stale = prewarmer.request('locked', { epoch: 1 });
+    prewarmer.reset();
+    const replacement = prewarmer.request('locked', { epoch: 2 });
+
+    finishStale();
+    await expect(stale).resolves.toBe('skipped');
+    await expect(replacement).resolves.toBe('skipped');
+    await lockChain;
+
+    expect(closeIfUnused).toHaveBeenCalledTimes(1);
+    expect(closeIfUnused.mock.calls[0]?.[0]).toBe('locked');
+    expect(liveRuntimes.has('locked')).toBe(false);
+    expect(prewarmer.warmSessionIds()).toEqual([]);
+    expect(timers.size).toBe(0);
+  });
+
+  it('reclaims a stale start if the replacement request throws, unless marked used first', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes } = harness({ maxWarm: 2 });
+    let finishStale!: (started: boolean) => void;
+    let rejectReplacement!: (error: Error) => void;
+    start
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        finishStale = (started) => {
+          if (started) liveRuntimes.add(id);
+          resolve(started);
+        };
+      }))
+      .mockImplementationOnce(() => new Promise<boolean>((_resolve, reject) => {
+        rejectReplacement = reject;
+      }));
+
+    const stale = prewarmer.request('a', {});
+    prewarmer.reset();
+    const replacement = prewarmer.request('a', {});
+
+    finishStale(true);
+    await expect(stale).resolves.toBe('skipped');
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    rejectReplacement(new Error('replacement failed'));
+    await expect(replacement).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['a']);
+
+    const { prewarmer: p2, start: start2, closeIfUnused: close2, liveRuntimes: live2 } = harness({ maxWarm: 2 });
+    let finishStale2!: (started: boolean) => void;
+    let finishReplacement2!: (started: boolean) => void;
+    start2
+      .mockImplementationOnce((id) => new Promise<boolean>((resolve) => {
+        finishStale2 = (started) => {
+          if (started) live2.add(id);
+          resolve(started);
+        };
+      }))
+      .mockImplementationOnce(() => new Promise<boolean>((resolve) => {
+        finishReplacement2 = resolve;
+      }));
+
+    const stale2 = p2.request('b', {});
+    p2.reset();
+    const replacement2 = p2.request('b', {});
+    finishStale2(true);
+    await expect(stale2).resolves.toBe('skipped');
+    p2.markUsed('b');
+    finishReplacement2(false);
+    await expect(replacement2).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(close2).not.toHaveBeenCalled();
+  });
+
+  it('forwards deferred stale reclamation across chained resets until a replacement skips or arms', async () => {
+    const { prewarmer, start, closeIfUnused, liveRuntimes, closedRuntimes } = harness({ maxWarm: 2 });
+    const resolvers: Array<(started: boolean) => void> = [];
+    start.mockImplementation((id) => new Promise<boolean>((resolve) => {
+      resolvers.push((started) => {
+        if (started) liveRuntimes.add(id);
+        resolve(started);
+      });
+    }));
+
+    const first = prewarmer.request('chained', { epoch: 1 });
+    prewarmer.reset();
+    const second = prewarmer.request('chained', { epoch: 2 });
+    resolvers[0]!(true);
+    await expect(first).resolves.toBe('skipped');
+
+    prewarmer.reset();
+    closedRuntimes.add('chained');
+    const third = prewarmer.request('chained', { epoch: 3 });
+    closedRuntimes.delete('chained');
+    resolvers[1]!(false);
+    await expect(second).resolves.toBe('skipped');
+    expect(closeIfUnused).not.toHaveBeenCalled();
+
+    resolvers[2]!(false);
+    await expect(third).resolves.toBe('skipped');
+    await Promise.resolve();
+    expect(closeIfUnused.mock.calls.map(([id]) => id)).toEqual(['chained']);
+  });
 });
