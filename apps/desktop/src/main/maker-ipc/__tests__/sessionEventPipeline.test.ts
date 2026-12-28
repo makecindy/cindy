@@ -1,3 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ScriptTarget, transpileModule } from 'typescript';
+import { createMessagePersistence, type MessagePersistencePorts } from '../../messagePersistBroadcaster.js';
+import { isSessionTurnDispatchBoundaryBusy } from '../sessionTurnActivityTracker.js';
 import { UsageLimitAutoResume, isUsageLimitWaitRowCurrent, usageLimitSavedRoute } from '../usageLimitAutoResume.js';
 import { createAutomaticContinueEligibility } from '../automaticContinueEligibility.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn.js';
@@ -188,6 +193,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   onAssistantAttemptFailure: effects.fn('onAssistantAttemptFailure'),
   onAssistantSamplingAccepted: effects.fn('onAssistantSamplingAccepted'),
   onStandaloneTextEvent: effects.fn('onStandaloneTextEvent'),
+  onEngineUserMessage: effects.fn('onEngineUserMessage'),
   onAgentTaskUpdateEvent: effects.fn('onAgentTaskUpdateEvent'),
   onThinkingEvent: effects.fn('onThinkingEvent'),
   onToolResultEvent: effects.fn('onToolResultEvent'),
@@ -324,7 +330,7 @@ function captureContextWrites() {
   return { sqlite, db, writes };
 }
 
-function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex') {
+function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKind'] = 'codex', turnStallMs = 0) {
   const log = {
     trace: vi.fn(),
     debug: vi.fn(),
@@ -356,7 +362,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
     handle,
     capabilities: {} as never,
     logger: log,
-    turnStallMs: 0,
+    turnStallMs,
   });
   const activity = new SessionTurnActivityTracker();
   const listActivity = new SessionListActivityTracker(effects.fn('list-activity'));
@@ -434,6 +440,7 @@ function harness(remoteHandle?: AgentSessionHandle, agentKind: Session['agentKin
       getActiveInputClientId: vi.fn((): string | null => null),
       getAcceptedInputProvenance: vi.fn((): { clientId: string; autoResume?: boolean; retrySourceClientId?: string } | null => null),
       getActiveInputClientIds: vi.fn((): string[] => []),
+      getPendingSteerAcceptance: vi.fn((): Promise<boolean> | undefined => undefined),
       isActiveTaskCoordination: vi.fn(() => false),
       getQueueControlSnapshot: vi.fn(() => ({ pendingQueue: [] as unknown[] })),
       onTurnEvent: vi.fn(),
@@ -5652,26 +5659,83 @@ describe('Bot adapters in the shared event pipeline', () => {
     expect(h.deps.broadcastToAllWindows).toHaveBeenLastCalledWith('maker:event', expect.objectContaining({
       event: expect.objectContaining({ agentMeta: expect.objectContaining({ botPrivateReply: true, botGroupLane: true }) }),
     }));
-    h.emit(event('done', { result: '我来补充' }));
+    const ids = ['bot-group:g1:turn:bot-a', 'human'];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(ids);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('human');
+    h.emit(event('done', { result: '我来补充' }, { sessionTurnGeneration: 7 }));
     await microtasks();
+    expect(h.deps.agentInputCoordinatorHolder.getActiveInputClientIds).toHaveBeenCalledExactlyOnceWith('task', 7);
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'task', activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'done', resultText: '我来补充',
+      sessionId: 'task', activeInputClientId: 'human', activeInputClientIds: ids, outcome: 'done', resultText: '我来补充',
     }));
     await h.dispose();
   });
 
-  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+  it('group steering snapshots the late acknowledgement before clearing the turn', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    Object.assign(h.deps, { botGroupChatServiceHolder: { settleLaneTurn } });
+    const input = h.deps.agentInputCoordinatorHolder;
+    const ack = Promise.withResolvers<boolean>();
+    input.getActiveInputClientId.mockReturnValue('group-cindy:b:1');
+    input.getActiveInputClientIds.mockReturnValue(['group-cindy:a:1']);
+    input.getPendingSteerAcceptance.mockReturnValue(ack.promise);
+    input.onTurnEvent.mockImplementation(() => { input.getPendingSteerAcceptance.mockReturnValue(undefined); });
+    h.emit(event('done', { result: 'answer' }, { sessionTurnGeneration: 7 }));
+    await microtasks();
+    expect(input.getPendingSteerAcceptance).toHaveBeenCalledExactlyOnceWith('task', 'group-cindy:b:1', 7);
+    expect(settleLaneTurn.mock.calls[0]![0].pendingSteerAcceptance).toBe(ack.promise);
+    ack.resolve(true);
+    await h.dispose();
+  });
+
+  it('leaves a group turn without a recorded input to the accepted-turn fallback', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(null);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+    h.emit(event('done', { result: 'answer' }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledOnce();
+    expect(settleLaneTurn.mock.calls[0]![0]).toMatchObject({ activeInputClientId: null, activeInputClientIds: undefined });
+    await h.dispose();
+  });
+
+  it.each([
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_tokens' }, 'max_tokens'],
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_turn_requests' }, 'max_turn_requests'],
+    [{ type: 'acp/prompt_end', status: 'cancelled', stopReason: 'cancelled' }, 'Turn ended with status: cancelled'],
+    [{ raw: { status: 'interrupted' } }, 'Turn ended with status: interrupted'],
+    [{ cancelled: true }, 'Turn ended with status: cancelled'],
+    [{ status: 'failed' }, 'Turn ended with status: failed'],
+  ] as const)('keeps the group-lane failure status for %j separate from partial output', async (data, summary) => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
-    h.emit(event('done', {
-      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
-    }));
+    h.emit(event('done', { ...data, result: 'partial' }));
     await microtasks();
-    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+    expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
-      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+      failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary }),
+    }));
+    await h.dispose();
+  });
+
+  it('keeps the failure status while group recovery is pending', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { isTerminal: true, status: 'interrupted' }));
+    await microtasks();
+    expect(settleLaneTurn).not.toHaveBeenCalled();
+    expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', expect.objectContaining({
+      outcome: 'error', resultText: '', failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ summary: 'Turn ended with status: interrupted' }),
     }));
     await h.dispose();
   });
@@ -5682,12 +5746,14 @@ describe('Bot adapters in the shared event pipeline', () => {
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     const clientId = 'bot-group:g1:turn:bot-a';
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(clientId);
+    const activeInputClientIds = ['group-task:other:1', clientId];
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(activeInputClientIds);
     h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(pending);
     h.emit(event('error', {
       isTerminal: true, willRetry: false, reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.',
     }));
     await microtasks();
-    const terminal = expect.objectContaining({ activeInputClientId: clientId, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
+    const terminal = expect.objectContaining({ activeInputClientId: clientId, activeInputClientIds, outcome: 'error', failureCode: 'QUOTA_EXCEEDED' });
     if (pending) {
       expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', terminal);
       expect(settleLaneTurn).not.toHaveBeenCalled();
@@ -6551,6 +6617,16 @@ describe('claude turn model mismatch detection', () => {
     });
   });
 
+  it('stores a user message reported by the engine without sending it as an agent event', () => {
+    const h = harness(undefined, 'acp');
+    const data = { text: 'remote question', receivedAt: 1, sourcePlugin: { pluginId: 'sample-plugin' } };
+
+    h.emit(event('user_message', data, { source: undefined }));
+
+    expect(effects.fn('onEngineUserMessage')).toHaveBeenCalledExactlyOnceWith('task', data);
+    expect(h.deps.broadcastToAllWindows).not.toHaveBeenCalled();
+  });
+
   it('forwards ACP persistedOnly input patches to observePluginEngineEvent without re-broadcasting tool_use', () => {
     const h = harness(undefined, 'acp');
     effects.fn('getSessionDbAgentKind').mockReturnValue('acp');
@@ -6907,6 +6983,208 @@ describe('auto-resume turn-ended marker hold', () => {
       expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
     } finally {
       await h.dispose();
+    }
+  });
+});
+
+describe('queued turns whose terminal arrives late', () => {
+  function compileReconcile(scope: Record<string, unknown>) {
+    const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(/\r\n?/g, '\n');
+    const start = source.indexOf('  const sealLostTerminalPersistState = ');
+    const reconcile = source.indexOf('  const reconcileSessionTurnIdle = ', start);
+    const end = source.indexOf('\n  };\n', reconcile);
+    if (start < 0 || reconcile < start || end < reconcile) throw new Error('reconcileSessionTurnIdle not found');
+    const code = transpileModule(source.slice(start, end + 6), {
+      compilerOptions: { target: ScriptTarget.ES2022 },
+    }).outputText;
+    return new Function(...Object.keys(scope), `${code}; return reconcileSessionTurnIdle;`)(
+      ...Object.values(scope),
+    ) as (task: string, reason: string) => boolean;
+  }
+
+  function message(clientId: string): AgentInputQueuedMessage {
+    return {
+      clientId, text: clientId, persistedContent: clientId,
+      model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+      createOpts: { agentKind: 'codex', model: 'fixture', workingDir: '/unused' },
+      chatMessage: { clientId, role: 'user', content: clientId, createdAt: '2026-12-27T00:00:00Z' },
+    };
+  }
+
+  async function firstTurnAwaitingTerminal(turnStallMs = 0) {
+    const events = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const providerSend = vi.fn(async () => { running = true; });
+    const h = harness({
+      id: 'native', agentKind: 'codex', model: 'fixture',
+      send: providerSend, isTurnRunning: () => running,
+      setInteractionResolver() {}, events: () => events, async close() { events.end(); },
+    } as unknown as AgentSessionHandle, 'codex', turnStallMs);
+    const id = h.session.id;
+
+    const meta = new Map<string, Record<string, unknown>>();
+    const boundaries: Array<[string, unknown]> = [];
+    const persistence = createMessagePersistence({
+      assistantSamplingSettlements: { put: vi.fn(), list: () => [], acknowledge: vi.fn() },
+      broadcastTap: { captureDataOwnerBroadcastScope: () => null, isDataOwnerBroadcastScopeCurrent: () => true },
+      commitMessageMediaRefs: vi.fn(async () => {}),
+      broadcastMessageRow: vi.fn(), broadcastMessageDeleted: vi.fn(),
+      discardPersistedAssistantMessage: vi.fn(async () => true),
+      broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
+      createDbMessage: vi.fn(async (_id: string, row: { clientId: string; agentMeta?: object | null }) => {
+        meta.set(row.clientId, { ...row.agentMeta });
+        return row;
+      }),
+      findVisibleToolUseMessageByAliases: vi.fn(async () => null),
+      patchMessageAgentMetaWithResult: vi.fn(async (_id: string, clientId: string, patch: Record<string, unknown>) => {
+        if ('turnCompleted' in patch) boundaries.push([clientId, patch.turnCompleted]);
+        meta.set(clientId, { ...meta.get(clientId), ...patch });
+        return true;
+      }),
+      updateDbMessageContent: vi.fn(async () => true),
+      materializeToolProcessMedia: vi.fn(async () => []),
+      onErrorPersisted: vi.fn(),
+    } as unknown as MessagePersistencePorts);
+    for (const name of [
+      'consumeLastAssistantPersistId', 'consumeLastTopLevelAssistantPersistId', 'flushAssistantBlock',
+      'flushOrphanToolResults', 'markAssistantTurnCompleted', 'markAssistantTurnFailed',
+      'isSuccessfulCodexDoneEventData', 'resetTurnPersistState', 'noteTurnStarted', 'drainPersistQueue',
+      'onAssistantTextEvent',
+    ] as const) effects.fn(name).mockImplementation(persistence[name] as never);
+    const noop = () => {};
+    const reconcile = vi.fn(compileReconcile({
+      ...Object.fromEntries([
+        'sealAssistantBlockForLateFinal', 'consumeLastAssistantPersistId', 'consumeLastTopLevelAssistantPersistId',
+        'flushOrphanToolResults', 'markAssistantTurnFailed', 'clearCodexPlanRowsForSession', 'resetTurnPersistState',
+      ].map(name => [name, persistence[name as keyof typeof persistence]])),
+      pendingFailedTurnAssistantPersistId: h.deps.pendingFailedTurnAssistantPersistId,
+      lookupStableSessionForTurnBoundary: () => ({ status: 'found', session: h.session }),
+      hasPendingAgentInteractionForSession: () => false,
+      log: h.deps.log,
+      sessionTurnActivityTracker: h.activity,
+      sessionListActivityTracker: h.deps.sessionListActivityTracker,
+      turnNotificationRegistry: { clearSession: noop },
+      getAgentIslandService: () => null,
+      sessionTurnLeaseTracker: { markTurnEnded: noop },
+      notifyGoalIdleAfterTurnSettled: noop, clearHeldTurnEndForAutoResume: noop,
+      markTurnEndedAfterPersistDrain: noop, noteClaudeSessionTurnState: noop,
+      settlePendingCredentialSwitch: noop, settlePendingSessionRuntimeControlHolder: null,
+      deferredCodexRestartHolder: null, gatewayCodexRestartHolder: null,
+      agentInputCoordinatorHolder: { onExternalTurnSettled: (task: string) => coordinator.onExternalTurnSettled(task) },
+      refreshRemoteCodexMcpOnTurnSettledHolder: null, attemptBotCompactRuntimeRefresh: noop,
+    }));
+
+    const sent: string[] = [];
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (_id, value, _createOpts, opts) => {
+        sent.push(String((value as { content: unknown }).content));
+        await h.session.send(value as never, { onTurnReserved: opts.onVendorTurnReserved });
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'codex', dispatched: true };
+      },
+      steerToAgent: vi.fn(async () => {}), abortSession: vi.fn(async () => {}), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+      emitProjection: vi.fn(), hasPendingInteraction: () => false,
+      isTurnRunning: task => isSessionTurnDispatchBoundaryBusy(h.activity, task, h.session),
+      isLiveTurnRunning: () => h.session.isTurnRunning(),
+      isLiveSessionPresent: () => true,
+      getAgentKind: () => 'codex', getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => h.session, getTurnGeneration: () => h.session.getTurnGeneration(),
+      getObservedCurrentTurnTerminal: () => h.session.getObservedCurrentTurnTerminal(),
+      reconcileTurnIdle: task => reconcile(task, 'authoritative-idle'),
+    });
+    const deps = {
+      ...h.dependencies,
+      redactEventForRenderer: (value: AgentEvent) => value,
+      isFencedStaleSessionTerminal: (task: string, value: AgentEvent) => coordinator.isFencedStaleTerminal(task, value),
+      agentInputCoordinatorHolder: coordinator,
+    } as unknown as SessionEventDependencies;
+    const unwire = h.session.onEvent(value => handleSessionEvent(deps, h.session, value));
+
+    coordinator.enqueue(id, message('first'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual(['first']);
+    const settle = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      await persistence.drainPersistQueue();
+    };
+    const replyAndGoIdle = async (reply: string) => {
+      events.push(event('status', { isRunning: true }));
+      events.push(event('text', { agentMessageId: reply, text: reply, isFinal: true, isFullText: true }));
+      await settle(0);
+      running = false;
+      expect(h.session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'none' });
+    };
+    await replyAndGoIdle('first-reply');
+    return {
+      sent, reconcile, settle, replyAndGoIdle,
+      projection: () => coordinator.getProjection(id),
+      boundaries: () => boundaries.map(([, completed]) => completed),
+      enqueue: async (clientId: string) => { coordinator.enqueue(id, message(clientId)); await settle(0); },
+      finish: async (sessionTurnGeneration: number) => {
+        events.push(event('done', { raw: { status: 'completed' } }, {
+          sessionInstanceId: h.session.instanceId, sessionTurnGeneration,
+        }));
+        await settle(0);
+      },
+      dispose: async () => { unwire(); coordinator.onSessionClosed(id); await h.dispose(); },
+    };
+  }
+
+  it('keeps the second reply completed and sends the third message once after it ends', async () => {
+    const t = await firstTurnAwaitingTerminal();
+    try {
+      await t.enqueue('second');
+      await t.finish(1);
+      await t.enqueue('third');
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.replyAndGoIdle('second-reply');
+      await t.settle(4_000);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.finish(2);
+      await t.settle(10_000);
+      expect(t.boundaries()).toEqual([true, true]);
+      expect(t.sent).toEqual(['first', 'second', 'third']);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it('ends a second turn whose terminal never arrives through the session stall limit', async () => {
+    const t = await firstTurnAwaitingTerminal(45 * 60_000);
+    try {
+      await t.enqueue('second');
+      await t.finish(1);
+      await t.enqueue('third');
+      await t.replyAndGoIdle('second-reply');
+      await t.settle(44 * 60_000);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      expect(t.sent).toEqual(['first', 'second']);
+      await t.settle(3 * 60_000);
+      expect(t.projection()).toMatchObject({
+        error: expect.stringContaining('no activity at all for 45 minutes'),
+        recovery: { kind: 'active-turn' },
+      });
+      expect(t.sent).toEqual(['first', 'second']);
+      expect(t.boundaries()).toEqual([true, false]);
+    } finally {
+      await t.dispose();
+    }
+  });
+
+  it('still reconciles the first turn after the existing wait when its terminal never arrives', async () => {
+    const t = await firstTurnAwaitingTerminal();
+    try {
+      await t.enqueue('second');
+      await t.settle(2_750);
+      expect(t.reconcile).not.toHaveBeenCalled();
+      await t.settle(500);
+      expect(t.reconcile).toHaveBeenCalledOnce();
+      expect(t.boundaries()).toEqual([false]);
+      expect(t.sent).toEqual(['first', 'second']);
+    } finally {
+      await t.dispose();
     }
   });
 });

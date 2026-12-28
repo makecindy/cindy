@@ -45,6 +45,8 @@ export {
   AcpRequiredMcpUnavailableError,
   AcpResumeUnavailableError,
   AcpSession,
+  AcpSpeedUnavailableError,
+  acpStartCapabilitiesOf,
   openAcpSession,
   type AcpBriefingResult,
   type AcpBriefingWithFootprint,

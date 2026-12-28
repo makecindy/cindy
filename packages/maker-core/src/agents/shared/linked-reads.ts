@@ -75,6 +75,10 @@ function createLocator(): Locator {
   };
 }
 
+export function locateOnHost(target: string): string {
+  return createLocator().locate(target) ?? target;
+}
+
 function pathInside(root: string, target: string, paths: PathApi): string | null {
   const relative = paths.relative(root, target);
   return relative === '..' || relative.startsWith(`..${paths.sep}`) || paths.isAbsolute(relative) ? null : relative;

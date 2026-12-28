@@ -1,6 +1,6 @@
 import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
+  runSetupSkillWrite, setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupScannedSkills, setupSkillScanOptions,
   setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
 import { createSetupApplyFence } from './setupApplyWriterCore.js';
@@ -738,7 +738,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         return { absolutePath: result.absolutePath };
       },
       setSkillEnabled: options.hostClient
-        ? async (absolutePath, enabled, writer) => {
+        ? (absolutePath, enabled, scope) => runSetupSkillWrite(scope, async writer => {
             if (!options.setHostSkillEnabled) {
               throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
             }
@@ -749,7 +749,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
             }
             await options.setHostSkillEnabled(absolutePath, enabled);
             await writer?.check();
-          }
+          })
         : setSkillEnabled,
       findSkill: setupSkillLookup(scanSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,

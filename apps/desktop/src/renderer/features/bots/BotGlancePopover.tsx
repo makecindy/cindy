@@ -45,6 +45,7 @@ import type { BotChatIdentity } from './BotSessionContentHeader';
 import { useBotDelegationRecords } from './botDelegationHistory';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
 import { useBotProfiles, useBotUnreadCounts } from './botStore';
+import { withTopicUnreadCounts } from './botTopicUnread';
 import { cloudRemoteBots, withoutCloudCompanions, withoutShadowedBots } from './companionCloudPresentation';
 import { useCompanionCloud } from './companionCloudStore';
 import { cindyDeviceKey, cindyDeviceOptions, isCindyDeviceBot, taskCreatorFilterKey } from './cindyDeviceRoster';
@@ -266,7 +267,7 @@ function useCindyComputerRows(bot: BotChatIdentity, enabled: boolean): ComputerR
   const devices = useDeviceLinkDeviceList();
   const unread = useBotUnreadCounts();
   if (!enabled) return null;
-  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], unread, t('bots.cloud.thisComputer'));
+  const options = cindyDeviceOptions(bots, remoteBots, devices ?? [], withTopicUnreadCounts(bots, unread), t('bots.cloud.thisComputer'));
   const currentKey = cindyDeviceKey(bot);
   if (options.length < 2 || !options.some((option) => option.key === currentKey)) return null;
   return options.map((option) => ({

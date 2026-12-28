@@ -27,7 +27,6 @@ import {
   type InvokeResultPayload,
 } from "@cindy/device-link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createMediaReadWindow } from "./peerReadWindow";
 import { createPeerFileCache } from './peerFileCache';
 import { peerDownloadResumes } from './peerFileResume';
 import { adoptDownloadPrefix } from './videoRangeCache';
@@ -290,29 +289,26 @@ export function PeerFileTransport() {
       void (async () => {
         const target = sinks.current.get(sink);
         const largeFile = target?.largeFile && !target.originalImage;
-        let window: ReturnType<typeof createMediaReadWindow> | undefined;
         let transfer: ReturnType<typeof createFileStreamReadWindow> | undefined;
-        const queue: Array<{ offset: number; bytes: number; data: Promise<string>; window: typeof window; started: number }> = [];
+        const queue: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
         let next = 0, queuedEnd = false;
         const fill = () => {
           const observedPath = peerStreamPath(stream.device);
           stream.path = observedPath;
-          if ((target?.originalImage || largeFile) && window?.path !== observedPath)
-            window = createMediaReadWindow(observedPath, largeFile);
           if (!transfer || transfer.path !== observedPath)
             transfer = createFileStreamReadWindow(observedPath, peerStreamRtt(stream.device));
           const active = transfer;
-          const limit = observedPath === "direct" ? active.limit : window?.limit ?? active.limit;
+          const { limit } = active;
           const pipelineEof = largeFile && observedPath === "relay";
           while (!queuedEnd && !done && (queue.length < limit || (pipelineEof && next === size && queue.length === limit))) {
             const bytes = Math.min(active.bytes, size - next);
             const started = performance.now();
             const data = read(next, Math.max(1, bytes)).then(result => {
-              active.observe(bytes, performance.now() - started);
+              active.observe(bytes, performance.now() - started, limit);
               return result;
             });
             data.catch(() => undefined);
-            queue.push({ offset: next, bytes, data, window, started });
+            queue.push({ offset: next, bytes, data });
             next += bytes;
             if (bytes === 0) queuedEnd = true;
           }
@@ -325,7 +321,6 @@ export function PeerFileTransport() {
           if (block.bytes === 0) { if (base64 !== "") throw new Error("FILE_PEER_BLOCK"); break; }
           if (!writeSink(sink, block.offset, base64) || sinks.current.get(sink)?.offset !== block.offset + block.bytes)
             throw new Error("FILE_PEER_BLOCK");
-          if (block.bytes === FILE_PEER_WRITE_BATCH_BYTES) block.window?.observe(performance.now() - block.started);
           fill();
         }
         if (done) return;

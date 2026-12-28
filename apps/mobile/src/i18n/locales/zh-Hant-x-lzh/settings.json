@@ -95,6 +95,11 @@
       "followAppHint": "入此同伴時，全應用易為此桌布；今從應用桌布：{{name}}。",
       "companionHint": "入此同伴時，全應用易為此桌布；擇「從應用」即可復舊。"
     },
+    "workerReports": {
+      "title": "Worker 所報",
+      "preview": "預覽",
+      "oneLine": "僅一行"
+    },
     "userBubble": {
       "title": "君訊氣泡之色",
       "presets": "色",

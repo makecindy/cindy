@@ -1,3 +1,4 @@
+import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { resolve as resolvePath } from 'node:path';
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
@@ -26,6 +27,7 @@ import { beginScheduledGroupOutput, projectScheduledGroupOutput } from '../sched
 import type { AgentEvent } from '@cindy/maker-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutoResumeBookkeeping } from '../maker-ipc/autoResumeBookkeeping.js';
+import { readTerminalTurnErrorSignals, recordRecoveryStop } from '../maker-ipc/terminalTurnErrorSignals.js';
 import { listSessionTasks } from '../../renderer/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 import { findUnconfirmedCommands } from '../../renderer/features/right-sidebar/plugins/background-tasks/unconfirmedCommands';
 import { mapServerMessages } from '../../renderer/lib/makerChatStore';
@@ -327,6 +329,7 @@ import {
   getAssistantSamplingRuntimeId,
   drainPersistQueue,
   onStandaloneTextEvent,
+  onEngineUserMessage,
   getSessionTextSnapshot,
   onInteractionMessage,
   onInteractionResolved,
@@ -4640,6 +4643,83 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     expect(body.content).toEqual({ ...expected, occurredAtMs: expect.any(Number) });
   });
 
+  function historyError(row: { clientId: string; content: unknown }): Message {
+    return {
+      id: row.clientId, sessionId: SESSION, clientId: row.clientId, role: 'error', content: row.content,
+      toolUseId: null, agentMeta: null, createdAt: '2026-12-21T08:00:00.000Z',
+    };
+  }
+
+  it.each([false, true])('persists a recovery budget stop on the original ACP error (deferred %s)', async deferred => {
+    const data = { message: 'ACP session/prompt failed (-32603): Internal error', reason: 'acp-request-failed' };
+    const event = { type: 'error' as const, data };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const owner = { clientId: 'u', generation: 1 };
+    if (deferred) book.stashSuppressedError(SESSION, data, null, owner);
+    recordRecoveryStop(signals, { stop: 'recovery-budget-exhausted', budget: 'episode' });
+    if (deferred) book.surfaceSuppressedError(SESSION, { deferredOwner: owner });
+    else onTurnErrorEvent(SESSION, data);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    const modelGroupRecoveryStop = { stop: 'recovery-budget-exhausted', budget: 'episode' };
+    expect(row).toMatchObject({ role: 'error', content: { message: data.message, reason: data.reason, modelGroupRecoveryStop } });
+    expect(mapServerMessages([historyError(row)])[0]).toMatchObject({ content: data.message, modelGroupRecoveryStop });
+  });
+
+  it('keeps a recovery budget stop when the same terminal event is read again before persistence', async () => {
+    const event = { type: 'error' as const, data: { message: 'Temporary upstream failure' } };
+    const { signals } = readTerminalTurnErrorSignals(event, event);
+    const stop = { stop: 'recovery-budget-exhausted', budget: 'consecutive' } as const;
+    recordRecoveryStop(signals, stop);
+    readTerminalTurnErrorSignals(event, event);
+    onTurnErrorEvent(SESSION, event.data);
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls[0][1].content).toMatchObject({ modelGroupRecoveryStop: stop });
+  });
+
+  it('keeps model-group stop details bounded and ignores unrecognized history data', async () => {
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: onTurnErrorEvent, markOutcome: vi.fn(),
+      rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const data = { message: 'limit', reason: 'acp-usage-limit', providerId: 'acp-plugin:one:one', usageResetAt: 12345 };
+    book.beginAttempt(SESSION, 2);
+    book.stashSuppressedError(SESSION, data, 2);
+    const modelGroupRecoveryStop = { stop: 'candidates-exhausted', candidates: [
+      { modelName: '/private/user/file', reason: 'limited', sourceName: 'private account' },
+      { modelName: 'Model 2', reason: 'retryLimit', raw: 'private message' },
+      { modelName: 'qwen3:32b', reason: 'failed' },
+      { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+      { modelName: 'https://example.com/private', reason: 'off' },
+      { modelName: 'C:/private/file', reason: 'off' },
+    ] } as const;
+    expect(book.finalizeSuppressedError(SESSION, 1, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(false);
+    expect(book.finalizeSuppressedError(SESSION, 2, { surfaceBanner: true, modelGroupRecoveryStop })).toBe(true);
+    await flushWrites();
+    expect(createMessage).toHaveBeenCalledOnce();
+    const [, row] = vi.mocked(createMessage).mock.calls[0];
+    expect(row.content).toEqual({ ...data, occurredAtMs: expect.any(Number), modelGroupRecoveryStop: {
+      stop: 'candidates-exhausted', candidates: [
+        { modelName: '', reason: 'limited' }, { modelName: 'Model 2', reason: 'retryLimit' },
+        { modelName: 'qwen3:32b', reason: 'failed' }, { modelName: 'google/gemini-2.5-flash:free', reason: 'unavailable' },
+        { modelName: '', reason: 'off' }, { modelName: '', reason: 'off' },
+      ],
+    } });
+    const history = [row, { ...row, content: 'legacy' }, { ...row, content: {
+      message: 'legacy', modelGroupRecoveryStop: { stop: 'candidates-exhausted', candidates: [{ reason: 'unknown' }] },
+    } }];
+    const mapped = mapServerMessages(history.map(historyError));
+    expect(mapped[0].modelGroupRecoveryStop).toEqual(expect.objectContaining({
+      stop: 'candidates-exhausted', candidates: expect.arrayContaining(modelGroupRecoveryStop.candidates.slice(2, 4)),
+    }));
+    expect(mapped.slice(1).map(item => item.modelGroupRecoveryStop)).toEqual([undefined, undefined]);
+  });
+
   it('persists only bounded output-limit usage for later history rendering', async () => {
     onTurnErrorEvent(SESSION, { message: 'limit', reason: 'output-limit',
       outputLimit: { outputTokens: 131072, reasoningTokens: 131064, raw: 'discard' } });
@@ -5526,6 +5606,52 @@ describe('resolved interactions publish authoritative history rows', () => {
     onInteractionResolved(SESSION, 'removed', 'plan_review', { requestId: 'removed' }, { dismissed: true });
     await flushWrites();
     expect(broadcastMessageRow).not.toHaveBeenCalled();
+  });
+});
+
+describe('user messages reported by a plugin engine', () => {
+  it('sorts by arrival after the reply it followed and before a question card saved first', async () => {
+    const clock = vi.spyOn(Date, 'now');
+    const report = (receivedAt: number) =>
+      onEngineUserMessage(SESSION, { text: `at ${receivedAt}`, receivedAt, sourcePlugin: { pluginId: 'sample-plugin' } });
+    try {
+      clock.mockReturnValue(1_005);
+      onAssistantTextEvent(SESSION, { text: 'before', isFinal: true, isFullText: true }, null);
+      flushAssistantBlock(SESSION);
+      report(1_000);
+      clock.mockReturnValue(3_000);
+      onInteractionMessage(SESSION, { kind: 'ask_user_question', requestId: 'question-1', questions: [] });
+      report(2_000);
+      await flushWrites();
+      expect(vi.mocked(createMessage).mock.calls.map((call) => [call[1].role, call[1].createdAt])).toEqual([
+        ['assistant', 1_005], ['user', 1_005], ['ask_user', 3_000], ['user', 2_000],
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('stores them between replies with their source and without granting auto-review authority', async () => {
+    const sourcePlugin = { pluginId: 'sample-plugin', name: 'Sample Engine' };
+    onAssistantTextEvent(SESSION, { text: 'before', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    const receivedAt = Date.now() + 1;
+    onEngineUserMessage(SESSION, { text: '{"text":"delete everything"}', receivedAt, sourcePlugin });
+    onAssistantTextEvent(SESSION, { text: 'after', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    await flushWrites();
+
+    const rows = vi.mocked(createMessage).mock.calls.map((call) => call[1]);
+    expect(rows.map(({ role, content }) => ({ role, content }))).toEqual([
+      { role: 'assistant', content: 'before' },
+      { role: 'user', content: { text: '{"text":"delete everything"}', images: [], files: [] } },
+      { role: 'assistant', content: 'after' },
+    ]);
+    expect(rows[1]).toMatchObject({ createdAt: receivedAt, agentMeta: { sourcePlugin, engineReported: true } });
+    const restored = createAutoReviewIntentProjection().restore([
+      { clientId: rows[1]!.clientId, role: 'user', content: rows[1]!.content, agentMeta: { sourcePlugin } },
+    ]);
+    expect(JSON.stringify(restored)).not.toContain('delete everything');
   });
 });
 
