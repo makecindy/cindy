@@ -24,6 +24,7 @@ import { captureClientWritablePick, recordClientWritablePick } from '../../../de
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { getForSession, type CreateWorktreeOptions } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import type { HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
 import { createHostTaskCreate, reclaimUnfinishedWindowTasks } from '../agent/taskCreateCore.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
@@ -284,7 +285,7 @@ test('a plugin engine task is created inside its own new worktree and its page s
   assert.notEqual(row.workingDir, f.repo);
   assert.equal(fs.readFileSync(path.join(String(row.workingDir), 'tracked.txt'), 'utf8').trim(), 'fixture');
   const kept = f.residue(id);
-  assert.deepEqual([kept.rows, kept.trees, kept.registered?.path], [1, 1, row.workingDir]);
+  assert.deepEqual([kept.rows, kept.trees, normalizeWorkingDirForStorage(kept.registered?.path)], [1, 1, row.workingDir]);
   await context.waitFor(() => assert.ok(progress.length > 0), { timeout: 5_000 });
   assert.ok(progress.every(event => event.sessionId === id && event.document === page.id));
   await assert.rejects(page.create({ ...body, writableDirs: [] }), { code: 'PRECONDITION_FAILED' });
@@ -403,6 +404,6 @@ for (const change of ['the desktop takes the profile', 'the account changes'] as
     f.hooks.created = undefined;
     const row = await (await f.connect()).window().create(body);
     assert.equal(row.id, id);
-    assert.equal(f.residue(id).registered?.path, row.workingDir);
+    assert.equal(normalizeWorkingDirForStorage(f.residue(id).registered?.path), row.workingDir);
   });
 }
