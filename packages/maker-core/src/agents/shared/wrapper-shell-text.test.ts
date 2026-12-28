@@ -209,4 +209,34 @@ describe('远程执行端的危险删除检查', () => {
   it('无法区分两种 parallel 时按更严的一种判断', () => {
     expect(find("parallel echo -- 'example ; rm -rf ~'")).toBe('home-dir');
   });
+
+  describe('展开后的检查量', () => {
+    const words = (count: number, word: (index: number) => string) =>
+      Array.from({ length: count }, (_, index) => word(index)).join(' ');
+
+    it.each([
+      ['命令很长且输入很多', `parallel printf ${'a'.repeat(4096)} ::: ${words(1024, () => 'x')}`],
+      ['占位符很多且输入很长', `parallel echo ${words(700, () => '{}')} ::: ${'b'.repeat(4000)}`],
+      ['自定义占位符很多', `parallel -I% echo ${words(700, () => '%')} ::: ${'b'.repeat(4000)}`],
+      [
+        '分散在多条命令里',
+        words(40, () => `parallel printf ${'a'.repeat(1000)} ::: ${words(200, () => 'x')} ;`),
+      ],
+    ])('超过上限时从严处理:%s', (_name, command) => {
+      expect(find(command)).toBe('review-limit');
+    });
+
+    it('常见的大批量输入不受影响', () => {
+      const files = words(2000, (index) => `build/file-${index}.txt`);
+      expect(find(`parallel gzip -9 {} ::: ${files}`)).toBeNull();
+      expect(find(`parallel 'rm -rf {} ; ls' ::: ${files}`)).toBeNull();
+      expect(find(`parallel 'rm -rf {} ; ls' ::: ${files} ~`)).toBe('home-dir');
+      expect(find(`parallel echo ::: ${files} 'example ; rm -rf ~'`)).toBeNull();
+    });
+
+    it('没有展开的长命令不受影响', () => {
+      expect(find(`echo ${'a'.repeat(1_200_000)}`)).toBeNull();
+      expect(find(`sh -c 'echo ${'a'.repeat(1_200_000)}'`)).toBeNull();
+    });
+  });
 });

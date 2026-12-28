@@ -5513,6 +5513,7 @@ export type CatastrophicDeleteReason =
   | 'workspace-ancestor'
   | 'system-path'
   | 'users-root'
+  | 'review-limit'
   | 'home-dir'
   | 'home-critical-subdir';
 
@@ -6110,7 +6111,8 @@ function parallelShellTexts(
   tokens: string[],
   { command: operands, replaceStr = '{}' }: ReturnType<typeof parseXargsInvocation>,
   settingsInherited: boolean,
-): string[] {
+  budget: ExpansionBudget,
+): string[] | null {
   const options = tokens.slice(1, tokens.length - operands.length);
   const found = operands.findIndex((token) => PARALLEL_INPUT_SEPARATOR.test(token));
   const commandEnd = found < 0 ? operands.length : found;
@@ -6124,13 +6126,36 @@ function parallelShellTexts(
     return [operands.join(' '), ...combined, ...inputs];
   }
   if (found < 0 || operands[found] === '--') return [operands.join(' ')];
-  return [command, ...inputs.map((input) => {
-    const quoted = shellQuoteArgvForReview([input]);
-    const filled = replaceStr === '{}'
-      ? command.replace(new RegExp(PARALLEL_REPLACEMENT, 'g'), () => quoted)
-      : command.split(replaceStr).join(quoted);
-    return filled === command ? `${command} ${quoted}` : filled;
-  })];
+  const pieces = command.split(replaceStr === '{}' ? PARALLEL_REPLACEMENT : replaceStr);
+  if (pieces.length === 1) pieces.splice(0, 1, `${command} `, '');
+  const quoted = inputs.map((input) => shellQuoteArgvForReview([input]));
+  const expandedLength = quoted.reduce(
+    (total, input) => total + command.length + input.length * (pieces.length - 1), command.length);
+  if (expandedLength > budget.remaining) return null;
+  return [command, ...quoted.map((input) => pieces.join(input))];
+}
+
+type ExpansionBudget = { remaining: number };
+
+const MIN_EXPANSION_BUDGET = 1_000_000;
+const EXPANSION_BUDGET_PER_CHARACTER = 64;
+
+const REVIEW_LIMIT_REACHED: CatastrophicDeleteMatch = { target: '…', resolvedPath: '…', reason: 'review-limit' };
+
+function scanShellTexts(
+  payloads: readonly WrapperShellText[],
+  workspaceRoots: readonly string[],
+  opts: Parameters<typeof scanCatastrophicDeleteReading>[2],
+  depth: number,
+): CatastrophicDeleteMatch | null {
+  for (const { text, cwd, cwdUnknown } of payloads) {
+    opts.budget.remaining -= text.length;
+    if (opts.budget.remaining < 0) return REVIEW_LIMIT_REACHED;
+    const hit = scanCatastrophicDeleteCommand(
+      text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function pipelineProducedTargets(
@@ -6383,7 +6408,14 @@ function subshellBoundaryCounts(segment: string): { opens: number; closes: numbe
 function scanCatastrophicDeleteReading(
   command: string,
   workspaceRoots: readonly string[],
-  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
+  opts: {
+    cwd?: string;
+    cwdUnknown?: boolean;
+    platform: NodeJS.Platform;
+    homeDir: string;
+    shellKind: CatastrophicDeleteShell;
+    budget: ExpansionBudget;
+  },
   depth: number,
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
@@ -6489,14 +6521,12 @@ function scanCatastrophicDeleteReading(
       };
       const nestedPayloads = shellPayloads(nestedUnwrapped);
       if (bin === 'parallel') {
-        nestedPayloads.push(...parallelShellTexts(tokens, parsed, /\bPARALLEL=/.test(command))
-          .map((text) => ({ ...segmentOpts, text })));
+        const texts = parallelShellTexts(tokens, parsed, /\bPARALLEL=/.test(command), opts.budget);
+        if (texts === null) return REVIEW_LIMIT_REACHED;
+        nestedPayloads.push(...texts.map((text) => ({ ...segmentOpts, text })));
       }
-      for (const { text, cwd, cwdUnknown } of nestedPayloads) {
-        const hit = scanCatastrophicDeleteCommand(
-          text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth + 1);
-        if (hit) return hit;
-      }
+      const nestedHit = scanShellTexts(nestedPayloads, workspaceRoots, opts, depth + 1);
+      if (nestedHit) return nestedHit;
       const nestedDelete = recursiveDeleteInvocation(nestedUnwrapped.tokens);
       if (nestedDelete.recursive) {
         const placeholder = parsed.replaceStr;
@@ -6531,11 +6561,8 @@ function scanCatastrophicDeleteReading(
       }
     }
     const textRunners = stripped === rawUnwrapped.tokens ? [unwrapped] : [rawUnwrapped, unwrapped];
-    for (const { text, cwd, cwdUnknown } of textRunners.flatMap(shellPayloads)) {
-      const hit = scanCatastrophicDeleteCommand(
-        text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth + 1);
-      if (hit) return hit;
-    }
+    const textHit = scanShellTexts(textRunners.flatMap(shellPayloads), workspaceRoots, opts, depth + 1);
+    if (textHit) return textHit;
     const cmdPayload = cmdCommandPayload(tokens);
     if (cmdPayload) {
       const hit = scanCatastrophicDeleteCommand(cmdPayload, workspaceRoots, { ...segmentOpts, shellKind: 'cmd' }, depth + 1);
@@ -6646,5 +6673,6 @@ export function findCatastrophicDeleteTarget(
     platform,
     homeDir,
     shellKind: opts.shell ?? 'posix',
+    budget: { remaining: Math.max(MIN_EXPANSION_BUDGET, command.length * EXPANSION_BUDGET_PER_CHARACTER) },
   }, 0);
 }
