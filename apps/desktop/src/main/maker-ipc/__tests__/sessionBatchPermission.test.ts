@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Maker } from '@cindy/maker-core';
+import { Session, type AgentSessionHandle, type Maker } from '@cindy/maker-core';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import type { DbClient } from '../../localDb/client/DbClient';
 import { tx } from '../../localDb/worker/opHandlers/tx';
@@ -48,12 +48,12 @@ describe('idle-only batch permission commit', () => {
     db.close();
   });
 
-  function fixture() {
-    const busy = vi.fn(() => false);
+  function fixture(session?: Session) {
+    const busy = vi.fn(() => session?.isTurnRunning() ?? false);
     const leased = vi.fn(async () => false);
     const guard = batchPermissionGuard('task', expected, { owner: () => expected, busy, leased });
     const setPermissionMode = vi.fn(async (_mode: string, check?: () => void) => { check?.(); });
-    const live = { permissionModeState: { mode: 'ask' }, setPermissionMode };
+    const live = session ?? { permissionModeState: { mode: 'ask' }, setPermissionMode };
     const patched = vi.fn();
     const commit = () => commitSessionPermissionModeWith({
       maker: { getSession: () => live } as unknown as Pick<Maker, 'getSession'>,
@@ -67,6 +67,51 @@ describe('idle-only batch permission commit', () => {
     const stored = () => db.prepare('SELECT permission_mode FROM sessions').pluck().get();
     return { commit, stored, setPermissionMode, patched, busy, leased, guard };
   }
+
+  it.each(['idle', 'turn started', 'another write'] as const)('checks a loaded session at the permission write boundary (%s)', async state => {
+    let running = false;
+    const write = vi.fn(async () => { expect(session.isTurnRunning()).toBe(true); });
+    const session = new Session({
+      id: 'task', workDir: process.cwd(), agentKind: 'codex', permissionMode: 'ask',
+      capabilities: {
+        permissionModes: [{ id: 'ask' }, { id: 'bypassPermissions' }],
+        setPermissionModeMidSession: { supported: true },
+      } as never,
+      handle: {
+        agentKind: 'codex', isTurnRunning: () => running, setPermissionMode: write,
+        setInteractionResolver() {}, async close() {}, async abort() {}, async *events() {},
+      } as unknown as AgentSessionHandle,
+      logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } },
+      turnStallMs: 0,
+    });
+    const task = fixture(session);
+    try {
+      if (state !== 'idle') {
+        let queued: Promise<void> | undefined;
+        const setMode = session.setPermissionMode.bind(session);
+        vi.spyOn(session, 'setPermissionMode').mockImplementationOnce((mode, check) => {
+          const pending = setMode(mode, check);
+          if (state === 'turn started') running = true;
+          else queued = setMode('ask');
+          return pending;
+        });
+        await expect(task.commit()).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+        await queued;
+        expect(write).not.toHaveBeenCalledWith('bypassPermissions');
+        expect(write).toHaveBeenCalledTimes(state === 'another write' ? 1 : 0);
+        expect(task.stored()).toBe('ask');
+        running = false;
+      } else {
+        await expect(task.commit()).resolves.toBe(true);
+        expect(write).toHaveBeenCalledWith('bypassPermissions');
+        expect(task.stored()).toBe('bypassPermissions');
+      }
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.permissionModeState.mode).toBe(task.stored());
+    } finally {
+      await session.close();
+    }
+  });
 
   it('requires a complete snapshot and a supported mode in the local request', () => {
     expect(parseBatchPermissionRequest('task', { mode: 'auto', expected })).toEqual({ id: 'task', mode: 'auto', expected });
