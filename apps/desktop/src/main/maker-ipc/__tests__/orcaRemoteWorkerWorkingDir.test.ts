@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createOrcaRemoteWorkerSessionOpener } from '../orcaRemoteWorkerHost.js';
+import { createOrcaRemoteWorkerSessionOpener, validateOrcaRemoteWorkerWorkingDir } from '../orcaRemoteWorkerHost.js';
 import { validateHandoffWorkingDir } from '../handoffWorkingDir.js';
 
 const roots: string[] = [];
@@ -91,5 +91,43 @@ describe.skipIf(process.platform === 'win32')('remote Worker directory on the ex
       });
     }
     expect(readdirSync(fixture.root).sort()).toEqual([...names].sort());
+  });
+});
+
+function createSymlinkFixture() {
+  const root = mkdtempSync(path.join(tmpdir(), 'cindy-orca-working-dir-link-'));
+  roots.push(root);
+  const work = path.join(root, 'work');
+  const other = path.join(root, 'other');
+  mkdirSync(work);
+  mkdirSync(path.join(other, 'subdir'), { recursive: true });
+  symlinkSync(path.join(other, 'subdir'), path.join(work, 'link'), 'dir');
+  return {
+    work,
+    other,
+    raw: `${work}${path.sep}link${path.sep}..${path.sep}Project `,
+  };
+}
+
+// symlink-platform-skip: Windows needs separate privilege for symlinks and does not resolve POSIX symlink-plus-parent paths.
+describe.skipIf(process.platform === 'win32')('remote Worker directory through symlink and ..', () => {
+  it('validates the directory reached through the symlink and .. that was probed', async () => {
+    const fixture = createSymlinkFixture();
+    mkdirSync(path.join(fixture.other, 'Project '));
+    writeFileSync(path.join(fixture.work, 'Project '), 'file');
+    await expect(validateOrcaRemoteWorkerWorkingDir(fixture.raw)).resolves.toEqual({
+      ok: true,
+      dir: realpathSync(path.join(fixture.other, 'Project ')),
+    });
+  });
+
+  it('validates the stripped fallback path through the symlink and ..', async () => {
+    const fixture = createSymlinkFixture();
+    mkdirSync(path.join(fixture.other, 'Project'));
+    writeFileSync(path.join(fixture.work, 'Project'), 'file');
+    await expect(validateOrcaRemoteWorkerWorkingDir(fixture.raw)).resolves.toEqual({
+      ok: true,
+      dir: realpathSync(path.join(fixture.other, 'Project')),
+    });
   });
 });

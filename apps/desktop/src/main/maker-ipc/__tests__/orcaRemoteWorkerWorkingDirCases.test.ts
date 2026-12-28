@@ -216,4 +216,91 @@ describe('remote Worker trailing-space directory selection', () => {
     expect(statMock).toHaveBeenCalledTimes(1);
     expect(realpathMock).toHaveBeenCalledWith(spaced);
   });
+
+  it('validates the same trailing-space path it probes when a symlink plus .. canonicalizes elsewhere', async () => {
+    const raw = '/work/link/../Project ';
+    const canonical = '/other/Project ';
+    const resolved = path.resolve(raw);
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw || target === canonical) return { isDirectory: () => true };
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === raw) return canonical;
+      if (target === resolved) return resolved;
+      throw fsError('ENOENT');
+    });
+    await expect(validateOrcaRemoteWorkerWorkingDir(raw)).resolves.toEqual({
+      ok: true,
+      dir: canonical,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, canonical]);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(raw);
+  });
+
+  it('refuses when the canonical target of a trailing-space path is not a directory and reports the checked target', async () => {
+    const raw = '/work/link/../Project ';
+    const canonical = '/other/Project ';
+    const resolved = path.resolve(raw);
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw) return { isDirectory: () => true };
+      if (target === canonical || target === resolved) return { isDirectory: () => false };
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === raw) return canonical;
+      if (target === resolved) return resolved;
+      throw fsError('ENOENT');
+    });
+    await expect(validateOrcaRemoteWorkerWorkingDir(raw)).resolves.toEqual({
+      ok: false,
+      message: `working_dir 不存在或不可访问:${canonical}`,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, canonical]);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(raw);
+  });
+
+  it('refuses a missing canonical target of a trailing-space path and reports the checked target', async () => {
+    const raw = '/work/link/../Project ';
+    const canonical = '/other/Missing ';
+    const resolved = path.resolve(raw);
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw) return { isDirectory: () => true };
+      if (target === canonical || target === resolved) throw fsError('ENOENT');
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === raw) return canonical;
+      if (target === resolved) return resolved;
+      throw fsError('ENOENT');
+    });
+    await expect(validateOrcaRemoteWorkerWorkingDir(raw)).resolves.toEqual({
+      ok: false,
+      message: `working_dir 不存在或不可访问:${canonical}`,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, canonical]);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(raw);
+  });
+
+  it('direct Host validation canonicalizes the stripped fallback path the same way it probes it', async () => {
+    const raw = '/work/link/../Project ';
+    const stripped = '/work/link/../Project';
+    const canonical = '/other/Project';
+    const resolved = path.resolve(stripped);
+    statMock.mockImplementation(async (target: string) => {
+      if (target === stripped || target === canonical) return { isDirectory: () => true };
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === stripped) return canonical;
+      if (target === resolved) return resolved;
+      throw fsError('ENOENT');
+    });
+    await expect(validateOrcaRemoteWorkerWorkingDir(raw)).resolves.toEqual({
+      ok: true,
+      dir: canonical,
+    });
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, stripped, canonical]);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(stripped);
+  });
 });

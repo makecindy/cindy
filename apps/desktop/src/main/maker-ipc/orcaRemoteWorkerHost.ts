@@ -53,10 +53,14 @@ import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js
 
 const log = createLogger('orca-remote-worker');
 
-function trailingSpaceWorkingDirError(dir: string, reason?: RemoteWorkingDirRejectionReason) {
+function trailingSpaceWorkingDirError(
+  dir: string,
+  reason?: RemoteWorkingDirRejectionReason,
+  displayDir = path.resolve(dir),
+) {
   return reason === 'timeout'
     ? remoteWorkingDirRejectionToIpcError(reason)
-    : { code: 'INVALID_PARAMS' as const, message: `working_dir 不存在或不可访问:${path.resolve(dir)}` };
+    : { code: 'INVALID_PARAMS' as const, message: `working_dir 不存在或不可访问:${displayDir}` };
 }
 
 async function selectFsWorkingDir(rawDir: string): Promise<{ selected: RemoteWorkingDirCheckResult; failedDir: string }> {
@@ -76,11 +80,19 @@ export async function validateOrcaRemoteWorkerWorkingDir(rawDir: string): Promis
   const { selected, failedDir } = await selectFsWorkingDir(rawDir);
   if (!selected.allowed) return { ok: false, message: trailingSpaceWorkingDirError(failedDir, selected.reason).message };
   const dir = selected.workingDir ?? rawDir;
+  let canonicalDir: string;
   try {
-    return { ok: true, dir: await fs.promises.realpath(path.resolve(dir)) };
+    canonicalDir = await fs.promises.realpath(dir);
   } catch {
     return { ok: false, message: trailingSpaceWorkingDirError(dir).message };
   }
+  if (canonicalDir !== dir) {
+    const canonicalCheck = await checkRemoteWorkingDir(canonicalDir);
+    if (!canonicalCheck.allowed) {
+      return { ok: false, message: trailingSpaceWorkingDirError(canonicalDir, canonicalCheck.reason, canonicalDir).message };
+    }
+  }
+  return { ok: true, dir: canonicalDir };
 }
 
 export type RemoteCompanionWorkerSpecResult =

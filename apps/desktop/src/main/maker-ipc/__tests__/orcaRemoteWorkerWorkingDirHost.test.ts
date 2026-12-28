@@ -14,6 +14,11 @@ vi.mock('node:fs', async (importOriginal) => {
   const promises = { ...actual.promises, stat: statMock, realpath: realpathMock };
   return { ...actual, default: { ...actual, promises }, promises };
 });
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  stat: statMock,
+  realpath: realpathMock,
+}));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
@@ -186,5 +191,98 @@ describe('Host remote Worker open with a validated trailing-space directory', ()
       reason: 'unavailable',
     });
     expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw]);
+  });
+
+  it('uses the ordinary Host path rule when the guard writes back a stripped candidate', async () => {
+    const raw = '/work/link/../Project ';
+    const stripped = '/work/link/../Project';
+    const folded = path.resolve(stripped);
+    statMock.mockImplementation(async (target: string) => {
+      if (target === stripped || target === folded) return { isDirectory: () => true };
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === folded) return folded;
+      throw fsError('ENOENT');
+    });
+
+    const guard = hostModule.createHostRemoteWorkingDirGuard!({ stat: statMock, pathApi: path.posix });
+    const guardResult = await guard(raw, { channel: ORCA_REMOTE_WORKER_OPEN_CHANNEL });
+    expect(guardResult).toEqual({ allowed: true, source: 'filesystem', workingDir: stripped });
+    const writtenBack = (guardResult as { workingDir?: string }).workingDir;
+    expect(writtenBack).toBe(stripped);
+
+    statMock.mockClear();
+    realpathMock.mockClear();
+    const host = createHost(hostModule.createHostRemoteWorker);
+    const result = await host.open({
+      sessionId: 'w_remote_guard_written_back',
+      agentKind: 'claude-code',
+      model: 'model-1',
+      providerId: 'provider-1',
+      permissionMode: 'auto',
+      title: 'Worker',
+      workingDir: writtenBack,
+      lead: { leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'dev' },
+    });
+
+    expect(result.workingDir).toBe(folded);
+    expect(realpathMock).toHaveBeenCalledExactlyOnceWith(folded);
+    expect(statMock.mock.calls.map(([target]) => target)).toEqual([folded]);
+    expect(openSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ body: expect.objectContaining({ workingDir: folded }) }),
+      expect.any(Function),
+    );
+  });
+
+  it('times out the canonical directory check after 5 seconds without opening the Worker', async () => {
+    const raw = '/work/link/../Project ';
+    const canonical = '/other/Project ';
+    const { promise: stalled, resolve: release } = Promise.withResolvers<{ isDirectory(): boolean }>();
+    statMock.mockImplementation(async (target: string) => {
+      if (target === raw) return { isDirectory: () => true };
+      if (target === canonical) return stalled;
+      throw fsError('ENOENT');
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === raw) return canonical;
+      throw fsError('ENOENT');
+    });
+
+    vi.useFakeTimers();
+    let opening: Promise<unknown> | undefined;
+    try {
+      const host = createHost(hostModule.createHostRemoteWorker);
+      const outcome = vi.fn();
+      opening = host.open({
+        sessionId: 'w_remote_canonical_timeout',
+        agentKind: 'claude-code',
+        model: 'model-1',
+        providerId: 'provider-1',
+        permissionMode: 'auto',
+        title: 'Worker',
+        workingDir: raw,
+        lead: { leadSessionId: 'lead-1', leadTitle: 'Lead', workerLabel: 'dev' },
+      }).then(
+        result => outcome({ result }),
+        (error: Error & { code?: string }) => outcome({ code: error.code, message: error.message }),
+      );
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(outcome).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toHaveBeenCalledExactlyOnceWith({
+        code: 'INVALID_PARAMS',
+        message: '[INVALID_PARAMS] Remote working directory check timed out. Reconnect the network drive and try again.',
+      });
+      expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw, canonical]);
+      expect(realpathMock).toHaveBeenCalledExactlyOnceWith(raw);
+      expect(openSessionMock).not.toHaveBeenCalled();
+      release({ isDirectory: () => true });
+      await opening;
+    } finally {
+      release({ isDirectory: () => true });
+      await opening;
+      vi.useRealTimers();
+    }
   });
 });
