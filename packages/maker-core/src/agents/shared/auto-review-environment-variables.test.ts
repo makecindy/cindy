@@ -174,4 +174,38 @@ describe('包装命令自身的参数里有待展开内容时送审', () => {
       expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
     }
   });
+
+  it('以文本传入的命令内容按里面的命令判断', () => {
+    for (const command of [
+      "watch 'ls $BAR'",
+      "watch -n 1 'ls *.ts'",
+      "flock /tmp/l -c 'ls $BAR'",
+      "flock /tmp/l 'ls $BAR'",
+      "sg staff -c 'ls $BAR'",
+      "script -q -c 'ls -l' /dev/null",
+      "script -q -c'ls -l' /dev/null",
+      "script -q --command='ls -l' /dev/null",
+    ]) {
+      expect(classifyShellCommand(command, roots, opts), command).toBe('auto-approve');
+    }
+    for (const run of [
+      (content: string) => `watch '${content}'`,
+      (content: string) => `flock /tmp/l -c '${content}'`,
+      (content: string) => `sg staff -c '${content}'`,
+      (content: string) => `script -q -c '${content}' /dev/null`,
+      (content: string) => `script -q --command='${content}' /dev/null`,
+    ]) {
+      expect(classifyShellCommand(run('npm publish'), roots, opts), run('npm publish')).toBe('prompt');
+      expect(classifyShellCommand(run('env FOO=$BAR ls'), roots, opts), run('env FOO=$BAR ls')).toBe('prompt');
+      expect(classifyShellCommand(run('sudo id'), roots, opts), run('sudo id')).toBe('prompt-each-time');
+    }
+    for (const content of ['npm publish', 'env FOO=$BAR ls', 'sudo id']) {
+      const command = `script -q -c'${content}' /dev/null`;
+      expect(classifyShellCommand(command, roots, opts), command).toBe('prompt');
+    }
+  });
+
+  it.each(["-c 'ls $BAR'", "-c'ls $BAR'", "--command='ls $BAR'", '-c $BAR'])('script %s 含待展开内容时送审', (option) => {
+    expect(classifyShellCommand(`script -q ${option} /dev/null`, roots, opts)).toBe('prompt');
+  });
 });
