@@ -30,6 +30,8 @@ import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
   pendingModelGroupChoiceRevision,
+  projectPendingAgentSwitchIntent,
+  registerMakerSessionAgentSwitchHandler,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../sessionAgentSwitchHandler.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
@@ -50,6 +52,8 @@ import {
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createSetSessionEffort, createSetSessionFastMode, createStagePendingUserRuntimeAxis } from '../sessionRuntimeAxisSettings.js';
+import { callbacksFromSessionModule } from '../../../renderer/features/cc-agent/__tests__/loadSidebarCallback.js';
+import { createEffortChangeCoordinator, enqueueEffortChange } from '../../../renderer/components/new-chat/effortChangeQueue.js';
 import {
   createHandleSetModel, piModelSelectionUnderLockOptions, type InternalRuntimeSelectionOptions, type SessionRuntimeSelectionPorts,
 } from '../sessionRuntimeSelectionApply.js';
@@ -518,14 +522,17 @@ describe('Pi model changes under the session lock', () => {
 describe('remembering a local model', () => {
   it.each([
     ...(['explicit', 'model-group', 'fallback'] as const).flatMap(reason =>
-      (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false, activeOverride: false }))),
+      (['tracker', 'native', 'late-native'] as const).map(busy => ({ reason, busy, axis: undefined as 'effort' | 'fast' | undefined, productionCallback: false, coldAxis: false, activeOverride: false, uiAxis: false }))),
     ...(['explicit', 'model-group'] as const).flatMap(reason =>
-      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis, activeOverride: false })))),
+      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis => ({ reason, busy: 'tracker' as const, axis, productionCallback: false, coldAxis, activeOverride: false, uiAxis: false })))),
     ...(['explicit', 'model-group'] as const).flatMap(reason => [false, true].flatMap(activeOverride =>
       (activeOverride ? [undefined, 'effort', 'fast'] as const : [undefined]).map(axis =>
-        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis: false, activeOverride })))),
+        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis: false, activeOverride, uiAxis: false })))),
+    ...(['explicit', 'model-group'] as const).flatMap(reason =>
+      (['effort', 'fast'] as const).flatMap(axis => [false, true].map(coldAxis =>
+        ({ reason, busy: 'tracker' as const, axis, productionCallback: true, coldAxis, activeOverride: !coldAxis, uiAxis: true })))),
   ])(
-    'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride }) => {
+    'restores a busy Codex tool choice only when explicit ($reason, $busy, $axis, callback=$productionCallback, cold-axis=$coldAxis, override=$activeOverride, ui=$uiAxis)', async ({ reason, busy, axis, productionCallback, coldAxis, activeOverride, uiAxis }) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pending-restart-'));
     const file = path.join(directory, 'sessions.db');
     let sqlite = new Database(file);
@@ -656,7 +663,50 @@ describe('remembering a local model', () => {
         createSubscriptionFastPolicy: () => ({ isAllowed: () => true }),
         log: f.log,
       };
-      if (axis === 'effort') await createSetSessionEffort(axisPorts as never)(id, 'low', true);
+      if (uiAxis) {
+        await f.pendingSwitches.restore?.(id);
+        const loadCallback = callbacksFromSessionModule('../../components/new-chat/ChatInput.tsx');
+        let switchHandler!: (...args: unknown[]) => Promise<unknown>;
+        registerMakerSessionAgentSwitchHandler({ handle: (_channel: string, handler: unknown) => {
+          switchHandler = handler as typeof switchHandler;
+        } } as Parameters<typeof registerMakerSessionAgentSwitchHandler>[0], {
+          ...f.agentSwitchDeps, getSessionRow: async () => f.row, getLiveSession: f.getSession,
+          pendingSwitches: f.pendingSwitches, selectSameAgentModel, log: f.log,
+        } as unknown as MakerSessionAgentSwitchHandlerDeps, vi.fn());
+        const switchAgent = vi.fn(async (target: string, nextModel: string, providerId: string | null,
+          overrides: { effort?: string; fastMode?: boolean; thinking?: boolean }) => {
+          await switchHandler(undefined, id, target, nextModel, providerId, overrides.effort, overrides.fastMode, undefined, overrides.thinking);
+          return true;
+        });
+        const setEffort = createSetSessionEffort(axisPorts as never);
+        const setFast = createSetSessionFastMode(axisPorts as never);
+        const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        Object.defineProperty(globalThis, 'window', { configurable: true,
+          value: { electronAPI: { maker: { setEffort: (sid: string, effort: string) => setEffort(sid, effort, true) } } } });
+        onTestFinished(() => {
+          if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+          else Reflect.deleteProperty(globalThis, 'window');
+        });
+        const bindings = {
+          sessionId: id, settingsLocked: false, runtimeAgentKind: 'codex', agentDeviceId: null,
+          activeModel: model, activeEffort: 'high', effectiveSourceId: 'codex-target', selectedProviderId: 'codex-target',
+          modelGroups: { managedMeta: { pendingSwitch: true, isSourceRoute: true } }, fastMode: false,
+          makerChatStore: { getAgentSwitchIntent: () => {
+            const projected = projectPendingAgentSwitchIntent(f.pendingSwitches.get(id));
+            return projected ? { ...projected, target: projected.targetAgentKind } : null;
+          } },
+          builtinAgentSwitchIntent: (intent: unknown) => intent, performAgentSwitch: switchAgent, performAgentSwitchRef: { current: switchAgent },
+          deviceLinkDeviceId: undefined, getSessionDeviceId: () => undefined,
+          enqueueEffortChange, effortChangeCoordinatorRef: { current: createEffortChangeCoordinator() },
+          modelMemory: null, currentModelAgentKind: 'codex', getDataOwnerGeneration: () => 0, isDataOwnerGenerationCurrent: () => true,
+          syncSessionDraftModelPrefs: vi.fn(), setRememberedEffort: vi.fn(), onEffortDidChange: vi.fn(), rememberProviderChoice: vi.fn(),
+          onFastModeChange: (enabled: boolean) => setFast(id, enabled), log: f.log, t: (key: string) => key, toast: { error: vi.fn() },
+        };
+        const persistFastModeChange = loadCallback('persistFastModeChange', bindings);
+        const edit = loadCallback(axis === 'effort' ? 'handleEffortChange' : 'handleFastModeChange', { ...bindings, persistFastModeChange }) as
+          (value: string | boolean) => Promise<boolean>;
+        expect(await edit(axis === 'effort' ? 'low' : true)).toBe(true);
+      } else if (axis === 'effort') await createSetSessionEffort(axisPorts as never)(id, 'low', true);
       else await createSetSessionFastMode(axisPorts as never)(id, true);
       if (!coldAxis) expect(f.pendingSwitches.get(id)).toMatchObject(axis === 'effort' ? { effort: 'low' } : { fastMode: true });
       if (axis === 'effort') expect(axisPorts.rememberTaskEffort).toHaveBeenCalledExactlyOnceWith(id, 'low');

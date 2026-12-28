@@ -6732,8 +6732,9 @@ export function ChatInput({
       memoryProviderId = effectiveSourceId,
     ): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitchRef.current(intent.target, intent.model, intent.providerId, {
             fastMode: enabled,
@@ -6774,6 +6775,8 @@ export function ChatInput({
       persistFastModeChange,
       syncSessionDraftModelPrefs,
       settingsLocked,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 
@@ -7987,8 +7990,9 @@ export function ChatInput({
   const handleEffortChange = useCallback(
     async (newEffort: Effort, options?: EffortChangeOptions): Promise<boolean> => {
       if (settingsLocked) return false;
-      if (sessionId && builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))) {
-        const intent = builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId))!;
+      const intent = sessionId ? builtinAgentSwitchIntent(makerChatStore.getAgentSwitchIntent(sessionId)) : null;
+      if (intent && (intent.target === 'pi' || intent.target !== runtimeAgentKind ||
+          (intent.agentDeviceId !== undefined && intent.agentDeviceId !== agentDeviceId))) {
         return (
           (await performAgentSwitch(intent.target, intent.model, intent.providerId, {
             effort: newEffort,
@@ -8080,6 +8084,8 @@ export function ChatInput({
       performAgentSwitch,
       settingsLocked,
       modelGroups?.managedMeta,
+      runtimeAgentKind,
+      agentDeviceId,
     ],
   );
 
