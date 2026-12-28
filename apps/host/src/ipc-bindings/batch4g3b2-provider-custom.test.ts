@@ -504,16 +504,19 @@ test('7. a hold during a failed delete stops its rollback for good, and the call
 test('24. a save keeps the addresses the user did not edit and clears the key only for a real address change', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
   const at = (baseUrl: string, modelsUrl: string, name = 'Fixture A') => connection({
-    name, runtimes: { codex: { ...connection().runtimes.codex, baseUrl, modelsUrl } },
+    name, runtimes: { codex: { ...connection().runtimes.codex, catalogPresetId: 'deepseek', baseUrl, modelsUrl } },
   });
-  const opened = (baseUrl: string, modelsUrl: string) => ({ originalEndpoints: { codex: { baseUrl, modelsUrl } } });
+  const opened = (baseUrl: string, modelsUrl: string) => ({ originalEndpoints: { codex: { baseUrl, modelsUrl, requestPath: '', wireProtocol: 'openai-responses', routes: { 'fixture-model': null } } } });
   const stored = () => {
     const { baseUrl, modelsUrl } = JSON.parse(JSON.parse(f.rows())[0].runtimes).codex;
     return { baseUrl, modelsUrl, key: f.key() };
   };
   const [relay, moved] = ['https://relay.invalid/v1', 'https://moved.invalid/v1'];
-  const [listed, shown] = ['https://relay.invalid/models', 'https://preset.invalid/models'];
+  const listed = 'https://relay.invalid/models';
+  const shown = getActiveCatalog().presets!.find(preset => preset.id === 'deepseek')!.runtimes.codex!.modelsUrl!;
   await f.invoke('maker:provider:custom:create', at(relay, listed), { codex: KEY_1 });
+  const view = getActiveCatalog().providers.find(provider => provider.id === 'fixture-a')!;
+  assert.deepEqual([view.routing.codex!.modelsUrl, stored().modelsUrl], [shown, listed]);
 
   await f.invoke('maker:provider:custom:update', at(`${relay}/`, shown, 'Renamed'), {}, opened(relay, shown));
   assert.deepEqual(stored(), { baseUrl: relay, modelsUrl: listed, key: KEY_1 });

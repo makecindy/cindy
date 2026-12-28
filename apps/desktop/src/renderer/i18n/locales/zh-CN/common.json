@@ -4924,6 +4924,7 @@
           "saveFailed": "保存失败",
           "deleted": "已删除供应商",
           "deleteFailed": "删除失败",
+          "connectionChanged": "这个供应商的连接设置刚在别处改过，请关闭后重新打开再改。",
           "credentialsNotWritten": "Cindy 桌面端正在使用配置，这个连接没有完整保存，可能缺少密钥。请稍后打开它检查，并重新填写密钥。"
         },
         "deleteConfirm": {

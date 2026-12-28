@@ -1,10 +1,16 @@
-import type { AgentKind, CustomProviderConfig } from '@cindy/model-providers';
+import { defaultWireProtocol, type AgentKind, type CustomProviderConfig } from '@cindy/model-providers';
 
 import { extractIpcError } from './ipcError';
 
 export type CodexImageGenerationRestartPolicy = 'interrupt';
 
-export type CustomProviderEndpoints = Partial<Record<AgentKind, { baseUrl: string; modelsUrl?: string }>>;
+export type CustomProviderEndpoints = Partial<Record<AgentKind, ReturnType<typeof connectionSettings>>>;
+export const PROVIDER_CONNECTION_CHANGED = 'provider-connection-changed';
+export function isProviderConnectionChanged(error: unknown) {
+  const ipc = extractIpcError(error);
+  return ipc?.code === 'PRECONDITION_FAILED' && ipc.message.replace(/^\[[A-Z0-9_]+\]\s*/, '') === PROVIDER_CONNECTION_CHANGED;
+}
+
 export interface CustomProviderUpdateOptions {
   originalEndpoints?: CustomProviderEndpoints;
   bindGeminiImages?: true;
@@ -17,9 +23,23 @@ export interface CustomProviderUpdateOptions {
   listingReceipts?: Partial<Record<AgentKind, string>>;
 }
 
+type Runtime = NonNullable<CustomProviderConfig['runtimes'][AgentKind]>;
+export const writtenAddress = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
+
+export function connectionSettings(runtime: Runtime, agent: AgentKind) {
+  const { baseUrl, modelsUrl, requestPath, wireProtocol, models } = runtime;
+  return {
+    baseUrl: writtenAddress(baseUrl), modelsUrl: writtenAddress(modelsUrl),
+    requestPath: requestPath ?? '', wireProtocol: wireProtocol ?? defaultWireProtocol(agent),
+    routes: Object.fromEntries(models.map(({ id, route }) => [id, route ? {
+      baseUrl: writtenAddress(route.baseUrl), wireProtocol: route.wireProtocol, requestPath: route.requestPath ?? '',
+    } : null] as const)),
+  };
+}
+
 export function customProviderEndpoints(config: CustomProviderConfig): CustomProviderEndpoints {
   return Object.fromEntries(Object.entries(config.runtimes).map(([agent, runtime]) =>
-    [agent, { baseUrl: runtime!.baseUrl, ...(runtime!.modelsUrl ? { modelsUrl: runtime!.modelsUrl } : {}) }]));
+    [agent, connectionSettings(runtime!, agent as AgentKind)]));
 }
 
 export const MODEL_DISCOVERY_CONTEXT_CHANGED = 'model discovery context changed';

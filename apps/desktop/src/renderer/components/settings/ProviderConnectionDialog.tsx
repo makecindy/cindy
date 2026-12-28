@@ -56,7 +56,7 @@ import {
   type RuntimeFillDialogState,
 } from '@/components/settings/CustomProviderRuntimeFillOverlay';
 import { extractIpcError } from '@/utils/ipcError';
-import { customProviderEndpoints } from '@/../shared/customProviderUpdate';
+import { customProviderEndpoints, isProviderConnectionChanged } from '@/../shared/customProviderUpdate';
 import {
   customProviderPartialSaveMessage,
   customProviderWireProtocolForSave,
@@ -1927,7 +1927,7 @@ export function ProviderConnectionDialog({
       try {
         await api.updateCustomProvider({ ...initial, name: trimmedName }, {}, { originalEndpoints: customProviderEndpoints(initial) });
         onSaved();
-      } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
+      } catch (error) { toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.custom.toast.saveFailed')); }
       finally { setSaving(false); }
       return;
     }
@@ -2223,7 +2223,8 @@ export function ProviderConnectionDialog({
       onSaved();
     } catch (e) {
       const ipc = extractIpcError(e);
-      toast.error(customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+      toast.error(isProviderConnectionChanged(e) ? t('settings.providers.custom.toast.connectionChanged')
+        : customProviderPartialSaveMessage(e, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
       savingRef.current = false;
       setSaving(false);
     }
@@ -2286,7 +2287,8 @@ export function ProviderConnectionDialog({
         onSaved();
       } catch (error) {
         const ipc = extractIpcError(error);
-        toast.error(customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
+        toast.error(isProviderConnectionChanged(error) ? t('settings.providers.custom.toast.connectionChanged')
+          : customProviderPartialSaveMessage(error, t) ?? ipc?.message ?? t('settings.providers.custom.toast.saveFailed'));
         savingRef.current = false;
         setSaving(false);
       }

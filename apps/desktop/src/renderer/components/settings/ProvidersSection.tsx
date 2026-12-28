@@ -79,7 +79,7 @@ import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlm
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
-  customProviderEndpoints,
+  customProviderEndpoints, isProviderConnectionChanged,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
@@ -3375,8 +3375,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           toast.success(t('settings.providers.models.refreshNoNew'));
         }
         refetch();
-      } catch {
-        toast.error(t('settings.providers.models.refreshFailed'));
+      } catch (error) {
+        toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.models.refreshFailed'));
       } finally {
         finishProviderRefresh(p.id);
       }

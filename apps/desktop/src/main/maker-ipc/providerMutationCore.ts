@@ -1,6 +1,8 @@
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { clearModelGroupCustomProviderDeletion, recordModelGroupCustomProviderDeletion } from '../model-groups/sourceStatus.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { z } from 'zod';
 
 import {
   buildUserProvider,
@@ -20,7 +22,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
 import {
-  PROVIDER_CREDENTIALS_NOT_WRITTEN,
+  PROVIDER_CREDENTIALS_NOT_WRITTEN, PROVIDER_CONNECTION_CHANGED, connectionSettings, writtenAddress,
   type CodexImageGenerationRestartPolicy,
   type CustomProviderEndpoints,
   type CustomProviderUpdateOptions,
@@ -59,6 +61,14 @@ export function parseRuntimeKeys(input: unknown): RuntimeKeys | null {
   return Object.fromEntries(entries) as RuntimeKeys;
 }
 
+const routeSchema = z.strictObject({
+  baseUrl: z.string(), requestPath: z.string(),
+  wireProtocol: z.enum(['anthropic-messages', 'openai-responses', 'openai-chat', 'google-generative-ai']),
+});
+const endpointSchema = z.partialRecord(z.enum(['claude-code', 'codex', 'pi']), routeSchema.extend({
+  modelsUrl: z.string(), routes: z.record(z.string(), routeSchema.nullable()),
+}));
+
 export function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
   if (input === undefined) return {};
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
@@ -69,11 +79,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
   if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'originalEndpoints'))
     return null;
   const originals = (input as Record<string, unknown>).originalEndpoints;
-  if (originals !== undefined && (creating || !originals || typeof originals !== 'object' || Array.isArray(originals)
-    || Object.entries(originals).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
-      || !value || typeof value !== 'object' || typeof (value as { baseUrl?: unknown }).baseUrl !== 'string'
-      || Object.entries(value).some(([key, url]) => (key !== 'baseUrl' && key !== 'modelsUrl') || typeof url !== 'string'))))
-    return null;
+  if (originals !== undefined && (creating || !endpointSchema.safeParse(originals).success)) return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
   const policy = (input as Record<string, unknown>).codexImageGenerationRestartPolicy;
@@ -120,7 +126,6 @@ function keepUneditedEndpoints(
   replacedHeaders: ReadonlySet<AgentKind>, shown: ReturnType<typeof buildUserProvider>['routing'],
 ): CustomProviderConfig {
   const next = structuredClone(config);
-  const written = (url?: string) => (url ?? '').trim().replace(/\/+$/, '');
   const agents = VALID_AGENTS as readonly AgentKind[];
   const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
   for (const agent of agents) {
@@ -128,21 +133,35 @@ function keepUneditedEndpoints(
     if (!runtime || !saved || !original) continue;
     const receivesCredential = keys[agent]?.trim() || replacedHeaders.has(agent)
       || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
-    const moved = written(saved.baseUrl) !== written(original.baseUrl)
-      || written(shown[agent]?.upstream) !== written(original.baseUrl)
-      || written(shown[agent]?.modelsUrl) !== written(original.modelsUrl);
-    if (receivesCredential && moved) continue;
-    const submittedBaseUrl = runtime.baseUrl;
-    for (const key of ['baseUrl', 'modelsUrl'] as const) {
-      if (written(runtime[key]) === written(original[key])) runtime[key] = saved[key] as string;
+    const current = connectionSettings(saved, agent);
+    const submitted = connectionSettings(runtime, agent);
+    const displayed = { ...current, baseUrl: writtenAddress(shown[agent]?.upstream), modelsUrl: writtenAddress(shown[agent]?.modelsUrl) };
+    const ids = Object.keys(original.routes).filter(id => Object.hasOwn(submitted.routes, id));
+    const comparable = ({ routes, ...settings }: typeof current) =>
+      ({ ...settings, routes: ids.map(id => Object.hasOwn(routes, id) ? routes[id] : null) });
+    const same = (a: typeof current, b: typeof current) => isDeepStrictEqual(comparable(a), comparable(b));
+    const changed = !same(displayed, original);
+    if (receivesCredential && (changed || current.baseUrl !== original.baseUrl)) continue;
+    if (!changed) {
+      if (submitted.baseUrl === original.baseUrl) runtime.baseUrl = saved.baseUrl;
+      if (submitted.modelsUrl === original.modelsUrl) runtime.modelsUrl = saved.modelsUrl;
+      continue;
     }
-    if (written(runtime.baseUrl) !== written(submittedBaseUrl)) {
-      const submitted = runtime.models;
-      runtime.models = modelsAfterProviderEndpointEdit(submitted, submittedBaseUrl, runtime.baseUrl).map((model, index) => {
-        const savedRoute = saved.models.find(candidate => candidate.id === model.id)?.route;
-        return model === submitted[index] || !savedRoute ? model : { ...model, route: { ...model.route!, baseUrl: savedRoute.baseUrl } };
-      });
-    }
+    if (!same(submitted, original) && !same(submitted, displayed))
+      throwIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
+    const models = modelsAfterProviderEndpointEdit(runtime.models, runtime.baseUrl, saved.baseUrl);
+    const savedModels = new Map(saved.models.map(model => [model.id, model]));
+    runtime.baseUrl = saved.baseUrl;
+    runtime.modelsUrl = saved.modelsUrl;
+    runtime.requestPath = saved.requestPath;
+    runtime.wireProtocol = saved.wireProtocol;
+    runtime.models = models.map(model => {
+      if (!Object.hasOwn(original.routes, model.id)) return model;
+      const route = savedModels.get(model.id)?.route;
+      if (route) return { ...model, route };
+      const { route: _removed, ...rest } = model;
+      return rest;
+    });
   }
   return next;
 }

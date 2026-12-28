@@ -2,6 +2,8 @@
 
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
+import { toast } from '@/lib/toast';
+import { createIpcError } from '../../shared/ipc-errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildUserProvider, isModelSelectableForNewRoute, type AgentKind, type CustomProviderConfig, type PiModelApi, type ProviderPreset } from '@cindy/model-providers';
@@ -559,13 +561,25 @@ describe('ProviderConnectionDialog key replacement scope', () => {
     return vi.mocked(updateCustomProvider).mock.calls[0];
   }
 
+  it('keeps the draft open without a success toast on a connection conflict', async () => {
+    const close = await open();
+    const field = screen.getByDisplayValue(initial.name);
+    fireEvent.change(field, { target: { value: 'My unsaved name' } });
+    vi.mocked(updateCustomProvider).mockRejectedValueOnce(createIpcError('PRECONDITION_FAILED', 'provider-connection-changed'));
+    save();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.providers.custom.toast.connectionChanged'));
+    expect(screen.getByDisplayValue('My unsaved name')).toBe(field);
+    expect(close).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('sends the addresses it opened with, without headers or keys', async () => {
     await open();
     save();
     expect((await saved())[2]).toStrictEqual({ source: 'manual-settings', originalEndpoints: {
-      'claude-code': { baseUrl: 'https://fixture.example/anthropic' },
-      codex: { baseUrl: 'https://fixture.example/responses' },
-      pi: { baseUrl: 'https://fixture.example/chat' },
+      'claude-code': { baseUrl: 'https://fixture.example/anthropic', modelsUrl: '', requestPath: '', wireProtocol: 'anthropic-messages', routes: { 'model-a': null } },
+      codex: { baseUrl: 'https://fixture.example/responses', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat', routes: { 'model-b': null } },
+      pi: { baseUrl: 'https://fixture.example/chat', modelsUrl: '', requestPath: '', wireProtocol: 'openai-chat', routes: { 'model-c': null } },
     } });
   });
 

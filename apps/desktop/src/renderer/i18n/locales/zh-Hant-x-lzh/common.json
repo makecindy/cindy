@@ -4922,6 +4922,7 @@
           "saveFailed": "存之未成",
           "deleted": "已刪供方",
           "deleteFailed": "刪之未成",
+          "connectionChanged": "此供應商連線之設已於他處更易。請閉而復啟，再行修改。",
           "credentialsNotWritten": "Cindy 桌面方用其設，此連未盡存，或闕其鑰。少頃啟而察之，復填其鑰。"
         },
         "deleteConfirm": {

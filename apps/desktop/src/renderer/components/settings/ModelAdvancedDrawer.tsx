@@ -27,7 +27,7 @@ import { useTranslation } from 'react-i18next';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { cn } from '@/lib/utils';
 import { providerViewToCustomProviderConfig, updateCustomProvider } from '@/lib/customProviders';
-import { customProviderEndpoints } from '@/../shared/customProviderUpdate';
+import { customProviderEndpoints, isProviderConnectionChanged } from '@/../shared/customProviderUpdate';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { MODEL_HARNESS_COLOR } from '@/lib/modelHarnessPresentation';
 import { ModelCompatibilityNotice } from '@/components/new-chat/ModelCompatibilityNotice';
@@ -362,8 +362,9 @@ export function ModelAdvancedDrawer({
     setSaving(true);
     try {
       if (await save() === false) toast.error(t('settings.providers.custom.toast.saveFailed'));
-    } catch { toast.error(t('settings.providers.custom.toast.saveFailed')); }
-    finally { setSaving(false); }
+    } catch (error) {
+      toast.error(t(isProviderConnectionChanged(error) ? 'settings.providers.custom.toast.connectionChanged' : 'settings.providers.custom.toast.saveFailed'));
+    } finally { setSaving(false); }
   };
   const setImageCapability = async (value: string, kind: 'image' | 'video' = 'image') => {
     const agent = kind === 'image' ? imageAgent : videoAgent;

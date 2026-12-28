@@ -19,7 +19,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, describe, it, expect, onTestFinished, vi } from 'vitest';
 
 import type { AgentKind, CustomProviderConfig, DiscoveredModel, ModelRegistry, ProviderPreset, ProviderView } from '@cindy/model-providers';
-import { BUNDLED_CATALOG, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, appendProviderRequestPath, buildUserProvider, mergeDiscoveredRuntimeModels, storedCustomProviderId } from '@cindy/model-providers';
 import { providerViewToCustomProviderConfig } from '../../../renderer/lib/customProviders.js';
 import { customProviderEndpoints } from '../../../shared/customProviderUpdate.js';
 
@@ -52,6 +52,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../channels.js';
 import { createSubscriptionModelRediscovery } from '../providerModelRefreshCore.js';
 import { registerProviderHandlers, type ProviderHandlerDeps } from '../providerHandlers.js';
+import { withoutProviderHeaderCredentials } from '../../maker-host/provider-public-view.js';
 import { clearModelVisibilityMirror, waitForModelVisibilityMirror, getModelVisibilityMirrorSnapshot, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
 import { runDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../../device-link/invoke-context.js';
 import { extractIpcError } from '../../../renderer/utils/ipcError';
@@ -7919,6 +7920,17 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
   });
 
   it.each([
+    { requestPath: 1 }, { wireProtocol: 'invalid' }, { routes: [] }, { secret: 'hidden' },
+    { routes: { model: { baseUrl: relay, wireProtocol: 'openai-chat', requestPath: '', headers: {} } } },
+    { routes: { model: { baseUrl: relay, wireProtocol: 'openai-chat', requestPath: 42 } } },
+  ])('rejects an invalid connection snapshot: %j', async edit => {
+    const { opened, save, saved } = await openEditor(ownRelay);
+    const codex = { ...customProviderEndpoints(opened).codex, ...edit };
+    await expect(save({}, {}, { codex })).rejects.toThrow(/INVALID_PARAMS/);
+    expect((await saved()).name).toBe('Mine');
+  });
+
+  it.each([
     'codex', [], { unknown: { baseUrl: relay } }, { codex: relay }, { codex: {} },
     { codex: { baseUrl: relay, headers: 'x' } }, { codex: { baseUrl: relay, modelsUrl: 1 } },
   ])('rejects malformed original addresses without saving: %j', async (originals) => {
@@ -7961,7 +7973,7 @@ describe('saving a connection from a stale editor', () => {
     const view = buildUserProvider({ ...current, runtimes: { codex: {
       ...current.runtimes.codex!, ...(headers.get('codex') ? { headers: headers.get('codex') } : {}),
     } } }, {});
-    const opened = providerViewToCustomProviderConfig({ ...view, connected: true } as ProviderView);
+    const opened = providerViewToCustomProviderConfig(withoutProviderHeaderCredentials({ ...view, connected: true } as ProviderView));
     return {
       keys, headers, opened,
       elsewhere: (runtime: Runtime, newKeys?: Record<string, string>) =>
@@ -7973,7 +7985,7 @@ describe('saving a connection from a stale editor', () => {
         return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
           { source: 'manual-settings', originalEndpoints: customProviderEndpoints(opened) });
       },
-      saved: async () => (await row()).runtimes.codex!,
+      row, saved: async () => (await row()).runtimes.codex!,
     };
   }
 
@@ -7989,19 +8001,28 @@ describe('saving a connection from a stale editor', () => {
   it.each([
     ['the other save dropped the header', undefined],
     ['the other save replaced the header', { Authorization: 'fake-other' }],
-  ])('never sends the header still shown in the editor to the new address: %s', async (_name, other) => {
+  ])('never stores a re-entered old header against the new address: %s', async (_name, other) => {
     const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { Authorization: 'fake-first' } }));
     await elsewhere(runtimeAt(moved, other ? { headers: other } : {}));
-    await save();
+    await save({ headers: { Authorization: 'fake-first' } });
     expect(headers.get('codex')).toEqual({ Authorization: 'fake-first' });
     expect((await saved()).baseUrl).toBe(relay);
+  });
+
+  it('keeps the other save when the editor is only renamed, because it is never given the saved header', async () => {
+    const { opened, headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: { Authorization: 'fake-first' } }));
+    expect(opened.runtimes.codex!.headers).toBeUndefined();
+    await elsewhere(runtimeAt(moved, { headers: { Authorization: 'fake-other' } }));
+    await save();
+    expect(headers.get('codex')).toEqual({ Authorization: 'fake-other' });
+    expect((await saved()).baseUrl).toBe(moved);
   });
 
   it('keeps the new address when the editor only resends the header already saved for it', async () => {
     const same = { 'X-Trace': 'fake-trace' };
     const { headers, elsewhere, save, saved } = await openEditor(runtimeAt(relay, { headers: same }));
     await elsewhere(runtimeAt(moved, { headers: same }));
-    await save();
+    await save({ headers: same });
     expect(headers.get('codex')).toEqual(same);
     expect(await saved()).toMatchObject({ baseUrl: moved, modelsUrl: `${moved}/models` });
   });
@@ -8030,8 +8051,143 @@ describe('saving a connection from a stale editor', () => {
     await expect(save({ models: [...opened.runtimes.codex!.models, {
       id: 'added', name: 'Added', route: { baseUrl: `${relay}/added`, wireProtocol: 'openai-responses' },
     }] })).resolves.toEqual({ ok: true });
-    expect((await saved()).models).toMatchObject([
-      { id: 'my-model', route: { baseUrl: moved } }, { id: 'added', route: { baseUrl: `${new URL(moved).origin}/v1/added` } },
-    ]);
+    const result = await saved();
+    expect(result.baseUrl).toBe(moved);
+    expect(result.models[0]!.route).toBeUndefined();
+    expect(result.models[1]).toMatchObject({ id: 'added', route: { baseUrl: `${new URL(moved).origin}/v1/added` } });
+  });
+
+  it.each<[string, { route?: string }, string]>([
+    ['moved with the address', { route: '/v2/route-b' }, '/v2/route-b'],
+    ['removed there', {}, '/v2'],
+  ])('never restores a stale model route after a path-only move on the same origin: %s', async (_name, other, expected) => {
+    const origin = new URL(relay).origin;
+    const { keys, elsewhere, save, saved } = await openEditor(routed(relay, `${origin}/v1/route-a`));
+    await elsewhere(other.route ? routed(`${origin}/v2`, `${origin}${other.route}`) : runtimeAt(`${origin}/v2`), { codex: 'fake-other-key' });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(keys.get('codex')).toBe('fake-other-key');
+    const result = await saved();
+    expect(result.baseUrl).toBe(`${origin}/v2`);
+    expect(result.models[0]!.route?.baseUrl ?? result.baseUrl).toBe(origin + expected);
+    if (!other.route) expect(result.models[0]!.route).toBeUndefined();
+  });
+
+  it('rejects a protocol change when the route has moved elsewhere', async () => {
+    const origin = new URL(relay).origin;
+    const { opened, elsewhere, save, saved, keys, row } = await openEditor(routed(relay, `${origin}/v1/route-a`));
+    await elsewhere(routed(`${origin}/v2`, `${origin}/v2/route-b`), { codex: 'fake-new' });
+    const before = await row();
+    await expect(save({ models: [{ ...opened.runtimes.codex!.models[0]!, route: { baseUrl: `${origin}/v1/route-a`, wireProtocol: 'openai-chat' } }] })).rejects.toThrow(/provider-connection-changed/);
+    expect(await row()).toEqual(before);
+    expect(keys.get('codex')).toBe('fake-new');
+    expect((await saved()).models).toMatchObject([{ route: { baseUrl: `${origin}/v2/route-b`, wireProtocol: 'openai-responses' } }]);
+  });
+
+  it.each([
+    ['removed', '/responses'],
+    ['removed model', '/responses'],
+    ['new route', '/v2/route-b/custom/responses'],
+    ['same protocol', '/v2/route-b/custom/responses'],
+    ['changed protocol', '/v2/route-b/custom/responses'],
+    ['runtime path', '/runtime/custom/responses'],
+    ['runtime only', '/runtime/custom/responses'],
+    ['unchanged', '/v1/route-a/responses'],
+  ])('resolves the full request URL after saving a model path: %s', async (kind, expected) => {
+    const origin = new URL(relay).origin;
+    const initial = routed(relay, origin + '/v1/route-a');
+    initial.models[0]!.route!.requestPath = '/v1/route-a/responses';
+    initial.requestPath = '/v1/old-runtime/responses';
+    if (kind === 'runtime only' || kind === 'new route') initial.models = runtimeAt(relay).models;
+    const { keys, elsewhere, save, saved, opened, row } = await openEditor(initial);
+    if (kind !== 'unchanged') {
+      const updated = kind === 'same protocol' || kind === 'changed protocol' || kind === 'new route'
+        ? routed(origin, origin + '/v2/route-b') : runtimeAt(origin);
+      if (updated.models[0]!.route) updated.models[0]!.route.requestPath = '/v2/route-b/custom/responses';
+      if (kind === 'removed model') updated.models = [{ id: 'other', name: 'Other' }];
+      if (kind.startsWith('runtime')) updated.requestPath = '/runtime/custom/responses';
+      await elsewhere(updated, { codex: 'fake-new' });
+    }
+    const model = opened.runtimes.codex!.models[0]!;
+    if (kind === 'changed protocol') {
+      const before = await row();
+      await expect(save({ models: [{ ...model, route: { ...model.route!, wireProtocol: 'openai-chat' } }] }))
+        .rejects.toThrow(/provider-connection-changed/);
+      expect(await row()).toEqual(before);
+    } else await save();
+    const runtime = await saved();
+    const { providerRoutingForModel } = await import('../../maker-host/provider-route.js');
+    const { relativeProviderRequestPath } = await import('../../maker-host/codex-custom-provider-route.js');
+    const provider = buildUserProvider({ id: 'mine', name: 'Renamed', runtimes: { codex: runtime } }, {});
+    const route = providerRoutingForModel(provider, 'codex', 'my-model')!;
+    const chat = route.wireProtocol === 'openai-chat';
+    expect(chat).toBe(false);
+    const path = route.requestPath ?? (chat ? '/chat/completions' : '/responses');
+    const relative = relativeProviderRequestPath(route.upstream, path);
+    expect(relative).not.toBeNull();
+    expect(appendProviderRequestPath(route.upstream, relative!)).toBe(origin + expected);
+    if (kind === 'unchanged') expect(runtime.models[0]!.route!.requestPath).toBe('/v1/route-a/responses');
+    else {
+      expect(keys.get('codex')).toBe('fake-new');
+      expect(runtime.requestPath).toBe(kind.startsWith('runtime') ? '/runtime/custom/responses' : undefined);
+    }
+  });
+
+  it.each<[string, string, boolean]>([
+    ['typed', '/second/responses', true],
+    ['cleared', '/second/responses', true],
+    ['addedRoute', '/second/responses', true],
+    ['newModel', '/added/custom', false],
+    ['movedRoute', '/next/responses', false],
+    ['deletedModel', '/second/responses', false],
+    ['runtime', '/second/responses', false],
+    ['typedBase', '/second/responses', true],
+    ['unchanged', '/v1/typed/responses', false],
+    ['identical', '/second/responses', false],
+    ['renamed', '/second/chat', false],
+    ['onlyRoute', '/next/responses', false],
+    ['localProtocol', '/v1/chat/completions', false],
+  ])('compares connection edits before saving: %s', async (kind, expected, conflict) => {
+    const origin = new URL(relay).origin;
+    const initial = ['deletedModel', 'movedRoute', 'onlyRoute'].includes(kind) ? routed(relay, relay + '/old') : runtimeAt(relay);
+    initial.requestPath = '/first/responses';
+    if (initial.models[0]!.route) initial.models[0]!.route.requestPath = '/first/legacy';
+    const { keys, headers, elsewhere, save, saved, row } = await openEditor(initial);
+    const updated = ['movedRoute', 'onlyRoute'].includes(kind)
+      ? routed(kind === 'onlyRoute' ? relay : origin, origin + '/next') : runtimeAt(origin);
+    updated.requestPath = kind === 'onlyRoute' ? initial.requestPath : '/second/responses';
+    if (kind === 'deletedModel') updated.models = [{ id: 'another', name: 'Other' }];
+    if (kind === 'renamed') Object.assign(updated, { wireProtocol: 'openai-chat', requestPath: '/second/chat' });
+    const concurrent = kind !== 'unchanged' && kind !== 'localProtocol';
+    if (concurrent) await elsewhere({ ...updated, headers: { 'X-Trace': 'fake-current' } }, { codex: 'fake-new' });
+    const before = await row();
+    const edit: Partial<Runtime> = {};
+    if (kind === 'typed' || kind === 'unchanged') edit.requestPath = '/typed/responses';
+    if (kind === 'cleared') edit.requestPath = undefined;
+    if (kind === 'typedBase') Object.assign(edit, { baseUrl: origin + '/typed', requestPath: '/typed/responses' });
+    if (kind === 'localProtocol') Object.assign(edit, { wireProtocol: 'openai-chat', requestPath: undefined });
+    if (kind === 'identical') Object.assign(edit, updated);
+    if (kind === 'addedRoute' || kind === 'newModel') edit.models = [{
+      id: kind === 'newModel' ? 'new' : 'my-model', name: 'My model',
+      route: { baseUrl: origin + '/added', wireProtocol: 'openai-responses', requestPath: '/added/custom' },
+    }];
+    if (conflict) {
+      await expect(save(edit)).rejects.toThrow(/provider-connection-changed/);
+      expect(await row()).toEqual(before);
+    } else {
+      await expect(save(edit)).resolves.toEqual({ ok: true });
+      expect((await row()).name).toBe('Renamed');
+    }
+    if (concurrent) {
+      expect(keys.get('codex')).toBe('fake-new');
+      expect(headers.get('codex')).toEqual({ 'X-Trace': 'fake-current' });
+    }
+    const { providerRoutingForModel } = await import('../../maker-host/provider-route.js');
+    const { relativeProviderRequestPath } = await import('../../maker-host/codex-custom-provider-route.js');
+    const provider = buildUserProvider({ id: 'mine', name: 'Mine', runtimes: { codex: await saved() } }, {});
+    const route = providerRoutingForModel(provider, 'codex', kind === 'newModel' ? 'new' : 'my-model')!;
+    const chat = route.wireProtocol === 'openai-chat';
+    expect(chat).toBe(kind === 'renamed' || kind === 'localProtocol');
+    const path = relativeProviderRequestPath(route.upstream, route.requestPath ?? (chat ? '/chat/completions' : '/responses'));
+    expect(appendProviderRequestPath(route.upstream, path!)).toBe(origin + expected);
   });
 });
