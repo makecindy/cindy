@@ -34,7 +34,7 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import { lastUserMessageOriginSql } from '../sessionLastUserMessageOrigin.js';
+import { readLastUserMessageOrigin } from '../sessionLastUserMessageOrigin.js';
 import { isProvisionalSession } from '../provisionalSessions.js';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
@@ -900,11 +900,7 @@ export async function refreshLastUserMessageOriginInDb(
   invalidateSessionGetFlight(sessionId);
   try {
     const dbClient = getDbClient();
-    const [row] = await dbClient.drizzle
-      .select({ lastUserMessageOrigin: lastUserMessageOriginSql })
-      .from(sessions)
-      .where(eq(sessions.id, sessionId))
-      .limit(1);
+    const row = await readLastUserMessageOrigin(dbClient, sessionId);
     if (!row || originRefreshes.get(sessionId) !== refresh ||
         !isOwnerBroadcastScopeCurrent(ownerScope) || getDbClient() !== dbClient) return;
     broadcastOwnedPayload('local-db:sessions:patched', {

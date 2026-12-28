@@ -1,5 +1,7 @@
 import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import type { DbClient } from './client/DbClient.js';
+import { sessions } from './schema.js';
 
 const OUTER_SESSION_ID_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('id')}`;
 const OUTER_LAST_ACTIVITY_AT_SQL = sql`${sql.identifier('sessions')}.${sql.identifier('last_activity_at')}`;
@@ -40,3 +42,12 @@ export const lastUserMessageOriginSql = sql<string | null>`(
   ORDER BY tail.created_at DESC, tail.rowid DESC
   LIMIT 1
 )`.as('last_user_message_origin');
+
+export async function readLastUserMessageOrigin(dbClient: DbClient, sessionId: string) {
+  const [row] = await dbClient.drizzle
+    .select({ lastUserMessageOrigin: lastUserMessageOriginSql })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId))
+    .limit(1);
+  return row;
+}
