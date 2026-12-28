@@ -374,7 +374,7 @@ export async function openDmThreadTab(opts: {
         };
       });
     }
-    if (detached || isTabPoppedOut(existing.id) || isSidebarTabWindow() || getActiveGlobalTabId() !== null) {
+    if (deviceChanged || detached || isTabPoppedOut(existing.id) || isSidebarTabWindow() || getActiveGlobalTabId() !== null) {
       await saved;
       if (!isCurrent()) return existing.id;
     }

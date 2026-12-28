@@ -474,6 +474,35 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
     };
     const writeStarted = () => waitFor(() => expect(tabsApi().upsert).toHaveBeenCalled());
 
+    it('keeps the previous tab when replacing a remote route with a local one fails', async () => {
+      const remote = { ...topicA, deviceId: 'home', threadSessionId: 'remote-thread' };
+      const a = await openDmThreadTab(remote);
+      const b = await openDmThreadTab(topicB);
+      mocks.visibilityRequests = [];
+      vi.mocked(tabsApi().setActive).mockClear();
+      vi.mocked(tabsApi().upsert).mockRejectedValueOnce(new Error('route write failed'));
+      await expect(openDmThreadTab(topicA)).rejects.toThrow('route write failed');
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(getBucket('chat').tabs.find(tab => tab.id === a)?.state).toMatchObject(remote);
+      expect(tabsApi().setActive).not.toHaveBeenCalled();
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
+    it('does not reveal a changed device after leaving the companion during the save', async () => {
+      setActiveSidebarSessionId('chat');
+      await openDmThreadTab({ ...topicA, deviceId: 'home' });
+      const b = await openDmThreadTab(topicB);
+      mocks.visibilityRequests = [];
+      const release = holdNextWrite();
+      const opening = openDmThreadTab(topicA);
+      await writeStarted();
+      setActiveSidebarSessionId('other-chat');
+      release();
+      await opening;
+      expect(getBucket('chat').activeTabId).toBe(b);
+      expect(mocks.visibilityRequests).toEqual([]);
+    });
+
     it.each(['new', 'existing'])('first loads the detached sidebar with the selected %s topic after activation commits', async (kind) => {
       if (kind === 'existing') await openDmThreadTab(topicA);
       let storedActive = await openDmThreadTab(topicB);
