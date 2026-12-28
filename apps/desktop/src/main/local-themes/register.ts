@@ -19,6 +19,7 @@ let scanSeq = 0;
 let syncSeq = 0;
 let lastSync: { seq: number; payload: LocalThemesResult } | undefined;
 let lastBroadcast: { seq: number; sentSeq: number; payload: LocalThemesResult } | undefined;
+let visibleDiagnosticFiles: Set<string> | undefined;
 let catchUpScheduled = false;
 let catchUpTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -33,13 +34,23 @@ function matchesSyncReadAfterBroadcast(payload: LocalThemesResult): boolean {
     && sameLocalThemesResult(payload, lastSync.payload);
 }
 
+function rememberReadDiagnostics(diagnosticFiles: Set<string>): void {
+  if (!visibleDiagnosticFiles) {
+    visibleDiagnosticFiles = diagnosticFiles;
+    return;
+  }
+  for (const file of visibleDiagnosticFiles) {
+    if (!diagnosticFiles.has(file)) visibleDiagnosticFiles.delete(file);
+  }
+}
+
 function scheduleCatchUp(): void {
   if (catchUpScheduled) return;
   catchUpScheduled = true;
   catchUpTimer = setTimeout(() => {
     catchUpTimer = undefined;
     catchUpScheduled = false;
-    void loadAndBroadcastLocalThemes()
+    void loadAndBroadcastLocalThemes(true)
       .then((payload) => {
         if (!payload.success) log.warn('Local themes catch-up scan failed:', payload.error);
       })
@@ -49,7 +60,7 @@ function scheduleCatchUp(): void {
   }, 0);
 }
 
-async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThemesResult> {
+async function loadAndBroadcastLocalThemes(protectPartial: boolean, check?: () => void): Promise<LocalThemesResult> {
   check?.();
   try { await refreshAppearanceTheme(check); }
   catch (error) { log.warn('Selected theme appearance could not be restored:', error); }
@@ -75,6 +86,13 @@ async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThe
     return lastBroadcast.payload;
   }
   check?.();
+  const diagnosticFiles = new Set(payload.diagnostics.map(({ file }) => file));
+  const knownDiagnostics = visibleDiagnosticFiles;
+  if (protectPartial && knownDiagnostics && [...diagnosticFiles].some((file) => !knownDiagnostics.has(file))) {
+    rememberReadDiagnostics(diagnosticFiles);
+    return payload;
+  }
+  visibleDiagnosticFiles = diagnosticFiles;
   lastBroadcast = { seq: Math.max(seq, lastBroadcast?.seq ?? 0), sentSeq: ++scanSeq, payload };
   for (const window of BrowserWindow.getAllWindows()) {
     if (!isTrustedCindyRendererWindow(window)) continue;
@@ -93,11 +111,12 @@ function readLocalThemesSyncSnapshot(): LocalThemesResult {
   if (!payload.success) return payload;
   syncSeq = ++scanSeq;
   lastSync = { seq: syncSeq, payload };
+  rememberReadDiagnostics(new Set(payload.diagnostics.map(({ file }) => file)));
   return payload;
 }
 
-export async function broadcastLocalThemes(check?: () => void): Promise<void> {
-  await loadAndBroadcastLocalThemes(check);
+export async function broadcastLocalThemes(check?: () => void, protectPartial = false): Promise<void> {
+  await loadAndBroadcastLocalThemes(protectPartial, check);
 }
 
 export function startOmarchyThemeSync(): void {
@@ -119,6 +138,7 @@ export function registerLocalThemesIpc(): void {
   syncSeq = 0;
   lastSync = undefined;
   lastBroadcast = undefined;
+  visibleDiagnosticFiles = undefined;
   if (catchUpTimer !== undefined) {
     clearTimeout(catchUpTimer);
     catchUpTimer = undefined;
@@ -129,10 +149,10 @@ export function registerLocalThemesIpc(): void {
     event.returnValue = readLocalThemesSyncSnapshot();
   });
 
-  ipcMain.handle('local-themes:list', async () => loadAndBroadcastLocalThemes());
+  ipcMain.handle('local-themes:list', async () => loadAndBroadcastLocalThemes(true));
   ipcMain.handle('local-themes:write', async (_event, req: LocalThemeWriteRequest) => {
     const result = await writeLocalTheme(req);
-    if (result.success) await broadcastLocalThemes();
+    if (result.success) await broadcastLocalThemes(undefined, true);
     return result;
   });
   ipcMain.handle('local-themes:open-dir', async () => openLocalThemesDir());
@@ -141,7 +161,7 @@ export function registerLocalThemesIpc(): void {
     const result = await importExternalTheme({
       parentWindow: BrowserWindow.fromWebContents(event.sender),
     });
-    if (!result.canceled && result.written.length > 0) await broadcastLocalThemes();
+    if (!result.canceled && result.written.length > 0) await broadcastLocalThemes(undefined, true);
     return result;
   });
   ipcMain.handle('local-themes:remove', async (event, id: unknown) => {

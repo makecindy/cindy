@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   sidebarSend: vi.fn(),
   untrustedSend: vi.fn(),
   refresh: vi.fn(),
+  watchOmarchy: vi.fn<(_onChange: () => void) => null>(() => null),
   warn: vi.fn(),
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>(),
   syncHandlers: new Map<string, (event: { returnValue?: unknown }) => void>(),
@@ -89,7 +90,7 @@ vi.mock('../../appearance-settings-ipc', () => ({
 
 vi.mock('../omarchy', async (importOriginal) => ({
   ...await importOriginal<typeof import('../omarchy')>(),
-  watchOmarchyTheme: () => null,
+  watchOmarchyTheme: state.watchOmarchy,
 }));
 
 vi.mock('../../logger', () => ({
@@ -185,6 +186,7 @@ describe('local-themes IPC broadcasts to detached windows', () => {
     state.sidebarSend.mockReset();
     state.untrustedSend.mockReset();
     state.refresh.mockReset();
+    state.watchOmarchy.mockClear();
     state.warn.mockReset();
     registerLocalThemesIpc();
   });
@@ -311,6 +313,252 @@ describe('local-themes IPC broadcasts to detached windows', () => {
     expect(state.sidebarSend).toHaveBeenCalledTimes(1);
     expect(state.sidebarSend).toHaveBeenCalledWith('local-themes:changed', expected);
     expect(state.untrustedSend).not.toHaveBeenCalled();
+  });
+
+  it.each(['sync', 'broadcast'])('keeps a partially written theme out of list broadcasts after a valid %s', async (baseline) => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    const valid = baseline === 'sync' ? invokeListSync() : await list(event);
+    expect(themeSurface(valid)).toBe('#111111');
+    state.mainSend.mockClear();
+    state.sidebarSend.mockClear();
+
+    fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{"id":"editable",');
+    const incomplete = invokeListSync();
+    expect(incomplete).toMatchObject({ success: true, themes: [], diagnostics: [{ file: 'editable.json' }] });
+    expect(await list(event)).toEqual(incomplete);
+    expect(state.mainSend).not.toHaveBeenCalled();
+    expect(state.sidebarSend).not.toHaveBeenCalled();
+
+    saveEditableTheme('#222222');
+    const recovered = await list(event);
+    expect(themeSurface(recovered)).toBe('#222222');
+    expect(pushedSurfaces(state.mainSend)).toEqual(['#222222']);
+    expect(pushedSurfaces(state.sidebarSend)).toEqual(['#222222']);
+  });
+
+  it('lets a complete in-flight scan broadcast after a newer partial list was skipped', async () => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    await list(event);
+    saveEditableTheme('#222222');
+    const result = await overlapWithSyncRead('readEarly', () => list(event), async () => {
+      fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{');
+      expect(await list(event)).toMatchObject({ success: true, diagnostics: [{ file: 'editable.json' }] });
+      saveEditableTheme('#222222');
+    });
+    expect(themeSurface(result)).toBe('#222222');
+    expect(pushedSurfaces(state.mainSend)).toEqual(['#111111', '#222222']);
+    expect(pushedSurfaces(state.sidebarSend)).toEqual(['#111111', '#222222']);
+  });
+
+  it('does not broadcast a newly incomplete catch-up triggered by list', async () => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    await list(event);
+    const read = themesLoader.loadLocalThemes;
+    const catchUp = Promise.withResolvers<void>();
+    let reads = 0;
+    const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementation(async () => {
+      reads++;
+      if (reads <= 3) {
+        saveEditableTheme('#222222');
+        invokeListSync();
+        saveEditableTheme('#333333');
+        return await read();
+      }
+      fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{');
+      const result = await read();
+      catchUp.resolve();
+      return result;
+    });
+    try {
+      expect(themeSurface(await list(event))).toBe('#333333');
+      await catchUp.promise;
+      await flushEventLoop();
+      expect(reads).toBe(4);
+      expect(pushedSurfaces(state.mainSend)).toEqual(['#111111', '#333333']);
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(['#111111', '#333333']);
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it('broadcasts updates for other themes when a file was already broken at startup', async () => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    fs.writeFileSync(path.join(getLocalThemesDir(), 'broken.json'), '{');
+    expect(invokeListSync()).toMatchObject({ diagnostics: [{ file: 'broken.json' }] });
+    saveEditableTheme('#222222');
+    expect(themeSurface(await list(event))).toBe('#222222');
+    expect(pushedSurfaces(state.mainSend)).toEqual(['#222222']);
+    expect(pushedSurfaces(state.sidebarSend)).toEqual(['#222222']);
+  });
+
+  it('protects a theme read by a window after a failed startup read', async () => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    const file = path.join(getLocalThemesDir(), 'editable.json');
+    fs.writeFileSync(file, '{');
+    expect(invokeListSync()).toMatchObject({ diagnostics: [{ file: 'editable.json' }] });
+    saveEditableTheme('#222222');
+    expect(themeSurface(invokeListSync())).toBe('#222222');
+    fs.writeFileSync(file, '{');
+    expect(await list(event)).toMatchObject({ success: true, diagnostics: [{ file: 'editable.json' }] });
+    expect(state.mainSend).not.toHaveBeenCalled();
+    expect(state.sidebarSend).not.toHaveBeenCalled();
+  });
+
+  it('broadcasts a true deletion with no failed file diagnostic', async () => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    await list(event);
+    fs.rmSync(path.join(getLocalThemesDir(), 'editable.json'));
+    const result = { success: true, themes: [], diagnostics: [] };
+    expect(await list(event)).toEqual(result);
+    expect(state.mainSend).toHaveBeenLastCalledWith('local-themes:changed', result);
+    expect(state.sidebarSend).toHaveBeenLastCalledWith('local-themes:changed', result);
+  });
+
+  async function installMistTheme() {
+    const zip = new JSZip();
+    zip.file('cindy.json', JSON.stringify({ formatVersion: 1, type: 'theme', themes: ['mist.json'] }));
+    zip.file('mist.json', JSON.stringify({ id: 'mist', name: 'Mist', type: 'dark', colors: { surface: '#181818' } }));
+    const pkgPath = path.join(root, 'mist.cindy');
+    fs.writeFileSync(pkgPath, await zip.generateAsync({ type: 'nodebuffer' }));
+    const inspected = await inspectCindyFile(pkgPath);
+    if (inspected.type !== 'theme') throw new Error('expected theme package');
+    await installThemePackage(inspected, getLocalThemesDir());
+  }
+
+  it.each([false, true])('protects a recovered theme after returning a different partial list, overlay sync %s', async (syncFirst) => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    const a = path.join(getLocalThemesDir(), 'editable.json');
+    const b = path.join(getLocalThemesDir(), 'other.json');
+    fs.writeFileSync(a, '{');
+    expect(invokeListSync()).toMatchObject({ themes: [], diagnostics: [{ file: 'editable.json' }] });
+
+    saveEditableTheme('#222222');
+    fs.writeFileSync(b, '{');
+    expect(await list(event)).toMatchObject({
+      success: true,
+      themes: [expect.objectContaining({ id: 'editable-local' })],
+      diagnostics: [{ file: 'other.json' }],
+    });
+    expect(state.mainSend).not.toHaveBeenCalled();
+    expect(state.sidebarSend).not.toHaveBeenCalled();
+
+    fs.writeFileSync(b, JSON.stringify({ id: 'other', name: 'Other', type: 'dark', colors: { surface: '#444444' } }));
+    fs.writeFileSync(a, '{');
+    if (syncFirst) expect(invokeListSync()).toMatchObject({ diagnostics: [{ file: 'editable.json' }] });
+    expect(await list(event)).toMatchObject({ success: true, diagnostics: [{ file: 'editable.json' }] });
+    expect(state.mainSend).not.toHaveBeenCalled();
+    expect(state.sidebarSend).not.toHaveBeenCalled();
+
+    saveEditableTheme('#333333');
+    const recovered = await list(event);
+    expect(recovered).toMatchObject({
+      success: true,
+      themes: [expect.objectContaining({ id: 'editable-local' }), expect.objectContaining({ id: 'other-local' })],
+      diagnostics: [],
+    });
+    expect(state.mainSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', recovered);
+    expect(state.sidebarSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', recovered);
+  });
+
+  const writtenTheme = { id: 'spare', name: 'Spare', type: 'dark', colors: { surface: '#181818' } };
+  const writeSpareTheme = () => state.handlers.get('local-themes:write')!(event, { baseId: 'spare', theme: writtenTheme });
+
+  it.each(['write', 'import'])('returns a successful %s and its theme while withholding a newly incomplete broadcast', async (source) => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    expect(themeSurface(invokeListSync())).toBe('#111111');
+    fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{"id":"editable",');
+    const id = source === 'write' ? 'spare-local' : 'nordic-night-local';
+    if (source === 'write') await expect(writeSpareTheme()).resolves.toMatchObject({ success: true });
+    else await expect(state.handlers.get('local-themes:import')!(event)).resolves.toMatchObject({
+      canceled: false, written: [expect.objectContaining({ id: 'nordic-night' })],
+    });
+    expect(state.mainSend).not.toHaveBeenCalled();
+    const forCaller = await list(event);
+    expect(forCaller).toMatchObject({
+      success: true, themes: [expect.objectContaining({ id })], diagnostics: [{ file: 'editable.json' }],
+    });
+    expect(state.mainSend).not.toHaveBeenCalled();
+    expect(state.sidebarSend).not.toHaveBeenCalled();
+
+    saveEditableTheme('#222222');
+    const recovered = await list(event);
+    expect(recovered).toMatchObject({
+      success: true,
+      themes: expect.arrayContaining([expect.objectContaining({ id }), expect.objectContaining({ id: 'editable-local' })]),
+      diagnostics: [],
+    });
+    expect(state.mainSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', recovered);
+    expect(state.sidebarSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', recovered);
+  });
+
+  const catchUpCases = (['list', 'write', 'remove'] as const).flatMap(source =>
+    (['partial', 'complete'] as const).map(result => ({ source, result })));
+  it.each(catchUpCases)('handles a $result catch-up first scheduled by $source', async ({ source, result }) => {
+    const list = state.handlers.get('local-themes:list')!;
+    saveEditableTheme('#111111');
+    if (source === 'remove') await installMistTheme();
+    await list(event);
+    state.mainSend.mockClear();
+    state.sidebarSend.mockClear();
+    const read = themesLoader.loadLocalThemes;
+    const catchUp = Promise.withResolvers<void>();
+    let reads = 0;
+    const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementation(async () => {
+      reads++;
+      if (reads <= 3) {
+        saveEditableTheme('#222222');
+        invokeListSync();
+        saveEditableTheme('#333333');
+        return await read();
+      }
+      if (result === 'partial') fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{');
+      else saveEditableTheme('#444444');
+      const snapshot = await read();
+      catchUp.resolve();
+      return snapshot;
+    });
+    try {
+      if (source === 'write') await expect(writeSpareTheme()).resolves.toMatchObject({ success: true });
+      else if (source === 'remove') await expect(state.handlers.get('local-themes:remove')!(event, 'mist-local')).resolves.toMatchObject({ success: true });
+      else await list(event);
+      await catchUp.promise;
+      await flushEventLoop();
+      expect(reads).toBe(4);
+      const expected = result === 'partial' ? ['#333333'] : ['#333333', '#444444'];
+      expect(pushedSurfaces(state.mainSend)).toEqual(expected);
+      expect(pushedSurfaces(state.sidebarSend)).toEqual(expected);
+    } finally {
+      scan.mockRestore();
+    }
+  });
+
+  it.each(['remove', 'Omarchy'])('retains the existing %s broadcast even with a new diagnostic', async (source) => {
+    saveEditableTheme('#111111');
+    if (source === 'remove') await installMistTheme();
+    await state.handlers.get('local-themes:list')!(event);
+    state.mainSend.mockClear();
+    state.sidebarSend.mockClear();
+    fs.writeFileSync(path.join(getLocalThemesDir(), 'editable.json'), '{');
+
+    switch (source) {
+      case 'remove':
+        expect(await state.handlers.get('local-themes:remove')!(event, 'mist-local')).toMatchObject({ success: true });
+        break;
+      case 'Omarchy':
+        state.watchOmarchy.mock.calls[0]![0]();
+        break;
+    }
+    const payload = expect.objectContaining({ success: true, diagnostics: [{ file: 'editable.json', error: expect.any(String) }] });
+    await vi.waitFor(() => expect(state.mainSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', payload));
+    expect(state.sidebarSend).toHaveBeenCalledExactlyOnceWith('local-themes:changed', payload);
   });
 
   it('does not broadcast an error payload when local-themes:list fails top-level scan', async () => {
