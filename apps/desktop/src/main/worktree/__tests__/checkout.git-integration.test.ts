@@ -243,8 +243,6 @@ it('fetches origin/main, fast-forwards local main, and undo retains fetched comm
   expect(unchanged.receipt?.fetchedCommits ?? 0).toBe(0);
 });
 
-// Skipped on Windows: Git for Windows runs hooks in an MSYS shell, so `$!` is not a Windows PID
-// and the background process cannot be checked or cleaned up reliably from here.
 it.skipIf(process.platform === 'win32')(
   'fast-forwards a behind local branch without waiting for a post-merge background process',
   async () => {
@@ -274,14 +272,11 @@ it.skipIf(process.platform === 'win32')(
     onTestFinished(() => {
       try {
         process.kill(holderPid(), 'SIGKILL');
-      } catch {
-        // The hook did not run or the process already exited.
-      }
+      } catch { return; }
     });
 
     const result = await switchTo(f, 'refs/remotes/origin/feature');
 
-    // Signal 0 throws once the process has exited, so this fails if the switch waited for it.
     expect(() => process.kill(holderPid(), 0)).not.toThrow();
     expect(result.blocked).toBeUndefined();
     expect(result.status.current).toBe('feature');
