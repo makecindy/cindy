@@ -177,6 +177,7 @@
     "restoredAskedAt": "Posée {{time}}",
     "restoredStale": "Cette question a déjà été traitée ou n’est plus disponible",
     "restoredVerifyFailed": "Impossible de vérifier cette question pour le moment. Réessayez.",
+    "restoredSendFailed": "La réponse n'a pas été envoyée. Réessayez.",
     "restoredExpand": "Afficher les questions d’avant le redémarrage",
     "restoredCollapse": "Masquer les questions d’avant le redémarrage",
     "restoredDismiss": "Ne plus rappeler",

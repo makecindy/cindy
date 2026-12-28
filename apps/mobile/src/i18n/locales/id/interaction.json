@@ -177,6 +177,7 @@
     "restoredAskedAt": "Ditanyakan {{time}}",
     "restoredStale": "Pertanyaan ini sudah ditangani atau tidak tersedia lagi",
     "restoredVerifyFailed": "Pertanyaan ini belum bisa diperiksa. Coba lagi.",
+    "restoredSendFailed": "Jawaban belum terkirim. Coba lagi.",
     "restoredExpand": "Tampilkan pertanyaan sebelum mulai ulang",
     "restoredCollapse": "Sembunyikan pertanyaan sebelum mulai ulang",
     "restoredDismiss": "Jangan ingatkan lagi",

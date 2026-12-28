@@ -177,6 +177,7 @@
     "restoredAskedAt": "Asked {{time}}",
     "restoredStale": "This question was already handled or is no longer available",
     "restoredVerifyFailed": "Couldn't check this question right now. Try again.",
+    "restoredSendFailed": "Your answer wasn't sent. Try again.",
     "restoredExpand": "Show questions from before restart",
     "restoredCollapse": "Hide questions from before restart",
     "restoredDismiss": "Stop reminding",

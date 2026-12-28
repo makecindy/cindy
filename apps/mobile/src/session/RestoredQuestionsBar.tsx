@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { isRestoredQuestionAlreadyAnswered } from '@cindy/maker-shared/interaction';
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -13,6 +14,11 @@ type LoadedCard = {
   askedAt: string | null;
   card: NonNullable<ReturnType<typeof restoredAskUserCard>> | null;
 };
+
+export function settleRestoredFollowUpFailure(error: unknown, onAlreadyHandled: () => void, onNotSent: () => void): void {
+  if (isRestoredQuestionAlreadyAnswered(error)) onAlreadyHandled();
+  else onNotSent();
+}
 
 export async function readRestoredQuestionRow({ sessionId, clientId, around, hasLocalRow, merge }: {
   sessionId: string;

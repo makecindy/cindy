@@ -112,7 +112,6 @@ import { SharedTaskEndedState } from '@/session/SharedTaskEndedState';
 import { useSessionResourceCards } from '@/session/useSessionResourceCards';
 import { SessionResourceCards } from '@/session/SessionResourceCards';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   cancelSideChatOutboxRecords,
@@ -955,7 +954,7 @@ import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { mergeLoadedWithIndexedQuestions } from '@/session/mobileNavIndex';
 import { useMobileNavIndex } from '@/session/useMobileNavIndex';
 import { useMobileQuestionJump, useMobileQuestionReading } from '@/session/useMobileQuestionJump';
-import { readRestoredQuestionRow, RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
+import { readRestoredQuestionRow, RestoredQuestionsBar, settleRestoredFollowUpFailure } from '@/session/RestoredQuestionsBar';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
   commitMobileStreamingPrefixItems,
@@ -10262,7 +10261,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       }
       return true;
     } catch (err) {
-      if (onAlreadyHandled && classifySyncErrorCode(err) === 'SYNC_PRECONDITION_FAILED') onAlreadyHandled();
+      if (onAlreadyHandled) settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')));
       else setError(formatRemoteError(err));
       return false;
     }

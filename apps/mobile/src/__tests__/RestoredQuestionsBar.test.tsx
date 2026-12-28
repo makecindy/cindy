@@ -39,7 +39,7 @@ vi.mock('@/theme', async () => {
 import { i18n } from '@/i18n';
 import { normalizeInputProjection } from '@/session/inputProjection';
 import { restoredAskUserCard } from '@/session/messageNormalize';
-import { readRestoredQuestionRow, RestoredQuestionsBar } from '@/session/RestoredQuestionsBar';
+import { readRestoredQuestionRow, RestoredQuestionsBar, settleRestoredFollowUpFailure } from '@/session/RestoredQuestionsBar';
 import type { RemoteMessage } from '@/session/types';
 
 const row = (index: number, status = 'cancelled'): RemoteMessage => ({
@@ -152,19 +152,44 @@ describe('questions from before restart on the phone', () => {
     expect(calls.onFollowUp).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
   });
 
-  it('drops the card and says it was already handled when the other device answered it first', async () => {
+  const rejectWith = (error: Error, onNotSent: () => void) => async (_submission: unknown, onAlreadyHandled: () => void) => {
+    settleRestoredFollowUpFailure(error, onAlreadyHandled, onNotSent);
+    return false;
+  };
+
+  it('drops the card and says it was already handled only when the computer marks it answered on the other device', async () => {
     const { calls, render } = mount();
-    calls.onFollowUp.mockImplementationOnce(async (_submission: unknown, onAlreadyHandled: () => void) => {
-      onAlreadyHandled();
-      return false;
-    });
+    const onNotSent = vi.fn();
+    calls.onFollowUp.mockImplementationOnce(rejectWith(
+      new Error('Error invoking remote method: Error: [PRECONDITION_FAILED] RESTORED_QUESTION_ALREADY_ANSWERED'), onNotSent));
     await render();
     await press(findButton('Answer 0'));
     await press(byTestId('message.askUserCard.followUpSubmit'));
     expect(calls.onStale).toHaveBeenCalledOnce();
+    expect(onNotSent).not.toHaveBeenCalled();
     expect(host.textContent).not.toContain('Question 0?');
     expect(host.textContent).toContain('Question 1?');
     expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/2');
+  });
+
+  it.each([
+    ['the input was superseded', '[PRECONDITION_FAILED] REMOTE_OPTIMISTIC_INPUT_SUPERSEDED: input preparation was superseded'],
+    ['the account is switching', '[PRECONDITION_FAILED] Account is changing'],
+    ['a clear is in progress', '[PRECONDITION_FAILED] Task history boundary changed'],
+    ['the link dropped', '[DEVICE_OFFLINE] peer is offline'],
+  ])('keeps the card and the chosen answer and says it was not sent when %s', async (_case, message) => {
+    const { calls, render } = mount();
+    const onNotSent = vi.fn();
+    calls.onFollowUp.mockImplementationOnce(rejectWith(new Error(message), onNotSent));
+    await render();
+    await press(findButton('Answer 0'));
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(onNotSent).toHaveBeenCalledOnce();
+    expect(calls.onStale).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Question 0?');
+    expect(byTestId('session.restoredQuestions.pager')?.textContent).toContain('1/3');
+    await press(byTestId('message.askUserCard.followUpSubmit'));
+    expect(calls.onFollowUp).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: 'q0' }), expect.any(Function));
   });
 
   it('stops reminding with the batch it was shown and tells the user when it already changed', async () => {
@@ -212,7 +237,7 @@ describe('questions from before restart on the phone', () => {
     expect(screen).toContain('onDismiss={(batch) => maker.dismissRestoredQuestions(sessionId, batch)}');
     expect(screen).toContain("onVerifyFailed={() => setError(t('interaction.panel.restoredVerifyFailed'))}");
     expect(screen).toContain("onDismissed={() => showTransientNotice(t('interaction.panel.restoredDismissHint'))}");
-    expect(screen).toContain("if (onAlreadyHandled && classifySyncErrorCode(err) === 'SYNC_PRECONDITION_FAILED') onAlreadyHandled();");
+    expect(screen).toContain("if (onAlreadyHandled) settleRestoredFollowUpFailure(err, onAlreadyHandled, () => setError(t('interaction.panel.restoredSendFailed')));");
     const transport = readFileSync('src/device-link/mobileMakerTransport.ts', 'utf8');
     expect(transport).toContain('call("agent-island:completion-action", [sessionId, "dismiss-restored-questions", batch])');
   });

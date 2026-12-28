@@ -177,6 +177,7 @@
     "restoredAskedAt": "Perguntado {{time}}",
     "restoredStale": "Esta pergunta já foi tratada ou não está mais disponível",
     "restoredVerifyFailed": "Não foi possível verificar esta pergunta agora. Tente novamente.",
+    "restoredSendFailed": "A resposta não foi enviada. Tente novamente.",
     "restoredExpand": "Mostrar perguntas de antes de reiniciar",
     "restoredCollapse": "Ocultar perguntas de antes de reiniciar",
     "restoredDismiss": "Parar de lembrar",
