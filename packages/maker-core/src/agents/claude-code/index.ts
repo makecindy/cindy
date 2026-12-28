@@ -7096,6 +7096,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             return;
           }
           if (errMsg === 'INTERRUPT_TIMEOUT') {
+            const foregroundUnsettled = confirmedElsewhere() && turnInFlight && !sendInAcceptPhase;
             stop.confirmed += 1;
             log.warn('interrupt timed out during user stop — closing query', {
               sdkSessionId,
@@ -7106,6 +7107,8 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (cancelledContinuation) {
               retireContinuationTasks(cancelledContinuation);
               emitCancelledContinuationBoundary(cancelledContinuation, 'user_stop', steerDoneData);
+            } else if (foregroundUnsettled) {
+              emitTurnBoundary('user_stop_interrupt_timeout', { ...steerDoneData, replyInterrupted: true });
             } else {
               emitDiscardedSteersStatusIfNeeded(steerDoneData);
             }

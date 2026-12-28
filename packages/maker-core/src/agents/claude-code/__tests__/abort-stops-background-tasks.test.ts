@@ -3663,6 +3663,39 @@ describe('completed Bash runtime retention', () => {
     } finally { vi.useRealTimers(); stopTask.resolve(); stream.end(); await handle.close(); }
   });
 
+  it('releases a foreground turn at the interrupt timeout while a confirmed Stop still waits for background work', async () => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'foreground-timeout', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const done: unknown[] = [];
+    let taskSeen = false;
+    session.onEvent(e => {
+      if (e.type === 'done') done.push(e.data);
+      if (e.type === 'task_started' || JSON.stringify(e.data ?? null).includes('task-1')) taskSeen = true;
+    });
+    const stopTask = createDeferred<void>();
+    try {
+      await session.send('first', { turnAttemptToken: 1 });
+      stream.emit(taskStarted('task-1', 'local_agent'));
+      stream.emit(assistantText('half a reply'));
+      await waitFor(() => taskSeen, 'task_started observed');
+      vi.useFakeTimers();
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      fakeQuery.stopTask!.mockImplementation(() => stopTask.promise);
+      const unanswered = session.abort();
+      const confirmed = session.abort();
+      await vi.advanceTimersByTimeAsync(5_000);
+      await unanswered;
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatchObject({ replyInterrupted: true });
+      stopTask.resolve();
+      await confirmed;
+      await session.send('second');
+      expect(session.isTurnRunning()).toBe(true);
+      expect(done).toHaveLength(1);
+    } finally { vi.useRealTimers(); stopTask.resolve(); stream.end(); await session.close(); }
+  });
+
   it('delivers a completed result received with the interrupt receipt by the next tick', async () => {
     const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
     const session = new Session({ id: 'raced-stop', agentKind: 'claude-code', workDir: 'synthetic-workspace',
