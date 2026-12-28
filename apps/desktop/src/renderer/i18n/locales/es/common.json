@@ -11528,6 +11528,7 @@
         "heroUsage": "Usos totales",
         "heroWeeklyUsage": "Llamadas en 7 días",
         "heroWeeklyUsageExplanation": "Llamadas a funciones del complemento registradas por Cindy en todas las versiones durante los últimos 7 días, incluidas las automáticas y fallidas.",
+        "pendingUpdate": "Se ha descargado la versión {{value}}. Para evitar interrupciones, el complemento se actualizará automáticamente cuando dejes de usarlo.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",

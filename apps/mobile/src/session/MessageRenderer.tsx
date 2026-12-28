@@ -301,6 +301,7 @@ import {
   collectMobileMessageAttachmentPayloads,
   type MobileMessageGalleryImage,
 } from '@/session/messageGallery';
+import { useMessageGallerySource } from '@/session/useMessageGallerySource';
 import {
   applySentAttachmentThumbOverlay,
   useSentAttachmentThumbUri,
@@ -2453,13 +2454,12 @@ export function MessageRenderer(incomingProps: {
   }, [itemKeysSignature, markMobileMvcpSettle]);
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const sentThumbsVersion = useSentAttachmentThumbsVersion(imageLightboxOpen);
+  const gallerySource = useMessageGallerySource(listData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null);
   const galleryImages = useMemo(
     () =>
       imageLightboxOpen
       ? collectMobileMessageGalleryImages(
-            payloadSourceGroupKey
-              ? listData.filter((item) => item.key === payloadSourceGroupKey)
-              : [],
+          gallerySource,
           chatFilePathContext?.workdir,
           chatFilePathContext?.remoteHostId,
           chatFilePathContext?.sessionId,
@@ -2473,8 +2473,8 @@ export function MessageRenderer(incomingProps: {
       chatFilePathContext?.workdir,
       getSentImagePreview,
       imageLightboxOpen,
-      payloadSourceGroupKey,
-      listData,
+      gallerySource,
+      pendingSendGroupKeys,
       sentThumbsVersion,
     ],
   );
@@ -2485,7 +2485,7 @@ export function MessageRenderer(incomingProps: {
       return null;
     }
     const prev = lightboxImagesRef.current;
-    const sourceGroupPresent = listData.some((item) => item.key === payloadSourceGroupKey);
+    const sourceGroupPresent = gallerySource.length > 0;
     const retainPendingSnapshot = !!payloadSourceGroupKey && pendingSendGroupKeys?.has(payloadSourceGroupKey) === true;
     const next = lightboxImagesForPayload(galleryImages, payload, payloadSourceGroupKey, prev, sourceGroupPresent, retainPendingSnapshot);
     if (prev && prev.length === next.length && prev.every((p, i) => {
@@ -2503,7 +2503,7 @@ export function MessageRenderer(incomingProps: {
     }
     lightboxImagesRef.current = next;
     return next;
-  }, [galleryImages, imageLightboxOpen, listData, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
+  }, [galleryImages, gallerySource.length, imageLightboxOpen, payload, payloadSourceGroupKey, pendingSendGroupKeys]);
   const attachmentPages = useMemo(() => {
     if (!historyActive || !payload || !attachmentPayloads.length || !onResolveRemoteMedia) return null;
     return messageAttachmentPages(attachmentPayloads, lightboxImages ?? [], onResolveRemoteMedia, closePayload);
@@ -4813,7 +4813,7 @@ export function MessageRenderer(incomingProps: {
       onTouchEnd={handleHistoryTouchEnd}
       onTouchCancel={handleHistoryTouchCancel}
     >
-      <View style={styles.messageList} accessibilityElementsHidden={!listRevealed}
+      <View collapsable={false} style={styles.messageList} accessibilityElementsHidden={!listRevealed}
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
       <SidebarReplyLayouts.Provider value={sidebarReplies}><PaneContentWidth.Provider value={paneEdge === undefined || Platform.OS !== 'ios' ? undefined : viewportLayout.contentWidth}><PaneTableWidth.Provider value={paneTableWidth}>
       <LegendList

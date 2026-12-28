@@ -11356,6 +11356,7 @@
         "heroUsage": "累计使用",
         "heroWeeklyUsage": "近 7 天调用量",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",

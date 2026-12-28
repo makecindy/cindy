@@ -1,4 +1,4 @@
-import { HomeReadingRow } from './HomeReadingRow';
+import { DimmingReadingRow, HomeReadingRow } from './HomeReadingRow';
 import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { homeDeviceRosterPublisher, type HomeDeviceRosterState } from './homeDeviceRosterPublisher';
 import { buildRecentWorkspaceOptions } from './newSession';
@@ -135,6 +135,8 @@ import {
   useHomeActiveSelectionValue,
   type HomeActiveSelection,
 } from './HomeActiveSelectionContext';
+import { PendingOpenFill } from './PendingOpenFill';
+import { cancelWaitingOpen, usePendingOpen, useShownSelection } from './pendingOpen';
 import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import {
   collectMobileGroupAssistantSessions,
@@ -502,6 +504,7 @@ import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, navigatio
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
+import { useNavigationReady } from '@/utils/useGuardedPush';
 import { HomePullRefreshControl } from './HomePullRefreshControl';
 
 const HOME_SEARCH_PULL_DISTANCE = 48;
@@ -661,8 +664,8 @@ export interface MobileHomeProps {
   currentGroupId?: string;
   newSessionInSystemBar?: boolean;
   newSessionInHeader?: boolean;
-  onSelectSession?: (item: RemoteSessionListItem) => void;
-  runNavigation?: (action: () => void) => void;
+  onSelectSession?: (item: RemoteSessionListItem) => boolean | void;
+  runNavigation?: (action: () => boolean | void) => boolean | void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
   sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
@@ -757,6 +760,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     (next) => saveHomeCollapse({ sharedCollapsed: next }));
   const sidebarNavigation = embedded || sessionPaneLayout(homeGeometry).persistent;
   const guardedPush = useTaskListNavigation({ sidebar: sidebarNavigation, runNavigation });
+  const navigationReady = useNavigationReady();
+  const beginPendingOpen = usePendingOpen();
   const navigationHost = useRef({ onSelectSession, currentSessionId });
   navigationHost.current = { onSelectSession, currentSessionId };
   const router = useRouter();
@@ -2446,6 +2451,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const subscription = AppState.addEventListener('change', (nextState) => {
       setHomeAppActive(nextState === 'active');
       setHomeAppBackgrounded(nextState === 'background');
+      if (nextState === 'background') cancelWaitingOpen();
       if (nextState === 'background') homeListFreshnessRef.current.invalidateAll();
       if (nextState === 'background') validatedHomeCollectionsRef.current = { key: '', at: new Map() };
       if (nextState === 'active') remoteSessionStore.settleHomeListAfterResume();
@@ -3740,27 +3746,35 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (!canOpenSession(item)) return;
     const pressedAt = performance.now();
     if (swipeRegistry.closeOpenRow() && !fromFork) return;
-    holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
-    advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
-    leftHomeForSessionRef.current = true;
-    applyPriorityHoldAfterOpening();
+    const row = { kind: 'task', id: item.session.id, deviceId: (item.session as RemoteSession).deviceLinkDeviceId } as const;
     const worker = workerTargets.current.get(item.session.id);
     if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
       item = { ...item, session: worker };
     }
     const target = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
-    if (target && target.sessionId !== navigationHost.current.currentSessionId && !target.focusClientId) startSessionOpen(target, pressedAt);
-    if (navigationHost.current.onSelectSession) {
-      navigationHost.current.onSelectSession(item);
+    const { onSelectSession, currentSessionId } = navigationHost.current;
+    const leaves = target !== null && target.sessionId !== currentSessionId;
+    const enter = () => {
+      if (leaves && !fromFork && !navigationReady()) return false;
+      if (leaves && !target.focusClientId) startSessionOpen(target, pressedAt);
+      if (onSelectSession) {
+        if (onSelectSession(item) === false) return false;
+      } else if (target) {
+        const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
+        rememberTask(href);
+        if (guardedPush(href) === false) return false;
+      } else setError(t('devices.list.error.sessionDeviceNotFound'));
+      holdViewedPriorityRank(homeViewedPriorityHold, row.id, priorityContextRef.current);
+      advanceViewedPriorityHold(homeViewedPriorityHold, row.id, priorityContextRef.current, Date.now());
+      leftHomeForSessionRef.current = true;
+      applyPriorityHoldAfterOpening();
+    };
+    if (leaves && !fromFork) {
+      if (navigationReady()) beginPendingOpen(row)?.go(enter);
       return;
     }
-    if (!target) {
-      setError(t('devices.list.error.sessionDeviceNotFound'));
-      return;
-    }
-    const href = { pathname: '/sessions/[sessionId]', params: { ...target } } as const;
-    rememberTask(href);
-    guardedPush(href);
+    if (!fromFork) cancelWaitingOpen();
+    enter();
   });
 
   const homePriorityItemsRef = useRef(homePriorityItems);
@@ -6920,15 +6934,18 @@ function HomeSessionRowInner({
   const group = onToggleAutomationGroup ? item.automationGroup : undefined;
   const groupExpanded = !!group && !!expandedAutomationGroups?.includes(group.key);
   const highlightSidebarSelection = useHomeActiveSelectionValue(selection => selection.highlightSidebarSelection === true);
-  const active = useHomeActiveSelectionValue(selection => isSessionRowActive(selection, {
+  const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
+  const opened = (group ? statusTarget : item).session as RemoteSession;
+  const opens = { kind: 'task', id: groupExpanded ? '' : opened.id, deviceId: opened.deviceLinkDeviceId } as const;
+  const isCurrent = useHomeActiveSelectionValue(selection => isSessionRowActive(selection, {
     sessionId: item.session.id,
     deviceId: (item.session as RemoteSession).deviceLinkDeviceId,
     source: item.session.source,
     automationGroupSessionIds: highlightSidebarSelection ? group?.sessionIds : item.automationGroup?.sessionIds,
     automationGroupExpanded: groupExpanded,
   }));
+  const active = useShownSelection(isCurrent, opens, highlightSidebarSelection, groupExpanded ? undefined : group?.sessionIds);
   const groupChevronVisible = !!group && !selectionMode;
-  const { status: rightStatus, target: statusTarget } = resolveMobileSessionRowStatus(item, sessionIsRunning, groupExpanded);
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
     || readBooleanField(item.session, 'hasPausedQueue')
     || readBooleanField(item.session, 'composerDraft');
@@ -7016,8 +7033,10 @@ function HomeSessionRowInner({
         ]
         : undefined}
     >
-      <HomeReadingRow
+      <DimmingReadingRow
         ref={rowRef}
+        rowKey={group?.key ?? `${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
+        hasInnerButton={groupChevronVisible}
         accessibilityActions={accessibilityActions.length > 0 ? accessibilityActions : undefined}
         onAccessibilityAction={accessibilityActions.length > 0 ? (event) => {
           switch (event.nativeEvent.actionName) {
@@ -7041,7 +7060,7 @@ function HomeSessionRowInner({
         accessibilityHint={accessibilityHint}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
-        accessibilityState={group ? { expanded: groupExpanded, selected: selected || active } : { selected: selected || active }}
+        accessibilityState={group ? { expanded: groupExpanded, selected: selected || isCurrent } : { selected: selected || isCurrent }}
         delayLongPress={SESSION_ROW_LONG_PRESS_MS}
         onLongPress={
           disableLongPressOptions ? undefined : canOpenOptions && swipe && conversationSearchAllowsLocalWrites(item)
@@ -7056,17 +7075,18 @@ function HomeSessionRowInner({
         onPress={dragging ? undefined : handlePress}
         onPressIn={dragging ? undefined : group && !groupRowOpensPrimary && !selectionMode ? () => prepareDisclosure(true) : undefined}
         rowStyle={styles.sessionListRow}
-        style={({ pressed }) => [
+        restOpacity={dragging ? styles.projectRowDragging.opacity : undefined}
+        style={[
           pinnedView === 'card' && styles.pinnedCard,
           active && { backgroundColor: highlightSidebarSelection
             ? resolveSidebarActiveFill(colors, mode, wallpaperChoice)
             : wallpaperChoice.selected === 'none' ? colors.surfaceChip : wallpaperRaisedFill(colors.surfaceChip, mode, wallpaperChoice.appearance) },
           !showPreviewLine && styles.sessionListRowSingleLine,
-          pressed && !dragging && styles.pressed,
-          dragging && styles.projectRowDragging,
         ]}
         testID={group ? (groupRowTestID ?? `${testID}.automationGroup`) : testID}
       >
+        <PendingOpenFill {...opens} becomesCurrent hidden={active}
+          style={pinnedView === 'card' && styles.pinnedCardFill} />
         {selectionMode ? (
           <View style={[styles.selectionMark, selected && styles.selectionMarkSelected]} testID={selectionMarkTestID}>
             {selected ? <Text style={styles.selectionMarkText}>✓</Text> : null}
@@ -7258,7 +7278,7 @@ function HomeSessionRowInner({
             </View>
           ) : null}
         </View>
-      </HomeReadingRow>
+      </DimmingReadingRow>
       {group && groupExpanded && !selectionMode ? (
         <DisclosureItem exit>
           <AutomationGroupChildren
@@ -7626,13 +7646,13 @@ const HomeSharedTasksSection = memo(function HomeSharedTasksSection({
               );
             }
             return (
-              <HomeReadingRow
+              <DimmingReadingRow
                 key={row.key}
                 accessibilityRole="button"
                 accessibilityLabel={row.task.title + ', ' + t('sharedTask.roleHost')}
                 onPress={() => push({ pathname: '/shared-session', params: { sharedTaskId: row.task.sharedTaskId } })}
                 rowStyle={styles.sessionListRow}
-                style={({ pressed }) => [styles.sessionListRowSingleLine, pressed && styles.pressed]}
+                style={styles.sessionListRowSingleLine}
                 testID="home.sharedOwnerRow"
               >
                 <View style={[styles.sessionIconCell, styles.sessionIconCellSingleLine]}>
@@ -7651,7 +7671,7 @@ const HomeSharedTasksSection = memo(function HomeSharedTasksSection({
                     <Text style={[styles.sessionTitle, styles.sessionTitleFill]} numberOfLines={1} ellipsizeMode="tail">{row.task.title}</Text>
                   </View>
                 </View>
-              </HomeReadingRow>
+              </DimmingReadingRow>
             );
           })}
         </DisclosureItem>
@@ -8057,6 +8077,7 @@ const makeStyles = (colors: ThemeColors, reading: ReadingLayout, listSurface: st
     borderColor: colors.border,
     borderRadius: radius.container,
   },
+  pinnedCardFill: { borderRadius: radius.container },
   pinnedFooter: { backgroundColor: colors.border, height: StyleSheet.hairlineWidth },
   inboxEmptyFilterRow: {
     paddingHorizontal: spacing.lg,

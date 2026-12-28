@@ -11404,6 +11404,7 @@
         "heroUsage": "Total pemakaian",
         "heroWeeklyUsage": "Panggilan 7 hari terakhir",
         "heroWeeklyUsageExplanation": "Panggilan fungsi plugin yang dicatat Cindy pada semua versi dalam 7 hari terakhir, termasuk panggilan otomatis dan yang gagal.",
+        "pendingUpdate": "Versi {{value}} telah diunduh. Agar tidak mengganggu pekerjaan, plugin akan diperbarui otomatis setelah selesai digunakan.",
         "heroInstalledVersion": "Versi terpasang",
         "heroListedVersion": "Versi terbit",
         "heroLatestUpdate": "Terakhir diperbarui",

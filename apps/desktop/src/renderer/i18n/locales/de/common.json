@@ -11420,6 +11420,7 @@
         "heroUsage": "Nutzungen gesamt",
         "heroWeeklyUsage": "Aufrufe in 7 Tagen",
         "heroWeeklyUsageExplanation": "Von Cindy in den letzten 7 Tagen erfasste Funktionsaufrufe aller Versionen, einschließlich automatischer und fehlgeschlagener Aufrufe.",
+        "pendingUpdate": "Version {{value}} wurde heruntergeladen. Damit die aktuelle Nutzung nicht unterbrochen wird, aktualisiert sich das Plugin automatisch, sobald es nicht mehr verwendet wird.",
         "heroInstalledVersion": "Installierte Version",
         "heroListedVersion": "Veröffentlichte Version",
         "heroLatestUpdate": "Letzte Aktualisierung",

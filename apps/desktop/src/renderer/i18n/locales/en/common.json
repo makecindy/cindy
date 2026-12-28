@@ -11419,6 +11419,7 @@
         "heroUsage": "Total uses",
         "heroWeeklyUsage": "Calls in the last 7 days",
         "heroWeeklyUsageExplanation": "Plugin function calls recorded by Cindy across all versions in the last 7 days, including automated and failed calls.",
+        "pendingUpdate": "Version {{value}} has downloaded. This plugin is in use and will update automatically when idle to avoid interruptions.",
         "heroInstalledVersion": "Installed version",
         "heroListedVersion": "Published version",
         "heroLatestUpdate": "Last updated",
