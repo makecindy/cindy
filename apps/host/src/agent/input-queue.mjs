@@ -343,9 +343,11 @@ export function createInputQueue(deps) {
       const ownerId = attachmentOwnership.register(id, item.clientId, materialized.cleanupLocalMaterialization, {
         parts: materialized.materializedParts, cleanupAfterDurable,
       });
+      const ownedRefs = new Set((materialized.materializedParts ?? []).flatMap(part => part.refs));
       return {
         item: materialized.item,
         ownerId,
+        ownedRefs,
         allowRemoteCleanup: () => {
           remoteCleanupAllowed = true;
           if (remoteCleanupDeferred) {
@@ -377,6 +379,28 @@ export function createInputQueue(deps) {
         await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);
       } else {
         registerPendingRemoteCleanup(state, clientId, prepared.allowRemoteCleanup);
+      }
+    }
+    async function reconcilePendingEditSettlements(id, state, edits) {
+      for (const edit of edits) {
+        const committed = state.snapshot.find(row => row?.clientId === edit.clientId);
+        const committedRefs = committed ? (attachments?.collectRefs(committed) ?? new Set()) : new Set();
+        const hasOwnedRefs = edit.ownedRefs && edit.ownedRefs.size > 0;
+        const retainedByDb = hasOwnedRefs
+          ? [...edit.ownedRefs].some(ref => committedRefs.has(ref))
+          : Boolean(committed && (!edit.ownerId || [...(attachments?.collectRefs(edit.item) ?? new Set())].some(ref => committedRefs.has(ref))));
+        if (retainedByDb) {
+          const survivor = attachmentOwnership.retainReferencedOwners(id, edit.clientId, edit.ownerId, ref => committedRefs.has(ref));
+          if (survivor) attachmentOwnership.activateCurrentOwner(id, edit.clientId, survivor);
+          else attachmentOwnership.restoreCurrentOwner(id, edit.clientId, null);
+          edit.allowRemoteCleanup?.();
+          if (survivor || edit.ownerId) {
+            await attachmentOwnership.markDurable(id, edit.clientId, survivor ?? edit.ownerId);
+          }
+          await attachmentOwnership.discardSuperseded(id, edit.clientId);
+        } else if (edit.ownerId) {
+          await attachmentOwnership.discardSpecific(id, edit.clientId, edit.ownerId);
+        }
       }
     }
     async function settleAndWake(id, terminal = false) {
@@ -2322,9 +2346,7 @@ export function createInputQueue(deps) {
               state.snapshotLease = lease;
               state.writing = Promise.resolve();
             });
-            for (const edit of uncommittedEdits) {
-              if (edit.ownerId) await attachmentOwnership.discardSpecific(id, edit.clientId, edit.ownerId);
-            }
+            await reconcilePendingEditSettlements(id, state, uncommittedEdits);
           } else if (state.persistenceError) {
             checkWriter?.();
             await persist(id, state.snapshot, state.orcaReportsStopped, state.queuePausedByUser);
@@ -2333,15 +2355,7 @@ export function createInputQueue(deps) {
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           checkWriter?.();
           state.persistenceError = null;
-          for (const edit of state.pendingEditSettlements.splice(0)) {
-            const refs = attachments?.collectRefs(edit.item) ?? new Set();
-            const survivor = attachmentOwnership.retainReferencedOwners(id, edit.clientId, edit.ownerId, ref => refs.has(ref));
-            if (survivor) attachmentOwnership.activateCurrentOwner(id, edit.clientId, survivor);
-            else attachmentOwnership.restoreCurrentOwner(id, edit.clientId, null);
-            edit.allowRemoteCleanup?.();
-            await attachmentOwnership.markDurable(id, edit.clientId);
-            await attachmentOwnership.discardSuperseded(id, edit.clientId);
-          }
+          await reconcilePendingEditSettlements(id, state, state.pendingEditSettlements.splice(0));
           for (const queuedItem of state.snapshot) {
             if (!queuedItem?.clientId) continue;
             flushPendingRemoteCleanups(state, queuedItem.clientId);
@@ -2655,29 +2669,40 @@ export function createInputQueue(deps) {
               return stamped;
             }, item.attachmentEditApproval);
             const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
-            try {
-              await flushed(id);
-            } catch (error) {
-              if (result.updated && !state.invalidatedEdit) {
-                accepted = true;
-                state.pendingEditSettlements.push({
-                  clientId,
-                  ownerId: prepared.ownerId,
-                  item: prepared.item,
-                  allowRemoteCleanup: prepared.allowRemoteCleanup,
-                });
+            const ownWrite = result.updated ? state.writing : null;
+            if (ownWrite) {
+              try {
+                await ownWrite;
+              } catch (error) {
+                if (!state.deleted) {
+                  if (!state.invalidatedEdit) {
+                    accepted = true;
+                    state.pendingEditSettlements.push({
+                      clientId,
+                      ownerId: prepared.ownerId,
+                      item: prepared.item,
+                      ownedRefs: prepared.ownedRefs,
+                      allowRemoteCleanup: prepared.allowRemoteCleanup,
+                    });
+                  }
+                  throw error;
+                }
               }
-              throw error;
+              if (!state.deleted) {
+                accepted = true;
+                const refs = attachments?.collectRefs(prepared.item) ?? new Set();
+                const survivor = attachmentOwnership.retainReferencedOwners(id, clientId, prepared.ownerId, ref => refs.has(ref));
+                if (survivor) attachmentOwnership.activateCurrentOwner(id, clientId, survivor);
+                else attachmentOwnership.restoreCurrentOwner(id, clientId, null);
+                afterSnapshot(id, () => attachmentOwnership.discardSuperseded(id, clientId));
+                prepared.allowRemoteCleanup?.();
+                flushPendingRemoteCleanups(state, clientId);
+                if (survivor || prepared.ownerId) {
+                  await attachmentOwnership.markDurable(id, clientId, survivor ?? prepared.ownerId);
+                }
+              }
             }
-            accepted = result.updated;
-            if (accepted) {
-              const refs = attachments?.collectRefs(prepared.item) ?? new Set();
-              const survivor = attachmentOwnership.retainReferencedOwners(id, clientId, prepared.ownerId, ref => refs.has(ref));
-              if (survivor) attachmentOwnership.activateCurrentOwner(id, clientId, survivor);
-              else attachmentOwnership.restoreCurrentOwner(id, clientId, null);
-              afterSnapshot(id, () => attachmentOwnership.discardSuperseded(id, clientId));
-              await confirmAttachmentsDurable(id, state, clientId, { ...prepared, ownerId: undefined });
-            }
+            await flushed(id);
             return api.projection(id);
           } finally {
             if (pausedBeforeWrite !== undefined)

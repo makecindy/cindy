@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -184,6 +184,8 @@ async function createRemoteAttachmentHarness(
   t: TestContext,
   options: {
     persistQueueError?: () => Error | null;
+    onPersistQueueSnapshot?: (sessionId: string, snapshot: any, queuePausedByUser: boolean) => void | Promise<void>;
+    sessionControlAdmission?: { profile: string; current(): { readonly profile: string; assertCurrent(): void } | null };
     controllerAccess?: (peer: string) => (() => void) | null;
   } = {},
 ) {
@@ -272,10 +274,13 @@ async function createRemoteAttachmentHarness(
       persistedMessages.push({ sessionId, message });
       return { id: `msg-${persistedMessages.length}`, ...message };
     },
-    persistQueueSnapshot: async (sessionId: string, snapshot: any) => {
+    ...(options.sessionControlAdmission ? { sessionControlAdmission: options.sessionControlAdmission } : {}),
+    persistQueueSnapshot: async (sessionId: string, snapshot: any, _orcaReportsStopped = false, queuePausedByUser = false, checkWriter?: () => void) => {
+      checkWriter?.();
       const err = options.persistQueueError?.();
       if (err) throw err;
-      queueSnapshots.set(sessionId, snapshot);
+      queueSnapshots.set(sessionId, { items: snapshot, queuePausedByUser });
+      await options.onPersistQueueSnapshot?.(sessionId, snapshot, queuePausedByUser);
     },
     loadQueueSnapshot: async (sessionId: string) => queueSnapshots.get(sessionId) ?? { items: [] },
     getPersistedClientIds: async (sessionId: string, ids: string[]) =>
@@ -1195,4 +1200,196 @@ test('accepts attachment-only messages from local window and mobile across enque
   assert.equal(directSession.sent.length, 1);
   assert.deepEqual(readFileSync(directSession.sent[0].find((b: any) => b.type === 'image').path), SAMPLE_PNG);
   await waitFor(() => h.relay.deleted.includes(directKey));
+});
+
+test('keeps committed updateContent attachment intact when a later snapshot write fails under profileHold and resume reloads from db', async t => {
+  let held = false;
+  let triggeredLaterFailure = false;
+  let profileRoot = '';
+  const makeLease = () => ({
+    get profile() { return profileRoot; },
+    assertCurrent() {
+      if (held) throwIpcError('PRECONDITION_FAILED', 'Writer lease lost under hold');
+    },
+  });
+  let currentLease = makeLease();
+  let harness!: Awaited<ReturnType<typeof createRemoteAttachmentHarness>>;
+  harness = await createRemoteAttachmentHarness(t, {
+    sessionControlAdmission: {
+      get profile() { return profileRoot; },
+      current: () => currentLease,
+    },
+    async onPersistQueueSnapshot(sessionId, snapshot, queuePausedByUser) {
+      if (
+        sessionId === 's-edit-later-fail'
+        && !triggeredLaterFailure
+        && !queuePausedByUser
+        && Array.isArray(snapshot)
+        && snapshot.some((entry: any) => entry?.text === 'after-committed')
+      ) {
+        triggeredLaterFailure = true;
+        void harness.queue.stop(sessionId, { keepQueue: true, pauseQueue: true }).catch(() => {});
+        await waitFor(() => harness.queue.projection(sessionId).queuePaused === true);
+        held = true;
+        currentLease = makeLease();
+      }
+    },
+  });
+  profileRoot = harness.root;
+
+  await harness.queue.send(
+    's-edit-later-fail',
+    { type: 'user', content: [{ type: 'text', text: 'running turn' }] },
+    { id: 's-edit-later-fail', workingDir: harness.root },
+  );
+  await harness.queue.enqueue('s-edit-later-fail', {
+    clientId: 'c-race',
+    text: 'before',
+    chatMessage: { clientId: 'c-race', role: 'user', content: 'before' },
+    files: [],
+    persistedContent: JSON.stringify({ text: 'before', images: [], files: [] }),
+  });
+
+  const committedKey = 'cindy/device-link/owner-a/committed-edit.png';
+  const committedRef = harness.relay.put(committedKey, SAMPLE_PNG, 'image/png', 'committed-edit.png');
+  const committedDocKey = 'cindy/device-link/owner-a/committed-doc.txt';
+  const committedDocBytes = Buffer.from('committed-document-payload');
+  const committedDocRef = harness.relay.put(committedDocKey, committedDocBytes, 'text/plain', 'committed-doc.txt');
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      harness.queue.updateContent('s-edit-later-fail', 'c-race', {
+        text: 'after-committed',
+        files: [
+          { path: committedRef, name: 'committed-edit.png', category: 'image', ext: '.png', mimeType: 'image/png' },
+          { path: committedDocRef, name: 'committed-doc.txt', category: 'file', ext: '.txt', mimeType: 'text/plain' },
+        ],
+        persistedContent: JSON.stringify({
+          text: 'after-committed',
+          images: [{ url: committedRef }],
+          files: [{ path: committedDocRef, name: 'committed-doc.txt' }],
+        }),
+      }),
+    ),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(triggeredLaterFailure, true);
+
+  held = false;
+  await harness.queue.resume('s-edit-later-fail', { resumeExecution: false });
+  const reloaded = harness.queue.projection('s-edit-later-fail').pendingQueue[0];
+  assert.equal(reloaded?.text, 'after-committed');
+  const reloadedImgPath = reloaded?.files?.[0]?.path;
+  const reloadedDocPath = reloaded?.files?.[1]?.path;
+  assert.ok(reloadedImgPath);
+  assert.ok(reloadedDocPath);
+  assert.deepEqual(readFileSync(reloadedDocPath), committedDocBytes);
+  assert.deepEqual(readFileSync(reloadedImgPath), SAMPLE_PNG);
+  await waitFor(() => harness.relay.deleted.includes(committedKey) && harness.relay.deleted.includes(committedDocKey));
+
+  await harness.queue.resume('s-edit-later-fail');
+  const session = harness.maker.getSession('s-edit-later-fail');
+  await waitFor(() => session.sent.length === 2);
+  const sentImg = session.sent[1].find((b: any) => b.type === 'image');
+  assert.ok(sentImg);
+  assert.deepEqual(readFileSync(sentImg.path), SAMPLE_PNG);
+  const sentFile = session.sent[1].find((b: any) => b.type === 'file');
+  assert.ok(sentFile);
+  assert.deepEqual(readFileSync(sentFile.path), committedDocBytes);
+});
+
+test('reconciles pending updateContent attachments against reloaded db snapshot on resume', async t => {
+  let held = false;
+  let profileRoot = '';
+  const makeLease = () => ({
+    get profile() { return profileRoot; },
+    assertCurrent() {
+      if (held) throwIpcError('PRECONDITION_FAILED', 'Writer lease lost');
+    },
+  });
+  let currentLease = makeLease();
+  let failBeforeWrite = false;
+  let failAfterWrite = false;
+  const harness = await createRemoteAttachmentHarness(t, {
+    sessionControlAdmission: {
+      get profile() { return profileRoot; },
+      current: () => currentLease,
+    },
+    persistQueueError: () => (failBeforeWrite ? new Error('db write failed before commit') : null),
+    onPersistQueueSnapshot() {
+      if (failAfterWrite) {
+        failAfterWrite = false;
+        throw new Error('post-commit callback failed');
+      }
+    },
+  });
+  profileRoot = harness.root;
+
+  await harness.queue.send(
+    's-edit-reconcile',
+    { type: 'user', content: [{ type: 'text', text: 'running turn' }] },
+    { id: 's-edit-reconcile', workingDir: harness.root },
+  );
+  await harness.queue.enqueue('s-edit-reconcile', {
+    clientId: 'c-rec',
+    text: 'initial',
+    chatMessage: { clientId: 'c-rec', role: 'user', content: 'initial' },
+    files: [],
+    persistedContent: JSON.stringify({ text: 'initial', images: [], files: [] }),
+  });
+  await harness.queue.stop('s-edit-reconcile', { keepQueue: true, pauseQueue: true });
+
+  const uncommittedKey = 'cindy/device-link/owner-a/uncommitted.txt';
+  const uncommittedRef = harness.relay.put(uncommittedKey, Buffer.from('uncommitted-payload'), 'text/plain', 'uncommitted.txt');
+  const imagesDir = path.join(harness.root, 'cc-agent', 'images', 's-edit-reconcile');
+  failBeforeWrite = true;
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      harness.queue.updateContent('s-edit-reconcile', 'c-rec', {
+        text: 'never-committed',
+        files: [{ path: uncommittedRef, name: 'uncommitted.txt', category: 'file', ext: '.txt', mimeType: 'text/plain' }],
+        persistedContent: JSON.stringify({ text: 'never-committed', images: [], files: [{ path: uncommittedRef, name: 'uncommitted.txt' }] }),
+      }),
+    ),
+    /db write failed before commit/,
+  );
+  failBeforeWrite = false;
+  const stagedUncommitted = readdirSync(imagesDir).filter(name => name.endsWith('.txt'));
+  assert.equal(stagedUncommitted.length, 1);
+
+  currentLease = makeLease();
+  await harness.queue.resume('s-edit-reconcile', { resumeExecution: false });
+  assert.equal(harness.queue.projection('s-edit-reconcile').pendingQueue[0]?.text, 'initial');
+  assert.equal(existsSync(path.join(imagesDir, stagedUncommitted[0])), false);
+  assert.equal(harness.relay.deleted.includes(uncommittedKey), false);
+
+  const committedKey = 'cindy/device-link/owner-a/post-commit.txt';
+  const committedBytes = Buffer.from('post-commit-payload');
+  const committedRef = harness.relay.put(committedKey, committedBytes, 'text/plain', 'post-commit.txt');
+  failAfterWrite = true;
+  await assert.rejects(
+    runDeviceLinkInvokeContext(sameAccountContext(), () =>
+      harness.queue.updateContent('s-edit-reconcile', 'c-rec', {
+        text: 'committed-before-throw',
+        files: [{ path: committedRef, name: 'post-commit.txt', category: 'file', ext: '.txt', mimeType: 'text/plain' }],
+        persistedContent: JSON.stringify({ text: 'committed-before-throw', images: [], files: [{ path: committedRef, name: 'post-commit.txt' }] }),
+      }),
+    ),
+    /post-commit callback failed/,
+  );
+
+  currentLease = makeLease();
+  await harness.queue.resume('s-edit-reconcile', { resumeExecution: false });
+  const reloaded = harness.queue.projection('s-edit-reconcile').pendingQueue[0];
+  assert.equal(reloaded?.text, 'committed-before-throw');
+  const reloadedPath = reloaded?.files?.[0]?.path;
+  assert.ok(reloadedPath);
+  assert.deepEqual(readFileSync(reloadedPath), committedBytes);
+  await waitFor(() => harness.relay.deleted.includes(committedKey));
+
+  await harness.queue.resume('s-edit-reconcile');
+  const session = harness.maker.getSession('s-edit-reconcile');
+  await waitFor(() => session.sent.length === 2);
+  const sentFile = session.sent[1].find((b: any) => b.type === 'file');
+  assert.ok(sentFile);
+  assert.deepEqual(readFileSync(sentFile.path), committedBytes);
 });
