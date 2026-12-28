@@ -56,7 +56,7 @@ const caps = {
   privacyScreen: false,
   hostMute: false,
 };
-function Probe({ focused = true }: { focused?: boolean }) {
+function Probe({ focused = true, viewOnly = false }: { focused?: boolean; viewOnly?: boolean }) {
   latest = useRemoteDesktopSafety(
     "computer",
     lease,
@@ -64,6 +64,9 @@ function Probe({ focused = true }: { focused?: boolean }) {
     focused,
     caps,
     h.request,
+    false,
+    false,
+    viewOnly,
   );
   return null;
 }
@@ -232,6 +235,15 @@ it("keeps host sync enabled across focus changes without sending redundant enabl
     h.request.mock.calls.filter(([message]) => message.op === "clipboardSync"),
   ).toHaveLength(1);
   expect(h.tick).toHaveBeenCalledTimes(2);
+});
+
+it("does not start or resume automatic clipboard sync in view-only mode", async () => {
+  await act(async () => root.render(createElement(Probe, { viewOnly: true })));
+  expect(h.tick).not.toHaveBeenCalled();
+  expect(h.request.mock.calls.some(([message]) => message.op === "clipboardSync")).toBe(false);
+
+  await act(async () => root.render(createElement(Probe, { viewOnly: false })));
+  expect(h.tick).toHaveBeenCalledTimes(1);
 });
 
 it("pauses background polling while manual clipboard work runs and resumes afterward", async () => {

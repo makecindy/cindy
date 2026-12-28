@@ -106,7 +106,7 @@ export function RemoteDesktopDisplaySettings({
       active = false;
     };
   }, [connected, video.modesSupported, video.displayGeometry, reload]);
-  const disabled = !connected || !video.supported;
+  const disabled = !connected || !controlling || !video.supported;
   const title = {
     color: colors.textPrimary,
     fontSize: typeScale.body,
@@ -210,6 +210,7 @@ export function RemoteDesktopDisplaySettings({
   const nativeMenu =
     usesNativePullDownMenu() &&
     connected &&
+    controlling &&
     video.modesSupported &&
     !loading &&
     !failure &&
@@ -217,7 +218,7 @@ export function RemoteDesktopDisplaySettings({
     modes.length > 0;
   const resolutionTrigger = (
     <Pressable
-      disabled={!connected || !video.modesSupported || loading || video.busy}
+      disabled={!connected || !controlling || !video.modesSupported || loading || video.busy}
       onPress={() =>
         failure ? setReload(reload + 1) : !nativeMenu && setExpanded(!expanded)
       }

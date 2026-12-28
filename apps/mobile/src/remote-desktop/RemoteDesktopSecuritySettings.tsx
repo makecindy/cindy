@@ -58,6 +58,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   hostMuteAvailable?: boolean;
   onHostMute?(value: boolean): void;
   safetyNotice?: string | null;
+  disabled?: boolean;
 }
 
 export function RemoteDesktopSecuritySettings(
@@ -149,7 +150,7 @@ export function RemoteDesktopSecuritySettings(
                   accessibilityLabel={t("remoteDesktop.autoUnlock")}
                   value={props.autoUnlock}
                   disabled={
-                    props.busy || (!props.available && !props.autoUnlock)
+                    props.disabled || props.busy || (!props.available && !props.autoUnlock)
                   }
                   onValueChange={props.onAutoUnlock}
                 />
@@ -193,6 +194,7 @@ export function RemoteDesktopSecuritySettings(
                       accessibilityLabel={biometricLabel}
                       value={props.biometricVerification}
                       disabled={
+                        props.disabled ||
                         props.busy ||
                         !props.autoUnlock ||
                         props.biometricAvailable === false
@@ -252,7 +254,7 @@ export function RemoteDesktopSecuritySettings(
             testID="remoteDesktop.lockOnExit"
             accessibilityLabel={t("remoteDesktop.lockOnExit")}
             value={props.lockOnExit === true}
-            disabled={!props.lockOnExitAvailable && !props.lockOnExit}
+            disabled={props.disabled || (!props.lockOnExitAvailable && !props.lockOnExit)}
             onValueChange={(value) => props.onLockOnExit?.(value)}
           />
         </View>
@@ -269,7 +271,7 @@ export function RemoteDesktopSecuritySettings(
             {t("remoteDesktop.idleLock")}
           </Text>
           <NativePullDownMenu
-            disabled={!props.idleTimeoutAvailable}
+            disabled={props.disabled || !props.idleTimeoutAvailable}
             accessibilityLabel={t("remoteDesktop.idleLock")}
             actions={REMOTE_DESKTOP_IDLE_MINUTES.map((minutes) => ({
               id: String(minutes),
@@ -280,7 +282,7 @@ export function RemoteDesktopSecuritySettings(
           >
             <Pressable
               testID="remoteDesktop.idleLock"
-              disabled={!props.idleTimeoutAvailable}
+              disabled={props.disabled || !props.idleTimeoutAvailable}
               accessibilityRole="button"
               accessibilityLabel={t("remoteDesktop.idleLock")}
               accessibilityValue={{
@@ -313,14 +315,14 @@ export function RemoteDesktopSecuritySettings(
             >
               <Text
                 style={{
-                  color: props.idleTimeoutAvailable
+                  color: props.idleTimeoutAvailable && !props.disabled
                     ? colors.inputCaret
                     : colors.textSecondary,
                   fontSize: typeScale.body,
                   lineHeight: lineHeight.body,
                 }}
               >
-                {props.idleTimeoutAvailable
+                {props.idleTimeoutAvailable && !props.disabled
                   ? idleLabel(
                       props.idleTimeoutMinutes ??
                         REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
@@ -387,7 +389,7 @@ export function RemoteDesktopSecuritySettings(
               accessibilityLabel={t(`remoteDesktop.${item.key}`)}
               testID={`remoteDesktop.${item.key}`}
               value={item.value === true}
-              disabled={!item.available && !item.value}
+              disabled={props.disabled || (!item.available && !item.value)}
               onValueChange={(value) => item.change?.(value)}
             />
           </View>

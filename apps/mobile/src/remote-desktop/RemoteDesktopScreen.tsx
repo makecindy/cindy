@@ -918,6 +918,7 @@ export function RemoteDesktopSession({
     [request],
   );
   const updateLockOnExit = (enabled: boolean) => {
+    if (viewOnlyRef.current) return;
     setLockOnExit(enabled);
     exitLockPolicy.current = enabled;
     exitLock.current = enabled && caps?.lockOnExit === true;
@@ -927,6 +928,7 @@ export function RemoteDesktopSession({
       });
   };
   const updateIdleTimeout = (minutes: number) => {
+    if (viewOnlyRef.current) return;
     setIdleTimeoutMinutes(minutes);
     idleTimeoutPolicy.current = minutes;
     const current = active.current;
@@ -1090,6 +1092,8 @@ export function RemoteDesktopSession({
     request,
     exitLock.current,
     Boolean(handoff || screenPlugin),
+    viewOnlySelected,
+    viewOnlyRef,
   );
   const keyResync = useRef<(() => void) | null>(null);
   const heldKeyCodes = useRef(new Set<string>());
@@ -1125,6 +1129,7 @@ export function RemoteDesktopSession({
         generation.current !== epoch ||
         active.current !== current ||
         !current?.controlling ||
+        viewOnlyRef.current ||
         getSceneAppState() !== "active"
       )
         throw new Error("DESKTOP_LEASE_EXPIRED");
@@ -1911,6 +1916,7 @@ export function RemoteDesktopSession({
     returnToSource();
   };
   const changePrivacy = (enabled: boolean) => {
+    if (viewOnlyRef.current) return;
     if (windowsDesktop) {
       if (enabled && !safety.privacyAvailable) return;
       protectedWindowsDevice.current = enabled ? deviceId : null;
@@ -2995,6 +3001,7 @@ export function RemoteDesktopSession({
     applyPending = false,
     forceMediaRebuild = false,
   ) => {
+    if (viewOnlyRef.current) return;
     const settings = { ...videoSettingsRef.current, ...patch };
     const audioChanged = settings.audio !== videoSettingsRef.current.audio;
     if (!active.current || (!forceMediaRebuild && !caps?.videoSettings)) return;
@@ -3324,7 +3331,7 @@ export function RemoteDesktopSession({
   };
   const changeResolution = async (mode: RemoteDesktopDisplayMode) => {
     const current = active.current;
-    if (!current?.controlling || settingInFlight.current) return;
+    if (!current?.controlling || viewOnlyRef.current || settingInFlight.current) return;
     if (
       (caps?.resolutionRestore ||
         (caps?.viewerDisplay && caps.viewerDisplayRestore)) &&
@@ -3483,6 +3490,7 @@ export function RemoteDesktopSession({
           : null) ?? viewerDisplaySize(width, height));
     if (
       !current?.controlling ||
+      viewOnlyRef.current ||
       !(modeId ? caps?.resolutionRestore : caps?.viewerDisplay) ||
       viewerMedia.waitingForDisplay ||
       !size ||
@@ -3599,6 +3607,7 @@ export function RemoteDesktopSession({
   };
   applyRememberedDisplay.current = async (current, hostCaps, isCurrent) => {
     if (
+      viewOnlyRef.current ||
       earlyDisplayFailed.current ||
       rememberedDisplayGaveUp.current ||
       !hostCaps.canControl
@@ -3683,6 +3692,7 @@ export function RemoteDesktopSession({
     const current = active.current;
     if (
       !current?.controlling ||
+      viewOnlyRef.current ||
       !controlReady ||
       !frameReady ||
       !(caps?.resolutionRestore || caps?.viewerDisplay) ||
@@ -3770,6 +3780,7 @@ export function RemoteDesktopSession({
   ]);
 
   const toggleFitDisplay = () => {
+    if (viewOnlyRef.current) return;
     if (!fittedDisplay) {
       send({ type: "measureViewport" });
     } else if (caps?.viewerDisplayRestore) {
@@ -4224,7 +4235,7 @@ export function RemoteDesktopSession({
             alive.current &&
             generation.current === expectedEpoch &&
             keyPasteEpoch.current === expectedPasteEpoch &&
-            active.current?.controlling
+            active.current?.controlling && !viewOnlyRef.current
           )
             void keySurfaceClipboardRef.current.syncNow("copy");
         }, 180);
@@ -4246,7 +4257,7 @@ export function RemoteDesktopSession({
               alive.current &&
               generation.current === epoch &&
               keyPasteEpoch.current === pasteEpoch &&
-              active.current?.controlling
+              active.current?.controlling && !viewOnlyRef.current
             )
               send(message);
           })
@@ -4269,7 +4280,7 @@ export function RemoteDesktopSession({
               alive.current &&
               generation.current === epoch &&
               keyPasteEpoch.current === pasteEpoch &&
-              active.current?.controlling
+              active.current?.controlling && !viewOnlyRef.current
             ) {
               send(message);
               if (intent === "copy") scheduleCopySync(epoch, pasteEpoch);
@@ -4957,6 +4968,7 @@ export function RemoteDesktopSession({
                             hostMuteAvailable: safety.hostMuteAvailable,
                             onHostMute: safety.onHostMute,
                             safetyNotice: safety.safetyNotice,
+                            disabled: viewOnlySelected,
                             notice: security.notice,
                             hostPlatform: caps?.platform,
                             lockOnExit,
