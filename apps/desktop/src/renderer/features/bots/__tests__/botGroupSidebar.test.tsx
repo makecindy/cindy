@@ -724,6 +724,35 @@ it('shows unread counts for current hosts and the one-message fallback for older
     window.localStorage.clear();
   }
 });
+
+it('updates the group unread badge when read state advances without clearing all unread messages', async () => {
+  window.localStorage.clear();
+  resetBotReadStateForTests();
+  markBotRead(botGroupReadKey('g1'), 5);
+  const at = (ms: number) => new Date(ms).toISOString();
+  mocks.groups = [
+    group({ teammateActivity: { phase: 'idle' }, lastReplyAt: 30, incomingMessageTimes: [at(10), at(20), at(30)] } as Partial<BotGroupSummary>),
+  ];
+  try {
+    await renderSidebar();
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('3');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 15);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('2');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 25);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')?.textContent).toBe('1');
+    act(() => {
+      markBotRead(botGroupReadKey('g1'), 30);
+    });
+    expect(document.querySelector('[data-teammate-unread-count]')).toBeNull();
+  } finally {
+    resetBotReadStateForTests();
+    window.localStorage.clear();
+  }
+});
 it.each([[false, 'bots.groupChat.sidebar.sharedReply:{"name":"Alice"}'], [true, 'bots.groupChat.sidebar.sharedReplyYou']] as const)(
   'names who shared a thread reply without quoting any card text (self: %s)', async (isSelf, label) => {
     mocks.groups = [group({ lastMessage: { authorKind: 'user', isSelf, authorName: 'Alice', threadShare: true,

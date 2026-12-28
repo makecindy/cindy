@@ -1101,10 +1101,20 @@ function UnifiedModelPanelContent({
     if (deviceId || selectionPolicy !== 'personalized') return null;
     const providerId = pluginEngineHostProviderIdFromProviderId(item.providerId);
     if (!providerId?.startsWith('byok-')) return null;
+    const resolved = resolvePluginFavorite?.(item);
+    if (
+      resolved
+      && resolved.engine.boundByokModels === undefined
+      && entries.some(entry =>
+        entry.providerId === providerId
+        && entry.candidates.includes('claude-code')
+        && entryMatchesModelId(entry, item.modelId),
+      )
+    ) return null;
     const provider = providers.find(candidate => candidate.id === providerId);
     const model = provider?.byokPluginModels?.find(candidate => candidate.id === item.modelId);
     return boundPluginDisplayEntry(providerId, item.modelId, model);
-  }, [deviceId, selectionPolicy, providers]);
+  }, [deviceId, selectionPolicy, providers, resolvePluginFavorite, entries]);
   const routeAllResolvableEntries = useMemo(
     () => (routeSub === ROUTE_ALL ? resolvableEntries.filter((entry) => isSourceRouteProviderId(entry.providerId)) : null),
     [routeSub, resolvableEntries],
@@ -1201,7 +1211,7 @@ function UnifiedModelPanelContent({
     const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
     for (const section of listedSections) {
       for (const row of section.rows) {
-        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        const brand = modelBrand({ id: row.entry.modelId });
         if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
       }
     }
@@ -1272,7 +1282,7 @@ function UnifiedModelPanelContent({
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;
     return all
-      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
       .filter((section) => section.rows.length > 0);
   }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
@@ -2434,7 +2444,7 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={config}
-        sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId)
+        sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId)
           ?? (showsSourceRow ? aggregateSourceLabel(row.entry.providerId) : undefined)}
         sourceNotice={rowBlockedReason(row) ?? (remoteActiveDeviceId
           ? remoteSources?.homeUnavailableReasonOf?.(remoteActiveDeviceId, row.entry.providerId)
@@ -2949,7 +2959,7 @@ function UnifiedModelPanelContent({
                       entry={row.entry}
                       anchor={row.anchor}
                       config={config}
-                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
+                      sourceLabel={sourceRouteLabel?.(row.entry.providerId, config.wireModelId ?? row.entry.modelId) ?? aggregateSourceLabel(row.entry.providerId)}
                       selected={false}
                       active={false}
                       isFavoriteRow={!!row.favorite}

@@ -32,7 +32,7 @@ import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
 import { RichAnswer } from './RichAnswer';
 import { SvgFenceBlock } from './SvgFenceBlock';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
+import { commandStepImages, generatedImageStepImages, latestWorkFoldImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, type ProcessMediaRef } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
 import { McpAppCard } from './McpAppCard';
@@ -279,6 +279,7 @@ import {
   AUTOMATION_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
   LONG_USER_MESSAGE_COLLAPSED_LINES,
   LONG_USER_MESSAGE_VISUAL_LINE_THRESHOLD,
+  canFoldPluginDirective,
   mayExceedVisualLineThreshold,
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
@@ -566,6 +567,7 @@ import {
 } from '@/session/mobileMarkdownRenderMetrics';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
 import type { RemoteTextFilePreviewResult } from '@/device-link/mobileMakerTransport';
+import { MobileTurnChangesCard } from '@/session/MobileTurnChangesCard';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { fontWeight, lineHeight, motionDuration, radius, spacing, typeScale } from '@/theme/tokens';
@@ -770,6 +772,7 @@ interface MessageActions {
   onLoadEarlier?: () => void | Promise<void>;
   onLoadNewer?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
+  onFillHistoryGap?: () => void;
   onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
   onOpenOrcaWorker?: (sessionId: string) => void;
   orcaWorkers?: readonly OrcaDispatchWorkerRef[];
@@ -799,6 +802,7 @@ interface MessageActions {
   busyClientId?: string | null;
   busyAction?: MobileMessageActionBusyKind | null;
   canLoadEarlier?: boolean;
+  historyGapAvailable?: boolean;
   loadingEarlier?: boolean;
   screenWidth?: number;
   isSessionStreaming?: boolean;
@@ -963,6 +967,7 @@ export function MessageRenderer(incomingProps: {
   busyClientId,
   busyAction,
   canLoadEarlier,
+  historyGapAvailable = true,
   emptyTestID,
   emptyMessage,
   bottomOverlayHeight,
@@ -1088,6 +1093,9 @@ export function MessageRenderer(incomingProps: {
     if (expanding === null) {
       disclosureResizePendingRef.current.delete(disclosureKey);
       disclosureUnmeasuredRef.current.delete(disclosureKey);
+      if (disclosureResizePendingRef.current.size === 0) {
+        disclosureViewportRef.current = null;
+      }
       return;
     }
     disclosureResizePendingRef.current.set(disclosureKey, expanding);
@@ -1374,7 +1382,8 @@ export function MessageRenderer(incomingProps: {
   useEffect(() => {
     if (!historyActive || !historyPositioning || !listRevealed || listData !== items
       || !sessionOpenFor(remoteDeviceId, scrollResetKey)) return;
-    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin');
+    const index = items.findLastIndex(item => item.type !== 'pending_send' && item.type !== 'fork_origin'
+      && item.type !== 'history_gap');
     if (index < 0) return;
     const opening = historyReceipt ? mobileSplitReplyOpening(items, index) : undefined;
     return observeSessionTail(remoteDeviceId, scrollResetKey, items[index].key, historyReceipt, messageListVisibility, {
@@ -2508,6 +2517,7 @@ export function MessageRenderer(incomingProps: {
   const stableForkMessage = useLatestHandler(onForkMessage);
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
+  const stableFillHistoryGap = useLatestHandler(historyGapAvailable ? onLoadEarlier : undefined);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
   const stableOpenOrcaWorker = useLatestHandler(onOpenOrcaWorker);
   const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
@@ -2545,6 +2555,7 @@ export function MessageRenderer(incomingProps: {
     onForkMessage: stableForkMessage,
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
+    onFillHistoryGap: stableFillHistoryGap,
     onOpenOriginSession: stableOpenOriginSession,
     onOpenOrcaWorker: stableOpenOrcaWorker,
     orcaWorkers,
@@ -2612,6 +2623,7 @@ export function MessageRenderer(incomingProps: {
     stableDeleteMessage,
     stableForkMessage,
     stableOpenForkOrigin,
+    stableFillHistoryGap,
     stableOpenOriginSession,
     stableOpenOrcaWorker,
     orcaWorkers,
@@ -4021,6 +4033,7 @@ export function MessageRenderer(incomingProps: {
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
         disclosureUnmeasuredRef.current.clear();
+        disclosureViewportRef.current = null;
       } else {
         for (const [key, value] of disclosureResizePendingRef.current) {
           if (!value) disclosureResizePendingRef.current.delete(key);
@@ -4966,8 +4979,14 @@ const RenderItemView = memo(function RenderItemView({
     case 'subagent_group':
       node = <SubagentCard item={item} actions={actions} />;
       break;
+    case 'turn_changes':
+      node = <MobileTurnChangesCard summary={item.summary} />;
+      break;
     case 'fork_origin':
       node = <ForkOriginMarker onOpenForkOrigin={actions.onOpenForkOrigin} />;
+      break;
+    case 'history_gap':
+      node = <HistoryGapMarker loading={item.loading} onFill={actions.onFillHistoryGap} />;
       break;
     case 'bot_started_tasks':
       node = (
@@ -5309,6 +5328,34 @@ function SourcePluginLabel({ align, plugin }: { align: 'user' | 'agent'; plugin:
   );
 }
 
+function HistoryGapMarker({ loading, onFill }: { loading: boolean; onFill?: () => void }) {
+  const { colors } = useTheme();
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  const label = t(loading ? 'message.renderer.historyGapLoading' : 'message.renderer.historyGapLoad');
+  return (
+    <View style={styles.forkOriginRow} testID="message.historyGap">
+      <View style={styles.forkOriginLine} />
+      {loading ? (
+        <View accessibilityLabel={label} accessible style={styles.forkOriginButton}>
+          <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
+          <Text style={styles.forkOriginText}>{label}</Text>
+        </View>
+      ) : (
+        <MessageListActionButton
+          accessibilityLabel={label}
+          onPress={onFill}
+          style={styles.forkOriginButton}
+          testID="message.historyGapButton"
+        >
+          <Text style={styles.forkOriginText}>{label}</Text>
+        </MessageListActionButton>
+      )}
+      <View style={styles.forkOriginLine} />
+    </View>
+  );
+}
+
 function ForkOriginMarker({ onOpenForkOrigin }: { onOpenForkOrigin?: () => void;
 }) {
   const { colors } = useTheme();
@@ -5367,8 +5414,7 @@ function MessageBubble({
   const { colors, mode } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const message = sourceItem.message;
-  const canShowPluginDirective = message.kind === 'user' && message.align === 'user'
-    && !actions.companion && !message.hookSource && !message.systemCardType && message.draftBody === undefined;
+  const canShowPluginDirective = canFoldPluginDirective(message, actions.companion);
   const ghostSplit = useMemo(
     () => canShowPluginDirective ? splitGhostDirective(message.body) : null,
     [canShowPluginDirective, message.body],
@@ -7169,6 +7215,19 @@ function TeammateProcessActivities({ id, items, actions, streaming, last }: {
   </TeammateWorkSegment>;
 }
 
+function collectMobileFoldImages(
+  children: MobileWorkGroupItem['children'], deferred: MobileWorkGroupItem['deferred'],
+): ProcessMediaRef[] {
+  return [
+    ...(deferred?.images ?? []),
+    ...children.flatMap((child): ProcessMediaRef[] => {
+      if (child.type === 'work_group') return collectMobileFoldImages(child.children, child.deferred);
+      return child.type === 'tool_group' ? child.tools.flatMap((tool) => deferred?.imageCallIds?.has(tool.source.clientId)
+        ? [] : commandStepImages(tool.secondaryBody)) : [];
+    }),
+  ];
+}
+
 function WorkGroupCard({
   item,
   actions,
@@ -7314,6 +7373,21 @@ function WorkGroupCard({
   if (liveHeadless) {
     return lineRows || pluginHeader ? <>{pluginHeader}{lineRows}</> : null;
   }
+  const foldImages = !isStreaming && !actions.companion
+    ? latestWorkFoldImages(collectMobileFoldImages(foldedChildren, item.deferred)) : [];
+  const foldImageTileHeight = userImageTileHeight(foldImages.length);
+  const imageRow = foldImages.length > 0 ? (
+    <AttachmentImageRow align="left" tileHeight={foldImageTileHeight} testID="message.workFoldImages">
+      {foldImages.map((image) => {
+        const media = { ...image, previewable: false };
+        return (
+          <MediaPreview key={image.url} label={mediaLabel(media)} layout={contentLayout} media={media}
+            onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
+            onResolveRemoteMedia={actions.onResolveRemoteMedia} variant="attachment" tileHeight={foldImageTileHeight} />
+        );
+      })}
+    </AttachmentImageRow>
+  ) : null;
   const tailRows = tailCount > 0 ? (
     <View style={styles.stackSmall} testID="message.workFoldTail">
       {item.children.slice(item.children.length - tailCount).map((child) => (child.type === 'work_group'
@@ -7321,12 +7395,15 @@ function WorkGroupCard({
         : <RenderItemView key={child.key} item={child} actions={childActions} />))}
     </View>
   ) : null;
-  const collapsedBody = runningToolSteps.length > 0 && tailRows ? (
+  const stepsAndTail = runningToolSteps.length > 0 && tailRows ? (
     <>
       {lineRows}
       {tailRows}
     </>
   ) : (tailRows ?? lineRows);
+  const collapsedBody = imageRow && stepsAndTail
+    ? <View style={styles.stackSmall}>{imageRow}{stepsAndTail}</View>
+    : (imageRow ?? stepsAndTail);
   return (
     <>
       {pluginHeader}

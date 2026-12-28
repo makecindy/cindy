@@ -11,6 +11,7 @@ import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js
 import { materializeSshRemoteMedia } from '../file-browser/ssh-media.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { mimeOf, removeRemote, uploadLocalFile } from './mediaTransfer.desktop.js';
+import { withSourceFileHandleContext } from './sourceFileError.js';
 import { createLogger } from '../logger.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { sharedTaskMediaId, withSharedTaskMedia } from './sharedTaskMediaContext.js';
@@ -236,9 +237,9 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     mimeType = materialized.mime;
   } else {
     ({ absPath, mimeType } = resolveLocalMedia(url));
-    if (!isPathMedia && mimeType?.startsWith('image/')) {
+    if (!isPathMedia) {
       try {
-        const source = await stat(absPath);
+        const source = await withSourceFileHandleContext(absPath, () => stat(absPath));
         if (!source.isFile()) throw new Error('[MEDIA_SOURCE_MISSING] Media source is not a file');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -453,9 +454,15 @@ async function fetchLocalMediaForOwner(arg: unknown, assertCurrent: () => void):
       onRevoke: cancel => onRemoteControlAccessChanged(scope => {
         if (scope === 'all' || scope.deviceId === peer) cancel();
       }),
-      upload: (signal, onProgress) => uploadLocalFile(absPath, {
-        assertCurrent: owner, signal, onProgress, maxBytes: metadata.size, extHint: uploadExtHint,
-      }),
+      upload: (signal, onProgress) => {
+        let read = 0, confirmed = 0;
+        const report = () => onProgress(read ? Math.floor((read + confirmed) / 2) : confirmed);
+        return uploadLocalFile(absPath, {
+          assertCurrent: owner, signal, maxBytes: metadata.size, extHint: uploadExtHint,
+          onSourceRead: bytes => { read = bytes; report(); },
+          onProgress: bytes => { confirmed = bytes; report(); },
+        });
+      },
       verify: async () => {
         const current = await resolveAuthorizedMedia({ url });
         if (absPath !== current.absPath || (await prepareLocalFile()).version !== metadata.version)

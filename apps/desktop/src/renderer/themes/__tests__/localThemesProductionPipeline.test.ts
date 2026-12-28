@@ -27,7 +27,9 @@ import { fileURLToPath } from 'node:url';
 import { loadLocalThemesSync, resetLocalThemesMigrationForTest } from '../../../main/local-themes/loader';
 import { resetOmarchyThemeForTest } from '../../../main/local-themes/omarchy';
 import '../colors';
+import { colorRegistry } from '../color-registry';
 import { tryGetFamily } from '../families';
+import { exportThemeColors } from '../theme-service';
 import type { LocalThemesResult } from '../../../shared/local-themes';
 import { bootstrapLocalThemesSync, getLocalThemes, onLocalThemesChange } from '../local-themes';
 import type { Theme } from '../types';
@@ -134,6 +136,35 @@ describe('DS-2b · 用户主题生产组合不变量（loader → mapWireTheme �
     expect(loaded?.family).toBeUndefined();
     expect(loaded?.name).toBe('DS2b Legacy Placeholder');
     expect(loaded?.type).toBe('light');
+  });
+});
+
+describe('主题只接受正常的颜色值', () => {
+  beforeEach(() => {
+    osMock.homedir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'theme-values-home-')));
+    resetLocalThemesMigrationForTest();
+    fs.mkdirSync(path.join(osMock.homedir, '.cindy', 'themes'), { recursive: true });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fs.rmSync(osMock.homedir, { recursive: true, force: true });
+  });
+
+  it.each(['light', 'dark'] as const)('%s 主题里不正常的值改用默认颜色，其余颜色和主题照常可用', (type) => {
+    const ids = colorRegistry.getColors().map(({ id }) => id);
+    const file = path.join(osMock.homedir, '.cindy', 'themes', 'mist.json');
+    fs.writeFileSync(file, JSON.stringify({
+      id: 'mist', name: 'Mist', type,
+      colors: { ...Object.fromEntries(ids.map(id => [id, '#fff;'])), surface: '#123456', 'x;': '#fff', 'my-token': '#fff' },
+    }));
+    const theme = loadViaProductionPipeline().get('mist-local')!;
+    const exported = exportThemeColors(theme);
+    const defaults = exportThemeColors({ id: 'plain', name: 'Plain', type, colors: {} });
+    expect(exported).toEqual({ ...defaults, surface: '#123456' });
+    expect(loadLocalThemesSync().diagnostics).toEqual([
+      { file: 'mist.json', error: expect.stringContaining(`Ignored ${ids.length - 1} unsupported color value(s)`) },
+    ]);
   });
 });
 

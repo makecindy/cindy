@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { GeneratedFilesCard } from '../GeneratedFilesCard';
+import { collectGeneratedFiles } from '@/lib/generatedFiles';
+import { saveChatAttachmentWithToasts } from '@/lib/chatAttachmentSave';
 import { _clearRemotePathVerdictCache } from '@/lib/remoteFileOpen';
 import { buildRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
+vi.mock('@/lib/chatAttachmentSave', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/lib/chatAttachmentSave')>()),
+  saveChatAttachmentWithToasts: vi.fn(),
+}));
+vi.mock('../lazyPreviewLightboxes', () => ({
+  TextLightbox: ({ filePath }: { filePath: string }) => <div role="dialog">{filePath}</div>,
+}));
 vi.mock('../useFileChipContextMenu', () => ({
   useFileChipContextMenu: () => ({ menu: null, onContextMenu: vi.fn(),
     onActivate: (_event: unknown, openDefault: () => void) => openDefault(),
@@ -20,6 +29,7 @@ afterEach(() => {
   cleanup();
   _clearRemotePathVerdictCache();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
 });
 
 describe('remote generated files', () => {
@@ -118,4 +128,65 @@ describe('remote generated files', () => {
     });
     expect(statPath).not.toHaveBeenCalled();
   });
+});
+
+const origin = { kind: 'device', deviceId: 'studio' } as const;
+const remoteTask = { sessionId: 'remote', workingDir: '/project/worktree', origin };
+
+it.each([
+  { size: 66633489, detail: 'MP4 · 63.5 MB' },
+  { size: 210 * 1024 ** 2, detail: 'MP4 · 210 MB' },
+  { size: 8 * 1024 ** 3, detail: 'MP4 · 8 GB' },
+])('shows a $detail delivery outside the project while other candidates are pending', async ({ size, detail }) => {
+  let finish!: (result: { verdict: string }) => void;
+  const chatStat = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { fileBrowser: { chatStat } } });
+  const visibility = vi.fn();
+  const files = collectGeneratedFiles([
+    { role: 'tool_use', toolName: 'mcp__cindy__deliver_files', toolUseId: 'send', toolInput: {} },
+    { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({
+      ok: true, xdt_delivered_files: [{ url: 'xdt-file://open?path=%2Fexports%2Ftrailer.mp4', title: 'Trailer', size }],
+    }) },
+  ], remoteTask.workingDir);
+  render(
+    <ChatSessionFileProvider value={remoteTask}>
+      <GeneratedFilesCard files={[...files, { path: '/project/worktree/notes', name: 'notes', source: 'tool' }]}
+        turnStartMs={null} turnEndMs={null} onVisibilityChange={visibility} />
+    </ChatSessionFileProvider>,
+  );
+  expect(screen.getByText('Trailer')).toBeTruthy();
+  expect(screen.getByText(detail)).toBeTruthy();
+  await waitFor(() => expect(chatStat).toHaveBeenCalledTimes(1));
+  expect(chatStat).toHaveBeenCalledWith(expect.objectContaining({ absPath: '/project/worktree/notes' }));
+  await act(async () => finish({ verdict: 'unknown' }));
+  expect(screen.queryByText('notes')).toBeNull();
+  expect(visibility).toHaveBeenLastCalledWith(expect.any(String), true);
+  fireEvent.click(screen.getByText('Trailer'));
+  expect((await screen.findByRole('dialog')).textContent).toBe('/exports/trailer.mp4');
+  const save = vi.mocked(saveChatAttachmentWithToasts).mockResolvedValueOnce('failed').mockResolvedValueOnce('saved');
+  await act(async () => { fireEvent.click(screen.getByTitle('chat.media.saveAs')); });
+  expect(save).toHaveBeenCalledWith(remoteTask, expect.objectContaining({ path: '/exports/trailer.mp4', name: 'trailer.mp4' }));
+  await act(async () => { fireEvent.click(screen.getByTitle('chat.errorBanner.retry')); });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(screen.getByTitle('chat.media.saveAs')).toBeTruthy();
+});
+
+it('keeps a delivered batch visible without probing and folds it back to five rows', () => {
+  const chatStat = vi.fn();
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { fileBrowser: { chatStat } } });
+  const files = Array.from({ length: 6 }, (_, i) => ({
+    name: i + '.pdf', path: '/exports/' + i + '.pdf', source: 'tool' as const, delivered: true,
+  }));
+  render(
+    <ChatSessionFileProvider value={remoteTask}>
+      <GeneratedFilesCard files={files} turnStartMs={null} turnEndMs={null} botArtifacts />
+    </ChatSessionFileProvider>,
+  );
+  expect(screen.getByText('4.pdf')).toBeTruthy();
+  expect(screen.queryByText('5.pdf')).toBeNull();
+  fireEvent.click(screen.getByText('chat.generatedFiles.showMore'));
+  expect(screen.getByText('5.pdf')).toBeTruthy();
+  fireEvent.click(screen.getByText('chat.generatedFiles.showLess'));
+  expect(screen.queryByText('5.pdf')).toBeNull();
+  expect(chatStat).not.toHaveBeenCalled();
 });

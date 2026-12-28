@@ -815,7 +815,9 @@ export class GhostOauthAccountManager {
       this.resolveReusableAccount(instanceKey, secretKey, decl, ref) !== null;
     return this.withMutationLock(instanceKey, () => {
       if (!current()) return { ok: false as const, error: 'INVALID_CONFIG' as const };
-      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+      const stored = this.readConnectManifest(instanceKey, secretKey);
+      if (!stored.ok) return stored;
+      const { manifest } = stored;
       const existing = manifest.accounts.find(row => isDeepStrictEqual(row.reused, ref));
       if (!existing && manifest.accounts.length >= GHOST_OAUTH_MAX_ACCOUNTS) return { ok: false as const, error: 'ACCOUNT_LIMIT' as const };
       const row: AccountRow = existing ?? { id: randomUUID(), label: source.row.label, displayLabel: source.row.displayLabel,
@@ -903,16 +905,30 @@ export class GhostOauthAccountManager {
   }
 
   disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
-    const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
+    let manifest: AccountsManifest;
+    try {
+      manifest = parseManifest(this.readVaultStrict(instanceKey, accountsKey(secretKey)));
+    } catch {
+      this.deps.logger?.warn('ghost oauth 断开读取账号清单失败,本次不改动账号', {
+        stage: 'accounts-read',
+        code: 'ACCOUNTS_UNREADABLE',
+      });
+      return false;
+    }
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
     const tokenKey = refreshTokenKey(secretKey, accountId);
+    let refreshToken: string | null = null;
+    try {
+      refreshToken = this.readVaultStrict(instanceKey, tokenKey);
+    } catch {
+      this.deps.logger?.warn('ghost oauth 断开前读取刷新令牌失败,继续断开', {
+        stage: 'token-read',
+        code: 'TOKEN_UNREADABLE',
+      });
+    }
     this.deps.vault.remove(instanceKey, tokenKey);
-    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
-    if (read(instanceKey, tokenKey) !== null) return false;
-    this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
-    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
-    this.connectionMarkers.delete(this.cacheKey(instanceKey, secretKey, accountId));
-    return this.deps.vault.store(
+    if (this.readVaultStrict(instanceKey, tokenKey) !== null) return false;
+    const stored = this.deps.vault.store(
       instanceKey,
       accountsKey(secretKey),
       JSON.stringify({
@@ -925,6 +941,34 @@ export class GhostOauthAccountManager {
         accounts: remaining,
       } satisfies AccountsManifest),
     );
+    if (!stored && !this.settleFailedDisconnect(instanceKey, secretKey, accountId, refreshToken)) return false;
+    this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
+    this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    this.connectionMarkers.delete(this.cacheKey(instanceKey, secretKey, accountId));
+    return true;
+  }
+
+  private settleFailedDisconnect(
+    instanceKey: string,
+    secretKey: string,
+    accountId: string,
+    refreshToken: string | null,
+  ): boolean {
+    const report = (code: string): false => {
+      this.deps.logger?.warn('ghost oauth 断开写入账号清单失败', { stage: 'accounts-write', code });
+      return false;
+    };
+    let current: AccountsManifest;
+    try {
+      current = parseManifest(this.readVaultStrict(instanceKey, accountsKey(secretKey)));
+    } catch {
+      return report('ACCOUNTS_UNREADABLE');
+    }
+    if (!current.accounts.some((a) => a.id === accountId)) return true;
+    if (refreshToken === null) return report('NO_TOKEN_TO_RESTORE');
+    return report(this.deps.vault.store(instanceKey, refreshTokenKey(secretKey, accountId), refreshToken)
+      ? 'TOKEN_RESTORED'
+      : 'TOKEN_RESTORE_UNCONFIRMED');
   }
 
   private isTokenBrokerAuthorized(instanceKey: string, brokerSlug?: string): boolean {

@@ -52,7 +52,7 @@ verifiedRevision: 07596cb1a05ef54ec2cffe6b4c86c6b347803464
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
-2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
+2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, tap **Scan to sign in** below **Continue** on the phone's sign-in screen, scan the code, then check the device name on the computer and click **Allow**. If the phone is already signed in, scanning with the system camera or opening the sign-in link asks before switching accounts. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
 3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 
@@ -112,6 +112,10 @@ Rotating your phone during a video preview keeps your playback position. When yo
 ## Get and share files on your phone
 
 In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file list below the reply show a thumbnail. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
+
+On phones and computers, the list shows the first five files. Expand it to see the rest. Cards link to the original file, including videos over 100 MB. Transfer and preview support depend on the connection and file format.
+
+On the same device, video and file cards share cached copies of the original. While the version is unchanged and the copy is still available, you can save a fully cached video or replay a downloaded one without downloading it again. Connections that support range requests can fetch just the missing parts.
 
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 

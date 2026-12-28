@@ -5,7 +5,7 @@ import path from 'node:path';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { User } from '../../../../desktop/src/shared/authUser.js';
 import { ORGANIZATION_REVIEW_ID_PREFIX, type OrganizationReviewSnapshot } from '../../../../desktop/src/shared/pluginAuthor.js';
-import type { PluginReviewUpdate } from '../../../../desktop/src/shared/pluginContributions.js';
+import type { ContributionTransferView, PluginReviewUpdate } from '../../../../desktop/src/shared/pluginContributions.js';
 import type { ActiveAppSession } from '../../../../desktop/src/main/appSessionState.js';
 import type { GhostManager } from '../../../../desktop/src/main/cindy-brain/GhostManager.js';
 import type { ConnectionTokenProvider } from '../../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
@@ -607,7 +607,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     preparedId: string,
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
-    hooks?: { onAdmitted?: () => void; onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void; onCommitDispatch?: () => void },
+    hooks?: { onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void; onCommitDispatch?: () => void; onSettled?: (operation: ContributionTransferView['operation']) => void },
   ) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
     if (activeSubmissions.has(preparedId)) {
@@ -629,9 +629,8 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     try {
       const view = await submissionSignals.run(controller.signal, () =>
         submissionDispatchHooks.run(dispatchHooks, () =>
-          contributions.submitContribution(preparedId, guardedCaller, scope)));
+          contributions.submitContribution(preparedId, guardedCaller, scope, hooks?.onSettled)));
       if (view.localId !== preparedId) settleSubmission(preparedId);
-      else hooks?.onAdmitted?.();
       return view;
     } catch (error) {
       hooks?.onPreAdmissionReject?.();

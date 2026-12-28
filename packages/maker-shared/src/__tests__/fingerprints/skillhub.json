@@ -4,6 +4,7 @@
   "skillhub:compare-published": "3cfe0733cb3dc4f3",
   "skillhub:delete-published": "1096386bf74dda51",
   "skillhub:get-folder-hash": "249470689289b225",
+  "skillhub:get-idle-skills": "f4ea3dcb20f0bc98",
   "skillhub:get-my-depts": "a323bdd45ebc0efe",
   "skillhub:get-published-files": "9b4d76ce6cfdf599",
   "skillhub:get-published-visibility": "a7bf8b48c65a2335",

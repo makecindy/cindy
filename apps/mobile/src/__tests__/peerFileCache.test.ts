@@ -413,6 +413,30 @@ it('resumes sparse video reads across players and publishes to the download cach
   expect(Buffer.from(disk.files.get(peerMediaUri(exported!)!)!).equals(content)).toBe(true);
 });
 
+it('fills just the missing video bytes when a file card saves a previously played original', async () => {
+  const cache = await createPeerFileCache('video-save');
+  const video = { ...metadata, mimeType: 'video/mp4' };
+  const view = 'xdt-file://open?path=%2Fwork%2Ffilm+1.mp4';
+  const save = 'xdt-file://local/?path=%2Fwork%2Ffilm%201.mp4&baseDir=%2Fwork';
+  const ranges = (await cache.videoRanges('mac', view, video))!;
+  ranges.write(0, Uint8Array.of(1, 2));
+  ranges.write(4, Uint8Array.of(5));
+  ranges.close();
+  const fetch = vi.fn(async (_range: FilePeerRange) => Uint8Array.of(3, 4));
+  const changed = { ...video, version: 'b'.repeat(64) };
+  expect(await cache.resumeVideo('mac', save, changed, () => true, fetch)).toBeNull();
+  expect(await cache.resumeVideo('mac', save, video, () => false, fetch)).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
+  const result = await cache.resumeVideo('mac', save, video, () => true, fetch);
+  expect(fetch.mock.calls).toEqual([[{ start: 2, end: 3, version: video.version }]]);
+  const uri = peerMediaUri(result!)!;
+  expect(disk.files.get(uri)).toEqual(Uint8Array.of(1, 2, 3, 4, 5));
+  releasePeerMedia(uri);
+  await vi.waitFor(async () => expect((await cache.lookupVideo('mac', view))?.isOpen()).toBe(true));
+  expect(await cache.lookupVideo('mac', view + '\u0000videoCompat=mobile')).toBeUndefined();
+  expect(await cache.lookupVideo('other', view)).toBeUndefined();
+});
+
 it('isolates partial video by account, device, source, version and size, and skips invalid or low-space writes', async () => {
   const cache = await createPeerFileCache('one');
   const other = await createPeerFileCache('two');

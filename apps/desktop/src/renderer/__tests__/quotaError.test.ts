@@ -1,6 +1,98 @@
 import { describe, expect, it } from 'vitest';
 
-import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
+import { isQuotaExhaustedErrorMessage, providerLimitFromMessage } from '@/utils/quotaError';
+
+describe('providerLimitFromMessage', () => {
+  const bridgeError = (message: string) => 'API Error: 429 ' + JSON.stringify({
+    type: 'error',
+    error: { type: 'rate_limit_error', message },
+  });
+
+  it.each([
+    { error: { code: 'credit_balance_exhausted' } },
+    { error: { type: 'insufficient_quota' } },
+    { code: 'organization_spend_limit_exceeded', error: { message: 'Credit unavailable' } },
+  ])('preserves a structured billing signal inside a Responses bridge error: %j', upstream => {
+    expect(providerLimitFromMessage(bridgeError(JSON.stringify(upstream)))).toBe('QUOTA_EXCEEDED');
+  });
+
+  const codexError = (message: string) => JSON.stringify({
+    error: { code: 'upstream_error', type: 'rate_limit_error', message },
+  });
+
+  it.each([
+    { error: { type: 'insufficient_balance_error' } },
+    { code: 'credit_balance_exhausted' },
+  ])('keeps the upstream account limit in a Codex bridge response: %j', upstream => {
+    expect(providerLimitFromMessage(codexError(JSON.stringify(upstream)))).toBe('QUOTA_EXCEEDED');
+  });
+
+  it.each(['ExceededBudget', 'budget_exceeded'])('preserves the structured gateway receipt %s in both bridge formats', error => {
+    const receipt = JSON.stringify({ error, spend: 12, budget: 10 });
+    expect(providerLimitFromMessage(codexError(receipt))).toBe('QUOTA_EXCEEDED');
+    expect(providerLimitFromMessage(bridgeError(receipt))).toBe('QUOTA_EXCEEDED');
+  });
+
+  it.each([
+    codexError(JSON.stringify({ error: 'Too Many Requests', spend: 12, budget: 10 })),
+    codexError(JSON.stringify({ error: 'unrelated ExceededBudget message' })),
+    bridgeError(JSON.stringify({ message: 'ExceededBudget' })),
+    bridgeError(JSON.stringify({ code: 'rate_limit_exceeded', error: 'budget_exceeded' })),
+    codexError(JSON.stringify({ error: { code: 'rate_limit_exceeded' } })),
+    codexError('budget_exceeded'),
+    codexError('{"error":{"code":"budget_exceeded"'),
+    codexError(codexError(JSON.stringify({ code: 'budget_exceeded' }))),
+    JSON.stringify({ error: { code: 'other', type: 'rate_limit_error', message: JSON.stringify({ code: 'budget_exceeded' }) } }),
+    bridgeError(JSON.stringify({ error: { code: 'rate_limit_exceeded', type: 'insufficient_quota' } })),
+    bridgeError(JSON.stringify({ metadata: { code: 'budget_exceeded' } })),
+    bridgeError('Request quota exceeded for this minute'),
+    bridgeError('{"error":{"code":"insufficient_quota"'),
+    JSON.stringify({ error: { type: 'rate_limit_error', message: JSON.stringify({ code: 'budget_exceeded' }) } }),
+  ])('does not use incidental message text as a billing code: %s', message => {
+    expect(providerLimitFromMessage(message)).toBe('RATE_LIMITED');
+  });
+
+  it.each(['insufficient_quota', 'budget_exceeded', 'credit_balance_exhausted', 'project_spend_limit_exceeded'])(
+    'keeps the explicit billing code %s ahead of a throttle type at either level', code => {
+      const throttle = { type: 'rate_limit_error' };
+      expect(providerLimitFromMessage(JSON.stringify({ code, error: throttle }))).toBe('QUOTA_EXCEEDED');
+      expect(providerLimitFromMessage('HTTP 429: ' + JSON.stringify({ error: { code, ...throttle } }))).toBe('QUOTA_EXCEEDED');
+    },
+  );
+
+  it.each([
+    'HTTP 429: {"type":"rate_limit_error"}',
+    'OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","type":"insufficient_quota"}}',
+    'API Error: Request rejected (429) · {"error":{"type":"rate_limit_error"}}',
+    '{"error":{"type":"rate_limit_exceeded"}}',
+    JSON.stringify({ code: 429, error: { type: 'rate_limit_error' } }),
+    JSON.stringify({ code: 'vendor_warning', error: { type: 'rate_limit_error' } }),
+    JSON.stringify({ code: 'budget_exceeded', error: { code: 'rate_limit_exceeded', type: 'insufficient_quota' } }),
+    JSON.stringify({ error: { code: '429', type: 'rate_limit_error' } }),
+    JSON.stringify({ code: 10240, error: { code: 'rate_limit_exceeded' } }),
+    '429: {"error":{"code":"rate_limit_exceeded"}} (rate-limit-retry 1/2) (HTTP 429)',
+  ])('recognizes a structured throttle response: %s', message => {
+    expect(providerLimitFromMessage(message)).toBe('RATE_LIMITED');
+  });
+
+  it.each([
+    '402: {"error":{"type":"rate_limit_error"}}',
+    '429: {"error":{"code":"insufficient_quota","type":"rate_limit_error"}}',
+    '429: {"error":{"code":"credit_balance_exhausted","type":"rate_limit_error"}}',
+    '{"status":403,"error":{"type":"rate_limit_error"}}',
+    JSON.stringify({ code: 402, error: { code: 'rate_limit_exceeded' } }),
+    JSON.stringify({ error: { code: '402', type: 'rate_limit_error' } }),
+    JSON.stringify({ code: 429, error: { code: 503, type: 'rate_limit_error' } }),
+    JSON.stringify({ code: '403', type: 'rate_limit_exceeded' }),
+    JSON.stringify({ status: 503, error: { code: 'rate_limit_exceeded' } }),
+    JSON.stringify({ error: { code: 'rate_limit_exceeded', status: 403 } }),
+    '429: {"error":{"message":"rate_limit_error","code":"insufficient_quota"}}',
+    '429: {"error":{"code":"rate_limit_exceeded"',
+    'Unrelated text {"type":"rate_limit_error"}',
+  ])('leaves billing errors and unrelated or incomplete data alone: %s', message => {
+    expect(providerLimitFromMessage(message)).not.toBe('RATE_LIMITED');
+  });
+});
 
 describe('isQuotaExhaustedErrorMessage', () => {
   const rateLimit = '{"error":{"type":"insufficient_quota","code":"rate_limit_exceeded"}}';

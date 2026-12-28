@@ -339,7 +339,7 @@ export function InterruptedTasksResumeDialog({ suspended = false, autoContinue =
 
   return (
     <ConfirmDialog
-      autoFocusConfirm
+      autoFocusDialog
       open={open && !suspended && !refreshOnReveal}
       onOpenChange={handleOpenChange}
       maxWidth={460}
