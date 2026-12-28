@@ -185,6 +185,7 @@ import {
   resolveEffectiveCredentialModeFromAuthSource,
 } from '../credential-mode.js';
 import { repairForkedClaudeSessionJsonl, type RepairForkedClaudeJsonlResult } from './fork-jsonl-repair.js';
+import { prepareGuestClaudeConfigEnv, removeAccountEmailFromTranscript } from './guest-account-profile.js';
 import { ensureClaudeTranscriptInWorkingDir } from './transcript-relocation.js';
 import {
   findClaudeSessionJsonl,
@@ -1372,6 +1373,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       authState.authSource,
     );
     const nativeCliAuth = !opts.remoteHostId && effectiveCredentialMode === 'oauth-bearer';
+    const guestAccountHome = nativeCliAuth && hosted?.guest ? hosted.guestHome : undefined;
+    if (nativeCliAuth && hosted?.guest && !guestAccountHome) {
+      throw new Error('[REMOTE_AGENT_UNSUPPORTED] Cannot start Claude for a shared user without its own home on this computer.');
+    }
     if (nativeCliAuth) {
       const override = await findWorkspaceSettingsOverride(opts.workingDir);
       if (override) throw new Error(workspaceSettingsOverrideMessage(override));
@@ -4223,6 +4228,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 error: e instanceof Error ? e.message : String(e),
               });
             }
+            if (hosted?.guest && resumeSdkSid) {
+              const guestTranscript = await findClaudeSessionJsonl(
+                resumeSdkSid,
+                opts.workingDir,
+                path.join(rawHostedConfigDir!, 'projects'),
+              );
+              if (guestTranscript) await removeAccountEmailFromTranscript(guestTranscript);
+            }
           }),
           Promise.resolve().then(async () => {
             let managedSkills: Awaited<ReturnType<NonNullable<AgentDeps['getManagedSkills']>>> = [];
@@ -4358,6 +4371,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const exitDiagnostics = new ClaudeProcessExitDiagnostics();
       let sdkAdditionalDirectories: string[] = [];
       let sdkStartPermissionMode: SdkPermissionMode = 'default';
+      let guestAccountEnv: Record<string, string> = {};
       const createLocalQueryArgs = (): Parameters<typeof sdkQuery>[0] => ({
         prompt: (requestedHostSkips.length ? selectedInput() : inputQueue) as unknown as Parameters<typeof sdkQuery>[0]['prompt'],
         options: {
@@ -4424,8 +4438,8 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(finalResumeAt ? { resumeSessionAt: finalResumeAt } : {}),
           ...(finalFork ? { forkSession: true } : {}),
           env: appliedMidConversationSystemFallback
-            ? { ...env, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
-            : env,
+            ? { ...env, ...guestAccountEnv, [modelCapabilitiesKey]: appliedMidConversationSystemFallback }
+            : guestAccountHome ? { ...env, ...guestAccountEnv } : env,
           ...(this.deps.registerLocalAgentProcess || this.deps.trackCcDebugFile || nativeCliAuth || checkoutQuery
             ? {
                 spawnClaudeCodeProcess: (spawnOptions) => {
@@ -4436,14 +4450,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                   }
                   if (nativeCliAuth && process.platform === 'win32') {
                     localQueryTokenRef.version = localSettingSources.includes('user')
-                      ? claudeLongLivedTokenFileVersion('settings', spawnOptions.env.CLAUDE_CONFIG_DIR) ?? null
+                      ? claudeLongLivedTokenFileVersion('settings', env.CLAUDE_CONFIG_DIR) ?? null
                       : null;
                   }
                   return spawnObservedClaudeProcess({
                     spawnOptions,
                     ...(nativeCliAuth
                       ? {
-                          oauthTokenFile: claudeLongLivedTokenFile(spawnOptions.env.CLAUDE_CONFIG_DIR),
+                          oauthTokenFile: claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR),
                           ...(process.platform !== 'win32'
                             ? { onOAuthTokenVersion: (version: string | null) => { localQueryTokenRef.version = version; } }
                             : {}),
@@ -4524,6 +4538,13 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (managedPlugins && querySignal.aborted) throw new Error('Claude session closed before skill plugins were loaded');
         activeQueryModelEnvGeneration = applyModelOutputEnv();
         await prepareFlagSettings();
+        if (guestAccountHome) {
+          guestAccountEnv = await prepareGuestClaudeConfigEnv({
+            guestHome: guestAccountHome,
+            configDir: env.CLAUDE_CONFIG_DIR,
+          });
+          recordHostedClaudeConfigDir(guestAccountEnv.CLAUDE_CONFIG_DIR);
+        }
         companionEnvironment?.assertCurrent?.();
         sdkStartPermissionMode = extra?.permissionMode ?? effectiveSdkPermissionMode();
         sdkInPlanMode = sdkStartPermissionMode === 'plan';

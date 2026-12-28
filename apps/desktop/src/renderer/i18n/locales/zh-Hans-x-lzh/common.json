@@ -6628,6 +6628,7 @@
       },
       "emptySlot": "未择",
       "customHint": "轻简文字依所择之序试之；内置审核不可用时，亦充自动审核之备。所择供方将收审核上下文，含讯与引用内容、Agent 之公开文字（仅作参考）、差事与操作详情及拦截之录、身分与权柄、卷之路径及操作系统。",
+      "singleCandidateHint": "今仅选一辅助候选。若内置审核模型与此候选皆不能断，此举须君确认。可增备选模型。",
       "autoReviewBillingHint": "Cindy 应用之自动复核，先用内置审核之模型，后用辅佐模型：先付费之 Cindy AI 审核模型，次可用之内置 OpenAI 订阅审核模型。故仅易辅佐模型，不能免审核耗君之 Cindy AI 余额。自拟辅佐之链，须待此等内置候选皆不可用，方一试。引擎自有之原生复核，与此应用自动复核非一事。",
       "autoReviewDisableCindyHint": "若全不用 Cindy AI，可于模型供方停用 Cindy AI 供方，并于自拟中择他方之模型。停用供方为全局之举：其模型无处可用，不独审核与辅佐功能，自动之荐亦不可用。纵如此，可用之 OpenAI 订阅审核模型，仍先于君自拟之备而试。",
       "compatibilityHint": "此列兼容之文字模型。唯生图之来源及未支持之协议（含 Google 原生协议）不列。欲用 Gemini 文字模型，可添采用 OpenAI Chat 之 Google Gemini API 连接。",
@@ -17937,8 +17938,8 @@
         "retry": {
           "autoReviewQuotaExhausted": "自动审模型之额度已尽。请于运行 Agent 之电脑查用量或计费，或于设置自定辅助模型。需审之操作，仍待君确认。",
           "autoReviewNoAvailableModel": "无可用之自动审批模型。请于运行 Agent 之电脑，在「模型供应商」启用并连接审批供应商，或于设置自定「辅助模型」。待审之举仍由君确认。",
-          "autoReviewUnavailable": "自动审批暂不能断，须审批之操作已改由君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
-          "autoReviewUnavailableWechat": "今不能自动审批，须审批之操作改由君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
+          "autoReviewUnavailable": "自动审批暂不能断，此举须君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
+          "autoReviewUnavailableWechat": "今不能自动审批，此举须君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
           "autoReviewConfirmUndelivered": "自动审批未竟，确认或未送达，或无人点选。此番之拒，非君所点。",
           "rateLimitRetrying": "请求受限流，方自动再试（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服务繁忙，方自动再试（{{attempt}}/{{maxAttempts}}）…",
@@ -18089,6 +18090,7 @@
           "allowOnce": "许一次",
           "alwaysAllowForSession": "此差事恒许",
           "deny": "拒",
+          "permissionIncomplete": "此处未尽录所行之事，请于 Cindy 中览其全文而决之。",
           "permissionTimeout": "候授权逾时，已拒此权柄之请"
         },
         "run": {
@@ -21511,8 +21513,8 @@
       "REMOTE_LOCAL_ATTACHMENT_UNSUPPORTED": "远程差事不能取此机之卷／图附件。请径贴其内容。",
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自动审模型之额度已尽。请于运行 Agent 之电脑查用量或计费，或于设置自定辅助模型。需审之操作，仍待君确认。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "无可用之自动审批模型。请于运行 Agent 之电脑，在「模型供应商」启用并连接审批供应商，或于设置自定「辅助模型」。待审之举仍由君确认。",
-      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂不能断，须审批之操作已改由君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "今不能自动审批，须审批之操作改由君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
+      "AUTO_REVIEW_UNAVAILABLE": "自动审批暂不能断，此举须君确认。欲少受扰，可将差事切至「完全访问」，然风险更高。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "今不能自动审批，此举须君确认。个人微信之任务未必可用「完全访问」。如有待决之请，请径确认此举允否。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自动审批未毕，确认亦未送达或未被点。此番拒绝非君所点。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "远程差事不可用此机之兼容通道。请改用 Cindy AI，或于此机差事中续之。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 凭据尚未就绪(登门后由服务端自动下发)。请稍候再试；若屡现，请至 规制 → 模型供方 察 Cindy AI 之连接。",

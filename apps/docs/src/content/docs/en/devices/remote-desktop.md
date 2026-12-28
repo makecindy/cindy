@@ -75,6 +75,8 @@ When you connect from another computer, the viewer may show the last frame while
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
+When you connect from another computer, clipboard sync is on by default. If the host doesn’t support automatic sync, look for **Clipboard** in the toolbar to copy or paste manually. If the host doesn’t support manual transfers either, open **Security** in the toolbar. A message under **Clipboard sync** explains that the setting is unavailable.
+
 ## Choose whether to enable lock screen control on Windows
 
 If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.

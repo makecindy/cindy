@@ -1,7 +1,9 @@
 import type { DbClient } from '../../desktop/src/main/localDb/client/DbClient.js';
+import { getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import { readRemoteTaskPage } from '../../desktop/src/main/localDb/ipc/remoteTaskPage.js';
 import {
   isSessionImAttachedInDb,
+  readSessionListWithPreviews,
   projectSessionDetail,
   projectSessionListRows,
   selectOrdinarySessionListRows,
@@ -37,6 +39,12 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
   const optionRecord = options && typeof options === 'object' && !Array.isArray(options)
     ? options as Record<string, unknown> : undefined;
   const includePinned = optionRecord?.includePinned === true;
+  const snapshot = getCurrentDbClientSnapshot();
+  const assertCurrent = () => {
+    if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+  };
+  const read = (query: Parameters<typeof selectOrdinarySessionListRows>[1]) =>
+    readSessionListWithPreviews(() => selectOrdinarySessionListRows(db, query), assertCurrent);
   if (optionRecord?.taskPage === true) {
     let before: { updatedAt: number; id: string } | undefined;
     if (optionRecord.before !== undefined) {
@@ -53,13 +61,14 @@ export async function readHostSessionList(db: DbClient['drizzle'], body?: Record
     }
     return readRemoteTaskPage({
       limit: Math.min(cap, 200), before, includePinned,
-      assertCurrent: () => {},
-      read: (size, cursor, pins) => selectOrdinarySessionListRows(db, {
+      assertCurrent,
+      read: (size, cursor, pins) => read({
         cap: size, statusFilter, includePinned: pins, separatePinned: true, before: cursor, includePluginSession: true, includeSideChatCount: true,
       }),
     });
   }
-  const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, includePluginSession: true });
+  const rows = await read({ cap, statusFilter, includePinned, includePluginSession: true });
+  assertCurrent();
   return projectSessionListRows(rows);
 }
 

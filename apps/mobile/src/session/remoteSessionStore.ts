@@ -736,6 +736,7 @@ function interactionsByRequestId(list: readonly PendingInteraction[]): Map<strin
   return byId;
 }
 const inputProjections = new Map<string, InputProjection>();
+const inputProjectionSubs = new Map<string, Set<(projection: InputProjection) => void>>();
 const pendingTitlePreview = new Map<string, string>();
 const inputProjectionAuthorityEpochs = new Map<string, number>();
 let nextInputProjectionAuthorityEpoch = 0;
@@ -2494,6 +2495,7 @@ function commitInputProjection(sessionId: string, next: InputProjection, source?
     return false;
   }
   inputProjections.set(sessionId, next);
+  for (const sub of inputProjectionSubs.get(sessionId) ?? []) sub(next);
   if (next.pendingQueue.length === 0) sessionMessageLifecycle.retryPendingReclaim(sessionId);
   emit();
   return true;
@@ -7935,6 +7937,16 @@ export const remoteSessionStore = {
     return () => {
       listeners.delete(cb);
       if (listeners.size === 0) sessionRunningSubs.delete(sessionId);
+    };
+  },
+
+  subscribeInputProjection(sessionId: string, cb: (projection: InputProjection) => void): () => void {
+    const existing = inputProjectionSubs.get(sessionId) ?? new Set<(projection: InputProjection) => void>();
+    existing.add(cb);
+    inputProjectionSubs.set(sessionId, existing);
+    return () => {
+      existing.delete(cb);
+      if (existing.size === 0 && inputProjectionSubs.get(sessionId) === existing) inputProjectionSubs.delete(sessionId);
     };
   },
 
