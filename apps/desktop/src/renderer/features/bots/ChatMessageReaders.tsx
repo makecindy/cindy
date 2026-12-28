@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, CheckCheck } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -42,21 +42,28 @@ function useMessageReaders(groupId: string | undefined, messageId: string, enabl
   return { state, load, reset };
 }
 
-function readerIdentity(reader: Pick<BotGroupMessageReader, 'actorId' | 'name'>, members: readonly BotGroupMemberView[] | undefined) {
-  const member = members?.find(candidate => candidate.actorId === reader.actorId);
+function readerIdentity(
+  reader: Pick<BotGroupMessageReader, 'actorId' | 'name'> & { formerMember?: boolean },
+  memberByActorId: ReadonlyMap<string, BotGroupMemberView> | undefined,
+) {
+  const member = memberByActorId?.get(reader.actorId);
   return {
     name: member?.name ?? reader.name,
-    former: !member && reader.name !== null,
+    former: reader.formerMember ?? (!member && reader.name !== null),
     avatar: { name: member?.name ?? reader.name ?? '', avatar: member?.avatar ?? null, avatarUrl: member?.avatarUrl, avatarColor: member?.avatarColor ?? null },
   };
 }
 
-function ReaderRow({ reader, members }: { reader: Pick<BotGroupMessageReader, 'actorId' | 'name'>; members?: readonly BotGroupMemberView[] }) {
+function ReaderRow({ reader, memberByActorId, muted = false }: {
+  reader: Pick<BotGroupMessageReader, 'actorId' | 'name'> & { formerMember?: boolean };
+  memberByActorId?: ReadonlyMap<string, BotGroupMemberView>;
+  muted?: boolean;
+}) {
   const { t } = useTranslation();
-  const identity = readerIdentity(reader, members);
+  const identity = readerIdentity(reader, memberByActorId);
   const name = identity.name === null ? t(key('readerUnknown')) : identity.former ? t(key('reactorFormer'), { name: identity.name }) : identity.name;
   return (
-    <li className="flex h-8 items-center gap-2 rounded-lg px-2 text-14">
+    <li className={cn('flex h-8 items-center gap-2 rounded-lg px-2 text-14', muted && 'text-[var(--text-secondary)]')}>
       <BotAvatar size="xs" bot={identity.avatar} />
       <span className="min-w-0 truncate">{name}</span>
     </li>
@@ -65,22 +72,54 @@ function ReaderRow({ reader, members }: { reader: Pick<BotGroupMessageReader, 'a
 
 function ReadersList({ state, members }: { state: State; members?: readonly BotGroupMemberView[] }) {
   const { t } = useTranslation();
+  const memberByActorId = useMemo(
+    () => (members?.length ? new Map(members.flatMap(member => (member.actorId ? [[member.actorId, member] as const] : []))) : undefined),
+    [members],
+  );
   const heading = 'px-2 pb-0.5 pt-1.5 text-12 font-medium text-[var(--text-tertiary)]';
   const note = (text: string) => <p role="status" className="px-2 py-1.5 text-13 text-[var(--text-tertiary)]">{text}</p>;
   if (state.status === 'too-large') return note(t(key('readersTooLarge')));
   if (state.status === 'failed') return note(t(key('readersFailed')));
   const readers = state.status === 'ready' || state.status === 'loading' ? state.readers : null;
   if (!readers) return note(t(key('readersLoading')));
-  if (!readers.listed) return (
-    <div>
-      <p className="px-2 pt-1.5 text-14 tabular-nums">{t(key('readersOfTotal'), { read: readers.readCount, total: readers.eligibleCount })}</p>
-      {note(t(key('readersTooLarge')))}
-    </div>
-  );
+  if (!readers.listed) {
+    const relevant = readers.relevant;
+    const hasRelevant = Boolean(relevant && (relevant.readers.length > 0 || relevant.unread.length > 0));
+    if (!hasRelevant) {
+      return (
+        <div>
+          <p className="px-2 pt-1.5 text-14 tabular-nums">{t(key('readersOfTotal'), { read: readers.readCount, total: readers.eligibleCount })}</p>
+          {note(t(key(relevant ? 'readersRelevantNote' : 'readersTooLarge')))}
+        </div>
+      );
+    }
+    return (
+      <div>
+        <div className="border-b border-[var(--border-default)] px-2 pb-1.5 pt-1">
+          <p className="text-14 font-medium tabular-nums text-[var(--text-primary)]">
+            {t(key('readersOfTotal'), { read: readers.readCount, total: readers.eligibleCount })}
+          </p>
+          <p className="mt-0.5 text-12 text-[var(--text-tertiary)]">{t(key('readersRelevantNote'))}</p>
+        </div>
+        {relevant!.readers.length > 0 ? (
+          <div>
+            <h3 className={heading}>{t(key('readersHeading'))}</h3>
+            <ul>{relevant!.readers.map(reader => <ReaderRow key={reader.actorId} reader={reader} memberByActorId={memberByActorId} />)}</ul>
+          </div>
+        ) : null}
+        {relevant!.unread.length > 0 ? (
+          <div>
+            <h3 className={cn(heading, relevant!.readers.length > 0 && 'pt-2')}>{t(key('readersUnreadHeading'))}</h3>
+            <ul>{relevant!.unread.map(reader => <ReaderRow key={reader.actorId} reader={reader} memberByActorId={memberByActorId} muted />)}</ul>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   return readers.readers.length ? (
     <div>
       <h3 className={heading}>{t(key('readersHeading'))}</h3>
-      <ul>{readers.readers.map(reader => <ReaderRow key={reader.actorId} reader={reader} members={members} />)}</ul>
+      <ul>{readers.readers.map(reader => <ReaderRow key={reader.actorId} reader={reader} memberByActorId={memberByActorId} />)}</ul>
     </div>
   ) : note(t(key('readersNone')));
 }
@@ -141,7 +180,7 @@ export function ChatReadReceipt({ groupId, messageId, read, members, interactive
           </button>
         </PopoverTrigger>
       </Tip>
-      <PopoverContent align={inline ? 'start' : 'end'} className="max-h-[min(360px,var(--radix-popover-content-available-height))] w-fit min-w-40 max-w-64 overflow-y-auto p-1.5" aria-label={label}>
+      <PopoverContent align={inline ? 'start' : 'end'} collisionPadding={12} className="max-h-[min(360px,var(--radix-popover-content-available-height))] w-fit min-w-40 max-w-64 overflow-y-auto p-1.5" aria-label={label}>
         <ReadersList state={state} members={members} />
       </PopoverContent>
     </Popover>

@@ -901,7 +901,7 @@
       "detailNote": "Agent 在 {{name}} 的电脑或 {{name}} 安排的其他电脑上运行，用的是对方的登录和配额。对话内容和 Agent 读取的文件内容会经过 {{name}} 的电脑，并保存在实际运行任务的那台电脑上。新建任务时在模型列表里选择它就能用。",
       "credentialConsent": {
         "label": "信任 {{name}}",
-        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，和用自己的供应商一样。只对这台电脑生效。",
+        "description": "开启后，用这个分享的任务读取密钥等敏感信息时不再弹窗确认，并允许普通项目使用本机项目记忆（不含个人与其他项目记忆）。只对这台电脑生效。",
         "ariaLabel": "信任 {{name}}（{{provider}}）",
         "writeFailed": "未能保存信任设置"
       },
@@ -1402,6 +1402,9 @@
     "windowsmismatch": "已注册的服务与当前版本不匹配。",
     "windowsrefused": "服务正在运行，但未接受本次连接。",
     "windowsinstallRequired": "需要先准备锁屏控制组件。",
+    "windowsRegistered": "远程桌面已关闭，锁屏控制服务仍已安装。",
+    "windowsPersistentHint": "管理员确认后，服务会随 Windows 启动。此 Windows 用户的授权在重启和常规更新后仍有效，随时可以移除服务。",
+    "windowsPersistentReady": "此 Windows 用户已获授权，重启和常规更新后仍有效。移除服务即可撤销授权。",
     "windowsSessionHint": "管理员授权仅在本次运行期间有效，重启或更新 Cindy 后需重新授权。",
     "windowsunavailable": "暂时无法确认锁屏控制状态，请重新检测。",
     "windowsEnable": "授权开启",
@@ -1543,6 +1546,8 @@
       "routeRelay": "中转",
       "connectionRouteHint": "自动按网络情况选路；跨境直连卡顿时可切换至中转。",
       "connectionRouteRelayUnavailable": "当前网络未配置中转，已自动回退为直连。",
+      "floatingWindow": "悬浮小窗",
+      "restoreWindow": "还原窗口",
       "fullscreen": "全屏",
       "exitFullscreen": "退出全屏",
       "fps": "帧率",
@@ -2724,6 +2729,11 @@
         "wide": "宽屏",
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
+      },
+      "draftInputPosition": {
+        "label": "新建对话输入框位置",
+        "center": "居中",
+        "bottom": "底部"
       },
       "selectionMenuPlacement": {
         "label": "选中文字时的菜单位置",
@@ -4947,6 +4957,7 @@
         "deleteConfirm": {
           "title": "删除供应商？",
           "description": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。",
+          "sharedDescription": "删除后，Cindy 将无法再使用「{{name}}」。历史消息会保留，之后可以重新添加。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
           "confirm": "删除",
           "cancel": "取消"
         },
@@ -5627,6 +5638,7 @@
         "deleteFromCindy": "从 Cindy 移除",
         "deleteConfirmTitle": "从 Cindy 移除 Ollama？",
         "deleteConfirmBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。",
+        "deleteConfirmSharedBody": "只会移除 Cindy 中的连接。Ollama 里已下载的模型仍在磁盘上，服务也不会停止。你分享给别人的使用权限也会一并停止，重新添加后需要再次分享。",
         "deleteModel": "删除此模型",
         "deleteModelConfirmTitle": "删除 {{name}}？",
         "deleteModelConfirmBody": "会从这台电脑删除已下载的模型文件，Cindy 里也会一并移除。需要时可以重新下载。",
@@ -11350,6 +11362,7 @@
         "heroUsage": "累计使用",
         "heroWeeklyUsage": "近 7 天调用量",
         "heroWeeklyUsageExplanation": "Cindy 近 7 天记录的各版本插件功能调用次数，含自动调用和执行后失败的调用。",
+        "pendingUpdate": "新版本 {{value}} 已下载。插件当前正在使用中，为避免中断正常运行，将在空闲时自动更新。",
         "heroInstalledVersion": "已装版本",
         "heroListedVersion": "已上架版本",
         "heroLatestUpdate": "最近更新",
@@ -11690,6 +11703,8 @@
         "managingDeviceCaption": "正在远程管理",
         "managingCloudCaption": "正在管理云端 Cindy",
         "managingDescription": "更改将保存在这台电脑上。",
+        "accountReconnect": "账号可能需要在「{{device}}」上重新连接",
+        "accountReconnectInSource": "账号可能需要重新连接，请在「{{device}}」上提供该账号的插件中操作",
         "viewingTarget": "「{{device}}」的已装插件",
         "unsupported": "「{{device}}」的 Cindy 版本尚不支持远程管理。当前可查看它的已装插件；如需安装、升级、卸载、启停、配置或项目管理，请先在该电脑更新 Cindy。",
         "refresh": "刷新插件",
@@ -11763,7 +11778,17 @@
         "anonymousAuthor": "匿名用户",
         "noReviews": "暂无评价",
         "publicName": "将以 {{name}} 公开",
-        "signIn": "登录后即可评价此插件。"
+        "signIn": "登录后即可评价此插件。",
+        "mood1": "不太好用",
+        "mood2": "有待改进",
+        "mood3": "中规中矩",
+        "mood4": "挺顺手的",
+        "mood5": "超好用",
+        "prompt1": "哪里卡住或踩坑了？说说具体问题…",
+        "prompt2": "哪里不太顺手？说说希望改进的地方…",
+        "prompt3": "整体还行，有哪些地方可以做得更好？",
+        "prompt4": "喜欢它的哪一点？还有什么期待？",
+        "prompt5": "最惊艳你的用法是什么？安利给其他人吧"
       },
       "usage": {
         "downloadExplanation": "累计下载请求次数：成功获取安装包下载地址后计一次，包括更新、重装及重新获取地址的重试；不代表成功安装次数。",
@@ -15697,6 +15722,7 @@
         "failed": "没发出去",
         "edit": "编辑",
         "editBlocked": "输入框里还有内容，先发出或清空，再编辑这条消息",
+        "awaitingConfirmation": "尚未确认送达，请勿重复发送。",
         "waitingForFailed": "前面的消息未能发出，这条消息正在等待。"
       },
       "quote": {
@@ -16108,6 +16134,8 @@
         "readersFailed": "无法加载已读名单",
         "readersHeading": "已读",
         "readersOfTotal": "已读 {{read}}/{{total}}",
+        "readersUnreadHeading": "未读",
+        "readersRelevantNote": "仅显示提及、参与及群管理",
         "readerUnknown": "未知成员",
         "invite": "邀请加入群聊",
         "groupCreated": "群聊已创建",
@@ -19604,7 +19632,7 @@
       "sessionApprovalHint": "本任务后续凭证操作不再额外确认；切换权限模式、计划模式或退出 Cindy 后需再次确认。",
       "trustHint": "信任 {{name}} 后不再每次弹窗",
       "trustHintWithProvider": "信任 {{name}}（{{provider}}）后不再每次弹窗",
-      "trustScope": "只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
+      "trustScope": "同时允许普通项目使用本机项目记忆（不含个人记忆）。只对这台电脑的这个分享生效，可在「设置 → 模型供应商」随时关闭。",
       "trustAction": "信任并允许"
     },
     "mediaDownload": {
@@ -19845,7 +19873,8 @@
       "unavailable": "暂不可用",
       "engineMissing": "提供这个引擎的插件已停用或卸载",
       "worktreeUnsupported": "插件引擎暂不支持在 worktree 中新建任务，请取消勾选 worktree 后再发送",
-      "modelChangeFailed": "未能切换模型"
+      "modelChangeFailed": "未能切换模型",
+      "speedChangeFailed": "未能更改速度"
     },
     "workspaceCapsule": {
       "popoverTitle": "任务工作区",
@@ -20080,6 +20109,7 @@
   "voiceInputOverlay": {
     "useOriginal": "采用原文",
     "rateLimited": "语音请求过于频繁，请稍后重试。",
+    "localModelUnavailable": "本机识别模型不可用，请在语音设置中重新下载，或关闭“始终用本机识别”。",
     "status": {
       "listening": "语音输入中",
       "submitting": "正在确认",
@@ -20280,7 +20310,21 @@
       "jumpToSourceContext": "定位原位置",
       "followedUpBelow": "已在下方补答",
       "followUpSending": "补答发送中…",
-      "addFollowUp": "继续补充"
+      "addFollowUp": "继续补充",
+      "restoredTitle": "重启前的问题 · {{count}}",
+      "restoredAskedAt": "提问于 {{time}}",
+      "restoredStale": "这个问题已处理或已失效",
+      "restoredVerifyFailed": "暂时没核对成功，请重试",
+      "restoredDismiss": "不再提醒",
+      "restoredDismissHint": "不会给任务发消息，卡片仍在对话记录里",
+      "restoredFollowUpDisclaimer": "重启前的问题，提交后由任务判断是否还适用。",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "上一张",
+      "restoredNext": "下一张",
+      "restoredExpand": "展开重启前的问题",
+      "restoredCollapse": "收起重启前的问题",
+      "restoredLoadFailed": "暂时读不到这个问题",
+      "restoredRetry": "重试"
     },
     "planReviewBubble": {
       "title": "计划审阅",
@@ -20499,6 +20543,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
+      "acpSpeedUnavailable": "插件引擎无法以所选速度运行此模型。请选择其他速度后重试。",
       "targetModelWindowUnverified": "无法核实目标型号的窗口大小。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
       "remoteModelCatalogStale": "远程模型目录已过期。请选回原型号，或等目录刷新后再重试发送。",
       "remoteModelCatalogUnchecked": "无法检查远程模型目录。请选回原型号，或选择窗口大小已核实的型号，再重试发送。",
@@ -20754,6 +20799,54 @@
         "unknown": "未知错误"
       },
       "dismissTitle": "暂不恢复"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "网络异常，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "auth": "Git 认证或凭据失效，未能拉取最新基线「{{target}}」，当前沿用本地副本。",
+        "timeout": "拉取最新基线「{{target}}」超时，当前沿用本地副本。",
+        "notOnRemote": "远端分支「{{target}}」不存在或已删除，当前沿用本地副本。",
+        "localAhead": "本地分支领先于远端「{{target}}」，已按本地分支创建以保留未推送提交。",
+        "noDefaultBranch": "未能解析远端默认分支，当前沿用本地分支。",
+        "unknown": "未能拉取最新基线「{{target}}」，当前沿用本地副本。"
+      },
+      "hints": {
+        "network": "请检查网络连接、Proxy 或 VPN 后点击重试。",
+        "auth": "请检查或更新该仓库的 Git 凭据与 SSH 密钥后点击重试。",
+        "timeout": "远端响应较慢，可在网络恢复稳定后点击重试。",
+        "notOnRemote": "请确认远端分支是否已删除或改名，或改选其他基线分支。",
+        "localAhead": "可直接基于当前本地提交继续工作；待远端同步后再重试即可检查快进。",
+        "noDefaultBranch": "请确认远端仓库连接和默认分支配置后重试。",
+        "unknown": "可展开查看脱敏后的 Git 报错摘要，排查后点击重试。"
+      },
+      "fetchedNotFastForwardedTitle": "远端基线「{{target}}」已拉取更新，未自动快进。",
+      "blocked": {
+        "dirty": "当前工作区存在未提交改动或未跟踪文件，为避免覆盖内容已保持原样。",
+        "unmerged": "当前工作区存在未解决的合并冲突，已保持原样。",
+        "gitOperationInProgress": "当前 worktree 正在进行合并、变基或拣选操作，已保持原样。",
+        "localCommits": "当前分支已有本地新提交，为避免改写历史未自动快进。",
+        "diverged": "当前分支与远端基线已分叉，未自动快进。",
+        "detachedHead": "当前 worktree 处于游离 HEAD 状态，未自动快进。",
+        "branchChanged": "当前 worktree 已切换至其他分支，未自动快进。",
+        "pendingCheckout": "该 worktree 尚未检出，请先检出后再同步基线。",
+        "backgroundCheckout": "该 worktree 仍在后台检出，请等待检出完成后重试。",
+        "busy": "当前任务正在运行中，请等待本轮结束后再重试。",
+        "noRemote": "未找到该 worktree 对应的远端基线分支。",
+        "notFastForward": "当前分支无法以快进方式更新到远端基线。",
+        "noWorktree": "该任务当前没有可更新的受管 worktree。",
+        "statusCheckFailed": "无法确认工作区是否干净，为安全起见未自动快进。"
+      },
+      "retryAction": "重试",
+      "retrying": "重试中…",
+      "retryTitle": "重新拉取远端基线；worktree 干净且无本地新提交时自动快进更新",
+      "retryDisabledBusy": "任务运行中，请等待本轮结束后再重试",
+      "retryInvokeFailed": "重试拉取基线失败。",
+      "updated": "已拉取并快进到最新「{{target}}」。",
+      "updatedWithCount": "已拉取并快进到最新「{{target}}」（更新 {{count}} 个提交）。",
+      "upToDate": "基线「{{target}}」已是最新。",
+      "showDetails": "查看 Git 报错",
+      "hideDetails": "收起 Git 报错",
+      "dismissTitle": "关闭提示"
     },
     "media": {
       "clickToZoom": "点击放大",
@@ -22449,6 +22542,11 @@
         "tokens": "累计 Token",
         "cost": "累计费用"
       },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
+      },
       "dateGroup": {
         "today": "今天",
         "yesterday": "昨天",
@@ -23348,6 +23446,7 @@
         "menuSave": "保存",
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "文件已被外部修改，已暂停自动保存。确认后可手动保存覆盖。",
+        "accessAcl": "无法保留原文件的访问权限。请复制草稿，检查文件权限和 ACL 工具后重试。",
         "targetChanged": "文件指向已变化，当前草稿仍保留在编辑器中。请先复制草稿，再重新打开文件",
         "notUtf8": "文件不是 UTF-8 编码，保存会损坏原内容，因此未写入。请只复制新增的内容，再用支持原编码的编辑器修改",
         "tableMenu": {
@@ -25063,6 +25162,7 @@
       "descriptionOutsideWorkdir": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取或写入该位置。",
       "descriptionOutsideRead": "以下路径在当前任务的工作目录之外。允许后，当前工具可以读取该位置。",
       "descriptionOutsideWrite": "以下路径在当前任务的工作目录之外。允许后，当前工具可以写入该位置。",
+      "sshLocalFiles": "这是 SSH 任务。以下路径在运行 Cindy 的电脑上，不在远程主机上。",
       "dirMeta": "{{count}} 个文件 · {{size}}",
       "directory": "目录",
       "allowDirs": "同时允许这些文件所在目录（本任务内同目录的媒体文件不再询问）",
@@ -25945,6 +26045,11 @@
     "noEvents": "尚无事件。创建任务并发送消息以查看流。"
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "没找到你对这一步的明确要求。",
+      "guestNoRequest": "发起人不是你，消息里也没说要做什么。",
+      "guestMemory": "其他人想读取或修改你保存的记忆。"
+    },
     "toasts": {
       "googleConnected": "Google 已连接",
       "codexConnected": "ChatGPT 账号已连接",
@@ -29705,6 +29810,16 @@
       "routeSettings": "智能路由设置",
       "customEffort": "自定义",
       "restoreCustomEffort": "恢复自定义"
+    },
+    "recovery": {
+      "exhausted": "组内没有可接手的模型。可以换个模型后重试。",
+      "budget": "自动恢复次数已达上限，已停止切换。可以手动重试。",
+      "retryLimit": "此来源已达重试上限",
+      "visited": "本轮已尝试",
+      "failed": "请求失败",
+      "auth": "需要重新登录",
+      "refused": "模型拒绝了请求",
+      "location": "当前任务无法使用此位置"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",

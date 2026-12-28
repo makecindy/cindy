@@ -29,11 +29,14 @@ import {
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
+  ACP_SPEED_NOT_OFFERED_MESSAGE,
+  ACP_SPEED_UNAVAILABLE_CODE,
   ACP_ACTION_REQUIRED_REASON,
   ACP_MCP_SETUP_FAILED_CODE,
   isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactReading, type ManualCompactResult } from '../../types/capabilities.js';
+import { modelSpeedOf, type FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { MessageSourcePlugin } from '@cindy/maker-shared/message-source';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
@@ -88,9 +91,12 @@ import {
   mapModeValues,
   buildAcpCapabilities,
   currentEffort,
+  currentFastMode,
   findEffortOption,
   findModelOption,
+  findSpeedOption,
   mapEffortValues,
+  offeredSpeeds,
 } from './capabilities.js';
 import { AcpConnection, AcpConnectionClosedError, AcpHandlerError, AcpRequestTimeoutError, AcpRpcError, methodNotFound } from './connection.js';
 import { encodeAcpElicitationResponse, parseAcpElicitationForm } from './elicitation.js';
@@ -314,6 +320,7 @@ export interface OpenAcpSessionOptions {
   model?: string;
   requireSelectedModel?: boolean;
   effort?: Effort;
+  fastMode?: FastMode;
   permissionMode?: PermissionMode;
   planMode?: boolean;
   extraDirs?: readonly string[];
@@ -446,6 +453,30 @@ class AcpModelNotOfferedError extends Error {
   constructor(model: string, readonly hasAlternatives: boolean) {
     super(`The agent does not offer model "${model}"`);
   }
+}
+
+const SPEED_NAMES = { standard: 'Standard', fast: 'Fast', ultrafast: 'Ultrafast' } as const;
+
+export class AcpSpeedUnavailableError extends Error {
+  startCapabilities?: Capabilities;
+
+  constructor(readonly requested: FastMode, readonly why: 'not-offered' | 'rejected', readonly cause?: unknown) {
+    const name = SPEED_NAMES[modelSpeedOf(requested)];
+    const detail = cause instanceof Error && cause.message ? `: ${cause.message}` : '.';
+    super(why === 'not-offered'
+      ? `${ACP_SPEED_NOT_OFFERED_MESSAGE} ${name} speed for the selected model.`
+      : `${ACP_SPEED_UNAVAILABLE_CODE} The plugin engine did not switch to ${name} speed${detail}`);
+    this.name = 'AcpSpeedUnavailableError';
+  }
+}
+
+export function acpStartCapabilitiesOf(error: unknown): Capabilities | undefined {
+  const seen = new Set<unknown>();
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = (cause as { cause?: unknown }).cause) {
+    seen.add(cause);
+    if (cause instanceof AcpSpeedUnavailableError) return cause.startCapabilities;
+  }
+  return undefined;
 }
 
 export class AcpModelCatalogUnavailableError extends Error {
@@ -862,6 +893,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.effort,
       opts.reviewMode ? 'ask' : opts.permissionMode,
       opts.reviewMode ? false : opts.planMode,
+      opts.fastMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
     if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
@@ -1408,6 +1440,10 @@ export class AcpSession {
     return currentEffort(findEffortOption(this.configOptions));
   }
 
+  getFastMode(): FastMode {
+    return currentFastMode(findSpeedOption(this.configOptions));
+  }
+
   isTurnRunning(): boolean {
     return this.turn !== null;
   }
@@ -1753,6 +1789,23 @@ export class AcpSession {
       this.effortOverridden = true;
       await this.setConfigValue(option.id, mapped.value);
     }
+  }
+
+  async setFastMode(fastMode: FastMode): Promise<void> {
+    const option = findSpeedOption(this.configOptions);
+    const speed = modelSpeedOf(fastMode);
+    if (!option && speed === 'standard') return;
+    if (!option || !offeredSpeeds(option).includes(speed)) throw new AcpSpeedUnavailableError(fastMode, 'not-offered');
+    if (option.currentValue === speed) return;
+    try {
+      await this.setConfigValue(option.id, speed);
+    } catch (error) {
+      if (error instanceof AcpConnectionClosedError) throw error;
+      const mapped = authAware(error, this.initializeResult, this.logger);
+      if (mapped !== error) throw mapped;
+      throw new AcpSpeedUnavailableError(fastMode, 'rejected', error);
+    }
+    if (this.getFastMode() !== fastMode) throw new AcpSpeedUnavailableError(fastMode, 'rejected');
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -2145,8 +2198,10 @@ export class AcpSession {
     effort: Effort | undefined,
     permissionMode?: PermissionMode,
     planMode?: boolean,
+    fastMode?: FastMode,
   ): Promise<void> {
     const requestedModel = model?.trim();
+    let keptEngineModel = false;
     if (requestedModel && requestedModel !== this.model) {
       try {
         await this.setModel(requestedModel);
@@ -2170,6 +2225,7 @@ export class AcpSession {
           }
           throw error;
         }
+        keptEngineModel = true;
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
     }
@@ -2178,6 +2234,16 @@ export class AcpSession {
         await this.setEffort(effort);
       } catch (error) {
         this.logger?.debug('acp: stored effort not applied', { error: String(error) });
+      }
+    }
+    const speedOffered = fastMode !== undefined
+      && offeredSpeeds(findSpeedOption(this.configOptions)).includes(modelSpeedOf(fastMode));
+    if (fastMode !== undefined && (speedOffered || (fastMode && !keptEngineModel))) {
+      try {
+        await this.setFastMode(fastMode);
+      } catch (error) {
+        if (error instanceof AcpSpeedUnavailableError && error.why === 'not-offered') error.startCapabilities = this.capabilities;
+        throw error;
       }
     }
     if (permissionMode === 'auto') {

@@ -360,7 +360,8 @@ type VoiceInputModelSelectionResultData = {
       | 'custom-asr-config-missing'
       | 'custom-asr-key-missing'
       | 'custom-asr-provider-unavailable'
-      | 'codex-realtime-unsupported';
+      | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
   };
   customAsrApiKeyConfigured: boolean;
   customAsrReusableProviders?: Array<{
@@ -746,6 +747,7 @@ interface SchemaDriftWarningPayload {
 interface OrcaTeamRecord {
   id: string;
   leadSessionId: string;
+  localWorkerCleanupConfirmed?: true;
   status: 'active' | 'completed' | 'cancelled' | 'failed';
   workerPermissionMode: 'auto' | 'bypassPermissions';
   completedAt: string | null;
@@ -2173,7 +2175,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     }>;
     getReadinessCached: () => {
       ok: boolean;
@@ -2188,7 +2191,8 @@ interface ElectronAPI {
         | 'custom-asr-config-missing'
         | 'custom-asr-key-missing'
         | 'custom-asr-provider-unavailable'
-        | 'codex-realtime-unsupported';
+        | 'codex-realtime-unsupported'
+      | 'local-asr-model-unavailable';
     } | null;
     getModelSelection: () => Promise<VoiceInputModelSelectionResultData>;
     getOverlayStartChecks?: () => Promise<{
@@ -2599,6 +2603,8 @@ interface ElectronAPI {
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
     listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    listRestoredQuestionCards?: (sessionId: string, options?: { verify?: boolean }) => Promise<{ batch: string; cards: { clientId: string; requestId: string; until: number }[] } | null>;
+    dismissRestoredQuestions?: (sessionId: string, batch: string) => Promise<boolean>;
     onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
@@ -5403,6 +5409,7 @@ interface ElectronAPI {
   worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
   worktreeCandidateSize?: (request: import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSizeRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCandidateSize | null>;
   worktreeCurrentSize?: (request: { sessionId: string; viewId: string; cancel?: boolean }) => Promise<{ bytes: number; measuredAt: number } | null>;
+  worktreeUnmergedStatus?: (request: import('../shared/worktreeUnmerged').WorktreeUnmergedStatusRequest) => Promise<import('../shared/worktreeUnmerged').WorktreeUnmergedStatusResponse>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
@@ -5433,6 +5440,12 @@ interface ElectronAPI {
       }
     | { state: 'gone'; worktreePath: string }
   >;
+  worktreeBaseStatus?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseStatus>;
+  worktreeRefreshBase?: (
+    sessionId: string,
+  ) => Promise<import('../shared/worktreeBaseRefresh').WorktreeBaseRefreshResult>;
   worktreeRestoreForSession: (sessionId: string) => Promise<{
     ok: boolean;
     snapshotApplied?: boolean;
@@ -7665,7 +7678,7 @@ interface ElectronAPI {
       enqueue: (
         sessionId: string,
         item: import('../shared/agentInputQueue').AgentInputQueuedMessage,
-        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null },
+        opts?: { sendAtMs?: number; expectedClearBoundaryMs?: number | null; restoredQuestion?: boolean },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       compact: (
         sessionId: string,
@@ -7679,6 +7692,7 @@ interface ElectronAPI {
           removeFromQueue?: boolean;
           touchUserSend?: boolean;
           expectedClearBoundaryMs?: number | null;
+          restoredQuestion?: boolean;
         },
       ) => Promise<boolean>;
       stop: (

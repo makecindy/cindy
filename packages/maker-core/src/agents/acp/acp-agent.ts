@@ -1,5 +1,6 @@
 import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { randomUUID } from 'node:crypto';
+import type { FastMode } from '@cindy/maker-shared/agent-capabilities';
 import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
@@ -144,6 +145,7 @@ export interface AcpAgentDeps extends AgentDeps {
   endpoints: AcpEndpointLauncher;
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
+  resolveStartFastMode?(providerId: string, model: string | undefined, fastMode: FastMode): FastMode;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
   observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
@@ -638,6 +640,8 @@ export class AcpAgent extends BaseAgent {
         } satisfies NonNullable<OpenAcpSessionOptions['contextSnapshot']>;
       })()
       : undefined;
+    const startFastMode = opts.fastMode && opts.providerId && this.acpDeps.resolveStartFastMode
+      ? this.acpDeps.resolveStartFastMode(opts.providerId, opts.model, opts.fastMode) : opts.fastMode;
     const open = async (): Promise<AcpSession> => {
       const tracked = trackClose(Object.keys(connectOptions).length
         ? await this.acpDeps.endpoints.connect(harnessKey, connectOptions)
@@ -667,6 +671,7 @@ export class AcpAgent extends BaseAgent {
           ...(opts.model ? { model: opts.model } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
           ...(opts.effort ? { effort: opts.effort } : {}),
+          ...(startFastMode !== undefined ? { fastMode: startFastMode } : {}),
           ...(reviewMode ? { permissionMode: 'ask' as const } : opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
           ...(!reviewMode && opts.planMode ? { planMode: true } : {}),
           ...(extraDirs.length > 0 ? { extraDirs } : {}),

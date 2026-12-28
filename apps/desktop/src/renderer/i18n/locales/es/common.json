@@ -915,7 +915,7 @@
       "detailNote": "El Agent se ejecuta en la computadora de {{name}} o en otra que {{name}} disponga, con su inicio de sesión y su cuota. El contenido de la conversación y los archivos que lee el Agent pasan por la computadora de {{name}} y se guardan en la que ejecuta la tarea. Para usarlo, selecciónalo en la lista de modelos al iniciar una tarea.",
       "credentialConsent": {
         "label": "Confiar en {{name}}",
-        "description": "Cuando está activado, las tareas que usan este recurso compartido ya no preguntan antes de leer claves u otra información confidencial, igual que con tus propios proveedores. Se aplica únicamente a esta computadora.",
+        "description": "Cuando está activado, las tareas que usan este recurso compartido ya no preguntan antes de leer claves u otra información confidencial, y los proyectos normales pueden usar la memoria local del proyecto (sin recuerdos personales ni de otros proyectos). Se aplica únicamente a esta computadora.",
         "ariaLabel": "Confiar en {{name}} ({{provider}})",
         "writeFailed": "No se pudo guardar la configuración de confianza"
       },
@@ -1432,6 +1432,9 @@
     "windowsmismatch": "El servicio registrado no coincide con esta versión de Cindy.",
     "windowsrefused": "El servicio está en ejecución pero no aceptó la conexión.",
     "windowsinstallRequired": "Hay que preparar los componentes de la pantalla de bloqueo.",
+    "windowsRegistered": "El escritorio remoto está desactivado. El servicio de la pantalla de bloqueo sigue instalado.",
+    "windowsPersistentHint": "Con la aprobación del administrador, el servicio se inicia con Windows. La autorización de este usuario se mantiene tras reinicios y actualizaciones habituales de Cindy. Puedes quitar el servicio en cualquier momento.",
+    "windowsPersistentReady": "Este usuario de Windows conserva la autorización tras reinicios y actualizaciones habituales. Quita el servicio para revocarla.",
     "windowsSessionHint": "La autorización del administrador solo es válida mientras Cindy esté en ejecución. Vuelve a autorizar tras reiniciar o actualizar Cindy.",
     "windowsunavailable": "No se pudo verificar el control de la pantalla de bloqueo. Vuelve a comprobarlo.",
     "windowsEnable": "Autorizar",
@@ -1573,6 +1576,8 @@
       "routeRelay": "Retransmisión",
       "connectionRouteHint": "Auto se adapta a la red. Cambia a Retransmisión si la conexión directa entre regiones va lenta.",
       "connectionRouteRelayUnavailable": "No hay ninguna retransmisión configurada en esta red. Se ha vuelto a la conexión directa.",
+      "floatingWindow": "Ventana flotante",
+      "restoreWindow": "Restaurar ventana",
       "fullscreen": "Pantalla completa",
       "exitFullscreen": "Salir de pantalla completa",
       "fps": "Velocidad de fotogramas",
@@ -2810,6 +2815,11 @@
         "wide": "Ancho",
         "width": "Ancho del contenido",
         "hint": "Se calcula sobre el espacio entre los márgenes del chat. Los paneles estrechos se ajustan automáticamente."
+      },
+      "draftInputPosition": {
+        "label": "Posición del campo de entrada en chats nuevos",
+        "center": "Centro",
+        "bottom": "Abajo"
       },
       "selectionMenuPlacement": {
         "label": "Posición del menú de selección de texto",
@@ -5077,6 +5087,7 @@
         "deleteConfirm": {
           "title": "¿Eliminar proveedor?",
           "description": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde.",
+          "sharedDescription": "Cindy ya no usará «{{name}}». El historial de mensajes se conserva y puedes volver a agregar el proveedor más tarde. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
           "confirm": "Eliminar",
           "cancel": "Cancelar"
         },
@@ -5766,6 +5777,7 @@
         "deleteFromCindy": "Quitar de Cindy",
         "deleteConfirmTitle": "¿Quitar Ollama de Cindy?",
         "deleteConfirmBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose.",
+        "deleteConfirmSharedBody": "Esto solo elimina la conexión Cindy. Los modelos ya descargados en Ollama permanecen en el disco y el servicio sigue ejecutándose. También se deja de compartir con otras personas; tendrás que volver a compartirlo después de agregarlo de nuevo.",
         "deleteModel": "Eliminar este modelo",
         "deleteModelConfirmTitle": "¿Eliminar {{name}}?",
         "deleteModelConfirmBody": "Esto elimina los archivos de modelo descargados de esta computadora y los elimina de Cindy. Podrás descargar el modelo nuevamente más tarde.",
@@ -11522,6 +11534,7 @@
         "heroUsage": "Usos totales",
         "heroWeeklyUsage": "Llamadas en 7 días",
         "heroWeeklyUsageExplanation": "Llamadas a funciones del complemento registradas por Cindy en todas las versiones durante los últimos 7 días, incluidas las automáticas y fallidas.",
+        "pendingUpdate": "Se ha descargado la versión {{value}}. Para evitar interrupciones, el complemento se actualizará automáticamente cuando dejes de usarlo.",
         "heroInstalledVersion": "Versión instalada",
         "heroListedVersion": "Versión publicada",
         "heroLatestUpdate": "Última actualización",
@@ -11862,6 +11875,8 @@
         "managingDeviceCaption": "Administrando en remoto",
         "managingCloudCaption": "Administrando Cloud Cindy",
         "managingDescription": "Los cambios se guardan en esta computadora.",
+        "accountReconnect": "Es posible que debas volver a conectar la cuenta en {{device}}",
+        "accountReconnectInSource": "Es posible que debas volver a conectar la cuenta en {{device}}, en el complemento que la proporciona",
         "viewingTarget": "Instalado en {{device}}",
         "unsupported": "La versión de Cindy en {{device}} aún no admite la administración remota. Aquí puedes ver sus complementos instalados. Para instalar, actualizar, desinstalar, activar, desactivar o configurar complementos y administrar la configuración de los proyectos, actualiza Cindy en esa computadora.",
         "refresh": "Actualizar complementos",
@@ -11936,7 +11951,17 @@
         "anonymousAuthor": "Usuario anónimo",
         "noReviews": "Aún no hay reseñas",
         "publicName": "Se publicará como {{name}}",
-        "signIn": "Inicia sesión para valorar este complemento."
+        "signIn": "Inicia sesión para valorar este complemento.",
+        "mood1": "No me sirvió",
+        "mood2": "Por mejorar",
+        "mood3": "Aceptable",
+        "mood4": "Muy bueno",
+        "mood5": "Excelente",
+        "prompt1": "¿Qué falló o te impidió avanzar?",
+        "prompt2": "¿Qué resultó incómodo o podría funcionar mejor?",
+        "prompt3": "En general está bien, ¿qué lo haría mejor?",
+        "prompt4": "¿Qué te gustó más y qué te gustaría ver después?",
+        "prompt5": "¿Cuál es tu forma favorita de usarlo?"
       },
       "usage": {
         "downloadExplanation": "Solicitudes acumuladas de URL de descarga. Cada URL de paquete emitida correctamente se cuenta una vez, incluidas las actualizaciones, reinstalaciones y reintentos que solicitan una URL nueva. No es un recuento de instalaciones completadas.",
@@ -15965,6 +15990,7 @@
         "failed": "No enviado",
         "edit": "Editar",
         "editBlocked": "Primero envía o borra lo que está en el campo de entrada y luego edita este mensaje.",
+        "awaitingConfirmation": "La entrega aún no se ha confirmado. No vuelvas a enviar el mensaje.",
         "waitingForFailed": "No se pudo enviar un mensaje anterior. Este mensaje está en espera."
       },
       "quote": {
@@ -16389,6 +16415,8 @@
         "readersFailed": "No se pudo cargar quién lo ha leído",
         "readersHeading": "Leído",
         "readersOfTotal": "Leído {{read}}/{{total}}",
+        "readersUnreadHeading": "No leído",
+        "readersRelevantNote": "Solo menciones, participantes y admins",
         "readerUnknown": "Miembro desconocido",
         "invite": "Invitar al grupo",
         "groupCreated": "Chat grupal creado",
@@ -19938,7 +19966,7 @@
       "sessionApprovalHint": "Omite futuras confirmaciones de credenciales en esta tarea. Si cambias el modo de permisos o el modo Plan, o sales de Cindy, se volverá a pedir confirmación.",
       "trustHint": "Confiar en {{name}} para no preguntar cada vez",
       "trustHintWithProvider": "Confiar en {{name}} ({{provider}}) para no preguntar cada vez",
-      "trustScope": "Solo se aplica a este recurso compartido en esta computadora. Puedes desactivarlo en Configuración → Proveedores.",
+      "trustScope": "También permite usar la memoria local del proyecto en proyectos normales (sin recuerdos personales). Solo se aplica a este recurso compartido en esta computadora; puedes desactivarlo en Configuración → Proveedores.",
       "trustAction": "Confiar y permitir"
     },
     "mediaDownload": {
@@ -20197,7 +20225,8 @@
       "unavailable": "No disponible",
       "engineMissing": "El complemento que proporciona este motor está desactivado o desinstalado.",
       "worktreeUnsupported": "Los motores de complementos aún no pueden iniciar tareas en un worktree. Desactiva worktree para enviar.",
-      "modelChangeFailed": "No se pudo cambiar el modelo"
+      "modelChangeFailed": "No se pudo cambiar el modelo",
+      "speedChangeFailed": "No se pudo cambiar la velocidad"
     },
     "workspaceCapsule": {
       "popoverTitle": "Espacio de tarea",
@@ -20436,6 +20465,7 @@
   "voiceInputOverlay": {
     "useOriginal": "Usar Texto Original",
     "rateLimited": "Demasiadas solicitudes de voz. Espera un momento y vuelve a intentarlo.",
+    "localModelUnavailable": "El modelo de reconocimiento del dispositivo no está disponible. Vuelve a descargarlo en los ajustes de voz o desactiva «Reconocer siempre en este ordenador».",
     "status": {
       "listening": "Entrada de voz",
       "submitting": "Finalizando",
@@ -20600,7 +20630,21 @@
       "jumpToSourceContext": "Ir a la pregunta original",
       "followedUpBelow": "Respondido más abajo",
       "followUpSending": "Enviando respuesta…",
-      "addFollowUp": "Añadir más"
+      "addFollowUp": "Añadir más",
+      "restoredTitle": "Preguntas de antes del reinicio · {{count}}",
+      "restoredAskedAt": "Preguntado {{time}}",
+      "restoredStale": "Esta pregunta ya se gestionó o ya no está disponible",
+      "restoredVerifyFailed": "No se pudo comprobar esta pregunta ahora. Inténtalo de nuevo.",
+      "restoredDismiss": "Dejar de recordar",
+      "restoredDismissHint": "No se envía ningún mensaje a la tarea; las tarjetas siguen en el historial del chat",
+      "restoredFollowUpDisclaimer": "Pregunta de antes del reinicio. La tarea comprobará si tu respuesta aún aplica.",
+      "restoredPage": "{{index}}/{{total}}",
+      "restoredPrevious": "Anterior",
+      "restoredNext": "Siguiente",
+      "restoredExpand": "Mostrar preguntas de antes del reinicio",
+      "restoredCollapse": "Ocultar preguntas de antes del reinicio",
+      "restoredLoadFailed": "No se puede cargar esta pregunta ahora",
+      "restoredRetry": "Reintentar"
     },
     "planReviewBubble": {
       "title": "Revisión del plan",
@@ -20835,6 +20879,7 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "acpSpeedUnavailable": "El motor del complemento no puede ejecutar este modelo a la velocidad seleccionada. Elige otra velocidad e inténtalo de nuevo.",
       "targetModelWindowUnverified": "No se pudo verificar la ventana de contexto del modelo de destino. Elige el modelo anterior o uno con una ventana verificada y vuelve a enviar el mensaje.",
       "remoteModelCatalogStale": "El catálogo de modelos remoto está desactualizado. Elige el modelo anterior o espera a que se actualice el catálogo y vuelve a enviar el mensaje.",
       "remoteModelCatalogUnchecked": "No se pudo consultar el catálogo de modelos remoto. Elige el modelo anterior o uno con una ventana de contexto verificada y vuelve a enviar el mensaje.",
@@ -21097,6 +21142,54 @@
         "unknown": "Error desconocido"
       },
       "dismissTitle": "Ahora no"
+    },
+    "worktreeBaseStaleBanner": {
+      "reasons": {
+        "network": "No se pudo obtener la base más reciente «{{target}}» por un error de red; se usa la copia local.",
+        "auth": "No se pudo obtener la base más reciente «{{target}}» por un fallo de autenticación de Git; se usa la copia local.",
+        "timeout": "Se agotó el tiempo al obtener la base más reciente «{{target}}»; se usa la copia local.",
+        "notOnRemote": "La rama base «{{target}}» ya no existe en el remoto; se usa la copia local.",
+        "localAhead": "Este worktree partió de una rama local adelantada a «{{target}}» para conservar los commits sin subir.",
+        "noDefaultBranch": "No se pudo resolver la rama predeterminada del remoto; se usa la rama local.",
+        "unknown": "No se pudo obtener la base más reciente «{{target}}»; se usa la copia local."
+      },
+      "hints": {
+        "network": "Comprueba la conexión de red, el proxy o la VPN y vuelve a intentarlo.",
+        "auth": "Actualiza las credenciales de Git o las claves SSH de este repositorio y vuelve a intentarlo.",
+        "timeout": "El remoto no respondió a tiempo. Vuelve a intentarlo cuando la conexión sea estable.",
+        "notOnRemote": "Confirma si la rama remota se eliminó o renombró, o elige otra rama base.",
+        "localAhead": "Puedes seguir trabajando o subir tus commits; vuelve a intentarlo cuando el remoto se actualice.",
+        "noDefaultBranch": "Verifica la conexión remota y la rama predeterminada, y vuelve a intentarlo.",
+        "unknown": "Revisa el resumen depurado del error de Git y vuelve a intentarlo."
+      },
+      "fetchedNotFastForwardedTitle": "Se obtuvo «{{target}}», pero este worktree no se avanzó automáticamente.",
+      "blocked": {
+        "dirty": "El espacio de trabajo tiene cambios sin confirmar o archivos sin seguimiento; se dejó intacto para no sobrescribir nada.",
+        "unmerged": "El espacio de trabajo tiene conflictos de fusión sin resolver; se dejó intacto.",
+        "gitOperationInProgress": "Hay una operación de Git en curso (merge, rebase o cherry-pick); se dejó intacto.",
+        "localCommits": "Esta rama del worktree ya tiene commits locales; no se aplicó fast-forward automático.",
+        "diverged": "Esta rama del worktree divergió de la base remota; no se aplicó fast-forward automático.",
+        "detachedHead": "Este worktree está en HEAD desacoplado; no se aplicó fast-forward automático.",
+        "branchChanged": "Este worktree cambió a otra rama; no se aplicó fast-forward automático.",
+        "pendingCheckout": "Este worktree aún está pendiente de checkout; complétalo antes de sincronizar la base.",
+        "backgroundCheckout": "El checkout en segundo plano sigue en curso; espera a que termine y reintenta.",
+        "busy": "Hay un turno en ejecución en este worktree; espera a que finalice y reintenta.",
+        "noRemote": "No se encontró ninguna rama base remota para este worktree.",
+        "notFastForward": "La rama actual no puede avanzar mediante fast-forward a la base remota.",
+        "noWorktree": "Esta tarea ya no tiene un worktree gestionado activo.",
+        "statusCheckFailed": "No se pudo verificar el estado del espacio de trabajo; se dejó intacto por seguridad."
+      },
+      "retryAction": "Reintentar",
+      "retrying": "Reintentando…",
+      "retryTitle": "Volver a obtener la base remota y aplicar fast-forward si el worktree está limpio y sin commits locales",
+      "retryDisabledBusy": "Espera a que termine el turno actual antes de reintentar",
+      "retryInvokeFailed": "No se pudo reintentar la obtención de la base del worktree.",
+      "updated": "Worktree actualizado mediante fast-forward a «{{target}}».",
+      "updatedWithCount": "Worktree actualizado mediante fast-forward a «{{target}}» (+{{count}} commits).",
+      "upToDate": "La base «{{target}}» ya está actualizada.",
+      "showDetails": "Ver error de Git",
+      "hideDetails": "Ocultar error de Git",
+      "dismissTitle": "Cerrar aviso"
     },
     "media": {
       "clickToZoom": "Haz clic para ampliar",
@@ -22863,6 +22956,11 @@
         "tokens": "Tokens totales",
         "cost": "Costo total"
       },
+      "unmergedChanges": {
+        "label": "Sin fusionar",
+        "uncommitted": "Hay cambios sin confirmar",
+        "unmerged": "Confirmado, pero aún sin fusionar en la rama de destino"
+      },
       "dateGroup": {
         "today": "Hoy",
         "yesterday": "Ayer",
@@ -23828,6 +23926,7 @@
         "menuSave": "Guardar",
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
+        "accessAcl": "No se pueden conservar los permisos del archivo. Copia el borrador, comprueba los permisos y las herramientas de ACL y vuelve a intentarlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
         "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
@@ -25548,6 +25647,7 @@
       "descriptionOutsideWorkdir": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer o escribir allí.",
       "descriptionOutsideRead": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá leer allí.",
       "descriptionOutsideWrite": "La siguiente ruta está fuera del directorio de trabajo de esta tarea. Si lo permites, la herramienta actual podrá escribir allí.",
+      "sshLocalFiles": "Esta es una tarea SSH. Estas rutas están en la computadora donde se ejecuta Cindy, no en el host remoto.",
       "dirMeta": "{{count}} archivos · {{size}}",
       "directory": "Directorio",
       "allowDirs": "Permitir también sus carpetas (no se volverá a pedir autorización para archivos multimedia de las mismas carpetas durante esta tarea)",
@@ -26451,6 +26551,11 @@
     "noEvents": "Aún no hay eventos. Crea una tarea y envía un mensaje para ver el flujo."
   },
   "logic": {
+    "autoReviewAsk": {
+      "noRequest": "No hay ninguna solicitud tuya que cubra este paso.",
+      "guestNoRequest": "Lo inició otra persona y su mensaje no dice qué hacer.",
+      "guestMemory": "Otra persona quiere leer o cambiar tu memoria guardada."
+    },
     "toasts": {
       "googleConnected": "Google conectado",
       "codexConnected": "Cuenta de ChatGPT conectada",
@@ -30301,6 +30406,16 @@
       "routeSettings": "Ajustes de ruta",
       "customEffort": "Personalizado",
       "restoreCustomEffort": "Volver a personalizado"
+    },
+    "recovery": {
+      "exhausted": "Ningún modelo de este grupo puede continuar. Prueba con otro modelo.",
+      "budget": "La recuperación automática alcanzó el límite de reintentos y dejó de cambiar de modelo. Puedes volver a intentarlo manualmente.",
+      "retryLimit": "Se alcanzó el límite de reintentos para esta fuente",
+      "visited": "Ya se probó en este turno",
+      "failed": "La solicitud falló",
+      "auth": "Vuelve a iniciar sesión",
+      "refused": "El modelo rechazó la solicitud",
+      "location": "Esta tarea no puede usar esta ubicación"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

@@ -152,6 +152,10 @@
     "computerSettings": "컴퓨터의 Cindy에서 플러그인 메뉴를 열고 이 플러그인의 세부 정보에서 구성하세요.",
     "computerSettingsTitle": "컴퓨터에서 설정을 완료하세요",
     "runtimeIssue": "플러그인이 예기치 않게 중지되었습니다. 다시 열거나 작업에서 다시 시도하세요.",
+    "accountReconnect": {
+      "here": "‘{{device}}’의 Cindy에서 이 플러그인을 열어 다시 연결하거나 나중에 다시 시도하세요.",
+      "source": "이 계정은 다른 플러그인이 제공합니다. ‘{{device}}’의 Cindy에서 해당 플러그인으로 다시 연결하거나 나중에 다시 시도하세요."
+    },
     "runtimeFused": "오류가 반복되어 플러그인이 중지되었습니다. 껐다가 다시 켠 후 시도하세요.",
     "status": {
       "offline": "컴퓨터가 오프라인입니다. 연결하면 사용할 수 있습니다.",
@@ -369,6 +373,7 @@
       "resultUnknown": "결과 확인 필요",
       "writeFailed": "설정 작업을 완료하지 못했습니다",
       "readFailed": "설정 읽기 실패",
+      "accountReconnect": "계정을 다시 연결해야 할 수 있습니다",
       "managementFailed": "작업 실패",
       "confirmation": "플러그인 권한 확인"
     },

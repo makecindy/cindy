@@ -70,6 +70,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',
+  'set_group_avatar',
 ]);
 
 export function isProjectAccessAction(tool: string | undefined, args: unknown): boolean {
