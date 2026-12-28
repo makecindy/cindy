@@ -28,8 +28,10 @@ vi.mock('@/platform/gestureHandler', () => {
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null, requireNativeViewManager: () => () => null }));
 vi.mock('react-native', async () => {
   const React = await import('react');
-  const view = ({ children, testID, onPress, onTouchStart, onTouchEnd, onTouchCancel }: any) =>
-    React.createElement('div', { 'data-testid': testID, onClick: onPress, onTouchStart, onTouchEnd, onTouchCancel }, children);
+  const view = ({ children, testID, onPress, onTouchStart, onTouchEnd, onTouchCancel }: any) => {
+    if (onTouchStart) sim.touch = onTouchStart;
+    return React.createElement('div', { 'data-testid': testID, onClick: onPress, onTouchStart, onTouchEnd, onTouchCancel }, children);
+  };
   class Value {
     constructor(public value: number) {}
     interpolate() { return 0; }
@@ -80,6 +82,12 @@ const sim = vi.hoisted(() => ({
   viewport: 640,
   width: 320,
   offset: 0,
+  believed: null as number | null,
+  losing: 0,
+  short: Number.POSITIVE_INFINITY,
+  queueing: false,
+  queued: null as (() => void) | null,
+  touch: null as ((event: object) => void) | null,
   props: null as any,
   data: [] as any[],
   heights: new Map<string, number>(),
@@ -126,7 +134,10 @@ function simEvent(name: string, lag = sim.lag) {
     contentSize: { height: simLayout().contentLength, width: sim.width },
     layoutMeasurement: { height: sim.viewport, width: sim.width },
   };
-  sim.reports.push({ due: sim.frames + lag, deliver: () => sim.props?.[name]?.({ nativeEvent }) });
+  sim.reports.push({ due: sim.frames + lag, deliver: () => {
+    if (name === 'onScroll') sim.believed = null;
+    sim.props?.[name]?.({ nativeEvent });
+  } });
 }
 function simDeliver() {
   const due = sim.reports.filter(report => report.due <= sim.frames);
@@ -142,6 +153,7 @@ function simFrame() {
   simDeliver();
 }
 const simPixel = (y: number) => Math.round(y * 4) / 4;
+const simReachable = (y: number) => Math.max(0, Math.min(simLayout().maxOffset, y));
 function simResolveScroll() {
   const done = sim.glided;
   sim.glided = null;
@@ -153,8 +165,23 @@ function simStopGlide() {
   sim.glide = null;
   if (sim.native === 'android') simEvent('onMomentumScrollEnd');
 }
-function simNativeScrollTo({ y, animated }: { y: number; animated?: boolean }) {
-  const target = simPixel(Math.max(0, Math.min(simLayout().maxOffset, y)));
+function simNativeScrollTo({ y, animated }: { y: number; animated?: boolean }, reason = 'native') {
+  if (sim.losing > 0) {
+    sim.losing -= 1;
+    sim.believed = simReachable(y);
+    sim.log.push('lost:' + Math.round(sim.believed));
+    return;
+  }
+  if (y > sim.short) {
+    sim.believed = simReachable(y);
+    sim.offset = sim.short;
+    sim.log.push('short:' + sim.short);
+    simEvent('onScroll');
+    return;
+  }
+  sim.believed = null;
+  const target = simPixel(simReachable(y));
+  if (!animated) sim.log.push(reason + ':' + Math.round(target));
   if (target === sim.offset) return;
   if (!animated) {
     if (sim.native === 'ios') simStopGlide();
@@ -177,14 +204,28 @@ function simNativeScrollTo({ y, animated }: { y: number; animated?: boolean }) {
   }), 16);
   if (sim.native === 'android') simEvent('onMomentumScrollBegin');
 }
-function simScroll(y: number, animated: boolean | undefined, reason: string) {
+function simDropQueued() {
+  sim.queued = null;
   simResolveScroll();
-  if (!animated) sim.log.push(reason + ':' + Math.round(Math.max(0, Math.min(simLayout().maxOffset, y))));
+}
+function simScroll(y: number, animated: boolean | undefined, reason: string) {
+  simDropQueued();
   return new Promise<void>(done => {
     sim.glided = done;
-    simNativeScrollTo({ y, animated });
-    if (!sim.glide) requestAnimationFrame(() => { if (sim.glided === done) simResolveScroll(); });
+    const send = () => {
+      simNativeScrollTo({ y, animated }, reason);
+      if (!sim.glide) requestAnimationFrame(() => { if (sim.glided === done) simResolveScroll(); });
+    };
+    if (!sim.queueing) return send();
+    sim.log.push('queued:' + Math.round(y));
+    sim.queued = send;
   });
+}
+function simRelease() {
+  const run = sim.queued;
+  sim.queueing = false;
+  sim.queued = null;
+  run?.();
 }
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
@@ -207,9 +248,13 @@ vi.mock("@legendapp/list/react-native", () => ({
     }
     previous.current = { keys, positions: layout.positions, top: layout.top };
     useImperativeHandle(ref, () => ({
-      getNativeScrollRef: () => ({ scrollTo: simNativeScrollTo, getBoundingClientRect: () => ({ top: 0, bottom: sim.viewport }), measureInWindow: (done: (...frame: number[]) => void) => done(0, 0, sim.width, sim.viewport) }),
-      scrollItemIntoView() { simResolveScroll(); return Promise.resolve(); },
-      scrollToEnd({ animated }: { animated?: boolean } = {}) { return simScroll(simLayout().maxOffset, animated, 'end'); },
+      getNativeScrollRef: () => ({
+        scrollTo: (options: { y: number; animated?: boolean }) => simNativeScrollTo(options),
+        getBoundingClientRect: () => ({ top: 0, bottom: sim.viewport }),
+        measureInWindow: (done: (...frame: number[]) => void) => done(0, 0, sim.width, sim.viewport),
+      }),
+      scrollItemIntoView() { simDropQueued(); return Promise.resolve(); },
+      scrollToEnd({ animated }: { animated?: boolean } = {}) { return simScroll(Number.POSITIVE_INFINITY, animated, 'end'); },
       scrollToOffset({ offset, animated }: { offset: number; animated?: boolean }) { return simScroll(offset, animated, 'offset'); },
       scrollToIndex({ index, viewOffset = 0, viewPosition = 0 }: { index: number; viewOffset?: number; viewPosition?: number }) {
         const current = simLayout();
@@ -218,11 +263,12 @@ vi.mock("@legendapp/list/react-native", () => ({
       },
       getState() {
         const current = simLayout();
+        const scroll = sim.believed ?? sim.offset;
         const sizes = new Map<string, number>(sim.data.map((item: any) => [item.key, sim.heights.get(item.key) ?? 120]));
-        const start = current.positions.findIndex((position, index) => current.top + position + (sizes.get(sim.data[index].key) ?? 0) > sim.offset);
+        const start = current.positions.findIndex((position, index) => current.top + position + (sizes.get(sim.data[index].key) ?? 0) > scroll);
         return {
-          data: sim.data, contentLength: current.contentLength + sim.trailingGap, scrollLength: sim.viewport, scroll: sim.offset,
-          start, end: sim.data.length - 1, isAtEnd: sim.offset >= current.maxOffset - 1, isAtStart: sim.offset <= 1,
+          data: sim.data, contentLength: current.contentLength + sim.trailingGap, scrollLength: sim.viewport, scroll,
+          start, end: sim.data.length - 1, isAtEnd: scroll >= current.maxOffset - 1, isAtStart: scroll <= 1,
           sizes,
           positionAtIndex: (index: number) => current.positions[index],
           sizeAtIndex: (index: number) => sizes.get(sim.data[index]?.key),
@@ -320,6 +366,7 @@ for (const [module, name] of [
 ] as const) vi.doMock(module, () => ({ [name]: () => null }));
 
 const { MessageRenderer } = await import("@/session/MessageRenderer");
+import { spacing } from "@/theme/tokens";
 import { ProcessDisclosureViewport } from "@/session/useProcessDisclosureViewport";
 import { MessageListRevealContext } from "@/session/messageListReveal";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
@@ -346,6 +393,8 @@ function open(
   messages: RemoteMessage[],
   props: Record<string, unknown> = {},
   heights: Record<string, number> = {},
+  losing = 0,
+  rounds = 20,
   render?: (props: Record<string, unknown>) => ReactNode,
 ) {
   vi.useFakeTimers();
@@ -353,6 +402,12 @@ function open(
   const items = buildMobileMessageRenderItems(messages, {});
   sim.offset = 0;
   sim.reports = [];
+  sim.believed = null;
+  sim.losing = losing;
+  sim.trailingGap = Platform.OS === 'android' ? spacing.lg : 0;
+  sim.short = Number.POSITIVE_INFINITY;
+  sim.queueing = false;
+  sim.queued = null;
   sim.log = [];
   if (sim.glide) clearInterval(sim.glide);
   sim.glide = null;
@@ -376,13 +431,13 @@ function open(
     );
   };
   act(() => root.render(element()));
-  const settle = () => {
-    for (let round = 0; round < 20; round++) {
+  const settle = (times = 20) => {
+    for (let round = 0; round < times; round++) {
       act(() => { vi.advanceTimersByTime(50); });
       simFrame();
     }
   };
-  settle();
+  settle(rounds);
   const view = () => {
     const layout = simLayout();
     const visible = sim.data.map((item, index) => ({ key: item.key, top: layout.top + layout.positions[index]! - sim.offset,
@@ -424,6 +479,7 @@ function drag(r: ReturnType<typeof open>, deltas: number[]) {
   simStopGlide();
   simEvent('onScrollBeginDrag', 0);
   simDeliver();
+  sim.believed = null;
   for (const delta of deltas) {
     sim.offset = Math.max(0, Math.min(simLayout().maxOffset, sim.offset + delta));
     simEmit();
@@ -595,6 +651,265 @@ function paged(source: number | RemoteMessage[], readId: string, extra: Record<s
   return { ...r, onLoadEarlier, serve, loadedFrom: () => all[all.length - loaded]!.id };
 }
 
+describe('a scroll the screen never carried out while the list believes it did', () => {
+  const lost = () => sim.log.filter(line => line.startsWith('lost'));
+  const jump = (r: ReturnType<typeof open>) => r.host.querySelector('[data-testid="message.jumpToLatestButton"]');
+  const touch = () => act(() => { sim.touch!({ nativeEvent: { pageY: 300 } }); });
+  const frames = (count: number) => {
+    for (let frame = 0; frame < count; frame++) {
+      act(() => { vi.advanceTimersByTime(16); });
+      simFrame();
+    }
+  };
+
+  it.each([2, 5])('still reaches the first unread reply when the first %i scrolls are lost', (losing) => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), losing);
+    expect(lost()).toHaveLength(losing);
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    expect(jump(r)).not.toBeNull();
+    const landed = sim.log.length;
+    r.settle();
+    expect(sim.log).toHaveLength(landed);
+    r.unmount();
+  });
+
+  it('reaches a single unread reply at the end after lost scrolls', () => {
+    const r = open(conversation(30), entry(at('m28')), {}, 5);
+    expect(lost()).toHaveLength(5);
+    expect(r.view()).toMatchObject({ lastVisible: key('m30'), latestClear: true, atLatest: true });
+    expect(jump(r)).toBeNull();
+    r.unmount();
+  });
+
+  it('takes a short unread reply at the end for reached and follows the next one on Android, where the list counts a last row gap the screen does not have', () => {
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      const onCompanionReadThrough = vi.fn();
+      const r = open(conversation(30), { ...entry(at('m28')), onCompanionReadThrough }, {}, 2);
+      expect(sim.trailingGap).toBeGreaterThan(0);
+      expect(r.view().atLatest).toBe(true);
+      expect(jump(r)).toBeNull();
+      for (const id of ids(31, 32)) sim.heights.set(key(id), 96);
+      r.rerender({ items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+      expect(r.view()).toMatchObject({ lastVisible: key('m32'), latestClear: true, atLatest: true });
+      expect(jump(r)).toBeNull();
+      act(() => {
+        sim.props.onViewableItemsChanged({ viewableItems: [{ item: sim.data.at(-1), key: key('m32'), index: 31, isViewable: true }], changed: [] });
+      });
+      expect(onCompanionReadThrough).toHaveBeenLastCalledWith(at('m32'));
+      r.unmount();
+    } finally {
+      Platform.OS = os;
+    }
+  });
+
+  it('marks a single unread reply read and follows the next one when the screen gets there after 90 frames', () => {
+    const onCompanionReadThrough = vi.fn();
+    const r = open(conversation(30), { ...entry(at('m28')), onCompanionReadThrough }, {}, Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.losing = 0;
+    sim.queueing = true;
+    frames(120);
+    expect(sim.offset).toBe(0);
+    act(() => simRelease());
+    act(() => {
+      simDeliver();
+      sim.props.onViewableItemsChanged({ viewableItems: [{ item: sim.data.at(-1), key: key('m30'), index: 29, isViewable: true }], changed: [] });
+    });
+    expect(r.view().atLatest).toBe(true);
+    expect(jump(r)).not.toBeNull();
+    frames(5);
+    expect(jump(r)).toBeNull();
+    expect(onCompanionReadThrough).toHaveBeenLastCalledWith(at('m30'));
+    for (const id of ids(31, 32)) sim.heights.set(key(id), 96);
+    r.rerender({ items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+    expect(r.view()).toMatchObject({ lastVisible: key('m32'), latestClear: true, atLatest: true });
+    expect(jump(r)).toBeNull();
+    r.unmount();
+  });
+
+  it.each([true, false])('asks for no more frames once the time to reach a single unread reply is up, with the chat on screen: %s', (active) => {
+    const r = open(conversation(30), entry(at('m28')), {}, Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.queueing = true;
+    frames(20);
+    if (!active) r.rerender({ active });
+    const asked = vi.spyOn(globalThis, 'requestAnimationFrame');
+    frames(100);
+    expect(asked).toHaveBeenCalled();
+    frames(100);
+    asked.mockClear();
+    frames(60);
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockRestore();
+    r.unmount();
+  });
+
+  it('does not take a single unread reply for already reached while the screen is still at the top', () => {
+    const r = open(conversation(30), entry(at('m28')), {}, Number.POSITIVE_INFINITY, 80);
+    expect(sim.offset).toBe(0);
+    r.rerender({ ...entry(at('m28')), items: buildMobileMessageRenderItems(conversation(32), {}), readingTail: { clientId: 'm32' } });
+    expect(r.host.querySelector('[data-testid="message.newMessageButton"]')).not.toBeNull();
+    r.unmount();
+  });
+
+  it('lands before the 300 ms cover lifts when the scrolls sent on entry are lost', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), 2, 5);
+    expect(lost()).toHaveLength(2);
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('sends nothing more, even on a touch, once the screen carried out the entry scroll', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)));
+    expect(sim.log.at(-1)).toMatch(/^index31:/);
+    const landed = sim.log.length;
+    touch();
+    r.settle(80);
+    expect(sim.log).toHaveLength(landed);
+    r.unmount();
+  });
+
+  it('stops for good as soon as the reader touches the screen', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 6);
+    const tries = lost().length;
+    expect(tries).toBeGreaterThan(2);
+    expect(tries).toBeLessThan(8);
+    touch();
+    sim.losing = 0;
+    r.settle(80);
+    expect(sim.log).toHaveLength(tries);
+    expect(sim.offset).toBe(0);
+    drag(r, [200]);
+    r.settle(80);
+    expect(sim.offset).toBe(200);
+    r.unmount();
+  });
+
+  it('keeps the reader where they dragged when the list still holds a scroll from before the touch', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.queueing = true;
+    r.settle(2);
+    expect(sim.queued).not.toBeNull();
+    touch();
+    sim.losing = 0;
+    drag(r, [200]);
+    act(() => simRelease());
+    r.settle(80);
+    expect(sim.offset).toBe(200);
+    r.unmount();
+  });
+
+  it('asks once while the list holds the same scroll back, and lands when it lets go', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
+    sim.believed = null;
+    sim.queueing = true;
+    r.settle(16);
+    expect(sim.log.filter(line => line.startsWith('queued'))).toHaveLength(1);
+    sim.losing = 0;
+    act(() => simRelease());
+    r.settle();
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('lands right after the content grows when the screen could only go part of the way', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
+    sim.losing = 0;
+    sim.short = 300;
+    sim.believed = null;
+    frames(30);
+    expect(sim.log.at(-1)).toBe('short:300');
+    sim.short = Number.POSITIVE_INFINITY;
+    frames(10);
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it.each(['lost', 'queued'])('sends at most 20 scrolls when the target keeps moving and every scroll is %s', (mode) => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
+    sim.queueing = mode === 'queued';
+    const before = sim.log.length;
+    for (let frame = 0; frame < 250; frame++) {
+      sim.heights.set(sim.data[0].key, 100 + frame * 20);
+      act(() => { vi.advanceTimersByTime(16); });
+    }
+    expect(sim.log.length - before).toBeGreaterThan(10);
+    expect(sim.log.length - before).toBeLessThanOrEqual(20);
+    r.unmount();
+  });
+
+  it.each([false, true])('does not jump to an expired target after coming back, with a scroll held back by the list: %s', (queueing) => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 0);
+    if (queueing) {
+      sim.believed = null;
+      sim.queueing = true;
+    }
+    r.settle(2);
+    r.rerender({ ...entry(at('m30')), active: false });
+    act(() => { vi.advanceTimersByTime(4000); });
+    sim.losing = 0;
+    const sent = sim.log.length;
+    r.rerender({ ...entry(at('m30')), active: true });
+    act(() => simRelease());
+    sim.heights.set(sim.data[0].key, 300);
+    r.rerender({ ...entry(at('m30')), topOverlayHeight: 80 });
+    r.settle(80);
+    expect(sim.log.slice(sent).filter(line => !line.startsWith('offset:' + sim.offset))).toEqual([]);
+    expect(sim.offset).toBeLessThan(100);
+    r.unmount();
+  });
+
+  it('picks the entry back up after a short trip away', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 2);
+    r.rerender({ ...entry(at('m30')), active: false });
+    sim.losing = 0;
+    r.rerender({ ...entry(at('m30')), active: true });
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('gives up after twenty more tries when the screen never answers', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 80);
+    expect(lost()).toHaveLength(22);
+    sim.losing = 0;
+    r.settle(80);
+    expect(sim.log).toHaveLength(22);
+    r.unmount();
+  });
+
+  it('still reaches the first unread reply when the screen starts answering after more than a second', () => {
+    const r = open(conversation(36), entry(at('m30')), tall(ids(31, 36)), Number.POSITIVE_INFINITY, 30);
+    expect(sim.offset).toBe(0);
+    sim.losing = 0;
+    r.settle();
+    expect(r.top('m32')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('goes straight to the latest reply in one move when nothing is unread', () => {
+    const r = open(conversation(30), entry(at('m30')));
+    expect(r.view()).toMatchObject({ latestClear: true, atLatest: true });
+    expect(sim.log.filter(line => !line.endsWith(':' + simLayout().maxOffset))).toEqual([]);
+    r.unmount();
+  });
+
+  it('brings an ordinary task back to the saved place', () => {
+    const messages = conversation(36);
+    const items = buildMobileMessageRenderItems(messages, {});
+    messageReadingPosition('desk', 'companion-dm').write({
+      atEnd: false, anchor: { key: items[11]!.key, viewportOffset: 120 }, readingTail: { clientId: 'm36' },
+    });
+    const r = open(messages, { companion: false }, tall(ids(20, 36)), 1);
+    expect(lost()).toHaveLength(1);
+    expect(sim.data[11]!.key).toBe(items[11]!.key);
+    expect(simLayout().top + simLayout().positions[11]! - sim.offset).toBe(120);
+    r.unmount();
+  });
+});
+
 describe('opening a companion chat whose first unread reply is on an earlier page', () => {
   it.each([1, 2, 3, 4])('loads %i earlier page(s) and stops at the first unread reply found there', (pages) => {
     const readId = 'm' + (120 - pages * PAGE - 10);
@@ -663,6 +978,61 @@ describe('opening a companion chat whose first unread reply is on an earlier pag
   });
 });
 
+describe('already read messages above pages that are still missing', () => {
+  const gap = (loading: boolean) => ({ type: 'history_gap' as const, key: 'history-gap-m20', loading });
+  const all = conversation(80);
+  const items = (from: number, to: number) => buildMobileMessageRenderItems(all.slice(from - 1, to), {});
+  const split = (from: number, loading = true) => [...items(1, 20), gap(loading), ...items(from, 80)];
+
+  it('pages back through the missing part to the first unread reply', () => {
+    const onLoadEarlier = vi.fn();
+    const r = open(all, { ...entry(at('m20')), items: split(61, false), onLoadEarlier, canLoadEarlier: true, loadEarlierProgressKey: 'm61' });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    r.rerender({ items: split(41, false), loadEarlierProgressKey: 'm41' });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+    r.rerender({ items: items(1, 80), loadEarlierProgressKey: 'm01', canLoadEarlier: true });
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
+    expect(r.top('m22')).toBe(TOP_BAR + 64);
+    r.unmount();
+  });
+
+  it('does not page back when the latest messages already contain a read reply', () => {
+    const onLoadEarlier = vi.fn();
+    const r = open(all, { ...entry(at('m70')), items: split(61), onLoadEarlier, canLoadEarlier: true, loadEarlierProgressKey: 'm61' });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    r.unmount();
+  });
+
+  it.each(['task', 'companion'])('stays at the latest message while newer messages arrive and the missing part is filled (%s)', async (kind) => {
+    const companion = kind === 'companion';
+    const r = open(all.slice(0, 20), { companion, ...(companion ? entry(at('m80')) : {}), canLoadEarlier: true, loadEarlierProgressKey: 'm01' });
+    await act(async () => {});
+    expect(r.view().atLatest).toBe(true);
+    for (const next of [split(61), split(41), split(41, false), items(1, 80)]) {
+      r.rerender({ items: next, readingTail: { clientId: 'm80' }, loadEarlierProgressKey: next[21]!.key });
+      await act(async () => {});
+      expect(r.view()).toMatchObject({ atLatest: true, latestClear: true, lastVisible: key('m80') });
+    }
+    r.unmount();
+  });
+
+  it('does not move what is being read when newer messages arrive and the missing part is filled', async () => {
+    const r = open(all.slice(0, 20), { companion: false, canLoadEarlier: true, loadEarlierProgressKey: 'm01' });
+    await act(async () => {});
+    drag(r, [-300, -300]);
+    const reading = r.view().firstVisible!;
+    const id = reading.slice('message-'.length);
+    const before = r.top(id);
+    for (const next of [split(61), split(41), split(41, false), items(1, 80)]) {
+      r.rerender({ items: next, readingTail: { clientId: 'm80' }, loadEarlierProgressKey: next[21]!.key });
+      await act(async () => {});
+      expect(r.view().firstVisible).toBe(reading);
+      expect(r.top(id)).toBe(before);
+    }
+    r.unmount();
+  });
+});
+
 describe('late information while opening a companion chat', () => {
   it('moves to an earlier unread reply that background history fills in before the user scrolls', () => {
     const all = conversation(60);
@@ -706,7 +1076,7 @@ describe('late information while opening a companion chat', () => {
   });
 
   it('returns to the latest reply when the first verified host read mark arrives after a cached one', () => {
-    const r = open(conversation(36), { host: undefined, local: undefined, fresh: true }, tall(ids(31, 36)),
+    const r = open(conversation(36), { host: undefined, local: undefined, fresh: true }, tall(ids(31, 36)), 0, 20,
       props => <LiveCompanionEntry {...props} />);
     expect(r.view()).toMatchObject({ lastVisible: key('m36'), latestClear: true, atLatest: true });
     r.rerender({ host: at('m30'), local: at('m30'), fresh: false });

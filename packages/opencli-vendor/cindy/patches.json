@@ -4331,5 +4331,10 @@
     "file": "cli-manifest.json",
     "before": "        \"required\": false,\n        \"help\": \"Image paths, comma-separated, max 4 (jpg/png/gif/webp)\"\n      }\n    ],\n",
     "after": "        \"required\": false,\n        \"help\": \"Image paths, comma-separated, max 4 (jpg/png/gif/webp)\"\n      },\n      {\n        \"name\": \"video\",\n        \"type\": \"string\",\n        \"required\": false,\n        \"help\": \"One local MP4/MOV video path, max 100 MiB in Cindy. Prefer H.264/AAC. X free accounts: 140 seconds; subscription limits vary. Cannot combine with images.\"\n      }\n    ],\n"
+  },
+  {
+    "file": "clis/twitter/reply-dm.js",
+    "before": "'${conv.user}'",
+    "after": "${JSON.stringify(conv.user)}"
   }
 ]

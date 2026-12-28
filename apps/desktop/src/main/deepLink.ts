@@ -11,7 +11,7 @@ import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '
 import { getDataOwnerLifetime } from './appSessionState';
 import { createLogger } from './logger';
 import { parseGroupThreadLink } from '../shared/groupThreadLink';
-import { buildSessionDeepLink } from './sessionDeepLink';
+import { buildSessionDeepLink, buildSessionMessageDeepLink, parseSessionDeepLinkValue } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { restoreOpenFolderArgument } from './openFolderArgument';
 import { isValidGhostId } from '../shared/ghost';
@@ -150,13 +150,7 @@ export function parseDeepLink(url: string): DeepLinkPayload | null {
     return { type: 'settings', tab: 'remote-control', focusDeviceId: rawValue };
   }
   if (type === 'session') {
-    const messageClientId = parseSessionQueryParam(rawValue, 'message');
-    const deviceId = parseSessionQueryParam(rawValue, 'device');
-    return {
-      type: 'session', id: decoded,
-      ...(messageClientId ? { messageClientId } : {}),
-      ...(deviceId ? { deviceId } : {}),
-    };
+    return parseSessionDeepLinkValue(decoded, rawValue);
   }
   if (type === 'project') {
     return { type: 'project', workingDir: decoded };
@@ -242,28 +236,7 @@ function parseSettingsConnectParam(rawValue: string): string | null | typeof INV
   return null;
 }
 
-function parseSessionQueryParam(rawValue: string, key: 'message' | 'device' | 'group'): string | null {
-  const hashIdx = rawValue.indexOf('#');
-  const noHash = hashIdx >= 0 ? rawValue.slice(0, hashIdx) : rawValue;
-  const queryIdx = noHash.indexOf('?');
-  if (queryIdx < 0) return null;
-  const query = noHash.slice(queryIdx + 1);
-  for (const pair of query.split('&')) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx <= 0 || pair.slice(0, eqIdx) !== key) continue;
-    const rawParam = pair.slice(eqIdx + 1);
-    if (!rawParam) return null;
-    try {
-      const decoded = decodeURIComponent(rawParam);
-      return decoded || null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-export { buildAskDeepLink, buildSessionDeepLink };
+export { buildAskDeepLink, buildSessionDeepLink, buildSessionMessageDeepLink };
 
 export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: string): string {
   const separator = sessionKey.indexOf('::');
@@ -272,15 +245,6 @@ export function buildHistorySessionDeepLink(sessionKey: string, localDeviceId: s
   return buildSessionDeepLink(sessionId, {
     deviceId: deviceId === 'local' ? localDeviceId : deviceId,
   });
-}
-
-export function buildSessionMessageDeepLink(
-  sessionId: string,
-  messageClientId: string,
-  opts?: { deviceId?: string | null },
-): string {
-  const device = opts?.deviceId ? `&device=${encodeURIComponent(opts.deviceId)}` : '';
-  return `${URL_PREFIX}session/${encodeURIComponent(sessionId)}?message=${encodeURIComponent(messageClientId)}${device}`;
 }
 
 function strictEncodeURIComponent(value: string): string {
@@ -661,9 +625,13 @@ function isWindowsSlashSwitch(value: string): boolean {
   return /^\/[A-Za-z][A-Za-z0-9_-]*(?::|=)/.test(value);
 }
 
+export function mayRegisterWithOs(): boolean {
+  return app.isPackaged && !process.argv.includes('--smoke-test')
+    && !process.argv.includes('--no-protocol-registration');
+}
+
 export function registerDeepLinkProtocol(): void {
-  if (!app.isPackaged || process.argv.includes('--smoke-test')
-    || process.argv.includes('--no-protocol-registration')) return;
+  if (!mayRegisterWithOs()) return;
 
   for (const scheme of DEEP_LINK_SCHEMES) {
     const registered = app.setAsDefaultProtocolClient(scheme);

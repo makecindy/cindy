@@ -124,7 +124,7 @@ export interface SharedWiringServices extends LivePorts {
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
   readonly targetedConfirmations: Pick<
     ReturnType<typeof createHostConfirmations>,
-    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'sendToDocument'
+    'confirmDocument' | 'installDocument' | 'installDocumentOutcome' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'documentWindowRole' | 'selectPromptDocument' | 'selectMainPromptDocument' | 'sendToDocument'
     | 'sendPluginUiToDocument' | 'acceptsPluginUi'
   > & Partial<Pick<ReturnType<typeof createHostConfirmations>, 'assertEndorsed' | 'canSendToDocument' | 'captureDocuments' | 'captureWindowSet'>> | null;
   readonly maintenanceBridge?: import('../../agent/wave4/hostMaintenanceBootstrapCore.js').HostMaintenanceBridge;
@@ -789,6 +789,7 @@ export function batchOneSources(s: BatchSource, source: {
 }
 
 export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
+  readonly pendingHandoff?: { clear(sessionId: string): void };
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -825,13 +826,18 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     || !!getMaker().getSession(id)?.isTurnRunning();
   const engine: ReturnType<BatchTwoPorts['engine']> = graph && {
     getMaker,
-    assertWritable(session) {
+    assertWritable(session, id) {
       check();
       s.taskWriteAdmission.assertWritable();
-      if (busy(session.id) || getMaker().getSession(session.id) !== session) missing();
+      const live = getMaker().getSession(id);
+      if (queue.isTurnRunning(id) || live?.isTurnRunning() || queue.hasPendingQueuedWork(id) && !queue.isRewindActive(id))
+        throwIpcError('SESSION_RUNNING', 'Rewind requires an idle task');
+      if (live !== session && (live || session?.getStatus() !== 'closed')) missing();
     },
     drain: () => queue.drainHistories(),
     async publish(session, ids, deliver) {
+      s.pendingHandoff?.clear(session.id);
+      queue.pauseGoalForExplicitStop(session.id)?.catch(() => {});
       deliver();
       if (ids.length) publish({ type: 'message_deleted', sessionId: session.id, clientId: ids[0], clientIds: ids });
     },
@@ -1313,14 +1319,16 @@ export function batchThreeSources(s: BatchSource, source: {
         id: botProfiles.id, avatar: botProfiles.avatar, avatarColor: botProfiles.avatarColor, status: botProfiles.status,
         displayName: botProfiles.displayName, description: botProfiles.description,
       }).from(botProfiles).where(inArray(botProfiles.id, ids)).all() : []).map(row => [row.id, row]));
+      const capabilities = chatGroupCapabilities(me);
       const projection = createChatGroupProjection({
         localBot: id => profiles.get(botId(id) ?? ''),
+        supportsTopicRename: () => capabilities.supportsTopicRename === true,
         selfId: () => self, selfDeviceId: () => me.deviceId ?? null, assistantActorId: () => groupAssistantId(me),
         canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
         actorHome: id => directory.get(id)?.homeDeviceId, attachmentName: block => chatAttachmentName(block, untitledAttachment),
         attachment: (_room, mediaId, name) => attachmentPlaceholder(mediaId, name),
       });
-      return { self, projection, capabilities: chatGroupCapabilities(me), localBotId: botId };
+      return { self, projection, capabilities, localBotId: botId };
     },
     plugin: life => ({
       fetch: (url, init) => hostOutbound.outboundFetch(url, init), putDispatcher: hostOutbound.resolveOutboundDispatcher,

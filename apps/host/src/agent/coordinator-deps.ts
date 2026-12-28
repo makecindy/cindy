@@ -28,8 +28,9 @@ import type { HostAutoResume } from './auto-resume.ts';
 import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { explicitPorts } from './explicit-ports.ts';
-import { isScheduledDeviceAgentTask } from './send-preflight.ts';
+import { isDeviceAgentTask } from './send-preflight.ts';
 import { assertSshQueuedInput } from '../ssh/task-dispatch.ts';
+import { isOrcaPeerCollabEnabled } from '../../../desktop/src/main/maker-ipc/orcaPeerCollabMode.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
@@ -72,6 +73,7 @@ export interface HostPluginTaskLifecycleHooks {
 
 export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
+  isOrcaPeerCollabEnabled?: () => boolean;
   getLocalDeviceId?(): string | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): {
@@ -105,6 +107,7 @@ export interface HostCoordinatorQueueDeps {
   loadQueueSnapshot?: Deps['loadQueueSnapshot'];
   loadClearBoundary?: Deps['loadClearBoundary'];
   getPersistedClientIds?: Deps['getPersistedClientIds'];
+  readPersistedInputReceipts?: Deps['readPersistedInputReceipts'];
   resolveSessionReferences?: Deps['resolveSessionReferences'];
   supersedeRetriedUserTurn?: Deps['supersedeRetriedUserTurn'];
   touchSessionActivity?: (sessionId: string, atMs?: number) => Promise<void>;
@@ -220,7 +223,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
       const prepares = !!clientId && ctx.schedulePreparations.has(clientId);
-      let scheduledRemoteDeviceId = null as string | null;
+      let remoteDeviceId = null as string | null;
       const deliver = async (): ReturnType<Deps['sendToAgent']> => {
         if (prepares && sendOpts.signal?.aborted)
           return toDesktopSessionDispatchOutcome({ accepted: false, reason: 'cancelled-before-dispatch' },
@@ -237,8 +240,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
               if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
               else ctx.workerInputs.delete(createOpts);
             }
-            if (ctx.remoteStartupRecovery && row && (isScheduledDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
-              scheduledRemoteDeviceId = row.agentDeviceId;
+            if (ctx.remoteStartupRecovery && row && (isDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+              remoteDeviceId = row.agentDeviceId;
             }
           }
           if (deps.readModelGroupAutoSwitchMode) {
@@ -247,19 +250,19 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           }
         }
         assertQueuedDispatch(id);
-        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, message, createOpts, { ...sendOpts, skipArchivedRestore: true });
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         return ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send();
       };
       try {
         let result = await (prepares ? withSendToSessionLock(id, deliver, () => 'scheduler-queued-preparation') : deliver());
         if (
-          scheduledRemoteDeviceId
+          remoteDeviceId
           && result.kind === 'host-send'
           && result.code === 'LAZY_CREATE_FAILED'
           && !result.remoteAgentDeviceId
         ) {
-          result = { ...result, remoteAgentDeviceId: scheduledRemoteDeviceId };
+          result = { ...result, remoteAgentDeviceId: remoteDeviceId };
         }
         await ctx.acceptedCallbacks.settle(id, sendOpts, result);
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
@@ -329,6 +332,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       }),
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
+    readPersistedInputReceipts: deps.readPersistedInputReceipts,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
     onUserMessagePersisted: (id, item) => { void ctx.attachmentOwnership.settleDurable(id, item.clientId); },
     onUserMessagePersistenceFailed: (id, item, options) => {
@@ -524,6 +528,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onUserMessageRewritten: (...args) => deps.getTaskRuntimePlugins?.()?.onUserMessageRewritten?.(...args),
 
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
+    isOrcaPeerCollabEnabled: deps.isOrcaPeerCollabEnabled ?? isOrcaPeerCollabEnabled,
     sendToSessionHint: undefined,
     sessionReadHint: id => {
       const live = deps.getMaker()?.getSession(id);

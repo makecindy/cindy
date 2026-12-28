@@ -409,6 +409,14 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
       : ['Claude and GPT models · weekly', 'Account · weekly']);
   });
 
+  it('does not offer a shortened usage report to guests, who route on it', async () => {
+    const now = Date.now();
+    const windows = [{ label: 'Account · weekly', remainingPercent: 0, resetsAt: now + 86_400_000 }];
+    state.pluginPool = [{ usage: { updatedAt: now, windows } }, { usage: { updatedAt: now, windows, windowsTruncated: true } }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts.map(account => [account.state, account.windows.length])).toEqual([['ready', 1], ['unavailable', 0]]);
+  });
+
   it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {
     const now = Date.now();
     const gemini = 'gemini-4-neon';

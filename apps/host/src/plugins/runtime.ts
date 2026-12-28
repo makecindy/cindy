@@ -1,10 +1,13 @@
 import { createHostPluginEvents } from './pluginEventsCore.js';
 import { createPluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
+import { getHostWorkspacePrefsStore } from '../../../desktop/src/main/hook-control/workspacePrefsStore.js';
+import { getImProjectPorts } from '../../../desktop/src/main/im/shared/imProjectPorts.js';
 import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
-import { projectGhostRoster } from './roster-changed.js';
+import { projectGhostRoster, provideGhostReconnectLookup } from './roster-changed.js';
+import { createHostAssistantReplies } from './assistantReplyCore.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -38,11 +41,11 @@ import { LibraryVault, statfsFreeBytes } from '../../../desktop/src/main/cindy-b
 import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/librarySqlService.js';
 import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkSlot.js';
-import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
+import { GhostCardService, type GhostCardRow } from '../../../desktop/src/main/cindy-brain/cardService.js';
 import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
 import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
-import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, upsertGhostCard, upsertReplyCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
@@ -78,7 +81,8 @@ import { GhostHandoffStore } from '../../../desktop/src/main/cindy-brain/handoff
 import { readBoundedHandleRange } from '../../../desktop/src/main/utils/readBoundedFile.js';
 import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/residentGhost.js';
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
-import { ghostInstallApprovalToken, ghostRequiresCindyAccount, ghostSecretExplicitInjectHosts, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
+import { APP_SETTINGS_CHANGED } from '../../../desktop/src/shared/appPreferenceControl.js';
+import { getApprovedGhostHostUi, ghostInstallApprovalToken, ghostRequiresCindyAccount, ghostSecretExplicitInjectHosts, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -104,6 +108,7 @@ import type {
   GhostHostCapabilitiesResult,
   GhostHostCatalogServiceEntry,
 } from '@cindy/plugin-protocol';
+import { isGhostHostUiSettingValue } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginDeviceSync } from './pluginDeviceSyncCore.js';
@@ -399,7 +404,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return job;
   };
   const secret = createHostPluginSecrets(options.profileDir, options.ownerId, options.credentials);
-  const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log });
+  const settingFields = (id: string) => { const ghost = getGhost(id); return ghost && getApprovedGhostHostUi(ghost)?.settings || []; };
+  const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log,
+    validate: (id, value) => settingFields(id).every(field => !Object.hasOwn(value, field.id) || isGhostHostUiSettingValue(field, value[field.id])),
+    onWrite: id => { if (settingFields(id).length) publish(APP_SETTINGS_CHANGED, { section: `plugins.${id}`, ownerStamp: runtimeOwner }); },
+  });
   const models = createGhostKvStore({ getRootDir: () => root('ghost-published-models'), log });
   const harnesses = createGhostKvStore({ getRootDir: () => root('ghost-published-harnesses'), log });
   const mailRecords = createMailDraftRecordStore({ getRootDir: () => root('ghost-mail-records'), log });
@@ -411,6 +420,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const identity = createHostPluginIdentity({ manager: options.manager, root,
     findGhost: id => (current() ? findGhostForInstanceIdIn(identityLookup, id) : null),
     getUser: options.getUser ?? (() => null), assertCurrent });
+  const invocations = createHostPluginInvocationSlot();
+  const recordPluginCall: typeof invocations.recordPluginCall = (...args) => {
+    if (current() && !pausedReason()) invocations.recordPluginCall(...args);
+  };
   const sameAppSession = (a: ActiveAppSession, b: ActiveAppSession) =>
     a.mode === b.mode && a.dataOwnerId === b.dataOwnerId && a.generation === b.generation;
   const listingScope = {
@@ -493,18 +506,21 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     void work.then(cleanup, cleanup);
     return work;
   };
+  const persistCardWith = <T>(row: GhostCardRow, write: () => Promise<T>): Promise<T> => {
+    if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+    if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+    return trackCardWrite(row.ghostId, (async () => {
+      const saved = await write();
+      if (saved !== false && canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+      return saved;
+    })());
+  };
+  const persistCard = (row: GhostCardRow) => persistCardWith(row, () => upsertGhostCard(row));
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
-    sanitize: sanitizeGhostCardHtml,
-    persist: row => {
-      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
-      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
-      return trackCardWrite(row.ghostId, (async () => {
-        await upsertGhostCard(row);
-        if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
-      })());
-    },
-    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
+    sanitize: sanitizeGhostCardHtml, persist: persistCard,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
+    onActivity: activity => cardDelivery.noteCardUpdate(activity), log,
   });
   const mailCards = new MailCardService({
     cards,
@@ -613,6 +629,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     },
   });
   const browserExtensions = new GhostBrowserExtensionSlot({
+    onRelayDelivered: id => recordPluginCall(id, 'interaction'),
     getGhost, policyDir: () => root('browser-extension'), ownerScopeKey: () => owner,
     assertAdmission: () => {
       assertPluginAvailable();
@@ -634,6 +651,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       ? { owner, revision: ghost.approval.revision } : null; },
     invalidate: id => {
       pipeQueries.cancelMediaPreferences(id);
+      pipeQueries.invalidatePlugin(id);
       options.invalidateFileConfirmations(id);
       options.pluginWindowPrompts?.invalidatePlugin(id);
       agentRequests.invalidatePlugin(id);
@@ -708,7 +726,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     removeEngineAccounts: (id, check) => forgetPluginEngineAccountsOfPlugin(id, check),
     warn: (message, details) => log.warn(message, details),
   });
-  const notify = new GhostNotifySlot({ getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
+  const notify = new GhostNotifySlot({ onAccepted: id => recordPluginCall(id, 'interaction'), getGhost, broadcast: payload => publish('ghosts:notify', payload), log });
   const badge = new GhostBadgeSlot({
     getGhost,
     mark: (ghostId, summary, at) => {
@@ -822,9 +840,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
   let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
-  const invocations = createHostPluginInvocationSlot();
   let releaseTargetReview: (() => void) | undefined;
+  let releaseReconnectLookup: (() => void) | undefined;
   const agentRequests = createHostPluginAgentRequests({
+    onAccepted: (id, source) => recordPluginCall(id, 'interaction', source),
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
     execution: () => taskExecution,
@@ -847,6 +866,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     execution: () => taskExecution,
     taskControls: () => options.taskControls,
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
+    imProjects: {
+      projects: () => (getHostWorkspacePrefsStore().inspect().status === 'ready' ? getImProjectPorts() : null),
+      t: authorization.i18n.t,
+      confirm: (id, dialog, isCurrent) => {
+        const ghost = getGhost(id);
+        return ghost ? options.pluginWindowPrompts?.confirmInMainWindow(ghost, dialog, isCurrent) ?? Promise.resolve(null) : Promise.resolve(null);
+      },
+    },
     ...(options.deviceLink ? { remoteDevices: { link: options.deviceLink, canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink } } : {}),
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
@@ -897,7 +924,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return (await runtime.spawnForTool(ghost)).ok;
     },
     deliver: (id, payload) => sandbox.deliver(id, payload),
-    readTool: (providerId, tool, args, signal) => dispatcher.callGhostTool({ ghostId: providerId, tool, args, signal, timeoutMs: 4_000 }),
+    readTool: (providerId, tool, args, signal) => dispatcher.callGhostTool({ ghostId: providerId, tool, args, signal, timeoutMs: 4_000, recordUsage: false }),
   });
 
   const documentFocus = new Map<string, string | null>();
@@ -908,6 +935,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     documentFocus.set(document, sessionId);
   };
   const routineEvents = createHostPluginRoutineEvents({
+    onAccepted: id => recordPluginCall(id, 'interaction', 'automatic'),
     getGhost: id => (current() ? getGhost(id) : null),
     isCurrent: ghost => isCurrent(ghost) && canStartResident(ghost),
     isRunning: id => runtimeProbe(id),
@@ -1212,6 +1240,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return ghost ? withSuspension(ghost) : null;
     },
     sendToGhostLogic: sandbox.acceptGatewayDelivery,
+    onHookDelivered: (id, source) => recordPluginCall(id, 'control-point', source),
     hookDeliveryPauseSignal: () => (desktopPause ?? restoring)?.signal ?? delivery.signal,
     ghostOwnerScope: { ...listingScope, onInvalidated: id => runtime.stop(id) },
     getGhostOwnerPushStamp: () => runtimeOwner,
@@ -1227,6 +1256,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskPlugins, ownerScope: listingScope, log,
     ownerStamp: () => current() ? getActiveDataOwnerPushStamp() : undefined,
     plugins: () => identityLookup.availableGhosts(), tracksActivity: options.ownerId === LOCAL_DATA_OWNER_ID,
+  });
+  const replyFinished = createHostAssistantReplies({
+    taskPlugins, track, saveCard: row => persistCardWith(row, () => upsertReplyCard(row)), publish: options.publish, log,
+    plugins: () => current() ? identityLookup.availableGhosts().map(withSuspension) : [],
+    deliverySignal: () => (desktopPause ?? restoring)?.signal ?? delivery.signal,
+    assertWritable() {
+      if (!canWritePluginProjection()) throw new Error('PLUGIN_REPLY_WRITE_BLOCKED');
+      options.assertWritable?.();
+    },
   });
   refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
@@ -2112,6 +2150,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
+    releaseReconnectLookup?.();
     taskOrigins.reset(false);
     changeChecks.dispose();
     taskEvents.dispose();
@@ -2222,12 +2261,16 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
+  releaseReconnectLookup = provideGhostReconnectLookup(ghost => current()
+    ? authorization.oauth.reconnectSuggestion(installedGhostStoragePart(ghost), ghost.manifest) : undefined);
   const targetReview = { attach: () => pipeQueries.targetReview.attach() };
   releaseTargetReview = provideHostPluginTargetReview(targetReview);
   options.cindyVideos?.settlement.start();
   return {
+    recordPluginCall,
+    flushPluginCalls: invocations.flushOnExit,
     noteDocumentFocus,
-    nativeUi: { subscribe: nativeUi.subscribe },
+    nativeUi: { subscribe: nativeUi.subscribe, snapshot: nativeUi.snapshot },
     mountCardDelivery: cardDelivery.mount,
     list: () => options.manager.listAsync(), refreshRoster, listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
     readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),
@@ -2270,7 +2313,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         githubOpsInFlight -= 1;
       }
     },
-    browserExtensions, taskPlugins, taskEvents, kv,
+    browserExtensions, taskPlugins: { ...taskPlugins, replyFinished }, taskEvents, kv,
     readPublishedModels: (id: string) => (current() ? models.read(id) : {}),
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     availableGhostsReadOnly: (projection: { roster?: readonly InstalledGhost[]; locale?: SupportedLocale } = {}) => (current()
@@ -2383,6 +2426,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (!ghost?.enabled) throw new Error('PLUGIN_PAGE_UNAVAILABLE');
       return sandbox.openPage(ghost, file);
     },
+    anySessionBusy: cardDelivery.anySessionBusy,
+    anyCindyRequestRunning: cindyRequests.anyInflightWork,
     maintenanceActivity(): { ownerStamp: HostIpcOwnerStamp; ghost: number | null; slot: number | null; settled: boolean } {
       if (closed) {
         return closeSettled
