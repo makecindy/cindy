@@ -14,6 +14,7 @@ function createTestSource() {
 
 class TestAudioContext {
   static latest: TestAudioContext;
+  sampleRate = 24_000;
   state = 'running';
   destination = {};
   sources: ReturnType<typeof createTestSource>[] = [];
@@ -183,6 +184,68 @@ it('fails corrupt MP3 without scheduling noise or falling back to another reques
   const read = vi.fn();
   await expect(player.play(read, { format: 'mp3', data: new Uint8Array([1]).buffer })).rejects.toThrow('corrupt audio');
   expect(TestAudioContext.latest.sources).toHaveLength(0);
+  expect(read).not.toHaveBeenCalled();
+  player.close();
+});
+
+it.each([
+  [32_000, 48_000],
+  [24_000, 44_100],
+  [48_000, 44_100],
+  [32_000, 32_000],
+])('streams %i Hz PCM on a continuous %i Hz output clock across reads and scheduling slices', async (inputRate, outputRate) => {
+  const player = new PcmSpeechPlayer(vi.fn());
+  const context = TestAudioContext.latest;
+  context.sampleRate = outputRate;
+  const input = Int16Array.from({ length: 6019 }, (_, i) => Math.round(18000 * Math.sin(i * 0.13)));
+  const chunks = [input.buffer.slice(0, 1), input.buffer.slice(1, 1985), input.buffer.slice(1985), new ArrayBuffer(0)];
+  const started = vi.fn();
+  const playing = player.play(async () => {
+    const pcm = chunks.shift()!;
+    if (chunks.length === 1) expect(started).toHaveBeenCalledOnce();
+    return { pcm, done: chunks.length === 0 };
+  }, inputRate, started);
+  await vi.advanceTimersByTimeAsync(400);
+  await playing;
+  let frame = 0;
+  let peakError = 0;
+  for (const [i, result] of context.createBuffer.mock.results.entries()) {
+    const part: Float32Array = result.value.copyToChannel.mock.calls[0][0];
+    expect(context.createBuffer.mock.calls[i]).toEqual([1, part.length, outputRate]);
+    expect(context.sources[i].start.mock.calls[0][0]).toBeCloseTo((Math.round(0.015 * outputRate) + frame) / outputRate, 9);
+    for (const sample of part) {
+      const position = frame++ * inputRate / outputRate;
+      const left = Math.floor(position);
+      const right = Math.min(left + 1, input.length - 1);
+      const expected = (input[left] + (position - left) * (input[right] - input[left])) / 32768;
+      peakError = Math.max(peakError, Math.abs(sample - expected));
+    }
+  }
+  expect(frame).toBe(Math.ceil(input.length * outputRate / inputRate));
+  expect(peakError).toBeLessThan(1e-7);
+  expect(player.playedMilliseconds()).toBe(Math.floor(frame * 1000 / outputRate));
+  expect(started).toHaveBeenCalledOnce();
+  player.close();
+});
+
+it('drains the last PCM sample on a nonempty final read and starts each playback with fresh phase', async () => {
+  const player = new PcmSpeechPlayer(vi.fn());
+  const context = TestAudioContext.latest;
+  context.sampleRate = 48_000;
+  for (const value of [16384, -16384]) {
+    const playing = player.play(async () => ({ pcm: new Int16Array([value]).buffer, done: true }), 32_000);
+    await vi.advanceTimersByTimeAsync(50);
+    await playing;
+    const samples = context.createBuffer.mock.results.at(-1)!.value.copyToChannel.mock.calls[0][0];
+    expect([...samples]).toEqual([value / 32768, value / 32768]);
+  }
+  player.close();
+});
+
+it('rejects invalid PCM rates before reading or allocating output', async () => {
+  const player = new PcmSpeechPlayer(vi.fn());
+  const read = vi.fn();
+  await expect(player.play(read, 0)).rejects.toThrow('Invalid speech audio');
   expect(read).not.toHaveBeenCalled();
   player.close();
 });
