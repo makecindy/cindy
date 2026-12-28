@@ -399,7 +399,7 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
   });
   expect(f.deps.emit).toHaveBeenCalledWith(1, expect.objectContaining({
     callId: selection.callId,
-    event: { type: 'error', text: '' },
+    event: { type: 'error', text: `socket_error_${status}` },
   }));
   expect(hasVoiceConversationLease()).toBe(false);
 });
@@ -764,7 +764,7 @@ it('aborts realtime reconnect if connection config changes and falls back to err
   await vi.waitFor(() =>
     expect(first.emit).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ callId: 'exhaust-call', event: { type: 'error', text: '' } }),
+      expect.objectContaining({ callId: 'exhaust-call', event: { type: 'error', text: 'socket_close_1006' } }),
     ),
   );
   expect(
@@ -781,7 +781,7 @@ it('aborts realtime reconnect if connection config changes and falls back to err
   await vi.waitFor(() =>
     expect(second.emit).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ callId: 'key-change-call', event: { type: 'error', text: '' } }),
+      expect.objectContaining({ callId: 'key-change-call', event: { type: 'error', text: 'connection_changed' } }),
     ),
   );
   expect(
@@ -1485,7 +1485,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     expect(upgradeAttempts).toBe(1);
     expect(emit).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ callId, event: { type: 'error', text: '' } }),
+      expect.objectContaining({ callId, event: { type: 'error', text: refusalMode === 'redirect-302' ? 'socket_error' : 'socket_error_429' } }),
     );
   }
 
@@ -1570,7 +1570,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     await vi.waitFor(() =>
       expect(emit).toHaveBeenCalledWith(
         1,
-        expect.objectContaining({ callId, event: { type: 'error', text: '' } }),
+        expect.objectContaining({ callId, event: { type: 'error', text: code === 1008 ? 'socket_close_1008' : 'socket_close' } }),
       ),
     );
     expect(upgradeAttempts).toBe(0);
@@ -1957,7 +1957,7 @@ it.each([
     } else {
       expect(await call).toEqual(new Error('realtime_unavailable'));
       expect(f.deps.emit.mock.calls.map(([, event]) => event.event)).toEqual([
-        { type: 'error', text: '' },
+        { type: 'error', text: rejection === 'http-429' ? 'socket_error_429' : 'dial_rate_limit' },
         { type: 'ended' },
       ]);
     }

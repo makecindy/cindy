@@ -434,6 +434,16 @@ it('keeps every experience signal field through the sanitizer', () => {
   })));
 });
 
+it('keeps why the computer ended a call through the sanitizer', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const fields = {
+    action: 'connection', phase: 'thinking', durationMs: 4200, stage: 'host_error', reason: 'socket_close_1011',
+  } as const;
+  recordMobileHealth({ code: 'MOBILE_VOICE_CALL_DROPPED', ...fields }, 0);
+  expect(queued(sink.mock.calls[0][0])?.meta).toEqual(fields);
+});
+
 it('queues only controlled voice engine names and bounded measurements', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);

@@ -503,6 +503,8 @@ export type VoiceCallMicrophoneStage =
   | 'not_resumable'
   | 'recovery_exhausted';
 
+export type VoiceCallRemoteStage = 'start_rejected' | 'request_rejected' | 'host_error' | 'host_ended';
+
 type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | ({
     code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number;
@@ -522,7 +524,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VOICE_CALL_DROPPED';
     action: string; phase: string; durationMs: number;
-    stage?: VoiceCallMicrophoneStage; reason?: VoiceCallAudioFailure; source?: VoiceCallAudioFailure;
+    stage?: VoiceCallMicrophoneStage | VoiceCallRemoteStage; reason?: string; source?: VoiceCallAudioFailure;
     capturedAudioMs?: number;
   }
   | {

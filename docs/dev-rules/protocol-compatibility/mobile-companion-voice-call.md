@@ -37,6 +37,7 @@
 
 2. **Push event channel:** `device-link:voice:call:event` (`DL_VOICE_CALL_EVENT_CHANNEL`)
    - Payload shape (`RemoteVoiceCallPushPayload`): `{ callId, event }`, carrying `call-record`, `draft`, `utterance`, `realtime-input-start`, `realtime-utterance`, `realtime-thinking`, `realtime-interrupt`, `realtime-audio-chunk` (coalesced 24 kHz mono PCM16, ~100 ms chunks), `realtime-reconnecting`, `realtime-reconnected`, `realtime-model` (append-only optional `serverModel` confirms or clears the model shown in the call bar), `speaker-filtered`, `error`, and `ended`. Older peers ignore `realtime-model`.
+   - `error.text` carries a fixed reason token (`quota`, `send`, `speech`, `connection_changed`, `socket_close_1011`, …). Older hosts send an empty string for most realtime failures. Older phones ignore the text, and a desktop caller shows any token it does not know as a connection error. Phones record only tokens on their own list, because the text can also hold a recognition error message.
    - `encodePushTransfer` skips synchronous raw-DEFLATE compression for `realtime-audio-chunk` frames so streaming PCM stays low-latency and low-CPU on both Device-Link and Agent-Net.
    - Both Mobile `routeFrame` and Desktop `handleInboundControlFrame` restrict `DL_VOICE_CALL_EVENT_CHANNEL` to same-account non-revoked peers (`!isScopedPeer`) and intercept it before generic push broadcast or diagnostic push recording so raw audio and transcripts never enter push logs or broadcast to unrelated renderers.
 

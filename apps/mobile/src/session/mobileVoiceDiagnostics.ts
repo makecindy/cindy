@@ -114,6 +114,97 @@ export function classifyVoiceCallAudioFailure(error: unknown): VoiceCallAudioFai
   return VOICE_CALL_AUDIO_FAILURES.find((value) => value === general) ?? 'other';
 }
 
+const VOICE_CALL_REMOTE_FAILURES = new Set([
+  'quota',
+  'send',
+  'speech',
+  'speech_format_unsupported',
+  'realtime_guide_outdated',
+  'realtime_guide_reconnect',
+  'realtime_unavailable',
+  'standby_resume_failed',
+  'connection_changed',
+  'call_ended',
+  'call_limit',
+  'cert_error',
+  'dial_timeout',
+  'dial_rate_limit',
+  'pong_timeout',
+  'ping_failed',
+  'socket_error',
+  'socket_close',
+  'send_failed',
+  'message_error',
+  'audio_error',
+  'handoff_error',
+  'deliver_progress_failed',
+  'deliver_result_failed',
+  'provider_error',
+  'response_failed',
+  'native_server_error',
+  'invalid_audio',
+  'audio_limit',
+  'text_limit',
+  'overlapping_responses',
+  'changing_account',
+  'call_context_unavailable',
+  'busy',
+  'model_unavailable',
+  'invalid_request',
+  'invalid_companion',
+  'invalid_session',
+  'voice_call_unavailable',
+  'voice_call_failed',
+  'channel_not_allowed',
+  'not_found',
+  'device_offline',
+  'remote_disabled',
+  'access_revoked',
+  'not_connected',
+  'link_not_open',
+  'peer_reset',
+  'invoke_timeout',
+  'backpressure',
+  'rate_limited',
+  'version_mismatch',
+  'payload_too_large',
+  'bad_request',
+  'internal',
+  ...[1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1011, 1012, 1013, 1014, 1015]
+    .map((code) => `socket_close_${code}`),
+  ...[400, 401, 403, 404, 408, 429, 500, 502, 503, 504].map((status) => `socket_error_${status}`),
+]);
+
+const REMOTE_FAILURE_ALIASES: Readonly<Record<string, string>> = {
+  quota_exceeded: 'quota',
+  voice_quota_exceeded: 'quota',
+  voice_call_ended: 'call_ended',
+  voice_conversation_busy: 'busy',
+  voice_model_unavailable: 'model_unavailable',
+  realtime_model_unavailable: 'model_unavailable',
+};
+
+function remoteFailureToken(value: string): string | undefined {
+  const token = value.trim().toLowerCase();
+  const known = REMOTE_FAILURE_ALIASES[token] ?? token;
+  return VOICE_CALL_REMOTE_FAILURES.has(known) ? known : undefined;
+}
+
+export function classifyVoiceCallHostFailure(text: string): string {
+  return text.trim() ? remoteFailureToken(text) ?? 'other' : 'unspecified';
+}
+
+export function classifyVoiceCallRejection(error: unknown): string {
+  const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  const tagged = /^\[?([A-Z][A-Z0-9_]*)\]?:?\s+(.*)$/s.exec(message.trim());
+  for (const candidate of [tagged?.[2], tagged?.[1], message, code]) {
+    const known = typeof candidate === 'string' ? remoteFailureToken(candidate) : undefined;
+    if (known) return known;
+  }
+  return 'other';
+}
+
 export function shortRunId(runId: string): string {
   return runId.slice(-8);
 }

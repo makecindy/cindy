@@ -8,6 +8,7 @@ import {
   appendReconnectAudioChunk,
   clearOpeningGreetingAudioCache,
   createReconnectAudioBuffer,
+  realtimeFailureText,
   type ReconnectAudioBuffer,
   type RealtimeDisconnectInfo,
 } from './realtimeSession.js';
@@ -472,16 +473,10 @@ export class VoiceConversationService {
             this.isRealtimeStillOwned(call, selection);
           if (!canRetry) {
             if (this.call === call && this.deps.owner() === call.owner) {
-              const errorText =
-                failure?.reason === 'realtime_guide_outdated'
-                  ? 'realtime_guide_outdated'
-                  : failure?.quotaExceeded
-                    ? 'quota'
-                    : '';
               this.deps.emit(call.sender, {
                 callId: call.id,
                 inputGeneration: call.inputGeneration,
-                event: { type: 'error', text: errorText },
+                event: { type: 'error', text: realtimeFailureText(failure) },
               });
             }
             throw error;
@@ -710,7 +705,7 @@ export class VoiceConversationService {
           this.deps.emit(call.sender, {
             callId: call.id,
             inputGeneration: call.inputGeneration,
-            event: { type: 'error', text: '' },
+            event: { type: 'error', text: 'connection_changed' },
           });
         }
         return;
@@ -732,7 +727,7 @@ export class VoiceConversationService {
             this.deps.emit(call.sender, {
               callId: call.id,
               inputGeneration: call.inputGeneration,
-              event: { type: 'error', text: '' },
+              event: { type: 'error', text: 'connection_changed' },
             });
           }
           return;
@@ -771,7 +766,7 @@ export class VoiceConversationService {
             this.deps.emit(call.sender, {
               callId: call.id,
               inputGeneration: call.inputGeneration,
-              event: { type: 'error', text: failure.quotaExceeded ? 'quota' : '' },
+              event: { type: 'error', text: realtimeFailureText(failure) },
             });
           }
           return;
@@ -791,7 +786,7 @@ export class VoiceConversationService {
           this.deps.emit(call.sender, {
             callId: call.id,
             inputGeneration: call.inputGeneration,
-            event: { type: 'error', text: '' },
+            event: { type: 'error', text: 'connection_changed' },
           });
         }
       }
@@ -843,6 +838,7 @@ export class VoiceConversationService {
     };
 
     let nextAttemptMinDelayMs = info.retryAfterMs ?? 0;
+    let lastFailure: RealtimeDisconnectInfo | null = info;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (!isStillOwned()) {
         call.realtimeReconnecting = false;
@@ -855,7 +851,7 @@ export class VoiceConversationService {
           this.deps.emit(call.sender, {
             callId: call.id,
             inputGeneration: call.inputGeneration,
-            event: { type: 'error', text: '' },
+            event: { type: 'error', text: 'connection_changed' },
           });
         }
         return;
@@ -889,7 +885,7 @@ export class VoiceConversationService {
           this.deps.emit(call.sender, {
             callId: call.id,
             inputGeneration: call.inputGeneration,
-            event: { type: 'error', text: '' },
+            event: { type: 'error', text: 'connection_changed' },
           });
         }
         return;
@@ -927,7 +923,7 @@ export class VoiceConversationService {
             this.deps.emit(call.sender, {
               callId: call.id,
               inputGeneration: call.inputGeneration,
-              event: { type: 'error', text: '' },
+              event: { type: 'error', text: 'connection_changed' },
             });
           }
           return;
@@ -1050,12 +1046,13 @@ export class VoiceConversationService {
             this.deps.emit(call.sender, {
               callId: call.id,
               inputGeneration: call.inputGeneration,
-              event: { type: 'error', text: failure.quotaExceeded ? 'quota' : '' },
+              event: { type: 'error', text: realtimeFailureText(failure) },
             });
           }
           return;
         }
         nextAttemptMinDelayMs = failure?.retryAfterMs ?? 0;
+        lastFailure = failure;
         this.deps.log?.warn('realtime reconnect attempt failed', {
           callId: call.id,
           attempt,
@@ -1081,7 +1078,7 @@ export class VoiceConversationService {
       this.deps.emit(call.sender, {
         callId: call.id,
         inputGeneration: call.inputGeneration,
-        event: { type: 'error', text: '' },
+        event: { type: 'error', text: realtimeFailureText(lastFailure) },
       });
     }
   }

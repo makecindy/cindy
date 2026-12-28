@@ -411,6 +411,23 @@ export type RealtimeDisconnectInfo = {
   recentServerEvents?: string[];
 };
 
+const REPORTED_CLOSE_CODES: readonly unknown[] = [
+  1000, 1001, 1002, 1003, 1005, 1006, 1007, 1008, 1009, 1011, 1012, 1013, 1014, 1015,
+];
+const REPORTED_HTTP_STATUSES: readonly unknown[] = [400, 401, 403, 404, 408, 429, 500, 502, 503, 504];
+
+export function realtimeFailureText(
+  info: Pick<RealtimeDisconnectInfo, 'reason' | 'closeCode' | 'httpStatus' | 'quotaExceeded'> | null,
+): string {
+  if (!info) return 'realtime_unavailable';
+  const { reason, closeCode, httpStatus } = info;
+  if (reason === 'realtime_guide_outdated') return reason;
+  if (info.quotaExceeded) return 'quota';
+  if (reason === 'socket_close' && REPORTED_CLOSE_CODES.includes(closeCode)) return `socket_close_${closeCode}`;
+  if (reason === 'socket_error' && REPORTED_HTTP_STATUSES.includes(httpStatus)) return `socket_error_${httpStatus}`;
+  return reason;
+}
+
 class RealtimeSessionError extends Error {
   constructor(
     readonly reason: string,
@@ -3070,14 +3087,8 @@ export class RealtimeVoiceSession {
     const handled = wasReady && info.recoverable && this.deps.onDisconnect?.(info) === true;
     this.disconnectedPendingAudio = null;
     if (!handled && reason !== 'realtime_guide_reconnect') {
-      const errorText =
-        reason === 'realtime_guide_outdated'
-          ? 'realtime_guide_outdated'
-          : info.quotaExceeded
-            ? 'quota'
-            : '';
       if (reason === 'native_idle_timeout') this.deps.emit({ type: 'realtime-idle-ended' });
-      else this.deps.emit({ type: 'error', text: errorText });
+      else this.deps.emit({ type: 'error', text: realtimeFailureText(info) });
     }
   }
   stop(): void {

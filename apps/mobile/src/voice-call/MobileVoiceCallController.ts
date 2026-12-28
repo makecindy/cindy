@@ -12,13 +12,19 @@ import {
   SPEAKER_FILTER_NOTICE_MS,
   type AudioGate,
 } from '@cindy/voice-input-core';
-import { recordMobileHealth, type VoiceCallMicrophoneStage } from '@/debug/structuredDiagnosticEvents';
+import {
+  recordMobileHealth,
+  type VoiceCallMicrophoneStage,
+  type VoiceCallRemoteStage,
+} from '@/debug/structuredDiagnosticEvents';
 import type {
   MobileRealtimeAudioChunk,
   MobileVoiceCallAudioHandle,
 } from '@/session/mobileRealtimeAudio';
 import {
   classifyVoiceCallAudioFailure,
+  classifyVoiceCallHostFailure,
+  classifyVoiceCallRejection,
   logMobileVoice,
   type VoiceCallAudioFailure,
 } from '@/session/mobileVoiceDiagnostics';
@@ -177,15 +183,33 @@ function computePcm16Level(pcm: ArrayBuffer): number {
   return Math.min(1, rms * 3.8);
 }
 
+function errorDetails(error: unknown): { code: string; msg: string } {
+  return {
+    code:
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code ?? '')
+        : '',
+    msg: error instanceof Error ? error.message : String(error ?? ''),
+  };
+}
+
+function isHostOffline(error: unknown): boolean {
+  const { code, msg } = errorDetails(error);
+  return (
+    code === 'DEVICE_OFFLINE' ||
+    code === 'REMOTE_DISABLED' ||
+    code === 'ACCESS_REVOKED' ||
+    msg.includes('DEVICE_OFFLINE') ||
+    msg.includes('REMOTE_DISABLED')
+  );
+}
+
 function classifyStartError(error: unknown, isOrdinarySession = false): MobileVoiceCallErrorCode {
-  const code =
-    error && typeof error === 'object' && 'code' in error
-      ? String((error as { code?: unknown }).code ?? '')
-      : '';
-  const msg = error instanceof Error ? error.message : String(error ?? '');
+  const { code, msg } = errorDetails(error);
   if (
     code === 'CHANNEL_NOT_ALLOWED' ||
     msg.includes('CHANNEL_NOT_ALLOWED') ||
+    msg.includes('VOICE_CALL_UNAVAILABLE') ||
     (isOrdinarySession && msg.includes('invalid_request'))
   ) {
     return 'unsupported_host';
@@ -212,11 +236,9 @@ function classifyStartError(error: unknown, isOrdinarySession = false): MobileVo
     return 'invalid_session';
   }
   if (
-    code === 'DEVICE_OFFLINE' ||
-    code === 'REMOTE_DISABLED' ||
-    code === 'ACCESS_REVOKED' ||
-    msg.includes('DEVICE_OFFLINE') ||
-    msg.includes('REMOTE_DISABLED')
+    isHostOffline(error) ||
+    code === 'NOT_CONNECTED' ||
+    code === 'LINK_NOT_OPEN'
   ) {
     return 'host_offline';
   }
@@ -436,7 +458,11 @@ export class MobileVoiceCallController {
       if (!isCurrent()) return;
       this.cleanupPush();
       this.callId = null;
-      this.fail(classifyStartError(error, !this.deps.botId));
+      this.fail(
+        classifyStartError(error, !this.deps.botId),
+        'start_rejected',
+        classifyVoiceCallRejection(error),
+      );
       return;
     }
 
@@ -819,16 +845,7 @@ export class MobileVoiceCallController {
           );
         } catch (error) {
           if (this.epoch !== epoch) return;
-          const code = classifyStartError(error);
-          const msg = error instanceof Error ? error.message : String(error ?? '');
-          if (msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended')) {
-            this.fail('connection');
-            return;
-          }
-          if (code === 'host_offline') {
-            this.fail('host_offline');
-            return;
-          }
+          if (this.failIfCallLost(error)) return;
           break;
         }
       }
@@ -852,12 +869,7 @@ export class MobileVoiceCallController {
         )
         .catch((error) => {
           if (this.epoch !== epoch) return;
-          const msg = error instanceof Error ? error.message : String(error ?? '');
-          if (msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended')) {
-            this.fail('connection');
-          } else if (classifyStartError(error) === 'host_offline') {
-            this.fail('host_offline');
-          }
+          this.failIfCallLost(error);
         });
     }, intervalMs);
   }
@@ -1012,12 +1024,18 @@ export class MobileVoiceCallController {
       case 'speaker-filtered':
         this.showSpeakerFiltered();
         return;
-      case 'error':
-        this.fail('connection');
+      case 'error': {
+        const reason = classifyVoiceCallHostFailure(ev.text);
+        this.fail(
+          reason === 'speech_format_unsupported' ? 'model_unavailable' : 'connection',
+          'host_error',
+          reason,
+        );
         return;
+      }
       case 'ended':
         if (this.snapshot.phase === 'connecting') {
-          this.fail('connection');
+          this.fail('connection', 'host_ended');
         } else {
           void this.end();
         }
@@ -1083,12 +1101,7 @@ export class MobileVoiceCallController {
       else if (!resumesFirst) await this.alignCapture(epoch);
     } catch (error) {
       if (!isCurrentToggle()) return;
-      const msg = error instanceof Error ? error.message : String(error ?? '');
-      if (msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended')) {
-        this.fail('connection');
-      } else if (classifyStartError(error) === 'host_offline') {
-        this.fail('host_offline');
-      }
+      this.failIfCallLost(error);
     } finally {
       if (this.muteToggleEpoch === toggleEpoch) {
         this.unmutingInFlight = false;
@@ -1236,7 +1249,25 @@ export class MobileVoiceCallController {
     }, SPEAKER_FILTER_NOTICE_MS);
   }
 
-  private fail(code: MobileVoiceCallErrorCode, stage?: VoiceCallMicrophoneStage): void {
+  private failIfCallLost(error: unknown): boolean {
+    const { msg } = errorDetails(error);
+    const ended = msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended');
+    if (!ended && !isHostOffline(error)) return false;
+    this.fail(
+      ended ? 'connection' : 'host_offline',
+      'request_rejected',
+      classifyVoiceCallRejection(error),
+    );
+    return true;
+  }
+
+  private fail(code: 'microphone', stage: VoiceCallMicrophoneStage): void;
+  private fail(code: MobileVoiceCallErrorCode, stage?: VoiceCallRemoteStage, reason?: string): void;
+  private fail(
+    code: MobileVoiceCallErrorCode,
+    stage?: VoiceCallMicrophoneStage | VoiceCallRemoteStage,
+    reason?: string,
+  ): void {
     const shouldPlayDisconnect =
       this.snapshot.phase !== 'idle' &&
       this.snapshot.phase !== 'error' &&
@@ -1250,8 +1281,9 @@ export class MobileVoiceCallController {
           action: code,
           phase: this.snapshot.reconnecting ? 'reconnecting' : this.snapshot.phase,
           durationMs: Date.now() - this.startedAt,
-          ...(stage ? {
-            stage,
+          stage,
+          reason,
+          ...(code === 'microphone' ? {
             reason: this.micFailure?.last,
             source: this.micFailure?.first,
             capturedAudioMs: this.capturedAudioMs,

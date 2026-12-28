@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  DeviceLinkError,
   DL_VOICE_CALL_CHANNEL,
   type RemoteVoiceCallPushPayload,
 } from '@cindy/device-link';
@@ -153,6 +154,36 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'unsupported_host',
     });
+  });
+
+  it.each([
+    [new DeviceLinkError('NOT_CONNECTED', 'device-link client is not ready'), 'host_offline'],
+    [new DeviceLinkError('LINK_NOT_OPEN', 'link closed during pre-send recovery'), 'host_offline'],
+    [new Error('VOICE_CALL_UNAVAILABLE: Voice call service is not ready'), 'unsupported_host'],
+    [new DeviceLinkError('INVOKE_TIMEOUT', 'timed out'), 'connection'],
+    [new Error('VOICE_CALL_FAILED: realtime_unavailable'), 'connection'],
+  ])('explains a refused start: %s', async (refusal, error) => {
+    const h = makeHarness({ invoke: vi.fn(async () => { throw refusal; }) });
+    await h.controller.start();
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error });
+  });
+
+  it('points to the voice model when the computer cannot stream its audio format', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    h.emitPush({ callId: 'call-1', event: { type: 'error', text: 'speech_format_unsupported' } });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'model_unavailable' });
+  });
+
+  it('keeps a live call through a heartbeat that finds the link briefly closed', async () => {
+    const h = makeHarness();
+    await h.controller.start();
+    for (const code of ['NOT_CONNECTED', 'LINK_NOT_OPEN'] as const) {
+      h.invokeImpl.mockRejectedValueOnce(new DeviceLinkError(code, 'link changed'));
+      await vi.advanceTimersByTimeAsync(15_000);
+    }
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'listening', error: null });
+    await h.controller.end();
   });
 
   it.each([1, 29, 31, 46])('keeps one heartbeat across a %i second audio startup', async (seconds) => {
@@ -1536,6 +1567,57 @@ describe('MobileVoiceCallController', () => {
       h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
       h.getAudioCallbacks()!.onError(new Error('Realtime voice input was interrupted by the system.'), { canRetry: false });
       expect(droppedMeta()).toMatchObject({ stage: 'not_resumable', reason: 'system_interruption', source: 'system_interruption' });
+    });
+
+    it.each([
+      ['', 'unspecified'],
+      ['quota', 'quota'],
+      ['send', 'send'],
+      ['socket_close_1011', 'socket_close_1011'],
+      ['private words', 'other'],
+    ])('names why the computer dropped the call: %j', async (text, reason) => {
+      const h = makeHarness();
+      await h.controller.start();
+      h.emitPush({ callId: 'call-1', event: { type: 'realtime-thinking' } });
+      h.emitPush({ callId: 'call-1', event: { type: 'error', text } });
+      expect(droppedMeta()).toEqual({
+        action: 'connection', phase: 'thinking', durationMs: 0, stage: 'host_error', reason,
+      });
+    });
+
+    it.each([
+      [new Error('VOICE_QUOTA_EXCEEDED: quota_exceeded'), 'connection', 'quota'],
+      [new Error('INVALID_PARAMS: invalid_request'), 'connection', 'invalid_request'],
+      [new Error('VOICE_CALL_FAILED: private words'), 'connection', 'voice_call_failed'],
+      [new DeviceLinkError('INVOKE_TIMEOUT', 'private words'), 'connection', 'invoke_timeout'],
+      [new DeviceLinkError('NOT_CONNECTED', 'private words'), 'host_offline', 'not_connected'],
+      [new Error('private words'), 'connection', 'other'],
+    ])('names why a start was refused: %s', async (refusal, action, reason) => {
+      const h = makeHarness({ invoke: vi.fn(async () => { throw refusal; }) });
+      await h.controller.start();
+      expect(droppedMeta()).toEqual({
+        action, phase: 'connecting', durationMs: 0, stage: 'start_rejected', reason,
+      });
+    });
+
+    it('tells a call the computer closed from one it no longer knows', async () => {
+      const closed = makeHarness({ invoke: vi.fn(() => new Promise<never>(() => {})) });
+      void closed.controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+      closed.emitPush({ callId: 'call-1', event: { type: 'ended' } });
+      expect(droppedMeta()).toEqual({
+        action: 'connection', phase: 'connecting', durationMs: 0, stage: 'host_ended',
+      });
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      sink.mockClear();
+      const gone = makeHarness();
+      await gone.controller.start();
+      gone.invokeImpl.mockRejectedValueOnce(new Error('VOICE_CALL_ENDED: call_ended'));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(droppedMeta()).toEqual({
+        action: 'connection', phase: 'listening', durationMs: 15_000, stage: 'request_rejected', reason: 'call_ended',
+      });
     });
 
     it('adds no microphone fields when the connection ended the call', async () => {
