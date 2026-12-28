@@ -328,10 +328,11 @@ function readCanonicalChatPreview(
   db: ReturnType<typeof getDbClient>['drizzle'],
   canonicalSessionId: string | null,
   clearedAt: number | null,
+  assertCurrent: () => void,
   repliesOnly = false,
 ) {
   return readBotDirectoryChatPreview(db, canonicalSessionId, clearedAt,
-    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly);
+    canonicalSessionId !== null && isBotTurnRunning(canonicalSessionId), repliesOnly, assertCurrent);
 }
 
 export async function readBotSettingsProfile(botId: string) {
@@ -487,11 +488,11 @@ async function readBotRemoteResourceSource(
   owner.assertCurrent();
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null);
+  const latest = await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent);
   const [version] = await db.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
     .from(botProfileVersions).where(and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, profile.currentVersion))).limit(1);
   const invitation = botInvitationProgress(parseJson(version?.capabilitiesJson ?? '{}').invitation);
-  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, true);
+  const reply = latest.role === 'assistant' ? latest : await readCanonicalChatPreview(db, canonicalSessionId, canonical?.clearedAt ?? null, owner.assertCurrent, true);
   const followingSessionIds = profile.status === 'active' ? await readFollowedTaskIds(db, owner.userDataDir, botId) : [];
   owner.assertCurrent();
   return {

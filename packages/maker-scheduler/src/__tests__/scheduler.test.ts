@@ -11088,6 +11088,37 @@ describe('transient precheck failures stay quiet for 24h and escalate after', ()
 
     await h.scheduler.stop();
   });
+
+  it('releases the skipped-prune in-flight lock after a failed prune and retries 6h later', async () => {
+    const t0 = Date.UTC(2026, 6, 1, 10, 0, 0);
+    const pruneCalls: number[] = [];
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { warn } });
+    h.clock.setTo(t0);
+    h.storage.pruneOldSkippedRuns = async (olderThanMs) => {
+      pruneCalls.push(olderThanMs);
+      throw new Error('db request timed out');
+    };
+    await h.scheduler.start();
+
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
+      'scheduler: pruneOldSkippedRuns failed (non-fatal)',
+      expect.anything(),
+    ));
+    expect(pruneCalls).toEqual([t0 - 8 * 24 * 60 * 60_000]);
+
+    h.clock.setTo(t0 + 3 * 3_600_000);
+    await h.scheduler.tick();
+    expect(pruneCalls.length).toBe(1);
+
+    h.clock.setTo(t0 + 6 * 3_600_000 + 1);
+    await h.scheduler.tick();
+    await vi.waitFor(() => expect(pruneCalls.length).toBe(2));
+    expect(pruneCalls[1]).toBe(t0 + 6 * 3_600_000 + 1 - 8 * 24 * 60 * 60_000);
+
+    await h.scheduler.stop();
+  });
 });
 
 describe('persistent pre-run hook failure bounded exponential backoff', () => {

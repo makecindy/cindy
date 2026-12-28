@@ -6,6 +6,10 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/login/LoginPage.tsx"
   - "apps/desktop/src/main/bootstrap-electron.ts"
+  - "apps/desktop/src/renderer/features/device-link/refreshRemoteSessions.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
+  - "apps/remote-daemon/src/edge/daemonServer.ts"
+  - "packages/lizi-mcps/src/xdt-helper/host_diagnostics.ts"
   - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
   - "apps/desktop/src/main/remote-agent/controller/service.ts"
   - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
@@ -49,6 +53,17 @@ verifiedRevision: 55b55c13da9f95ce8efc3b33b938f44cba037845
 在群里 @ 自己的伙伴后，如果它没能回复，请在运行该伙伴的电脑上点开原消息旁的失败提示。若提示模型不支持所选推理强度，在**伙伴设置**中重新选择模型或推理强度。如果为这个群单独选过模型，请改在**本群运行设置**中调整。保存后，在原话题再次 @ 这位伙伴。
 
 群里点名的伙伴如果达到远程任务上限，点开原消息旁该伙伴的失败提示即可查看原因。请伙伴的所属成员归档暂时不用的远程任务，腾出名额后再点名。
+
+## 设备在线但读取任务失败
+
+「在线」反映设备列表最近一次收到的状态，「直连」说明连接路径。即使两者都显示正常，任务列表仍可能是上次加载的内容。
+
+1. 在控制端记下失败时间、目标设备和两端 **设置 → 关于** 里的版本。核对 **设置 → 远程连接** 中的设备和链路状态。对端暂时无法查看的项目先记为未知。
+2. 在目标电脑上确认 Cindy 主程序是否运行或正在升级。Windows 托盘里的 [Cindy Remote Desktop](/docs/zh-cn/devices/remote-desktop/) 可以独立待命，普通任务读取仍需主程序响应。重启或关闭远程桌面会中断当前远桌会话，请先确认影响再决定是否操作。
+3. 从控制端 **设置 → 关于 → 日志目录** 开始，按同一设备和时间核对任务读取与连接记录。若该次读取报 `CINDY_UPSTREAM_DISCONNECTED`，待命服务与主程序的连接已断开。若报 `CINDY_APP_UPGRADING`，主程序正在升级。仅凭超时无法确定原因。
+4. 主程序接入后，再从控制端读取该设备的任务，以新一次读取成功确认恢复。设备转离线、横幅消失或重启后状态变化都不足以确认恢复或定位原因。
+
+请 AI 协助时，`list_machines` 可核对设备响应状态。有权限时，`read_host_logs` 可读取本机或同账号在线电脑的脱敏主日志尾部，不含独立待命服务的完整记录。分享前只保留相关时段的错误码和时间，移除账号、凭据、路径和任务内容。
 
 ## 反馈问题
 

@@ -128,6 +128,7 @@ const desktopGuardInclude = [
   'src/main/security/__tests__/appWindowNavigation.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
   'src/renderer/layout/__tests__/sidebarPresentation.guard.test.ts',
+  'src/renderer/components/login/__tests__/releaseStartupSelectors.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-orchestration/__tests__/orchestrationNodeLoadable.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
