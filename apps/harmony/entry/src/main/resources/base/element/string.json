@@ -333,6 +333,10 @@
       "value": "暂无任务"
     },
     {
+      "name": "group_ai_badge",
+      "value": "AI"
+    },
+    {
       "name": "ai_generated",
       "value": "内容由AI生成"
     },

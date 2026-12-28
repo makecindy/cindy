@@ -1,3 +1,5 @@
+import { LengthMetrics } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
 import { AppWallpaper } from './AppWallpaper';
 import { CompanionMessageActions } from './CompanionMessageActions';
 import { CompanionAvatar, companionPortraitKey } from './CompanionAvatar';
@@ -245,8 +247,7 @@ export struct RoomConversation {
       }
       if (!this.buddy.host) {
         MenuItem({ content: $r('app.string.room_share_image') }).id('room-share-image')
-          .onClick(() => this.run(() => shareMessageImage(this.getUIContext(), 'room-body-' + row.id,
-            !this.buddy.group && isGeneratedRoomReply(row, false) ? generatedReplyImage.bind(this) : undefined)))
+          .onClick(() => this.run(() => this.shareImage(row)))
       }
     }
   }
@@ -277,18 +278,50 @@ export struct RoomConversation {
           .onClick(() => this.locate(row.quote?.messageId || ''))
       }
   }
+  private shareImage(row: Item): Promise<void> {
+    const generated = isGeneratedRoomReply(row, !!this.buddy.group);
+    if (this.buddy.group && generated) {
+      return shareMessageImage(this.getUIContext(), 'room-content-' + row.id, this.sharedGroupReply.bind(this, row));
+    }
+    return shareMessageImage(this.getUIContext(), 'room-body-' + row.id, generated ? generatedReplyImage.bind(this) : undefined);
+  }
+  @Builder
+  groupAuthor(row: Item, sharing: boolean) {
+    Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(5) } }) {
+      Text(row.author || $r('app.string.call_companion')).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).flexShrink(1)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
+      if (sharing) {
+        GeneratedReplyLabel().flexShrink(0)
+      } else if (isGeneratedRoomReply(row, true)) {
+        Text($r('app.string.group_ai_badge')).id('room-ai-badge-' + row.id)
+          .fontSize(11 * this.uiScale).lineHeight(15 * this.uiScale).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.group_ai_badge')).backgroundColor($r('app.color.group_ai_badge_surface'))
+          .padding({ left: 4, right: 4 }).borderRadius(4).flexShrink(0)
+          .accessibilityText($r('app.string.ai_generated'))
+      }
+    }.constraintSize({ minHeight: 28 })
+  }
+  @Builder
+  sharedGroupReply(row: Item, pixels: image.PixelMap, width: number, height: number) {
+    Column({ space: 6 }) {
+      this.groupAuthor(row, true)
+      Image(pixels).width(width).height(height)
+    }.width(width).alignItems(HorizontalAlign.Start).backgroundColor($r('app.color.canvas'))
+  }
   @Builder
   body(row: Item) {
     Column({ space: 6 }) {
-      if (this.buddy.group && row.author && row.role !== 'user' && !row.continued) {
-        Row({ space: 8 }) {
-          Text(row.author).fontSize(15 * this.messageScale).lineHeight(20 * this.messageScale).flexShrink(1)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontColor($r('app.color.muted'))
-          if (isGeneratedRoomReply(row, true)) { GeneratedReplyLabel() }
-        }.constraintSize({ minHeight: 28 })
-      } else if (this.buddy.group && isGeneratedRoomReply(row, true)) {
-        GeneratedReplyLabel()
+      if (this.buddy.group && !row.continued && row.role !== 'user' && (row.author || isGeneratedRoomReply(row, true))) {
+        this.groupAuthor(row, false)
       }
+      this.messageContent(row)
+    }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
+      .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
+      .backgroundColor($r('app.color.canvas'))
+  }
+  @Builder
+  messageContent(row: Item) {
+    Column({ space: 6 }) {
       if (row.role !== 'user') { this.quoted(row) }
       if (row.media?.length) {
         MessageAttachments({ row: row, room: true, sizes: this.sizes, linked: this.connected,
@@ -314,9 +347,7 @@ export struct RoomConversation {
           .backgroundColor(row.role === 'user' ? (this.bubbleFill || $r('app.color.panel')) : $r('app.color.canvas'))
           .borderWidth(row.role === 'user' ? (this.buddy.group ? '1px' : this.bubbleBorder ? 0.5 : 0) : 0).borderColor(this.bubbleBorder || $r('app.color.line')).borderRadius(12)
       }
-    }.margin({ bottom: this.buddy.group && row.interactive ? 4 : 0 })
-      .id('room-body-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
-      .backgroundColor($r('app.color.canvas'))
+    }.id('room-content-' + row.id).width('100%').alignItems(row.role === 'user' ? HorizontalAlign.End : HorizontalAlign.Start)
   }
   @Builder
   message(row: Item) {
