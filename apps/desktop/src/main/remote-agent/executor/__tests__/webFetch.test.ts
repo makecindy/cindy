@@ -240,6 +240,32 @@ describe('htmlToText', () => {
     }
   });
 
+  it('decodes annotation-xml encoding with HTML attribute character references', () => {
+    for (const encoding of [
+      'text&sol;html',
+      'application&sol;xhtml&plus;xml',
+      'text&#47html',
+      'text&#x2fhtml',
+      'text&#0000000047;html',
+      'text&#X0000002F;html',
+      'text&sol;ht&#x6d;l',
+    ]) {
+      const page = `<math><annotation-xml encoding="${encoding}"><textarea><!--</textarea></annotation-xml></math><p>Article</p>`;
+      expect(htmlToText(page).text).toBe('Article');
+    }
+    for (const encoding of [
+      'text&Sol;html',
+      'text&solhtml',
+      'application&sol;xhtml&plusxml',
+      'text&#0;/html',
+      'text&#1;/html',
+      'text&#38;sol;html',
+    ]) {
+      const page = `<math><annotation-xml encoding="${encoding}"><script/></annotation-xml></math><p>Article</p>`;
+      expect(htmlToText(page).text).toBe('Article');
+    }
+  });
+
   it('switches to SVG directly under MathML annotation-xml', () => {
     const svg = '<svg><foreignObject><textarea><!--</textarea></foreignObject></svg>';
     for (const inner of [svg, `<mrow></mrow>${svg}`, `<mrow/>${svg}`, '<svg/><script/>']) {
@@ -259,6 +285,20 @@ describe('htmlToText', () => {
     expect(htmlToText('<math><mtext><p>a<p>b</p><mglyph><script/></mglyph></mtext></math><p>Article</p>').text).toBe('Article');
     expect(htmlToText('<math><mtext><mtext>inner</mtext><script>const s = "<!--";</script></mtext></math><p>Article</p>').text).toBe('Article');
     expect(htmlToText('<math><annotation-xml><mrow><svg><foreignObject><script/></foreignObject></svg></mrow></annotation-xml></math><p>Article</p>').text).toBe('Article');
+  });
+
+  it('pops inline descendants when implicitly closing paragraphs in button scope', () => {
+    for (const body of [
+      '<p><span>a<p>b</p>',
+      '<p><span><b>a</b><div>b</div>',
+      '<p><span>a<hr>',
+      '<p><span>a<ul><li>b</li></ul>',
+      '<p><span>a<xmp>b</xmp>',
+    ]) {
+      expect(htmlToText(`<math><mtext>${body}<mglyph><script/></mglyph></mtext></math><p>Article</p>`).text).toBe('Article');
+    }
+    expect(htmlToText('<math><mtext><p><button><div>b</div><mglyph><textarea><!--</textarea></mglyph></button></p></mtext></math><p>Article</p>').text).toBe('Article');
+    expect(htmlToText('<math><mtext><p><button>x</p><mglyph><textarea><!--</textarea></mglyph></button></p></mtext></math><p>Article</p>').text).toBe('Article');
   });
 
   it('leaves foreign content only for font tags with presentation attributes', () => {
@@ -334,6 +374,9 @@ describe('htmlToText', () => {
       fill('<math><annotation-xml><svg><foreignObject><textarea><!--</textarea></foreignObject></svg></annotation-xml></math>'),
       fill('<math><mtext><span><mglyph><textarea><!--</textarea></mglyph></span></mtext></math>'),
       '<math><mtext>' + '<span>'.repeat(40_000) + '</x>'.repeat(60_000),
+      '<math><annotation-xml encoding="text&#' + '0'.repeat(200_000) + '47;html"><textarea><!--</textarea></annotation-xml></math>',
+      fill('<math><mtext><p><span>a<p>b</p><mglyph><script/></mglyph></mtext></math>'),
+      '<math><mtext><p><button>' + '<div>'.repeat(80_000),
       fill('<svg><font color=red><textarea><!--</textarea>'),
       '<plaintext>' + fill('<script>&amp;'),
       fill('<svg><foreignObject data-x=y/><![CDATA[<!--]]></foreignObject></svg>'),

@@ -269,7 +269,7 @@ function tagEnd(html: string, from: number, lastDoubleQuote: number, lastSingleQ
     }
     if (attrName === 'color' || attrName === 'face' || attrName === 'size') fontAttribute = true;
     else if (attrName === 'encoding' && encoding === undefined) {
-      encoding = decodeEntities(html.slice(valueStart, valueEnd));
+      encoding = html.slice(valueStart, valueEnd);
     }
   }
   return { end: len, selfClosing: false, fontAttribute, encoding };
@@ -284,6 +284,7 @@ type DirectRule = 'math-text' | 'annotation-xml';
 
 interface ChildNode {
   name: string;
+  pInScope?: ChildNode;
   parent?: ChildNode;
   previous?: ChildNode;
 }
@@ -308,19 +309,36 @@ const HTML_VOID_ELEMENTS = new Set([
   'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'hr',
   'img', 'input', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
 ]);
+const BUTTON_SCOPE_BARRIERS = new Set([
+  'applet', 'button', 'caption', 'html', 'marquee', 'object', 'table', 'td', 'th', 'template',
+]);
 const P_CLOSERS = new Set([
-  'address', 'article', 'aside', 'blockquote', 'details', 'div', 'dl', 'fieldset', 'figcaption', 'figure',
-  'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'hr', 'main', 'menu', 'nav',
-  'ol', 'p', 'pre', 'search', 'section', 'table', 'ul',
+  'address', 'article', 'aside', 'blockquote', 'center', 'dd', 'details', 'dialog', 'dir', 'div', 'dl', 'dt',
+  'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup',
+  'hr', 'li', 'listing', 'main', 'menu', 'nav', 'ol', 'p', 'pre', 'search', 'section', 'summary', 'table', 'ul', 'xmp',
 ]);
 const SVG_HTML_POINTS = new Set(['foreignobject', 'desc', 'title']);
 const MATH_TEXT_POINTS = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+
+function decodeHtmlAttributeEncoding(value: string): string {
+  return value.replace(/&(sol|plus);|&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));?/g, (_whole, named: string | undefined, hex: string | undefined, dec: string | undefined) => {
+    if (named === 'sol') return '/';
+    if (named === 'plus') return '+';
+    const digits = (hex ?? dec ?? '').replace(/^0+/, '');
+    if (!digits || digits.length > 7) return '\uFFFD';
+    const code = Number.parseInt(digits, hex ? 16 : 10);
+    if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\uFFFD';
+    return String.fromCodePoint(code);
+  });
+}
 
 function isHtmlIntegrationPoint(space: Namespace, name: string, encoding: string | undefined): boolean {
   if (space === 'svg') return SVG_HTML_POINTS.has(name);
   if (space !== 'math') return false;
   if (MATH_TEXT_POINTS.has(name)) return true;
-  return name === 'annotation-xml' && /^(?:text\/html|application\/xhtml\+xml)$/i.test(encoding ?? '');
+  return name === 'annotation-xml'
+    && encoding !== undefined
+    && /^(?:text\/html|application\/xhtml\+xml)$/i.test(decodeHtmlAttributeEncoding(encoding));
 }
 
 function popOpening(current: Opening, latest: Map<string, Opening>): Opening | undefined {
@@ -331,7 +349,11 @@ function popOpening(current: Opening, latest: Map<string, Opening>): Opening | u
 
 function pushChild(owner: Opening, name: string): void {
   const latest = owner.childLatest ?? (owner.childLatest = new Map());
-  const node: ChildNode = { name, parent: owner.childTop, previous: latest.get(name) };
+  const pInScope = owner.children === 'html' && !BUTTON_SCOPE_BARRIERS.has(name)
+    ? owner.childTop?.pInScope
+    : undefined;
+  const node: ChildNode = { name, pInScope, parent: owner.childTop, previous: latest.get(name) };
+  if (owner.children === 'html' && name === 'p') node.pInScope = node;
   owner.childTop = node;
   latest.set(name, node);
 }
@@ -345,15 +367,17 @@ function popChild(owner: Opening): void {
   owner.childTop = current.parent;
 }
 
-function popChildTo(owner: Opening, name: string): void {
-  const latest = owner.childLatest;
-  const target = latest?.get(name);
-  if (!target) return;
+function popChildThrough(owner: Opening, target: ChildNode): void {
   while (owner.childTop) {
     const current = owner.childTop;
     popChild(owner);
     if (current === target) break;
   }
+}
+
+function popChildTo(owner: Opening, name: string): void {
+  const target = owner.childLatest?.get(name);
+  if (target) popChildThrough(owner, target);
 }
 
 function afterDelimiter(html: string, from: number, delimiter: string): number {
@@ -450,6 +474,9 @@ function dropHidden(html: string, xhtml: boolean): string {
       kept = html.length;
       break;
     }
+    if (!closing && !xhtml && currentSpace === 'html' && top?.childTop?.pInScope && P_CLOSERS.has(name)) {
+      popChildThrough(top, top.childTop.pInScope);
+    }
     if (!closing && !xhtml && currentSpace === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
       closer.lastIndex = end;
@@ -462,7 +489,9 @@ function dropHidden(html: string, xhtml: boolean): string {
       continue;
     }
     if (closing) {
-      if (top?.childLatest?.has(name)) {
+      if (currentSpace === 'html' && name === 'p' && top?.direct) {
+        if (top.childTop?.pInScope) popChildThrough(top, top.childTop.pInScope);
+      } else if (top?.childLatest?.has(name)) {
         popChildTo(top, name);
       } else {
         const opening = latest.get(name);
@@ -499,7 +528,6 @@ function dropHidden(html: string, xhtml: boolean): string {
         continue;
       }
       if (top?.direct && !empty) {
-        if (currentSpace === 'html' && top.childTop?.name === 'p' && P_CLOSERS.has(name)) popChild(top);
         if (currentSpace !== 'html' || !HTML_VOID_ELEMENTS.has(name)) pushChild(top, name);
       }
     }
