@@ -95,6 +95,7 @@ import type {
   BotsCreateChannelLaneArgs,
   BotsCreateThreadLaneArgs,
 } from '../../client/tx/types.js';
+import { carryForwardSkillUsageSources } from '../../skillUsageCarryForward.js';
 
 const MAX_ATTEMPTS = 5;
 const RETRY_BACKOFF_MS = [1_000, 5_000, 30_000, 5 * 60_000, 30 * 60_000];
@@ -2221,18 +2222,9 @@ function skillUsageApplyMutation(db: Database.Database, args: unknown): void {
   if (kind === 'carryForward') {
     const fromVersion = expectString(payload.fromVersion, 'fromVersion');
     const toVersion = expectString(payload.toVersion, 'toVersion');
-    const rawFilePaths = JSON.stringify(expectArray(payload.rawFilePaths, 'rawFilePaths')
-      .map((value, index) => expectString(value, `rawFilePaths.${index}`)));
-    db.transaction(() => {
-      for (const table of ['skill_usage_exposures', 'skill_usage_sources']) {
-        db.prepare(`
-          UPDATE ${table}
-          SET analyzer_version = ?
-          WHERE analyzer_version = ?
-            AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))
-        `).run(toVersion, fromVersion, rawFilePaths);
-      }
-    })();
+    const rawFilePaths = expectArray(payload.rawFilePaths, 'rawFilePaths')
+      .map((value, index) => expectString(value, `rawFilePaths.${index}`));
+    carryForwardSkillUsageSources(db, fromVersion, toVersion, rawFilePaths);
     return;
   }
 

@@ -12,6 +12,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { getCurrentDbClientSnapshot, getDbClient, type CurrentDbClientSnapshot } from '../localDb/client/current.js';
 
+import { carryForwardSkillUsageSources } from '../localDb/skillUsageCarryForward.js';
 import { piSessionRoots } from '../session-import/piSessionRoots.js';
 import { acpSourcePath, analyzeAcpSession, listRecentAcpSessions, type UsageRowReader } from './usageAcpSessions';
 import {
@@ -23,7 +24,6 @@ import {
   type SkillUsageAnalysisResult,
 } from './usageAnalyzer';
 import {
-  carryForwardSkillUsageSources,
   carryForwardSkillUsageSourcesWithClient,
   deleteSkillUsageRecordsBefore,
   deleteSkillUsageRecordsBeforeWithClient,
