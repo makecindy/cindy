@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readHostEndpoint, requestHostStop } from '../control.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { esmImportSpecifier } from '../test-support/esm-import-specifier.js';
+import {
+  LOCAL_OWNER,
+  buildIsolatedHostEnv,
+  connectRealHostClient,
+  dedicatedHostProfile,
+  hostDir,
+  maintenanceLoader,
+  prepareLocalProfileSession,
+  waitForRuntimeState,
+} from '../test-support/workspace-maintenance-real-host-fixture.js';
+
+const probeLoader = fileURLToPath(
+  new URL('../test-support/real-host-im-mcp-probe-loader.ts', import.meta.url),
+);
+
+async function waitForFile(filePath: string, timeoutMs = 30_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) {
+      const content = fs.readFileSync(filePath, 'utf8').trim();
+      if (content) return content;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`Timed out waiting for ${filePath}`);
+}
+
+test('real apps/host/src/main.ts serve mounts cindy_wechat, cindy_discord, cindy_telegram_bot, exposes wechat toolset, and executes tool list/call against fake channels', { timeout: 120_000 }, async (context) => {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-real-host-im-mcps-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const profileDir = dedicatedHostProfile(root, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  await prepareLocalProfileSession(profileDir);
+
+  const probeFile = path.join(root, 'im-mcp-probe.json');
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  const env = buildIsolatedHostEnv(profileDir, {
+    CINDY_HOST_WINDOW_IPC: '1',
+    CINDY_TEST_IM_MCP_PROBE_FILE: probeFile,
+  });
+
+  const child = spawn(
+    process.execPath,
+    [
+      '--import', 'tsx',
+      '--import', './src/loaders/register-raw.mjs',
+      '--import', esmImportSpecifier(maintenanceLoader),
+      '--import', esmImportSpecifier(probeLoader),
+      'src/main.ts',
+      'serve',
+    ],
+    { cwd: hostDir, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+  );
+  let stderr = '';
+  child.stderr?.on('data', (chunk) => { stderr += chunk.toString('utf8'); });
+  child.on('message', (packet: unknown) => {
+    if (
+      packet
+      && typeof packet === 'object'
+      && (packet as { type?: string }).type === 'cindy-window-ready-v1'
+      && typeof (packet as { instanceId?: string }).instanceId === 'string'
+    ) {
+      child.send?.({
+        type: 'cindy-window-key-v1',
+        instanceId: (packet as { instanceId: string }).instanceId,
+        spki,
+      });
+    }
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null) {
+      await requestHostStop(profileDir).catch(() => {});
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 5_000))]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+    }
+  });
+
+  const endpointDeadline = Date.now() + 60_000;
+  let endpoint = readHostEndpoint(profileDir);
+  while (!endpoint && Date.now() < endpointDeadline) {
+    if (child.exitCode !== null) throw new Error(`Host exited early (${child.exitCode}): ${stderr}`);
+    await new Promise((r) => setTimeout(r, 100));
+    endpoint = readHostEndpoint(profileDir);
+  }
+  assert.ok(endpoint, `Host endpoint missing: ${stderr}`);
+
+  const ready = await waitForRuntimeState(profileDir, endpoint.instanceId, ['ready']);
+  assert.equal(ready.runtime?.state, 'ready', JSON.stringify(ready));
+  assert.equal(ready.runtime?.owner, LOCAL_OWNER);
+
+  const client = await connectRealHostClient({
+    t,
+    profileDir,
+    baseUrl: endpoint.baseUrl,
+    instanceId: endpoint.instanceId,
+    privateKey,
+    owner: { dataOwnerId: LOCAL_OWNER, ownerGeneration: 0 },
+    pickDialog: async () => ({ canceled: true, filePaths: [] }),
+  });
+
+  for (const serverName of ['cindy_wechat', 'cindy_discord', 'cindy_telegram_bot']) {
+    const res = await client.invoke('maker:mcp:custom:update', [{
+      id: serverName,
+      name: serverName,
+      transport: 'http',
+      url: 'https://fixture.invalid/mcp',
+      headers: {},
+    }]);
+    assert.equal(res.body.ok, false, `${serverName}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.error?.code, 'INVALID_PARAMS', `${serverName}: ${JSON.stringify(res.body)}`);
+    assert.match(
+      String(res.body.error?.message ?? ''),
+      /reserved by a builtin or engine MCP server/,
+      `${serverName}: ${JSON.stringify(res.body)}`,
+    );
+  }
+
+  const pluginsList = await client.invoke<Array<{ id: string; available?: boolean }>>(
+    'maker:plugins:list',
+    [null, true, { botId: 'audit-bot', agentKind: 'claude-code' }],
+  );
+  assert.equal(pluginsList.status, 200, JSON.stringify(pluginsList.body));
+  assert.equal(pluginsList.body.ok, true, JSON.stringify(pluginsList.body));
+  const wechatEntry = pluginsList.body.result?.find((entry) => entry.id === 'wechat');
+  assert.ok(wechatEntry, JSON.stringify(pluginsList.body.result));
+  assert.equal(wechatEntry.available, true, JSON.stringify(wechatEntry));
+
+  const { port } = JSON.parse(await waitForFile(probeFile)) as { port: number };
+  const probeRes = await fetch(`http://127.0.0.1:${port}/run`, { method: 'POST' });
+  const probe = (await probeRes.json()) as {
+    ok: boolean;
+    providerNames: string[];
+    wechat: { tools: string[]; sendOk: { isError: boolean }; guestDenied: { isError: boolean }; sent: Array<{ peerId: string; text: string }> };
+    discord: { tools: string[]; listInnerOk: boolean; sendOk: { isError: boolean }; editDenied: { isError: boolean; body: { errorCode?: string } }; postsCount: number };
+    telegram: { enabledForTelegram: boolean; enabledForDesktop: boolean; tools: string[]; chatOk: { isError: boolean }; sendOk: { isError: boolean }; pinDenied: { isError: boolean; body: { errorCode?: string } }; calls: Array<{ method: string }> };
+  };
+  assert.equal(probe.ok, true, JSON.stringify(probe));
+  assert.ok(probe.providerNames.includes('cindy_wechat'));
+  assert.ok(probe.providerNames.includes('cindy_discord'));
+  assert.ok(probe.providerNames.includes('cindy_telegram_bot'));
+
+  assert.deepEqual(probe.wechat.tools, ['call_tool', 'list_tools']);
+  assert.equal(probe.wechat.sendOk.isError, false, JSON.stringify(probe.wechat.sendOk));
+  assert.equal(probe.wechat.guestDenied.isError, true, JSON.stringify(probe.wechat.guestDenied));
+  assert.deepEqual(probe.wechat.sent, [{ peerId: 'wx-owner-peer', text: 'real-host-wx-ok' }]);
+
+  assert.deepEqual(probe.discord.tools, ['call_tool', 'list_tools', 'status']);
+  assert.equal(probe.discord.listInnerOk, true, JSON.stringify(probe.discord));
+  assert.equal(probe.discord.sendOk.isError, false, JSON.stringify(probe.discord.sendOk));
+  assert.equal(probe.discord.editDenied.isError, true);
+  assert.equal(probe.discord.editDenied.body.errorCode, 'DISCORD_OWNER_REQUIRED');
+  assert.equal(probe.discord.postsCount, 1);
+
+  assert.equal(probe.telegram.enabledForTelegram, true);
+  assert.equal(probe.telegram.enabledForDesktop, false);
+  assert.deepEqual(probe.telegram.tools, [
+    'call_api', 'delete_message', 'download_file', 'get_chat',
+    'pin_message', 'send_media', 'send_poll', 'send_text', 'set_reaction',
+  ]);
+  assert.equal(probe.telegram.chatOk.isError, false, JSON.stringify(probe.telegram.chatOk));
+  assert.equal(probe.telegram.sendOk.isError, false, JSON.stringify(probe.telegram.sendOk));
+  assert.equal(probe.telegram.pinDenied.isError, true);
+  assert.equal(probe.telegram.pinDenied.body.errorCode, 'PERMISSION_DENIED');
+  assert.deepEqual(probe.telegram.calls.map((c) => c.method), ['getChat', 'sendMessage']);
+
+  await client.close();
+  await requestHostStop(profileDir);
+  const [exitCode] = await exited;
+  assert.equal(exitCode, 0, stderr);
+});

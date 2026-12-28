@@ -1,4 +1,5 @@
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
+import { createHostImChannelMcpProviders, type HostImChannelMcpPorts } from '../assembly/im-channel-mcps.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -95,6 +96,7 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  imChannels?: Omit<HostImChannelMcpPorts, 'current' | 'profileHold' | 'getSession'>;
   t(key: string): string;
 }
 
@@ -431,9 +433,20 @@ export function createHostToolService(options: Options) {
     },
   });
 
+  const imChannelMcps = options.imChannels
+    ? createHostImChannelMcpProviders({
+        ...options.imChannels,
+        current,
+        profileHold: () => options.profileHold?.() ?? null,
+        getSession: options.getSession,
+      })
+    : null;
+  if (imChannelMcps) providers.push(...imChannelMcps.providers);
+
   services.replace(providers);
   return {
     providers, terminal, services,
+    imChannelCaller: imChannelMcps?.caller ?? null,
     catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
     hasScheduler: Boolean(options.scheduler),
     hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,

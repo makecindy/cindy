@@ -28,6 +28,7 @@ export interface WireTelegramOrchestratorOptions {
   registerSessionAuth?(config: ImOrchestratorConfig): void;
   ambientReplyJudge?: TelegramAdapterOptions['ambientReplyJudge'];
   supportsChannelTools?: TelegramAdapterOptions['supportsChannelTools'];
+  historyMediaToolsAvailable?: TelegramAdapterOptions['historyMediaToolsAvailable'];
   describeSelfForAmbientJudge?: TelegramAdapterOptions['describeSelfForAmbientJudge'];
 }
 
@@ -46,6 +47,7 @@ export function wireTelegramOrchestrator(
         : {}),
       ambientReplyJudge: options.ambientReplyJudge,
       supportsChannelTools: options.supportsChannelTools,
+      historyMediaToolsAvailable: options.historyMediaToolsAvailable,
     }),
     {
       ...(options.instanceKey ? { instanceKey: options.instanceKey } : {}),

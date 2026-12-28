@@ -163,7 +163,8 @@ function nativeMessageIdOf(value: string): string | null {
 
 function safeFileName(name: string): string {
   // eslint-disable-next-line no-control-regex
-  return path.basename(name).replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, 180);
+  const cleaned = path.basename(name).replace(/[\u0000-\u001f\u007f/\\]/g, '_').trim().slice(0, 180);
+  return cleaned === '.' || cleaned === '..' ? '' : cleaned;
 }
 
 function isChatMemberPresent(status: TgChatMemberUpdated['new_chat_member']['status']): boolean {
@@ -294,11 +295,47 @@ export interface TelegramOutboundMedia {
   kind: TelegramOutboundMediaKind;
   assertCurrent?: () => void;
   absPath?: string;
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
   url?: string;
   fileId?: string;
   caption?: string;
   replyToMessageId?: string;
   disableNotification?: boolean;
+}
+
+async function readVerifiedLocalMediaBytes(
+  absPath: string,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
+): Promise<Buffer<ArrayBuffer>> {
+  const target = expectedFileIdentity ? expectedFileIdentity.realPath : await fs.promises.realpath(absPath);
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  const handle = await fs.promises.open(target, flags);
+  try {
+    const stat = await handle.stat({ bigint: true });
+    if (!stat.isFile()) throw new Error('FILE_ACCESS_DENIED');
+    if (expectedFileIdentity) {
+      if (
+        stat.dev !== expectedFileIdentity.dev
+        || stat.ino !== expectedFileIdentity.ino
+        || (await fs.promises.realpath(target)) !== expectedFileIdentity.realPath
+      ) {
+        throw new Error('FILE_ACCESS_DENIED');
+      }
+    }
+    const size = Number(stat.size);
+    if (!Number.isSafeInteger(size) || size === 0) throw new Error('EMPTY');
+    if (size > MAX_OUTBOUND_FILE_BYTES) throw new Error('TOO_LARGE');
+    const bytes = Buffer.alloc(size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error('FILE_READ_FAILED');
+      offset += bytesRead;
+    }
+    return bytes;
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 async function uploadLocalMedia(
@@ -308,8 +345,9 @@ async function uploadLocalMedia(
   name: string,
   requestedKind: TelegramOutboundMediaKind | 'auto',
   assertCurrent?: () => void,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<TgMessage> {
-  const bytes = await fs.promises.readFile(absPath);
+  const bytes = await readVerifiedLocalMediaBytes(absPath, expectedFileIdentity);
   if (!bytes.length || bytes.length > MAX_OUTBOUND_FILE_BYTES) throw new Error('INVALID_FILE_SIZE');
   const mime = MEDIA_MIME[path.extname(absPath).toLowerCase()] ?? 'application/octet-stream';
   const kind = requestedKind === 'auto' ? telegramKind(mime, bytes)
@@ -319,7 +357,7 @@ async function uploadLocalMedia(
   const mp4 = kind === 'video' && path.extname(absPath).toLowerCase() === '.mp4';
   const fields = telegramMediaFields(kind, bytes);
   for (const [key, value] of Object.entries(fields)) form.set(key, value);
-  const file = new Blob([bytes], { type: mime });
+  const file = new Blob([new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)], { type: mime });
   form.set(spec.field, file, name);
   assertCurrent?.();
   try {
@@ -1365,14 +1403,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   }
 
   async sendFile(userId: string, absPath: string, displayName?: string): Promise<SendFileResult> {
-    let stat: fs.Stats;
+    let stat: fs.BigIntStats;
     try {
-      stat = fs.statSync(absPath);
+      stat = fs.statSync(absPath, { bigint: true });
     } catch {
       return { ok: false, reason: 'NOT_FOUND' };
     }
-    if (stat.size === 0) return { ok: false, reason: 'EMPTY' };
-    if (stat.size > MAX_OUTBOUND_FILE_BYTES) return { ok: false, reason: 'TOO_LARGE' };
+    if (stat.size === 0n) return { ok: false, reason: 'EMPTY' };
+    if (stat.size > BigInt(MAX_OUTBOUND_FILE_BYTES)) return { ok: false, reason: 'TOO_LARGE' };
     const api = this.api;
     if (!api) return { ok: false, reason: 'SEND_FAIL' };
 
@@ -1428,14 +1466,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       input.absPath ? path.basename(input.absPath) : input.kind;
     let sent: TgMessage;
     if (input.absPath) {
-      let stat: fs.Stats;
+      let stat: fs.BigIntStats;
       try {
-        stat = fs.statSync(input.absPath);
+        stat = fs.statSync(input.absPath, { bigint: true });
       } catch {
         throw new Error('NOT_FOUND');
       }
-      if (stat.size === 0) throw new Error('EMPTY');
-      if (stat.size > MAX_OUTBOUND_FILE_BYTES) throw new Error('TOO_LARGE');
+      if (stat.size === 0n) throw new Error('EMPTY');
+      if (stat.size > BigInt(MAX_OUTBOUND_FILE_BYTES)) throw new Error('TOO_LARGE');
       const form = new FormData();
       form.set('chat_id', target.chat_id);
       if (target.message_thread_id !== undefined) {
@@ -1444,10 +1482,19 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       if (reply.reply_parameters) form.set('reply_parameters', JSON.stringify(reply.reply_parameters));
       if (input.disableNotification) form.set('disable_notification', 'true');
       if (caption && captionAllowed) form.set('caption', caption);
-      sent = await uploadLocalMedia(api, form, input.absPath, path.basename(input.absPath), input.kind, input.assertCurrent);
+      sent = await uploadLocalMedia(
+        api,
+        form,
+        input.absPath,
+        path.basename(input.absPath),
+        input.kind,
+        input.assertCurrent,
+        input.expectedFileIdentity,
+      );
     } else {
       const source = input.url?.trim() || input.fileId?.trim();
       if (!source) throw new Error('NO_SOURCE');
+      input.assertCurrent?.();
       sent = await this.callSend<TgMessage>(spec.method, {
         ...target,
         ...reply,
@@ -1456,6 +1503,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         ...(caption && captionAllowed ? { caption } : {}),
       });
     }
+    input.assertCurrent?.();
     this.recordOwnEcho(userId, caption, sent, [echoName]);
     return { messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)) };
   }
@@ -1464,20 +1512,25 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     fileId: string,
     destDir: string,
     fileName?: string,
+    opts?: { assertCurrent?: () => void },
   ): Promise<{ absPath: string; size: number; fileName: string }> {
     const api = this.requireApi();
+    opts?.assertCurrent?.();
     const file = await api.call<TgFile>(
       'getFile',
       { file_id: fileId },
       AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS),
     );
+    opts?.assertCurrent?.();
     if (!file.file_path) throw new Error('NO_FILE_PATH');
     if (file.file_size !== undefined && file.file_size > MAX_BOT_DOWNLOAD_BYTES) {
       throw new Error('TOO_LARGE');
     }
     const res = await fetchTelegramDownload(api, file.file_path, AbortSignal.timeout(BOT_DOWNLOAD_TIMEOUT_MS));
+    opts?.assertCurrent?.();
     if (!res.ok) throw new Error(`DOWNLOAD_FAILED:${res.status}`);
     const bytes = Buffer.from(await res.arrayBuffer());
+    opts?.assertCurrent?.();
     if (bytes.byteLength > MAX_BOT_DOWNLOAD_BYTES) throw new Error('TOO_LARGE');
     fs.mkdirSync(destDir, { recursive: true });
     const base = safeFileName(fileName || path.basename(file.file_path)) || 'telegram-file';
@@ -1487,6 +1540,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     for (let n = 1; fs.existsSync(candidate); n += 1) {
       candidate = path.join(destDir, `${stem}-${n}${ext}`);
     }
+    opts?.assertCurrent?.();
     fs.writeFileSync(candidate, bytes);
     return { absPath: candidate, size: bytes.byteLength, fileName: path.basename(candidate) };
   }
@@ -3018,7 +3072,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         'media',
         JSON.stringify(absPaths.map((_, i) => ({ type: 'photo', media: `attach://photo${i}` }))),
       );
-      if (absPaths.some(file => fs.statSync(file).size > 10 * 1024 * 1024)) return 'rejected';
+      if (absPaths.some(file => fs.statSync(file, { bigint: true }).size > BigInt(10 * 1024 * 1024))) return 'rejected';
       absPaths.forEach((absPath, i) => {
         form.set(`photo${i}`, new Blob([fs.readFileSync(absPath)]), path.basename(absPath));
       });

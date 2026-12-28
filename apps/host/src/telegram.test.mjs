@@ -728,7 +728,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const telegramGroupReply = () => delivered.find(text => text.includes('Fixture reply for') && text.includes('Telegram group turn'));
   await until(telegramGroupReply, readTestLog);
   assert.match(telegramGroupReply(), /Telegram history proof/);
-  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history|cindy_telegram_bot/);
+  assert.match(telegramGroupReply(), /cindy_telegram_bot/);
+  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history/);
 
   conflict = true;
   await until(async () => (await cli(['list'])).status.kind === 'conflict');
@@ -1059,7 +1060,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     const delivered = platform.terminal.filter(text => text.includes(request));
     assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
     assert.deepEqual(imRoute.slice(0, 2).map(([step]) => step), ['restore', 'apply'], 'an IM message returns the task to its own model before anything else');
-    assert.doesNotMatch(discordInputs[0], /cindy_discord/);
+    assert.match(discordInputs[0], /cindy_discord/);
     const guildRequest = 'Discord allowed channel proof';
     platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{
       id: '555555555555555555', filename: 'fixture-history.png', content_type: 'image/png',
@@ -1070,7 +1071,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
     await until(() => platform.terminal.some(text => text.includes(guildRequest)), readTestLog);
     assert.equal(discordInputs.length, 2);
     assert.match(discordInputs[1], /Discord history proof.*fixture-history\.png/);
-    assert.doesNotMatch(discordInputs[1], /cindy_discord|cindy_group_history|Discord blocked channel/);
+    assert.match(discordInputs[1], /cindy_discord/);
+    assert.doesNotMatch(discordInputs[1], /cindy_group_history|Discord blocked channel/);
     const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
     assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
       platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,

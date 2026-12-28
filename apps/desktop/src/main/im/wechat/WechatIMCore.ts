@@ -9,6 +9,7 @@ import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
 import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -843,7 +844,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     userId: string,
     absPath: string,
     displayName?: string,
-    opts?: NonNullable<Parameters<RichChannelIM['sendFile']>[3]> & { assertCurrent?: () => void },
+    opts?: NonNullable<Parameters<RichChannelIM['sendFile']>[3]> & {
+      assertCurrent?: () => void;
+      expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint };
+    },
   ): Promise<SendFileResult> {
     const epoch = this.#epoch;
     if (!epoch || this.#compatibilityDisabled || epoch.signal.aborted) {
@@ -865,8 +869,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         opts?.assertCurrent?.();
         if (this.#compatibilityDisabled || epoch.signal.aborted) throw new Error('WECHAT_SEND_STALE');
       };
-      const uploaded = await withOutboundWechatFile(absPath, displayName, check, local =>
-        epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
+      const uploaded = await withOutboundWechatFile(
+        absPath,
+        displayName,
+        check,
+        local => epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
+        opts?.expectedFileIdentity,
       );
       uploadedSuccessfully = true;
       epoch.scope?.assertCurrent();
@@ -2582,20 +2590,35 @@ async function withOutboundWechatFile<T>(
   displayName: string | undefined,
   check: () => void,
   upload: (input: Omit<WechatUploadRequest, 'peerId'>) => Promise<T>,
+  expectedFileIdentity?: { realPath: string; dev: bigint; ino: bigint },
 ): Promise<T> {
   if (!path.isAbsolute(absPath)) {
     throw Object.assign(new Error('WeChat outbound path must be absolute.'), {
       code: 'ENOENT',
     });
   }
-  const handle = await fs.open(absPath, 'r');
+  const canonical = expectedFileIdentity ? expectedFileIdentity.realPath : await fs.realpath(absPath);
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await fs.open(canonical, flags);
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
+    const bigStat = await handle.stat({ bigint: true });
+    if (!bigStat.isFile()) {
       throw Object.assign(new Error('WeChat outbound path is not a regular file.'), {
         code: 'ENOENT',
       });
     }
+    if (expectedFileIdentity) {
+      if (
+        bigStat.dev !== expectedFileIdentity.dev
+        || bigStat.ino !== expectedFileIdentity.ino
+        || (await fs.realpath(canonical)) !== expectedFileIdentity.realPath
+      ) {
+        throw Object.assign(new Error('WeChat outbound file identity changed.'), {
+          code: 'EACCES',
+        });
+      }
+    }
+    const stat = { size: Number(bigStat.size), isFile: () => true };
     if (stat.size === 0) {
       throw Object.assign(new Error('WeChat outbound file is empty.'), {
         code: 'WECHAT_FILE_EMPTY',
@@ -2634,9 +2657,9 @@ async function withOutboundWechatFile<T>(
           offset += next.length;
           yield next;
         }
-        const end = await handle.stat();
+        const end = await handle.stat({ bigint: true });
         check();
-        if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+        if (end.size !== bigStat.size || end.mtimeNs !== bigStat.mtimeNs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
       },
     };
     return await upload({ bytes, ...metadata });
