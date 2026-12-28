@@ -406,6 +406,29 @@ describe('messages that mention a Windows network share', () => {
     expect(loaded(container)).toEqual([current]);
   });
 
+  it.each([
+    ['xdt-file:////nas/share/photo&network-key=blue.png', ''],
+    [`xdt-file://local/?path=${encodeURIComponent('//nas/share/photo&network-key=blue.png')}`, `&network-key=${KEY}`],
+    ['https://example.com/?a=1&network-key=blue', ''],
+  ])('keeps %s when it is saved in the sidebar or sent to another device', (src, key) => {
+    install();
+    expect(parseSidebarMediaPreview({ kind: 'image', src: src + key, name: 'a.png' })?.src).toBe(src);
+    const sent = rewriteToRemoteMediaOrigin(src + key, { kind: 'device', deviceId: 'dev-1' });
+    expect(parseRemoteMediaUrl(sent)?.origUrl ?? sent).toBe(src);
+  });
+
+  it.each([
+    [`?network-key=${KEY}&path=a`, '?path=a'],
+    [`?path=a&network-key=${KEY}&v=7#t=5`, '?path=a&v=7#t=5'],
+    [`?path=a&network%2Dkey=${KEY}&video-cover=1&network-key=old`, '?path=a&video-cover=1'],
+  ])('saves and sends xdt-file://local/%s without the key', (query, expected) => {
+    install();
+    const src = `xdt-file://local/${query}`;
+    expect(parseSidebarMediaPreview({ kind: 'image', src, name: 'a.png' })?.src).toBe(`xdt-file://local/${expected}`);
+    const sent = rewriteToRemoteMediaOrigin(src, { kind: 'device', deviceId: 'dev-1' });
+    expect(parseRemoteMediaUrl(sent)?.origUrl).toBe(`xdt-file://local/${expected}`);
+  });
+
   it('restores the poster of a sidebar model with the current key', () => {
     install();
     const poster = `xdt-file://local/?path=${encodeURIComponent('//nas/share/a.png')}`;

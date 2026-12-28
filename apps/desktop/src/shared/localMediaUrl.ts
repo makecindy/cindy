@@ -23,6 +23,11 @@ export function localMediaUrlPaths(url: string): string[] {
   return [...new Set(paths.filter((path): path is string => Boolean(path)))];
 }
 
+export function withoutLocalMediaUrlKey(url: string): string {
+  return url.replace(/^(xdt-(?:file|image|audio|video):\/\/[^?#]*\?)([^#]*)/, (_, address: string, query: string) =>
+    address + query.split('&').filter((part) => !new URLSearchParams(part).has(NETWORK_FILE_KEY_PARAM)).join('&'));
+}
+
 export function localMediaUrlOptions(url: string): string {
   const parsed = parseLocalMediaUrl(url);
   if (!parsed) return '';

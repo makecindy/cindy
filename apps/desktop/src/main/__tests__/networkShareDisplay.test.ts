@@ -186,6 +186,15 @@ describe('Windows network shares while a message is displayed', () => {
     expect(line).toBe('xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa.png:0 Failed to load xdt-file://local/?path=%2F%2Fnas%2Fshare%2Fa.png&v=1 (404)');
   });
 
+  it('keeps file names that contain the parameter name in logged page errors', async () => {
+    const { formatRendererConsoleMessage } = await import('../rendererConsoleMessage');
+    const name = '//nas/share/photo&network-key=blue.png';
+    const url = `xdt-file://local/?path=a&${NETWORK_FILE_KEY_PARAM}=${networkFileKey}`;
+    expect(formatRendererConsoleMessage({
+      sourceId: name, lineNumber: 3, message: `${name} from ${url}&v=1, ${encodeURIComponent(url)}`,
+    })).toBe(`${name}:3 ${name} from xdt-file://local/?path=a&v=1, ${encodeURIComponent('xdt-file://local/?path=a')}`);
+  });
+
   it('hands the key to app windows through their startup arguments', () => {
     expect(readNetworkFileKeyFromArgv(['electron', ...networkFileKeyArguments()])).toBe(networkFileKey);
     expect(readNetworkFileKeyFromArgv(['electron'])).toBe('');

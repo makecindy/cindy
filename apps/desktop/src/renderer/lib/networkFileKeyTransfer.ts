@@ -1,16 +1,17 @@
 import { withoutNetworkFileKey } from '../../shared/networkPath';
 
 const TRANSFER_FORMATS = ['text/html', 'text/uri-list', 'text/plain'];
+const withoutIssuedKey = (text: string) => withoutNetworkFileKey(text, window.electronAPI?.networkFileKey);
 
 function copyNativeSelection(event: ClipboardEvent, data: DataTransfer): void {
   const selection = document.getSelection();
   if (!selection || selection.rangeCount === 0) return;
   const holder = document.createElement('div');
   holder.append(selection.getRangeAt(0).cloneContents());
-  const html = withoutNetworkFileKey(holder.innerHTML);
+  const html = withoutIssuedKey(holder.innerHTML);
   if (html === holder.innerHTML) return;
   data.setData('text/html', html);
-  data.setData('text/plain', selection.toString());
+  data.setData('text/plain', withoutIssuedKey(selection.toString()));
   event.preventDefault();
 }
 
@@ -23,7 +24,7 @@ function filterTransfer(event: ClipboardEvent | DragEvent): void {
   }
   for (const format of TRANSFER_FORMATS) {
     const value = data.getData(format);
-    const filtered = withoutNetworkFileKey(value);
+    const filtered = withoutIssuedKey(value);
     if (filtered !== value) data.setData(format, filtered);
   }
 }
