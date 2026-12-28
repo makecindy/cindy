@@ -92,6 +92,9 @@ it('retains manual delivery provenance across silent turns and uses the authorit
     sqlite.exec(`
       INSERT INTO sessions (id,status,source,user_send_at,last_activity_at,last_turn_inbox_policy,updated_at,created_at) VALUES
         ('manual-then-silent','active','scheduler',1000,2000,'silent',4000,100),
+        ('manual-then-silent-reopened','active','scheduler',1000,2000,NULL,4000,100),
+        ('manual-then-silent-input','active','scheduler',1000,2000,NULL,4000,100),
+        ('manual-null-meta','active','scheduler',1000,2000,NULL,4000,100),
         ('auto-then-silent','active','scheduler',2000,2000,'silent',4000,100),
         ('manual-then-loud','active','scheduler',4000,4000,NULL,4000,100);
     `);
@@ -101,6 +104,12 @@ it('retains manual delivery provenance across silent turns and uses the authorit
       insert.run(`t${i}`, `t${i}`, 'manual-then-silent', 'tool_use', '{}', null, 2001 + i);
     }
     insert.run('s1', 's1', 'manual-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('r1', 'r1', 'manual-then-silent-reopened', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('r2', 'r2', 'manual-then-silent-reopened', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+    insert.run('si1', 'si1', 'manual-then-silent-input', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    insert.run('si2', 'si2', 'manual-then-silent-input', 'user', 'quiet dispatch', JSON.stringify({ origin: { kind: 'session' }, silentInput: true }), 3000);
+    insert.run('mn1', 'mn1', 'manual-null-meta', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
+    insert.run('mn2', 'mn2', 'manual-null-meta', 'user', 'manual follow up', null, 3000);
     insert.run('a1', 'a1', 'auto-then-silent', 'user', 'scheduled check', JSON.stringify({ origin: { kind: 'scheduler' } }), 1000);
     insert.run('a2', 'a2', 'auto-then-silent', 'user', 'silent check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
     insert.run('l1', 'l1', 'manual-then-loud', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
@@ -126,6 +135,9 @@ it('retains manual delivery provenance across silent turns and uses the authorit
       return [projected.id, projected.lastUserMessageOrigin];
     }));
     expect(origins.get('manual-then-silent')).toBe('desktop');
+    expect(origins.get('manual-then-silent-reopened')).toBe('desktop');
+    expect(origins.get('manual-then-silent-input')).toBe('desktop');
+    expect(origins.get('manual-null-meta')).toBe('');
     expect(origins.get('auto-then-silent')).toBe('scheduler');
     expect(origins.get('manual-then-loud')).toBe('scheduler');
     const originQuery = captured.find(entry => entry.sql.includes('last_user_message_origin'));

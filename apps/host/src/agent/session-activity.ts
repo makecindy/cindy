@@ -7,7 +7,7 @@ const log = createLogger('localDb/sessions');
 
 export function createHostSessionActivity(deps: {
   getOwner: () => CurrentDbClientSnapshot | null;
-  publish: (event: { type: 'session_changed'; sessionId: string; patch: Record<string, string> }) => void;
+  publish: (event: { type: 'session_changed'; sessionId: string; patch: Record<string, string | null> }) => void;
 }): (sessionId: string, atMs?: number, skipActiveGoal?: boolean) => Promise<void> {
   return async (id, atMs = Date.now(), skipActiveGoal = false) => {
     if (isEndedWriteSuppressed()) return;
@@ -19,6 +19,7 @@ export function createHostSessionActivity(deps: {
         deps.publish({ type: 'session_changed', sessionId: id, patch: {
           lastActivityAt: new Date(updated[0].lastActivityAt).toISOString(),
           updatedAt: new Date(updated[0].updatedAt).toISOString(),
+          ...(updated[0].source === 'scheduler' ? { lastUserMessageOrigin: updated[0].lastUserMessageOrigin ?? null } : {}),
         } });
       }
     } catch (error) {

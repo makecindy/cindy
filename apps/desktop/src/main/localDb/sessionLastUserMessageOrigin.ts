@@ -17,12 +17,21 @@ export const lastUserMessageOriginSql = sql<string | null>`(
     AND tail.role = 'user'
     AND tail.rewind_at IS NULL
     AND substr(COALESCE(tail.client_id, ''), 1, ${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX.length}) <> ${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}
-    AND tail.created_at <= CASE
-      WHEN ${OUTER_LAST_TURN_INBOX_POLICY_SQL} = 'silent'
-        AND ${OUTER_LAST_ACTIVITY_AT_SQL} IS NOT NULL
-        THEN ${OUTER_LAST_ACTIVITY_AT_SQL}
-      ELSE 9223372036854775807
-    END
+    AND CASE
+      WHEN ${OUTER_LAST_ACTIVITY_AT_SQL} IS NOT NULL
+        AND tail.created_at > ${OUTER_LAST_ACTIVITY_AT_SQL}
+        AND json_valid(tail.agent_meta) = 1
+        AND (
+          json_extract(tail.agent_meta, '$.origin.kind') IS 'scheduler'
+          OR COALESCE(json_extract(tail.agent_meta, '$.silentInput'), 0) = 1
+          OR (
+            ${OUTER_LAST_TURN_INBOX_POLICY_SQL} IS 'silent'
+            AND COALESCE(json_extract(tail.agent_meta, '$.origin.kind'), '') IN ('goal', 'orca', 'session')
+          )
+        )
+      THEN 0
+      ELSE 1
+    END = 1
     AND CASE WHEN json_valid(tail.agent_meta)
       THEN COALESCE(json_extract(tail.agent_meta, '$.autoResume'), 0)
       ELSE 0

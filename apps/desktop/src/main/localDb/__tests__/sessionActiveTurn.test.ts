@@ -650,8 +650,17 @@ describe('sessionActiveTurn', () => {
     expect(taskInboxSection({ ...taskState, inboxHandledAt: new Date(2500).toISOString() }, { running: false, waiting: false, teammate: isTeammateInboxTask(session) }, 4000)).toBeNull();
 
     await recordSessionTurnInboxPolicy('s-teammate', null);
-    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'scheduler' });
-    expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: 'scheduler' })).toBe(true);
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'desktop' });
+    expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: 'desktop' })).toBe(false);
+
+    const { writeSessionListActivity } = await import('../sessionActivityWrite.js');
+    const delivered = await writeSessionListActivity(client, 's-teammate', 4000, false);
+    expect(delivered).toEqual([expect.objectContaining({
+      lastActivityAt: 4000,
+      source: 'scheduler',
+      lastUserMessageOrigin: 'scheduler',
+    })]);
+    expect(isTeammateInboxTask({ ...session, lastUserMessageOrigin: delivered[0]!.lastUserMessageOrigin })).toBe(true);
   });
 
   it('restores lastTurnInboxPolicy and manual provenance when a pending scheduled turn rolls back before dispatch', async () => {
@@ -687,7 +696,7 @@ describe('sessionActiveTurn', () => {
     setOnSessionTurnEndedPersisted((_sid, patch) => patches.push(patch));
 
     await clearSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-next');
-    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'scheduler' });
+    expect(patches.at(-1)).toEqual({ lastTurnInboxPolicy: null, lastUserMessageOrigin: 'desktop' });
 
     const restored = await rollbackSessionTurnInboxPolicyForPendingTurn('s-rollback', 'sched-next');
     expect(restored).toBe(true);

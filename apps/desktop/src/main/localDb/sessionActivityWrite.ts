@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm';
 
 import type { DbClient } from './client/DbClient';
 import { sessions } from './schema';
+import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
 export async function writeSessionListActivity(
   dbClient: DbClient,
@@ -22,5 +23,10 @@ export async function writeSessionListActivity(
         ? sql`NOT EXISTS (SELECT 1 FROM session_goals WHERE session_id = ${id} AND status = 'active')`
         : undefined,
     ))
-    .returning({ lastActivityAt: sessions.lastActivityAt, updatedAt: sessions.updatedAt });
+    .returning({
+      lastActivityAt: sessions.lastActivityAt,
+      updatedAt: sessions.updatedAt,
+      source: sessions.source,
+      lastUserMessageOrigin: lastUserMessageOriginSql,
+    });
 }

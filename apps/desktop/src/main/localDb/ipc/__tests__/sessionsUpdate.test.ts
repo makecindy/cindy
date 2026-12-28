@@ -2085,6 +2085,58 @@ describe('local-db:sessions:update handler wiring', () => {
     }));
   });
 
+  it('preserves manual scheduler provenance across reopen and unarchive and updates it on visible scheduled delivery', async () => {
+    const { isTeammateInboxTask, taskInboxSection } = await import('@cindy/maker-shared/live-task-priority');
+    const teammateDir = '/Users/me/Library/Application Support/Cindy/owners/o1/bots/bot_mia/workspace';
+    h.sqlite!.prepare(
+      `UPDATE sessions
+       SET source = 'scheduler', working_dir = ?, user_send_at = 1000, last_activity_at = 2000,
+           inbox_handled_at = 2500, last_turn_inbox_policy = 'silent'
+       WHERE id = 'codex-local'`,
+    ).run(teammateDir);
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('manual-follow-up', 'manual-follow-up', 'codex-local', 'user', 'continue', JSON.stringify({ origin: { kind: 'desktop' } }), 1000);
+    h.sqlite!.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run('silent-sched', 'silent-sched', 'codex-local', 'user', 'check', JSON.stringify({ origin: { kind: 'scheduler' } }), 3000);
+
+    const reopened = await invokeUpdate('codex-local', { inboxHandled: { reopen: new Date(2500).toISOString() } }) as {
+      status: string;
+      userSendAt: string | null;
+      lastActivityAt: string | null;
+      inboxHandledAt: string | null;
+      lastTurnInboxPolicy: 'silent' | 'notify' | null;
+      lastUserMessageOrigin?: string | null;
+      source: string;
+      workingDir: string;
+    };
+    expect(reopened.lastTurnInboxPolicy).toBeNull();
+    expect(reopened.inboxHandledAt).toBeNull();
+    expect(reopened.lastUserMessageOrigin).toBe('desktop');
+    expect(isTeammateInboxTask(reopened)).toBe(false);
+    expect(taskInboxSection(reopened, { running: false, waiting: false, teammate: isTeammateInboxTask(reopened) }, 4000)).toBe('inbox');
+
+    await invokeUpdate('codex-local', { status: 'archived' });
+    h.sqlite!.prepare("UPDATE sessions SET last_turn_inbox_policy = 'silent' WHERE id = 'codex-local'").run();
+    const unarchived = await invokeUpdate('codex-local', { status: 'active' }) as typeof reopened;
+    expect(unarchived.status).toBe('active');
+    expect(unarchived.lastTurnInboxPolicy).toBeNull();
+    expect(unarchived.lastUserMessageOrigin).toBe('desktop');
+    expect(isTeammateInboxTask(unarchived)).toBe(false);
+    expect(taskInboxSection(unarchived, { running: false, waiting: false, teammate: isTeammateInboxTask(unarchived) }, 4000)).toBe('inbox');
+
+    h.tapWindowBroadcast.mockClear();
+    await touchSessionActivityInDb('codex-local', 4000);
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', expect.objectContaining({
+      sessionId: 'codex-local',
+      patch: expect.objectContaining({
+        lastActivityAt: new Date(4000).toISOString(),
+        lastUserMessageOrigin: 'scheduler',
+      }),
+    }));
+  });
+
   it('retains only the selected project on send and clears membership on an explicit move', async () => {
     h.sqlite!.prepare("UPDATE sessions SET workspace_kind = 'project', project_dir = '/product', working_dir = '/tmp/checkout' WHERE id = ?")
       .run('codex-local');

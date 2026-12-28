@@ -829,6 +829,7 @@ export async function touchSessionActivityInDb(
       broadcastSessionPatched(id, {
         lastActivityAt: new Date(updated[0].lastActivityAt).toISOString(),
         updatedAt: new Date(updated[0].updatedAt).toISOString(),
+        ...(updated[0].source === 'scheduler' ? { lastUserMessageOrigin: updated[0].lastUserMessageOrigin ?? null } : {}),
       }, ownerScope);
     }
   } catch (error) {
