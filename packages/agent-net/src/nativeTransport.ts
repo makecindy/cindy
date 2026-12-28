@@ -1159,6 +1159,7 @@ class NativeChannel implements PeerChannel {
   private dataNeedsPrefix = false;
   private guardedDataNeedsPrefix = true;
   private reportedPath = '';
+  private directRouteStartedAt: number | null = null;
   private webrtcDeviceId: string | null = null;
   private webrtcPort: AgentNetRtcPeerPort | null = null;
   private lastUnderlyingDirectUdp = false;
@@ -1224,6 +1225,7 @@ class NativeChannel implements PeerChannel {
         if (!this.events.closed && !this.disposed) {
           const current = this.path();
           const rtcRoute = this.owner.webrtcOverlay?.webrtcRoute(deviceId) ?? null;
+          this.observeDirectRoute(rtcRoute);
           const tag = rtcRoute
             ? `webrtc:${rtcRoute}`
             : this.state?.path
@@ -1244,6 +1246,13 @@ class NativeChannel implements PeerChannel {
   }
   private sendSupplement(): void {
     this.exchange.supplement(line => { this.control.push(utf8(line)); this.owner.wake(); });
+  }
+  private observeDirectRoute(route: 'direct' | 'turn' | null): void {
+    if (route === 'direct') {
+      if (this.directRouteStartedAt === null) this.directRouteStartedAt = now();
+    } else {
+      this.directRouteStartedAt = null;
+    }
   }
   announceCandidates(): void {
     if (this.events.closed) return;
@@ -1734,6 +1743,7 @@ class NativeChannel implements PeerChannel {
       }
       this.router?.observePath(isLink ? 'relay' : 'direct');
       const rtcRoute = isLink && this.webrtcDeviceId ? (this.owner.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null) : null;
+      this.observeDirectRoute(rtcRoute);
       const tag = rtcRoute ? `webrtc:${rtcRoute}` : 'link' in state.path ? 'relay' : `${state.path.address}:${state.path.port}`;
       if (tag !== this.reportedPath) {
         this.reportedPath = tag;
@@ -1749,6 +1759,8 @@ class NativeChannel implements PeerChannel {
       typeof state.sendStalledMs === 'number'
       && Number.isFinite(state.sendStalledMs)
       && state.sendStalledMs >= WEBRTC_DIRECT_STREAM_STALL_MS
+      && this.directRouteStartedAt !== null
+      && now() - this.directRouteStartedAt >= WEBRTC_DIRECT_STREAM_STALL_MS
       && !this.events.closed
       && !this.lastUnderlyingDirectUdp
       && this.webrtcDeviceId

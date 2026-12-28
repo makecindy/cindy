@@ -7247,11 +7247,10 @@ it('keeps PathRouter probing native UDP while webrtc(direct) is active and trigg
     route = 'direct';
     rtcEventsRef.current?.routeChanged?.('direct', { pairType: 'srflx-srflx' });
     buffered = [[1, 4096, 0, 2_500]];
-    sendStalledMs = 0;
+    sendStalledMs = 5_000;
     await vi.advanceTimersByTimeAsync(200);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(true);
-    sendStalledMs = 2_500;
-    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(2_500);
     expect(transport.webrtcOverlay?.isActive(remote.deviceId)).toBe(false);
 
     buffered = [];
