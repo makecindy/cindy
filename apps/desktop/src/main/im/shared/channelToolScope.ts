@@ -50,6 +50,7 @@ export type FeishuToolTransport = Pick<
 
 export interface FeishuToolScope {
   respondent?: string;
+  memberFullAccess?: { current(): boolean; watch(revoke: () => void): () => void };
   channel: 'feishu';
   im: FeishuToolTransport;
   botId: string;
@@ -169,7 +170,11 @@ export function readChannelToolScope(args: {
   if (!args.sessionId || !args.sessionInstanceId) return null;
   const active = activeBySession.get(args.sessionId);
   if (!active || active.sessionInstanceId !== args.sessionInstanceId) return null;
-  return active.scope;
+  const scope = active.scope;
+  if (scope.channel === 'feishu' && scope.memberFullAccess && !scope.memberFullAccess.current()) {
+    throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
+  }
+  return scope;
 }
 
 export function resetChannelToolScopeForTests(): void {

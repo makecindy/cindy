@@ -55,6 +55,7 @@ export interface ImChatSettingsView {
   members: boolean;
   membersPaused: boolean;
   memberLimit?: ImChatMemberLimit;
+  memberFullAccess?: { enabled: boolean; binding: string };
   receiveTopicVideos?: boolean;
 }
 
@@ -80,6 +81,7 @@ export interface ImChatSettingsPatch {
   permissionMode?: ImDefaultPermissionMode | null;
   members?: boolean;
   memberLimit?: ImChatMemberLimit;
+  memberFullAccess?: { enabled: boolean; binding: string };
   receiveTopicVideos?: boolean;
 }
 
@@ -191,6 +193,14 @@ export function parseImChatSettingsPatch(value: unknown): ImChatSettingsPatch {
   if ('receiveTopicVideos' in raw) {
     if (typeof raw.receiveTopicVideos !== 'boolean') throw new Error('IM_CHAT_SETTINGS_INVALID');
     patch.receiveTopicVideos = raw.receiveTopicVideos;
+  }
+  if ('memberFullAccess' in raw) {
+    const choice = raw.memberFullAccess;
+    if (Object.keys(raw).length !== 1 || !choice || typeof choice !== 'object' || Array.isArray(choice)
+      || !('enabled' in choice) || typeof choice.enabled !== 'boolean'
+      || !('binding' in choice) || typeof choice.binding !== 'string' || !/^[a-f0-9]{64}$/.test(choice.binding)
+      || Object.keys(choice).length !== 2) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    patch.memberFullAccess = { enabled: choice.enabled, binding: choice.binding };
   }
   if ('memberLimit' in raw) {
     if (!isImChatMemberLimit(raw.memberLimit)) throw new Error('IM_CHAT_SETTINGS_INVALID');

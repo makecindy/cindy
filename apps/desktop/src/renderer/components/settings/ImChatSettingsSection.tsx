@@ -340,11 +340,12 @@ function statusOf(t: (key: string, vars?: Record<string, unknown>) => string, ch
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
     chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
-    chat.members ? t(chat.membersPaused ? `${K}.members.pausedChip` : `${K}.members.chip`) : null,
+    chat.memberFullAccess?.enabled ? t(`${K}.memberAccess.label`) : null,
+    chat.members && (!chat.memberFullAccess?.enabled || chat.membersPaused) ? t(chat.membersPaused ? `${K}.members.pausedChip` : `${K}.members.chip`) : null,
   ].filter((part): part is string => Boolean(part));
   return {
     text: parts.length > 0 ? parts.join(' · ') : t(`${K}.project.follow`),
-    warning: chat.membersPaused || (chat.project !== null && !chat.project.available),
+    warning: chat.memberFullAccess?.enabled || chat.membersPaused || (chat.project !== null && !chat.project.available),
   };
 }
 
@@ -588,7 +589,7 @@ function ChatEditor({
     if (value === 'bypassPermissions') {
       const confirmed = await confirm({
         title: t(`${K}.fullAccessConfirm.title`, { name }),
-        description: t(chat.kind === 'dm' ? `${K}.fullAccessConfirm.dmDescription` : `${K}.fullAccessConfirm.description`),
+        description: t(chat.kind === 'dm' ? `${K}.fullAccessConfirm.dmDescription` : channel === 'feishu' ? `${K}.memberAccess.defaultHint` : `${K}.fullAccessConfirm.description`),
         confirmText: t(`${K}.fullAccessConfirm.confirm`),
         cancelText: t(`${K}.fullAccessConfirm.cancel`),
         confirmVariant: 'destructive',
@@ -748,6 +749,19 @@ function ChatMembersField({
       ? t(`${K}.members.limit.unlimited`)
       : t(value === IM_CHAT_MEMBER_BREAKER_LIMIT ? `${K}.members.limit.default` : `${K}.members.limit.times`, { limit: value }),
   }));
+  const access = !permissionOnly && channel === 'feishu' && chat.kind === 'group' && chat.members
+    ? chat.memberFullAccess : undefined;
+  const changeAccess = async (enabled: boolean) => {
+    if (!access || enabled === access.enabled) return;
+    if (enabled && !(await confirm({
+      title: t(`${K}.memberAccess.title`, { name }),
+      description: t(`${K}.memberAccess.risk`),
+      confirmText: t(`${K}.memberAccess.confirm`),
+      cancelText: t(`${K}.fullAccessConfirm.cancel`),
+      confirmVariant: 'destructive',
+    }))) return;
+    await onSave({ memberFullAccess: { binding: access.binding, enabled } });
+  };
   const changeLimit = async (value: string) => {
     const next = Number(value);
     if (!isImChatMemberLimit(next) || next === limit) return;
@@ -767,12 +781,26 @@ function ChatMembersField({
           onChange={(event) => void onSave({ members: event.currentTarget.checked })} />
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.members.label`)}</span>
-          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(permissionOnly ? `${K}.companion.membersHint` : `${K}.members.hint`)}</span>
+          {!access?.enabled && (
+            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {t(permissionOnly ? `${K}.companion.membersHint` : channel === 'feishu' ? `${K}.memberAccess.defaultHint` : `${K}.members.hint`)}
+            </span>
+          )}
           {(!permissionOnly || chat.members) && (
             <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(unlimited ? `${K}.members.guardUnlimited` : `${K}.members.guard`, vars)}</span>
           )}
         </span>
       </label>
+      {access && (
+        <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5 pl-6">
+          <Checkbox data-setting-id={setting.id} className="mt-0.5" checked={access.enabled} disabled={disabled}
+            onChange={(event) => void changeAccess(event.currentTarget.checked)} />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.memberAccess.label`)}</span>
+            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.memberAccess.risk`)}</span>
+          </span>
+        </label>
+      )}
       {chat.members && (
         <div className="col-span-full max-w-[280px] pl-6">
           <Field label={t(`${K}.members.limit.label`)}>

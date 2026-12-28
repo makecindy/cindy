@@ -1123,6 +1123,29 @@ test('Host lists, saves and reads back chat settings on all five channels and re
   assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
 });
 
+test('only the current Feishu settings contract can opt in an existing full-access group', async context => {
+  const f = await createFixture(context);
+  context.after(registerHostImChatSource('feishu', {
+    ...chatSource('feishu'), memberAccessBinding: () => 'test-binding',
+  }, () => {}));
+  const update = (patch: object, version = ':v3') => f.primaryDoc.call(
+    'maker:im-chat-settings:set' + version, ['feishu', CHATS.feishu, patch, null]);
+  const initial = await update({ members: true, permissionMode: 'bypassPermissions' });
+  assert.equal(initial.status, 200);
+  const { memberFullAccess } = initial.body.result as { memberFullAccess: { enabled: boolean; binding: string } };
+  assert.equal(memberFullAccess.enabled, false);
+  const grant = { memberFullAccess: { ...memberFullAccess, enabled: true } };
+  for (const old of ['', ':v2']) {
+    assert.equal((await update(grant, old)).body.error?.code, 'INVALID_PARAMS');
+    assert.equal('memberFullAccess' in ((await update({ memberLimit: 30 }, old)).body.result as object), false);
+  }
+  assert.equal((await update(grant)).status, 200);
+  const resumed = await f.primaryDoc.call('maker:im-chat-settings:resume-members:v3', ['feishu', CHATS.feishu, null]);
+  assert.equal((resumed.body.result as typeof initial.body.result & { memberFullAccess: typeof memberFullAccess }).memberFullAccess.enabled, true);
+  const lower = await update({ permissionMode: 'ask' });
+  assert.equal('memberFullAccess' in (lower.body.result as object), false);
+});
+
 test('Feishu quoted video setting round-trips over Host without changing guest access', async context => {
   const f = await createFixture(context);
   context.after(registerHostImChatSource('feishu', chatSource('feishu'), () => {}));

@@ -9445,6 +9445,13 @@
         "searchPlaceholderChannels": "Search by channel name",
         "emptyLocal": "No groups recorded yet. @mention the bot once in a group and it will show up here.",
         "emptyChannels": "No channels are open yet. Turn on the channels the bot works in under Server channels first.",
+        "memberAccess": {
+          "label": "Extend full access to group members",
+          "defaultHint": "By default, only your requests use full access. Other members are limited to automatic review unless you explicitly grant full access.",
+          "title": "Grant full access to everyone in “{{name}}”?",
+          "risk": "In full-access sessions in this group and its topics, all current and future members who can ask questions can run local commands, read, change or delete files, use plugins and send data without your approval. Enable only if you trust everyone. Turning this off cannot undo past actions.",
+          "confirm": "Grant to everyone"
+        },
         "topicVideos": {
           "label": "Receive videos quoted in threads",
           "hint": "Reply to a video and @mention the bot in a thread in this group to prioritize that video as an attachment (up to 30 MB). A video alone won’t start a session."

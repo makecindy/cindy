@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { memberGroupBinding } from '../feishu/memberAccessCore.js';
 import {
   IM_CHAT_DM_KEY,
   IM_CHAT_MEMBER_BREAKER_LIMIT,
@@ -78,6 +80,22 @@ async function projectConfigs(
   return new Map(entries);
 }
 
+function memberAccessView(
+  channel: ImChatSettingsChannel, chatId: string, settings: StoredImChatSettings | null,
+  readBinding = () => imChatSource(channel)?.memberAccessBinding?.(),
+) {
+  if (channel !== 'feishu' || !/^oc_[\w-]+$/.test(chatId) ||
+      settings?.permissionMode !== 'bypassPermissions' || !settings.members) return;
+  const binding = readBinding();
+  const grant = settings.memberFullAccessGrant;
+  if (!binding) return grant ? { enabled: true, binding: memberGroupBinding(grant, chatId) } : undefined;
+  const group = memberGroupBinding(binding, chatId);
+  return {
+    enabled: grant?.split('.')[0] === group,
+    binding: memberGroupBinding(group, grant ?? ''),
+  };
+}
+
 function viewOf(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -85,6 +103,7 @@ function viewOf(
   stored: StoredImChatSettings | null,
   projects: ProjectOption[],
   configs: ReadonlyMap<string, ProjectConfig>,
+  readBinding?: () => string | null | undefined,
 ): ImChatSettingsView {
   let project: ImChatSettingsView['project'] = null;
   if (stored?.projectDir) {
@@ -102,6 +121,8 @@ function viewOf(
   const companionBotId = dm ? botId : imCompanionChatSettingsBotId(channel, botId);
   const memberBotId = imChatMemberSettingsBotId(channel, botId);
   const members = !dm && (imChatSource(channel)?.members?.get(chat.chatId) ?? imChatMembersAllowed(channel, memberBotId, chat.chatId));
+  const memberFullAccess = memberBotId === botId && companionBotId === botId && members
+    ? memberAccessView(channel, chat.chatId, stored, readBinding) : undefined;
   const memberSettings = memberBotId === botId ? stored : readImChatSettings(channel, memberBotId, chat.chatId);
   return {
     chatId: chat.chatId,
@@ -112,6 +133,7 @@ function viewOf(
     route: stored?.route ?? null,
     permissionMode: (companionBotId === botId ? stored : readImChatSettings(channel, companionBotId, chat.chatId))?.permissionMode ?? null,
     members,
+    ...(memberFullAccess ? { memberFullAccess } : {}),
     ...(channel === 'feishu' && !dm && companionBotId === botId ? { receiveTopicVideos: stored?.receiveTopicVideos === true } : {}),
     membersPaused: members && memberSettings?.membersPaused === true,
     memberLimit: memberSettings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT,
@@ -178,6 +200,8 @@ export async function listImChatSettingsForUi(
     ...(channelDir ? [channelDir] : []),
   ]);
   const configs = options.summary ? new Map<string, ProjectConfig>() : await projectConfigs(projects, boundDirs);
+  let binding: string | null | undefined;
+  const readBinding = () => binding === undefined ? (binding = source.memberAccessBinding?.() ?? null) : binding;
   const chats: ImChatSettingsView[] = [
     viewOf(channel, botId, { chatId: IM_CHAT_DM_KEY, name: null, avatarUrl: null, kind: 'group' },
       stored.get(IM_CHAT_DM_KEY) ?? null, projects, configs),
@@ -191,7 +215,7 @@ export async function listImChatSettingsForUi(
       continue;
     }
     seen.set(chat.chatId, chats.length);
-    chats.push(viewOf(channel, botId, chat, stored.get(chat.chatId) ?? null, projects, configs));
+    chats.push(viewOf(channel, botId, chat, stored.get(chat.chatId) ?? null, projects, configs, readBinding));
   }
   const companionBotId = imCompanionChatSettingsBotId(channel, botId);
   const configured = new Map(stored);
@@ -203,7 +227,7 @@ export async function listImChatSettingsForUi(
   for (const [chatId, settings] of configured) {
     if (seen.has(chatId)) continue;
     chats.push(viewOf(channel, botId, { chatId, name: channel === 'wecom' ? null : settings.name, avatarUrl: null, kind: defaultKind },
-      stored.get(chatId) ?? null, projects, configs));
+      stored.get(chatId) ?? null, projects, configs, readBinding));
   }
   return {
     channel, connected, source: listSource, listError, chats, projects: publicProjects,
@@ -231,6 +255,21 @@ export async function saveImChatSettings(
   const memberBotId = imChatMemberSettingsBotId(channel, botId);
   const projects = await projectOptions();
   const update: ImChatSettingsUpdate = {};
+  if (patch.memberFullAccess !== undefined) {
+    beforeWrite();
+    const choice = patch.memberFullAccess;
+    const view = memberAccessView(channel, chatId, readImChatSettings(channel, botId, chatId));
+    if (Object.keys(patch).length !== 1 || !view || companionBotId !== botId || memberBotId !== botId ||
+        view.binding !== choice.binding || view.enabled === choice.enabled || source !== imChatSource(channel) ||
+        source?.botId() !== botId) throw new Error('IM_CHAT_SETTINGS_INVALID');
+    if (choice.enabled) {
+      const binding = source.memberAccessBinding?.(true);
+      if (!binding) throw new Error('IM_CHAT_SETTINGS_INVALID');
+      update.memberFullAccessGrant = memberGroupBinding(binding, chatId) + '.' + randomBytes(16).toString('hex');
+    } else {
+      update.memberFullAccessGrant = null;
+    }
+  }
   if (patch.receiveTopicVideos !== undefined) {
     if (channel !== 'feishu' || chatId === IM_CHAT_DM_KEY || companionBotId !== botId) {
       throw new Error('IM_CHAT_SETTINGS_INVALID');

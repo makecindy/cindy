@@ -1,3 +1,4 @@
+import { feishuMemberBinding } from '../../desktop/src/main/im/feishu/memberAccessCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createFeishuIM } from '@cindy/im';
 import type { HostFeishuNotificationPort } from './agent/hostScheduleNotifierCore.js';
@@ -202,6 +203,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
       return {
         botId() { check(); return im.getBotAppId() || null; },
         connected() { check(); return im.getStatus().kind === 'connected'; },
+        memberAccessBinding(create) { check(); return feishuMemberBinding(im, create); },
         async remote(refresh) {
           check();
           const groups = await feishuBotGroups(im, im.getBotAppId() ?? '', refresh);

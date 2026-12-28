@@ -11,7 +11,8 @@ interface QuestionRoute {
   activate(session: object, clientId?: string): void | (() => void);
   source?: SendOrigin;
   answerOrigin: SendOrigin;
-  permissions?: { session: Session; policy: TurnPermissionPolicy };
+  permissions?: { session: Session; policy: TurnPermissionPolicy }
+    | { session: Session; memberAccess: { reserve(): () => void; assertCurrent(): void } };
   guest?: boolean;
   owner?: boolean;
   group?: boolean;
@@ -127,7 +128,7 @@ export async function withTelegramQuestionPolicy(
 }
 
 export async function withImTurnPermissions<Result extends SessionSendResult>(
-  permissions: { session: Session; policy: TurnPermissionPolicy },
+  permissions: NonNullable<QuestionRoute['permissions']>,
   send: (options: Partial<SessionSendOptions>) => Promise<Result>,
 ): Promise<Result> {
   let restore = () => {};
@@ -141,10 +142,13 @@ export async function withImTurnPermissions<Result extends SessionSendResult>(
   };
   try {
     const result = await send({
-      turnPermissionPolicy: permissions.policy,
+      ...('memberAccess' in permissions
+        ? { beforeProviderStart: async () => permissions.memberAccess.assertCurrent() }
+        : { turnPermissionPolicy: permissions.policy }),
       afterTurnReserved: async () => {
         const generation = permissions.session.getTurnGeneration();
-        await beginTemporaryImPermission(permissions.session, cleanup => { restore = cleanup; },
+        if ('memberAccess' in permissions) restore = permissions.memberAccess.reserve();
+        else await beginTemporaryImPermission(permissions.session, cleanup => { restore = cleanup; },
           () => log.warn('temporary question permission cleanup failed'));
         unsubscribe = permissions.session.onEvent(event => {
           const terminal = permissions.session.getObservedCurrentTurnTerminal();

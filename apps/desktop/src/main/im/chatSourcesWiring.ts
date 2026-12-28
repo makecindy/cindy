@@ -1,3 +1,4 @@
+import { feishuMemberBinding } from './feishu/memberAccessCore.js';
 import { isDiscordLaneEnabled } from '@cindy/im';
 
 import { discordChannelAccessStore } from './discord/channelAccessStore';
@@ -13,6 +14,7 @@ export function registerPersonalImChatSources(): void {
     connected: () => feishuIm.getStatus().kind === 'connected',
     remote: (refresh) => feishuBotGroups(feishuIm, feishuIm.getBotAppId() ?? '', refresh),
     cachedAvatar: cachedFeishuGroupAvatar,
+    memberAccessBinding: create => feishuMemberBinding(feishuIm, create),
   });
   registerImChatSource('telegram', {
     botId: () => telegramIm.botContextId || null,

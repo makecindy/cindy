@@ -11,6 +11,7 @@ sources:
   - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/ImChatSettingsSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
@@ -40,6 +41,16 @@ verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ## 给自建飞书 / Lark 机器人开通卡片
 
 在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
+
+## 怎样让指定飞书群的成员免去逐次审批？
+
+只有账号本人能在桌面设置中授权。连接个人飞书机器人，在群设置中展开目标群，允许「群成员也能提问」，将该群的权限明确设为「完全访问」，再勾选「群成员跟随完全访问」并确认群名和风险。原有群默认不开启。看不到开关时，请核对机器人是否连接、是否交给了伙伴，以及桌面和 Host 是否都支持此设置。
+
+**只向完全信任的群开放。** 现在和以后能提问的成员在该群及话题的完全访问任务中都可以运行本机命令、读取、更改或删除文件、调用已授权的插件和发送数据。命令能使用宿主进程的系统权限，工作目录不是安全沙箱。成员仍不能使用绑定人专属的管理命令。平台授权、其他设备和外部账号的独立权限仍然有效。飞书文件工具仍只允许成员回传当前任务工作目录内的文件。
+
+- 授权跨新任务和重启保留。已有任务若权限更低，仍按该任务的权限执行。群成员连续提问次数独立生效。需长时间离开时可将「你不在时最多连续回答」设为「不限」，这会持续消耗模型配额。
+- 账号本人无需在线点确认。运行 Cindy 的宿主、机器人、模型及所用工具需保持可用。
+- 取消勾选即可撤销。关闭成员提问或调低群权限也会清除授权。宿主会尝试中止执行中的授权轮次，但无法撤回已发送的数据、已执行的命令或独立启动的进程。
 
 ## 在飞书群话题里怎么让机器人收到引用的视频？
 

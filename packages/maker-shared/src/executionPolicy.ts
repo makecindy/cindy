@@ -453,6 +453,7 @@ export interface ImBotAdapterInput {
   readonly configuredPermissionMode?: 'ask' | 'auto' | 'bypassPermissions';
   readonly guestCapped?: boolean;
   readonly membersPaused?: boolean;
+  readonly memberFullAccess?: boolean;
   readonly confirmationTimeoutMs?: number;
   readonly sessionId?: string;
   readonly botId?: string | null;
@@ -470,6 +471,9 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
   }
   const isCompanion = input.companion === true;
   const scope = input.scope ?? (input.channel === 'feishu' && !isCompanion ? 'mutating' : 'destructive');
+  const memberFullAccess = input.channel === 'feishu' && input.chatKind === 'group'
+    && input.isOwner === false && input.companion === false && input.membersPaused !== true
+    && input.memberFullAccess === true && input.configuredPermissionMode === 'bypassPermissions';
   const guestAuthority = input.isOwner === false || (input.isOwner === undefined && input.chatKind === 'group');
   const forceConfirmProfile: ForceConfirmProfile = guestAuthority
     ? scope === 'mutating'
@@ -481,7 +485,7 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
   const maxPermissionMode: MaxPermissionModeCap =
     input.configuredPermissionMode === 'ask' || input.configuredPermissionMode === 'auto'
       ? input.configuredPermissionMode
-      : input.guestCapped
+      : input.guestCapped && !memberFullAccess
         ? 'auto'
         : 'bypassPermissions';
   const confirmationSurface: 'desktop' | 'channel' =
@@ -495,18 +499,18 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
   return sealExternalSubject(
     {
       surface: 'im-bot',
-      tier: maxPermissionMode === 'ask' ? 'ask-owner' : 'ask-owner',
+      tier: memberFullAccess ? 'trusted' : 'ask-owner',
       admission: input.membersPaused ? 'paused' : 'now',
       maxPermissionMode,
       forceConfirmProfile,
       hardDenyDestructive: true,
-      skipTurnPolicyInBypass,
+      skipTurnPolicyInBypass: memberFullAccess || skipTurnPolicyInBypass,
       confirmationSurface,
       confirmationTimeoutMs: input.confirmationTimeoutMs ?? 30 * 60_000,
       sourceKind: input.chatKind,
       requesterAuthority: input.isOwner === false ? 'guest' : 'unknown',
       capabilities: {
-        workspaceWrite: scope === 'mutating' ? 'ask' : 'ask',
+        workspaceWrite: memberFullAccess ? 'allow' : 'ask',
         memory: 'ask',
         taskActions: 'deny',
         crossSession: 'deny',
@@ -514,7 +518,7 @@ export function adaptImBotToExecutionSubject(input: ImBotAdapterInput): Executio
         discordPersonal: 'deny',
         imessageDirect: 'deny',
         teammateManagement: 'deny',
-        plugins: 'ask',
+        plugins: memberFullAccess ? 'allow' : 'ask',
       },
     },
     { sessionId: input.sessionId },
@@ -824,14 +828,16 @@ export function evaluateTurnExecutionPolicy(
       confirmationSurface: 'desktop',
     };
   }
-  const cap: MaxPermissionModeCap = input.guestCapped
+  const memberFullAccess = subject.policy.surface === 'im-bot' && subject.policy.tier === 'trusted'
+    && subject.policy.skipTurnPolicyInBypass && input.taskPermissionMode === 'bypassPermissions';
+  const cap: MaxPermissionModeCap = input.guestCapped && !memberFullAccess
     ? PERMISSION_MODE_RANK[subject.policy.maxPermissionMode] < PERMISSION_MODE_RANK.auto
       ? subject.policy.maxPermissionMode
       : 'auto'
     : subject.policy.maxPermissionMode;
   const skipInBypass =
     input.taskPermissionMode === 'bypassPermissions'
-    && input.guestCapped !== true
+    && (memberFullAccess || input.guestCapped !== true)
     && subject.policy.skipTurnPolicyInBypass;
   const attachTurnPolicy = subject.policy.forceConfirmProfile !== 'none' && !skipInBypass;
   return {
@@ -839,7 +845,7 @@ export function evaluateTurnExecutionPolicy(
     ...loweredPermissionModeCap(cap),
     attachTurnPolicy,
     forceConfirmProfile: attachTurnPolicy ? subject.policy.forceConfirmProfile : 'none',
-    hardDenyDestructive: subject.policy.hardDenyDestructive,
+    hardDenyDestructive: !memberFullAccess && subject.policy.hardDenyDestructive,
     confirmationSurface: subject.policy.confirmationSurface,
     ...(subject.policy.confirmationTimeoutMs !== undefined
       ? { confirmationTimeoutMs: subject.policy.confirmationTimeoutMs }

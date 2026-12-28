@@ -859,11 +859,16 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (offered.has(extended.channel)) entry = extended;
     }
     if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
-      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
-        const extended = findHostIpcEntry(`${channel}:v2`);
+      const supports = (version: string) => FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:${version}`);
         return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
       });
-      if (supportsVideo) {
+      if (supports('v3')) {
+        entry = findHostIpcEntry(`${entry.channel}:v3`)!;
+      } else if (entry.channel === 'maker:im-chat-settings:set' &&
+        args[2] && typeof args[2] === 'object' && 'memberFullAccess' in args[2]) {
+        throw unsupported(entry);
+      } else if (supports('v2')) {
         entry = findHostIpcEntry(`${entry.channel}:v2`)!;
       } else if (entry.channel === 'maker:im-chat-settings:set' &&
         args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {

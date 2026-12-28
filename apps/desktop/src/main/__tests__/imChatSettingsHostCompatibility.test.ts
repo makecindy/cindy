@@ -86,3 +86,26 @@ it('leaves non-Feishu groups on the original channels even when v2 is available'
     expect(f.calls).toEqual([...original.keys()]);
   } finally { f.close(); }
 });
+
+it.each(['complete', 'missing', 'changed'])('requires a %s set of v3 contracts for member access', async mode => {
+  const offered = new Map(current);
+  for (const key of original.keys()) {
+    const entry = findHostIpcEntry(key + ':v3')!;
+    offered.set(entry.channel, hostIpcFingerprint(entry));
+  }
+  if (mode === 'missing') offered.delete('maker:im-chat-settings:resume-members:v3');
+  if (mode === 'changed') offered.set('maker:im-chat-settings:list:v3', 'other');
+  const f = fixture(offered);
+  try {
+    await f.invoke('list', ['feishu', {}]);
+    const patch = { memberFullAccess: { enabled: true, binding: 'a'.repeat(64) } };
+    const send = () => f.invoke('set', ['feishu', 'oc_group', patch, null]);
+    if (mode === 'complete') {
+      await send();
+      expect(f.calls).toEqual(['maker:im-chat-settings:list:v3', 'maker:im-chat-settings:set:v3']);
+    } else {
+      await expect(send()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      expect(f.calls).toEqual(['maker:im-chat-settings:list:v2']);
+    }
+  } finally { f.close(); }
+});

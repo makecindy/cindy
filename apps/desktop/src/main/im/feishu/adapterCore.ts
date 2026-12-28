@@ -1,3 +1,4 @@
+import { captureFeishuMemberAccess } from './memberAccessCore.js';
 import { feishuLaneFromRoute, isFeishuPrivateTopic } from '../shared/imBotBindingRoute';
 import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
@@ -261,6 +262,8 @@ export function buildFeishuAdapterCore(
       return {
         channel: 'feishu',
         im: feishuIm,
+        ...(lane && !companion && !requesterIsOwner
+          ? { memberFullAccess: captureFeishuMemberAccess(feishuIm, event, lane) } : {}),
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: isFeishuPrivateTopic(event.scopeKey) ? event.scopeKey : event.senderId,

@@ -736,3 +736,35 @@ describe('External Zone Golden Compatibility Matrix across all 7 legacy adapters
     }
   });
 });
+
+describe('personal Feishu group member access', () => {
+  const base = {
+    channel: 'feishu', chatKind: 'group', isOwner: false, companion: false,
+    guestCapped: true, memberFullAccess: true, configuredPermissionMode: 'bypassPermissions',
+  } as const;
+  it('keeps the external identity and management boundaries when full access applies', () => {
+    const subject = adaptImBotToExecutionSubject(base);
+    const turn = evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'bypassPermissions', guestCapped: true });
+    expect(turn).toMatchObject({ zone: 'external', attachTurnPolicy: false, hardDenyDestructive: false,
+      autoReviewContext: { requesterAuthority: 'guest', source: 'group' } });
+    expect(turn.permissionModeCap).toBeUndefined();
+    for (const capability of ['plugins', 'workspaceWrite'] as const) {
+      expect(evaluateCapabilityPolicy(subject, capability).allowed).toBe(true);
+    }
+    for (const capability of ['taskActions', 'teammateManagement', 'crossSession', 'outboundIm'] as const) {
+      expect(evaluateCapabilityPolicy(subject, capability).allowed).toBe(false);
+    }
+  });
+  it.each([
+    { channel: 'telegram' }, { isOwner: undefined }, { chatKind: 'direct' }, { companion: true },
+    { memberFullAccess: undefined }, { membersPaused: true }, { configuredPermissionMode: 'auto' },
+  ] as const)('keeps the guest cap for %j', override => {
+    const subject = adaptImBotToExecutionSubject({ ...base, ...override });
+    expect(evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'bypassPermissions', guestCapped: true }))
+      .toMatchObject({ attachTurnPolicy: true, hardDenyDestructive: true, permissionModeCap: 'auto' });
+  });
+  it.each(['ask', 'auto', 'plan'])('respects a lower task mode %s', taskPermissionMode => {
+    expect(evaluateTurnExecutionPolicy(adaptImBotToExecutionSubject(base), { taskPermissionMode, guestCapped: true }))
+      .toMatchObject({ attachTurnPolicy: true, hardDenyDestructive: true });
+  });
+});

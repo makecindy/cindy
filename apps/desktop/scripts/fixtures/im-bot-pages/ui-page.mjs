@@ -57,6 +57,11 @@ export default {
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
     'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
+    'feishu-member-access': {
+      about: 'Confirm and revoke full access for members of one personal Feishu group',
+      data: { open: 'feishu', feishuPersonal: true, memberAccess: true },
+      viewport: { width: 820, height: 1300 },
+    },
     'feishu-topic-video': {
       about: 'Opt in to quoted videos for one Feishu group',
       data: { open: 'feishu', feishuPersonal: true, topicVideo: true },
@@ -217,6 +222,31 @@ export default {
       if (ui.data.feishuPersonal) {
         await personal.click();
         await notifications.waitFor();
+        if (ui.data.memberAccess) {
+          await page.locator('[data-im-chat="oc_sample"] > button').click();
+          const access = page.getByRole('checkbox', { name: new RegExp(await ui.t('settings.imBot.chats.memberAccess.label')) });
+          const confirm = page.getByRole('button', { name: await ui.t('settings.imBot.chats.memberAccess.confirm'), exact: true });
+          await access.scrollIntoViewIfNeeded();
+          assert.equal(await access.isChecked(), false);
+          await access.click();
+          await confirm.waitFor();
+          await ui.capture('confirmation');
+          await page.keyboard.press('Escape');
+          await confirm.waitFor({ state: 'hidden' });
+          assert.equal(await access.isChecked(), false);
+          await access.click();
+          await confirm.click();
+          await access.locator('xpath=self::*[not(@disabled)]').waitFor();
+          assert.equal(await access.isChecked(), true);
+          await access.click();
+          assert.equal(await access.isChecked(), false);
+          await ui.capture('revoked');
+          await access.click();
+          await confirm.click();
+          await confirm.waitFor({ state: 'hidden' });
+          assert.equal(await access.isChecked(), true);
+          return;
+        }
         if (ui.data.topicVideo) {
           await page.locator('[data-im-chat="oc_demo"] > button').click();
           const video = page.getByRole('checkbox', { name: new RegExp(await ui.t('settings.imBot.chats.topicVideos.label')) });

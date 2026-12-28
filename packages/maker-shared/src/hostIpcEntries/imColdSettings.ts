@@ -101,6 +101,10 @@ const feishuChannel = choice('feishu');
 const feishuChatView = object({ ...chatSettingsView.properties, receiveTopicVideos: optional(flag) });
 const feishuChatList = object({ ...chatSettingsList.properties, chats: list(feishuChatView) });
 const feishuChatPatch = object({ ...chatSettingsPatch.properties, receiveTopicVideos: optional(flag) });
+const memberFullAccess = optional(object({ enabled: flag, binding: string }));
+const memberChatView = object({ ...feishuChatView.properties, memberFullAccess });
+const memberChatList = object({ ...feishuChatList.properties, chats: list(memberChatView) });
+const memberChatPatch = object({ ...feishuChatPatch.properties, memberFullAccess });
 const existingTasks = list(object({
   sessionId: string,
   title: string,
@@ -176,6 +180,12 @@ export const IM_COLD_SETTINGS_IPC = [
     result: feishuChatList,
   },
   {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v3',
+    params: [feishuChannel, object({ refresh: optional(flag), summary: optional(flag) })],
+    result: memberChatList,
+  },
+  {
     ...write,
     channel: 'maker:im-chat-settings:resume-members',
     params: [imChannel, imChatKey, nullable],
@@ -189,6 +199,12 @@ export const IM_COLD_SETTINGS_IPC = [
   },
   {
     ...write,
+    channel: 'maker:im-chat-settings:resume-members:v3',
+    params: [feishuChannel, imChatKey, nullable],
+    result: memberChatView,
+  },
+  {
+    ...write,
     channel: 'maker:im-chat-settings:set',
     params: [imChannel, imChatKey, chatSettingsPatch, nullable],
     result: chatSettingsView,
@@ -198,6 +214,12 @@ export const IM_COLD_SETTINGS_IPC = [
     channel: 'maker:im-chat-settings:set:v2',
     params: [feishuChannel, imChatKey, feishuChatPatch, nullable],
     result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v3',
+    params: [feishuChannel, imChatKey, memberChatPatch, nullable],
+    result: memberChatView,
   },
   {
     ...write,

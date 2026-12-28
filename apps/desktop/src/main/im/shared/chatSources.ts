@@ -15,6 +15,7 @@ export interface ImChatEntry {
 export interface ImChatSource {
   botId(): string | null;
   connected(): boolean;
+  memberAccessBinding?(create?: boolean): string | null;
   remote?(refresh: boolean): Promise<ImChatEntry[]>;
   known?(botId: string): Promise<ImChatEntry[]>;
   cachedAvatar?(botId: string, chatId: string): string | null;

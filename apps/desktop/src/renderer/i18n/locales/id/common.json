@@ -9430,6 +9430,13 @@
         "searchPlaceholderChannels": "Cari berdasarkan nama kanal",
         "emptyLocal": "Belum ada grup tercatat. @sebut bot sekali di grup dan grup akan muncul di sini.",
         "emptyChannels": "Belum ada kanal terbuka. Aktifkan kanal tempat bot bekerja di Kanal server dulu.",
+        "memberAccess": {
+          "label": "Beri anggota grup akses penuh",
+          "defaultHint": "Secara default, hanya permintaan Anda yang mendapat akses penuh. Anggota lain dibatasi hingga tinjauan otomatis kecuali diizinkan secara khusus.",
+          "title": "Beri semua anggota “{{name}}” akses penuh?",
+          "risk": "Pada tugas akses penuh di grup dan topiknya, semua anggota sekarang dan mendatang yang boleh bertanya dapat menjalankan perintah lokal, membaca, mengubah atau menghapus berkas, memakai plugin dan mengirim data tanpa konfirmasi. Aktifkan hanya jika Anda memercayai semuanya. Pencabutan tidak membatalkan tindakan sebelumnya.",
+          "confirm": "Izinkan semua"
+        },
         "topicVideos": {
           "label": "Terima video yang dikutip di utas",
           "hint": "Balas video di utas grup ini dan sebut bot dengan @ agar video diutamakan sebagai lampiran (maksimal 30 MB). Mengirim video saja tidak memulai tugas."

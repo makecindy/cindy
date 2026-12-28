@@ -1065,6 +1065,8 @@ export function createTurnRunner(
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const account = captureImAccountGeneration();
     const guestCapped = isPersonalGuest(args);
+    if (args.channelToolScope?.channel === 'feishu' && args.channelToolScope.memberFullAccess &&
+        args.channelToolScope.botId !== args.botContextId) throw new Error('FEISHU_BOT_CHANGED');
     if (guestCapped && !args.turnPermissionPolicy) {
       log.warn(`dropped group member turn without a permission policy channel=${channel}`);
       await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
@@ -2065,6 +2067,52 @@ export function createTurnRunner(
     };
   }
 
+  async function resolveMemberAccess(state: SessionState, userId: string, item: QueuedSend) {
+    const scope = item.channelToolScope;
+    if (channel !== 'feishu' || scope?.channel !== 'feishu' || scope.chatKind !== 'group' ||
+        !scope.memberFullAccess || scope.companion || scope.requesterIsOwner !== false ||
+        scope.laneUserId !== userId || scope.triggerMessageId !== item.turn.userMessageId ||
+        !item.guestCapped || item.companionGroup ||
+        !item.turnPermissionPolicy || item.turn.notificationReply) return;
+    const access = scope.memberFullAccess;
+    const session = state.makerSession;
+    const permission = session.stablePermissionModeState;
+    if (!permission || session.stablePlanModeState?.enabled) return;
+    const row = await repo.peekSessionById(item.rowId);
+    if (!row || row.permissionMode !== permission.mode) return;
+    if (!access.current()) throw new Error('FEISHU_MEMBER_ACCESS_CHANGED');
+    const decision = evaluateImBotTurn({
+      ...imBotPolicyInput(item, false), configuredPermissionMode: 'bypassPermissions',
+      memberFullAccess: true, taskPermissionMode: permission.mode,
+    });
+    if (decision.attachTurnPolicy || decision.permissionModeCap) return;
+    const assertCurrent = () => {
+      scope.assertCurrent?.();
+      if (state.makerSession !== session || session.stablePlanModeState?.enabled ||
+          session.stablePermissionModeState?.generation !== permission.generation ||
+          !access.current()) throw new Error('IM group permissions changed before dispatch');
+    };
+    return {
+      assertCurrent,
+      hardDeny: () => !access.current() || decision.hardDenyDestructive,
+      reserve() {
+        assertCurrent();
+        const generation = session.getTurnGeneration();
+        const release = session.acquireTurnLease();
+        const stop = access.watch(() => {
+          if (session.getTurnGeneration() !== generation) return;
+          if (state.queue[0] === item.turn) {
+            item.turn.stopRequested = true;
+            item.turn.terminalKind = 'aborted';
+            item.turn.permissionWait?.abort();
+          }
+          void session.abort().catch(() => log.warn('Member turn abort failed'));
+        });
+        return () => { stop(); release(); };
+      },
+    };
+  }
+
   async function resolveEffectiveTurnPolicy(
     item: QueuedSend,
   ): Promise<TurnPermissionPolicy | undefined> {
@@ -2352,7 +2400,8 @@ export function createTurnRunner(
           )
         : withPlanReconcile;
 
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const memberAccess = await resolveMemberAccess(state, userId, item);
+      const effectiveTurnPolicy = memberAccess ? undefined : await resolveEffectiveTurnPolicy(item);
 
 
       if (item.turn.terminalKind === 'aborted') {
@@ -2442,7 +2491,7 @@ export function createTurnRunner(
       failureSource = 'session.send';
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
-        origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy),
+        origin: sendOriginForTurn(state, item, userId, item.turn.scopeKey, item.turn.notificationReply, effectiveTurnPolicy, memberAccess),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
           rawChannelText: item.text,
@@ -2451,6 +2500,10 @@ export function createTurnRunner(
         ...autoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
+          if (memberAccess) {
+            item.turn.hostTurnLeaseRelease = memberAccess.reserve();
+            return;
+          }
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(state.makerSession, cleanup => {
@@ -2506,7 +2559,7 @@ export function createTurnRunner(
           } : {};
           const liveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldHardDenyDestructive = () =>
-            shouldHardDenyChannelDestructive(
+            memberAccess ? memberAccess.hardDeny() : shouldHardDenyChannelDestructive(
               adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const interactionStateChange =
@@ -2582,6 +2635,7 @@ export function createTurnRunner(
                 });
           await item.beforeProviderStart?.();
           await prepare();
+          memberAccess?.assertCurrent();
         },
         onDispatching: () => {
           if (item.claim) item.checkNew?.();
@@ -3085,6 +3139,7 @@ export function createTurnRunner(
     scopeKey: string | undefined,
     notificationReply: boolean | undefined,
     policy?: TurnPermissionPolicy,
+    memberAccess?: Awaited<ReturnType<typeof resolveMemberAccess>>,
   ): { kind: 'user'; surface: 'im' } {
     const turnRequesterIsOwner = resolveTurnRequesterIsOwner(
       item.requesterIsOwner,
@@ -3094,7 +3149,9 @@ export function createTurnRunner(
       return telegramOriginForTurn(state, userId, scopeKey, turnRequesterIsOwner, policy, (item.channelToolScope?.chatKind ?? 'group') !== 'direct') as { kind: 'user'; surface: 'im' };
     }
     if (!turnRequesterIsOwner) {
-      return guestImQuestionOrigin(policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
+      return guestImQuestionOrigin(memberAccess
+        ? { session: state.makerSession, memberAccess }
+        : policy ? { session: state.makerSession, policy } : undefined) as { kind: 'user'; surface: 'im' };
     }
     const origin = { kind: 'user', surface: 'im' } as const;
     return (item.channelToolScope?.chatKind ?? 'group') === 'direct' ? ownerDirectImOrigin(origin) : origin;
@@ -5627,7 +5684,8 @@ export function createTurnRunner(
             effectiveHandoff,
           )
         : baseMsg;
-      const effectiveTurnPolicy = await resolveEffectiveTurnPolicy(item);
+      const memberAccess = await resolveMemberAccess(state, userId, item);
+      const effectiveTurnPolicy = memberAccess ? undefined : await resolveEffectiveTurnPolicy(item);
       if (!isStillCurrent()) return;
       turn.overloadRetryPending = false;
       turn.hadInTurnOverloadRetry = false;
@@ -5640,7 +5698,7 @@ export function createTurnRunner(
       );
       const sendResult = await sendWithDirectTurn(item, state.makerSession, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
-        origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy),
+        origin: sendOriginForTurn(state, item, userId, turn.scopeKey, turn.notificationReply, effectiveTurnPolicy, memberAccess),
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
           rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
@@ -5649,6 +5707,10 @@ export function createTurnRunner(
         ...retryAutoReviewSend.sendOptions,
         ...(effectiveTurnPolicy ? { turnPermissionPolicy: effectiveTurnPolicy } : {}),
         afterTurnReserved: async () => {
+          if (memberAccess) {
+            item.turn.hostTurnLeaseRelease = memberAccess.reserve();
+            return;
+          }
           const limit = companionGroupPermission(userId, item, effectiveTurnPolicy);
           if (!effectiveTurnPolicy && !limit) return;
           await beginTemporaryImPermission(
@@ -5696,7 +5758,7 @@ export function createTurnRunner(
           }
           const retryLiveRequesterIsOwner = resolveLiveTurnRequesterIsOwner(item);
           const shouldRetryHardDenyDestructive = () =>
-            shouldHardDenyChannelDestructive(
+            memberAccess ? memberAccess.hardDeny() : shouldHardDenyChannelDestructive(
               adaptImBotToExecutionSubject(imBotPolicyInput(item, resolveLiveTurnRequesterIsOwner(item))),
             );
           const retryInteractionStateChange =
@@ -5765,6 +5827,7 @@ export function createTurnRunner(
                     ),
                 });
           await prepare();
+          memberAccess?.assertCurrent();
         },
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;

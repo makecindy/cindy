@@ -34,6 +34,7 @@ export interface StoredImChatSettings {
   members: boolean | null;
   membersPaused: boolean;
   memberLimit: ImChatMemberLimit | null;
+  memberFullAccessGrant?: string;
   receiveTopicVideos?: true;
 }
 
@@ -54,6 +55,7 @@ export interface ImChatSettingsUpdate {
   members?: boolean | null;
   membersPaused?: boolean;
   memberLimit?: ImChatMemberLimit | null;
+  memberFullAccessGrant?: string | null;
   receiveTopicVideos?: boolean;
 }
 
@@ -87,6 +89,9 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
     ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
+    ...(r.members === true && r.permissionMode === 'bypassPermissions' &&
+      typeof r.memberFullAccessGrant === 'string' && /^[a-f0-9]{64}\.[a-f0-9]{32}$/.test(r.memberFullAccessGrant)
+      ? { memberFullAccessGrant: r.memberFullAccessGrant } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
     memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
@@ -203,6 +208,18 @@ function writeDocument(channel: ImChatSettingsChannel, doc: StoredDocument, root
   atomicWriteFileSync(filePath(channel, rootPath), `${JSON.stringify(doc, null, 2)}\n`);
 }
 
+const activeGrants = new Map<string, Set<() => void>>();
+
+export function watchMemberFullAccess(grant: string, revoke: () => void): () => void {
+  const active = activeGrants.get(grant) ?? new Set();
+  active.add(revoke);
+  activeGrants.set(grant, active);
+  return () => {
+    active.delete(revoke);
+    if (!active.size) activeGrants.delete(grant);
+  };
+}
+
 export function writeImChatSettings(
   channel: ImChatSettingsChannel,
   botId: string,
@@ -233,6 +250,10 @@ export function writeImChatSettings(
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
     memberLimit: update.memberLimit === undefined ? previous?.memberLimit ?? null : update.memberLimit,
   };
+  const grant = update.memberFullAccessGrant === undefined ? previous?.memberFullAccessGrant : update.memberFullAccessGrant;
+  if (channel === 'feishu' && grant && next.members && next.permissionMode === 'bypassPermissions') {
+    next.memberFullAccessGrant = grant;
+  }
   const keep = hasContent(next);
   const nextGroups = { ...groups };
   if (keep) nextGroups[chatId] = next;
@@ -243,6 +264,9 @@ export function writeImChatSettings(
   } else delete bots[botId];
   assertWriter?.();
   writeDocument(channel, { version: VERSION, bots }, rootPath);
+  if (previous?.memberFullAccessGrant && previous.memberFullAccessGrant !== next.memberFullAccessGrant) {
+    for (const revoke of activeGrants.get(previous.memberFullAccessGrant) ?? []) revoke();
+  }
   return keep ? next : null;
 }
 

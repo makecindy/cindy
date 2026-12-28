@@ -24,6 +24,7 @@ Cindy 的一切执行权限裁决统一收口到 [`packages/maker-shared/src/exe
 本控制器通过只读适配器接管所有既有外部入口配置，**不修改 SQLite schema、`bot_session_links.route_key` 格式、既有 JSON 配置文件或跨端 wire 协议**：
 
 - **自建 IM Bot（7 平台）**：`adaptImBotToExecutionSubject` 读取 `imChatSettings` 与 `speaker.isOwner`。渠道适配器只上报事实（`isCompanionBot`），权限上限（`permissionModeCap`）与「完全访问」能否免确认（`attachTurnPolicy`）由 `turnRunner.ts` 经 `evaluateImBotTurn` 读取，渠道不得自行判断。已挂确认策略但没有上限的轮次，在「完全访问」下按 `ATTACHED_TURN_POLICY_MODE_CAP` 临时降档。
+- **个人飞书机器人群成员**：只有可信的账号设置可以对指定群显式启用成员跟随完全访问。宿主在入站时捕获账号、个人应用、绑定代次、群、消息、话题和成员身份，并在派发、重试和追问时复验。仅当群授权有效且任务本身为完全访问，控制器才取消额外访客降档和逐次确认。主体仍是外部访客，不能据此获得管理、跨会话或独立账号授权。降低群权限或关闭提问清除授权，撤销通知在途轮次中止。连续提问上限只控制新请求准入。
 - **官方 IM Hook**：`adaptImHookToExecutionSubject` 读取已认证用户状态。
 - **云群聊**：`adaptCloudGroupToExecutionSubject` 只读解析 `group:<id>:access:(owner|chat|tools):<rev>[:policy:(ro|auto|full)]` 及 `GroupToolAuthority.mode`；`effectiveBotLanePermissionMode` 委托至 `effectiveBotLanePermissionModeFromPolicy`。
 - **Msg / Peer Inbox**：`adaptPeerInboxToExecutionSubject` 读取 `PeerInboxSettings.arrival` 并固定归类为 `peer-inbox` 外部主体。

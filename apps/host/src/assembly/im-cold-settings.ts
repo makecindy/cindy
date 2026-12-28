@@ -67,9 +67,13 @@ const lanesFields = {
 };
 
 type ChatView = ImChatSettingsView;
-type LegacyChatView = Omit<ChatView, 'receiveTopicVideos'>;
+type LegacyChatView = Omit<ChatView, 'receiveTopicVideos' | 'memberFullAccess'>;
 
-function legacyChatView({ receiveTopicVideos: _video, ...view }: ChatView): LegacyChatView {
+function videoChatView({ memberFullAccess: _access, ...view }: ChatView) {
+  return view;
+}
+
+function legacyChatView({ receiveTopicVideos: _video, memberFullAccess: _access, ...view }: ChatView): LegacyChatView {
   return view;
 }
 
@@ -86,7 +90,7 @@ const chatRouteFields = {
 } satisfies ResultFields<ImChatRoute>;
 const projectConfigFields = { route: required, permissionMode: required } satisfies ResultFields<ProjectConfig>;
 
-const chatViewTables = (at: string, video = false): Record<string, Readonly<Record<string, typeof required | typeof optional>>> => ({
+const chatViewTables = (at: string, video = false, access = false): Record<string, Readonly<Record<string, typeof required | typeof optional>>> => ({
   [at]: {
     chatId: required,
     kind: required,
@@ -98,8 +102,12 @@ const chatViewTables = (at: string, video = false): Record<string, Readonly<Reco
     members: required,
     membersPaused: required,
     memberLimit: optional,
+    ...(access ? { memberFullAccess: optional } satisfies ResultFields<Pick<ChatView, 'memberFullAccess'>> : {}),
     ...(video ? { receiveTopicVideos: optional } satisfies ResultFields<Pick<ChatView, 'receiveTopicVideos'>> : {}),
   } satisfies ResultFields<LegacyChatView>,
+  ...(access ? {
+    [`${at}.memberFullAccess`]: { enabled: required, binding: required } satisfies ResultFields<NonNullable<ChatView['memberFullAccess']>>,
+  } : {}),
   [`${at}.project`]: {
     token: required,
     name: required,
@@ -164,8 +172,11 @@ export const imColdSettingsFamily = {
     'maker:im-chat-settings:resume-members': chatViewFields,
     'maker:im-chat-settings:set': chatViewFields,
     'maker:im-chat-settings:list:v2': { ...chatListFields, ...chatViewTables('result.chats[]', true) },
+    'maker:im-chat-settings:list:v3': { ...chatListFields, ...chatViewTables('result.chats[]', true, true) },
     'maker:im-chat-settings:resume-members:v2': chatViewTables('result', true),
+    'maker:im-chat-settings:resume-members:v3': chatViewTables('result', true, true),
     'maker:im-chat-settings:set:v2': chatViewTables('result', true),
+    'maker:im-chat-settings:set:v3': chatViewTables('result', true, true),
     'maker:im-existing-tasks:follow-default': {
       result: { tasks: required, changed: required } satisfies ResultFields<ImExistingTasksFollowResult>,
       'result.tasks[]': existingTaskFields,
@@ -202,9 +213,15 @@ export const imColdSettingsFamily = {
       'maker:im-chat-settings:resume-members': bindArgs(async (scope, args) =>
         legacyChatView(await chats.resumeMembers(scope, args))),
       'maker:im-chat-settings:set': bindArgs(async (scope, args) => legacyChatView(await chats.set(scope, args))),
-      'maker:im-chat-settings:list:v2': bindArgs((scope, args) => chats.list(scope, args)),
-      'maker:im-chat-settings:resume-members:v2': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
-      'maker:im-chat-settings:set:v2': bindArgs((scope, args) => chats.set(scope, args)),
+      'maker:im-chat-settings:list:v2': bindArgs(async (scope, args) => {
+        const list = await chats.list(scope, args);
+        return { ...list, chats: list.chats.map(videoChatView) };
+      }),
+      'maker:im-chat-settings:resume-members:v2': bindArgs(async (scope, args) => videoChatView(await chats.resumeMembers(scope, args))),
+      'maker:im-chat-settings:set:v2': bindArgs(async (scope, args) => videoChatView(await chats.set(scope, args))),
+      'maker:im-chat-settings:list:v3': bindArgs((scope, args) => chats.list(scope, args)),
+      'maker:im-chat-settings:resume-members:v3': bindArgs((scope, args) => chats.resumeMembers(scope, args)),
+      'maker:im-chat-settings:set:v3': bindArgs((scope, args) => chats.set(scope, args)),
       'maker:im-existing-tasks:follow-default': bind((scope, payload) => existingTasks.followDefault(scope, payload)),
       'maker:im-existing-tasks:list': bind((scope) => existingTasks.list(scope)),
       'telegramBot:set-behavior': bind((scope, payload) => core.setTelegramBehavior(scope, payload)),

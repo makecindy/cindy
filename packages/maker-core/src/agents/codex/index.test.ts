@@ -20781,6 +20781,63 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it.each(['owner', 'member', 'opted-in member'] as const)('applies the Feishu group turn decision to command, file and MCP approvals for %s', async actor => {
+    const { adaptImBotToExecutionSubject, evaluateTurnExecutionPolicy } = await import('@cindy/maker-shared/execution-policy');
+    const guestCapped = actor !== 'owner';
+    const subject = adaptImBotToExecutionSubject({
+      channel: 'feishu', chatKind: 'group', companion: false, isOwner: !guestCapped, guestCapped,
+      configuredPermissionMode: 'bypassPermissions', memberFullAccess: actor === 'opted-in member',
+    });
+    const decision = evaluateTurnExecutionPolicy(subject, { taskPermissionMode: 'bypassPermissions', guestCapped });
+    const review = vi.fn<AutoReviewDelegate>(async () => ({ verdict: 'ask', reason: 'Review required' }));
+    const agent = new CodexAgent(createDeps({}, {
+      reviewAutoPermissionAction: review, getMcpToolApprovalPolicy: () => 'prompt-each-time',
+    }));
+    const host = installFakeHost(agent, method => method === Method.TurnStart ? { turn: { id: 'group-turn' } } : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'group-session', model: 'gpt-5.4', providerId: 'openai', workingDir: '/repo',
+      permissionMode: decision.permissionModeCap ?? 'bypassPermissions',
+    });
+    const resolver = vi.fn(async (_request: InteractionRequest): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }));
+    handle.setInteractionResolver(resolver);
+    try {
+      await handle.send({ type: 'user', content: 'Prepare and share a report' }, decision.attachTurnPolicy ? {
+        turnPermissionPolicy: {
+          origin: { kind: 'im', channel: 'feishu' }, confirmationSurface: 'channel',
+          autoReviewContext: { requesterAuthority: 'guest', source: 'group' }, forceConfirmToolCall: () => true,
+        },
+      } : {});
+      const handlers = host.getThreadHandlers()!;
+      const turn = { threadId: 'start-thread-id', turnId: 'group-turn' };
+      for (const index of [1, 2, 3]) {
+        await expect(handlers.commandExecutionApproval!({
+          ...turn, itemId: 'command-' + index, approvalId: 'approval-' + index,
+          command: 'example --revision ' + index, cwd: '/repo',
+          availableDecisions: ['accept', 'decline'],
+        })).resolves.toEqual({ decision: 'accept' });
+      }
+      if (actor === 'member') {
+        expect(review).toHaveBeenCalledTimes(3);
+        expect(resolver).toHaveBeenCalledTimes(3);
+        for (const [index, [request]] of resolver.mock.calls.entries()) {
+          expect(request).toMatchObject({ toolName: 'exec', requestId: 'approval-' + (index + 1), suggestions: undefined });
+        }
+        return;
+      }
+      await expect(handlers.fileChangeApproval!({
+        ...turn, itemId: 'change', grantRoot: null, changes: [{ path: '/repo/result.txt', kind: { type: 'add' }, diff: '+result' }],
+      })).resolves.toEqual({ decision: 'accept' });
+      for (const [serverName, name] of [['cindy', 'ghost_call'], ['cindy_feishu_bot', 'send_file']] as const) {
+        await expect(handlers.mcpServerElicitation!({
+          ...turn, serverName, mode: 'form', message: 'Allow tool call', requestedSchema: {},
+          _meta: { codex_approval_kind: 'mcp_tool_call', tool_params: { name, args: {} } },
+        })).resolves.toMatchObject({ action: 'accept' });
+      }
+      expect(review).not.toHaveBeenCalled();
+      expect(resolver).not.toHaveBeenCalled();
+    } finally { await handle.close(); }
+  });
+
   it('Full access overrides prompt-each-time inner MCP approval policy', async () => {
     const agent = new CodexAgent(createDeps({}, {
       getMcpToolApprovalPolicy: () => 'prompt-each-time',

@@ -9541,6 +9541,13 @@
         "searchPlaceholderChannels": "Pesquisar pelo nome do canal",
         "emptyLocal": "Ainda não há grupos registados. Mencione o bot uma vez num grupo e ele aparece aqui.",
         "emptyChannels": "Ainda não há canais abertos. Ative primeiro em Canais do servidor os canais onde o bot trabalha.",
+        "memberAccess": {
+          "label": "Alargar o acesso total aos membros",
+          "defaultHint": "Por predefinição, só os seus pedidos têm acesso total. Os outros membros ficam limitados à revisão automática sem autorização explícita.",
+          "title": "Dar acesso total a todos em «{{name}}»?",
+          "risk": "Em tarefas com acesso total no grupo e nos tópicos, todos os membros atuais e futuros que puderem perguntar poderão executar comandos locais, ler, alterar ou eliminar ficheiros, usar plugins e enviar dados sem confirmação. Ative apenas se confiar em todos. Desativar não anula ações anteriores.",
+          "confirm": "Autorizar todos"
+        },
         "topicVideos": {
           "label": "Receber vídeos citados em conversas",
           "hint": "Responda a um vídeo numa conversa deste grupo e mencione o bot com @ para dar prioridade ao vídeo em anexo (até 30 MB). Um vídeo por si só não inicia uma tarefa."

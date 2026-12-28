@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/never-used-here' } }));
 vi.mock('../../../appSessionState', async importOriginal => ({
   ...(await importOriginal<typeof import('../../../appSessionState')>()),
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'test_account', ownerGeneration: 1 }),
+  isAppSessionBoundaryPending: () => false,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, 'owners', 'owner-1', ...parts),
 }));
 vi.mock('../controlProjects', () => ({
@@ -98,6 +100,90 @@ afterEach(async () => {
 });
 
 describe('im chat settings service', () => {
+  it('requires a fresh group-specific opt-in and rechecks live identity across tasks, topics and restarts', async () => {
+    const { feishuMemberBinding } = await import('../../feishu/memberAccessCore');
+    const { buildFeishuAdapterCore } = await import('../../feishu/adapterCore');
+    let owner = 'ou_owner';
+    let binding = 'first';
+    let connected = true;
+    const im = {
+      getStatus: () => ({ kind: connected ? 'connected' : 'disconnected', appId: 'cli_bot' }),
+      getBotAppId: () => 'cli_bot', getOwnerOpenId: () => owner, getService: () => 'feishu',
+      cardBindingGeneration: () => binding, onStatusChange: () => () => {},
+    } as unknown as import('@cindy/im').FeishuIM;
+    const adapter = buildFeishuAdapterCore(im, {} as never, {} as never);
+    registerImChatSource('feishu', {
+      botId: () => 'cli_bot', connected: () => true,
+      memberAccessBinding: create => feishuMemberBinding(im, create),
+    });
+    const scope = (member: string, chatId = 'oc_a', threadId = '', contextId = 'cli_bot') => {
+      const result = adapter.channelToolScopeFor!({
+        invoked: true, senderId: encodeFeishuLaneUserId(chatId, threadId), chatId, contextId,
+        messageId: 'om_sample', speaker: { id: member, isOwner: member === owner, name: '' },
+      } as import('@cindy/im').IMMessageEvent);
+      if (result?.channel !== 'feishu') throw new Error('missing scope');
+      return result;
+    };
+    const save = (patch: unknown, id = 'oc_a') => saveImChatSettings('feishu', id, parseImChatSettingsPatch(patch), null);
+    const full = { permissionMode: 'bypassPermissions', members: true };
+    const first = await save(full);
+    const enable = { memberFullAccess: { ...first.memberFullAccess, enabled: true } };
+    expect(first.memberFullAccess?.enabled).toBe(false);
+    expect(scope('ou_a').memberFullAccess).toBeUndefined();
+    await save(full, 'oc_b');
+    await expect(save(enable, 'oc_b')).rejects.toThrow();
+    await expect(save(enable, '@dm')).rejects.toThrow();
+    expect(() => save({ ...enable, members: true })).toThrow();
+    const on = await save(enable);
+    expect(on.memberFullAccess?.enabled).toBe(true);
+    await expect(save(enable)).rejects.toThrow();
+    storeTesting.resetCache();
+    expect(groupsOf(await listImChatSettingsForUi('feishu')).find(g => g.chatId === 'oc_a')?.memberFullAccess).toEqual(on.memberFullAccess);
+    expect(scope('ou_owner')).toMatchObject({ requesterIsOwner: true });
+    expect(scope('ou_owner').memberFullAccess).toBeUndefined();
+    expect(scope('').memberFullAccess).toBeUndefined();
+    expect(scope('ou_a', 'oc_b').memberFullAccess).toBeUndefined();
+    expect(scope('ou_a', 'oc_a', '', 'cli_other').memberFullAccess).toBeUndefined();
+    const group = scope('ou_a');
+    const topic = scope('ou_b', 'oc_a', 'omt_sample');
+    expect(group.requesterIsOwner).toBe(false);
+    expect(group.memberFullAccess?.current()).toBe(true);
+    expect(topic.memberFullAccess?.current()).toBe(true);
+    const revoked = vi.fn();
+    const cleanup = [group, topic].map(s => s.memberFullAccess!.watch(() => revoked()));
+    connected = false;
+    expect(group.memberFullAccess?.current()).toBe(false);
+    const offline = groupsOf(await listImChatSettingsForUi('feishu')).find(g => g.chatId === 'oc_a');
+    expect(offline?.memberFullAccess?.enabled).toBe(true);
+    await save({ memberFullAccess: { ...offline?.memberFullAccess, enabled: false } });
+    connected = true;
+    const off = await save(full);
+    expect(revoked).toHaveBeenCalledTimes(2);
+    cleanup.forEach(stop => stop());
+    await save({ memberFullAccess: { ...off.memberFullAccess, enabled: true } });
+    expect(group.memberFullAccess?.current()).toBe(false);
+    await save({ permissionMode: 'auto' });
+    expect((await save(full)).memberFullAccess?.enabled).toBe(false);
+    const activate = async () => {
+      const view = await save(full);
+      await save({ memberFullAccess: { ...view.memberFullAccess, enabled: true } });
+    };
+    await activate();
+    await save({ members: false });
+    expect((await save(full)).memberFullAccess?.enabled).toBe(false);
+    await activate();
+    owner = 'ou_new';
+    expect(scope('ou_b').memberFullAccess).toBeUndefined();
+    await activate();
+    binding = 'second';
+    expect(scope('ou_b').memberFullAccess).toBeUndefined();
+    await activate();
+    writePersonalChannelChoice('feishu', { companionBotId: 'other' });
+    expect(scope('ou_b').memberFullAccess).toBeUndefined();
+    writePersonalChannelChoice('feishu', { companionBotId: null });
+    expect(scope('ou_b').memberFullAccess).toBeUndefined();
+  });
+
   it('stores quoted video opt-in for one Feishu group without changing member access', async () => {
     fakeIm(async () => ({ items: [] }));
     expect(() => parseImChatSettingsPatch({ receiveTopicVideos: 'true' })).toThrow('IM_CHAT_SETTINGS_INVALID');

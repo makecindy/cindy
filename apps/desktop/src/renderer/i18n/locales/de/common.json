@@ -9446,6 +9446,13 @@
         "searchPlaceholderChannels": "Nach Kanalname suchen",
         "emptyLocal": "Noch keine Gruppe erfasst. Erwähne den Bot einmal in einer Gruppe, dann erscheint sie hier.",
         "emptyChannels": "Noch keine Kanäle freigegeben. Schalte zuerst unter Serverkanäle die Kanäle ein, in denen der Bot arbeitet.",
+        "memberAccess": {
+          "label": "Vollzugriff für Gruppenmitglieder",
+          "defaultHint": "Standardmäßig haben nur deine Anfragen Vollzugriff. Für andere gilt höchstens die automatische Prüfung, bis du ihnen Vollzugriff erteilst.",
+          "title": "Allen in „{{name}}“ Vollzugriff gewähren?",
+          "risk": "In Aufgaben mit Vollzugriff in dieser Gruppe und ihren Themen können alle heutigen und künftigen Frageberechtigten ohne Bestätigung lokale Befehle ausführen, Dateien lesen, ändern oder löschen, Plugins nutzen und Daten senden. Aktiviere dies nur, wenn du allen vertraust. Ein Widerruf macht Aktionen nicht rückgängig.",
+          "confirm": "Allen gewähren"
+        },
         "topicVideos": {
           "label": "In Threads zitierte Videos empfangen",
           "hint": "Antworte in einem Thread dieser Gruppe auf ein Video und erwähne den Bot mit @, um das Video bevorzugt anzuhängen (bis 30 MB). Ein Video allein startet keine Aufgabe."
