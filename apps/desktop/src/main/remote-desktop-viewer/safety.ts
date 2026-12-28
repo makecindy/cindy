@@ -262,8 +262,9 @@ export class ViewerSafety {
         localReadCache: this.localReadCache,
         trace: (stage, code) => {
           if (!valid()) return;
-          if ((stage === 'phone-to-computer-complete' || stage === 'computer-to-phone-complete') && current())
-            this.shareClipboardWrite('sync');
+          const committed = stage === 'phone-to-computer-complete' ||
+            stage === 'computer-to-phone-complete' || stage === 'content-cleared';
+          if (committed && current()) this.shareClipboardWrite('sync');
           if (stage === 'content-skipped' && code === 'CLIPBOARD_TOO_LONG') {
             this.notices.set('clipboardSync', 'clipboardSyncTooLarge');
           } else if (stage === 'permission-denied') {
@@ -276,14 +277,7 @@ export class ViewerSafety {
           } else if (stage === 'phone-to-computer-complete') {
             this.localPermissionDenied = false;
             this.notices.delete('clipboardSync');
-          } else if (
-            [
-              'computer-to-phone-complete',
-              'unchanged-content',
-              'content-empty',
-              'content-cleared',
-            ].includes(stage)
-          ) {
+          } else if (committed || stage === 'unchanged-content' || stage === 'content-empty') {
             if (
               this.notices.get('clipboardSync') !== 'clipboardSyncPermission' ||
               !this.localPermissionDenied

@@ -490,6 +490,61 @@ it('preserves clipboardSyncPermission notice across idle polls and remote sync u
   expect((await safety.tick(options)).notice).toBeNull();
 });
 
+it.each(['local', 'remote', 'rejected'])(
+  'a late Mac viewer sends the same text again only after a confirmed clear (%s)',
+  async source => {
+    const { sync } = syncFixture();
+    const background = new ViewerSafety();
+    const first = new ViewerSafety(() => [background]);
+    let local = 1, remote = 1;
+    let empty = false;
+    const json = '{"text":"one"}';
+    const writes: string[] = [];
+    const read = () => {
+      if (empty) throw new Error('CLIPBOARD_EMPTY');
+      return json;
+    };
+    const options: Parameters<ViewerSafety['tick']>[0] = {
+      ...sync,
+      caps: { ...sync.caps, platform: 'darwin', clipboardInline: true, clipboardClear: true, clipboardEmptyIsCleared: true },
+      clipboard: {
+        version: async () => String(local),
+        read: async () => read(),
+        emptyIsCleared: () => true,
+        write: async () => { writes.push('write'); return String(++local); },
+        clear: async () => { writes.push('clear'); return String(++local); },
+      },
+      request: (async (message: RemoteDesktopRequest) => {
+        if (message.op === 'clipboardVersion') return { version: String(remote) };
+        if (message.op !== 'clipboardContent') return { enabled: true };
+        if (message.action === 'copy') return { data: read(), length: json.length };
+        writes.push(message.action);
+        if (message.action === 'clear' && source === 'rejected') throw new Error('CLIPBOARD_CHANGED');
+        return { version: String(++remote) };
+      }) as Parameters<ViewerSafety['tick']>[0]['request'],
+    };
+    await first.tick(options);
+    await background.tick({ ...options, lease: 'background' });
+    const changeSource = (action: 'copy' | 'clear') => {
+      empty = action === 'clear';
+      if (source === 'remote') remote++;
+      else local++;
+    };
+    const write = source === 'remote' ? 'write' : 'paste';
+    changeSource('copy');
+    await first.tick(options);
+    changeSource('clear');
+    await first.tick(options);
+    expect(writes).toEqual([write, 'clear']);
+    const late = new ViewerSafety(() => [first, background]);
+    const focused = { ...options, lease: 'late' };
+    await late.tick(focused);
+    changeSource('copy');
+    await late.tick(focused);
+    expect(writes).toEqual(source === 'rejected' ? [write, 'clear'] : [write, 'clear', write]);
+  },
+);
+
 it.each([
   ['a current', true],
   ['an older', false],
