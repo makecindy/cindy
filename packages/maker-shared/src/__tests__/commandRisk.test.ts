@@ -11,6 +11,24 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    "rm -f $(printf '%sr' -) dist", ':; rm -f -@(r|f) dist', "rm $(printf '%s%s' - rf) dist",
+    "rm -f $(printf -- '-%s' r) dist", 'rm -f +(-r) dist', 'rm -f ?(-r) dist', 'rm -f *(-r) dist',
+    'rm -f !(-r) dist', 'rm -f $(generate -r) dist', 'rm -f `generate -r` dist',
+    "bash -c \"rm -f $(printf '%sr' -) dist\"", 'rm -f -@(r|f) dist && echo done',
+  ])('preserves warnings for uncertain expansions: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "echo $(printf '%s' ok)", 'ls @(a|b)', '(cd a && rm -f b)', 'rm -f server; echo $(date)',
+    'echo $(date) && rm -f server', 'rm -f server | grep @(a|b)', 'rm -f -- server $(date)',
+    "rm -f '$(generate -r)' dist", 'rm -f "-@(r|f)" dist', 'rm -f server # $(date)',
+    'rm -f server\nls @(a|b)', "bash -n -c 'rm -f -@(r|f) dist'", 'rm -f $(echo server)',
+  ])('keeps ordinary commands separate from uncertain expansions: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
     "rm -f $'\\x2dr' dist", "rm -f $'\\055r' dist", "rm -f $'\\55r' dist", "rm -f $'\\455r' dist",
     "rm $'\\u002dr' dist", "rm $'\\U0000002dr' dist", "rm $'\\u2dr' dist", "rm $'\\U2dr' dist",
     "$'\\x72\\x6d' -rf dist", "g$'\\151't push", "git $'\\x70ush'", "git reset $'\\x2d-hard'",
@@ -220,6 +238,7 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['substitutions and parentheses', "echo $(printf '%s' ok) @(a|b);".repeat(6_700)],
     ['unused arguments', "bash -c '' " + "'git push' ".repeat(20_000)],
     ['positional references', "bash -c '" + '$1 '.repeat(30_000) + "' _ " + 'x'.repeat(60_000)],
     ['paths after terminator', 'rm -- ' + '-rf '.repeat(50_000)],
