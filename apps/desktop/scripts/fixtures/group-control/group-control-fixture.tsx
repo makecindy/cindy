@@ -629,6 +629,10 @@ void mountPage({
       subscription('dismissDeviceStatus')(closeDeviceStatusModal);
     }
     let group = { ...groupFrom(data), ...(data.planRead ? { serverBacked: true, historyRevision: 'fixture-live', organizerBotId: 'b' } : {}) };
+    if (data.topicMode && data.entryReadSequence) {
+      group.messages = [message({ id: 't1', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+        isSelf: false, title: 'Weekly report', content: Array.from({ length: 80 }, (_, i) => 'Paragraph ' + (i + 1)).join('\n\n'), createdAt: T0 }), ...group.messages.slice(1)];
+    }
     if (data.effortFailure) {
       Object.assign(group, {
         serverBacked: true,
@@ -732,7 +736,8 @@ void mountPage({
               : group.messages.filter(row => BigInt(row.sequence) > BigInt(options.afterSequence!)).slice(0, options.limit);
             return { ok: true, group: { ...group, messages, hasMoreBefore: true,
               forwardCursor: messages.length === options.limit ? String(messages.at(-1)!.sequence) : null,
-              serverUnread: { count: 1000, mentioned: false } } };
+              readSequence: data.entryReadSequence,
+              serverUnread: { count: group.messages.length - Number(data.entryReadSequence), mentioned: false } } };
           }
           if (planReadHeld) return new Promise(resolve => { planReads.push(() => resolve({ ok: true, group })); });
           return { ok: true, group };

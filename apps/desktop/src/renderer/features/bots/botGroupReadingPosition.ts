@@ -5,6 +5,7 @@ interface ReadingPosition {
   revision?: string;
   messageId: string;
   offset: number;
+  topicExpanded: boolean;
   sequence: string;
 }
 
@@ -34,15 +35,11 @@ export function saveGroupReadingPosition(
     if (!message || message.deleted) continue;
     groups.set(group.id, {
       revision: group.historyRevision, messageId: message.id, offset: bounds.top - viewport.top,
+      topicExpanded: !!row.querySelector('[data-group-topic-expanded]'),
       sequence: message.serverSequence ?? String(message.sequence),
     });
     if (groups.size > MAX_GROUPS) groups.delete(groups.keys().next().value!);
     positions.set(owner, groups);
     return;
   }
-}
-
-export function groupReadingCursor(position: ReadingPosition | undefined, read: string | undefined) {
-  if (!position || !read || !/^\d+$/.test(read) || BigInt(position.sequence) <= BigInt(read)) return read;
-  return String(BigInt(position.sequence) - 1n);
 }

@@ -163,7 +163,7 @@ import {
 import { preloadBotGroupSettingsDrawer } from './botRoutePreload';
 import { botGroupReadKey, getBotLastReadAt, markBotRead } from './botReadState';
 import { useGroupMentionHistory, type GroupMaskMention } from './groupMaskPresentation';
-import { groupReadingCursor, groupReadingPosition, saveGroupReadingPosition } from './botGroupReadingPosition';
+import { groupReadingPosition, saveGroupReadingPosition } from './botGroupReadingPosition';
 import { locateGroupMessage } from './groupMessageLocate';
 import {
   enqueueBotGroupSend, botGroupSendSignature, beginBotGroupTimelineRead, discardBotGroupOutbox, getBotGroupOutboxBlockedIds, getBotGroupOutboxClaims,
@@ -1031,8 +1031,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     : state.group.pageOldestSequence;
   const savedPosition = useMemo(() => direct || notificationTarget ? undefined : groupReadingPosition(owner, groupId, historyRevision),
     [direct, notificationTarget, owner, groupId, historyRevision]);
-  const cursor = groupReadingCursor(savedPosition, group?.readSequence);
-  const start = direct || notificationTarget ? null : reading.start(group, cursor, verified, tailFloor);
+  const start = direct || notificationTarget ? null
+    : reading.start(group, group?.readSequence, verified, tailFloor, savedPosition?.sequence);
   const separate = start !== null && !reading.reachesTail(tailMessages, tailFloor);
   const refusalScope = refusedReadScope(owner, groupId, direct, historyRevision);
   const accessRefused = useSyncExternalStore(subscribeRefusedReads, () => refusedReads.has(refusalScope));
@@ -1713,8 +1713,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         .find(row => row.dataset.botGroupMessageId === resumeId);
       const anchor = target || (firstUnreadId !== entry.messageId ? divider : null);
       if (anchor) {
-        const offset = target && savedPosition ? savedPosition.offset : 0;
-        element.scrollTop += anchor.getBoundingClientRect().top - element.getBoundingClientRect().top - offset;
+        const bounds = anchor.getBoundingClientRect();
+        const offset = target && savedPosition && savedPosition.offset > -bounds.height ? savedPosition.offset : 0;
+        element.scrollTop += bounds.top - element.getBoundingClientRect().top - offset;
         stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
       } else if (!divider && entry.messageId) {
         stickToBottomRef.current = true;
@@ -2502,6 +2503,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                     && isDataOwnerGenerationCurrent(readOwner.current) ? group.id : undefined}
                   pluginUi={pluginUi}
                   topicMode={messageEntryMode === 'topic'}
+                  initialTopicExpanded={message.id === resumeId && savedPosition?.topicExpanded}
                   message={message}
                   firstRow={timelineIndex === 0}
                   continued={timeline[timelineIndex - 1]?.kind !== 'work' && message.id !== firstUnreadId && (rowLayout?.continued ?? false)}

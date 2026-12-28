@@ -16,6 +16,10 @@ export default {
   cases: {
     'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
       data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'read-elsewhere': { about: 'Keep the same page when another client reads the whole backlog while away',
+      data: { ...thread, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'expanded-topic': { about: 'Return to the same line deep inside an expanded topic',
+      data: { ...group.cases['topic-mode'].data, entryReadSequence: '0' } },
     'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
       data: { ...thread, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
@@ -60,6 +64,15 @@ export default {
       assert.deepEqual(await indicator.boundingBox(), initialIndicator, 'device status stays in the header');
       assert.equal(await page.locator('[data-controlled-banner-chip], [data-controlled-banner]').count(), 0);
     };
+    if (ui.case === 'expanded-topic') {
+      await page.getByTestId('bot-group-topic-expand').click();
+      await page.getByTestId('bot-group-topic-collapse').waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await timeline.evaluate(el => { el.scrollTop = 900; });
+      await checkReadingPosition(page, timeline, ui);
+      assert.equal(await page.getByTestId('bot-group-topic-collapse').count(), 1);
+      return;
+    }
     if (ui.data.unreadBacklog) {
       const divider = page.getByTestId('bot-group-new-messages');
       await divider.waitFor();
@@ -583,8 +596,12 @@ async function checkReadingPosition(page, timeline, ui) {
   });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const before = await position();
+  if (ui.case === 'expanded-topic') assert.ok(before.id === 't1' && before.offset < -600 && before.offset > -1100);
   await ui.capture('before-session');
   await page.getByTestId('leave-group').evaluate(el => el.click());
+  if (ui.case === 'read-elsewhere') {
+    await page.evaluate(() => { window.__uiPage.ctx.data.entryReadSequence = '1200'; });
+  }
   await page.getByTestId('return-group').click();
   await timeline.waitFor();
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
