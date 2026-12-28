@@ -379,6 +379,11 @@ function parseOutbox(raw: unknown): PersistedOutboxFile {
   return { version: 1, nextSeq: raw.nextSeq, records };
 }
 
+export interface CleanupDraftStagedFileOptions {
+  profileRoot?: string;
+  expectedOwnerDirectory?: { dev: bigint; ino: bigint };
+}
+
 function sameResolvedPath(left: string, right: string): boolean {
   const resolvedLeft = path.resolve(left);
   const resolvedRight = path.resolve(right);
@@ -387,37 +392,199 @@ function sameResolvedPath(left: string, right: string): boolean {
     : resolvedLeft === resolvedRight;
 }
 
-export function cleanupDraftStagedFile(stagedPath: string | undefined, ownerDirectory: string): void {
+function sameStatDeviceInode(
+  a: Pick<fs.BigIntStats, 'dev' | 'ino'>,
+  b: Pick<fs.BigIntStats, 'dev' | 'ino'>,
+): boolean {
+  return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+}
+
+function readPinnedOutboxText(ownerPinPath: string): string | null {
+  const outboxPath = path.join(ownerPinPath, 'desktop-remote-outbox.json');
+  const stat = fs.lstatSync(outboxPath, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error('Invalid desktop remote outbox');
+  let fd: number;
+  try {
+    fd = fs.openSync(outboxPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const openedStat = fs.fstatSync(fd, { bigint: true });
+    if (!openedStat.isFile() || !sameStatDeviceInode(openedStat, stat)) {
+      throw new Error('Invalid desktop remote outbox');
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export async function stagePinnedDraftAttachmentFile(params: {
+  sourceFile: string;
+  ownerDirectory: string;
+  profileRoot: string;
+  fileName: string;
+  assertScopeCurrent: () => void;
+}): Promise<string> {
+  const resolvedOwner = path.resolve(params.ownerDirectory);
+  const resolvedProfileRoot = path.resolve(params.profileRoot);
+  const draftsDir = path.join(resolvedOwner, 'chat-attachments', 'drafts');
+  params.assertScopeCurrent();
+  const ownerPin = pinDirectory(resolvedProfileRoot, resolvedOwner);
+  let draftsPin: ReturnType<typeof pinDirectory> | null = null;
+  try {
+    params.assertScopeCurrent();
+    const chatAttachmentsPath = path.join(ownerPin.path, 'chat-attachments');
+    try {
+      await fsPromises.mkdir(chatAttachmentsPath, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const chatAttachmentsStat = fs.lstatSync(chatAttachmentsPath, {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!chatAttachmentsStat || !chatAttachmentsStat.isDirectory() || !chatAttachmentsStat.ino) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    const draftsViaOwner = path.join(chatAttachmentsPath, 'drafts');
+    try {
+      await fsPromises.mkdir(draftsViaOwner, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    const draftsStat = fs.lstatSync(draftsViaOwner, { bigint: true, throwIfNoEntry: false });
+    if (!draftsStat || !draftsStat.isDirectory() || !draftsStat.ino) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    draftsPin = pinDirectory(resolvedProfileRoot, draftsDir);
+    if (!sameStatDeviceInode(draftsPin.stat, draftsStat)) {
+      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
+    }
+    params.assertScopeCurrent();
+    const pinnedDest = path.join(draftsPin.path, params.fileName);
+    let copied = false;
+    try {
+      await fsPromises.copyFile(params.sourceFile, pinnedDest, fs.constants.COPYFILE_EXCL);
+      copied = true;
+      params.assertScopeCurrent();
+    } catch (error) {
+      if (copied) await fsPromises.unlink(pinnedDest).catch(() => undefined);
+      throw error;
+    }
+    await fsPromises.chmod(pinnedDest, 0o600).catch(() => undefined);
+    return path.join(draftsDir, params.fileName);
+  } finally {
+    draftsPin?.close();
+    ownerPin.close();
+  }
+}
+
+export function cleanupDraftStagedFile(
+  stagedPath: string | undefined,
+  ownerDirectory: string,
+  options?: CleanupDraftStagedFileOptions,
+): void {
   if (!stagedPath) return;
   const resolvedOwner = path.resolve(ownerDirectory);
   const resolvedStaged = path.resolve(stagedPath);
   const drafts = path.join(resolvedOwner, 'chat-attachments', 'drafts');
   if (!sameResolvedPath(path.dirname(resolvedStaged), drafts)) return;
-  let physicalOwner: string;
-  let physicalDrafts: string;
+  const ownerStat = fs.lstatSync(resolvedOwner, { bigint: true, throwIfNoEntry: false });
+  if (!ownerStat || !ownerStat.isDirectory() || !ownerStat.ino) return;
+  if (
+    options?.expectedOwnerDirectory &&
+    !sameStatDeviceInode(ownerStat, options.expectedOwnerDirectory)
+  ) {
+    return;
+  }
+  const chatAttachmentsStat = fs.lstatSync(path.join(resolvedOwner, 'chat-attachments'), {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  if (!chatAttachmentsStat || !chatAttachmentsStat.isDirectory() || !chatAttachmentsStat.ino) return;
+  const draftsStat = fs.lstatSync(drafts, { bigint: true, throwIfNoEntry: false });
+  if (!draftsStat || !draftsStat.isDirectory() || !draftsStat.ino) return;
+
+  const pinRoot = options?.profileRoot ? path.resolve(options.profileRoot) : resolvedOwner;
+  let ownerPin: ReturnType<typeof pinDirectory>;
   try {
-    physicalOwner = fs.realpathSync.native(resolvedOwner);
-    physicalDrafts = fs.realpathSync.native(drafts);
+    ownerPin = pinDirectory(pinRoot, resolvedOwner);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'PRECONDITION_FAILED') return;
     throw error;
   }
-  if (!sameResolvedPath(physicalDrafts, path.join(physicalOwner, 'chat-attachments', 'drafts'))) return;
+  let draftsPin: ReturnType<typeof pinDirectory> | null = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(resolvedOwner, 'desktop-remote-outbox.json'), 'utf8'));
-    for (const record of parseOutbox(raw).records) {
-      const input = record.kind === 'message' ? record.queued : record.firstMessage;
-      if (input.attachments?.some(file => file.path && sameResolvedPath(file.path, resolvedStaged))) return;
+    if (!sameStatDeviceInode(ownerPin.stat, ownerStat)) return;
+    if (
+      options?.expectedOwnerDirectory &&
+      !sameStatDeviceInode(ownerPin.stat, options.expectedOwnerDirectory)
+    ) {
+      return;
     }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  const targetStat = fs.lstatSync(resolvedStaged, { bigint: true, throwIfNoEntry: false });
-  if (!targetStat || !targetStat.isFile()) return;
-  try {
-    fs.unlinkSync(resolvedStaged);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    const pinnedChatStat = fs.lstatSync(path.join(ownerPin.path, 'chat-attachments'), {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!pinnedChatStat || !pinnedChatStat.isDirectory() || !pinnedChatStat.ino) return;
+    const pinnedDraftsStat = fs.lstatSync(path.join(ownerPin.path, 'chat-attachments', 'drafts'), {
+      bigint: true,
+      throwIfNoEntry: false,
+    });
+    if (!pinnedDraftsStat || !pinnedDraftsStat.isDirectory() || !pinnedDraftsStat.ino) return;
+
+    let physicalDrafts: string;
+    try {
+      physicalDrafts = fs.realpathSync.native(drafts);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    const stagedBaseName = path.basename(resolvedStaged);
+    const physicalStaged = path.join(physicalDrafts, stagedBaseName);
+
+    const outboxText = readPinnedOutboxText(ownerPin.path);
+    if (outboxText !== null) {
+      const raw = JSON.parse(outboxText);
+      for (const record of parseOutbox(raw).records) {
+        const input = record.kind === 'message' ? record.queued : record.firstMessage;
+        if (
+          input.attachments?.some(
+            file =>
+              file.path &&
+              (sameResolvedPath(file.path, resolvedStaged) ||
+                sameResolvedPath(file.path, physicalStaged)),
+          )
+        ) {
+          return;
+        }
+      }
+    }
+
+    try {
+      draftsPin = pinDirectory(pinRoot, drafts);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'PRECONDITION_FAILED') return;
+      throw error;
+    }
+    if (!sameStatDeviceInode(draftsPin.stat, pinnedDraftsStat)) return;
+    const pinnedStaged = path.join(draftsPin.path, stagedBaseName);
+    const targetStat = fs.lstatSync(pinnedStaged, { bigint: true, throwIfNoEntry: false });
+    if (!targetStat || !targetStat.isFile()) return;
+    try {
+      fs.unlinkSync(pinnedStaged);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  } finally {
+    draftsPin?.close();
+    ownerPin.close();
   }
 }
 

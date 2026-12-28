@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, renameSync, symlinkSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,7 +16,10 @@ import {
   createComposerDraftStore,
   sanitizeDraftAttachmentSegment,
 } from '../composerDraftsCore.js';
-import { cleanupDraftStagedFile } from '../remoteOutboxStoreCore.js';
+import {
+  cleanupDraftStagedFile,
+  stagePinnedDraftAttachmentFile,
+} from '../remoteOutboxStoreCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const BLOB_B = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
@@ -913,7 +916,14 @@ describe('composerDraftsCore', () => {
     expect(addRes.draft).toBeNull();
     expect(cleanup).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'slow-1', stagedPath: '/tmp/staged-superseded.pdf' }),
-      { ownerDirectory: path.join(tmpDir, 'owner-a') },
+      expect.objectContaining({
+        ownerDirectory: path.join(tmpDir, 'owner-a'),
+        profileRoot: tmpDir,
+        expectedOwnerDirectory: expect.objectContaining({
+          dev: expect.any(BigInt),
+          ino: expect.any(BigInt),
+        }),
+      }),
     );
     const fetched = await store.get('sess-race');
     expect(fetched.draft).toBeNull();
@@ -2028,5 +2038,150 @@ describe('composerDraftsCore', () => {
     expect(res.applied).toBe(true);
     expect(res.attachment?.stagedPath).toBe(path.join(draftsDir, 'first-remote.pdf'));
     expect(await fs.readFile(path.join(draftsDir, 'first-remote.pdf'), 'utf8')).toBe('fresh owner pdf');
+  });
+
+  it('preserves replacement owner staged file when owner directory is swapped with a symlink before cleanup', async () => {
+    const ownerADir = path.join(tmpDir, 'owner-a');
+    const ownerADraftsDir = path.join(ownerADir, 'chat-attachments', 'drafts');
+    const ownerAMovedDir = path.join(tmpDir, 'owner-a-moved');
+    const replacementOwnerDir = path.join(tmpDir, 'owner-replacement');
+    const replacementDraftsDir = path.join(replacementOwnerDir, 'chat-attachments', 'drafts');
+    await fs.mkdir(ownerADraftsDir, { recursive: true });
+    await fs.mkdir(replacementDraftsDir, { recursive: true });
+
+    const basename = 'shared-staged.pdf';
+    const stagedPath = path.join(ownerADraftsDir, basename);
+    const replacementFile = path.join(replacementDraftsDir, basename);
+    await fs.writeFile(replacementFile, 'replacement-owner-payload', 'utf8');
+
+    let cleanupInvoked = false;
+    const store = makeStore({
+      withMediaLock: async (fn) => {
+        if (process.platform !== 'win32') {
+          return fn(() => {
+            renameSync(ownerADir, ownerAMovedDir);
+            symlinkSync(replacementOwnerDir, ownerADir, 'dir');
+            throw new Error('forced publish failure after swap');
+          });
+        }
+        return fn();
+      },
+      materializeAttachment: async () => {
+        await fs.writeFile(stagedPath, 'original-owner-payload', 'utf8');
+        if (process.platform === 'win32') {
+          await fs.rename(ownerADir, ownerAMovedDir);
+          await fs.symlink(replacementOwnerDir, ownerADir, 'junction');
+        }
+        return { stagedPath, mimeType: 'application/pdf' };
+      },
+      cleanupMaterializedAttachment: async (att, context) => {
+        cleanupInvoked = true;
+        cleanupDraftStagedFile(att.stagedPath, context?.ownerDirectory ?? ownerADir, context);
+      },
+    });
+
+    const ref = buildAttachmentOssRef({
+      ossKey: 'cindy/device-link/att/shared-staged.pdf',
+      mimeType: 'application/pdf',
+      originalName: basename,
+      size: 22,
+      sha256: 'c'.repeat(64),
+    });
+
+    await expect(
+      store.mutate(
+        {
+          op: 'addAttachment',
+          sessionKey: 'sess-swap-publish',
+          attachment: {
+            id: 'att-swap-publish',
+            name: basename,
+            mimeType: 'application/pdf',
+            size: 22,
+            ext: '.pdf',
+            category: 'pdf',
+            remoteRef: ref,
+          },
+        },
+        { caller: 'remote', sourceDeviceId: 'phone-1' },
+      ),
+    ).rejects.toThrow();
+
+    expect(cleanupInvoked).toBe(false);
+    expect(await fs.readFile(replacementFile, 'utf8')).toBe('replacement-owner-payload');
+    expect(await fs.readFile(path.join(ownerAMovedDir, 'chat-attachments', 'drafts', basename), 'utf8')).toBe(
+      'original-owner-payload',
+    );
+  });
+
+  it('refuses to delete staged files when owner directory is a symlink or replaced directory identity', async () => {
+    const ownerDir = path.join(tmpDir, 'owner-identity');
+    const ownerDraftsDir = path.join(ownerDir, 'chat-attachments', 'drafts');
+    const movedOwnerDir = path.join(tmpDir, 'owner-identity-moved');
+    const replacementOwnerDir = path.join(tmpDir, 'owner-identity-replacement');
+    const replacementDraftsDir = path.join(replacementOwnerDir, 'chat-attachments', 'drafts');
+    await fs.mkdir(ownerDraftsDir, { recursive: true });
+    await fs.mkdir(replacementDraftsDir, { recursive: true });
+
+    const originalOwnerStat = await fs.lstat(ownerDir, { bigint: true });
+    const basename = 'victim.pdf';
+    const stagedAtOwnerPath = path.join(ownerDraftsDir, basename);
+    const replacementVictim = path.join(replacementDraftsDir, basename);
+    await fs.writeFile(replacementVictim, 'keep-replacement', 'utf8');
+
+    await fs.rename(ownerDir, movedOwnerDir);
+    await fs.symlink(replacementOwnerDir, ownerDir, 'junction');
+    cleanupDraftStagedFile(stagedAtOwnerPath, ownerDir);
+    expect(await fs.readFile(replacementVictim, 'utf8')).toBe('keep-replacement');
+
+    await fs.unlink(ownerDir);
+    await fs.mkdir(ownerDraftsDir, { recursive: true });
+    await fs.writeFile(stagedAtOwnerPath, 'fresh-dir-file', 'utf8');
+    cleanupDraftStagedFile(stagedAtOwnerPath, ownerDir, {
+      profileRoot: tmpDir,
+      expectedOwnerDirectory: { dev: originalOwnerStat.dev, ino: originalOwnerStat.ino },
+    });
+    expect(await fs.readFile(stagedAtOwnerPath, 'utf8')).toBe('fresh-dir-file');
+
+    const freshOwnerStat = await fs.lstat(ownerDir, { bigint: true });
+    cleanupDraftStagedFile(stagedAtOwnerPath, ownerDir, {
+      profileRoot: tmpDir,
+      expectedOwnerDirectory: { dev: freshOwnerStat.dev, ino: freshOwnerStat.ino },
+    });
+    await expect(fs.access(stagedAtOwnerPath)).rejects.toThrow();
+  });
+
+  it('stages draft attachment through pinned directory and reclaims it if scope fails after copy', async () => {
+    const ownerDir = path.join(tmpDir, 'owner-a');
+    const sourceFile = path.join(tmpDir, 'source-doc.pdf');
+    await fs.writeFile(sourceFile, 'pinned-stage-content', 'utf8');
+
+    const staged = await stagePinnedDraftAttachmentFile({
+      sourceFile,
+      ownerDirectory: ownerDir,
+      profileRoot: tmpDir,
+      fileName: 'staged-ok.pdf',
+      assertScopeCurrent: () => undefined,
+    });
+    expect(await fs.readFile(staged, 'utf8')).toBe('pinned-stage-content');
+
+    let checks = 0;
+    await expect(
+      stagePinnedDraftAttachmentFile({
+        sourceFile,
+        ownerDirectory: ownerDir,
+        profileRoot: tmpDir,
+        fileName: 'staged-aborted.pdf',
+        assertScopeCurrent: () => {
+          checks += 1;
+          if (checks >= 4) {
+            throw new Error('scope invalidated after copy');
+          }
+        },
+      }),
+    ).rejects.toThrow(/scope invalidated after copy/);
+    await expect(
+      fs.access(path.join(ownerDir, 'chat-attachments', 'drafts', 'staged-aborted.pdf')),
+    ).rejects.toThrow();
   });
 });

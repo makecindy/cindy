@@ -42,10 +42,19 @@ export interface MaterializeDraftAttachmentParams {
   sourceDeviceId?: string;
   assertScopeCurrent: () => void;
   ensureOwnerDirectory?: () => Promise<void>;
+  ownerDirectory?: string;
+  profileRoot?: string;
+}
+
+export interface OwnerDirectoryIdentity {
+  dev: bigint;
+  ino: bigint;
 }
 
 export interface CleanupMaterializedAttachmentContext {
   ownerDirectory: string;
+  profileRoot?: string;
+  expectedOwnerDirectory?: OwnerDirectoryIdentity;
 }
 
 const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -361,6 +370,20 @@ function isDirectoryMissing(identity: string): boolean {
   return (JSON.parse(identity) as string[])[0] !== '';
 }
 
+function parseExpectedOwnerDirectory(identity: string): OwnerDirectoryIdentity | null {
+  const parts = JSON.parse(identity) as string[];
+  if (parts[0] !== '' || typeof parts[2] !== 'string') return null;
+  const separator = parts[2].indexOf(':');
+  if (separator <= 0) return null;
+  try {
+    const dev = BigInt(parts[2].slice(0, separator));
+    const ino = BigInt(parts[2].slice(separator + 1));
+    return ino !== 0n ? { dev, ino } : null;
+  } catch {
+    return null;
+  }
+}
+
 function assertOwnerPath(file: string, root: string): void {
   const relative = path.relative(root, file);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
@@ -543,14 +566,27 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     return opUpdatedAt < cursor.updatedAt;
   }
 
+  function isDirectoryCurrent(target: DraftScope): boolean {
+    try {
+      assertDirectoryCurrent(target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
     target: DraftScope,
   ): Promise<void> {
     if (!attachment || attachment.stagedPathShared === true || !deps.cleanupMaterializedAttachment) return;
+    const expectedOwnerDirectory = parseExpectedOwnerDirectory(target.directoryIdentity);
+    if (!expectedOwnerDirectory || !isDirectoryCurrent(target)) return;
     try {
       await deps.cleanupMaterializedAttachment(attachment, {
         ownerDirectory: path.dirname(target.filePath),
+        profileRoot: target.profileRoot,
+        expectedOwnerDirectory,
       });
     } catch (err) {
       deps.log?.warn('failed to cleanup superseded materialized draft attachment', {
@@ -866,6 +902,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     input: ComposerDraftAttachmentInput,
     context: ComposerDraftMutationContext,
     timestamp: number,
+    target: DraftScope,
     assertCapturedScopeCurrent: () => void,
     ensureOwnerDirectory: () => Promise<void>,
   ): Promise<ComposerDraftAttachment> {
@@ -887,6 +924,8 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         sourceDeviceId,
         assertScopeCurrent: assertCapturedScopeCurrent,
         ensureOwnerDirectory,
+        ownerDirectory: path.dirname(target.filePath),
+        profileRoot: target.profileRoot,
       });
       const mediaUrl = isValidComposerDraftBlobUrl(materialized.mediaUrl)
         ? materialized.mediaUrl
@@ -991,6 +1030,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         parsed.attachment,
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
+        target,
         () => assertScopeCurrent(target),
         ensureOwnerDirectory,
       );

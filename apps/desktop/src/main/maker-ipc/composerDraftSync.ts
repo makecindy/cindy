@@ -38,7 +38,11 @@ import {
   createComposerDraftStore,
   sanitizeDraftAttachmentSegment,
 } from '../maker-host/composerDraftsCore.js';
-import { cleanupDraftStagedFile, createDesktopRemoteOutboxStore } from '../maker-host/remoteOutboxStoreCore.js';
+import {
+  cleanupDraftStagedFile,
+  createDesktopRemoteOutboxStore,
+  stagePinnedDraftAttachmentFile,
+} from '../maker-host/remoteOutboxStoreCore.js';
 import { withOutboxMediaLock, assertOutboxMediaAvailable } from '../cindy-media/outboxProtection.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { activeDataOwnerId, hasCommittedOwner, ownerScopedPath } from '../ownerContext.js';
@@ -82,13 +86,20 @@ function getComposerDraftStore() {
       hasDataOwner: hasCommittedOwner,
       isBoundaryPending: isAppSessionBoundaryPending,
       isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-      materializeAttachment: async ({ attachment, assertScopeCurrent, ensureOwnerDirectory }) => {
+      materializeAttachment: async ({
+        attachment,
+        assertScopeCurrent,
+        ensureOwnerDirectory,
+        ownerDirectory,
+        profileRoot: capturedProfileRoot,
+      }) => {
         const parsed = attachment.remoteRef ? parseRemoteAttachmentRef(attachment.remoteRef) : null;
         if (!parsed) {
           throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
         }
         assertScopeCurrent();
-        const capturedDraftsDir = path.join(ownerScopedPath('chat-attachments'), 'drafts');
+        const capturedOwnerDir = ownerDirectory ?? path.dirname(ownerScopedPath('composer-drafts.json'));
+        const resolvedProfileRoot = capturedProfileRoot ?? (activeDataOwnerId() ? getUserDataDir() : os.tmpdir());
         const capturedDb = attachment.category === 'image' ? getDbClient().drizzle : undefined;
         const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-draft-attach-'));
         const safeName = sanitizeDraftAttachmentSegment(parsed.originalName ?? attachment.name);
@@ -119,17 +130,13 @@ function getComposerDraftStore() {
             };
           }
           await ensureOwnerDirectory?.();
-          await fs.mkdir(capturedDraftsDir, { recursive: true, mode: 0o700 });
-          assertScopeCurrent();
-          const destPath = path.join(capturedDraftsDir, `${randomUUID()}-${safeName}`);
-          try {
-            await fs.copyFile(tmpFile, destPath);
-            assertScopeCurrent();
-          } catch (err) {
-            await fs.unlink(destPath).catch(() => undefined);
-            throw err;
-          }
-          await fs.chmod(destPath, 0o600).catch(() => undefined);
+          const destPath = await stagePinnedDraftAttachmentFile({
+            sourceFile: tmpFile,
+            ownerDirectory: capturedOwnerDir,
+            profileRoot: resolvedProfileRoot,
+            fileName: `${randomUUID()}-${safeName}`,
+            assertScopeCurrent,
+          });
           return {
             stagedPath: destPath,
             mimeType: parsed.mimeType ?? attachment.mimeType,
@@ -146,6 +153,7 @@ function getComposerDraftStore() {
         cleanupDraftStagedFile(
           attachment.stagedPath,
           context?.ownerDirectory ?? path.dirname(ownerScopedPath('composer-drafts.json')),
+          context,
         );
       },
       onChanged: (event, ownerScopeKey) => {
