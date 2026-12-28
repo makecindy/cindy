@@ -1,4 +1,5 @@
 import { stripCanonicalOnlyToolFields } from './upstream/adapters/openai-responses';
+import { adaptUndeclaredCustomToolHistory } from './cindy/custom-tool-function-adapter';
 import type { ResponsesItemIdRepairConfig } from './upstream/types/provider';
 import { createResponsesItemIdPayloadRewrite, repairResponsesJsonItemIds } from './upstream/server/responses-item-id-repair';
 import { createResponsesSnapshotBlockRewrite, repairResponsesSnapshotJson } from './upstream/server/responses-snapshot-repair';
@@ -20,6 +21,7 @@ import { composeSseBlockRewrites, payloadRewriteAsBlockRewrite, nextSseBlock, ty
 
 export interface ResponsesCompatibilityPolicy {
   customTools?: 'native' | 'functions' | 'preserve-apply-patch';
+  convertUndeclaredCustomToolHistory?: boolean;
   namespaceTools?: 'native' | 'functions';
   toolSearch?: 'native' | 'function';
   repairFunctionArguments?: boolean;
@@ -31,6 +33,9 @@ export interface ResponsesCompatibilityPolicy {
 }
 
 export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCompatibilityPolicy) {
+  if (policy.customTools === 'functions' && policy.convertUndeclaredCustomToolHistory !== false) {
+    body = adaptUndeclaredCustomToolHistory(body, policy.namespaceTools === 'functions');
+  }
   const namespace = policy.namespaceTools === 'functions'
     ? rewriteRoutedNamespaceToolsForUpstream(body, undefined, true)
     : { body, aliases: new Map(), declarations: new Map() };

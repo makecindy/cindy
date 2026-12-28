@@ -10,6 +10,7 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
   const codeMode = createResponsesCustomToolFunctionAdapter(['exec'], options);
   const makeUpstream = (lowerNamespaces: boolean) => createResponsesCompatibilityAdapter({
     customTools: 'preserve-apply-patch',
+    convertUndeclaredCustomToolHistory: false,
     namespaceTools: lowerNamespaces ? 'functions' : 'native',
     toolSearch: 'function',
     repairFunctionArguments: true,
@@ -43,8 +44,11 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
         const profile = route ? resolveProviderCompatibilityProfile(route) : null;
         const lowerAllCustomTools = requestOptions?.customTools === 'functions'
           || profile?.supportsResponsesCustomTools === false;
+        const convertUndeclaredCustomToolHistory = route
+          ? profile?.supportsResponsesCustomTools === false
+          : requestOptions?.customTools === 'functions';
         const overrides = {
-          ...(lowerAllCustomTools ? { customTools: 'functions' as const } : {}),
+          ...(lowerAllCustomTools ? { customTools: 'functions' as const, convertUndeclaredCustomToolHistory } : {}),
           ...(profile && isPlainObject(profile.responsesItemIdRepair) ? { itemIdRepair: profile.responsesItemIdRepair as ResponsesItemIdRepairConfig } : {}),
           ...(profile ? {
             contentChannelReasoning: routeUsesContentChannelReasoning({

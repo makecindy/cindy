@@ -182,6 +182,18 @@ describe('Responses tool history normalization', () => {
     ]);
   });
 
+  it('declines same-kind custom repairs when a result is missing or the calls overlap', () => {
+    const call = (name: string) => ({ type: 'custom_tool_call', call_id: 'shared', name, input: 'example' });
+    const result = (output: string) => ({ type: 'custom_tool_call_output', call_id: 'shared', output });
+    const [format, render] = [call('format'), call('render')];
+    const [formatted, rendered] = [result('format-result'), result('render-result')];
+    for (const input of [
+      [format, render, rendered], [format, render, rendered, formatted], [format, render, formatted, rendered],
+    ]) {
+      expect(normalizeRepeatedResponseToolCallIds({ input })).toBeNull();
+    }
+  });
+
   it.each([false, true])('declines a cross-kind repair without relabeling either receipt (custom first: %s)', customFirst => {
     const fn = { type: 'function_call', call_id: 'reused', name: 'lookup', arguments: '{}' };
     const custom = { type: 'custom_tool_call', call_id: 'reused', name: 'format', input: 'example' };

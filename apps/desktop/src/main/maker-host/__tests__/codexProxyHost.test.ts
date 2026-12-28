@@ -971,6 +971,87 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     expect(capabilities.passthroughFields).not.toContain('top_logprobs');
   });
 
+  it.each([
+    ['ordered', 'fcFC', '1212'],
+    ['reversed', 'fcCF', null],
+    ['three ordered', 'fcFCfF', '121233'],
+    ['three overlapping', 'fcfFCF', null],
+    ['only function output', 'fcF', null],
+    ['only custom output', 'fcC', null],
+    ['custom names', 'cCdD', '1122'],
+    ['native reversed', 'fcCF', null],
+    ['custom missing result', 'cdD', null],
+    ['custom reversed', 'cdDC', null],
+    ['custom overlapping', 'cdCD', null],
+  ] as const)('recovers tool-less Responses history only with unambiguous receipts: %s', async (mode, order, expected) => {
+    const host = await freshCodexProxyHost(true);
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { responsesToolCallHistoryStripController } = await import('../thread-strip-controllers.js');
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const native = mode === 'native reversed';
+    const upstreamBase = native ? 'https://api.openai.com/v1' : 'https://api.x.ai/v1';
+    const items: Record<string, Record<string, string>> = {
+      f: { type: 'function_call', name: 'lookup', arguments: '{}' },
+      c: { type: 'custom_tool_call', name: 'format', input: 'example' },
+      d: { type: 'custom_tool_call', name: 'render', input: 'example' },
+      F: { type: 'function_call_output', output: 'lookup-result' },
+      C: { type: 'custom_tool_call_output', output: 'format-result' },
+      D: { type: 'custom_tool_call_output', output: 'render-result' },
+    };
+    const input = [...order].map(key => ({ ...items[key], call_id: 'shared' }));
+    const attempts: Array<Array<Record<string, string>>> = [];
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      attempts.push(JSON.parse(Buffer.concat(chunks).toString()).input.filter((item: { call_id?: string }) => item.call_id));
+      const duplicate = attempts.length === 1;
+      res.writeHead(duplicate ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(duplicate ? { error: { message: 'Duplicate tool output for call_id: shared' } } : { output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const local = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        upstream: local, resolveOutboundProxy: () => null, recoveryRules: opts.recoveryRules,
+        transformRequest: opts.transformRequest?.map(transform => (body, ctx) => transform(body, { ...ctx, upstreamBase })),
+      }));
+    const thread = 'thread-mixed-history';
+    const session = 'session-mixed-history';
+    try {
+      await host.ensureCodexProxyReady();
+      host.registerComposed(session, thread, '');
+      setSessionProvider(session, native ? 'openai' : 'xai');
+      const response = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': thread },
+        body: JSON.stringify({ model: native ? 'gpt-5.4' : 'xai/grok-4.3', input }),
+      });
+      await response.text();
+      expect(response.status).toBe(expected ? 200 : 400);
+      if (!expected) {
+        expect(attempts).toEqual([input]);
+        return;
+      }
+      expect(attempts).toHaveLength(2);
+      const converted = [...order].map(key => {
+        const item = items[key]!;
+        if (!item.input) return { ...item, type: item.type!.replace('custom_tool', 'function') };
+        return { type: 'function_call', name: item.name, arguments: JSON.stringify({ input: item.input }) };
+      });
+      expect(attempts[0]).toEqual(converted.map(item => ({ ...item, call_id: 'shared' })));
+      expect(attempts[1]).toEqual(converted.map((item, i) => ({
+        ...item, call_id: expected[i] === '1' ? 'shared' : 'shared__cindy_dup_' + expected[i],
+      })));
+    } finally {
+      responsesToolCallHistoryStripController.clear(thread);
+      clearSessionProvider(session);
+      host.unregister(session);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+      mockState.realStripTransforms = false;
+    }
+  });
+
   it.each(['calls', 'notify-first', 'notify-last-sse', 'unrelated', 'valid', 'retry-fails'] as const)(
     'recovers duplicate Responses history without losing results or retrying unrelated errors: %s', async mode => {
     const host = await freshCodexProxyHost(true);
