@@ -142,19 +142,17 @@ function findSnippetSpans(
   return spans;
 }
 
-export function buildRecallExcerpt(
-  content: unknown,
-  anchor: number,
-  queryTokens: readonly string[],
-): string {
+export function buildRecallExcerpt(content: unknown, anchor: number): string {
   const raw = typeof content === 'string' ? content : content == null ? '' : String(content);
   if (!raw) return '';
   const chars = [...raw];
   const winStart = anchor >= 0 && anchor < chars.length
     ? Math.max(0, anchor - SNIPPET_CONTEXT_CHARS)
     : 0;
-  const window = chars.slice(winStart, winStart + SNIPPET_SOURCE_MAX_CHARS).join('');
-  return buildSnippetFromContent(window, queryTokens, 'plain');
+  const winEnd = Math.min(chars.length, winStart + SNIPPET_CONTEXT_CHARS * 2);
+  const prefix = winStart > 0 ? '…' : '';
+  const suffix = winEnd < chars.length ? '…' : '';
+  return `${prefix}${chars.slice(winStart, winEnd).join('')}${suffix}`;
 }
 
 export function buildSnippetFromContent(

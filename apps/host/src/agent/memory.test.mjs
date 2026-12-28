@@ -385,6 +385,25 @@ test('recall_current_session searches retained original messages beyond the comp
   assert.equal(accentHits.length, 1);
   assert.equal(accentHits[0].messageId, 'accent');
   assert.ok(accentHits[0].excerpt.includes('café'));
+
+  const extra4 = f.db.prepare(`INSERT INTO messages(id,client_id,session_id,role,content,agent_meta,created_at)
+    VALUES (?,?,'task-memory','user',?,?,70)`);
+  extra4.run('synthetic', 'synthetic', JSON.stringify('[UI_ACTION_TRIGGER] previous recovery'), '{"autoResume":1}');
+  extra4.run('parallel-one', 'parallel-one', JSON.stringify('parallelone visible'), null);
+  extra4.run('parallel-two', 'parallel-two', JSON.stringify('paralleltwo visible'), null);
+  extra4.run('anchor', 'anchor', JSON.stringify('running ' + 'x'.repeat(100) + ' brunch brunch'), null);
+  assert.deepEqual(body(await call('recall_current_session', { query: 'previous' })).data.hits, []);
+  const [p1, p2] = await Promise.all([
+    call('recall_current_session', { query: 'parallelone' }),
+    call('recall_current_session', { query: 'paralleltwo' }),
+  ]);
+  assert.equal(body(p1).data.hits[0].messageId, 'parallel-one');
+  assert.equal(body(p2).data.hits[0].messageId, 'parallel-two');
+  const anchorHit = body(await call('recall_current_session', { query: 'run', limit: 5 })).data.hits
+    .find(hit => hit.messageId === 'anchor');
+  assert.ok(anchorHit);
+  assert.ok(anchorHit.excerpt.includes('running'));
+  assert.equal(anchorHit.excerpt.includes('brunch'), false);
 });
 
 test('a memory call from a task outside the current account is refused, as on the desktop', async t => {

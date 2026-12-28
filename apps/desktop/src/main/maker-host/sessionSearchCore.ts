@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
+
 import type { SessionSearchOptions, SessionSearchHit } from '@cindy/mcps';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 
 import { buildSessionDeepLink } from '../sessionDeepLink.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -18,7 +21,7 @@ const log = createLogger('session-search');
 const TABLE = 'messages_fts';
 const DEFAULT_LIMIT = 10;
 const RECALL_CANDIDATE_LIMIT = 200;
-const RECALL_VISIBLE_FTS = 'temp.recall_visible_fts';
+const RECALL_VISIBLE_FTS_PREFIX = 'recall_visible_fts_';
 const HIGHLIGHT_START = '\u0001';
 const HIGHLIGHT_END = '\u0002';
 
@@ -56,16 +59,16 @@ async function matchRecallVisibleText(
 ): Promise<Map<number, number>> {
   if (candidates.length === 0 || !escapedQuery) return new Map();
   const db = getDbClient();
-  await db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${RECALL_VISIBLE_FTS} USING fts5(content, tokenize='porter unicode61')`);
+  const table = `${RECALL_VISIBLE_FTS_PREFIX}${randomUUID().replaceAll('-', '')}`;
+  await db.exec(`CREATE VIRTUAL TABLE temp.${table} USING fts5(content, tokenize='porter unicode61')`);
   try {
-    await db.exec(`DELETE FROM ${RECALL_VISIBLE_FTS}`);
     const placeholders = candidates.map(() => '(?, ?)').join(', ');
     const insertParams = candidates.flatMap((content, i) => [i + 1, cjkSeg(content)]);
-    await db.exec(`INSERT INTO ${RECALL_VISIBLE_FTS}(rowid, content) VALUES ${placeholders}`, insertParams);
+    await db.exec(`INSERT INTO temp.${table}(rowid, content) VALUES ${placeholders}`, insertParams);
     const hits = await db.query<{ rowid: number; highlighted: string }>(
-      `SELECT rowid, highlight(recall_visible_fts, 0, ?, ?) AS highlighted
-         FROM ${RECALL_VISIBLE_FTS}
-        WHERE recall_visible_fts MATCH ?`,
+      `SELECT rowid, highlight(${table}, 0, ?, ?) AS highlighted
+         FROM temp.${table}
+        WHERE ${table} MATCH ?`,
       [HIGHLIGHT_START, HIGHLIGHT_END, escapedQuery],
     );
     const anchors = new Map<number, number>();
@@ -76,7 +79,7 @@ async function matchRecallVisibleText(
     }
     return anchors;
   } finally {
-    await db.exec(`DROP TABLE IF EXISTS ${RECALL_VISIBLE_FTS}`);
+    await db.exec(`DROP TABLE IF EXISTS temp.${table}`);
   }
 }
 
@@ -137,6 +140,11 @@ export async function searchSessionsWithBotScopeCore(
           OR COALESCE(json_extract(m.agent_meta, '$.parentToolUseId'), '') GLOB 'chatcmpl-tool-*'
         )
       )
+      AND NOT (
+        m.role = 'user'
+        AND COALESCE(json_valid(m.agent_meta), 0) = 1
+        AND COALESCE(json_extract(m.agent_meta, '$.autoResume'), 0) = 1
+      )
       AND EXISTS (
         SELECT 1 FROM sessions s WHERE s.id = m.session_id
           AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
@@ -174,7 +182,9 @@ export async function searchSessionsWithBotScopeCore(
     }>(sql, params);
     const deviceId = scopeOptions.readDeviceId();
     const candidates = recall
-      ? rows.filter(r => r.content !== null && !isInternalRecallRow(r.agentMeta ?? null))
+      ? rows.filter(r => r.content !== null
+        && !isInternalRecallRow(r.agentMeta ?? null)
+        && !(r.role === 'user' && isSyntheticTriggerText(r.content)))
       : [];
     const anchors = recall
       ? await matchRecallVisibleText(candidates.map(r => r.content!), escapedQuery)
@@ -189,7 +199,7 @@ export async function searchSessionsWithBotScopeCore(
       role: r.role,
       ts: r.ts,
       ...(recall
-        ? { snippet: '', excerpt: buildRecallExcerpt(r.content, r.anchor ?? -1, queryTokens) }
+        ? { snippet: '', excerpt: buildRecallExcerpt(r.content, r.anchor ?? -1) }
         : { snippet: buildSnippetFromContent(r.content, queryTokens) }),
       score: r.score,
     }));
