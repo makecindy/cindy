@@ -262,9 +262,10 @@ describe('resolveMobileRemotePresentation', () => {
           other('m-1', 'Zeta phone', 'ios'),
           other('d-2', 'Alpha desktop', 'linux'),
           other('m-2', 'Alpha phone', 'android'),
+          other('m-3', 'Beta Harmony phone', 'harmonyos'),
         ],
       }).previewDevices.map((device) => device.deviceId),
-    ).toEqual(['m-2', 'm-1', 'd-2']);
+    ).toEqual(['m-2', 'm-3', 'm-1']);
   });
 
   it('keeps an unavailable device list distinct from a confirmed empty list', () => {

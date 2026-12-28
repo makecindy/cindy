@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { MediaDownloadError, type downloadMediaResultWith } from './mediaDownloadCore.js';
+import { MediaDownloadError, TRANSFER_BUDGET_MS, type downloadMediaResultWith } from './mediaDownloadCore.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
 import { isMediaUrlWithinBase, type ProviderVideoConnection } from './providerMediaRuntime.js';
 
@@ -59,7 +59,7 @@ export async function fetchVideoTaskContentWith(
     const remaining = 120_000 - (Date.now() - started);
     if (remaining <= 0) break;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), remaining);
+    let timeout = setTimeout(() => controller.abort(), remaining);
     timeout.unref?.();
     let idle: ReturnType<typeof setTimeout> | undefined;
     const resetIdle = () => { clearTimeout(idle); idle = setTimeout(() => controller.abort(), 30_000); idle.unref?.(); };
@@ -90,6 +90,9 @@ export async function fetchVideoTaskContentWith(
       if (response.status >= 300 && response.status < 400) throw new MediaDownloadError('MEDIA_DOWNLOAD_UNAVAILABLE', '原视频任务的内容接口发生重定向，已停止读取');
       if (!response.ok) throw new MediaDownloadError(response.status >= 500 || [408, 425, 429].includes(response.status) ? 'MEDIA_DOWNLOAD_FAILED' : 'MEDIA_DOWNLOAD_UNAVAILABLE', `原视频任务的内容接口返回 HTTP ${response.status}，生成结果已保留`);
       if (!response.body) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频内容为空');
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), TRANSFER_BUDGET_MS - (Date.now() - started));
+      timeout.unref?.();
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-video-task-'));
       const maxBytes = (await availableDownloadBytes(tempDir)) / 2n;
       let writtenBytes = 0n;

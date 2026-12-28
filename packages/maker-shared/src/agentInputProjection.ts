@@ -74,6 +74,41 @@ export function isCodexResumeNotReadyProjectionError(error: string): boolean {
   return error.includes(CODEX_RESUME_NOT_READY_MARKER);
 }
 
+const TARGET_MODEL_WINDOW_UNVERIFIED_RE =
+  /^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?target context window could not be verified(?: \([^()]*\))?; runtime selection was not changed(?!\w)/;
+const DIAGNOSTIC_MODEL = String.raw`(?:\[redacted\]|[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)*(?::[A-Za-z0-9][\w.-]*)?)`;
+const REMOTE_MODEL_WINDOW_REFUSAL_RE = new RegExp(
+  String.raw`^(?:\[PRECONDITION_FAILED\]\s*|PRECONDITION_FAILED:\s*)?Cannot switch (?:from (${DIAGNOSTIC_MODEL}) )?to (${DIAGNOSTIC_MODEL})\. `
+    + String.raw`(?:(The remote model catalog is stale)\. Select the previous model or retry after the catalog refreshes\.`
+    + String.raw`|(?:The target context window could not be verified in the remote catalog|(The remote catalog could not be checked))\. `
+    + String.raw`Select the previous model or one with a known context window\.)$`,
+);
+
+export function readRemoteModelWindowRefusal(error: string) {
+  const text = error.trim();
+  if (TARGET_MODEL_WINDOW_UNVERIFIED_RE.test(text)) {
+    return { reason: 'targetModelWindowUnverified', from: null, to: null } as const;
+  }
+  const match = REMOTE_MODEL_WINDOW_REFUSAL_RE.exec(text);
+  if (!match) return null;
+  const [, from, to, stale, unchecked] = match;
+  return {
+    reason: stale ? 'remoteModelCatalogStale'
+      : unchecked ? 'remoteModelCatalogUnchecked' : 'targetModelWindowUnverified',
+    from: from === '[redacted]' ? null : from,
+    to: to === '[redacted]' ? null : to,
+  } as const;
+}
+
+export function remoteModelWindowPair(
+  refusal: ReturnType<typeof readRemoteModelWindowRefusal> | undefined,
+  current?: string | null,
+  pending?: string | null,
+): string {
+  return current && pending && refusal?.from === current && refusal.to === pending
+    ? `${current} → ${pending}\n` : '';
+}
+
 export function isWorkdirMissingProjectionError(error: string | null | undefined): boolean {
   return typeof error === 'string' && error.startsWith('WORKDIR_MISSING: ');
 }
@@ -250,13 +285,20 @@ export interface BoundedAgentReferenceText {
   truncated: boolean;
 }
 
+function replaceLoneSurrogates(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\ufffd');
+}
+
 export function boundAgentReferenceText(
   value: string,
   cap = AGENT_MESSAGE_REFERENCE_MAX_CHARS,
 ): BoundedAgentReferenceText {
   const text = value.trim();
-  if (text.length <= cap) return { text, truncated: false };
-  return { text: text.slice(0, cap), truncated: true };
+  if (text.length <= cap) return { text: replaceLoneSurrogates(text), truncated: false };
+  let end = cap;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return { text: replaceLoneSurrogates(text.slice(0, end)), truncated: true };
 }
 
 export function agentInputMessageReferenceKey(sessionId: string, messageClientId: string): string {

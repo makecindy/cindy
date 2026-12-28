@@ -14,11 +14,13 @@ import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { SettingsTextInput } from './SettingsTextInput';
 
 type Wire = AgentResourceSettingsWire;
-type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads';
+type SettingKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads' | 'maxDelegationDepth';
+type PresetKey = 'maxConcurrentCommands' | 'processPriority' | 'capToolchainThreads';
 
 type PresetId = 'full' | 'balanced' | 'background';
 
 const MAX_CONCURRENT_CAP = 64;
+const MAX_DELEGATION_DEPTH_CAP = 16;
 
 const PRESET_HINT_KEYS = ['full', 'balanced', 'background', 'custom'] as const;
 
@@ -30,7 +32,7 @@ function balancedConcurrency(): number {
   return Math.min(MAX_CONCURRENT_CAP, Math.max(2, Math.ceil(cores / 2)));
 }
 
-function presetValues(id: PresetId): Pick<Wire, SettingKey> {
+function presetValues(id: PresetId): Pick<Wire, PresetKey> {
   switch (id) {
     case 'full':
       return { maxConcurrentCommands: 0, processPriority: 'normal', capToolchainThreads: false };
@@ -45,7 +47,7 @@ function presetValues(id: PresetId): Pick<Wire, SettingKey> {
   }
 }
 
-function matchPreset(s: Pick<Wire, SettingKey>): PresetId | null {
+function matchPreset(s: Pick<Wire, PresetKey>): PresetId | null {
   for (const id of ['full', 'balanced', 'background'] as const) {
     const p = presetValues(id);
     if (
@@ -59,36 +61,53 @@ function matchPreset(s: Pick<Wire, SettingKey>): PresetId | null {
   return null;
 }
 
+function withDepthDefault(s: Wire): Wire {
+  const defaults = s.defaults ?? ({} as Wire['defaults']);
+  return {
+    ...s,
+    maxDelegationDepth:
+      typeof s.maxDelegationDepth === 'number' ? s.maxDelegationDepth : 4,
+    defaults: {
+      ...defaults,
+      maxDelegationDepth:
+        typeof defaults.maxDelegationDepth === 'number' ? defaults.maxDelegationDepth : 4,
+    },
+  };
+}
+
 export function AgentResourceSection() {
   const settingsRevision = useAppSettingsRevision('agent-resources');
   const { t } = useTranslation();
   const [settings, setSettings] = useState<Wire | null>(null);
   const [applyingPreset, setApplyingPreset] = useState(false);
   const [maxDraft, setMaxDraft] = useState<string | null>(null);
+  const [depthDraft, setDepthDraft] = useState<string | null>(null);
   const writeSeqRef = useRef(0);
 
   const applyServerState = (next: Wire) => {
     writeSeqRef.current += 1;
-    setSettings(next);
+    setSettings(withDepthDefault(next));
   };
 
   useEffect(() => {
     void window.electronAPI.maker
       .agentResourceSettingsGet()
       .then((s) => {
-        if (s && typeof s.maxConcurrentCommands === 'number') setSettings(s);
+        if (s && typeof s.maxConcurrentCommands === 'number') setSettings(withDepthDefault(s));
       })
       .catch(() => {
         setSettings({
           maxConcurrentCommands: 0,
           processPriority: 'normal',
           capToolchainThreads: false,
+          maxDelegationDepth: 4,
           isCustomized: false,
           customizedKeys: [],
           defaults: {
             maxConcurrentCommands: 0,
             processPriority: 'normal',
             capToolchainThreads: false,
+            maxDelegationDepth: 4,
           },
         });
       });
@@ -101,7 +120,7 @@ export function AgentResourceSection() {
     void window.electronAPI.maker
       .agentResourceSettingsGet()
       .then((s) => {
-        if (writeSeqRef.current === seqAtIssue) setSettings(s);
+        if (writeSeqRef.current === seqAtIssue) setSettings(withDepthDefault(s));
       })
       .catch(() => {});
   };
@@ -122,6 +141,7 @@ export function AgentResourceSection() {
     if (applyingPreset) return;
     setApplyingPreset(true);
     setMaxDraft(null);
+    setDepthDraft(null);
     const values = presetValues(id);
     setSettings((prev) => (prev ? { ...prev, ...values } : prev));
     try {
@@ -156,12 +176,16 @@ export function AgentResourceSection() {
       applyPreset={applyPreset}
       maxDraft={maxDraft}
       setMaxDraft={setMaxDraft}
+      depthDraft={depthDraft}
+      setDepthDraft={setDepthDraft}
       persist={persist}
       reset={() => {
         if (applyingPreset) return;
         void window.electronAPI.maker
           .agentResourceSettingsReset()
           .then((next) => {
+            setMaxDraft(null);
+            setDepthDraft(null);
             applyServerState(next);
             toast.success(t('settings.defaults.restored'));
           })
@@ -178,6 +202,8 @@ export function AgentResourceSectionView({
   applyPreset,
   maxDraft,
   setMaxDraft,
+  depthDraft,
+  setDepthDraft,
   persist,
   reset,
   headingStatus,
@@ -188,12 +214,15 @@ export function AgentResourceSectionView({
   applyPreset: (id: PresetId) => Promise<void>;
   maxDraft: string | null;
   setMaxDraft: (value: string | null) => void;
+  depthDraft: string | null;
+  setDepthDraft: (value: string | null) => void;
   persist: (key: SettingKey, value: number | string | boolean) => void;
   reset: () => void;
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const maxInputId = useId();
+  const depthInputId = useId();
 
   return (
     <SettingsSection
@@ -270,6 +299,38 @@ export function AgentResourceSectionView({
                 if (raw > MAX_CONCURRENT_CAP) return;
                 if (raw === settings.maxConcurrentCommands) return;
                 persist('maxConcurrentCommands', raw);
+              }}
+              size="md"
+              className="w-24 shrink-0"
+            />
+          }
+        />
+
+        <SettingsRow
+          title={
+            <label id={agentResourceSettings.delegationDepth.targetId} htmlFor={depthInputId}>
+              {t(agentResourceSettings.delegationDepth.titleKey)}
+            </label>
+          }
+          hint={<span id={`${depthInputId}-hint`}>{t(agentResourceSettings.delegationDepth.descriptionKey)}</span>}
+          trailing={
+            <SettingsTextInput data-setting-id={agentResourceSettings.delegationDepth.id}
+              id={depthInputId}
+              aria-describedby={`${depthInputId}-hint`}
+              type="number"
+              min={0}
+              max={MAX_DELEGATION_DEPTH_CAP}
+              disabled={applyingPreset}
+              value={depthDraft ?? String(settings.maxDelegationDepth ?? 4)}
+              onChange={setDepthDraft}
+              onBlur={() => {
+                const text = (depthDraft ?? '').trim();
+                setDepthDraft(null);
+                if (!/^\d+$/.test(text)) return;
+                const raw = Number(text);
+                if (raw > MAX_DELEGATION_DEPTH_CAP) return;
+                if (raw === (settings.maxDelegationDepth ?? 4)) return;
+                persist('maxDelegationDepth', raw);
               }}
               size="md"
               className="w-24 shrink-0"

@@ -63,6 +63,7 @@ export function connectionHealthCopy(input: {
   status: DeviceLinkStatus;
   issue: DeviceLinkConnectionIssue | null;
   deviceDisconnected?: boolean;
+  deviceSlow?: boolean;
   deviceUnresponsive?: boolean;
 }): { title: string; hint: string } | null {
   if (input.network === 'unavailable') return null;
@@ -75,6 +76,7 @@ export function connectionHealthCopy(input: {
   if (input.deviceDisconnected) {
     return { title: i18n.t('deviceLink.cachedHistory.title'), hint: i18n.t('deviceLink.cachedHistory.hint') };
   }
+  if (input.deviceSlow) return { title: i18n.t('deviceLink.slow.title'), hint: i18n.t('deviceLink.slow.hint') };
   return null;
 }
 

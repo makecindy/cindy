@@ -9,7 +9,7 @@ import { SIDEBAR_LIST_ROW_ACTIVE_CLASS, SIDEBAR_LIST_ROW_HEIGHT_CLASS } from '@/
 import type { TeammateStatus } from '@cindy/maker-shared/teammate-status';
 import { TeammateRowStatus } from './TeammateStatusDot';
 import { groupActivitySessionIds, groupTeammateStatus } from './teammateRosterStatus';
-import { memo, useId, useMemo, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useId, useMemo, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { Pin } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -29,7 +29,7 @@ import {
   type BotGroupSidebarPlanPreview,
 } from './botGroupPresentation';
 import { botGroupMemberDisplayName } from './BotGroupTimelineModel';
-import { botGroupUnreadCount } from './botReadState';
+import { botGroupUnreadCount, subscribeBotReadState } from './botReadState';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import {
   BotNestedExpandToggle,
@@ -39,6 +39,8 @@ import {
 } from './BotSidebarNestedTasks';
 import type { BotProfile } from './botStore';
 import type { BotWorkspaceTasksSummary } from './useBotWorkspaceData';
+
+const noopSubscribe = () => () => {};
 
 function waitingLaneActivity(
   bot: BotProfile | undefined,
@@ -172,7 +174,12 @@ export const BotGroupSidebarRow = memo(function BotGroupSidebarRow({
   };
 
   const mutedClass = selected ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
-  const unread = botGroupUnreadCount(group);
+  const getUnread = useCallback(() => botGroupUnreadCount(group), [group]);
+  const unread = useSyncExternalStore(
+    group.serverUnread ? noopSubscribe : subscribeBotReadState,
+    getUnread,
+    getUnread,
+  );
   const activityAt = botGroupActivityAt(group);
   const isExternalGroup = group.conversationKind !== 'direct' && group.external === true;
   const rowLabel = isExternalGroup ? `${group.name}, ${t('bots.groupChat.externalBadge')}` : group.name;

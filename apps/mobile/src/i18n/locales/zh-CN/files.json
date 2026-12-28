@@ -108,6 +108,8 @@
     "videoControls": "显示或隐藏播放控件",
     "videoBuffering": "正在缓冲…",
     "videoBufferingPercent": "正在缓冲 {{percent}}%",
+    "videoBufferingEstimate": "正在缓冲 {{percent}}% · 约 {{seconds}} 秒后开播",
+    "videoSwitchingToSmooth": "正在换成流畅版…",
     "fetchAvFailed": "取回失败：{{detail}}",
     "fetchPdfFailed": "取回 PDF 失败：{{detail}}",
     "fetchingPdf": "正在从电脑取回 PDF…",

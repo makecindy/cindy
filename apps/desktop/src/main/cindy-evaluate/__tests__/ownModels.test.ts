@@ -1,4 +1,4 @@
-import type { CatalogModel, ModelDisableOverrides, Provider } from '@cindy/model-providers';
+import { buildUserProvider, type CatalogModel, type CustomProviderConfig, type ModelDisableOverrides, type Provider } from '@cindy/model-providers';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { listOwnDecisionModels, readOwnDecisionRouteHeaders, resolveOwnDecisionModel } from '../ownModels.js';
 
@@ -130,4 +130,20 @@ it('keeps the official OpenAI endpoint rule for providers without an explicit Sy
     models: { codex: [chat(gpt)] },
   }];
   expect(listOwnDecisionModels()).toMatchObject([{ id: gpt, execution_mode: 'llm_simulated' }]);
+});
+
+it.each([
+  ['codex', 'openai-chat'],
+  ['claude-code', 'openai-chat'],
+] as const)('lists a System One decision model when the %s chat route uses %s', (agent, wireProtocol) => {
+  mocks.providers = [buildUserProvider({
+    id: 'local-system-one', name: 'Local System One', auth: { method: 'apiKey' },
+    runtimes: { [agent]: { baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol, models: [
+      { id: 'system-one-local', name: 'System One', mode: 'evaluation', nativeApi: 'typesafe-system-one' },
+    ] } },
+  } as CustomProviderConfig)];
+  expect(listOwnDecisionModels()).toMatchObject([{
+    id: 'system-one-local', provider_id: 'local-system-one', execution_mode: 'native',
+    nativeAuth: 'systemone', nativeEndpoint: 'http://127.0.0.1:18743/v1/systemone',
+  }]);
 });

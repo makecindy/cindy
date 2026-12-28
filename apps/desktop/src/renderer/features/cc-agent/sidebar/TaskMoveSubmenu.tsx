@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
+import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import type { Session } from '@/lib/ccAgent.types';
 import {
   DropdownMenuItem,
@@ -168,7 +169,7 @@ export function TaskMoveSubmenu({
                     list.filter(
                       (d) =>
                         (source ? d.deviceId !== source : !d.isSelf) &&
-                        !['ios', 'android'].includes(d.platform ?? ''),
+                        !isMobilePlatform(d.platform),
                     ),
                   );
               });

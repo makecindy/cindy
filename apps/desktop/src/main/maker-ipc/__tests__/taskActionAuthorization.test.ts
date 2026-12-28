@@ -339,6 +339,7 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry.js';
 import { peerSourcePlugin } from '@cindy/maker-shared/message-source';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { readTaskActionInput } from '../taskActionInput.js';
 import * as credentialGrants from '../../remote-agent/executor/credentialGrants.js';
 
 const releases: Array<() => void> = [];
@@ -2005,19 +2006,22 @@ describe('restorable local task action delivery authorization', () => {
         emitProjection: () => {},
       });
 
-    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean }> = [
+    const cases: Array<{ name: string; item: AgentInputQueuedMessage; expected: boolean; deniedSurface?: string }> = [
       {
         name: 'cloud-group-guest-companion',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-retry',
+        deniedSurface: 'cloud-group',
         item: { ...input(), clientId: 'retry-1', retrySourceClientId: 'bot-group:g1:t1:b1', channelGuestInput: true, autoReviewUserText: '' },
         expected: false,
       },
       {
         name: 'cloud-group-guest-assistant',
+        deniedSurface: 'cloud-group',
         item: {
           ...input(),
           clientId: 'group-cindy:g1:1',
@@ -2034,6 +2038,7 @@ describe('restorable local task action delivery authorization', () => {
       },
       {
         name: 'plugin-im-guest-relay',
+        deniedSurface: 'im-bot',
         item: {
           ...input(),
           sourcePlugin: {
@@ -2096,8 +2101,20 @@ describe('restorable local task action delivery authorization', () => {
 
     for (const testCase of cases) {
       const coord = makeCoord();
-      await coord.steer(`sess-${testCase.name}`, testCase.item);
-      expect(coord.isActiveInputAccountScoped(`sess-${testCase.name}`), testCase.name).toBe(testCase.expected);
+      const sessionId = `sess-${testCase.name}`;
+      await coord.steer(sessionId, testCase.item);
+      expect(coord.isActiveInputAccountScoped(sessionId), testCase.name).toBe(testCase.expected);
+      if (testCase.deniedSurface) {
+        const h = desktopFixture('automatic');
+        h.caller.botId = null;
+        h.caller.source = 'desktop';
+        Object.assign(h.activeInput, readTaskActionInput(sessionId, () => undefined, coord));
+        const decision = await h.authorize({ ...call('send_to_session'), sessionId });
+        expect(decision, testCase.name).toMatchObject({
+          ok: false, errorCode: 'TASK_ACTION_AUTHORIZATION_REQUIRED',
+          message: expect.stringContaining(`External surface "${testCase.deniedSurface}"`),
+        });
+      }
     }
   });
 });
