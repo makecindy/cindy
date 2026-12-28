@@ -49,6 +49,34 @@ function readBack(result: { content: Array<{ type: string; text?: string }> }): 
 }
 
 describe('remote provider file paths', () => {
+  it('keeps tilde reads on the preferred local spelling behind a symlinked home alias', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const note = path.join(workingDir, 'note.txt');
+    fs.writeFileSync(note, 'before');
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: '~/project/note.txt' });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: `${shortHome}/project/note.txt`,
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(note, 'utf8')).toBe('after');
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('rejects unmapped Windows absolute paths without writing into the project', async () => {
     const { workingDir, executor } = setup();
     const mappedWorkspace = new ExecutorWorkspace({

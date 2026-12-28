@@ -1878,6 +1878,11 @@ export class ExecutorWorkspace {
     if (local !== null) {
       return path.resolve(this.mapAlias(baseDir), local);
     }
+    if (expanded !== trimmed) {
+      const projected = this.toAgentPath(normalized);
+      const canonical = this.localPathFromAgent(projected);
+      if (canonical !== null) return path.resolve(this.mapAlias(baseDir), canonical);
+    }
     if (/%[0-9A-Fa-f]{2}/.test(expanded)) {
       const decodedRaw = decodePercentSequences(expanded);
       const decoded = normalizeAgentInputPath(decodedRaw);
