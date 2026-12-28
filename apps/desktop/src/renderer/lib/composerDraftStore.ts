@@ -459,6 +459,27 @@ export function mergeIncomingAttachments(
   return result;
 }
 
+type LocalImageMigration = { fromUrl: string; toUrl: string; ext: string; mimeType: string; size: number };
+const localImageMigrations = new Map<string, LocalImageMigration>();
+const localImageMigrationKey = (id: string, url: string) => `${id}\n${url}`;
+
+function withMigratedImageUrl(file: AttachedFile, info: LocalImageMigration): AttachedFile {
+  return {
+    ...file,
+    url: info.toUrl,
+    path: file.path === info.fromUrl ? info.toUrl : file.path,
+    ext: file.ext || info.ext,
+    mimeType: file.mimeType || info.mimeType,
+    size: file.size || info.size,
+    ...(file.annotationSourceUrl === info.fromUrl ? { annotationSourceUrl: info.toUrl } : {}),
+  };
+}
+
+export function withRecordedImageMigration(file: AttachedFile): AttachedFile {
+  const info = file.url ? localImageMigrations.get(localImageMigrationKey(file.id, file.url)) : undefined;
+  return info ? withMigratedImageUrl(file, info) : file;
+}
+
 const syncBridge = createComposerDraftSyncBridge({
   beginLocalImageAdd: (localKey, id, url, knownIds) => {
     const key = draftKey(localKey);
@@ -475,16 +496,10 @@ const syncBridge = createComposerDraftSyncBridge({
     if (!existing) return null;
     const index = existing.attachments.findIndex((file) => file.id === id && file.url === info.fromUrl);
     if (index < 0) return null;
-    const current = existing.attachments[index]!;
-    const migrated: AttachedFile = {
-      ...current,
-      url: info.toUrl,
-      path: current.path === info.fromUrl ? info.toUrl : current.path,
-      ext: current.ext || info.ext,
-      mimeType: current.mimeType || info.mimeType,
-      size: current.size || info.size,
-      ...(current.annotationSourceUrl === info.fromUrl ? { annotationSourceUrl: info.toUrl } : {}),
-    };
+    const { fromUrl, toUrl, ext, mimeType, size } = info;
+    const migration = { fromUrl, toUrl, ext, mimeType, size };
+    localImageMigrations.set(localImageMigrationKey(id, fromUrl), migration);
+    const migrated = withMigratedImageUrl(existing.attachments[index]!, migration);
     localAttachmentOrder(key, info.knownIds).adds.set(id, { url: info.toUrl, pendingInline: false });
     const generation = draftImageGenerations.get(key)?.get(id);
     if (generation) generation.url = info.toUrl;

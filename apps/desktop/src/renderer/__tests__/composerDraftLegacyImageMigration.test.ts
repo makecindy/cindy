@@ -16,11 +16,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { composerDocIsEmpty } from '@/components/new-chat/composerDocState';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { captureNewTaskDraftSubmission } from '@/features/cc-agent/newTaskDraftSubmission';
 import { useAttachments } from '@/hooks/useAttachments';
 import { materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import {
   clearDraft,
+  clearDraftAndNotify,
   getDraft,
   plainTextToTiptapDoc,
   registerDraftFlush,
@@ -786,5 +788,48 @@ describe('composer draft local legacy xdt-image:// migration', () => {
     gate.resolve({ url: MIGRATED_BLOB_URL, name: 'image.png', ext: '.png', mimeType: 'image/png', size: 64 });
     await waitFor(async () => expect(await savedIds()).toEqual(expected));
     unmount();
+  });
+
+  it.each(['nothing', 'the text', 'the image address', 'the annotation', 'the image list'] as const)('settles a new-task draft whose image converted during submission when the user changes %s', async change => {
+    const gate = deferred<{ url: string; name: string; ext: string; mimeType: string; size: number }>();
+    const host = attachRealHostDraftStore({ cacheMediaForSession: vi.fn(() => gate.promise) });
+    setComposerDraftOwner('owner-a');
+    await waitForComposerDraftHydration();
+    const attachments = buildRewindDraftAttachments({
+      images: [{ url: LEGACY_XDT_URL, mimeType: 'image/png', originalName: 'legacy.png' }],
+    });
+    const text = plainTextToTiptapDoc('send this');
+    saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments });
+    await waitFor(() => expect(host.cacheMediaForSession).toHaveBeenCalledOnce());
+
+    const submission = captureNewTaskDraftSubmission(NEW_MAKER_DRAFT_KEY, () => true,
+      () => clearDraftAndNotify(NEW_MAKER_DRAFT_KEY, { reason: 'sent' }));
+    gate.resolve({ url: MIGRATED_BLOB_URL, name: 'legacy.png', ext: '.png', mimeType: 'image/png', size: 64 });
+    await waitFor(async () => {
+      const { draft } = await host.store.get(COMPOSER_DRAFT_NEW_SESSION_KEY);
+      expect(draft?.attachments.map((file) => file.mediaUrl)).toEqual([MIGRATED_BLOB_URL]);
+    });
+    const migrated = getDraft(NEW_MAKER_DRAFT_KEY)!.attachments;
+    if (change === 'the text') {
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text: plainTextToTiptapDoc('send this instead'), attachments: migrated });
+    }
+    if (change === 'the image address') {
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [{ ...migrated[0]!, url: VALID_BLOB_URL, path: VALID_BLOB_URL }] });
+    }
+    if (change === 'the annotation') {
+      saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [{ ...migrated[0]!, annotationStrokes: [{ points: [{ x: 0, y: 0 }], color: '#000', width: 1 }] as never }] });
+    }
+    if (change === 'the image list') saveDraft(NEW_MAKER_DRAFT_KEY, { text, attachments: [] });
+    submission.clearIfUnchanged();
+
+    if (change === 'nothing') {
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)).toBeUndefined();
+      await waitFor(async () => expect((await host.store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft).toBeNull());
+    } else {
+      expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments.map((file) => file.url))
+        .toEqual(change === 'the image list' ? [] : [change === 'the image address' ? VALID_BLOB_URL : MIGRATED_BLOB_URL]);
+      await waitFor(async () => expect((await host.store.get(COMPOSER_DRAFT_NEW_SESSION_KEY)).draft?.attachments.map((file) => file.mediaUrl))
+        .toEqual(change === 'the image list' ? [] : [change === 'the image address' ? VALID_BLOB_URL : MIGRATED_BLOB_URL]));
+    }
   });
 });
