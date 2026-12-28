@@ -74,6 +74,13 @@ type GeneratedFilesRenderItem = {
   turnSealed?: boolean;
 };
 
+export type SilentTurnsRenderItem = {
+  type: 'silent_turns';
+  key: string;
+  turns: { turnId: string; items: RenderItem[] }[];
+  preview: string;
+};
+
 export type WorkChildItem = ToolSegmentRenderItem | AgentTaskRenderItem | MessageRenderItem;
 
 export type WorkGroupChildItem = WorkChildItem | WorkGroupRenderItem;
@@ -125,7 +132,8 @@ export type RenderItem =
       dataGhostPlacement?: string;
       ghostCardPlacement?: string;
     }
-  | WorkGroupRenderItem;
+  | WorkGroupRenderItem
+  | SilentTurnsRenderItem;
 
 export function isCompletedAssistantMessage(message: ChatMessage): boolean {
   if (message.failedSamplingAttempt) return false;
@@ -149,16 +157,19 @@ function isWorkChild(it: RenderItem): it is WorkChildItem {
   );
 }
 
-function isRunningAgentTask(it: RenderItem): boolean {
-  if (it.type !== 'agent_task') return false;
-  const status = deriveAgentTaskStatus(it.update?.status, it.result, {
+export function agentTaskStatusOf(it: RenderItem): AgentTaskStatus | null {
+  if (it.type !== 'agent_task') return null;
+  return deriveAgentTaskStatus(it.update?.status, it.result, {
     persistedStatus: it.persistedStatus,
     durableStatus: it.durableStatus,
     resultIsLaunchReceipt:
       subagentSpawnReceiptName(it.toolCall?.toolName, it.toolCall?.toolInput, it.result) !==
         undefined || subagentSpawnResultIndicatesRunning(it.toolCall?.toolName, it.result, it.update?.provider),
   });
-  return status === 'running';
+}
+
+export function isRunningAgentTask(it: RenderItem): boolean {
+  return agentTaskStatusOf(it) === 'running';
 }
 
 function isWorkflowTaskItem(it: RenderItem): boolean {

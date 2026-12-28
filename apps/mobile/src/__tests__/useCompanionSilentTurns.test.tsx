@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn(), deleteItemAsync: vi.fn() }));
+
+import { companionProcessItems } from '@/session/companionConversationPresentation';
+import { letterBlockId } from '@/session/companionSilentTurns';
+import { __test_internals as memory, setFoldableBlocksExpanded } from '@/session/expandedBlockMemory';
+import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
+import type { RemoteMessage } from '@/session/types';
+import { useCompanionSilentTurns } from '@/session/useCompanionSilentTurns';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const BASE = Date.UTC(2026, 11, 1, 2);
+const NO_STARTS = new Set<string>();
+
+function turn(id: string, index: number, silenced: boolean): RemoteMessage[] {
+  const row = (clientId: string, role: RemoteMessage['role'], content: string, agentMeta: RemoteMessage['agentMeta'], offset: number): RemoteMessage => ({
+    id: clientId, clientId, sessionId: 'companion', role, content, toolUseId: null, agentMeta,
+    createdAt: new Date(BASE + index * 60_000 + offset).toISOString(),
+  });
+  return [
+    row(id, 'user', `Letter ${id}`, { origin: { kind: 'session', senderSessionId: 'peer' }, ...(silenced ? { turnSilenced: true } : {}) }, 0),
+    row(`${id}-reply`, 'assistant', `Done ${id}`, { turnCompleted: true, assistantPhase: 'final_answer' }, 1000),
+  ];
+}
+const items = (...turns: Array<[string, boolean]>) => companionProcessItems(
+  buildMobileMessageRenderItems(turns.flatMap(([id, silenced], index) => turn(id, index, silenced))), false);
+
+type Input = Parameters<typeof useCompanionSilentTurns>[0];
+let root: Root;
+let result: ReturnType<typeof useCompanionSilentTurns>;
+let input: Input;
+function Probe(props: Input) {
+  result = useCompanionSilentTurns(props);
+  return null;
+}
+const render = (patch: Partial<Input>) => {
+  input = { ...input, ...patch };
+  act(() => root.render(<Probe {...input} />));
+};
+const folded = () => result.items.flatMap((item: MobileMessageRenderItem) =>
+  item.type === 'silent_turns' ? [item.turns.map(entry => entry.turnId)] : []);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  memory.reset();
+  root = createRoot(document.createElement('div'));
+  input = { items: [], hiddenTurnStarts: NO_STARTS, enabled: true, scope: 'companion', onScreen: true, current: () => true,
+    accountGeneration: 1, deviceId: 'mac' };
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.useRealTimers();
+});
+
+describe('turns that are already marked when the chat opens', () => {
+  it('are folded from the first frame', () => {
+    render({ items: items(['one', true], ['two', true]) });
+    expect(folded()).toEqual([['one', 'two']]);
+    expect(result.control!.held).toBe(false);
+  });
+
+  it('stay unfolded and without a control where folding is off', () => {
+    const list = items(['one', true]);
+    render({ items: list, enabled: false });
+    expect(result).toEqual({ items: list, control: undefined });
+  });
+});
+
+describe('a turn whose mark arrives while it is being read', () => {
+  it('stays open until released, then folds with its entry animation once', () => {
+    render({ items: items(['one', true], ['two', false]) });
+    render({ items: items(['one', true], ['two', true]) });
+    expect(folded()).toEqual([['one']]);
+    expect(result.control!.held).toBe(true);
+    act(() => result.control!.release());
+    expect(folded()).toEqual([['one', 'two']]);
+    expect(result.control!.held).toBe(false);
+    expect(result.control!.gate.isEntering('two')).toBe(true);
+    expect(result.control!.gate.isEntering('one')).toBe(false);
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(result.control!.gate.isEntering('two')).toBe(false);
+  });
+
+  it('stays open after release when something inside it was opened', () => {
+    const open = items(['one', false]);
+    render({ items: open });
+    render({ items: items(['one', true]) });
+    setFoldableBlocksExpanded([letterBlockId(open[0]!.key)], true);
+    act(() => result.control!.release());
+    expect(folded()).toEqual([]);
+    expect(result.control!.held).toBe(true);
+    setFoldableBlocksExpanded([letterBlockId(open[0]!.key)], false);
+    act(() => result.control!.release());
+    expect(folded()).toEqual([['one']]);
+  });
+
+  it('is remembered as held across a trip to the background', () => {
+    render({ items: items(['one', false]) });
+    render({ items: items(['one', true]) });
+    render({ onScreen: false });
+    render({ onScreen: true });
+    expect(folded()).toEqual([]);
+    expect(result.control!.held).toBe(true);
+  });
+});
+
+describe('a turn that finishes in the background', () => {
+  it('is already folded on return, without animating', () => {
+    render({ items: items(['one', false]) });
+    render({ onScreen: false });
+    render({ items: items(['one', true]) });
+    expect(folded()).toEqual([['one']]);
+    render({ onScreen: true });
+    expect(folded()).toEqual([['one']]);
+    expect(result.control!.gate.isEntering('one')).toBe(false);
+  });
+
+  it('folds at once when the screen was covered and never showed it', () => {
+    render({ items: items(['one', false]), current: () => false });
+    render({ items: items(['one', true]) });
+    expect(folded()).toEqual([['one']]);
+  });
+});
+
+it('starts over for another conversation', () => {
+  render({ items: items(['one', false]) });
+  render({ scope: 'other', items: items(['one', true]) });
+  expect(folded()).toEqual([['one']]);
+});
+
+it('keeps the folded row object while a later turn streams', () => {
+  render({ items: items(['one', true], ['two', false]) });
+  const before = result.items[0];
+  render({ items: items(['one', true], ['two', false]) });
+  expect(result.items[0]).toBe(before);
+});

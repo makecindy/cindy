@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, useContext, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-native-reanimated', async () => ({ default: { View: (await import('react-native')).View } }));
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
@@ -258,6 +258,9 @@ import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
 import { messageReadingPosition, clearMessageReadingPositions } from "@/session/messageReadingPosition";
 import { MessageHistoryActive, MessageHistoryPositioning } from "@/session/messageHistoryActivity";
 import { companionEntryUsesReadMark, COMPANION_UNREAD_BACKFILL_PAGES, useCompanionEntry } from "@/session/companionEntryPosition";
+import { companionProcessItems } from "@/session/companionConversationPresentation";
+import { useCompanionSilentTurns } from "@/session/useCompanionSilentTurns";
+import { __test_internals as expandedBlocks } from "@/session/expandedBlockMemory";
 import type { RemoteMessage } from "@/session/types";
 
 const BASE = Date.parse('2026-03-02T08:00:00Z');
@@ -969,6 +972,67 @@ describe('late information while opening a companion chat', () => {
     r.rerender({ companion: true, readingTailFresh: true });
     expect(r.top('m32')).toBe(TOP_BAR + 64);
     expect(r.view().atLatest).toBe(false);
+    r.unmount();
+  });
+});
+
+describe('silent collaboration turns in a companion chat', () => {
+  const NO_STARTS = new Set<string>();
+  const withTurn = (id: string, silenced: boolean) => {
+    const messages = conversation(14);
+    const at = messages.findIndex(message => message.clientId === id);
+    messages[at] = { ...messages[at]!, agentMeta: {
+      origin: { kind: 'session', senderSessionId: 'peer' }, ...(silenced ? { turnSilenced: true } : {}),
+    } };
+    return messages;
+  };
+  const rows = (messages: RemoteMessage[]) => companionProcessItems(buildMobileMessageRenderItems(messages, {}), false);
+  function SilentTurnsChat({ messages, ...props }: Record<string, unknown> & { messages: RemoteMessage[] }) {
+    const [current] = useState(() => () => true);
+    const { items, control } = useCompanionSilentTurns({ items: rows(messages), hiddenTurnStarts: NO_STARTS, enabled: true,
+      scope: 'companion-dm', onScreen: true, current, accountGeneration: 1, deviceId: 'desk' });
+    return <MessageRenderer {...(props as any)} items={items} silentTurns={control} />;
+  }
+  const openChat = (messages: RemoteMessage[], props: Record<string, unknown> = {}) =>
+    open(messages, { ...entry(at('m14')), messages, ...props }, {}, 0, 20, value => <SilentTurnsChat {...(value as any)} />);
+  const rowKeys = () => sim.data.map(item => item.key as string);
+
+  beforeEach(() => expandedBlocks.reset());
+
+  it('lists a marked turn as one row and opens it around the message a search jumps to', () => {
+    const messages = withTurn('m07', true);
+    const r = openChat(messages);
+    expect(rowKeys()).toContain('silent-turns-m07');
+    expect(rowKeys()).not.toContain(key('m08'));
+    expect(r.host.textContent).not.toContain('Reply m08');
+    r.rerender({ focusedItemKey: key('m08'), focusedRequestKey: 'search-1' });
+    expect(r.host.querySelector('[data-row="silent-turns-m07"]')!.textContent).toContain('Reply m08');
+    r.unmount();
+  });
+
+  it('folds a turn that was read open only after the reader is back at the latest message and has let go', () => {
+    const r = openChat(withTurn('m13', false));
+    expect(rowKeys()).toContain(key('m13'));
+    drag(r, [-600]);
+    r.rerender({ messages: withTurn('m13', true) });
+    expect(rowKeys()).toContain(key('m13'));
+    const metrics = () => ({ contentOffset: { y: sim.offset }, contentSize: { height: simLayout().contentLength }, layoutMeasurement: { height: sim.viewport } });
+    act(() => { sim.props.onScrollBeginDrag?.({ nativeEvent: metrics() }); });
+    sim.offset = simLayout().maxOffset;
+    act(() => simEmit());
+    r.settle();
+    expect(rowKeys()).toContain(key('m13'));
+    act(() => { sim.props.onScrollEndDrag?.({ nativeEvent: { ...metrics(), velocity: { y: 0 } } }); });
+    r.settle();
+    expect(rowKeys()).toContain('silent-turns-m13');
+    expect(rowKeys()).not.toContain(key('m13'));
+    r.unmount();
+  });
+
+  it('folds a turn that was read open at the latest message without waiting for a gesture', () => {
+    const r = openChat(withTurn('m13', false));
+    r.rerender({ messages: withTurn('m13', true) });
+    expect(rowKeys()).toContain('silent-turns-m13');
     r.unmount();
   });
 });

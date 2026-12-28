@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight, Timer } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -25,8 +25,8 @@ import {
 } from '@/theme/tokens';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 
-import type { MobileBotStartedTask, MobileLinkedTaskStatus } from './companionStartedTasks';
-import { useLinkedSession } from './remoteSessionStore';
+import { orcaDispatchBlockId, type MobileBotStartedTask, type MobileLinkedTaskStatus } from './companionStartedTasks';
+import { useLinkedSession, useLinkedTasksAttention } from './remoteSessionStore';
 import { useFoldableExpandedState } from './expandedBlockMemory';
 import { parseSessionDeepLinkUrl } from './sessionLinks';
 
@@ -65,16 +65,34 @@ function useTaskReference(target: { sessionId: string; deviceId?: string | null 
   return { title: buddyName || title || fallback || t('message.botStartedTasks.untitled'), status };
 }
 
+function taskStatusDotColor(status: MobileLinkedTaskStatus, colors: ThemeColors): string | null {
+  if (status === 'needs-action') return colors.statusAwaiting;
+  return status === 'error' ? colors.statusError : null;
+}
+
+export function useStartedTasksAttention(tasks: readonly MobileBotStartedTask[], hostDeviceId: string | undefined) {
+  const { t } = useTranslation();
+  const targets = useMemo(() => isSharedTaskPeer(hostDeviceId ?? '') ? [] : tasks.flatMap(task => {
+    const target = parseSessionDeepLinkUrl(task.sessionId) ?? parseSourceSessionTarget(task.sessionId);
+    return target ? [{ sessionId: target.sessionId, deviceId: target.deviceId ?? hostDeviceId }] : [];
+  }), [tasks, hostDeviceId]);
+  const status = useLinkedTasksAttention(targets);
+  return status && { status, label: t(STATUS_LABEL_KEY[status]) };
+}
+
+export function TaskAttentionDot({ status }: { status: 'needs-action' | 'error' }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  return <View testID="companion.taskAttentionDot"
+    style={[styles.statusDot, { backgroundColor: taskStatusDotColor(status, colors)! }]} />;
+}
+
 function LinkedTaskStatusText({ status }: { status: MobileLinkedTaskStatus | null }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   if (!status) return null;
-  const dotColor = status === 'needs-action'
-    ? colors.statusAwaiting
-    : status === 'error'
-      ? colors.statusError
-      : null;
+  const dotColor = taskStatusDotColor(status, colors);
   return (
     <View style={styles.statusInline} testID="companion.startedTaskStatus">
       <Text style={styles.muted}>·</Text>
@@ -151,7 +169,7 @@ function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpen
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [expanded, toggleExpanded] = useFoldableExpandedState(
-    messageKey ? `orca-dispatch:${JSON.stringify([accountGeneration, hostDeviceId, messageKey])}` : null, false,
+    messageKey ? orcaDispatchBlockId(accountGeneration, hostDeviceId, messageKey) : null, false,
   );
   const targets = resolveOrcaDispatchTargets(tasks, orcaWorkers ?? []);
   const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);

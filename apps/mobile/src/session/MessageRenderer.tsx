@@ -92,6 +92,10 @@ import {
   type CompanionEntry,
   type CompanionEntryPositioning,
 } from './companionEntryPosition';
+import { letterBlockId, mobileRowIndexForItemKey, silentTurnTimeGroups, unfoldSilentTurns } from './companionSilentTurns';
+import { SilentTurns } from './SilentTurns';
+import type { CompanionSilentTurnsControl } from './useCompanionSilentTurns';
+import type { SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { PlanStepLight } from './PlanStepLight';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
@@ -418,6 +422,7 @@ import {
   type MobileToolGroupItem,
   type MobileToolMediaItem,
   type MobileWorkChildItem,
+  type MobileSilentTurnsItem,
   type MobileWorkGroupItem,
 } from '@/session/messageRenderModel';
 import {
@@ -602,6 +607,7 @@ const PiSubagentControlSheet = lazy(async () => ({
 const MESSAGE_CONTROL_HIT_SLOP = { bottom: 10, left: 10, right: 10, top: 10 };
 const MESSAGE_CONTROL_TOUCH_SIZE = 44;
 const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
+const SILENT_TURN_RELEASE_DELAY_MS = 80;
 const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 export const MessageHeavyContentVisibilityContext = createContext(true);
@@ -670,6 +676,37 @@ function assistantReplyText(item: unknown): string {
 function mobileMessageListItemType(item: MobileMessageRenderItem): MobileMessageRenderItem['type'] {
   return item.type === 'pending_send' ? 'message' : item.type;
 }
+
+interface SilentTurnFocusTarget {
+  row: ViewInstance | null;
+  message: ViewInstance | null;
+}
+
+function silentTurnMessageTop({ row, message }: SilentTurnFocusTarget): number | null {
+  if (!row || !message) return null;
+  let top: number | null = null;
+  message.measureLayout(row, (_x, y) => { top = y; });
+  return top;
+}
+
+const NO_SILENT_TURN_GATE: Pick<SilentTurnGate, 'isEntering' | 'settle'> = {
+  isEntering: () => false,
+  settle: () => undefined,
+};
+
+const SilentTurnsListContext = createContext<{
+  gate: Pick<SilentTurnGate, 'isEntering' | 'settle'>;
+  continuationKeys: ReadonlySet<string>;
+  focusedItemKey: string | null;
+  focusRunKey: string | null;
+  focusTarget: SilentTurnFocusTarget;
+}>({
+  gate: NO_SILENT_TURN_GATE,
+  continuationKeys: new Set(),
+  focusedItemKey: null,
+  focusRunKey: null,
+  focusTarget: { row: null, message: null },
+});
 
 function hasUnfollowedFreshLocalSend(
   items: readonly MobileMessageRenderItem[],
@@ -776,6 +813,7 @@ interface MessageActions {
   companionThreads?: CompanionThreads;
   onCompanionReadThrough?: (at: number) => void;
   companionEntry?: CompanionEntry;
+  silentTurns?: CompanionSilentTurnsControl;
   onOpenCompanionSettings?: (page: 'memory' | 'capabilities') => void;
   onOpenMemoryEntry?: (entry: { key: string; title: string; scope?: 'user' | 'project' }) => void;
   companionAvatar?: ReactNode;
@@ -1007,6 +1045,7 @@ export function MessageRenderer(incomingProps: {
   isReadingPositionActive,
   onCompanionReadThrough,
   companionEntry,
+  silentTurns,
   syncingWhileEmpty,
   testID,
   devExposeList,
@@ -1253,7 +1292,9 @@ export function MessageRenderer(incomingProps: {
     queuedTarget?: number;
     held?: boolean;
     nativeMissedFrames?: number;
+    insideSilentTurn?: boolean;
   } | null>(null);
+  const silentTurnFocusRef = useRef<SilentTurnFocusTarget>({ row: null, message: null });
   const reopeningFrameRef = useRef<number | null>(null);
   const initialRevealGenerationRef = useRef(0);
   const initialRevealAnimationRef = useRef<Animated.CompositeAnimation | null>(null);
@@ -1430,8 +1471,9 @@ export function MessageRenderer(incomingProps: {
   const itemStructureIdentity = holdingAndroidHistoryPrepend && committedListSnapshot
     ? committedListSnapshot.structureIdentity
     : rawStructureIdentity;
-  const itemsForStructureRef = useRef(listData);
-  itemsForStructureRef.current = listData;
+  const flatData = useMemo(() => unfoldSilentTurns(listData), [listData]);
+  const itemsForStructureRef = useRef(flatData);
+  itemsForStructureRef.current = flatData;
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -1525,7 +1567,7 @@ export function MessageRenderer(incomingProps: {
     imageOpen.current = preview.kind === 'media' && isLightboxMediaKind(preview.media.kind)
       ? startMessageMediaOpen(preview.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
-    const item = listDataRef.current.find(
+    const item = flatDataRef.current.find(
       (item) => item.key === sourceGroupKey,
     );
     const entries = item
@@ -1814,9 +1856,11 @@ export function MessageRenderer(incomingProps: {
         : pending.anchor.key;
       const index = state.data.findIndex((item) => item.key === key);
       if (index < 0) return;
-      const measured = Number.isFinite(state.sizeAtIndex(index));
+      const messageTop = pending.insideSilentTurn ? silentTurnMessageTop(silentTurnFocusRef.current) : 0;
+      const measured = messageTop !== null && Number.isFinite(state.sizeAtIndex(index));
       if (!focusing && !measured) return;
-      const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(pending.anchor, state,
+      const resolvedTarget = resolveMobileMessageHistoryAnchorOffset(messageTop
+        ? { ...pending.anchor, viewportOffset: pending.anchor.viewportOffset - messageTop } : pending.anchor, state,
         getCurrentHistoryTopOffsetAdjustment());
       if (resolvedTarget === null) return;
       let target = typeof state.contentLength === 'number' && Number.isFinite(state.contentLength) && state.contentLength > 0
@@ -2314,11 +2358,13 @@ export function MessageRenderer(incomingProps: {
   }, [devExposeList, scrollToOffsetProgrammatically]);
 
   const companionContinuationKeys = useStableValue(
-    useMemo(() => companion ? companionTurnContinuations(listData) : new Set<string>(), [companion, listData]),
+    useMemo(() => companion ? companionTurnContinuations(flatData) : new Set<string>(), [companion, flatData]),
     (previous, next) => previous.size === next.size && [...previous].every(key => next.has(key)),
   );
   const listDataRef = useRef(listData);
   listDataRef.current = listData;
+  const flatDataRef = useRef(flatData);
+  flatDataRef.current = flatData;
   const prevListLengthRef = useRef(listData.length);
   if (prevListLengthRef.current !== listData.length) {
     if (
@@ -2442,7 +2488,7 @@ export function MessageRenderer(incomingProps: {
   }, [itemKeysSignature, markMobileMvcpSettle]);
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const sentThumbsVersion = useSentAttachmentThumbsVersion(imageLightboxOpen);
-  const gallerySource = useMessageGallerySource(listData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null);
+  const gallerySource = useMessageGallerySource(flatData, itemKeys, imageLightboxOpen ? payloadSourceGroupKey : null);
   const galleryImages = useMemo(
     () =>
       imageLightboxOpen
@@ -2529,7 +2575,7 @@ export function MessageRenderer(incomingProps: {
     if (shareSelectionActiveRef.current) scheduleStickyShareCheckRef.current?.(true);
   }, []);
   const companionPluginWork = useStableValue(
-    useMemo(() => companion ? companionPluginWorkEntries(listData, companionPluginInvocations) : undefined, [companion, listData, companionPluginInvocations]),
+    useMemo(() => companion ? companionPluginWorkEntries(flatData, companionPluginInvocations) : undefined, [companion, flatData, companionPluginInvocations]),
     (previous, next) => sameMapEntries(previous, next, (a, b) =>
       a.sessionId === b.sessionId && a.running === b.running && sameArrayIdentity(a.plugins, b.plugins)),
   );
@@ -2537,7 +2583,7 @@ export function MessageRenderer(incomingProps: {
   const companionTimeGroups = useStableValue(
     useMemo(() => {
       if (!companion) return undefined;
-      const groups = collectBotMessageTimeGroups(listData.flatMap((item): BotTimelineMessage[] => {
+      const groups = collectBotMessageTimeGroups(flatData.flatMap((item): BotTimelineMessage[] => {
         if (item.type === 'pending_send') {
           const sentAt = item.sentAt ?? localSendStartedAt(item.key);
           if (sentAt === null) return [];
@@ -2547,19 +2593,17 @@ export function MessageRenderer(incomingProps: {
         return item.type === 'message' && (item.message.kind === 'user' || item.message.kind === 'assistant' || item.message.companion)
           ? [{ clientId: item.key, createdAt: pendingSentAtRef.current.get(item.key) ?? localSendStartedAt(item.key) ?? item.message.createdAt }] : [];
       }));
-      return companionTimeGroupRows(listData, groups, companionContinuationKeys);
-    }, [companion, listData, companionContinuationKeys]),
+      return silentTurnTimeGroups(listData, companionTimeGroupRows(flatData, groups, companionContinuationKeys));
+    }, [companion, listData, flatData, companionContinuationKeys]),
     (previous, next) => sameMapEntries(previous, next, (a, b) => a === b),
   );
-  const quoteItemsRef = useRef(listData);
-  quoteItemsRef.current = listData;
   const showCompanionReplyTargets = !!(companion && companionQuote?.showReplyTargets);
   const lastCompanionReplyKey = useMemo(() => {
     if (!showCompanionReplyTargets) return '';
     const answered = new Set<string>();
     const lastReplies: string[] = [];
-    for (let index = listData.length - 1; index >= 0; index -= 1) {
-      const entry = listData[index];
+    for (let index = flatData.length - 1; index >= 0; index -= 1) {
+      const entry = flatData[index];
       if (entry.type !== 'message' || entry.message.kind !== 'assistant') continue;
       const target = readReplyToClientId(entry.message);
       if (!target || answered.has(target)) continue;
@@ -2567,14 +2611,14 @@ export function MessageRenderer(incomingProps: {
       lastReplies.push(messageClientId(entry));
     }
     return lastReplies.join('\n');
-  }, [listData, showCompanionReplyTargets]);
+  }, [flatData, showCompanionReplyTargets]);
   const companionQuoteActions = useMemo<CompanionQuoteActions | undefined>(() => {
     if (!companion || !companionQuote) return undefined;
     const lastReplies = new Set(lastCompanionReplyKey ? lastCompanionReplyKey.split('\n') : []);
     return {
     ...companionQuote,
     getMessage: (clientId) => {
-      for (const entry of quoteItemsRef.current) {
+      for (const entry of flatDataRef.current) {
         if (entry.type === 'message' && messageClientId(entry) === clientId) return entry.message;
       }
       return undefined;
@@ -2900,7 +2944,7 @@ export function MessageRenderer(incomingProps: {
     let lastUserIndex = -1;
     for (let i = currentItems.length - 1; i >= 0; i--) {
       const it = currentItems[i];
-      if (it.type === 'message' && it.message?.role === 'user') {
+      if (it.type === 'silent_turns' || (it.type === 'message' && it.message?.role === 'user')) {
         lastUserIndex = i;
         break;
       }
@@ -4589,7 +4633,7 @@ export function MessageRenderer(incomingProps: {
     }
     if (!historyPositioning) return;
     if (lastAppliedFocusKeyRef.current === focusRunKey) return;
-    const index = listData.findIndex((item) => item.key === focusedItemKey);
+    const index = mobileRowIndexForItemKey(listData, focusedItemKey);
     if (index < 0) return;
     const targetItem = listData[index];
     lastAppliedFocusKeyRef.current = focusRunKey;
@@ -4621,7 +4665,8 @@ export function MessageRenderer(incomingProps: {
       ? resolveMobileMessageHistoryAnchorOffset(focusAnchor, listState, getCurrentHistoryTopOffsetAdjustment())
       : null;
     const targetMeasured = Boolean(listState && Number.isFinite(listState.sizeAtIndex(index)));
-    const animated = shouldAnimateMobileFocusScroll({
+    const insideSilentTurn = targetItem.key !== focusedItemKey;
+    const animated = !insideSilentTurn && shouldAnimateMobileFocusScroll({
       listRevealed,
       initialRevealAnimating: Boolean(initialRevealAnimationRef.current),
       targetMeasured,
@@ -4635,6 +4680,7 @@ export function MessageRenderer(incomingProps: {
         expires: Date.now() + MOBILE_FOCUS_SETTLE_MAX_MS,
         corrections: 0,
         source: 'focus',
+        ...(insideSilentTurn ? { insideSilentTurn: true } : {}),
       };
       reconcileReopeningAnchor();
     };
@@ -4726,6 +4772,36 @@ export function MessageRenderer(incomingProps: {
     requestLoadEarlier();
   }, [requestLoadEarlier]);
 
+  const silentTurnGate = silentTurns?.gate ?? NO_SILENT_TURN_GATE;
+  const silentTurnsListValue = useMemo(() => ({
+    gate: silentTurnGate,
+    continuationKeys: companionContinuationKeys,
+    focusedItemKey: focusedItemKey ?? null,
+    focusRunKey,
+    focusTarget: silentTurnFocusRef.current,
+  }), [silentTurnGate, companionContinuationKeys, focusedItemKey, focusRunKey]);
+  const silentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const queueSilentTurnRelease = useCallback(() => {
+    if (silentTurnTimerRef.current !== null) clearTimeout(silentTurnTimerRef.current);
+    silentTurnTimerRef.current = null;
+    if (!silentTurns?.held) return;
+    silentTurnTimerRef.current = setTimeout(() => {
+      silentTurnTimerRef.current = null;
+      if (!initialAnchorDoneRef.current || !historyActiveRef.current || !historyPositioningRef.current
+        || !nearBottomRef.current || anchoredTurnTopKeyRef.current || isUserControllingScroll()
+        || processViewport.inspecting.current || inlineEditorCountRef.current || focusedItemKeyRef.current
+        || readingOlderRef.current || readingPositionActiveRef.current?.() === false) return;
+      silentTurns.release();
+    }, SILENT_TURN_RELEASE_DELAY_MS);
+  }, [silentTurns, isUserControllingScroll, processViewport.inspecting]);
+  useEffect(() => {
+    if (listRevealed && !payload) queueSilentTurnRelease();
+    return () => {
+      if (silentTurnTimerRef.current !== null) clearTimeout(silentTurnTimerRef.current);
+      silentTurnTimerRef.current = null;
+    };
+  }, [queueSilentTurnRelease, listRevealed, payload, isAwayFromBottom, inlineEditorCount, focusedItemKey, historyActive]);
+
   const renderMessageItem = useCallback(({ item }: { item: MobileMessageRenderItem }) => {
     if (__DEV__ || mobileDebugEnabled()) recordMobileMessageRenderItem();
     return (
@@ -4808,13 +4884,20 @@ export function MessageRenderer(incomingProps: {
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
     <TurnModelProvidersContext.Provider value={modelDirectory}>
     <CompanionChatContext.Provider value={companionChatContext}>
+    <SilentTurnsListContext.Provider value={silentTurnsListValue}>
     <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
       onTouchMove={handleHistoryTouchMove}
-      onTouchEnd={handleHistoryTouchEnd}
-      onTouchCancel={handleHistoryTouchCancel}
+      onTouchEnd={(event) => {
+        handleHistoryTouchEnd(event);
+        queueSilentTurnRelease();
+      }}
+      onTouchCancel={() => {
+        handleHistoryTouchCancel();
+        queueSilentTurnRelease();
+      }}
     >
       <View collapsable={false} style={styles.messageList} accessibilityElementsHidden={!listRevealed}
         importantForAccessibility={listRevealed ? 'auto' : 'no-hide-descendants'}>
@@ -4861,9 +4944,15 @@ export function MessageRenderer(incomingProps: {
         onContentSizeChange={handleContentSize}
         onScroll={handleListScroll}
         onScrollBeginDrag={handleScrollBeginDrag}
-        onScrollEndDrag={handleScrollEndDrag}
+        onScrollEndDrag={(event) => {
+          handleScrollEndDrag(event);
+          queueSilentTurnRelease();
+        }}
         onMomentumScrollBegin={handleMomentumScrollBegin}
-        onMomentumScrollEnd={handleMomentumScrollEnd}
+        onMomentumScrollEnd={(event) => {
+          handleMomentumScrollEnd(event);
+          queueSilentTurnRelease();
+        }}
         onStartReached={handleStartReached}
         onStartReachedThreshold={2}
         scrollEventThrottle={16}
@@ -4951,6 +5040,7 @@ export function MessageRenderer(incomingProps: {
                 </>
               </View>
     </ChatMediaTintColor.Provider>
+    </SilentTurnsListContext.Provider>
     </CompanionChatContext.Provider>
     </TurnModelProvidersContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
@@ -5099,6 +5189,8 @@ const RenderItemView = memo(function RenderItemView({
         />
       );
       break;
+    case 'silent_turns':
+      return <SilentTurnsCard item={item} actions={actions} />;
     case 'pending_send':
       node = actions.pendingSend
         ? (
@@ -5211,6 +5303,69 @@ export function PendingSendMessage({ item, screenWidth }: { item: MobilePendingS
   return <RenderItemView actions={previewActions} item={item} />;
 }
 
+function useMessageRowActions(actions: MessageActions, itemKey: string, companionTurnContinuation: boolean) {
+  const openPayloadFromItem = actions.onOpenPayloadFromItem;
+  return useMemo(() => ({
+    ...actions,
+    companionTurnContinuation,
+    ...(openPayloadFromItem ? { onOpenPayload: (next: MessagePayload) => openPayloadFromItem(next, itemKey) } : {}),
+  }), [actions, companionTurnContinuation, itemKey, openPayloadFromItem]);
+}
+
+const SilentTurnMessage = memo(function SilentTurnMessage({ item, actions, continuation, focusTarget }: {
+  item: MobileMessageRenderItem;
+  actions: MessageActions;
+  continuation: boolean;
+  focusTarget: SilentTurnFocusTarget | null;
+}) {
+  const itemActions = useMessageRowActions(actions, item.key, continuation);
+  const viewRef = useRef<ViewInstance | null>(null);
+  useLayoutEffect(() => {
+    if (!focusTarget) return;
+    const view = viewRef.current;
+    focusTarget.message = view;
+    return () => {
+      if (focusTarget.message === view) focusTarget.message = null;
+    };
+  }, [focusTarget]);
+  return (
+    <View ref={viewRef} collapsable={false}>
+      <RenderItemView actions={itemActions} focused={focusTarget !== null} item={item}
+        groupTimestamp={actions.companionTimeGroups?.get(item.key)} />
+    </View>
+  );
+});
+
+function SilentTurnsCard({ item, actions }: { item: MobileSilentTurnsItem; actions: MessageActions }) {
+  const styles = useThemedStyles(makeStyles);
+  const { gate, continuationKeys, focusedItemKey, focusRunKey, focusTarget } = useContext(SilentTurnsListContext);
+  const focused = focusedItemKey !== null
+    && item.turns.some(turn => turn.items.some(child => child.key === focusedItemKey));
+  const rowRef = useRef<ViewInstance | null>(null);
+  useLayoutEffect(() => {
+    if (!focused) return;
+    const row = rowRef.current;
+    focusTarget.row = row;
+    return () => {
+      if (focusTarget.row === row) focusTarget.row = null;
+    };
+  }, [focused, focusTarget]);
+  const timestamp = actions.companionTimeGroups?.get(item.key);
+  return (
+    <View ref={rowRef} collapsable={false}>
+      {timestamp !== undefined ? <CompanionTimeGroupStamp timestamp={timestamp} /> : null}
+      <SilentTurns item={item} gate={gate} revealKey={focused ? focusRunKey : null}
+        hostDeviceId={actions.remoteDeviceId}
+        headerStyle={actions.companionAvatar ? styles.companionAvatarInset : undefined}
+        renderItem={child => (
+          <SilentTurnMessage key={child.key} item={child} actions={actions}
+            continuation={continuationKeys.has(child.key)}
+            focusTarget={focused && child.key === focusedItemKey ? focusTarget : null} />
+        )} />
+    </View>
+  );
+}
+
 const RenderListItemView = memo(function RenderListItemView({
   item,
   actions,
@@ -5226,12 +5381,7 @@ const RenderListItemView = memo(function RenderListItemView({
   const isViewable = useMessageListItemVisible(item.key);
   const heavyContentVisible = historyActive && (focused || isViewable);
   const viewportRow = useMarkdownViewportRow(item.key, MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD);
-  const openPayloadFromItem = actions.onOpenPayloadFromItem;
-  const itemActions = useMemo(() => ({
-    ...actions,
-    companionTurnContinuation,
-    ...(openPayloadFromItem ? { onOpenPayload: (next: MessagePayload) => openPayloadFromItem(next, item.key) } : {}),
-  }), [actions, companionTurnContinuation, item.key, openPayloadFromItem]);
+  const itemActions = useMessageRowActions(actions, item.key, companionTurnContinuation);
   return (
     <LegendListRowContext.Provider value>
     <MessageListItemViewableContext.Provider value={isViewable}>
@@ -5760,7 +5910,7 @@ function MessageBubble({
     && !item.message.orcaCard
     && !item.message.systemCardType,
   );
-  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const [letterExpanded, toggleLetterExpanded] = useFoldableExpandedState(isBotLetter ? letterBlockId(item.key) : null, false);
   const [automationExpanded, setAutomationExpanded] = useRecyclingState(false);
   const [automationIdVisible, setAutomationIdVisible] = useRecyclingState(false);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
@@ -6296,7 +6446,7 @@ function MessageBubble({
         hostDeviceId={actions.remoteDeviceId}
         preview={letterExpanded ? '' : displayBubbleBody.trimStart().split('\n', 1)[0]!.trimEnd()}
         expanded={letterExpanded}
-        onToggle={() => setLetterExpanded((value) => !value)}
+        onToggle={toggleLetterExpanded}
       />
       {letterExpanded ? (
         <View style={styles.companionLetterExpanded} testID="companion.taskLetterBody">

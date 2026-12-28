@@ -5,6 +5,7 @@ import { isAnsweredAsyncQuestionClientId } from './interaction.js';
 import { isAgentTaskToolCall } from './messageNormalize.js';
 export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
+  type AgentTaskStatus,
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
   deriveAgentTaskStatus,
@@ -1528,11 +1529,11 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
   );
 }
 
-export function isRunningAgentTaskItem<
+export function agentTaskItemStatus<
   TMessage extends MessageRenderNormalizedMessage,
->(item: MessageRenderItem<TMessage>): boolean {
-  if (item.type !== 'agent_task') return false;
-  const status = deriveAgentTaskStatus(item.update?.status, item.toolCall?.secondaryBody, {
+>(item: MessageRenderItem<TMessage>): AgentTaskStatus | null {
+  if (item.type !== 'agent_task') return null;
+  return deriveAgentTaskStatus(item.update?.status, item.toolCall?.secondaryBody, {
     persistedStatus: item.toolCall?.agentTaskStatus,
     resultIsLaunchReceipt:
       item.toolCall !== undefined &&
@@ -1547,7 +1548,12 @@ export function isRunningAgentTaskItem<
           item.update?.provider,
         )),
   });
-  return status === 'running';
+}
+
+export function isRunningAgentTaskItem<
+  TMessage extends MessageRenderNormalizedMessage,
+>(item: MessageRenderItem<TMessage>): boolean {
+  return agentTaskItemStatus(item) === 'running';
 }
 
 function isCompletedAssistantMessage(message: MessageRenderNormalizedMessage): boolean {

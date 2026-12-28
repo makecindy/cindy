@@ -57,6 +57,8 @@ import { blockedSessionModelAtSend, taskModelCatalogRoutes } from '@/session/ses
 import { MountOnFirstOpen } from '@/session/MountOnFirstOpen';
 import { RunningTokenRatePopover } from '@/session/RunningTokenRatePopover';
 import { attachCompanionStartedTasks, companionProcessItems } from '@/session/companionConversationPresentation';
+import { foldsCompanionSilentTurns } from '@/session/companionSilentTurns';
+import { useCompanionSilentTurns } from '@/session/useCompanionSilentTurns';
 import { SessionOriginBanner } from '@/session/CompanionTaskLinks';
 import { useRunningTokenRateHistory } from '@/session/useRunningTokenRateHistory';
 import Svg, { Path, Rect } from 'react-native-svg';
@@ -5848,13 +5850,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     clearedAtMs, resets: historyView.resets, tail: historyView.snapshot,
     section: questionReading.active ? { view: questionReading.active.section, snapshot: questionReading.snapshot } : null,
   }));
+  const companionHiddenTurnStarts = useMemo(() => new Set<string>(), [companionChat, isMessageListStreaming, renderWindow.items]);
   const timelineItems = useMemo(
     () => {
-      if (companionChat) return companionProcessItems(renderWindow.items, isMessageListStreaming);
+      if (companionChat) return companionProcessItems(renderWindow.items, isMessageListStreaming, first => companionHiddenTurnStarts.add(first.key));
       const visible = dropSyntheticTriggerItems(renderWindow.items);
       return isSharedTaskPeer(deviceId) ? visible : attachCompanionStartedTasks(visible);
     },
-    [companionChat, deviceId, isMessageListStreaming, renderWindow.items],
+    [companionChat, companionHiddenTurnStarts, deviceId, isMessageListStreaming, renderWindow.items],
   );
   const loadedMyQuestions = useMemo(
     () => settingsOpen && currentSession?.orcaRole !== 'worker' ? deriveMyQuestions(renderItems) : [],
@@ -7509,6 +7512,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     () => detachedReading ? timelineWithTurnChanges : mergePendingSendItems(timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds),
     [detachedReading, timelineWithTurnChanges, pendingSendItems, optimisticClientIds, confirmedViewUserClientIds],
   );
+  const { items: messageHistoryItems, control: silentTurnsControl } = useCompanionSilentTurns({
+    items: messageListItems,
+    hiddenTurnStarts: companionHiddenTurnStarts,
+    enabled: foldsCompanionSilentTurns({
+      companionChat, shareSelectionActive, deviceId,
+      thread: !!(companionEntry.threadRootSessionId || companionEntry.threadRootClientId),
+    }),
+    scope: JSON.stringify([auth.accountGeneration, deviceId, sessionId]),
+    onScreen: appStateActive && pluginScreenFocused,
+    current: !detachedReading && readingTailFresh,
+    accountGeneration: auth.accountGeneration,
+    deviceId,
+  });
   const preparingActivityPhase = useSyncExternalStore(
     remoteSessionStore.subscribe,
     () => remoteSessionStore.getSessionLiveActivity(sessionId)?.phase ?? null,
@@ -7762,7 +7778,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : activePendingKind === 'ask_user_question' ? 'answer'
       : activePendingKind === 'plan_review' ? 'planReview' : 'attention'}`)
     : companionWorkingLabel;
-  const companionItemsStructureKey = companionChat ? messageListItems.map((item) => item.key).join('\u0000') : null;
+  const companionItemsStructureKey = companionChat ? messageHistoryItems.map((item) => item.key).join('\u0000') : null;
   const messageListStructureKey = useMemo(
     () => ({}),
     [pendingSendItems, renderItemsStructureKey, optimisticClientIds, companionItemsStructureKey, turnChanges],
@@ -15165,7 +15181,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                       inputProjection.continuationInFlightProjectionCapability
                     }
                     hasPendingInteraction={!detachedReading && Boolean(companionInlineInteraction && !shareSelectionActive)}
-                    items={messageListItems}
+                    items={messageHistoryItems}
+                    silentTurns={silentTurnsControl}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
                     historyReceipt={detachedReading || historyView.snapshot.stale ? undefined : historyView.snapshot.readReceipt}

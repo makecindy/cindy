@@ -444,6 +444,9 @@ function findClientIdInRenderItem(
       if (key) return key;
     }
   }
+  if (item.type === 'silent_turns') {
+    return findMobileRenderItemKeyByClientId(item.turns.flatMap(turn => turn.items), clientId);
+  }
   return null;
 }
 
@@ -583,7 +586,7 @@ export function findMobileLatestTurnReply(
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
     let kind: TurnReplyItemKind = 'other';
     let hasContent = false;
-    if (item.type === 'pending_send') {
+    if (item.type === 'pending_send' || item.type === 'silent_turns') {
       kind = 'user';
       hasSeenAssistantInTurn = false;
       previousAssistantWasCompleted = false;
@@ -906,6 +909,7 @@ export function findMobileTurnQuestionLead(
   for (let i = replyIndex - 1; i >= 0; i -= 1) {
     const item = items[i];
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
+    if (item.type === 'silent_turns') return null;
     if (item.type === 'pending_send') {
       questionIndex = i;
       questionKey = key;
@@ -1077,7 +1081,7 @@ export function isMobileReplyForSendRequest(
     for (let i = replyIndex - 1; i >= 0; i -= 1) {
       const item = items[i];
       if (item.key === sendItemKey) return true;
-      if (item.type === 'pending_send') return false;
+      if (item.type === 'pending_send' || item.type === 'silent_turns') return false;
       if (item.type === 'message' && (item.message?.role === 'user' || item.message?.kind === 'user')) {
         return false;
       }
@@ -1087,6 +1091,7 @@ export function isMobileReplyForSendRequest(
   if (typeof isFreshLocalSendKey !== 'function') return false;
   for (let i = replyIndex - 1; i >= 0; i -= 1) {
     const item = items[i];
+    if (item.type === 'silent_turns') return false;
     if (item.type === 'pending_send') {
       return isFreshLocalSendKey(item.key);
     }

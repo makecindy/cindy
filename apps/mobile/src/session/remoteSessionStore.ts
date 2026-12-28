@@ -8514,17 +8514,36 @@ function linkedTaskStatus(sessionId: string, deviceId: string | undefined, sessi
   return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
 }
 
+function linkedSessionRow(sessionId: string, deviceId: string | undefined): RemoteSession | undefined {
+  const row = sessionById(sessionId);
+  return !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+}
+
 export function useLinkedSession(sessionId: string | undefined, deviceId: string | undefined, showStatus: boolean) {
   const snapshot = useRef<{ title: string | null; status: MobileLinkedTaskStatus | null }>({ title: null, status: null });
   const read = useCallback(() => {
-    const row = sessionId ? sessionById(sessionId) : undefined;
-    const session = !deviceId || row?.deviceLinkDeviceId === deviceId || row?.canonicalDeviceId === deviceId ? row : undefined;
+    const session = sessionId ? linkedSessionRow(sessionId, deviceId) : undefined;
     const title = session?.title?.trim() || null;
     const status = showStatus && sessionId ? linkedTaskStatus(sessionId, deviceId, session) : null;
     if (title !== snapshot.current.title || status !== snapshot.current.status) snapshot.current = { title, status };
     return snapshot.current;
   }, [deviceId, sessionId, showStatus]);
   return usePausableRemoteSessionStoreSnapshot(read, read, sessionId ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
+}
+
+export function useLinkedTasksAttention(
+  targets: readonly { sessionId: string; deviceId: string | undefined }[],
+): 'needs-action' | 'error' | null {
+  const read = useCallback(() => {
+    let attention: 'error' | null = null;
+    for (const { sessionId, deviceId } of targets) {
+      const status = linkedTaskStatus(sessionId, deviceId, linkedSessionRow(sessionId, deviceId));
+      if (status === 'needs-action') return status;
+      if (status === 'error') attention = status;
+    }
+    return attention;
+  }, [targets]);
+  return usePausableRemoteSessionStoreSnapshot(read, read, targets.length ? remoteSessionStore.subscribe : NOOP_SUBSCRIBE);
 }
 
 const readPublishedHomeSessions = () => publishedHomeSessions;

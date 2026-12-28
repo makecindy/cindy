@@ -9,6 +9,10 @@ export interface MobileBotStartedTask {
   orcaWorkerId?: string;
 }
 
+export function orcaDispatchBlockId(accountGeneration: number, hostDeviceId: string | undefined, messageKey: string): string {
+  return `orca-dispatch:${JSON.stringify([accountGeneration, hostDeviceId, messageKey])}`;
+}
+
 export type MobileLinkedTaskStatus = 'running' | 'needs-action' | 'error' | 'idle';
 
 function isSendToSessionTool(toolName: string, input: unknown): boolean {

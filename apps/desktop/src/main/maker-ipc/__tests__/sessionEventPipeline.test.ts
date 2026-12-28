@@ -884,6 +884,32 @@ describe('production Session event pipeline', () => {
       await current.dispose();
     }
   });
+  it.each([
+    { name: 'an explicitly silenced turn', mode: 'silent' as const, muted: false, held: false, end: event('done'), stamped: true },
+    { name: 'a turn in a muted project', mode: undefined, muted: true, held: false, end: event('done'), stamped: false },
+    { name: 'a turn that switched back to notify', mode: 'notify' as const, muted: false, held: false, end: event('done'), stamped: false },
+    { name: 'a silenced turn that failed', mode: 'silent' as const, muted: false, held: false,
+      end: event('error', { message: 'boom', isTerminal: true }), stamped: false },
+    { name: 'a silenced turn waiting to resume', mode: 'silent' as const, muted: false, held: true, end: event('done'), stamped: false },
+  ])('records silence on every trigger of $name: $stamped', async ({ mode, muted, held, end, stamped }) => {
+    const turnNotificationRegistry = createTurnNotificationRegistry({ isProjectKeyMuted: () => muted });
+    const current = harness();
+    Object.assign(current.deps, { turnNotificationRegistry });
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('letter');
+    current.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['letter', 'steered-letter']);
+    current.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(held);
+    const mark = effects.fn('markTurnTriggersSilenced');
+    mark.mockClear();
+    try {
+      turnNotificationRegistry.bindProjectKey('task', 'local:/repo');
+      current.emit(event('status', { isRunning: true }, { sessionTurnGeneration: 1 }));
+      if (mode) turnNotificationRegistry.setMode('task', mode);
+      current.emit({ ...end, sessionTurnGeneration: 1 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mark.mock.calls.map(([id, ids]) => [id, [...new Set(ids as string[])]]))
+        .toEqual(stamped ? [['task', ['letter', 'steered-letter']]] : []);
+    } finally { await current.dispose(); }
+  });
   it('applies unified turnNotificationRegistry silence, quiet archive, notify override, and error fail-safe', async () => {
     const turnNotificationRegistry = createTurnNotificationRegistry(() => 'silent-tok');
     const onQuietSilentTurnArchive = vi.fn();

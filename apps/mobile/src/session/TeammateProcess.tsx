@@ -36,6 +36,94 @@ export function TeammateProcessLink({ title, onPress }: { title: string; onPress
   </Pressable>;
 }
 
+function ProcessChevron({ expanded }: { expanded: boolean }) {
+  const { colors } = useTheme();
+  const reduceMotion = useReduceMotionEnabled();
+  const rotation = useRef(new Animated.Value(expanded ? 1 : 0)).current;
+  useEffect(() => {
+    const animation = Animated.timing(rotation, { toValue: expanded ? 1 : 0,
+      duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: true });
+    animation.start();
+    return () => animation.stop();
+  }, [expanded, rotation, reduceMotion]);
+  return <Animated.View style={{ transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '90deg'] }) }] }}>
+    <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
+  </Animated.View>;
+}
+
+export function ProcessDisclosureBody({ open, revision = open, instant = false, onVisibleHeight, onMeasured, onClosed, children }: {
+  open: boolean;
+  revision?: boolean;
+  instant?: boolean;
+  onVisibleHeight?: (height: number) => void;
+  onMeasured?: () => void;
+  onClosed?: () => void;
+  children: ReactNode;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  const reduceMotion = useReduceMotionEnabled();
+  const [mounted, setMounted] = useState(open);
+  const [contentHeight, setContentHeight] = useState(0);
+  const height = useRef(new Animated.Value(0)).current;
+  const [disclosure, setDisclosure] = useState({ revision, open, moving: false });
+  if (disclosure.revision !== revision || disclosure.open !== open) setDisclosure({ revision, open, moving: !instant });
+  const onClosedRef = useRef(onClosed);
+  useLayoutEffect(() => { onClosedRef.current = onClosed; });
+  useLayoutEffect(() => {
+    if (open || !disclosure.moving) setMounted(open);
+    if (!disclosure.moving) {
+      height.setValue(open ? contentHeight : 0);
+      return;
+    }
+    const animation = Animated.timing(height, { toValue: open ? contentHeight : 0,
+      duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
+    animation.start(({ finished }) => {
+      if (!finished) return;
+      if (!open) {
+        setMounted(false);
+        onClosedRef.current?.();
+      }
+      setDisclosure(current => current.revision === revision && current.open === open ? { revision, open, moving: false } : current);
+    });
+    return () => animation.stop();
+  }, [revision, open, contentHeight, height, reduceMotion, disclosure.moving]);
+  if (!open && !mounted) return null;
+  return <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
+    onLayout={event => onVisibleHeight?.(event.nativeEvent.layout.height)}
+    accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
+    <View style={disclosure.moving ? styles.measuredBody : undefined} onLayout={event => {
+      const next = event.nativeEvent.layout.height;
+      if (open && !disclosure.moving) height.setValue(next);
+      setContentHeight(next);
+      onMeasured?.();
+    }}>
+      {children}
+    </View>
+  </Animated.View>;
+}
+
+export function ProcessSummaryRow({ title, detail, status, accessibilityLabel, expanded, onPress }: {
+  title: string;
+  detail: string;
+  status?: ReactNode;
+  accessibilityLabel: string;
+  expanded: boolean;
+  onPress(): void;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  return <Pressable accessibilityRole="button" accessibilityState={{ expanded }} accessibilityLabel={accessibilityLabel}
+    hitSlop={{ top: 10, bottom: 10, left: 4, right: 8 }} onPress={onPress} testID="message.silentTurns"
+    style={[styles.header, styles.headerCompact]}>
+    <View style={styles.statusIcon}><Layers size={iconSize.sm} color={colors.textSecondary} /></View>
+    <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">
+      {title}{detail ? <Text style={styles.summaryDetail}>{` · ${detail}`}</Text> : null}
+    </Text>
+    {status}
+    <ProcessChevron expanded={expanded} />
+  </Pressable>;
+}
+
 export function TeammateProcess({ id, title, titleContent, titleAccessory, running = false, children, secondary = false, compact = false, statusIcon, railFooter = false, autoExpand = true, expandable = true, pinned = false }: {
   id: string;
   title: string;
@@ -55,7 +143,6 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
   const inspectParent = useContext(InspectProcess);
   const inspectViewport = useContext(ProcessDisclosureViewport);
   const visibleHeight = useRef(0);
-  const reduceMotion = useReduceMotionEnabled();
   const styles = useThemedStyles(makeStyles);
   const [stored, toggleStored] = useFoldableExpandedState(id, false);
   const [manual, toggleManual] = useFoldableExpandedState(`${id}:manual`, false);
@@ -68,13 +155,6 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
   const open = expanded || pinned;
   const footer = useProcessFooterInset(secondary && !expanded, secondary && railFooter);
   const [railEndInset, setRailEndInset] = useState(0);
-  const rotation = useRef(new Animated.Value(expanded ? 1 : 0)).current;
-  useEffect(() => {
-    const animation = Animated.timing(rotation, { toValue: expanded ? 1 : 0,
-      duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: true });
-    animation.start();
-    return () => animation.stop();
-  }, [expanded, rotation, reduceMotion]);
   const inspect = () => {
     if (!manual) { if (!stored) toggleStored(); toggleManual(); }
     inspectParent?.();
@@ -85,26 +165,6 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
     if (stored !== !expanded) toggleStored();
     if (!manual) toggleManual();
   };
-  const [mounted, setMounted] = useState(open);
-  const [contentHeight, setContentHeight] = useState(0);
-  const height = useRef(new Animated.Value(0)).current;
-  const [disclosure, setDisclosure] = useState({ expanded, open, moving: false });
-  if (disclosure.expanded !== expanded || disclosure.open !== open) setDisclosure({ expanded, open, moving: true });
-  useLayoutEffect(() => {
-    if (open) setMounted(true);
-    if (!disclosure.moving) {
-      height.setValue(open ? contentHeight : 0);
-      return;
-    }
-    const animation = Animated.timing(height, { toValue: open ? contentHeight : 0,
-      duration: reduceMotion === false ? listDisclosureMotion.duration : 0, useNativeDriver: false });
-    animation.start(({ finished }) => {
-      if (!finished) return;
-      if (!open) setMounted(false);
-      setDisclosure(current => current.expanded === expanded && current.open === open ? { expanded, open, moving: false } : current);
-    });
-    return () => animation.stop();
-  }, [expanded, open, contentHeight, height, reduceMotion, disclosure.moving]);
   return <View style={styles.container}>
       <Pressable accessibilityRole={expandable ? 'button' : 'text'} accessibilityState={expandable ? { expanded } : undefined} accessibilityLabel={title}
         hitSlop={compact ? { top: 10, bottom: 10, left: 4, right: 8 } : undefined}
@@ -123,22 +183,16 @@ export function TeammateProcess({ id, title, titleContent, titleAccessory, runni
           <Text style={[styles.title, secondary && styles.secondary]} ellipsizeMode="tail"
             onLayout={event => footer.setTextHeight(event.nativeEvent.layout.height)}>{titleContent ?? title}</Text>
         )}
-        {expandable ? <Animated.View style={{ transform: [{ rotate: rotation.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '90deg'] }) }] }}>
-          <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
-        </Animated.View> : null}
+        {expandable ? <ProcessChevron expanded={expanded} /> : null}
       </Pressable>
-      {(open || mounted) && <Animated.View style={{ height: disclosure.moving ? height : undefined, overflow: 'hidden' }}
-        onLayout={event => { visibleHeight.current = event.nativeEvent.layout.height; }}
-        accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
-        <View style={disclosure.moving ? styles.measuredBody : undefined} onLayout={event => setContentHeight(event.nativeEvent.layout.height)}>
-          <View style={secondary ? styles.records : styles.guide}>
-            {!secondary && <View pointerEvents="none" testID="message.processGuide" style={[styles.rail, { bottom: spacing.xs + railEndInset }]} />}
-            <ProcessRailEnd.Provider value={secondary ? null : setRailEndInset}>
-              <InspectProcess.Provider value={inspect}>{typeof children === 'function' ? children(expanded) : children}</InspectProcess.Provider>
-            </ProcessRailEnd.Provider>
-          </View>
+      <ProcessDisclosureBody open={open} revision={expanded} onVisibleHeight={next => { visibleHeight.current = next; }}>
+        <View style={secondary ? styles.records : styles.guide}>
+          {!secondary && <View pointerEvents="none" testID="message.processGuide" style={[styles.rail, { bottom: spacing.xs + railEndInset }]} />}
+          <ProcessRailEnd.Provider value={secondary ? null : setRailEndInset}>
+            <InspectProcess.Provider value={inspect}>{typeof children === 'function' ? children(expanded) : children}</InspectProcess.Provider>
+          </ProcessRailEnd.Provider>
         </View>
-      </Animated.View>}
+      </ProcessDisclosureBody>
   </View>;
 }
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
@@ -153,6 +207,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusIcon: { width: 14, height: 20, alignItems: 'center', justifyContent: 'center' },
   spinner: { transform: [{ scale: 0.9 }] },
   title: { flexShrink: 1, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall },
+  summaryDetail: { color: colors.textTertiary },
   secondary: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   guide: { marginLeft: 7, paddingLeft: 7 + spacing.sm, gap: spacing.md, paddingBottom: spacing.xs },
   rail: { position: 'absolute', left: -0.5, top: 0, width: 1, backgroundColor: colors.border },

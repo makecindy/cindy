@@ -429,6 +429,7 @@ import {
   isBotOpeningPending,
   resolveBotChatIdentity,
   type BotChatBinding,
+  isCompanionMainChat,
 } from '@/features/bots/botChatPresentation';
 import { isCurrentSubagentRunsChange } from '@/features/right-sidebar/plugins/subagents/subagentChangeFence';
 import { startSubagentTabDiscovery } from './subagentTabDiscovery';
@@ -7452,6 +7453,7 @@ function CCAgentSessionContent({
     assistantAvatar: botAssistantAvatar,
     liveAssistantAvatar: botLiveAssistantAvatar,
     simplifiedBotConversation: Boolean(botChatIdentity),
+    foldsSilentTurns: isCompanionMainChat(botChatIdentity),
     botUnreadBoundaryAt: botChatIdentity ? botUnreadBoundaryAt : null,
     onBotReadThrough: viewVisible ? onBotReadThrough : undefined,
     messages: timelineMessages,

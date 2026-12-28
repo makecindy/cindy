@@ -355,6 +355,7 @@ import {
   consumeLastTopLevelAssistantPersistId,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markTurnTriggersSilenced,
   noteSessionClearBoundary,
   noteSessionAgentKind,
   noteAgentMeta,
@@ -4579,6 +4580,22 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
       'assistant-final',
       expect.objectContaining({ ownerStamp: undefined }),
     );
+  });
+
+  it('静默标记逐条写到触发消息并广播,重复 id 只写一次', async () => {
+    await markTurnTriggersSilenced(SESSION, ['letter', 'steered-letter', 'letter']);
+    expect(vi.mocked(patchMessageAgentMetaWithResult).mock.calls).toEqual([
+      [SESSION, 'letter', { turnSilenced: true }],
+      [SESSION, 'steered-letter', { turnSilenced: true }],
+    ]);
+    expect(vi.mocked(broadcastMessageAgentMetaUpdate).mock.calls.map(([, clientId]) => clientId))
+      .toEqual(['letter', 'steered-letter']);
+  });
+
+  it('触发消息已不在时静默标记不广播也不报错', async () => {
+    vi.mocked(patchMessageAgentMetaWithResult).mockResolvedValueOnce(false);
+    await expect(markTurnTriggersSilenced(SESSION, ['gone'])).resolves.toBeUndefined();
+    expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
   });
 
   it('terminal error seal 以 durable patch 写 false', async () => {

@@ -1,0 +1,111 @@
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import type { SilentTurnGate } from '@cindy/maker-shared/silent-turn-fold';
+import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { spacing } from '@/theme/tokens';
+import { TaskAttentionDot, useStartedTasksAttention } from './CompanionTaskLinks';
+import { silentTurnBlockId, silentTurnTasks } from './companionSilentTurns';
+import { isFoldableBlockExpanded, setFoldableBlocksExpanded, subscribeFoldableBlocks } from './expandedBlockMemory';
+import type { MobileMessageRenderItem, MobileSilentTurnsItem } from './messageRenderModel';
+import { ProcessDisclosureBody, ProcessSummaryRow } from './TeammateProcess';
+import { ProcessDisclosureViewport } from './useProcessDisclosureViewport';
+
+const MESSAGE_STACK = { gap: spacing.lg } as const;
+const SPACED_MESSAGE_STACK = { gap: spacing.lg, paddingTop: spacing.lg } as const;
+
+interface TurnSegment {
+  key: string;
+  arriving: boolean;
+  items: MobileMessageRenderItem[];
+}
+
+function SilentTurnSegment({ open, arriving, replacesRows, instant, onVisibleHeight, children }: {
+  open: boolean;
+  arriving: boolean;
+  replacesRows: boolean;
+  instant: boolean;
+  onVisibleHeight(height: number): void;
+  children(): ReactNode;
+}) {
+  const [landed, setLanded] = useState(!arriving);
+  const [spaced, setSpaced] = useState(!replacesRows);
+  return (
+    <ProcessDisclosureBody open={open || !landed} instant={instant} onVisibleHeight={onVisibleHeight}
+      onMeasured={() => setLanded(true)} onClosed={() => setSpaced(true)}>
+      <View style={spaced ? SPACED_MESSAGE_STACK : MESSAGE_STACK}>{children()}</View>
+    </ProcessDisclosureBody>
+  );
+}
+
+export function SilentTurns({ item, gate, revealKey, hostDeviceId, headerStyle, renderItem }: {
+  item: MobileSilentTurnsItem;
+  gate: Pick<SilentTurnGate, 'isEntering' | 'settle'>;
+  revealKey: string | null;
+  hostDeviceId?: string;
+  headerStyle?: StyleProp<ViewStyle>;
+  renderItem(item: MobileMessageRenderItem): ReactNode;
+}) {
+  const { t } = useTranslation();
+  const animates = useReduceMotionEnabled() === false;
+  const inspectViewport = useContext(ProcessDisclosureViewport);
+  const blockIds = useMemo(() => item.turns.map(turn => silentTurnBlockId(turn.turnId)), [item.turns]);
+  const readExpanded = useCallback(() => blockIds.some(isFoldableBlockExpanded), [blockIds]);
+  const expanded = useSyncExternalStore(subscribeFoldableBlocks, readExpanded, readExpanded);
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const revealing = revealKey !== null && revealed !== revealKey;
+  const open = expanded || revealing;
+  useLayoutEffect(() => {
+    if (!revealing) return;
+    setFoldableBlocksExpanded(blockIds, true);
+    setRevealed(revealKey);
+  }, [revealing, revealKey, blockIds]);
+
+  const [arrivals] = useState(() => new Set<string>());
+  if (animates) for (const { turnId } of item.turns) if (gate.isEntering(turnId)) arrivals.add(turnId);
+  const [replacesRows] = useState(() => item.turns.every(turn => arrivals.has(turn.turnId)));
+  const [headerShown, setHeaderShown] = useState(!replacesRows);
+  useEffect(() => {
+    setHeaderShown(true);
+  }, []);
+  useEffect(() => {
+    for (const { turnId } of item.turns) gate.settle(turnId);
+  }, [gate, item.turns]);
+
+  const segments: TurnSegment[] = [];
+  for (const { turnId, items } of item.turns) {
+    const last = segments.at(-1);
+    if (arrivals.has(turnId)) segments.push({ key: turnId, arriving: true, items });
+    else if (last && !last.arriving) last.items.push(...items);
+    else segments.push({ key: `settled-${segments.length}`, arriving: false, items: [...items] });
+  }
+  const segmentHeights = useRef(new Map<string, number>()).current;
+  const toggle = () => {
+    let shrinkingBy = 0;
+    if (open) for (const { key } of segments) shrinkingBy += segmentHeights.get(key) ?? 0;
+    inspectViewport?.(shrinkingBy);
+    setFoldableBlocksExpanded(blockIds, !open);
+  };
+
+  const tasks = useMemo(() => silentTurnTasks(item), [item]);
+  const attention = useStartedTasksAttention(tasks, hostDeviceId);
+  const title = t('chat.silentTurns.title', { count: item.turns.length });
+  return (
+    <>
+      <ProcessDisclosureBody open={headerShown}>
+        <View style={headerStyle}>
+          <ProcessSummaryRow title={title} detail={item.preview} expanded={open} onPress={toggle}
+            accessibilityLabel={[title, item.preview, attention?.label].filter(Boolean).join(' · ')}
+            status={attention ? <TaskAttentionDot status={attention.status} /> : null} />
+        </View>
+      </ProcessDisclosureBody>
+      {segments.map((segment, index) => (
+        <SilentTurnSegment key={segment.key} open={open} arriving={segment.arriving} instant={revealing}
+          replacesRows={replacesRows && index === 0}
+          onVisibleHeight={height => { segmentHeights.set(segment.key, height); }}>
+          {() => segment.items.map(renderItem)}
+        </SilentTurnSegment>
+      ))}
+    </>
+  );
+}

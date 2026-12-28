@@ -336,6 +336,19 @@ function LinkedTaskStatusText({ status, id }: { status: LinkedTaskStatus | null;
   );
 }
 
+export function LinkedTaskAttention({ sessionId, hostSessionId }: { sessionId: string; hostSessionId?: string }) {
+  const { t } = useTranslation();
+  const status = useLinkedTaskStatus(sessionId, hostSessionId);
+  const dot = status ? STATUS_DOT[status] : undefined;
+  if (!status || !dot) return null;
+  return (
+    <span className="inline-flex items-center">
+      <AttentionDot tone={dot} />
+      <span className="sr-only">{t(STATUS_LABEL[status])}</span>
+    </span>
+  );
+}
+
 export const BOT_TASK_PILL_CLASS = 'inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 text-13 text-[var(--msg-assistant-text)]';
 
 function TaskChip({ task, hostSessionId }: { task: BotStartedTask; hostSessionId?: string }) {

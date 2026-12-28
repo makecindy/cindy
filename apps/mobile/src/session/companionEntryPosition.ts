@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { CHAT_LOAD_MAX_BACKFILL_PAGES } from '@/chat/chatServerClient';
+import { silentTurnItems, unfoldSilentTurns } from './companionSilentTurns';
 import type { MobileMessageRenderItem } from './messageRenderModel';
 
 export const COMPANION_FIRST_UNREAD_CONTEXT_PX = 64;
@@ -23,6 +24,14 @@ export interface CompanionEntryPositioning {
 }
 
 export function companionReplyTime(item: MobileMessageRenderItem): number | undefined {
+  if (item.type === 'silent_turns') {
+    let latest: number | undefined;
+    for (const child of silentTurnItems(item)) {
+      const stamp = companionReplyTime(child);
+      if (stamp !== undefined && (latest === undefined || stamp > latest)) latest = stamp;
+    }
+    return latest;
+  }
   if (item.type !== 'message' || item.message.kind !== 'assistant') return undefined;
   const stamp = new Date(item.message.createdAt).getTime();
   return Number.isFinite(stamp) ? stamp : undefined;
@@ -41,7 +50,7 @@ export function companionUnreadMayPrecedeLoaded(
   readAt: number,
 ): boolean {
   let unknownBefore = true;
-  for (const item of items) {
+  for (const item of unfoldSilentTurns(items)) {
     if (item.type === 'history_gap') unknownBefore = true;
     const stamp = companionReplyTime(item);
     if (stamp === undefined) continue;

@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { act, createElement as el, useLayoutEffect, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  reduceMotion: false as boolean | null,
+  heightMotions: [] as number[],
+  attention: null as { status: 'needs-action' | 'error'; label: string } | null,
+}));
+
+vi.mock('react-native', () => ({
+  View: ({ children, onLayout }: any) => {
+    useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
+    return el('div', null, children);
+  },
+  Pressable: ({ children, onPress, accessibilityRole, accessibilityState, accessibilityLabel }: any) => el('button', {
+    onClick: onPress, role: accessibilityRole, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded,
+  }, children),
+  ActivityIndicator: () => null,
+  StyleSheet: { create: (styles: unknown) => styles },
+  Animated: {
+    View: ({ children, onLayout, style }: any) => {
+      useLayoutEffect(() => { onLayout?.({ nativeEvent: { layout: { height: 300 } } }); }, []);
+      return el('span', { 'data-body-height': onLayout ? style.height?.current ?? 'auto' : undefined }, children);
+    },
+    Value: class {
+      constructor(public current: number) {}
+      setValue(value: number) { this.current = value; }
+      interpolate() { return '0deg'; }
+    },
+    timing: (value: any, options: any) => ({
+      start(done?: (result: { finished: boolean }) => void) {
+        if (!options.useNativeDriver && options.duration > 0) h.heightMotions.push(options.toValue);
+        value.setValue(options.toValue);
+        done?.({ finished: true });
+      },
+      stop() {},
+    }),
+  },
+}));
+vi.mock('lucide-react-native', () => ({ ChevronRight: () => null, Layers: () => null }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, numberOfLines }: any) => el('span', { 'data-lines': numberOfLines }, children),
+}));
+vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: object) => unknown) => make({}) }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => h.reduceMotion }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values: { count: number }) => `${key}:${values.count}` }) }));
+vi.mock('@/session/CompanionTaskLinks', () => ({
+  useStartedTasksAttention: () => h.attention,
+  TaskAttentionDot: ({ status }: any) => el('i', { 'data-status': status }),
+}));
+vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(), setItemAsync: vi.fn(), deleteItemAsync: vi.fn() }));
+
+import { __test_internals as memory } from '@/session/expandedBlockMemory';
+import type { MobileMessageRenderItem, MobileSilentTurnsItem } from '@/session/messageRenderModel';
+import { SilentTurns } from '@/session/SilentTurns';
+import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+let root: Root;
+let node: HTMLDivElement;
+const entering = new Set<string>();
+const settle = vi.fn((turnId: string) => { entering.delete(turnId); });
+const gate = { isEntering: (turnId: string) => entering.has(turnId), settle };
+const inspect = vi.fn();
+
+beforeEach(() => {
+  memory.reset();
+  entering.clear();
+  settle.mockClear();
+  inspect.mockClear();
+  h.reduceMotion = false;
+  h.heightMotions = [];
+  h.attention = null;
+  node = document.createElement('div');
+  root = createRoot(node);
+});
+afterEach(async () => { await act(async () => root.unmount()); });
+
+const fold = (turnIds: string[], preview = 'Filed'): MobileSilentTurnsItem => ({
+  type: 'silent_turns', key: `silent-turns-${turnIds[0]}`, preview,
+  turns: turnIds.map(turnId => ({ turnId, items: ['letter', 'work', 'reply']
+    .map(part => ({ type: 'message', key: `${turnId}-${part}` }) as unknown as MobileMessageRenderItem) })),
+});
+const show = (item: MobileSilentTurnsItem, revealKey: string | null = null) => act(async () => root.render(
+  el(ProcessDisclosureViewport.Provider, { value: inspect }, el(SilentTurns, {
+    item, gate, revealKey, renderItem: (child: MobileMessageRenderItem): ReactNode => el('p', { key: child.key, 'data-key': child.key }),
+  }))));
+const header = () => node.querySelector('button')!;
+const shown = () => [...node.querySelectorAll('[data-key]')].map(child => child.getAttribute('data-key'));
+const press = () => act(async () => header().click());
+const partsOf = (...turnIds: string[]) => turnIds.flatMap(id => [`${id}-letter`, `${id}-work`, `${id}-reply`]);
+
+describe('the folded row', () => {
+  it('starts closed as one line and opens to every original message in order', async () => {
+    await show(fold(['one', 'two']));
+    expect(header().getAttribute('role')).toBe('button');
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(header().getAttribute('aria-label')).toBe('chat.silentTurns.title:2 · Filed');
+    expect(header().querySelector('[data-lines="1"]')!.textContent).toBe('chat.silentTurns.title:2 · Filed');
+    expect(shown()).toEqual([]);
+    await press();
+    expect(header().getAttribute('aria-expanded')).toBe('true');
+    expect(shown()).toEqual(partsOf('one', 'two'));
+    expect(h.heightMotions).toContain(300);
+    await press();
+    expect(shown()).toEqual([]);
+    expect(h.heightMotions.at(-1)).toBe(0);
+  });
+
+  it('asks the list to hold the reading position with the height that will disappear', async () => {
+    await show(fold(['one']));
+    await press();
+    expect(inspect).toHaveBeenLastCalledWith(0);
+    await press();
+    expect(inspect).toHaveBeenLastCalledWith(300);
+  });
+
+  it('leaves out the separator when there is no closing text', async () => {
+    await show(fold(['one'], ''));
+    expect(header().textContent).toBe('chat.silentTurns.title:1');
+    expect(header().getAttribute('aria-label')).toBe('chat.silentTurns.title:1');
+  });
+
+  it('shows and announces a handoff that needs attention', async () => {
+    h.attention = { status: 'needs-action', label: 'Waiting' };
+    await show(fold(['one']));
+    expect(node.querySelector('[data-status="needs-action"]')).not.toBeNull();
+    expect(header().getAttribute('aria-label')).toBe('chat.silentTurns.title:1 · Filed · Waiting');
+  });
+
+  it('switches directly under reduced motion', async () => {
+    h.reduceMotion = true;
+    entering.add('one');
+    await show(fold(['one']));
+    expect(shown()).toEqual([]);
+    await press();
+    expect(shown()).toEqual(partsOf('one'));
+    expect(h.heightMotions).toEqual([]);
+  });
+});
+
+describe('expanded state', () => {
+  it('survives remounting, older turns loading in front and new turns merging behind', async () => {
+    await show(fold(['two']));
+    await press();
+    await act(async () => root.render(null));
+    await show(fold(['two']));
+    expect(shown()).toEqual(partsOf('two'));
+    await show(fold(['one', 'two']));
+    expect(shown()).toEqual(partsOf('one', 'two'));
+    await show(fold(['one', 'two', 'three']));
+    expect(shown()).toEqual(partsOf('one', 'two', 'three'));
+    await press();
+    expect(shown()).toEqual([]);
+    await show(fold(['two', 'three']));
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe('a turn that folds in front of the reader', () => {
+  it('collapses only the arriving turn and never opens the turns folded before it', async () => {
+    await show(fold(['one']));
+    h.heightMotions = [];
+    const seen: string[][] = [];
+    const observer = new MutationObserver(() => { seen.push(shown() as string[]); });
+    observer.observe(node, { childList: true, subtree: true });
+    entering.add('two');
+    await show(fold(['one', 'two']));
+    observer.disconnect();
+    expect(settle).toHaveBeenCalledWith('two');
+    expect(h.heightMotions.at(-1)).toBe(0);
+    expect(seen.flat().some(key => key.startsWith('one-'))).toBe(false);
+    expect(shown()).toEqual([]);
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('does not animate a turn that folded while the reader was away', async () => {
+    await show(fold(['one']));
+    h.heightMotions = [];
+    await show(fold(['one', 'two']));
+    expect(h.heightMotions).toEqual([]);
+    expect(shown()).toEqual([]);
+  });
+});
+
+describe('jumping to a folded message', () => {
+  it('opens at full height without animating and can be closed again', async () => {
+    await show(fold(['one', 'two']));
+    h.heightMotions = [];
+    await show(fold(['one', 'two']), 'search-1');
+    expect(shown()).toEqual(partsOf('one', 'two'));
+    expect(h.heightMotions).toEqual([]);
+    expect(node.querySelectorAll('[data-body-height="auto"]')).toHaveLength(2);
+    await press();
+    expect(shown()).toEqual([]);
+    await show(fold(['one', 'two']), 'search-1');
+    expect(shown()).toEqual([]);
+    await show(fold(['one', 'two']), 'search-2');
+    expect(shown()).toEqual(partsOf('one', 'two'));
+  });
+});

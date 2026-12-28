@@ -163,6 +163,20 @@ function reconcileRenderItem(
       const prior = previous as Extract<ReconciledRenderItem, { type: 'bot_started_tasks' }>;
       return botStartedTasksEqual(prior.tasks, next.tasks) ? prior : next;
     }
+    case 'silent_turns': {
+      const prior = previous as Extract<ReconciledRenderItem, { type: 'silent_turns' }>;
+      const priorTurns = new Map(prior.turns.map(turn => [turn.turnId, turn] as const));
+      const turns = next.turns.map(turn => {
+        const priorTurn = priorTurns.get(turn.turnId);
+        if (!priorTurn) return turn;
+        const items = reconcileMobileMessageRenderItems(priorTurn.items, turn.items);
+        return items === priorTurn.items ? priorTurn : { ...turn, items: [...items] };
+      });
+      return prior.preview === next.preview && prior.turns.length === turns.length
+        && turns.every((turn, index) => turn === prior.turns[index])
+        ? prior
+        : { ...next, turns };
+    }
     default:
       return next;
   }

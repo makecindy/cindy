@@ -220,7 +220,7 @@ export function BotDmThreadPanel({ focusMessageId, focusNonce, bot, rootSessionI
             onBotReadThrough={readableThreadId ? onReadThrough : undefined}
             navigationMode="sidebar-embedded"
             sidebarTargetSessionId={sidebarSessionId}
-            botIdentity={{ ...bot, sessionId: state.sessionId }}
+            botIdentity={{ ...bot, sessionId: state.sessionId, dmThread: true }}
             botMentions={mentions}
           />
         ) : (

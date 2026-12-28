@@ -5,6 +5,8 @@ import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import type { ChatReplyQuote } from '../../../shared/chatReplyQuote';
 import { BotDmThreadPreview } from '@/features/bots/BotDmThreadPreview';
 import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
+import { letterBlockId } from '@/features/bots/silentTurnPresentation';
+import { useExpandedBlockMemory } from '@/hooks/useExpandedBlockMemory';
 import { Badge } from '@/components/ui/badge';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import type { ImMessageSource } from '../../../shared/imMessageSource';
@@ -794,7 +796,10 @@ export function UserMessage({
     name: string;
   } | null>(null);
   const [orcaExpanded, setOrcaExpanded] = useState(false);
-  const [letterExpanded, setLetterExpanded] = useState(false);
+  const letterClientId = automationOrigin && (messageClientId ?? clientId);
+  const { expanded: letterExpanded, setExpanded: setLetterExpanded } = useExpandedBlockMemory(
+    letterClientId ? letterBlockId(letterClientId) : undefined,
+  );
   const [automationExpanded, setAutomationExpanded] = useState(false);
   const [longMessageExpanded, setLongMessageExpanded] = useState(false);
   const [pastedTextPreview, setPastedTextPreview] = useState<string | null>(null);

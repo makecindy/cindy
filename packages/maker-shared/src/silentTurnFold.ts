@@ -1,3 +1,4 @@
+import { readMessageSourceDispatchReceipt } from './messageSource.js';
 import { hasRichAnswer } from './richAnswer.js';
 
 export type SilentTurnRow =
@@ -11,6 +12,7 @@ export type SilentTurnRow =
 export interface SilentTurnFold<T> {
   key: string;
   turnIds: string[];
+  turns: { turnId: string; items: T[] }[];
   items: T[];
   preview: string;
 }
@@ -30,6 +32,11 @@ export function isInternalTurnOrigin(origin: unknown): boolean {
   if (!origin || typeof origin !== 'object') return false;
   const { kind, groupRequest, groupThread, pluginReply } = origin as Record<string, unknown>;
   return (kind === 'session' || kind === 'orca') && !groupRequest && !groupThread && !pluginReply;
+}
+
+export function isProblemReport(origin: unknown): boolean {
+  const status = readMessageSourceDispatchReceipt(origin)?.status;
+  return status === 'failed' || status === 'blocked';
 }
 
 export function isFoldableSilentReply(text: string): boolean {
@@ -72,6 +79,7 @@ export function foldSilentTurns<T extends { key: string }>(
     result.push(adapter.create({
       key: `${SILENT_TURNS_KEY_PREFIX}${turnIds[0]}`,
       turnIds,
+      turns: run.map(entry => ({ turnId: entry.turnId!, items: entry.items })),
       items: run.flatMap(entry => entry.items),
       preview: run.findLast(entry => entry.preview)?.preview ?? '',
     }));
@@ -99,7 +107,7 @@ export function foldSilentTurns<T extends { key: string }>(
     turn ??= { turnId: null, items: [], foldable: false, completed: false, preview: '' };
     turn.items.push(item);
     if (row.kind === 'visible' || (row.kind === 'process' && row.running)) turn.foldable = false;
-    if (row.kind === 'reply') {
+    if (row.kind === 'reply' && turn.foldable) {
       if (turn.completed || !isFoldableSilentReply(row.text)) turn.foldable = false;
       turn.completed ||= row.completed;
       turn.preview = silentReplyPreview(row.text) || turn.preview;
@@ -115,6 +123,7 @@ export interface SilentTurnGate {
   noteShown(turnIds: Iterable<string>): void;
   release(turnIds: Iterable<string>, animate: boolean): void;
   isEntering(turnId: string): boolean;
+  settle(turnId: string): void;
 }
 
 export function createSilentTurnGate(): SilentTurnGate {
@@ -132,5 +141,8 @@ export function createSilentTurnGate(): SilentTurnGate {
       }
     },
     isEntering: turnId => entering.has(turnId),
+    settle(turnId) {
+      entering.delete(turnId);
+    },
   };
 }

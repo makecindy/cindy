@@ -259,6 +259,7 @@ export function shouldUseFocusedElementAsViewportAnchor({
 }
 const CHIP_JUMP_SAFETY_MS = 3000;
 const CARD_EXPAND_PIN_SUPPRESS_MS = 300;
+const SILENT_TURN_RECHECK_MS = 200;
 const SCROLL_ACTIVITY_IDLE_MS = 120;
 export const RENDER_WINDOW_INITIAL_ITEMS = 80;
 export const RENDER_WINDOW_FIRST_PAINT_ITEMS = 15;
@@ -311,6 +312,10 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
+import { createSilentTurnGate, SILENT_TURNS_KEY_PREFIX } from '@cindy/maker-shared/silent-turn-fold';
+import { projectSilentTurns, silentTurnIsOpened, silentTurnTimeGroups, unfoldSilentTurns } from '@/features/bots/silentTurnPresentation';
+import { subscribeExpandedBlocks } from '@/hooks/useExpandedBlockMemory';
+import { SilentTurnsBlock } from './SilentTurnsBlock';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
@@ -489,6 +494,7 @@ type MessageStreamProps = {
   assistantAvatar?: ReactNode;
   liveAssistantAvatar?: ReactNode;
   simplifiedBotConversation?: boolean;
+  foldsSilentTurns?: boolean;
   botUnreadBoundaryAt?: number | null;
   onBotReadThrough?: (at: number) => void;
   messages: ChatMessage[];
@@ -546,7 +552,7 @@ export interface InlinePlanVisibility {
 }
 
 function isRenderWindowBoundaryItem(item: RenderItem | undefined): boolean {
-  return item?.type === 'fork_origin' || (item?.type === 'message' && item.message.role === 'user');
+  return item?.type === 'fork_origin' || item?.type === 'silent_turns' || (item?.type === 'message' && item.message.role === 'user');
 }
 
 export function estimateRenderItemMountCost(item: RenderItem): number {
@@ -987,7 +993,7 @@ export function viewportRestoreNeedsMoreContent(
 function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
   const dashIdx = lostKey.indexOf('-');
   if (dashIdx < 0) return -1;
-  const groupPrefix = ['work-summary-', 'work-journal-'].find((prefix) => lostKey.startsWith(prefix));
+  const groupPrefix = ['work-summary-', 'work-journal-', SILENT_TURNS_KEY_PREFIX].find((prefix) => lostKey.startsWith(prefix));
   const lostCid = lostKey.slice(groupPrefix?.length ?? dashIdx + 1);
   if (!lostCid) return -1;
 
@@ -1016,6 +1022,8 @@ function recoverLostAnchorIdx(items: RenderItem[], lostKey: string): number {
       )
         return i;
       if (recoverLostAnchorIdx(it.children, lostKey) >= 0) return i;
+    } else if (it.type === 'silent_turns') {
+      if (it.turns.some((turn) => recoverLostAnchorIdx(turn.items, lostKey) >= 0)) return i;
     } else if (it.type !== 'fork_origin') {
       if (it.key === lostKey || it.key.endsWith(`-${lostCid}`)) return i;
     }
@@ -1076,6 +1084,8 @@ export function collectDeleteAnchorClientIds(
       ids.push(item.toolCall.clientId);
     } else if (item.type === 'work_group') {
       ids.push(...collectDeleteAnchorClientIds(item.children, includeCollapsed));
+    } else if (item.type === 'silent_turns') {
+      for (const turn of item.turns) ids.push(...collectDeleteAnchorClientIds(turn.items, includeCollapsed));
     }
   }
   return ids;
@@ -1094,8 +1104,8 @@ function collapsedMessageRepresentative(item: RenderItem, clientId?: string): st
     && (clientId === undefined || item.collapsedClientIds.includes(clientId))) {
     return item.message.clientId;
   }
-  if (item.type === 'work_group') {
-    for (const child of item.children) {
+  if (item.type === 'work_group' || item.type === 'silent_turns') {
+    for (const child of item.type === 'work_group' ? item.children : item.turns.flatMap((turn) => turn.items)) {
       const representative = collapsedMessageRepresentative(child, clientId);
       if (representative !== undefined) return representative;
     }
@@ -2879,6 +2889,9 @@ export function renderItemContainsClientId(item: RenderItem, clientId: string): 
       item.children.some((child) => renderItemContainsClientId(child, clientId))
     );
   }
+  if (item.type === 'silent_turns') {
+    return item.turns.some((turn) => turn.items.some((child) => renderItemContainsClientId(child, clientId)));
+  }
   return item.key.endsWith(`-${clientId}`);
 }
 
@@ -3309,6 +3322,7 @@ export function MessageStream({
   assistantAvatar,
   liveAssistantAvatar,
   simplifiedBotConversation = false,
+  foldsSilentTurns = false,
   botUnreadBoundaryAt = null,
   onBotReadThrough,
   messages: tailMessages,
@@ -3750,7 +3764,10 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
-  const allRenderItems = useMemo(() => {
+  const hiddenTurnStarts = useMemo(() => new Set<string>(), [sessionId]);
+  const unfoldedRenderItems = useMemo(() => {
+    hiddenTurnStarts.clear();
+    const noteHiddenTurnStart = (first: RenderItem) => hiddenTurnStarts.add(first.key);
     const grouped = insertForkOriginItem(
       workGroupProjection(
         ungroupedRenderItems,
@@ -3762,7 +3779,7 @@ export function MessageStream({
     return appendPendingQueueItems(
       attachBotStartedTasks(
         simplifiedBotConversation
-          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds)
+          ? botProcessItems(grouped, isSessionStreaming, botTailReplyIds, noteHiddenTurnStart)
           : grouped,
       ),
       pendingMessages ?? EMPTY_PENDING_MESSAGES,
@@ -3778,8 +3795,17 @@ export function MessageStream({
     pendingMessages,
     messages,
     botTailReplyIds,
+    hiddenTurnStarts,
   ]);
-  const renderMetadataItems = renderMetadataProjection(allRenderItems);
+  const renderMetadataItems = renderMetadataProjection(unfoldedRenderItems);
+  const silentTurnsFold = foldsSilentTurns && simplifiedBotConversation && !sharedGuest && !shareSelectionActive;
+  const silentTurnGate = useMemo(createSilentTurnGate, [sessionId]);
+  const [silentTurnRelease, setSilentTurnRelease] = useState(0);
+  const silentTurnProjection = useMemo(
+    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate) : null),
+    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnRelease],
+  );
+  const allRenderItems = silentTurnProjection?.items ?? unfoldedRenderItems;
   const progressIds = useMemo(
     () => simplifiedBotConversation ? EMPTY_STRING_SET : collectProgressIds(renderMetadataItems, isSessionStreaming),
     [renderMetadataItems, isSessionStreaming, simplifiedBotConversation],
@@ -3873,26 +3899,30 @@ export function MessageStream({
     anchoredForwardItems,
   ]);
   const visibleMetadataItems = visibleMetadataProjection(visibleRenderItems);
+  const unfoldedMetadataItems = useMemo(() => unfoldSilentTurns(visibleMetadataItems), [visibleMetadataItems]);
 
   const botTimeGroupsByRow = useMemo(
     () =>
       simplifiedBotConversation
-        ? botTimeGroupRows(visibleMetadataItems, botMessageTimeGroups, botContinuationKeys)
+        ? silentTurnTimeGroups(visibleMetadataItems,
+            botTimeGroupRows(unfoldedMetadataItems, botMessageTimeGroups, botContinuationKeys))
         : EMPTY_BOT_TIME_GROUPS,
-    [simplifiedBotConversation, visibleMetadataItems, botMessageTimeGroups, botContinuationKeys],
+    [simplifiedBotConversation, visibleMetadataItems, unfoldedMetadataItems, botMessageTimeGroups, botContinuationKeys],
   );
   const botUnreadBoundaryKey = useMemo(
-    () =>
-      simplifiedBotConversation
-        ? botUnreadBoundaryItemKey(visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys)
-        : null,
-    [simplifiedBotConversation, visibleMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
+    () => {
+      if (!simplifiedBotConversation) return null;
+      const key = botUnreadBoundaryItemKey(unfoldedMetadataItems, botUnreadBoundaryClientId, botContinuationKeys);
+      return visibleMetadataItems.find((item) => item.type === 'silent_turns'
+        && item.turns.some((turn) => turn.items.some((child) => child.key === key)))?.key ?? key;
+    },
+    [simplifiedBotConversation, visibleMetadataItems, unfoldedMetadataItems, botUnreadBoundaryClientId, botContinuationKeys],
   );
   const liveBotAvatarKey = useMemo(
     () => (simplifiedBotConversation && liveAssistantAvatar
-      ? latestBotAvatarItemKey(visibleMetadataItems, botContinuationKeys)
+      ? latestBotAvatarItemKey(unfoldedMetadataItems, botContinuationKeys)
       : null),
-    [simplifiedBotConversation, liveAssistantAvatar, visibleMetadataItems, botContinuationKeys],
+    [simplifiedBotConversation, liveAssistantAvatar, unfoldedMetadataItems, botContinuationKeys],
   );
   const automationInlineLayout = useMemo(() => {
     const pairedKeys = new Set<string>();
@@ -3945,8 +3975,11 @@ export function MessageStream({
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
     ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
     : null, [renderMetadataItems, focusAnchorClientId]);
-  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRenderItemKey &&
-    !visibleRenderItems.some((item) => item.key === focusedRenderItemKey));
+  const focusedRowKey = useMemo(() => focusAnchorClientId && silentTurnsFold
+    ? renderItemKeyForClientId(allRenderItems, focusAnchorClientId)
+    : focusedRenderItemKey, [allRenderItems, focusAnchorClientId, silentTurnsFold, focusedRenderItemKey]);
+  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRowKey &&
+    !visibleRenderItems.some((item) => item.key === focusedRowKey));
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item, index) => ({
@@ -4438,7 +4471,7 @@ export function MessageStream({
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
     if (
-      !focusedRenderItemKey &&
+      !focusedRowKey &&
       missingFocus?.clientId === focusMessageClientId &&
       missingFocus.requestKey === focusRequestKey &&
       missingFocus.itemCount === allRenderItems.length &&
@@ -4446,7 +4479,7 @@ export function MessageStream({
     ) {
       return;
     }
-    const targetKey = focusedRenderItemKey;
+    const targetKey = focusedRowKey;
     if (!targetKey) {
       lastMissingFocusRef.current = {
         clientId: focusMessageClientId,
@@ -4516,7 +4549,7 @@ export function MessageStream({
     allRenderItems,
     focusMessageClientId,
     focusRequestKey,
-    focusedRenderItemKey,
+    focusedRowKey,
     focusNeedsWindow,
     visibleRenderItems,
     beginProgrammaticScroll,
@@ -5315,7 +5348,7 @@ export function MessageStream({
     if (section || !onBotReadThrough || !historyLoaded || !isNearBottom || isSessionStreaming) return;
     const acknowledge = () => {
       if (restoringRef.current || document.visibilityState !== 'visible' || !document.hasFocus() || !isNearBottomRef.current) return;
-      const at = latestSettledAssistantMs(allRenderItems);
+      const at = latestSettledAssistantMs(unfoldedRenderItems);
       if (at > 0) onBotReadThrough(at);
     };
     const frame = requestAnimationFrame(acknowledge);
@@ -5326,7 +5359,41 @@ export function MessageStream({
       window.removeEventListener('focus', acknowledge);
       document.removeEventListener('visibilitychange', acknowledge);
     };
-  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems]);
+  }, [section, onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, unfoldedRenderItems]);
+  const shownSilentTurns = silentTurnProjection?.shownTurnIds;
+  const heldSilentTurns = silentTurnProjection?.heldTurns;
+  useEffect(() => {
+    if (!shownSilentTurns || !heldSilentTurns) return;
+    const settle = () => {
+      const hidden = document.visibilityState !== 'visible';
+      if (!hidden) silentTurnGate.noteShown(shownSilentTurns);
+      if (!heldSilentTurns.length) return;
+      const selection = document.getSelection();
+      const reading = !isNearBottomRef.current || restoringRef.current || focusJumpRef.current !== null
+        || Boolean(selection && !selection.isCollapsed && itemsRef.current?.contains(selection.anchorNode));
+      if (reading) return;
+      const ready = heldSilentTurns.filter((turn) => !silentTurnIsOpened(turn));
+      if (!ready.length) return;
+      silentTurnGate.release(ready.map((turn) => turn.turnId), !hidden);
+      setSilentTurnRelease((version) => version + 1);
+    };
+    settle();
+    document.addEventListener('visibilitychange', settle);
+    if (!heldSilentTurns.length) return () => document.removeEventListener('visibilitychange', settle);
+    let timer: number | undefined;
+    const recheck = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(settle, SILENT_TURN_RECHECK_MS);
+    };
+    document.addEventListener('selectionchange', recheck);
+    const unsubscribe = subscribeExpandedBlocks(recheck);
+    return () => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      document.removeEventListener('selectionchange', recheck);
+      document.removeEventListener('visibilitychange', settle);
+    };
+  }, [shownSilentTurns, heldSilentTurns, silentTurnGate, isNearBottom]);
   const prevMessageIdsRef = useRef<Set<string>>(new Set());
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
@@ -7703,7 +7770,7 @@ export function MessageStream({
                     'transition-[padding] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
                   )}
                 >
-                  {visibleRenderItems.map((item, itemIndex) => (
+                  {visibleRenderItems.map(function renderRow(item: RenderItem, itemIndex: number): ReactNode { return (
                         <AttachmentCollectionContext.Provider
                           key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
@@ -7711,7 +7778,7 @@ export function MessageStream({
                           <ImageGalleryContext.Provider value={sessionImageGallery}>
                           <ImageGalleryScopeContext.Provider value={item.key}>
                             {(() => {
-                    if (!messageViewport.shouldMount(viewportEntries[itemIndex])) {
+                    if (itemIndex >= 0 && !messageViewport.shouldMount(viewportEntries[itemIndex])) {
                       return (
                                   <div key={item.key} data-render-item-key={item.key}
                         data-message-client-id={item.type === 'message' ? item.message.clientId : undefined}
@@ -7720,6 +7787,27 @@ export function MessageStream({
                         data-message-placeholder="" aria-hidden="true"
                         style={{ height: messageViewport.placeholderHeight(item.key), flexShrink: 0 }} />
                                 );
+                    }
+                    if (item.type === 'silent_turns') {
+                      const startsUnread = botUnreadBoundaryKey === item.key;
+                      const groupTimestamp = botTimeGroupsByRow.get(item.key);
+                      return (
+                        <div key={item.key} data-render-item-key={item.key} className="scroll-mt-20">
+                          {startsUnread || groupTimestamp !== undefined ? (
+                            <BotMessageTimelineHeader startsUnread={startsUnread} groupTimestamp={groupTimestamp} />
+                          ) : null}
+                          <SilentTurnsBlock
+                            item={item}
+                            gate={silentTurnGate}
+                            revealKey={focusedRowKey === item.key ? pendingFocusRequestKey
+                              : railJumpRequest && renderItemContainsClientId(item, railJumpRequest.id)
+                                ? `rail:${railJumpRequest.seq}` : undefined}
+                            hostSessionId={sessionId}
+                            spacer={botReplyColumnSpacer}
+                            renderItem={(child) => renderRow(child, -1)}
+                          />
+                        </div>
+                      );
                     }
                     if (item.type === 'fork_origin') {
                       return (
@@ -8049,7 +8137,7 @@ export function MessageStream({
                           </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
-                      ))}
+                      ); })}
                 </div>
                   )}</MessageViewport>
                 </GeneratedImagesShownOutsideContext.Provider>
