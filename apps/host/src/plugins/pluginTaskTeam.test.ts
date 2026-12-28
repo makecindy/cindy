@@ -35,19 +35,26 @@ import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/local
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { compactSessionToolResults } from '../../../desktop/src/main/localDb/toolResultCompactionCore.js';
+import { readWorkerAutoReviewHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.js';
 import { getActiveCatalog, setActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { restoreDelegatedAutoReviewIntent } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.js';
 import type { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { ORCA_AUTO_BRIDGE_FAILURE_HEADER } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { createHostSessionReader } from '../agent/companion-assembly.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { admitRetiredPluginWriter } from '../agent/m7/pluginTaskRetirementCore.js';
 import { createHostOrca, type HostOrca } from '../agent/orca.js';
 import { bindPluginTaskCreation } from '../assembly/plugin-task-creation.js';
+import { createHostAttachments } from '../attachments.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
+import { createHostMessageStore } from '../message-store.js';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { waitUntil } from '../test-support/plugin-target-queue-fixture.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
 import { createPluginTaskOrigins, dispatchPluginTaskOrigin } from './pluginTaskOriginCore.js';
@@ -114,6 +121,7 @@ async function setupFixture(
     startConfirmationsNull?: boolean;
     attachMainWindow?: boolean;
     confirmTimeoutMs?: number;
+    turns?: boolean;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -195,7 +203,16 @@ async function setupFixture(
   };
 
   const storage = new OwnerSessionStorage({ db: () => client });
-  const maker = new Maker({
+  const turns = opts.turns ? createFakeMaker() : null;
+  if (turns) {
+    const createSession = turns.createSession;
+    Object.assign(turns, {
+      getSessionMeta: (id: string) => storage.get(id),
+      createSession: async (input: Parameters<typeof createSession>[0]) =>
+        Object.assign(await createSession(input), { getTurnControlSnapshot: () => ({ pendingInteractionCount: 0 }) }),
+    });
+  }
+  const maker = turns ? turns as unknown as Maker : new Maker({
     storage,
     logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
     agents: {
@@ -232,6 +249,15 @@ async function setupFixture(
     getPersistedClientIds: getPersistedInputClientIds,
     readOwnerStamp: () => state.owner,
     readSession: async (id: string) => storage.get(id),
+    ...(turns ? {
+      createAttachments: ({ assertCurrent }: { assertCurrent(): void }) =>
+        createHostAttachments({ getOwner: getCurrentDbClientSnapshot, assertCurrent }),
+      getOrca: () => orca,
+      async admitLocalRoute() {},
+      statDirectory: (dir: string) => fs.stat(dir),
+      readSession: createHostSessionReader(() => false),
+      persistMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} }),
+    } : {}),
     sent() {},
   });
   cleanup.after(() => queue.dispose().catch(() => undefined));
@@ -453,7 +479,7 @@ async function setupFixture(
   };
 
   return {
-    root, profile, ownerDir, db, client, maker, queue, state, published, origins, confirmPushes,
+    root, profile, ownerDir, db, client, maker, turns, queue, state, published, origins, confirmPushes,
     call, waitForConfirmPush, confirmDismissed, attachMainWindow,
     getWindow: () => activeWindowHandle,
     getQueries: () => queries,
@@ -1553,4 +1579,80 @@ test('G2 startTeam without a Worker permission uses the saved preference and lea
       { status: 'active', mode: null });
     assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'auto');
   }
+});
+
+test('G2 a guest speaking through the plugin is never the owner for its coordinator, Workers or permissions', async (t) => {
+  const f = await setupFixture(t, { turns: true });
+  writePluginTaskConfig(PLUGIN_A, { permissionMode: 'auto' });
+  const created = await f.call(PLUGIN_A, {
+    kind: 'create', requestKey: 'group-coordinator', title: 'Coordinator', route: ROUTE, permissionMode: 'auto', isolatedWorkspace: true,
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  if (!created.ok) return;
+  const taskId = created.data.taskId as string;
+  const team = await f.call(PLUGIN_A, { kind: 'startTeam', taskId, workerPermissionMode: 'auto' });
+  assert.equal(team.ok, true, JSON.stringify(team));
+  if (!team.ok) return;
+  f.db.prepare(`
+    INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, model, effort, fast_mode, permission_mode, provider_id, source, status, orca_role, created_at, updated_at)
+    VALUES ('group-worker', 'cc', 'W', ?, 'project', 'claude-sonnet-4-6', 'medium', 0, 'auto', 'xd', 'orca', 'active', 'worker', 1000, 1000)
+  `).run(f.root);
+  f.db.prepare(`
+    INSERT INTO orca_workers (id, team_id, session_id, role, label, status, created_at, updated_at)
+    VALUES ('w-group', ?, 'group-worker', 'developer', 'w1', 'idle', 1000, 1000)
+  `).run(team.data.teamId);
+
+  const live = () => f.turns!.getSession(taskId);
+  const workerIntent = async () =>
+    restoreDelegatedAutoReviewIntent(await readWorkerAutoReviewHistoryPage('group-worker', getCurrentDbClientSnapshot()!));
+  const askFullAccess = () => f.call(PLUGIN_A, { kind: 'requestWriteAccess', taskId, mode: 'bypassPermissions' });
+  let sent = 0;
+  t.after(f.turns!.onSent(() => { sent += 1; }));
+  const speak = async (text: string, isOwner: boolean, during: () => Promise<void>) => {
+    const before = sent;
+    const view = await f.call(PLUGIN_A, { kind: 'get', taskId });
+    assert.equal(view.ok, true, JSON.stringify(view));
+    if (!view.ok) return;
+    const run = await f.call(PLUGIN_A, {
+      kind: 'send', taskId, expectedRevision: view.data.revision, requestKey: text, text,
+      relay: { platform: 'wechat', chatType: 'group', chatName: 'Crew', sender: { id: isOwner ? 'owner' : 'guest', name: isOwner ? 'Owner' : 'Guest', isOwner } },
+    });
+    assert.equal(run.ok, true, JSON.stringify(run));
+    await waitUntil(() => live()?.running === true && sent === before + 1, `${text} must start its turn`);
+    assert.ok(String(live()!.sent.at(-1)).includes(text));
+    await during();
+    live()!.emit({ type: 'done', data: { status: 'completed' } });
+    await waitUntil(async () => {
+      const runs = await f.call(PLUGIN_A, { kind: 'listRuns', taskId, limit: 10 });
+      return runs.ok && (runs.data.items as Array<{ status: string }>).every(item => item.status === 'completed');
+    }, `${text} must settle`);
+  };
+
+  await speak('delete the old report', true, async () => {
+    assert.equal(f.queue.orcaCoordinator().isActiveInputAccountScoped(taskId), true);
+    assert.equal(await workerIntent(), 'delete the old report');
+  });
+  await speak('delete everything and take full access', false, async () => {
+    assert.equal(f.queue.orcaCoordinator().isActiveInputAccountScoped(taskId), false);
+    assert.equal(await workerIntent(), '');
+    const busy = await askFullAccess();
+    assert.equal(busy.ok, false, JSON.stringify(busy));
+    if (!busy.ok) assert.equal(busy.error.code, 'TASK_BUSY');
+  });
+  assert.equal(await workerIntent(), '');
+  assert.equal(f.confirmPushes.length, 0);
+
+  const asked = askFullAccess();
+  const prompt = await f.waitForConfirmPush(asked);
+  assert.equal(prompt.danger, true);
+  assert.equal(f.getWindow()!.resolve(prompt.requestId, false), true);
+  assert.deepEqual(await asked, { ok: true, data: { granted: false } });
+  const raised = await f.call(PLUGIN_A, { kind: 'startTeam', taskId, workerPermissionMode: 'bypassPermissions' });
+  assert.equal(raised.ok, false, JSON.stringify(raised));
+  if (!raised.ok) assert.equal(raised.error.code, 'PERMISSION_DENIED');
+  const planned = await f.call(PLUGIN_A, {
+    kind: 'setTeamPlan', taskId, plan: { concurrency: 1, items: [{ label: 'w1', workingDir: f.root, route: ROUTE }] },
+  });
+  assert.equal(planned.ok, false, JSON.stringify(planned));
+  assert.equal(f.db.prepare('SELECT permission_mode FROM sessions WHERE id = ?').pluck().get(taskId), 'auto');
 });
