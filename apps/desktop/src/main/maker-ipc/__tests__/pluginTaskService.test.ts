@@ -1,8 +1,11 @@
+import { readInterruptedPluginInput } from '../pluginTaskInterruptionCore.js';
+import { startupContinueQueuedItem } from '../startupResumeRules.js';
+import { stampTrustedDesktopQueuedOrigin } from '../queuedInputOrigin.js';
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import { deliverRemotePluginTaskReturn, withRemotePluginTaskCreation } from '../remotePluginTaskReturn.js';
 import { bindTaskActionInput, taskActionInputGuard } from '../taskActionAuthorization.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -938,6 +941,151 @@ function fixture(now = () => 1) {
     },
   };
 }
+
+describe('plugin tasks interrupted by app exit', () => {
+  async function restart(hidden = false) {
+    const db = await createDbClient({ useInlineWorker: true });
+    onTestFinished(() => db.dispose());
+    const f = fixture();
+    for (const table of [schema.sessions, schema.messages, schema.pluginTaskRequests]) {
+      const columns = Object.values(getTableColumns(table)).map(column =>
+        column.name + (column.name === 'id' ? ' TEXT PRIMARY KEY' : ''));
+      await db.exec('CREATE TABLE ' + getTableName(table) + ' (' + columns.join(', ') + ')');
+    }
+    f.deps.store = createPluginTaskStore(db);
+    const run = await f.send();
+    const { taskId, inputMessageId, runId } = run;
+    await f.service.accept(taskId, { clientId: inputMessageId }, f.execution);
+    await db.exec("INSERT INTO sessions(id,source,status,active_turn_started_at,hidden_at) VALUES (?,'plugin','active',30,?)",
+      [taskId, hidden ? 5 : null]);
+    const user = (id: string, at: number) => db.exec(
+      "INSERT INTO messages(id,session_id,client_id,role,created_at) VALUES (?,?,?,'user',?)", [id, taskId, id, at]);
+    await user(inputMessageId, 20);
+    const next = { instanceId: 'restarted', generation: 1 };
+    const live = { instanceId: next.instanceId, stablePlanModeState: { enabled: false, generation: 0 } };
+    f.deps.readLiveSession = () => live;
+    const boot = 40;
+    const service = createPluginTaskService(f.deps);
+    const canSettle = vi.fn(() => true);
+    const readInputId = () => readInterruptedPluginInput(db, taskId, boot);
+    f.deps.inspect = async () => ({ execution: null, pending: [], abandonment: { canSettle, readInputId } });
+    const continuation = startupContinueQueuedItem({
+      source: 'plugin', status: 'active', workingDir: '/project', title: 'Task', agentKind: 'codex',
+      userSendAt: 20, workspaceKind: 'project', providerId: 'mine', activeTurnStartedAt: 30,
+    }, 'continue-after-exit');
+    const accept = async (item = continuation) => {
+      await user(item.clientId, 50);
+      const prior = await readInterruptedPluginInput(db, taskId, boot, item);
+      await service.accept(taskId, item, next, prior);
+    };
+    const read = () => service.getRun('p', runId);
+    const stored = async () => JSON.parse((await f.deps.store.get(runId))!.payload);
+    return { db, f, runId, taskId, inputMessageId, next, service, canSettle, continuation, accept, read, stored };
+  }
+
+  it.each(['completed', 'failed', 'cancelled', 'interrupted'] as const)(
+    'binds the resumed execution to the original run and persists %s', async outcome => {
+      const h = await restart();
+      expect((await h.read()).status).toBe('reconciling');
+      await h.accept();
+      expect(await h.stored()).toMatchObject({ status: 'running', execution: h.next,
+        inputClientIds: [h.inputMessageId, h.continuation.clientId] });
+      await h.service.settle(h.taskId, h.f.execution, 'failed', 'stale');
+      expect((await h.stored()).status).toBe('running');
+      await h.service.settle(h.taskId, h.next, outcome, 'final-reply');
+      const restarted = createPluginTaskService(h.f.deps);
+      expect(await restarted.getRun('p', h.runId)).toMatchObject({
+        runId: h.runId, status: outcome, outputMessageId: 'final-reply', completedAt: expect.any(Number),
+      });
+    });
+
+  it('recognizes a manual desktop interruption continuation', async () => {
+    const h = await restart();
+    const manual = stampTrustedDesktopQueuedOrigin({ ...h.continuation, autoReviewUserText: undefined }, false);
+    await h.accept(manual);
+    expect((await h.stored()).execution).toEqual(h.next);
+  });
+
+  it('settles an abandoned hidden input once and preserves the terminal across reads', async () => {
+    const h = await restart(true);
+    expect((await h.service.listRuns('p', h.taskId)).items).toMatchObject([{ runId: h.runId, status: 'interrupted' }]);
+    await h.service.settle(h.taskId, h.f.execution, 'completed', 'late');
+    expect(await h.read()).toMatchObject({ status: 'interrupted', completedAt: expect.any(Number) });
+    expect((await h.stored()).outputMessageId).toBeUndefined();
+  });
+
+  it('settles a visible interruption only after explicit acknowledgement', async () => {
+    const h = await restart();
+    expect((await h.read()).status).toBe('reconciling');
+    await h.db.exec('UPDATE sessions SET last_turn_ended_at=55');
+    expect((await h.read()).status).toBe('interrupted');
+  });
+
+  it('keeps ordinary input and subsequent continuations separate from the old run', async () => {
+    const h = await restart();
+    await h.accept({ ...h.continuation, originalSyntheticTrigger: undefined, autoReviewUserText: 'hello',
+      text: 'hello', persistedContent: 'hello', clientId: 'ordinary' });
+    await h.service.settle(h.taskId, h.next, 'completed', 'unrelated');
+    await h.accept();
+    expect(await h.stored()).toMatchObject({ status: 'running', execution: h.f.execution });
+    expect((await h.read()).status).toBe('reconciling');
+  });
+
+  it('keeps the run unresolved while recovery is waiting or starts during inspection', async () => {
+    const h = await restart(true);
+    h.canSettle.mockReturnValue(false);
+    expect((await h.read()).status).toBe('reconciling');
+    h.canSettle.mockReturnValueOnce(true);
+    expect((await h.read()).status).toBe('reconciling');
+    expect((await h.stored()).status).toBe('running');
+    h.canSettle.mockReturnValue(true);
+    await h.accept();
+    expect((await h.stored()).execution).toEqual(h.next);
+  });
+
+  it('does not settle hidden tasks with an unanswered question', async () => {
+    const h = await restart(true);
+    await h.db.exec("INSERT INTO messages(id,session_id,client_id,role,created_at,content) VALUES ('q',?,'q','ask_user',35,?)",
+      [h.taskId, JSON.stringify({ status: 'pending' })]);
+    expect((await h.read()).status).toBe('reconciling');
+    expect((await h.stored()).status).toBe('running');
+  });
+
+  it('does not adopt an input predating the last ended turn', async () => {
+    const h = await restart(true);
+    await h.db.exec('UPDATE sessions SET last_turn_ended_at=25');
+    expect((await h.read()).status).toBe('reconciling');
+    await h.accept();
+    expect((await h.stored()).execution).toEqual(h.f.execution);
+  });
+
+  it('does not interrupt or rebind the same live instance', async () => {
+    const h = await restart(true);
+    h.next.instanceId = h.f.execution.instanceId;
+    h.next.generation++;
+    h.f.deps.readLiveSession = () => ({ instanceId: h.next.instanceId, stablePlanModeState: { enabled: false, generation: 0 } });
+    expect((await h.read()).status).toBe('reconciling');
+    await h.accept();
+    expect((await h.stored()).execution).toEqual(h.f.execution);
+  });
+
+  it('leaves a hidden task alone when another input is pending or executing', async () => {
+    const h = await restart(true);
+    const observation = await h.f.deps.inspect(h.taskId);
+    h.f.deps.inspect = async () => ({ ...observation, pending: [{ clientId: 'user' }] });
+    expect((await h.read()).status).toBe('reconciling');
+    h.f.deps.inspect = async () => ({ ...observation, execution: h.next });
+    expect((await h.read()).status).toBe('reconciling');
+    expect((await h.stored()).status).toBe('running');
+  });
+
+  it('rechecks permission before binding the continuation', async () => {
+    const h = await restart();
+    h.f.tasks.get(h.taskId)!.permissionMode = 'bypassPermissions';
+    await expect(h.accept()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect((await h.stored()).execution).toEqual(h.f.execution);
+  });
+});
 
 function companionImFixture(chatType: 'group' | 'direct', target: 'canonical' | 'channel') {
   const f = fixture();

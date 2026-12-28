@@ -117,6 +117,10 @@ const publicRun = (run: StoredPluginTaskRun): PluginTaskRun => {
 };
 const ownsInput = (run: PluginTaskRun, value: string) =>
   value === run.inputMessageId || run.inputClientIds?.includes(value) === true;
+const canRecoverRun = (run: StoredPluginTaskRun) =>
+  run.status === 'running' && !!run.execution && !run.followUpOf && !run.imAdmission;
+const interruptedInputMatches = (run: StoredPluginTaskRun, clientId: string | undefined) =>
+  !!clientId && canRecoverRun(run) && (run.inputClientIds?.at(-1) ?? run.inputMessageId) === clientId;
 const hash = (data: unknown) => createHash('sha256').update(JSON.stringify(data, (_key, value) =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
@@ -214,7 +218,11 @@ export interface PluginTaskServiceDeps {
   ): Promise<{ ok: boolean; message?: string }>;
   inspect(
     taskId: string,
-  ): Promise<{ execution: SessionExecutionIdentity | null; pending: readonly OwnedQueuedInput[] }>;
+  ): Promise<{
+    execution: SessionExecutionIdentity | null;
+    pending: readonly OwnedQueuedInput[];
+    abandonment?: { canSettle(): boolean; readInputId(): Promise<string | undefined> };
+  }>;
   readLivePreview?(taskId: string, pluginProgressInputId?: string): { execution: SessionExecutionIdentity | null; text: string | null };
   cancel(
     pluginId: string,
@@ -476,6 +484,7 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
     const run = JSON.parse(row.payload) as StoredPluginTaskRun;
     if (terminal(run)) return publicRun(run);
     const observed = await deps.inspect(run.taskId);
+    const abandonment = observed.abandonment;
     return exclusive(async () => {
       const latest = await ownRun(row.pluginId, row.id);
       const current = JSON.parse(latest.payload) as StoredPluginTaskRun;
@@ -483,6 +492,19 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
       if (observed.pending.some((item) => queuedInputBelongsTo(item, (value) => ownsInput(current, value))))
         return publicRun(current);
       if (isSameSessionExecution(observed.execution, current.execution)) return publicRun(current);
+      if (canRecoverRun(current) && !observed.execution && !observed.pending.length
+        && deps.readLiveSession(current.taskId)?.instanceId !== current.execution?.instanceId
+        && abandonment?.canSettle()) {
+        const abandonedInput = await abandonment.readInputId();
+        deps.assertCurrent();
+        deps.assertAuthorized(row.pluginId);
+        if (interruptedInputMatches(current, abandonedInput) && abandonment.canSettle()) {
+          current.status = 'interrupted';
+          current.completedAt = now();
+          await save(latest, current);
+          return publicRun(current);
+        }
+      }
       current.status = 'reconciling';
       current.error = 'No matching live execution or pending input; inspect the task before sending a new request.';
       return publicRun(current);
@@ -1319,14 +1341,16 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
         run.completedAt = now();
         await save(row, run);
       }),
-    accept: (taskId: string, item: OwnedQueuedInput, execution: SessionExecutionIdentity) =>
+    accept: (taskId: string, item: OwnedQueuedInput, execution: SessionExecutionIdentity, interruptedInputId?: string) =>
       completeOperation(async () => {
         const followUps: PluginTaskReceipt[] = [];
         const admissions = await exclusive(async () => {
           const prepared = [];
           for (const row of await deps.store.forSession(taskId)) {
             const run = JSON.parse(row.payload) as StoredPluginTaskRun;
-            if (!queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) continue;
+            const resumed = interruptedInputMatches(run, interruptedInputId)
+              && run.execution?.instanceId !== execution.instanceId;
+            if (!resumed && !queuedInputBelongsTo(item, (clientId) => ownsInput(run, clientId))) continue;
             if (run.followUpOf) { followUps.push(row); continue; }
             if (terminal(run) || run.status === 'stopping') {
               if (
@@ -1356,8 +1380,10 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
               effectiveConfig = view.resolvedConfig;
               smartRouteSwitched = true;
             }
-            prepared.push({ row, run, assertPlanCurrent, effectiveConfig, smartRouteSwitched });
+            prepared.push({ row, run, assertPlanCurrent, effectiveConfig, smartRouteSwitched, resumed });
           }
+          if (prepared.length > 1 && prepared.some(entry => entry.resumed))
+            return fail('REQUEST_EXPIRED', 'Interrupted input has ambiguous ownership');
           return prepared;
         });
         for (const { row, run, effectiveConfig, smartRouteSwitched } of admissions) {
@@ -1374,6 +1400,8 @@ export function createPluginTaskService(deps: PluginTaskServiceDeps) {
             const row = await ownRun(admission.row.pluginId, admission.row.id);
             const run = JSON.parse(row.payload) as StoredPluginTaskRun;
             if (terminal(run) || run.status === 'stopping') return fail('REQUEST_EXPIRED', 'Input was already settled');
+            if (admission.resumed && row.revision !== admission.row.revision)
+              return fail('REQUEST_EXPIRED', 'Interrupted input changed before dispatch');
             const assertPlanCurrent = admission.assertPlanCurrent;
             const view = await assertDispatch(row.pluginId, taskId, assertPlanCurrent, run.imAdmission);
             if (run.imAdmission) await assertLane(row.pluginId, taskId, run.imAdmission, run.imLaneRevision);

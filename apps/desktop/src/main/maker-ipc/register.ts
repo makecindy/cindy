@@ -1747,6 +1747,7 @@ import type { StartupInterruptedActivity, StartupInterruptedTask } from '../devi
 import { readRemoteBotSessionAccess } from '../localDb/ipc/botRemoteSessionAccess.js';
 import { getSessionInterruptionBootAt, readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } from '../localDb/companionFailoverSnapshot.js';
+import { readInterruptedPluginInput } from './pluginTaskInterruptionCore.js';
 import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
 import {
   StartupInterruptedAutoResumeRunner,
@@ -19832,7 +19833,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inspect: async taskId => {
         assertCurrent(); await inputCoordinator.ensureQueueRestored(taskId); assertCurrent();
         if (!inputCoordinator.isQueueRestored(taskId)) throw new PluginTaskError('HOST_NOT_READY', 'Task queue is restoring', true);
-        return { execution: readExecution(taskId), pending: inputCoordinator.getQueueControlSnapshot(taskId).pendingQueue };
+        const canSettle = () => startupAutoResumeState?.scope === activeOwnerScopeKey()
+          && startupAutoResumeState.decided && !isAppSessionBoundaryPending()
+          && !startupAutoContinuePending.hasResponsibility(taskId) && !activeStartupAutoResumeRunner?.isCovering(taskId)
+          && !goalStartupResumeObserver?.isCovering(taskId) && !isSessionSharedTaskActive(taskId)
+          && !readExecution(taskId) && !isSessionInTurn(taskId) && !isIdleReleaseHostBusy(taskId)
+          && inputCoordinator.isQueueRestored(taskId) && !inputCoordinator.isExecutionPaused(taskId)
+          && !inputCoordinator.hasActiveTurn(taskId)
+          && !hasSavedOrActiveNetworkRecoveryWait(taskId) && !hasSavedOrActiveUsageLimitWait(taskId)
+          && !networkRecoveryStore.blocksStartupQueueResume(taskId) && !usageLimitRecoveryStore.blocksStartupQueueResume(taskId);
+        return {
+          execution: readExecution(taskId), pending: inputCoordinator.getQueueControlSnapshot(taskId).pendingQueue,
+          abandonment: {
+            canSettle,
+            readInputId: () => readInterruptedPluginInput(snapshot.client, taskId, getSessionInterruptionBootAt()),
+          },
+        };
       },
       readLivePreview: (taskId, inputId) => {
         const event = getSessionTextSnapshot(taskId)?.event;
@@ -26966,7 +26982,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
       const pluginTaskSession = maker.getSession(sessionId);
       if (pluginTaskSession && pluginTaskServiceForCurrentOwner) {
-        await pluginTaskServiceForCurrentOwner().accept(sessionId, item, { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() });
+        const service = pluginTaskServiceForCurrentOwner();
+        const execution = { instanceId: pluginTaskSession.instanceId, generation: pluginTaskSession.getTurnGeneration() };
+        const interruptedInputId = projectMembership?.source === 'plugin' && item.originalSyntheticTrigger === 'continue'
+          ? await readInterruptedPluginInput(getDbClient(), sessionId, getSessionInterruptionBootAt(), item)
+          : undefined;
+        await service.accept(sessionId, item, execution, interruptedInputId);
       }
     },
     onUserMessagePersisting: (sessionId, item) => {
