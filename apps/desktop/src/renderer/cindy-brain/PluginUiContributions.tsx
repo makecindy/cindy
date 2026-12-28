@@ -636,10 +636,16 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     ...(clientId ? { clientId } : {}) }), [entry.instanceId, action.id, sessionId, clientId, entry.deviceId]);
   const observedState = usePluginUiControl(interest, entry.ghost, active && !entry.item);
   const { prepare, state } = useMessageAction(entry, sessionId, clientId, active, entry.itemState ?? observedState);
+  const messageAction = action.position === 'message.actions';
+  const message = messageAction ? state?.message : undefined;
+  const waitingForFirstBatch = !!message?.busy && !message.items.length;
+  const waiting = pending || waitingForFirstBatch;
+  const busy = waiting || action.messageAccess === 'append' && !!message?.busy;
+  const expanded = action.messageAccess === 'append' && message ? message.items.length > 0 : undefined;
   const visible = state?.visible ?? action.visible ?? !entry.inlineComposerAction;
   useEffect(() => { if (!active || state?.disabled || !visible) setOpen(false); }, [active, state?.disabled, visible]);
   const run = async (next?: string) => {
-    if (state?.disabled) return;
+    if (state?.disabled || waitingForFirstBatch) return;
     const endPending = beginPending();
     if (!endPending) return;
     try {
@@ -664,12 +670,8 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
     : undefined;
   const label = header ? <ComposerHeaderLabel title={title} icon={action.icon} /> : title;
   const Icon = MAIN_VIEW_ICONS[action.icon as keyof typeof MAIN_VIEW_ICONS] ?? Puzzle;
-  if (action.position === 'message.actions' && action.iconOnly === true && action.icon && !action.presentation) {
+  if (messageAction && action.iconOnly === true && action.icon && !action.presentation) {
     const ActionIcon = action.icon === 'languages' ? Languages : action.icon === 'sparkles' ? Sparkles : Icon;
-    const message = state?.message;
-    const expanded = action.messageAccess === 'append' && message ? message.items.length > 0 : undefined;
-    const waiting = pending || !!message?.busy && !message.items.length;
-    const busy = action.messageAccess === 'append' ? pending || !!message?.busy : waiting;
     return <Tip text={title}><button type="button" className={`${MESSAGE_ACTION_BUTTON_CLASS} aria-expanded:bg-[var(--surface-chip)]`}
       aria-label={title} aria-description={sourceTitle} aria-busy={busy} aria-expanded={expanded} disabled={waiting || state?.disabled}
       onClick={event => { event.stopPropagation(); void run(); }}>
@@ -715,9 +717,13 @@ function EntryControl({ entry, sessionId, clientId, active, appearance }: { entr
         input={{ ...action.arguments, ...(entry.item ? { value: entry.item.id } : {}) }} onUnavailable={() => setOpen(false)} /></Suspense>}
     </PopoverContent>
   </Popover>;
+  const showMessageProgress = messageAction && (action.messageAccess === 'append' || action.messageAccess === 'transform');
   const button = <Button variant="secondary" tone={header && !iconOnly ? 'default' : 'quiet'} size={compactButton ? 'xs' : 'sm'} compact={compactButton}
-    disabled={pending || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
-    className={buttonClass} onClick={() => void run()}>{pending && iconOnly ? <Spinner size={14} /> : label}</Button>;
+    disabled={waiting || state?.disabled} title={header ? undefined : controlTitle} aria-label={iconOnly ? title : undefined}
+    aria-busy={showMessageProgress ? busy : undefined} aria-expanded={expanded} className={buttonClass} onClick={() => void run()}>
+    {showMessageProgress && busy && <Spinner size={14} />}
+    {pending && iconOnly ? <Spinner size={14} /> : label}
+  </Button>;
   return header ? <Tip text={controlTitle} contentClassName={HEADER_TOOLTIP_CLASS}>{button}</Tip> : button;
 }
 
