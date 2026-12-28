@@ -335,7 +335,6 @@ function unstagedStatusFromFile(file: FileStatus): DiffChangeKind {
     case 'renamed':
     case 'copied':
     case 'typechange':
-    case 'unmerged':
       return status;
     default:
       return 'unknown';
@@ -448,7 +447,7 @@ async function assertFreshDiscardTarget(
       if (expected.modeNew !== undefined && expected.modeNew !== currentDiff.mode.new) {
         throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
       }
-    } else if (expected.kind !== 'too-large' && expected.kind !== currentDiff.kind) {
+    } else if (expected.kind !== currentDiff.kind) {
       throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
     }
     if (await worktreePathExists(repoRoot, file.path)) {
@@ -480,7 +479,7 @@ async function assertFreshDiscardTarget(
     return;
   }
 
-  if (expected.kind !== 'too-large' && expected.kind !== currentDiff.kind) {
+  if (expected.kind !== currentDiff.kind) {
     throw new GitReviewStageError('diff is stale; refresh and retry', undefined, 'stale');
   }
   if (file.isSubmodule) {
