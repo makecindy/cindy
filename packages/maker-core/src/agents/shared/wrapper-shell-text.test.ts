@@ -155,4 +155,58 @@ describe('远程执行端的危险删除检查', () => {
   ])('普通用法不拦截:%s', (command) => {
     expect(find(command)).toBeNull();
   });
+
+  it.each([
+    "parallel echo ::: 'example ; rm -rf ~'",
+    "parallel echo {} ::: 'example ; rm -rf ~' other",
+    "parallel -j 2 echo {} ::: a :::+ 'example ; rm -rf ~'",
+    "parallel -I% echo % ::: 'example ; rm -rf ~'",
+    "parallel 'echo {} ; ls' ::: 'example ; rm -rf ~'",
+    "parallel echo ::: 'rm -rf ~'",
+    "parallel echo -- 'rm -rf ~'",
+    "parallel 'rm -rf {}' ::: build dist",
+    "parallel ::: 'rm -rf build' 'ls ~'",
+    "parallel -- 'rm -rf build' 'ls src'",
+  ])('parallel 的输入参数只是数据时不拦截:%s', (command) => {
+    expect(find(command)).toBeNull();
+  });
+
+  it.each([
+    "parallel 'ls {} ; rm -rf ~' ::: a",
+    "parallel 'ls {} ; rm -rf ~' -- a",
+    "parallel 'rm -rf {} ; ls' ::: ~",
+    'parallel rm -rf ::: ~',
+    'parallel rm -rf -- ~',
+    'parallel rm -rf {} ::: build ~',
+    'parallel -i rm -rf {} -- ~',
+    'parallel -I% rm -rf % ::: ~',
+    "parallel ::: 'rm -rf ~'",
+    "parallel ::: ls 'ls ; rm -rf ~'",
+    "parallel ::: 'rm -rf' ::: ~",
+    "parallel -- 'rm -rf ~'",
+    "parallel -- ls 'rm -rf ~'",
+    "parallel -j 2 -- ls 'ls ; rm -rf ~'",
+  ])('parallel 会执行或会删除输入参数时仍拦截:%s', (command) => {
+    expect(find(command)).toBe('home-dir');
+  });
+
+  it.each([
+    "parallel {} ::: 'rm -rf ~'",
+    "parallel -I% % ::: 'rm -rf ~'",
+    "parallel sh -c ::: 'rm -rf ~'",
+    "parallel sh -c -- 'rm -rf ~'",
+    "parallel eval ::: 'rm -rf ~'",
+    "parallel 'echo {} | sh' ::: 'rm -rf ~'",
+    "parallel watch ::: 'rm -rf ~'",
+    "parallel 'echo {= uq() =}' ::: 'a ; rm -rf ~'",
+    "parallel --rpl '% uq()' echo % ::: 'a ; rm -rf ~'",
+    "parallel --arg-sep ,, echo ::: 'a ; rm -rf ~' ,, x",
+    "PARALLEL='--arg-sep ,,' parallel echo ::: 'a ; rm -rf ~' ,, x",
+  ])('parallel 的输入会当作命令执行时仍拦截:%s', (command) => {
+    expect(find(command)).toBe('home-dir');
+  });
+
+  it('无法区分两种 parallel 时按更严的一种判断', () => {
+    expect(find("parallel echo -- 'example ; rm -rf ~'")).toBe('home-dir');
+  });
 });

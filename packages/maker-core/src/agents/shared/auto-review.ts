@@ -6095,6 +6095,44 @@ function parseXargsInvocation(
   return { command: tokens.slice(i), replaceStr };
 }
 
+const PARALLEL_INPUT_SEPARATOR = /^(?:--|:{3,4}\+?)$/;
+const PARALLEL_CUSTOM_INPUT_OPTION = /^(?:--arg|--pro|--rpl|-\w*J)/;
+
+function parallelCommandRunsInputs(command: string, replaceStr: string): boolean {
+  return splitExecutableSegments(command).some(({ text }) => {
+    const program = /^[({\s]*(?:\w+=\S*\s+)*(\S*)/.exec(text)?.[1] ?? '';
+    return program.includes('}') || program.includes(replaceStr);
+  }) || /\{=/.test(command) || command.split(/[^\w.-]+/).some((word) =>
+    isPipeExecutor(word) || COMMAND_WRAPPERS.has(word) || /^(?:eval|source|su|sudo|doas)$/.test(word));
+}
+
+function parallelShellTexts(
+  tokens: string[],
+  { command: operands, replaceStr = '{}' }: ReturnType<typeof parseXargsInvocation>,
+  settingsInherited: boolean,
+): string[] {
+  const options = tokens.slice(1, tokens.length - operands.length);
+  const found = operands.findIndex((token) => PARALLEL_INPUT_SEPARATOR.test(token));
+  const commandEnd = found < 0 ? operands.length : found;
+  const command = operands.slice(0, commandEnd).join(' ');
+  const afterCommand = operands.slice(commandEnd + 1);
+  const inputs = afterCommand.filter((token) => !PARALLEL_INPUT_SEPARATOR.test(token));
+  const combined = inputs.length < afterCommand.length ? [inputs.join(' ')] : [];
+  if (options.at(-1) === '--') return [operands.join(' '), ...combined, ...operands];
+  if (settingsInherited || command === '' || options.some((token) => PARALLEL_CUSTOM_INPUT_OPTION.test(token))
+    || parallelCommandRunsInputs(command, replaceStr)) {
+    return [operands.join(' '), ...combined, ...inputs];
+  }
+  if (found < 0 || operands[found] === '--') return [operands.join(' ')];
+  return [command, ...inputs.map((input) => {
+    const quoted = shellQuoteArgvForReview([input]);
+    const filled = replaceStr === '{}'
+      ? command.replace(new RegExp(PARALLEL_REPLACEMENT, 'g'), () => quoted)
+      : command.split(replaceStr).join(quoted);
+    return filled === command ? `${command} ${quoted}` : filled;
+  })];
+}
+
 function pipelineProducedTargets(
   bin: string,
   tokens: string[],
@@ -6450,7 +6488,10 @@ function scanCatastrophicDeleteReading(
         cwdUnknown: nestedUnwrapped.cwdUnknown,
       };
       const nestedPayloads = shellPayloads(nestedUnwrapped);
-      if (bin === 'parallel') nestedPayloads.push({ ...segmentOpts, text: parsed.command.join(' ') });
+      if (bin === 'parallel') {
+        nestedPayloads.push(...parallelShellTexts(tokens, parsed, /\bPARALLEL=/.test(command))
+          .map((text) => ({ ...segmentOpts, text })));
+      }
       for (const { text, cwd, cwdUnknown } of nestedPayloads) {
         const hit = scanCatastrophicDeleteCommand(
           text, workspaceRoots, { ...opts, cwd, cwdUnknown, shellKind: 'posix' }, depth + 1);
