@@ -9,6 +9,7 @@ import { configureHostOwner } from './claude-auth.mjs';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { createHostProviderConfig } from './provider-config.ts';
 import { createHostAgentGraph } from './runtime.ts';
+import { activeHostSubscriptionAccounts } from './subscriptionAccountsCore.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { readDefaultSubscriptionPoolView } from '../device-link-usage-plugins.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -418,6 +419,18 @@ test('a task that stays on its account keeps its Claude session', unix, async t 
 
   assert.deepEqual(f.calls('launch').map(call => call.resume), [null, sdkSessionId]);
   assert.deepEqual(f.launchedAs(), [SECOND, SECOND]);
+});
+
+test('a task that runs on another computer is not held up by an account that is signed out on this one', unix, async t => {
+  const f = await fixture(t, { [SECOND]: { signedIn: false } });
+  const work = await createSubscriptionProvider('anthropic', SECOND, 'Work', () => 'aaaaaaaa');
+  const sdkSessionId = await f.startedTask('task', 'anthropic');
+  const moved = { agentKind: 'claude-code', providerId: work, model: MODEL, sdkSessionId };
+  const { needsNewSession } = activeHostSubscriptionAccounts()!;
+
+  await assert.rejects(needsNewSession('task', moved), /No subscription account is available/);
+  assert.equal(await needsNewSession('task', { ...moved, agentDeviceId: 'other-computer' }), false);
+  assert.deepEqual(f.launchedAs(), [MAIN]);
 });
 
 test('switching to an account that is signed out is refused and leaves the task\'s session alone', unix, async t => {
