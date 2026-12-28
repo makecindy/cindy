@@ -13,6 +13,9 @@ const TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const WEB_FETCH_PAGE_CHARS = 40_000;
+const MAX_LINK_SEGMENT_CHARS = 1_024;
+const MAX_LINK_NON_ASCII_SEGMENT_CHARS = 256;
+const MAX_LINK_EXPANSION_CHARS = 32 * 1024 * 1024;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export interface WebFetchRequest {
@@ -121,9 +124,122 @@ function decodeEntities(text: string): string {
   });
 }
 
-function attribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
+const HREF_ATTRIBUTE = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ALT_ATTRIBUTE = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+
+function attribute(tag: string, pattern: RegExp): string | null {
+  const match = pattern.exec(tag);
   return match ? decodeEntities(match[1] ?? match[2] ?? match[3] ?? '') : null;
+}
+
+function hasOrdinarySegments(href: string): boolean {
+  return href.split(/[?#]/, 1)[0].split(/[/\\]/).every((segment) => segment.length
+    <= (/^[\0-\x7f]*$/.test(segment) ? MAX_LINK_SEGMENT_CHARS : MAX_LINK_NON_ASCII_SEGMENT_CHARS));
+}
+
+function replaceTags(html: string, pattern: RegExp, render: (tag: string, group: string) => string, closer = '>'): string {
+  const last = html.lastIndexOf(closer);
+  const end = last < 0 ? 0 : last + closer.length;
+  return html.slice(0, end).replace(pattern, render) + html.slice(end);
+}
+
+function replaceElements(html: string, name: 'head' | 'title' | 'pre', render: (inner: string) => string): string {
+  const open = new RegExp(`<${name}\\b`, 'gi');
+  const close = new RegExp(`</${name}\\s*>`, 'gi');
+  let out = '';
+  let kept = 0;
+  for (let start = open.exec(html); start; start = open.exec(html)) {
+    const innerStart = html.indexOf('>', open.lastIndex) + 1;
+    if (innerStart === 0) break;
+    close.lastIndex = innerStart;
+    const end = close.exec(html);
+    if (!end) break;
+    out += html.slice(kept, start.index) + render(html.slice(innerStart, end.index));
+    kept = close.lastIndex;
+    open.lastIndex = kept;
+  }
+  return out + html.slice(kept);
+}
+
+const HIDDEN_OR_TITLE = /<!--|<(script|style|noscript|template|svg|iframe|object|canvas|math|title)(?=[\s/>]|$)/gi;
+const RAW_TEXT_ELEMENTS = new Set(['style', 'iframe', 'noscript', 'title']);
+const HIDDEN_WHEN_UNCLOSED = new Set(['script', 'style', 'template']);
+
+function commentEnd(html: string, start: number): number {
+  const empty = /-?>/y;
+  empty.lastIndex = start + 4;
+  if (empty.test(html)) return empty.lastIndex;
+  const close = /--!?>/g;
+  close.lastIndex = start + 4;
+  return close.test(html) ? close.lastIndex : -1;
+}
+
+function scriptClose(html: string, from: number): number {
+  const marker = /<!--|-->|<(\/?)script(?=[\s/>]|$)/gi;
+  marker.lastIndex = from;
+  let commented = false;
+  let nested = false;
+  for (let match = marker.exec(html); match; match = marker.exec(html)) {
+    if (match[0] === '-->') {
+      commented = false;
+      nested = false;
+    } else if (match[0] === '<!--') {
+      commented = true;
+      marker.lastIndex -= 2;
+    } else if (!match[1]) {
+      nested = commented;
+    } else if (nested) {
+      nested = false;
+    } else {
+      return match.index;
+    }
+  }
+  return -1;
+}
+
+function elementClose(html: string, name: string, from: number): number {
+  if (name === 'script') return scriptClose(html, from);
+  const marker = new RegExp(`${RAW_TEXT_ELEMENTS.has(name) ? '' : '<!--|'}</${name}(?=[\\s/>]|$)`, 'gi');
+  marker.lastIndex = from;
+  for (let match = marker.exec(html); match; match = marker.exec(html)) {
+    if (match[0] !== '<!--') return match.index;
+    const end = commentEnd(html, match.index);
+    if (end < 0) return -1;
+    marker.lastIndex = end;
+  }
+  return -1;
+}
+
+function dropHidden(html: string, xhtml: boolean): string {
+  const opening = new RegExp(HIDDEN_OR_TITLE);
+  const unclosed = new Set<string>();
+  let out = '';
+  let kept = 0;
+  for (let match = opening.exec(html); match; match = opening.exec(html)) {
+    const name = match[1]?.toLowerCase();
+    if (!name) {
+      out += `${html.slice(kept, match.index)} `;
+      kept = commentEnd(html, match.index);
+      if (kept < 0) return out;
+      opening.lastIndex = kept;
+      continue;
+    }
+    const close = unclosed.has(name) ? -1 : elementClose(html, name, opening.lastIndex);
+    if (close < 0) {
+      unclosed.add(name);
+      if (!HIDDEN_WHEN_UNCLOSED.has(name)) continue;
+      const tagEnd = html.indexOf('>', opening.lastIndex);
+      if (xhtml && tagEnd > 0 && html[tagEnd - 1] === '/') continue;
+      return `${out}${html.slice(kept, match.index)} `;
+    }
+    const end = html.indexOf('>', close) + 1 || html.length;
+    if (name !== 'title') {
+      out += `${html.slice(kept, match.index)} `;
+      kept = end;
+    }
+    opening.lastIndex = end;
+  }
+  return out + html.slice(kept);
 }
 
 function stripTags(html: string): string {
@@ -131,7 +247,7 @@ function stripTags(html: string): string {
   let previous: string;
   do {
     previous = stripped;
-    stripped = stripped.replace(/<[^>]*>/g, '');
+    stripped = replaceTags(stripped, /<[^>]*>/g, () => '');
   } while (stripped !== previous);
   return decodeEntities(stripped);
 }
@@ -143,54 +259,54 @@ const PRE_MARK = '\u0004';
 
 const BLOCK_TAGS = 'p|div|section|article|header|footer|nav|main|aside|table|thead|tbody|tfoot|tr|ul|ol|dl|dt|dd|blockquote|figure|figcaption|form|fieldset|details|summary|address|center';
 
-export function htmlToText(html: string, baseUrl?: URL): { title: string | null; text: string } {
-  let source = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|template|svg|iframe|object|canvas|math)\b[\s\S]*?<\/\1\s*>/gi, ' ');
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(source);
-  const title = titleMatch ? stripTags(titleMatch[1]).replace(/\s+/g, ' ').trim() || null : null;
-  source = source
-    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, ' ')
-    .replace(/<title\b[^>]*>[\s\S]*?<\/title\s*>/gi, ' ');
+export function htmlToText(html: string, baseUrl?: URL, xhtml = false): { title: string | null; text: string } {
+  let source = dropHidden(html.replace(/[\u0001-\u0004]/g, ''), xhtml);
+  let title: string | null = null;
+  let titled = false;
+  replaceElements(source, 'title', (inner) => {
+    if (!titled) title = stripTags(replaceTags(inner, /<!--[\s\S]*?-->/g, () => ' ', '-->')).replace(/\s+/g, ' ').trim() || null;
+    titled = true;
+    return '';
+  });
+  source = replaceElements(replaceElements(source, 'head', () => ' '), 'title', () => ' ');
 
   const blocks: string[] = [];
-  source = source.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi, (_whole, inner: string) => {
-    blocks.push(stripTags(inner.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+|\s+$/g, ''));
+  source = replaceElements(source, 'pre', (inner) => {
+    blocks.push(stripTags(inner.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+/, '').trimEnd());
     return `<div>${PRE_MARK}${blocks.length - 1}${PRE_MARK}</div>`;
   });
 
-  source = source
-    .replace(/\s+/g, ' ')
-    .replace(/<a\b[^>]*>/gi, (tag) => {
-      const href = attribute(tag, 'href');
-      if (!href || /^\s*(?:javascript|data|vbscript):/i.test(href) || href.startsWith('#')) return LINK_OPEN + LINK_HREF_END;
-      let resolved = href.trim();
-      try {
-        resolved = new URL(resolved, baseUrl).href;
-      } catch {
-      }
-      return `${LINK_OPEN}${resolved.replace(/[\u0001-\u0004]/g, '')}${LINK_HREF_END}`;
-    })
-    .replace(/<\/a\s*>/gi, LINK_CLOSE)
-    .replace(/<h([1-6])\b[^>]*>/gi, (_tag, level: string) => `\n\n${'#'.repeat(Number(level))} `)
-    .replace(/<\/h[1-6]\s*>/gi, '\n\n')
-    .replace(/<li\b[^>]*>/gi, '\n- ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<hr\b[^>]*>/gi, '\n\n---\n\n')
-    .replace(/<\/(?:td|th)\s*>/gi, ' | ')
-    .replace(new RegExp(`</?(?:${BLOCK_TAGS})\\b[^>]*>`, 'gi'), '\n')
-    .replace(/<img\b[^>]*>/gi, (tag) => {
-      const alt = attribute(tag, 'alt')?.trim();
-      return alt ? ` [image: ${alt}] ` : ' ';
-    });
+  let linkChars = 0;
+  source = replaceTags(source.replace(/\s+/g, ' '), /<a\b[^>]*>/gi, (tag) => {
+    const href = attribute(tag, HREF_ATTRIBUTE);
+    if (!href || /^\s*(?:javascript|data|vbscript):/i.test(href) || href.startsWith('#')) return LINK_OPEN + LINK_HREF_END;
+    let resolved = href.trim();
+    if (linkChars < MAX_LINK_EXPANSION_CHARS && hasOrdinarySegments(resolved)) {
+      const written = resolved.length;
+      resolved = URL.parse(resolved, baseUrl)?.href ?? resolved;
+      linkChars += (baseUrl?.href.length ?? 0) + Math.max(written, resolved.length);
+    }
+    return `${LINK_OPEN}${resolved}${LINK_HREF_END}`;
+  }).replace(/<\/a\s*>/gi, LINK_CLOSE);
+  source = replaceTags(source, /<h([1-6])\b[^>]*>/gi, (_tag, level) => `\n\n${'#'.repeat(Number(level))} `)
+    .replace(/<\/h[1-6]\s*>/gi, '\n\n');
+  source = replaceTags(source, /<li\b[^>]*>/gi, () => '\n- ')
+    .replace(/<br\s*\/?>/gi, '\n');
+  source = replaceTags(source, /<hr\b[^>]*>/gi, () => '\n\n---\n\n')
+    .replace(/<\/(?:td|th)\s*>/gi, ' | ');
+  source = replaceTags(source, new RegExp(`</?(?:${BLOCK_TAGS})\\b[^>]*>`, 'gi'), () => '\n');
+  source = replaceTags(source, /<img\b[^>]*>/gi, (tag) => {
+    const alt = attribute(tag, ALT_ATTRIBUTE)?.trim();
+    return alt ? ` [image: ${alt}] ` : ' ';
+  });
   let text = stripTags(source)
-    .replace(new RegExp(`${LINK_OPEN}([^${LINK_HREF_END}]*)${LINK_HREF_END}([^${LINK_OPEN}${LINK_CLOSE}]*)${LINK_CLOSE}`, 'g'),
+    .replace(new RegExp(`${LINK_OPEN}([^${LINK_OPEN}${LINK_HREF_END}]*)${LINK_HREF_END}([^${LINK_OPEN}${LINK_CLOSE}]*)${LINK_CLOSE}`, 'g'),
       (_whole, href: string, label: string) => {
         const shown = label.trim();
         if (!href) return label;
         return shown ? `[${shown}](${href})` : href;
       })
-    .replace(new RegExp(`${LINK_OPEN}[^${LINK_HREF_END}]*${LINK_HREF_END}`, 'g'), '')
+    .replace(new RegExp(`${LINK_OPEN}[^${LINK_OPEN}${LINK_HREF_END}]*${LINK_HREF_END}`, 'g'), '')
     .replace(/[\u0001-\u0003]/g, '');
   text = text
     .split('\n')
@@ -279,7 +395,7 @@ export async function fetchWebPage(fetchImpl: GuardedFetch, request: WebFetchReq
         let title: string | null = null;
         let text: string;
         if (isHtml || sniffedHtml) {
-          const converted = htmlToText(decode(bytes, charset ?? htmlCharset(bytes)), current);
+          const converted = htmlToText(decode(bytes, charset ?? htmlCharset(bytes)), current, type === 'application/xhtml+xml');
           title = converted.title;
           text = converted.text;
         } else {

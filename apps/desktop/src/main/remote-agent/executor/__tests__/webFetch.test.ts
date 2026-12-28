@@ -1,3 +1,5 @@
+import vm from 'node:vm';
+
 import { SsrFBlockedError } from '@cindy/browser-control-runtime/ssrf-runtime';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +45,71 @@ describe('htmlToText', () => {
     expect(out).toContain('Unclosed tail');
     expect(out).not.toMatch(/alert|color:red|note|x\.example|[\u0001-\u0004]/);
   });
+
+  it('keeps the layout of tables, line breaks, images, nested markup and preformatted text', () => {
+    const { title, text: out } = htmlToText([
+      '<!doctype html><html><head><meta charset="utf-8"><title>价格 <!-- 2026 --> 表</title></head><body>',
+      '<h2 class="t">价格</h2><table><tr><th>项</th><th>价</th></tr><tr><td>甲</td><td>&yen;5</td></tr></table>',
+      '<p>第一行<br>第二行<br/>a &lt; b</p><hr><blockquote><b>粗</b><i>斜</i></blockquote>',
+      '<p><img src="x.png" alt="图 &amp; 注"><img src="y.png"><A HREF=\'/z\'><img alt=logo></A></p>',
+      '<pre class="c">\n\n  <span>if</span> (a &lt; b)<br>    go();   \n\n</pre>',
+      '<details-menu>菜单</details-menu><svg><title>icon</title><path d="M0"/></svg><p>尾</p>',
+    ].join('\n'), new URL('https://docs.example.com/guide/'));
+    expect(title).toBe('价格 表');
+    expect(out).toBe([
+      '## 价格', '', '项 | 价 |', '', '甲 | ¥5 |', '', '第一行', '第二行', 'a < b', '', '---', '', '粗斜', '',
+      '[image: 图 & 注] [[image: logo]](https://docs.example.com/z)', '', '```', '  if (a < b)', '    go();', '```', '', '菜单', '', '尾',
+    ].join('\n'));
+  });
+
+  it('ends comments and scripts where a browser does', () => {
+    const page = (inner: string) => htmlToText(`<p>before</p>${inner}<p>after</p>`).text;
+    for (const inner of [
+      '<!-- <script> secret -->',
+      '<!-->',
+      '<!-- secret --!>',
+      '<script>const open = "<!-- secret";</script>',
+      '<script><!--\nwrite("<script>secret</script>");\n//--></script>',
+      '<style><!-- .secret {}</style>',
+      '<svg><!-- </svg> --><text>secret</text></svg>',
+      '<script>secret</script\n>',
+    ]) {
+      expect(page(inner)).toMatch(/^before\s+after$/);
+    }
+    expect(htmlToText('<title>The <script> tag</title><p>after</p>')).toEqual({ title: 'The tag', text: 'after' });
+  });
+
+  it('keeps unfinished scripts, styles, templates and comments out of the text', () => {
+    for (const open of ['<script>', '<script src="x">', '<style>', '<template>', '<!--', '<SCRIPT\n']) {
+      expect(htmlToText(`<p>before</p>${open} secret <b>secret</b>`).text).toBe('before');
+    }
+    expect(htmlToText('<svg-icon></svg-icon><template-list>shown</template-list><svg>shown').text).toBe('shownshown');
+  });
+
+  it('drops reserved marker characters from the page', () => {
+    expect(htmlToText('<pre>code</pre><p>a\u00040\u0004b \u0001c\u0002d\u0003</p>').text).toBe('```\ncode\n```\n\na0b cd');
+  });
+
+  it('converts large malformed pages without stalling', () => {
+    const size = 512 * 1024;
+    const fill = (part: string) => part.repeat(Math.ceil(size / part.length));
+    const names = ['script', 'style', 'template', 'svg', 'title', 'head', 'pre', 'a', 'h1', 'li', 'hr', 'td', 'div', 'img'];
+    const pages = [
+      ...['<', '<!--', ...names.map((name) => `<${name}`), ...names.map((name) => `<${name}>`), ...names.map((name) => `</${name} `)].map(fill),
+      `${fill('<p')}<a>`,
+      `<pre>${fill(' ')}x</pre>`,
+      fill('<a href="http://[&lt;">'),
+      fill('\u0001'),
+      `<pre>${fill('x')}</pre>${fill('\u00040\u0004')}`,
+      fill(`<a href="//${Array.from({ length: 5_000 }, (_, index) => String.fromCharCode(0x4e00 + index)).join('')}/">x</a>`),
+    ];
+    const longBase = new URL(`https://example.com/${'d/'.repeat(8_000)}`);
+    const run = () => {
+      for (const page of pages) htmlToText(page);
+      return htmlToText(fill('<a href=x>x</a>'), longBase).text.length;
+    };
+    expect(vm.runInNewContext('run()', { run }, { timeout: 15_000 })).toBeLessThan(40 * 1024 * 1024);
+  }, 30_000);
 });
 
 describe('fetchWebPage', () => {
@@ -98,6 +165,17 @@ describe('fetchWebPage', () => {
     const image = await fetchWebPage(fake.fetch, { url: new URL('https://example.com/logo.png'), startIndex: 0, allowPrivateNetwork: false });
     expect(image.isError).toBe(true);
     expect(text(image)).toContain('image/png, not a text page');
+  });
+
+  it('accepts self-closing scripts only in XHTML pages', async () => {
+    const body = '<html><head><script src="a.js"/></head><body><p>Body text</p></body></html>';
+    const fake = fakeFetch({
+      'https://example.com/xhtml': html(body, { 'content-type': 'application/xhtml+xml' }),
+      'https://example.com/html': html(body),
+    });
+    const read = async (path: string) => text(await fetchWebPage(fake.fetch, { url: new URL(path, 'https://example.com'), startIndex: 0, allowPrivateNetwork: false }));
+    expect(await read('/xhtml')).toBe('URL: https://example.com/xhtml\n\nBody text');
+    expect(await read('/html')).toBe('URL: https://example.com/html\n\n(The page has no text.)');
   });
 
   it('returns long pages in parts and decodes the declared charset', async () => {
