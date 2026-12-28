@@ -57,7 +57,11 @@ export function observeUnlistedSideChats(invoke: RemoteInvoke, isTarget: (id: st
             deferred.set(id, { deviceId, scope, row });
           }
         }
-      }).catch(() => undefined);
+      }).catch(() => {
+        if (requested.get(id) === deviceId && isSideChatsCacheScopeCurrent(scope)) {
+          requested.delete(id);
+        }
+      });
     }
   };
   const unsubscribe = remoteSessionStore.subscribeHomeList(refresh);

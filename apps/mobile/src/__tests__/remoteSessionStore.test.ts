@@ -165,6 +165,26 @@ it('materializes deferred running side chats when their parent arrives on a late
   } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
 });
 
+it('retries unlisted running side-chat discovery after a transient read rejection', async () => {
+  remoteSessionStore.clear();
+  setMobileAuthOwner('user-1');
+  remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main')]);
+  const child = session('side-retry', { source: 'side-chat', parentSessionId: 'main' });
+  const invoke = vi.fn()
+    .mockRejectedValueOnce(new Error('temporary read failure'))
+    .mockResolvedValueOnce([child]);
+  const off = observeUnlistedSideChats(invoke, () => true);
+  try {
+    remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ sessionId: 'side-retry', isTurnRunning: true }]);
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(runningSideChatIds('dev-1', 'main')).toEqual([]);
+    remoteSessionStore.setDeviceSessions('dev-1', 'Computer', [session('main', { title: 'Updated' })]);
+    await vi.waitFor(() => expect(runningSideChatIds('dev-1', 'main')).toEqual(['side-retry']));
+    expect(invoke).toHaveBeenCalledTimes(2);
+  } finally { off(); remoteSessionStore.clear(); setMobileAuthOwner(null); }
+});
+
 it('preserves needs-interaction activity across a batch of unlisted running side chats', async () => {
   remoteSessionStore.clear();
   setMobileAuthOwner('user-1');

@@ -1954,7 +1954,46 @@ let mergedSessions: RemoteSession[] = [];
 let visibleSessions: RemoteSession[] = [];
 const mergedSessionById = new Map<string, RemoteSession>();
 const sideChatIdsByParent = new Map<string, string[]>();
+const appliedSideChatCountDeltas = new Map<string, Map<string, 1 | -1>>();
 const visibleSessionById = new Map<string, RemoteSession>();
+
+function pruneAppliedSideChatCountDeltas(parentId: string): void {
+  const entries = appliedSideChatCountDeltas.get(parentId);
+  if (!entries) return;
+  for (const [childId, delta] of entries) {
+    if (delta !== -1 || !sessionById(childId)) entries.delete(childId);
+  }
+  if (entries.size === 0) appliedSideChatCountDeltas.delete(parentId);
+}
+
+function recordSideChatCountDelta(parentId: string, childId: string, delta: 1 | -1): boolean {
+  let entries = appliedSideChatCountDeltas.get(parentId);
+  if (entries?.get(childId) === delta) return false;
+  if (!entries) {
+    entries = new Map();
+    appliedSideChatCountDeltas.set(parentId, entries);
+  }
+  entries.set(childId, delta);
+  return true;
+}
+
+function resolveSideChatParentShard(
+  deviceId: string,
+  parentId: string,
+  preferredShard?: DeviceShard,
+): { targetShard: DeviceShard; parentIdx: number } | null {
+  if (preferredShard) {
+    const parentIdx = preferredShard.sessions.findIndex((s) => s.id === parentId);
+    if (parentIdx !== -1) return { targetShard: preferredShard, parentIdx };
+  }
+  const parent = sessionById(parentId);
+  if (!parent?.deviceLinkDeviceId
+    || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return null;
+  const targetShard = shards.get(parent.deviceLinkDeviceId);
+  const parentIdx = targetShard?.sessions.findIndex((s) => s.id === parentId) ?? -1;
+  if (!targetShard || parentIdx === -1) return null;
+  return { targetShard, parentIdx };
+}
 const mergedSessionBySource = new WeakMap<RemoteSession, RemoteSession>();
 let homeSessions: RemoteSession[] = [];
 const SESSION_USAGE_FIELDS = new Set([
@@ -4595,6 +4634,9 @@ export const remoteSessionStore = {
     const ids = new Set(shard.sessions.map(row => row.id));
     const additions: RemoteSession[] = [];
     for (const row of rows) {
+      if (typeof row.sideChatCount === 'number' && Number.isSafeInteger(row.sideChatCount)) {
+        pruneAppliedSideChatCountDeltas(row.id);
+      }
       if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
       ids.add(row.id);
       additions.push(stamp(row, deviceId, shard.deviceName));
@@ -4626,6 +4668,11 @@ export const remoteSessionStore = {
     }
     const existing = shards.get(deviceId);
     const resolvedDeviceName = resolveStoredDeviceName(deviceId, deviceName, existing?.deviceName);
+    for (const row of rawSessions) {
+      if (typeof row.sideChatCount === 'number' && Number.isSafeInteger(row.sideChatCount)) {
+        pruneAppliedSideChatCountDeltas(row.id);
+      }
+    }
     let nextSessions = rawSessions.map((s) => stamp(s, deviceId, resolvedDeviceName));
     if (existing) {
       const localById = new Map(existing.sessions.map((session) => [session.id, session]));
@@ -5240,20 +5287,14 @@ export const remoteSessionStore = {
         && !session.sideChatPromoted && !session.pendingLocalCreation && session.status !== 'deleted'
         ? session.parentSessionId
         : null;
-    const adjustParentSideChatCount = (parentId: string | null, delta: number): void => {
-      if (!parentId || !delta) return;
-      let targetShard: DeviceShard | undefined = shard;
-      let parentIdx = shard.sessions.findIndex((s) => s.id === parentId);
-      if (parentIdx === -1) {
-        const parent = sessionById(parentId);
-        if (!parent?.deviceLinkDeviceId
-          || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
-        targetShard = shards.get(parent.deviceLinkDeviceId);
-        parentIdx = targetShard?.sessions.findIndex((s) => s.id === parentId) ?? -1;
-      }
-      if (!targetShard || parentIdx === -1) return;
+    const adjustParentSideChatCount = (parentId: string | null, delta: 1 | -1): void => {
+      if (!parentId) return;
+      const resolved = resolveSideChatParentShard(deviceId, parentId, shard);
+      if (!resolved) return;
+      const { targetShard, parentIdx } = resolved;
       const parent = targetShard.sessions[parentIdx];
       if (typeof parent.sideChatCount !== 'number' || !Number.isSafeInteger(parent.sideChatCount)) return;
+      if (!recordSideChatCountDelta(parentId, sessionId, delta)) return;
       const nextCount = Math.max(0, parent.sideChatCount + delta);
       if (nextCount === parent.sideChatCount) return;
       const updatedShard = targetShard.sessions.slice();
@@ -7334,6 +7375,7 @@ export const remoteSessionStore = {
     let removedTransportState = false;
     for (const sessionId of indexedDeviceSessionIds) {
       pendingInteractionsAuthoritative.delete(sessionId);
+      appliedSideChatCountDeltas.delete(sessionId);
       if (hasTransportOwnedSessionStateFromOtherDevice(sessionId, deviceId)) {
         sessionDeviceIndex.delete(sessionId);
         removedTransportState = discardTransportOwnedPendingSessionState(
@@ -7474,6 +7516,7 @@ export const remoteSessionStore = {
     inboxCompletePreviewIdsSnapshot = EMPTY_INBOX_COMPLETE_PREVIEWS;
     mergedSessions = [];
     sideChatIdsByParent.clear();
+    appliedSideChatCountDeltas.clear();
     visibleSessions = [];
     mergedSessionById.clear();
     visibleSessionById.clear();
@@ -7525,9 +7568,31 @@ export const remoteSessionStore = {
 
   setSideChatCount(deviceId: string, parentId: string, count: number): void {
     const parent = sessionById(parentId);
-    if (!parent?.deviceLinkDeviceId || parent.sideChatCount === count
+    if (!parent?.deviceLinkDeviceId
       || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+    pruneAppliedSideChatCountDeltas(parentId);
+    if (parent.sideChatCount === count) return;
     this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: count });
+  },
+
+  adjustSideChatCountForChild(
+    deviceId: string,
+    parentId: string,
+    childId: string,
+    delta: 1 | -1,
+    fallbackCount?: number,
+  ): void {
+    const parent = sessionById(parentId);
+    if (!parent?.deviceLinkDeviceId
+      || (parent.deviceLinkDeviceId !== deviceId && parent.canonicalDeviceId !== deviceId)) return;
+    if (!recordSideChatCountDelta(parentId, childId, delta)) return;
+    const nextCount = typeof parent.sideChatCount === 'number' && Number.isSafeInteger(parent.sideChatCount)
+      ? Math.max(0, parent.sideChatCount + delta)
+      : typeof fallbackCount === 'number' && Number.isSafeInteger(fallbackCount)
+        ? Math.max(0, fallbackCount)
+        : undefined;
+    if (nextCount === undefined || parent.sideChatCount === nextCount) return;
+    this.applySessionPatch(parent.deviceLinkDeviceId, parentId, { sideChatCount: nextCount });
   },
 
   addRunningSideChat(deviceId: string, row: RemoteSession): void {
