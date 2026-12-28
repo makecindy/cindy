@@ -63,7 +63,7 @@ import {
   isRemoteAgentResumeRejectedError,
   isClaudeSessionOwnerRefusedError,
 } from '@cindy/maker-shared/error-redaction';
-import { chatRemoteErrorGuidanceKey } from '@/lib/autoReviewUnavailableGuidance';
+import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '@/lib/autoReviewUnavailableGuidance';
 import { AlertCircle, ArrowRightLeft, Check, Split, Play, RotateCcw, RefreshCw, Timer, Wallet } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
@@ -490,7 +490,7 @@ export function ErrorBanner({
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
     ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
-    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
+    ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource, error);
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
   const terminalRateLimitRetryProgress = isRecoverable ? parseTerminalRateLimitRetryProgress(error, errorReason) : null;
@@ -1209,7 +1209,7 @@ export function ErrorBanner({
       }
       actions={showingRetry ? undefined : (
         <>
-          {isLocalAuthSession && remoteErrorCode === 'AUTO_REVIEW_NO_AVAILABLE_MODEL' && <AutoReviewRecoveryActions />}
+          {isLocalAuthSession && hasAutoReviewRecoveryActions(remoteErrorKey) && <AutoReviewRecoveryActions />}
           {pluginEngineSignInKey && <PluginEngineSignInAction engineKey={pluginEngineSignInKey} pluginInstanceId={pluginManagedSignIn?.ghostId} />}
           {reselectModel && (
             <Button size="sm" compact type="button" onClick={reselectModel}>

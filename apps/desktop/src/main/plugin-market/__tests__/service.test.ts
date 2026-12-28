@@ -9630,8 +9630,8 @@ describe('server default UI approval receipts', () => {
         const { targets } = parsePluginResolveRequest(options.body);
         return h.api.resolve(targets.map(target => target.pluginId === legacyId ? { ...target, pluginId: id } : target));
       }
-      if ([id, legacyId].some(candidate => ['none', 'week'].some(usage =>
-        url === `/api/plugins/${candidate}?usage=${usage}`)))
+      if ([id, legacyId].some(candidate => ['usage=none', 'usage=week&usageMetric=calls-v3'].some(query =>
+        url === `/api/plugins/${candidate}?${query}`)))
         return { schemaVersion: 2, plugin: await h.api.detail(id) };
       if (url === `/api/plugins/${id}/releases/${currentRelease.id}/download`) return h.api.download(id, currentRelease.id);
       throw new Error(`Unexpected test market request: ${url}`);

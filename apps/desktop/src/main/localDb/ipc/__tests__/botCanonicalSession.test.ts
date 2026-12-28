@@ -31,6 +31,7 @@ import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, wr
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import * as previews from '../../../../shared/markdownPreviewText.js';
 import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
@@ -6436,6 +6437,45 @@ describe('Bots list unread projection', () => {
     expect(await unreadFor('bot-1', readState)).toBe(1);
     expect(await unreadFor('bot-2', readState)).toBe(2);
     expect(await unreadFor('bot-2', { 'bot-1': 9_000 })).toBe(0);
+  });
+
+  it.each(['thread', 'unread', 'latest'])('lets queued callbacks run during a bot preview scan (%s)', async mode => {
+    const rootSessionId = await canonicalFor('bot-1');
+    const body = { botId: 'bot-1', rootSessionId };
+    let sessionId = rootSessionId;
+    if (mode === 'thread') {
+      insertMessage(rootSessionId, { id: 'root', role: 'user', content: 'Root', createdAt: 1 });
+      sessionId = (await invoke('local-db:bots:dm-thread:ensure', { ...body, rootClientId: 'root' })).sessionId;
+    }
+    const size = mode === 'thread' ? 500 : 100;
+    for (let i = 0; i < size; i++) {
+      insertMessage(sessionId, {
+        id: `m${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: mode === 'latest' && i > 0 ? `<!-- hidden ${i} -->` : `**${mode} reply ${i}**`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let atCallback = 0;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) setImmediate(() => { atCallback = formatted; });
+      return render(text, options);
+    });
+    try {
+      if (mode === 'thread') {
+        expect(await invoke('local-db:bots:dm-thread:list', body))
+          .toMatchObject([{ sessionId, replyCount: 500, lastReplyAt: 2499, lastAssistantAt: 2499 }]);
+      } else if (mode === 'unread') {
+        expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(100);
+      } else {
+        expect(await invoke('local-db:bots:list', undefined))
+          .toMatchObject([{ lastMessagePreview: 'latest reply 0', lastMessageAt: 2000 }]);
+      }
+      expect(atCallback).toBeGreaterThan(0);
+      expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('stops counting at the badge cap instead of scanning the whole task', async () => {
