@@ -235,14 +235,16 @@ export function buildCloudChatIdentity(me: Me, actors: readonly Actor[]): CloudC
   };
 }
 
-export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
-  const receipts = new ChatOperationReceipts();
+export function createGroupAvatarUploader(
+  ports: Pick<CloudChatRoomsPorts, 'ossBaseUrl' | 'token' | 'outboundFetch' | 'decodeAvatar'>,
+) {
   const decodeAvatar = ports.decodeAvatar ?? defaultDecodeAvatar;
 
-  async function validateAndUploadAvatar(
-    ctx: CloudChatCallContext,
-    room: string,
+  return async function uploadAvatar(
     image: { type: 'set'; data: Uint8Array; mimeType: string },
+    check: Check,
+    signal: AbortSignal,
+    checkDelivery: Check = check,
   ): Promise<string> {
     const sig = AVATAR_SIGNATURES[image.mimeType];
     const declared = sig && image.data.byteLength > 0 && image.data.byteLength <= AVATAR_MAX_BYTES
@@ -256,32 +258,39 @@ export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
     if (!decoded || decoded.width !== declared.width || decoded.height !== declared.height) {
       throw new Error('INVALID_PARAMS');
     }
-    ctx.authority.assertWritable(room);
+    check();
     const baseUrl = ports.ossBaseUrl();
     if (!baseUrl) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
     let denied: unknown;
     let putDispatched = false;
     const uploaded = await uploadPublicAsset({
       getBaseUrl: () => baseUrl,
-      getToken: () => { ctx.authority.assertWritable(room); return ports.token(); },
+      getToken: () => { check(); return ports.token(); },
       fetchImpl: (url, init) => ports.outboundFetch(url, {
         ...init,
-        signal: init?.signal ? AbortSignal.any([ctx.signal, init.signal]) : ctx.signal,
+        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
       }, () => {
-        try { ctx.signal.throwIfAborted(); ctx.authority.assertWritable(room); }
+        try { signal.throwIfAborted(); check(); }
         catch (error) { denied = error; throw error; }
         if (init?.method === 'PUT') putDispatched = true;
       }),
     }, { scene: 'avatar', contentType: image.mimeType, body: image.data });
     if (denied) throw denied;
     if (putDispatched && !uploaded.ok && (uploaded.status === 0 || uploaded.status >= 500)) {
-      ctx.authority.assertDeliveryCurrent(room);
+      checkDelivery();
       throwIpcError('RESULT_UNKNOWN', 'The group avatar upload reply could not be verified');
     }
-    ctx.authority.assertWritable(room);
+    check();
     if (!uploaded.ok) throw new Error('PROFILE_AVATAR_UPLOAD_FAILED');
     return uploaded.publicUrl;
-  }
+  };
+}
+
+export function createCloudChatRoomsCore(ports: CloudChatRoomsPorts) {
+  const receipts = new ChatOperationReceipts();
+  const uploadAvatar = createGroupAvatarUploader(ports);
+  const validateAndUploadAvatar = (ctx: CloudChatCallContext, room: string, image: Parameters<typeof uploadAvatar>[0]) =>
+    uploadAvatar(image, () => ctx.authority.assertWritable(room), ctx.signal, () => ctx.authority.assertDeliveryCurrent(room));
 
   async function applyMaskOfflineState(ctx: CloudChatCallContext, groupId: string, state: ChatMaskState): Promise<ChatMaskState> {
     if (!ctx.identity.personalMask || state.status !== 'enabled' || !state.settings.companionId) return state;
