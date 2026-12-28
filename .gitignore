@@ -81,8 +81,9 @@ yarn-error.log*
 downloads/
 # CODEX_HOME：包含 auth.json 与本机 skill symlink。
 apps/desktop/codex-home/
-# .cindy：本地私人配置与知识库，不入仓。
-.cindy/
+# .cindy：本地私人配置与知识库，不入仓；仅待办清单入仓。
+.cindy/*
+!.cindy/todos.md
 
 # ── 设计与开发临时产物 ───────────────────────────────────────
 docs/superpowers/
