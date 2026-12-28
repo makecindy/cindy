@@ -5806,6 +5806,39 @@ describe('Bots list conversation projection', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({ lastMessagePreview: 'Next', lastMessageAt: 2000 });
   });
 
+  it('finds the only visible reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `scan-preview-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 0 ? 'Scan visible reply' : `<!-- scan preview hidden ${i} -->`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('scan-preview-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+      expect(rewound).toBe(true);
+      expect(await invoke('local-db:bots:list', undefined)).toMatchObject([
+        { lastMessagePreview: 'Scan visible reply', lastMessageAt: 2000 },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('keeps public commentary out of local and remote preview reads while generating', async () => {
     const sessionId = await canonicalFor('bot-1');
     insertMessage(sessionId, { id: 'user', role: 'user', content: 'Question', createdAt: 1000 });
@@ -6473,6 +6506,64 @@ describe('Bots list unread projection', () => {
       }
       expect(atCallback).toBeGreaterThan(0);
       expect(atCallback).toBeLessThan(formatted);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not recount older replies when an empty assistant message arrives mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 100; i++) {
+      insertMessage(sessionId, {
+        id: `unread-insert-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 19 || i === 28 ? `<!-- unread insert hidden ${i} -->` : `Unread insert reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let inserted = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          insertMessage(sessionId, { id: 'unread-insert-late', role: 'assistant', content: '', createdAt: 3000 });
+          inserted = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(inserted).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not skip the oldest reply when the newest hidden row is rewound mid-scan', async () => {
+    const sessionId = await canonicalFor('bot-1');
+    for (let i = 0; i < 101; i++) {
+      insertMessage(sessionId, {
+        id: `unread-rewind-${i}`, role: 'assistant', createdAt: 2000 + i,
+        content: i === 100 || i === 19 || i === 28 ? `<!-- unread rewind hidden ${i} -->` : `Unread rewind reply ${i}`,
+      });
+    }
+    const render = previews.markdownPreviewText;
+    let formatted = 0;
+    let rewound = false;
+    const spy = vi.spyOn(previews, 'markdownPreviewText').mockImplementation((text, options) => {
+      if (++formatted === 10) {
+        setImmediate(() => {
+          h.sqlite!.prepare('UPDATE messages SET rewind_at = 3000 WHERE id = ?').run('unread-rewind-100');
+          rewound = true;
+        });
+      }
+      return render(text, options);
+    });
+    try {
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
+      expect(rewound).toBe(true);
+      expect(await unreadFor('bot-1', { 'bot-1': 1000 })).toBe(98);
     } finally {
       spy.mockRestore();
     }

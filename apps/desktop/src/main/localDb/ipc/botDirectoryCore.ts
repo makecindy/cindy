@@ -1,5 +1,5 @@
 import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
-import { and, desc, eq, gt, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
 import { parseBotGroupIdFromRouteKey } from '../../../shared/botGroupChat.js';
 import { parseBotDmThreadRouteKey } from '../../../shared/botDmThread.js';
@@ -92,11 +92,20 @@ export async function readBotDirectoryChatPreview(
   assertCurrent?: () => void,
 ): Promise<{ preview: string | null; createdAt: number | null; role: BotChatRole | null }> {
   if (!canonicalSessionId) return { preview: null, createdAt: null, role: null };
-  let offset = 0;
+  let scanned = 0;
+  let beforeCreatedAt: number | null = null;
+  let beforeId: string | null = null;
   let limit = CANONICAL_PREVIEW_FIRST_PAGE;
   for (;;) {
-    const rows = await db
+    const rows: Array<{
+      id: string;
+      role: string;
+      content: string;
+      createdAt: number;
+      parentUuid: unknown;
+    }> = await db
       .select({
+        id: messages.id,
         role: messages.role,
         content: messages.content,
         createdAt: messages.createdAt,
@@ -114,10 +123,16 @@ export async function readBotDirectoryChatPreview(
           sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
           sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
           ...(clearedAt !== null ? [gt(messages.createdAt, clearedAt)] : []),
+          ...(beforeCreatedAt !== null && beforeId !== null
+            ? [or(
+                lt(messages.createdAt, beforeCreatedAt),
+                and(eq(messages.createdAt, beforeCreatedAt), lt(messages.id, beforeId)),
+              )]
+            : []),
         ),
       )
-      .orderBy(desc(messages.createdAt))
-      .limit(limit).offset(offset);
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(limit);
     assertCurrent?.();
     const latest = await scanPreviewRows(rows, 'bots:directory:preview', assertCurrent, row => {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) return;
@@ -128,8 +143,11 @@ export async function readBotDirectoryChatPreview(
     });
     if (latest) return latest;
     if (rows.length < limit) break;
-    offset += rows.length;
-    limit = offset < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - offset : CANONICAL_PREVIEW_SCAN;
+    const last = rows[rows.length - 1]!;
+    beforeCreatedAt = last.createdAt;
+    beforeId = last.id;
+    scanned += rows.length;
+    limit = scanned < CANONICAL_PREVIEW_SCAN ? CANONICAL_PREVIEW_SCAN - scanned : CANONICAL_PREVIEW_SCAN;
   }
   return { preview: null, createdAt: null, role: null };
 }
@@ -147,10 +165,21 @@ async function countCanonicalUnread(
   if (!canonicalSessionId || lastReadAt === null) return 0;
   const boundary = clearedAt !== null ? Math.max(clearedAt, lastReadAt) : lastReadAt;
   let count = 0;
-  let offset = 0;
+  let beforeCreatedAt: number | null = null;
+  let beforeId: string | null = null;
   for (;;) {
-    const rows = await db
-      .select({ content: messages.content, parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')` })
+    const rows: Array<{
+      id: string;
+      createdAt: number;
+      content: string;
+      parentUuid: unknown;
+    }> = await db
+      .select({
+        id: messages.id,
+        createdAt: messages.createdAt,
+        content: messages.content,
+        parentUuid: sql<unknown>`json_extract(${messages.agentMeta}, '$.parentUuid')`,
+      })
       .from(messages)
       .where(
         and(
@@ -163,17 +192,25 @@ async function countCanonicalUnread(
           sql`(${messages.agentMeta} IS NULL OR json_type(${messages.agentMeta}, '$.botDirectMessage') IS NULL)`,
           sql`(${messages.agentMeta} IS NULL OR json_extract(${messages.agentMeta}, '$.botPrivateReply') IS NOT 1)`,
           gt(messages.createdAt, boundary),
+          ...(beforeCreatedAt !== null && beforeId !== null
+            ? [or(
+                lt(messages.createdAt, beforeCreatedAt),
+                and(eq(messages.createdAt, beforeCreatedAt), lt(messages.id, beforeId)),
+              )]
+            : []),
         ),
       )
       .orderBy(desc(messages.createdAt), desc(messages.id))
-      .limit(CANONICAL_UNREAD_SCAN).offset(offset);
+      .limit(CANONICAL_UNREAD_SCAN);
     assertCurrent();
     await scanPreviewRows(rows, 'bots:directory:unread', assertCurrent, row => {
       if (typeof row.parentUuid === 'string' && isSubagentParentToolUseId(row.parentUuid)) return;
       if (extractMessagePreview(row.content, 'assistant')) count++;
     });
     if (count >= CANONICAL_UNREAD_SCAN || rows.length < CANONICAL_UNREAD_SCAN) return Math.min(count, CANONICAL_UNREAD_SCAN);
-    offset += rows.length;
+    const last = rows[rows.length - 1]!;
+    beforeCreatedAt = last.createdAt;
+    beforeId = last.id;
   }
 }
 
