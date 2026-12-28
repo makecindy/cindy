@@ -1,0 +1,18 @@
+diff --git a/bin/tsc b/bin/tsc
+--- a/bin/tsc
++++ b/bin/tsc
+@@ -1,2 +1,13 @@
+ #!/usr/bin/env node
+-import "../lib/tsc.js";
++import { existsSync } from "node:fs";
++
++const runner = new URL("../../../scripts/run-ts7-typecheck.mjs", import.meta.url);
++const args = process.argv.slice(2);
++let handled = false;
++if (process.platform === "darwin" && args.includes("--noEmit") && existsSync(runner)) {
++    const { runDirectTs7Check } = await import(runner.href);
++    handled = await runDirectTs7Check(args);
++}
++if (!handled) {
++    await import("../lib/tsc.js");
++}

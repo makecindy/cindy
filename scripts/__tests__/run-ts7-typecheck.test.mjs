@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkBudgetMb, parseTopMemoryMb, runGuardedCheck } from '../shared/ts7-memory.mjs';
 
 import {
   acquireConcurrencySlot,
@@ -404,5 +405,77 @@ describe('desktop parallel typecheck shard runner', () => {
         ['d.json', 0],
       ],
     );
+  });
+});
+
+describe('TS7 macOS no-emit memory budget', () => {
+  const memory = 16 * 1024 ** 3;
+  const args = ['--noEmit', '-p', 'tsconfig.renderer.json'];
+  const budget = (env = {}, options = args) => checkBudgetMb(options, env, memory, 'darwin');
+
+  it('limits small local Macs and leaves CI, watch, emit and other platforms alone', () => {
+    assert.equal(budget(), 8192);
+    assert.equal(checkBudgetMb(args, {}, 8 * 1024 ** 3, 'darwin'), 4096);
+    assert.equal(checkBudgetMb(args, {}, 32 * 1024 ** 3, 'darwin'), 0);
+    assert.equal(checkBudgetMb(args, {}, memory, 'linux'), 0);
+    assert.equal(budget({ CI: 'true', CINDY_TYPECHECK_FOOTPRINT_MB: '512' }), 0);
+    assert.equal(budget({ CINDY_TYPECHECK_FOOTPRINT_MB: '512' }), 512);
+    assert.equal(budget({ CINDY_TYPECHECK_FOOTPRINT_MB: '0' }), 0);
+    assert.equal(budget({ CINDY_TYPECHECK_FOOTPRINT_MB: 'bad' }), 8192);
+    for (const flags of [['--version'], ['--noEmit', 'false'], [...args, '-w'], ['--watch', ...args]]) {
+      assert.equal(budget({}, flags), 0);
+    }
+  });
+
+  it('routes the installed TS7 CLI through the local slot and releases it on completion', () => {
+    const dir = makeTempDir();
+    const env = {
+      ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir, CI: 'false', GITHUB_ACTIONS: 'false',
+      CINDY_TYPECHECK_FOOTPRINT_MB: '8192', CINDY_TYPECHECK_CONCURRENCY: '1',
+    };
+    const result = spawnSync(process.execPath, [resolveTs7Bin(), '--noEmit', '--version'], {
+      cwd: dir, env, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Version 7\./);
+    const locks = path.join(dir, 'cindy-typecheck-locks');
+    if (process.platform === 'darwin') assert.deepEqual(fs.readdirSync(locks), []);
+    else assert.equal(fs.existsSync(locks), false);
+  });
+
+  it('reads only the requested PID and converts macOS top MEM units', () => {
+    const output = 'Processes: 500 total\nPID MEM\n  41  9G+\n 42   8192M  \n43 2048K-';
+    assert.equal(parseTopMemoryMb(output, 41), 9216);
+    assert.equal(parseTopMemoryMb(output, 42), 8192);
+    assert.equal(parseTopMemoryMb(output, 43), 2);
+    assert.equal(parseTopMemoryMb(output, 4), null);
+    assert.equal(parseTopMemoryMb('42 unknown', 42), null);
+  });
+
+  it('stops the child at the limit or after repeated missing samples without reporting success', async () => {
+    for (const [samples, reason] of [[[null, 100, null, 256], /256 MiB/], [[null, null], /无法读取/]]) {
+      const messages = [];
+      const run = await runGuardedCheck(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+        budgetMb: 256, intervalMs: 5, report: message => messages.push(message),
+        read: async () => samples.shift(),
+      });
+      assert.equal(run.status, 1);
+      assert.equal(samples.length, 0);
+      assert.equal(messages.length, 1);
+      assert.match(messages[0], reason);
+    }
+  });
+
+  it('preserves diagnostics and exit status and cancels an outstanding sample on exit', async () => {
+    const initial = process.listenerCount('SIGTERM');
+    const run = await runGuardedCheck(process.execPath, ['-e', 'console.log("diagnostic"); process.exitCode = 2'], {
+      captureStdout: true, budgetMb: 512, intervalMs: 1,
+      read: async (_, signal) => new Promise(resolve => signal.addEventListener('abort', () => resolve(null))),
+    });
+    assert.equal(run.status, 2);
+    assert.equal(run.stdout.trim(), 'diagnostic');
+    assert.equal(process.listenerCount('SIGTERM'), initial);
+    await assert.rejects(runGuardedCheck(path.join(makeTempDir(), 'missing'), [], { budgetMb: 512 }), { code: 'ENOENT' });
+    assert.equal(process.listenerCount('SIGTERM'), initial);
   });
 });

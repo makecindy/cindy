@@ -74,6 +74,7 @@ overrides:
   http-cache-semantics@^4.0.0: ^4.3.0
   plist@^3.0.0: 5.0.1
 patchedDependencies:
+  typescript@7.0.2: dependency-patches/typescript@7.0.2.patch
   "@earendil-works/pi-ai@0.85.1": dependency-patches/@earendil-works__pi-ai@0.85.1.patch
   "@discordjs/ws@1.2.3": dependency-patches/@discordjs__ws@1.2.3.patch
   harmonyos-sans-sc-webfont-splitted: dependency-patches/harmonyos-sans-sc-webfont-splitted.patch

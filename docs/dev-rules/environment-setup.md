@@ -10,3 +10,9 @@
 - Desktop runtime pin（`tools/<kind>/latest.json` 与 Claude Agent SDK）由每日 `vendor-update` CI（`scripts/vendor-update.mjs`）升级：取发布满 24 小时的上游版本并校验上游校验和，在无凭证 job 里用真实二进制跑冒烟与 maker-core `integration` tier，失败的组件留在原 pin，其余开 PR。普通改动不手改 pin；改 pin 的 PR 同样要过这个测试门（本机 `pnpm vendors:gate`）。Codex 只升到 `native-auto-review-policy.ts` 已核验的版本。有版本打包缺省 `--vendors pinned`，只核对 pin 的 SHA-256 与大小，不执行上游代码。
 - macOS 构建与签名可以分机：不持有密钥的打包机跑 `package-desktop.mjs --version … --region … --stage build`，产出未签名 zip 与 `signing.mode = pending` 的 build-info（要开 Touch ID 时设公开的 `APPLE_TEAM_ID`）；签名机跑 `pnpm --dir apps/desktop release:sign --build-info <文件>`，核对 zip 的 SHA-256 与大小后签名、公证、出 DMG 与热更 ZIP，不跑 forge、pnpm install 或任何 Agent 运行时代码。分机只让密钥离开打包机，不证明包的内容，打包机仍按发版环境管理。Windows 继续用 `CINDY_WIN_SIGN_CMD`，Linux 包不签名。
 - 不要用 `--no-sandbox` 绕过 Linux Electron SUID sandbox；Mobile 编译需 Rust >= 1.88。
+
+## 小内存 Mac 的 TypeScript 7 检查
+
+在 16 GiB 及以下的 Mac 上，本地一次性 `--noEmit` 检查（含根目录 `node_modules/.bin/tsc`）共用类型检查队列。请先按锁文件安装依赖。不要直接启动平台包里的原生二进制文件，这会绕过队列和内存保护。
+
+默认将物理内存的一半作为单次检查预算。每隔约 2.5 秒读取本次编译器的 macOS `top` MEM，达到预算或连续两次无法读取时停止该检查并返回失败。采样有延迟，峰值可能超过预算。遇到限制时请缩小检查范围或改在 CI 执行。`CINDY_TYPECHECK_FOOTPRINT_MB` 可按 MiB 指定预算，设为 0 可关闭此保护。CI、监听模式和其他平台沿用原流程。
