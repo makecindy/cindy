@@ -150,6 +150,7 @@ export interface OrcaPeerCollabHub {
         errorCode: string;
         message: string;
         record?: OrcaTeamMessageRecord;
+        effectiveMessage?: OrcaTeamMessageRecord;
         existingMessage?: OrcaTeamMessageRecord;
       }
   >;
@@ -667,19 +668,45 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
     }
     const reservedMsg = reserved.message!;
     const effectiveMsg = reserved.effectiveMessage ?? reservedMsg;
-    if (reserved.deduplicated) {
-      if (effectiveMsg.deliveryStatus === 'rejected' || effectiveMsg.deliveryStatus === 'uncertain') {
-        return {
-          ok: false as const,
-          deduplicated: true,
-          errorCode:
-            effectiveMsg.errorCode
-            ?? (effectiveMsg.deliveryStatus === 'uncertain' ? 'DELIVERY_UNKNOWN' : 'DELIVERY_REJECTED'),
-          message: effectiveMsg.errorMessage ?? 'Original peer delivery did not succeed',
-          record: effectiveMsg,
-          existingMessage: reservedMsg,
-        };
+    const terminalNonSuccessResult = (
+      effective: OrcaTeamMessageRecord,
+      deduplicated: boolean,
+    ) => {
+      if (
+        effective.deliveryStatus !== 'rejected'
+        && effective.deliveryStatus !== 'uncertain'
+        && effective.deliveryStatus !== 'voided_disconnected'
+        && effective.deliveryStatus !== 'cancelled'
+      ) {
+        return null;
       }
+      const fallbackCode =
+        effective.deliveryStatus === 'uncertain'
+          ? 'DELIVERY_UNKNOWN'
+          : effective.deliveryStatus === 'voided_disconnected'
+            ? 'LINK_DISCONNECTED'
+            : effective.deliveryStatus === 'cancelled'
+              ? 'CANCELLED'
+              : 'DELIVERY_REJECTED';
+      const fallbackMessage =
+        effective.deliveryStatus === 'voided_disconnected'
+          ? 'Original peer message was voided after disconnect'
+          : effective.deliveryStatus === 'cancelled'
+            ? 'Original peer message was cancelled'
+            : 'Original peer delivery did not succeed';
+      return {
+        ok: false as const,
+        deduplicated,
+        errorCode: effective.errorCode ?? fallbackCode,
+        message: effective.errorMessage ?? fallbackMessage,
+        record: effective,
+        effectiveMessage: effective,
+        existingMessage: reservedMsg,
+      };
+    };
+    if (reserved.deduplicated) {
+      const nonSuccess = terminalNonSuccessResult(effectiveMsg, true);
+      if (nonSuccess) return nonSuccess;
       return {
         ok: true as const,
         deduplicated: true,
@@ -746,7 +773,7 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
         if (nextStatus !== 'accepted') throw err;
         finalMsg = { ...reservedMsg, deliveryStatus: 'accepted', updatedAt: confirmedAt };
       }
-      if (nextStatus === 'queued') {
+      if (nextStatus === 'queued' && finalMsg.deliveryStatus === 'queued') {
         const staleVoided = await deps.store.voidIfLinkStale({
           messageId: reservedMsg.id,
           now: now(),
@@ -759,15 +786,21 @@ export function createOrcaPeerCollabHub(deps: OrcaPeerCollabHubDeps): OrcaPeerCo
             errorCode: staleVoided.errorCode ?? 'LINK_DISCONNECTED',
             message: staleVoided.errorMessage ?? 'Peer link was disconnected',
             record: staleVoided,
+            effectiveMessage: staleVoided,
+            existingMessage: reservedMsg,
           };
         }
       }
+      const nonSuccessFinal = terminalNonSuccessResult(finalMsg, false);
+      if (nonSuccessFinal) return nonSuccessFinal;
       if (nextStatus === 'uncertain') {
         return {
           ok: false as const,
           errorCode: 'DELIVERY_UNKNOWN',
           message: 'Peer steer outcome unknown',
           record: finalMsg,
+          effectiveMessage: finalMsg,
+          existingMessage: reservedMsg,
         };
       }
       return {

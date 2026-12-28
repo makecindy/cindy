@@ -2190,7 +2190,7 @@ export class AgentInputCoordinator {
     const addIfPlain = (item: AgentInputQueuedMessage | null | undefined): void => {
       if (!item || !isOrcaPeerDeliveryItem(item)) return;
       if (isUncertainPeerSteerItem(item)) return;
-      if (this.orcaBatchDispatch.has(item)) return;
+      if (this.orcaBatchDispatch.get(item) === 'unconfirmed' || this.restoredUnconfirmedBatch.has(item)) return;
       if (this.acceptedHistoryReplays.has(item)) return;
       if (inFlight.has(item.clientId) || state.steeringQueueClientIds.includes(item.clientId)) return;
       this.collectPeerItemClientIds(item, ids);
@@ -8779,10 +8779,19 @@ export class AgentInputCoordinator {
     state.activeTurn = null;
     this.clearCredentialSwitchWait(state);
     this.persistedBatchFollowers.delete(items[0]!);
-    this.requeueBatchMembers(sessionId, state, active, items.filter(item => item !== revoked));
+    const siblings = items.filter(item => item !== revoked);
+    this.requeueBatchMembers(sessionId, state, active, siblings);
     this.notifyRejectedUserTurn(sessionId, revoked);
     if (this.mayHoldStoredRow(active, revoked)) this.notifyUndispatchedUserTurn(sessionId, revoked, 'cancelled');
     this.discardQueuedMessage(sessionId, revoked);
+    if (isOrcaPeerDeliveryItem(revoked)) {
+      void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, revoked)).catch(() => undefined);
+    }
+    for (const sibling of siblings) {
+      if (isOrcaPeerDeliveryItem(sibling)) {
+        void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, sibling)).catch(() => undefined);
+      }
+    }
     state.error = null;
     state.recovery = null;
     this.emit(sessionId);
@@ -9392,6 +9401,24 @@ export class AgentInputCoordinator {
       }
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
+      for (const item of items) {
+        if (!isOrcaPeerDeliveryItem(item) || !this.deps.validatePeerDequeue) continue;
+        let verdict: { action: 'allow'; updatedText?: string } | { action: 'discard'; reason: string } | { action: 'defer'; reason: string };
+        try {
+          verdict = await this.deps.validatePeerDequeue(sessionId, item, 'turn');
+        } catch {
+          verdict = { action: 'defer', reason: 'STORAGE_UNAVAILABLE' };
+        }
+        if (!this.isActiveTurnCurrent(sessionId, active)) return;
+        if (verdict.action === 'defer') {
+          throw new Error(`Peer dequeue verification unavailable: ${verdict.reason}`);
+        }
+        if (verdict.action === 'discard') {
+          if (this.requeueAfterRevokedMember(sessionId, state, active, item)) return;
+          this.discardRevokedAppInput(sessionId, active, item);
+          return;
+        }
+      }
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
       const appMessageGuard = queuedAppMessageGuard(head);
       const taskActionGuards = items.map(item => ({ item, guard: taskActionInputGuard(sessionId, item) }));
@@ -9933,8 +9960,12 @@ export class AgentInputCoordinator {
         if (!stopRequested) {
           this.notifyUndispatchedInputFailure(sessionId, head, latest, 'queue-head');
         }
-        if (!deliveryUncertain && isOrcaPeerDeliveryItem(head)) {
-          void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, head)).catch(() => undefined);
+        if (!deliveryUncertain) {
+          for (const member of items) {
+            if (isOrcaPeerDeliveryItem(member)) {
+              void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, member)).catch(() => undefined);
+            }
+          }
         }
         return;
       }
@@ -10038,6 +10069,9 @@ export class AgentInputCoordinator {
       this.notifyUndispatchedUserTurn(sessionId, item, 'failed');
     } else {
       this.discardQueuedMessage(sessionId, item);
+      if (isOrcaPeerDeliveryItem(item)) {
+        void Promise.resolve(this.deps.onPeerDeliveryNotHandedOff?.(sessionId, item)).catch(() => undefined);
+      }
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'mcp-app-grant-revoked');

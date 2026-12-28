@@ -2133,3 +2133,415 @@ test('3.04-N & 3.09-N review #3b: Host protects in-flight direct/turn/steer hand
   assert.equal(senderArchRow.message?.deliveryStatus, 'voided_disconnected');
   assert.equal((await hPrep.store.listPendingVoidNotices({ teamId: 'team-h3b-prep' })).filter((r) => r.id === mQueuedForSenderArch.message.id).length, 1);
 });
+
+test('3.04-N & 3.09-N review #3c: real Host assertQueuedExecution rejection, first-send uncertain receipt, and voided/cancelled retry non-success', async () => {
+  const prevFlag = process.env.CINDY_ORCA_PEER_COLLAB;
+  process.env.CINDY_ORCA_PEER_COLLAB = '1';
+  const openRealHostEnv = async (envOpts = {}) => {
+    const profileDir = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-orca-pr3-3c-'));
+    cleanupPaths.push(profileDir);
+    const ownerId = `orca-pr3-3c-${randomUUID().slice(0, 8)}`;
+    configureAppDataDir(path.join(profileDir, 'app-data'));
+    configureHostOwner({ userDataDir: profileDir, ownerId });
+    const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
+    let opened;
+    try {
+      const layout = hostRuntimeLayout();
+      opened = await openOwnerDatabase({
+        userDataDir: profileDir,
+        ownerId,
+        isPackaged: false,
+        drizzleDir: layout.drizzleDir,
+        sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath,
+      });
+    } finally {
+      if (sharedProfile !== undefined) process.env.XDT_OFFICIAL_SHARED_PROFILE = sharedProfile;
+    }
+    const dbClient = createDbClientForHandle({
+      db: opened.db,
+      drizzle: opened.drizzle,
+      dispose: async () => opened.db.close(),
+    });
+    cleanupDbs.push(dbClient);
+    setCurrentDbClient(dbClient, ownerId);
+
+    const maker = createFakeMaker();
+    const hub = { publish: () => {} };
+    const persist = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
+    const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+    const pendingSwitches = new Map();
+    const provider = {
+      id: 'prov-3c',
+      name: 'Fixture',
+      engine: 'claude-code',
+      configured: true,
+      models: [{ id: 'claude-sonnet-4-6', name: 'Sonnet' }],
+    };
+    const readSession = async (id) => {
+      const row = opened.db.prepare(`SELECT * FROM sessions WHERE id = ?`).get(id);
+      if (!row) return null;
+      return {
+        id: row.id,
+        title: row.title,
+        status: row.status,
+        agentKind: 'claude-code',
+        model: row.model ?? 'claude-sonnet-4-6',
+        effort: row.effort ?? 'medium',
+        workingDir: row.working_dir ?? '/tmp/orca-pr3-host',
+        providerId: row.provider_id ?? 'prov-3c',
+        permissionMode: row.permission_mode ?? 'default',
+        planModeEnabled: false,
+        orcaRole: row.orca_role ?? null,
+        workspaceKind: row.workspace_kind ?? 'project',
+      };
+    };
+    const deliveredBySession = new Map();
+    maker.onSent((sid) => {
+      const s = maker.getSession(sid);
+      const last = s?.sent.at(-1);
+      if (last !== undefined) {
+        const list = deliveredBySession.get(sid) ?? [];
+        list.push(String(last));
+        deliveredBySession.set(sid, list);
+      }
+    });
+    let orcaRef = null;
+    const input = createInputQueue({
+      maintenance,
+      getMaker: () => maker,
+      getOwner: getCurrentDbClientSnapshot,
+      getOrca: () => orcaRef,
+      readSession,
+      persistMessage: persist,
+      readAuthorizationHistory: async () => [],
+      statDirectory: async () => ({ isDirectory: () => true }),
+      hub,
+      persistQueueSnapshot: async (sid, items, stopped, paused) => {
+        if (envOpts.onBeforeSaveSnapshot) await envOpts.onBeforeSaveSnapshot(sid, items);
+        await saveAgentInputQueueSnapshot(sid, items, stopped, paused);
+      },
+      loadQueueSnapshot: loadAgentInputQueueSnapshotState,
+      getPersistedClientIds: getPersistedInputClientIds,
+      readPersistedInputReceipts: readPersistedInputReceiptStates,
+      loadClearBoundary: async () => null,
+      assertProviderExecutionSupported() {},
+      admitLocalRoute: async () => {},
+    });
+    cleanupQueues.push(input);
+
+    const orca = createHostOrca({
+      captureNewWork: maintenance.captureAdmission,
+      profileDir,
+      ownerDir: profileDir,
+      current: () => getActiveAppSession().dataOwnerId === ownerId,
+      getMaker: () => maker,
+      input,
+      selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches },
+      modelGroups: {},
+      readProviderViews: async () => [provider],
+      assertProviderExecutionSupported() {},
+      readClaudeApiKey: () => null,
+      admitPluginEngine: () => { throw new Error('no plugin engine'); },
+      selfDeviceId: () => 'host-3c',
+      remoteInvoke: async () => { throw new Error('no remote'); },
+      listDevices: () => [],
+      hasConfirmationChannel: () => false,
+      t: (k) => k,
+      publish: hub.publish,
+    });
+    orcaRef = envOpts.wrapOrca ? envOpts.wrapOrca(orca) : orca;
+    await orca.initialize();
+    bindOrcaTeamStoreOutput({ broadcastSessionPatch: () => {}, compactSessionToolResults: async () => {} });
+    return { opened, maker, input, orca, deliveredBySession };
+  };
+
+  try {
+    for (const mode of ['control', 'disconnect', 'reconnect']) {
+      let gateId = null;
+      let reach = false;
+      let checked = false;
+      let rejectedCode = null;
+      let unlock = null;
+      const blocked = new Promise((r) => {
+        unlock = r;
+      });
+      const env = await openRealHostEnv({
+        wrapOrca: (orca) => ({
+          ...orca,
+          async assertQueuedExecution(...args) {
+            if (!gateId || args[2]?.clientId !== gateId) return orca.assertQueuedExecution(...args);
+            reach = true;
+            await blocked;
+            try {
+              return await orca.assertQueuedExecution(...args);
+            } catch (err) {
+              rejectedCode = err?.code ?? null;
+              throw err;
+            } finally {
+              checked = true;
+            }
+          },
+        }),
+      });
+      seedTeam(env.opened.db, 'team-3c-guard', 'lead-3c-guard', [
+        { workerId: 'w3-a', sessionId: 's3-a', label: 'Alice' },
+        { workerId: 'w3-b', sessionId: 's3-b', label: 'Bob' },
+      ]);
+      await env.orca.peerCollabHub.setTeamLinks({
+        teamId: 'team-3c-guard',
+        actor: 'lead',
+        changes: [{ memberASessionId: 's3-a', memberBSessionId: 's3-b', action: 'connect' }],
+      });
+      const firstDirect = await env.orca.peerCollabHub.sendPeerMessage({
+        senderSessionId: 's3-a',
+        recipientSessionId: 's3-b',
+        requestId: `3c-first-${mode}`,
+        body: 'WARMUP_BUSY_DIRECT',
+      });
+      assert.equal(firstDirect.ok, true);
+      await settleUntil(() => (env.deliveredBySession.get('s3-b')?.length ?? 0) === 1, 'warmup direct delivered');
+      const queuedRes = await env.orca.peerCollabHub.sendPeerMessage({
+        senderSessionId: 's3-a',
+        recipientSessionId: 's3-b',
+        requestId: `3c-target-${mode}`,
+        body: `REAL_GUARD_TARGET_${mode.toUpperCase()}`,
+      });
+      assert.equal(queuedRes.ok, true);
+      assert.equal(queuedRes.dispatchMode, 'queued');
+      await awaitAgentInputQueueSnapshotPersistence('s3-b');
+
+      const id = queuedRes.message.id;
+      gateId = id;
+      const c = env.input.orcaCoordinator();
+      const liveB = env.maker.getSession('s3-b');
+      const readRow = () =>
+        env.opened.db
+          .prepare(`SELECT delivery_status AS status, error_code AS code, void_notified_at FROM orca_team_messages WHERE id = ?`)
+          .get(id);
+      try {
+        liveB.emit({ type: 'done' });
+        await settleUntil(() => reach, `host real guard ${mode} reached`);
+        assert.equal(c.getInFlightPeerDeliveryClientIds('s3-b').includes(id), true);
+        if (mode !== 'control') {
+          const disc = await env.orca.peerCollabHub.setTeamLinks({
+            teamId: 'team-3c-guard',
+            actor: 'user',
+            changes: [{ memberASessionId: 's3-a', memberBSessionId: 's3-b', action: 'disconnect' }],
+          });
+          assert.equal(disc.ok, true);
+        }
+        if (mode === 'reconnect') {
+          const reconn = await env.orca.peerCollabHub.setTeamLinks({
+            teamId: 'team-3c-guard',
+            actor: 'user',
+            changes: [{ memberASessionId: 's3-a', memberBSessionId: 's3-b', action: 'connect' }],
+          });
+          assert.equal(reconn.ok, true);
+        }
+      } finally {
+        unlock?.();
+      }
+      await settleUntil(
+        () =>
+          checked
+          && (mode === 'control'
+            ? readRow().status === 'accepted'
+            : readRow().status === 'voided_disconnected' && !c.getInFlightPeerDeliveryClientIds('s3-b').includes(id)),
+        `host real guard ${mode} settled`,
+      );
+      await c.awaitLatestSnapshotPersistence('s3-b');
+      await awaitAgentInputQueueSnapshotPersistence('s3-b');
+      const receivedTarget = (env.deliveredBySession.get('s3-b') ?? []).filter((t) =>
+        t.includes(`REAL_GUARD_TARGET_${mode.toUpperCase()}`),
+      ).length;
+      const row = readRow();
+      const pendingVoidCount = env.opened.db
+        .prepare(`SELECT COUNT(*) AS n FROM orca_team_messages WHERE id = ? AND delivery_status = 'voided_disconnected' AND void_notified_at IS NULL`)
+        .get(id).n;
+      const retried = await env.orca.peerCollabHub.sendPeerMessage({
+        senderSessionId: 's3-a',
+        recipientSessionId: 's3-b',
+        requestId: `3c-target-${mode}`,
+        body: `REAL_GUARD_TARGET_${mode.toUpperCase()}`,
+      });
+      if (mode === 'control') {
+        assert.equal(receivedTarget, 1);
+        assert.equal(row.status, 'accepted');
+        assert.equal(pendingVoidCount, 0);
+        assert.equal(retried.ok, true);
+      } else {
+        assert.equal(rejectedCode, 'PERMISSION_DENIED');
+        assert.equal(receivedTarget, 0);
+        assert.equal(c.hasPendingQueueItem('s3-b', id), false);
+        assert.equal(c.getInFlightPeerDeliveryClientIds('s3-b').includes(id), false);
+        assert.equal(row.status, 'voided_disconnected');
+        assert.equal(row.code, 'LINK_DISCONNECTED');
+        assert.equal(pendingVoidCount, 1);
+        assert.equal(retried.ok, false);
+        assert.equal(retried.deduplicated, true);
+        assert.equal(retried.errorCode, 'LINK_DISCONNECTED');
+        assert.equal(retried.effectiveMessage?.deliveryStatus, 'voided_disconnected');
+      }
+    }
+
+    let batchGateId = null;
+    let batchReach = false;
+    let batchUnlock = null;
+    const batchBlocked = new Promise((r) => {
+      batchUnlock = r;
+    });
+    const batchEnv = await openRealHostEnv({
+      wrapOrca: (orca) => ({
+        ...orca,
+        async assertQueuedExecution(...args) {
+          if (!batchGateId || args[2]?.clientId !== batchGateId) return orca.assertQueuedExecution(...args);
+          batchReach = true;
+          await batchBlocked;
+          return orca.assertQueuedExecution(...args);
+        },
+      }),
+    });
+    seedTeam(batchEnv.opened.db, 'team-3c-hbatch', 'lead-3c-hbatch', [
+      { workerId: 'wb-a', sessionId: 'sb-a', label: 'Alice' },
+      { workerId: 'wb-b', sessionId: 'sb-b', label: 'Bob' },
+    ]);
+    await batchEnv.orca.peerCollabHub.setTeamLinks({
+      teamId: 'team-3c-hbatch',
+      actor: 'lead',
+      changes: [{ memberASessionId: 'sb-a', memberBSessionId: 'sb-b', action: 'connect' }],
+    });
+    await batchEnv.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sb-a',
+      recipientSessionId: 'sb-b',
+      requestId: '3c-hb-warm',
+      body: 'HBATCH_WARMUP',
+    });
+    await settleUntil(() => (batchEnv.deliveredBySession.get('sb-b')?.length ?? 0) === 1, 'hbatch warmup delivered');
+    const hb1 = await batchEnv.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sb-a',
+      recipientSessionId: 'sb-b',
+      requestId: '3c-hb-1',
+      body: 'HBATCH_ONE',
+    });
+    const hb2 = await batchEnv.orca.peerCollabHub.sendPeerMessage({
+      senderSessionId: 'sb-a',
+      recipientSessionId: 'sb-b',
+      requestId: '3c-hb-2',
+      body: 'HBATCH_TWO',
+    });
+    await awaitAgentInputQueueSnapshotPersistence('sb-b');
+    batchGateId = hb1.message.id;
+    try {
+      batchEnv.maker.getSession('sb-b').emit({ type: 'done' });
+      await settleUntil(() => batchReach, 'hbatch reached real assertQueuedExecution');
+      await batchEnv.orca.peerCollabHub.setTeamLinks({
+        teamId: 'team-3c-hbatch',
+        actor: 'user',
+        changes: [{ memberASessionId: 'sb-a', memberBSessionId: 'sb-b', action: 'disconnect' }],
+      });
+    } finally {
+      batchUnlock?.();
+    }
+    await settleUntil(
+      () => {
+        const rows = batchEnv.opened.db
+          .prepare(`SELECT delivery_status FROM orca_team_messages WHERE id IN (?, ?)`)
+          .all(hb1.message.id, hb2.message.id);
+        return rows.length === 2 && rows.every((r) => r.delivery_status === 'voided_disconnected');
+      },
+      'hbatch both members settled voided_disconnected',
+    );
+    assert.equal(
+      (batchEnv.deliveredBySession.get('sb-b') ?? []).filter((t) => t.includes('HBATCH_ONE') || t.includes('HBATCH_TWO')).length,
+      0,
+    );
+  } finally {
+    if (prevFlag === undefined) delete process.env.CINDY_ORCA_PEER_COLLAB;
+    else process.env.CINDY_ORCA_PEER_COLLAB = prevFlag;
+  }
+
+  let hostFirstUncertainFlipped = false;
+  let hUncRef = null;
+  const hUnc = await openHostHubEnv({
+    onWrapTx: async (txArgs) => {
+      if (txArgs.action === 'finalizeDelivery' && txArgs.nextStatus === 'queued' && !hostFirstUncertainFlipped && hUncRef) {
+        hostFirstUncertainFlipped = true;
+        hUncRef.rawDb
+          .prepare(
+            `UPDATE orca_team_messages
+             SET delivery_status = 'uncertain', error_code = 'DELIVERY_UNKNOWN',
+                 error_message = 'Host delivery state unknown during concurrent disconnect', updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(Date.now(), txArgs.id);
+      }
+    },
+  });
+  hUncRef = hUnc;
+  seedTeam(hUnc.rawDb, 'team-h3c-unc', 'lead-h3c-unc', [
+    { workerId: 'wh-a', sessionId: 'sh-a', label: 'Alice' },
+    { workerId: 'wh-b', sessionId: 'sh-b', label: 'Bob' },
+  ]);
+  await hUnc.hub.setTeamLinks({
+    teamId: 'team-h3c-unc',
+    actor: 'user',
+    changes: [{ memberASessionId: 'sh-a', memberBSessionId: 'sh-b', action: 'connect' }],
+  });
+  await hUnc.setBusy('sh-b', true);
+  const firstUncHost = await hUnc.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3c-first-uncertain',
+    body: 'HOST_FIRST_UNCERTAIN',
+  });
+  assert.equal(firstUncHost.ok, false);
+  assert.equal(firstUncHost.deduplicated, false);
+  assert.equal(firstUncHost.errorCode, 'DELIVERY_UNKNOWN');
+  assert.equal(firstUncHost.effectiveMessage?.deliveryStatus, 'uncertain');
+  const retryUncHost = await hUnc.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3c-first-uncertain',
+    body: 'HOST_FIRST_UNCERTAIN',
+  });
+  assert.equal(retryUncHost.ok, false);
+  assert.equal(retryUncHost.deduplicated, true);
+  assert.equal(retryUncHost.errorCode, 'DELIVERY_UNKNOWN');
+  assert.equal(retryUncHost.effectiveMessage?.id, firstUncHost.effectiveMessage?.id);
+
+  const hc1 = await hUnc.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3c-can-1',
+    body: 'HOST_CANCEL_1',
+  });
+  const hc2 = await hUnc.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3c-can-2',
+    body: 'HOST_CANCEL_2',
+  });
+  await hUnc.hub.mergePeerQueuedMessages({
+    callerSessionId: 'sh-a',
+    targetSessionId: 'sh-b',
+    messageIds: [hc1.message.id, hc2.message.id],
+    mergedBody: 'HOST_CANCEL_COMBINED',
+  });
+  await hUnc.hub.cancelPeerQueuedMessage({
+    callerSessionId: 'sh-a',
+    targetSessionId: 'sh-b',
+    messageId: hc1.message.id,
+  });
+  const retryCancelledHost = await hUnc.hub.sendPeerMessage({
+    senderSessionId: 'sh-a',
+    recipientSessionId: 'sh-b',
+    requestId: 'h3c-can-2',
+    body: 'HOST_CANCEL_2',
+  });
+  assert.equal(retryCancelledHost.ok, false);
+  assert.equal(retryCancelledHost.deduplicated, true);
+  assert.equal(retryCancelledHost.errorCode, 'CANCELLED');
+  assert.equal(retryCancelledHost.effectiveMessage?.id, hc1.message.id);
+  assert.equal(retryCancelledHost.effectiveMessage?.deliveryStatus, 'cancelled');
+});
