@@ -240,7 +240,7 @@ describe('Claude and Codex subagent crash recovery', () => {
       : { status: 'stopped', ended_at: 1000 });
   });
 
-  function codexEvent(status: 'running' | 'failed', observedAt: number, summary?: string) {
+  function codexEvent(status: 'running' | 'completed' | 'failed' | 'stopped', observedAt: number, summary?: string) {
     return persistSubagentTaskUpdate('session-1', {
       provider: 'codex', taskId: 'child', status, ...(summary ? { summary } : {}),
       subagentObservation: { kind: status === 'running' ? 'progress' : 'terminal', logicalSubagentId: 'child' },
@@ -256,6 +256,51 @@ describe('Claude and Codex subagent crash recovery', () => {
     await codexEvent('running', 1800, 'halfway');
     createSubagentStartupReconciler(2000)(rawDb, () => true);
   }
+
+  function codexSpawnResult(status: 'completed' | 'failed', observedAt: number) {
+    return persistSubagentTaskUpdate('session-1', {
+      provider: 'codex', taskId: 'child', parentToolUseId: 'child', status,
+      subagentObservation: {
+        kind: 'spawn', logicalSubagentId: 'child', parentToolUseId: 'child', providerRunIds: ['child-thread'],
+      },
+    }, 'codex', observedAt);
+  }
+
+  it.each(['completed', 'failed'] as const)('resumes after a %s spawn result just before first progress', async status => {
+    await seedStoppedOnRestart();
+
+    await codexSpawnResult(status, 3000);
+    expect(row()).toEqual({ status: 'stopped', ended_at: 1800 });
+    const before = fullRow();
+    await expect(codexEvent('running', 2999)).resolves.toBeNull();
+    expect(fullRow()).toEqual(before);
+    await codexEvent('running', 3000);
+    expect(row()).toEqual({ status: 'running', ended_at: null });
+
+    await codexEvent('completed', 3100, 'child finished');
+    expect(fullRow()).toMatchObject({ status: 'completed', summary: 'child finished', ended_at: 3100 });
+  });
+
+  it.each(['completed', 'failed', 'stopped'] as const)('records a child terminal %s without intermediate progress', async status => {
+    await seedStoppedOnRestart();
+    await codexSpawnResult('completed', 3000);
+
+    await codexEvent(status, 3000, 'child result');
+    expect(fullRow()).toMatchObject({ status, summary: 'child result', ended_at: 3000 });
+    if (status !== 'completed') {
+      await codexEvent('running', 3100);
+      expect(row()).toEqual({ status, ended_at: 3000 });
+    }
+  });
+
+  it('leaves a manually stopped child stopped after the same Codex sequence', async () => {
+    await seed();
+    await codexEvent('stopped', 1800);
+    await codexSpawnResult('completed', 3000);
+    await codexEvent('running', 3000);
+    await codexEvent('completed', 3100);
+    expect(row()).toEqual({ status: 'stopped', ended_at: 1800 });
+  });
 
   it.each([1500, 1800])('ignores a failure from %s arriving after the restart stop', async stale => {
     await seedStoppedOnRestart();

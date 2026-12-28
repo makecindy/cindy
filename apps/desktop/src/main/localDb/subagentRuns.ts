@@ -558,7 +558,8 @@ export async function persistSubagentTaskUpdate(
   const stoppedByRestart = update.provider === 'codex'
     && existing?.status === 'stopped' && stoppedOnRestart(existing.capabilities);
   if (update.provider === 'codex' && existing && existing.updatedAt <= Date.now()
-    && (stoppedByRestart ? updatedAt <= existing.updatedAt : updatedAt < existing.updatedAt)) return null;
+    && (updatedAt < existing.updatedAt
+      || (stoppedByRestart && updatedAt <= (existing.endedAt ?? existing.updatedAt)))) return null;
   const readVersion = existing && update.provider === 'codex'
     ? [eq(subagentRuns.updatedAt, existing.updatedAt), eq(subagentRuns.status, existing.status)]
     : [];
@@ -587,6 +588,7 @@ export async function persistSubagentTaskUpdate(
   const existingProviderRunIds = existing ? parseStringArray(existing.providerRunIds) : [];
   const isPiDurable = update.provider === 'pi' && update.taskType === 'pi_subagent';
   const resumedAfterRestart = stoppedByRestart && update.status === 'running';
+  const terminalAfterRestart = stoppedByRestart && observation.kind === 'terminal';
   const resumed = resumedAfterRestart || Boolean(update.provider === 'acp' && observation.kind === 'spawn' && update.status === 'running' && existing && terminal(existing.status)) || Boolean(
     isPiDurable
     && existing
@@ -600,7 +602,7 @@ export async function persistSubagentTaskUpdate(
     update.status,
     update.provider,
     resumed,
-    isPiDurableAuthority(update),
+    isPiDurableAuthority(update) || terminalAfterRestart,
   );
   const aliases = mergeUnique(
     existing ? parseStringArray(existing.aliases) : [],
@@ -631,6 +633,7 @@ export async function persistSubagentTaskUpdate(
     boundedText(observation.parentToolUseId, TEXT_LIMITS.id) ??
     existing?.parentToolUseId ??
     null;
+  const previousEndedAt = terminalAfterRestart ? null : existing?.endedAt;
   const values = {
     parentToolUseId,
     aliases: JSON.stringify(aliases),
@@ -657,7 +660,10 @@ export async function persistSubagentTaskUpdate(
     costUsd: isPiDurable
       ? boundedCost(update.usage?.costUsd) ?? (resumed ? null : existing?.costUsd ?? null)
       : existing?.costUsd ?? null,
-    capabilities: JSON.stringify(capabilitiesForUpdate(update, data, providerRunIds, existing)),
+    capabilities: JSON.stringify({
+      ...capabilitiesForUpdate(update, data, providerRunIds, existing),
+      ...(stoppedByRestart && status === 'stopped' && !terminalAfterRestart ? { stoppedOnRestart: true } : {}),
+    }),
     activity: JSON.stringify(activity),
     ...(isPiDurable
       ? returnedResultValues(data, terminal(status), existing, resumed)
@@ -665,7 +671,7 @@ export async function persistSubagentTaskUpdate(
     startedAt,
     updatedAt: Math.max(existing?.updatedAt ?? 0, updatedAt),
     endedAt: terminal(status)
-      ? (resumed ? updatedAt : existing?.endedAt ?? Math.max(existing?.updatedAt ?? 0, updatedAt))
+      ? (resumed ? updatedAt : previousEndedAt ?? Math.max(existing?.updatedAt ?? 0, updatedAt))
       : null,
   };
 
