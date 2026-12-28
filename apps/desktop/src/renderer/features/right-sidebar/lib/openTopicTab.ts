@@ -14,7 +14,7 @@ import {
   isTabPoppedOut,
 } from '@/lib/sidebarTabWindowState';
 import { isSidebarTabWindow } from '@/lib/sidebarTabWindow';
-import { getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
+import { ensureRsbWindowStateLoaded, getRsbWindowUiState } from '@/lib/rightSidebarWindowState';
 import { addHostedTabId, isTabHostedHere, removeHostedTabId } from './tabHosting';
 import { beginDmThreadOpen } from './dmThreadOpenIntent';
 import { requestRightSidebarVisibility } from './sidebarCommands';
@@ -289,6 +289,15 @@ export async function toggleGroupThreadListTab(
   await openGroupThreadListTab({ groupId });
 }
 
+interface PendingPluginSelection {
+  sessionId: string;
+  pluginId: string;
+  isCurrent: () => boolean;
+  pending: number;
+}
+
+let pendingPluginSelection: PendingPluginSelection | null = null;
+
 export async function openDmThreadTab(opts: {
   botId: string;
   focusMessageId?: string;
@@ -317,16 +326,40 @@ export async function openDmThreadTab(opts: {
 
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.deviceId);
 
+  const previous = pendingPluginSelection;
+  if (previous && (previous.sessionId !== sessionId || !previous.isCurrent())) pendingPluginSelection = null;
   const isCurrent = beginDmThreadOpen(sessionId, opts.threadSessionId);
-  let clearedGlobalTabId: string | null = null;
+  if (pendingPluginSelection) pendingPluginSelection.isCurrent = isCurrent;
   const reveal = () => {
-    clearedGlobalTabId = getActiveGlobalTabId();
     setActiveGlobalTabId(null);
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
   };
-  const restoreGlobalTab = () => {
-    if (!clearedGlobalTabId || !isCurrent() || getActiveGlobalTabId() !== null || isTabPoppedOut(clearedGlobalTabId)) return;
-    setActiveGlobalTabId(clearedGlobalTabId);
+  let selection: PendingPluginSelection | null = null;
+  let rolledBack = false;
+  const revealOptimistically = () => {
+    const pluginId = getActiveGlobalTabId();
+    if (pluginId) pendingPluginSelection = { sessionId, pluginId, isCurrent, pending: 0 };
+    selection = pendingPluginSelection;
+    if (selection) selection.pending += 1;
+    reveal();
+  };
+  const markRollback = () => { rolledBack = true; };
+  const trackActivation = async <T>(activation: Promise<T>): Promise<T> => {
+    const origin = selection;
+    if (!origin) return activation;
+    try {
+      const result = await activation;
+      if (pendingPluginSelection === origin) pendingPluginSelection = null;
+      return result;
+    } finally {
+      origin.pending -= 1;
+      if (!origin.pending && pendingPluginSelection === origin) {
+        pendingPluginSelection = null;
+        if (rolledBack && origin.isCurrent() && getActiveGlobalTabId() === null && !isTabPoppedOut(origin.pluginId)) {
+          setActiveGlobalTabId(origin.pluginId);
+        }
+      }
+    }
   };
 
   await ensureSidebarTabWindowsStateReady();
@@ -342,7 +375,7 @@ export async function openDmThreadTab(opts: {
     return poppedTabId;
   }
 
-  await ensureHydrated(sessionId);
+  await Promise.all([ensureHydrated(sessionId), ensureRsbWindowStateLoaded()]);
   if (!isCurrent()) return null;
   const detached = getRsbWindowUiState().detached;
   const revealAfterActivation = (tabId: string) => {
@@ -394,9 +427,12 @@ export async function openDmThreadTab(opts: {
       }
       return existing.id;
     }
-    const activated = setActiveTab(sessionId, existing.id, undefined, restoreGlobalTab);
-    if (!detached) reveal();
-    await Promise.all([saved, activated]);
+    const activated = setActiveTab(sessionId, existing.id, undefined, markRollback);
+    if (!detached) {
+      if (existing.id === bucket.activeTabId && pendingPluginSelection) reveal();
+      else revealOptimistically();
+    }
+    await Promise.all([saved, trackActivation(activated)]);
     revealAfterActivation(existing.id);
     return existing.id;
   }
@@ -412,10 +448,10 @@ export async function openDmThreadTab(opts: {
     return tab.id;
   }
 
-  const tab = await addTab(sessionId, 'dm-thread', initialState, detached ? undefined : {
-    onOptimisticAdd: reveal,
-    onActivationRollback: restoreGlobalTab,
-  });
+  const tab = await trackActivation(addTab(sessionId, 'dm-thread', initialState, detached ? undefined : {
+    onOptimisticAdd: revealOptimistically,
+    onActivationRollback: markRollback,
+  }));
   revealAfterActivation(tab.id);
   return tab.id;
 }

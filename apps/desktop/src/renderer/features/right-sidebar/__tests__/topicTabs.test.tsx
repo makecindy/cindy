@@ -79,12 +79,17 @@ const mocks = vi.hoisted(() => ({
   visibilityRequests: [] as Array<{ visibility: string; sessionId?: string }>,
   inSidebarWindow: false,
   detached: false,
+  windowReady: null as Promise<void> | null,
   inSidebarTabWindow: false,
   sharedReplies: new Map<string, ReadonlyMap<string, { messageId: string; bySelf: boolean }> | undefined>(),
 }));
 
 vi.mock('@/lib/rightSidebarWindowState', () => ({
-  getRsbWindowUiState: () => ({ loaded: true, detached: mocks.detached, open: false }),
+  getRsbWindowUiState: () => ({ loaded: !mocks.windowReady, detached: mocks.detached, open: false }),
+  ensureRsbWindowStateLoaded: async () => {
+    await mocks.windowReady;
+    return { loaded: true, detached: mocks.detached, open: false };
+  },
 }));
 
 vi.mock('@/lib/sidebarWindow', () => ({
@@ -158,6 +163,7 @@ beforeEach(() => {
   mocks.visibilityRequests = [];
   mocks.inSidebarWindow = false;
   mocks.detached = false;
+  mocks.windowReady = null;
   mocks.inSidebarTabWindow = false;
   mocks.sharedReplies.clear();
   offVisibility = onRequestRightSidebarVisibility((visibility, opts) => {
@@ -473,6 +479,68 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       return gate.resolve;
     };
     const writeStarted = () => waitFor(() => expect(tabsApi().upsert).toHaveBeenCalled());
+
+    it.each(['attached', 'detached', 'left'])('waits for cold sidebar readiness before revealing a topic: %s', async (host) => {
+      setActiveSidebarSessionId('chat');
+      const ready = Promise.withResolvers<void>();
+      mocks.windowReady = ready.promise;
+      const opening = openDmThreadTab(topicA);
+      await waitFor(() => expect(tabsApi().list).toHaveBeenCalled());
+      const early = [...mocks.visibilityRequests];
+      if (host === 'left') setActiveSidebarSessionId('other-chat');
+      mocks.detached = host === 'detached';
+      mocks.windowReady = null;
+      ready.resolve();
+      const id = await opening;
+      expect(early).toEqual([]);
+      expect(mocks.visibilityRequests).toEqual(host === 'left' ? [] : [{ visibility: 'open', sessionId: 'chat' }]);
+      expect(getBucket('chat').activeTabId).toBe(host === 'left' ? null : id);
+    });
+
+    it.each(['first', 'second', 'manual', 'success'])('handles overlapping topic writes over a plugin: %s', async (order) => {
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      const first = Promise.withResolvers<never>();
+      const second = Promise.withResolvers<never>();
+      const upsert = vi.mocked(tabsApi().upsert);
+      upsert.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+      const a = openDmThreadTab(topicA);
+      await writeStarted();
+      const b = openDmThreadTab(topicB);
+      await waitFor(() => expect(upsert).toHaveBeenCalledTimes(2));
+      const picked = order === 'manual' ? addGlobalPluginTab('other')!.id : null;
+      if (picked) setActiveGlobalTabId(picked);
+      if (order === 'second') {
+        second.reject(new Error('B failed'));
+        await expect(b).rejects.toThrow('B failed');
+        expect(getActiveGlobalTabId()).toBeNull();
+      }
+      first.reject(new Error('A failed'));
+      await expect(a).rejects.toThrow('A failed');
+      if (order === 'success') {
+        second.resolve({ ok: true } as never);
+        expect(await b).toBe(getBucket('chat').activeTabId);
+      } else if (order !== 'second') {
+        second.reject(new Error('B failed'));
+        await expect(b).rejects.toThrow('B failed');
+      }
+      expect(getActiveGlobalTabId()).toBe(order === 'success' ? null : picked ?? plugin.id);
+    });
+
+    it.each(['same', 'next'])('keeps the plugin if the %s topic is requested just before an insert fails', async (target) => {
+      const plugin = addGlobalPluginTab('demo')!;
+      setActiveGlobalTabId(plugin.id);
+      const first = Promise.withResolvers<never>();
+      vi.mocked(tabsApi().upsert).mockImplementationOnce(() => first.promise).mockRejectedValueOnce(new Error('next failed'));
+      const opening = openDmThreadTab(topicB);
+      await writeStarted();
+      const retry = openDmThreadTab(target === 'same' ? topicB : topicA);
+      if (target === 'same') await retry;
+      first.reject(new Error('insert failed'));
+      await expect(opening).rejects.toThrow('insert failed');
+      if (target === 'next') await expect(retry).rejects.toThrow('next failed');
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+    });
 
     it('keeps the previous tab when replacing a remote route with a local one fails', async () => {
       const remote = { ...topicA, deviceId: 'home', threadSessionId: 'remote-thread' };
