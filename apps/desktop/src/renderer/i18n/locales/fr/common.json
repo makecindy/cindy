@@ -22169,6 +22169,8 @@
       "mailRemoveAttachment": "Retirer {{name}}",
       "mailUpdated": "Brouillon mis à jour (lecture seule)",
       "mailLegacy": "Historique du brouillon (lecture seule)",
+      "mailBodyTooLong": "Le message dépasse la limite de longueur. Raccourcissez-le avant de l’envoyer.",
+      "mailBodyInvalidCharacter": "Le message contient des caractères de contrôle non pris en charge. Supprimez-les avant de l’envoyer.",
       "taskAutoArchived": "« {{title}} » archivée",
       "taskAutoArchivedUndo": "Annuler",
       "taskAutoArchivePending": "Archivage automatique en quittant cette tâche",

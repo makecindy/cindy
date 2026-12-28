@@ -1820,3 +1820,139 @@ it('rebinds iframe audio after a retained GhostToolCard returns from a non-retai
   expect(created).toHaveLength(2);
   expect(created[1].play).toHaveBeenCalledTimes(1);
 });
+
+it('shows an error, blocks sending stale body on oversized or NUL mail edits, and recovers when shortened', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+  const key = '30000000-0000-0000-0000-000000000138';
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key,
+    from: 'sender@example.test', fields: [
+      ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: name === 'to' ? 'to@example.test' : '' })),
+      { name: 'body', label: 'body', value: 'Original body', kind: 'hidden' },
+      { name: 'bodyHtml', kind: 'mail-html', label: 'Body', value: '<p>Original body</p>' },
+    ],
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', deleteLabel: 'Delete draft', fromLabel: 'From',
+  };
+  render(<GhostToolCard callId="mail-limit-card" sessionId="mail-limit-session" ghostId="xd-sites"
+    toolName="mail" toolInput={{}} height={80} running={false} html={renderMailCard(mail)} />);
+  const cardFrame = screen.getByTitle('chat.ghostCall.cardAria') as HTMLIFrameElement;
+  cardFrame.contentDocument!.open(); cardFrame.contentDocument!.write(cardFrame.srcdoc); cardFrame.contentDocument!.close();
+  fireEvent.load(cardFrame);
+  const bodyFrame = screen.getByTitle('chat.ghostCall.mailPreview') as HTMLIFrameElement;
+  bodyFrame.contentDocument!.open(); bodyFrame.contentDocument!.write(bodyFrame.srcdoc); bodyFrame.contentDocument!.close();
+  fireEvent.load(bodyFrame);
+
+  const sendButton = cardFrame.contentDocument!.querySelector<HTMLButtonElement>(`[data-ghost-action="mail:send:${key}"]`)!;
+  const deleteButton = cardFrame.contentDocument!.querySelector<HTMLButtonElement>(`[data-ghost-action="mail:delete:${key}"]`)!;
+  const run = bodyFrame.contentDocument!.querySelector<HTMLElement>('[data-cindy-mail-run]')!;
+
+  const atLimit = 'a'.repeat(16000);
+  run.textContent = atLimit;
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sendButton.disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][3]).toMatchObject({ body: atLimit });
+
+  dispatch.mockClear();
+  run.textContent = 'a'.repeat(16001);
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.getByRole('alert').textContent).toBe('chat.ghostCall.mailBodyTooLong');
+  expect(sendButton.disabled).toBe(true);
+  expect(sendButton.getAttribute('aria-disabled')).toBe('true');
+  expect(deleteButton.disabled).toBe(false);
+  sendButton.disabled = false;
+  sendButton.removeAttribute('aria-disabled');
+  await act(async () => { sendButton.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  run.textContent = 'Shortened body';
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sendButton.disabled).toBe(false);
+  expect(sendButton.getAttribute('aria-disabled')).toBeNull();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][3]).toMatchObject({ body: 'Shortened body' });
+
+  dispatch.mockClear();
+  run.textContent = 'bad\0char';
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.getByRole('alert').textContent).toBe('chat.ghostCall.mailBodyInvalidCharacter');
+  expect(sendButton.disabled).toBe(true);
+  expect(sendButton.getAttribute('aria-disabled')).toBe('true');
+  sendButton.disabled = false;
+  sendButton.removeAttribute('aria-disabled');
+  await act(async () => { sendButton.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  run.textContent = 'Clean body';
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sendButton.disabled).toBe(false);
+  expect(sendButton.getAttribute('aria-disabled')).toBeNull();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][3]).toMatchObject({ body: 'Clean body' });
+
+  dispatch.mockClear();
+  await act(async () => { fireEvent.click(sendButton); });
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(dispatch.mock.calls[0][1]).toBe(`mail:send:${key}`);
+  expect(dispatch.mock.calls[0][3]).toMatchObject({ body: 'Clean body' });
+});
+
+it('blocks sending when serialized mail HTML exceeds 64,000 characters even if plain text is short', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const dispatch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal('electronAPI', { ghosts: { dispatchCardAction: dispatch, ...hostReports } });
+  const key = '30000000-0000-0000-0000-000000000139';
+  const basePrefix = '<html><head><style>';
+  const baseMiddle = '</style></head><body><p>';
+  const baseSuffix = '</p></body></html>';
+  const styleText = 'p{color:#111}'.repeat(4800);
+  const initialHtml = `${basePrefix}${styleText}${baseMiddle}Hi${baseSuffix}`;
+  const mail: MailCardData = {
+    accountId: 'account', draftId: 'draft', key,
+    from: 'sender@example.test', fields: [
+      ...['to', 'cc', 'bcc', 'subject'].map(name => ({ name, label: name, value: '' })),
+      { name: 'body', label: 'body', value: 'Hi', kind: 'hidden' },
+      { name: 'bodyHtml', kind: 'mail-html', label: 'Body', value: initialHtml },
+    ],
+    attachments: [], state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From',
+  };
+  render(<MailCardEditor callId="mail-html-limit" sessionId="mail-html-limit-session" height={80} html={renderMailCard(mail)} />);
+  const cardFrame = screen.getByTitle('mailReader.title') as HTMLIFrameElement;
+  cardFrame.contentDocument!.open(); cardFrame.contentDocument!.write(cardFrame.srcdoc); cardFrame.contentDocument!.close();
+  fireEvent.load(cardFrame);
+  const bodyFrame = screen.getByTitle('chat.ghostCall.mailPreview') as HTMLIFrameElement;
+  bodyFrame.contentDocument!.open(); bodyFrame.contentDocument!.write(bodyFrame.srcdoc); bodyFrame.contentDocument!.close();
+  fireEvent.load(bodyFrame);
+
+  const sendButton = cardFrame.contentDocument!.querySelector<HTMLButtonElement>(`[data-ghost-action="mail:send:${key}"]`)!;
+  const run = bodyFrame.contentDocument!.querySelector<HTMLElement>('[data-cindy-mail-run]')!;
+  const overhead = initialHtml.length - 'Hi'.length;
+  const exactHtmlLimitText = 'b'.repeat(64000 - overhead);
+  expect(exactHtmlLimitText.length).toBeLessThan(16000);
+
+  run.textContent = exactHtmlLimitText;
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sendButton.disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect((dispatch.mock.calls[0][3] as Record<string, string>).bodyHtml.length).toBe(64000);
+
+  dispatch.mockClear();
+  run.textContent = exactHtmlLimitText + 'x';
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.getByRole('alert').textContent).toBe('chat.ghostCall.mailBodyTooLong');
+  expect(sendButton.disabled).toBe(true);
+  await act(async () => { fireEvent.click(sendButton); });
+  expect(dispatch).not.toHaveBeenCalled();
+
+  run.textContent = exactHtmlLimitText;
+  await act(async () => { fireEvent.input(run); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(sendButton.disabled).toBe(false);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+});

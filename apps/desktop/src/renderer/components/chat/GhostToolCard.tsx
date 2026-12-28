@@ -294,6 +294,41 @@ function GhostCardCanvas({
   const incoming = Object.fromEntries((formFields ?? []).map(field => [field.name, field.value]));
   const formState = useRef({ key: formKey, values: incoming, base: incoming, busy: false });
   const [formBusy, setFormBusy] = useState(false);
+  const [formInvalid, setFormInvalid] = useState(false);
+  const formInvalidRef = useRef(false);
+  const applyFormInvalidVisual = useCallback((doc: Document | null | undefined, invalid: boolean) => {
+    if (!doc?.body) return;
+    for (const el of doc.querySelectorAll<HTMLElement>('[data-ghost-submit="true"]')) {
+      const button = el as HTMLButtonElement;
+      if (invalid) {
+        if (!button.disabled || el.dataset.xdtFormInvalidDisabled === '1') {
+          el.dataset.xdtFormInvalidDisabled = '1';
+          if ('disabled' in el) button.disabled = true;
+          el.setAttribute('aria-disabled', 'true');
+          el.style.opacity = '0.5';
+          el.style.cursor = 'not-allowed';
+        }
+      } else if (el.dataset.xdtFormInvalidDisabled === '1') {
+        delete el.dataset.xdtFormInvalidDisabled;
+        if ('disabled' in el) button.disabled = false;
+        if (!busyRef.current) {
+          el.removeAttribute('aria-disabled');
+          el.style.opacity = '';
+          el.style.cursor = 'pointer';
+        }
+      }
+    }
+  }, []);
+  const handleFormValidationChange = useCallback((invalid: boolean) => {
+    formInvalidRef.current = invalid;
+    setFormInvalid(invalid);
+    if (!busyRef.current) applyFormInvalidVisual(iframeRef.current?.contentDocument, invalid);
+  }, [applyFormInvalidVisual]);
+  useEffect(() => {
+    formInvalidRef.current = false;
+    setFormInvalid(false);
+    if (!busyRef.current) applyFormInvalidVisual(iframeRef.current?.contentDocument, false);
+  }, [formKey, applyFormInvalidVisual]);
   const formDelivery = useRef(Promise.resolve(true));
   const formDeliveryOwner = useRef(getDataOwnerGeneration());
   const mountedRef = useRef(true);
@@ -780,7 +815,7 @@ function GhostCardCanvas({
       if (allowExternalLinks && ghostCardSessionLinkId(el.dataset.ghostSessionLink ?? '')) return;
       const actionId = el.dataset.ghostAction ?? '';
       if (!actionId) return;
-      if (!(el as HTMLButtonElement).disabled) el.style.cursor = 'pointer';
+      if (!(el as HTMLButtonElement).disabled && !(formInvalidRef.current && el.dataset.ghostSubmit === 'true')) el.style.cursor = 'pointer';
       if (el.dataset.xdtActionBridged === '1') return;
       el.dataset.xdtActionBridged = '1';
       el.addEventListener('click', (e) => {
@@ -790,7 +825,7 @@ function GhostCardCanvas({
         const activeCallId = callIdRef.current;
         const activeHtml = htmlRef.current;
         if (el.dataset.ghostSubmit === 'true') {
-          if (!readGhostCardForm(activeHtml) || formState.current.busy) return;
+          if (!readGhostCardForm(activeHtml) || formState.current.busy || formInvalidRef.current) return;
           formState.current.busy = true;
           setFormBusy(true);
           const mailSubmit = !!readMailCard(activeHtml);
@@ -990,8 +1025,10 @@ function GhostCardCanvas({
     if (current) {
       applyGhostCardBusyVisual(doc, current);
       appliedBusyActionRef.current = current.actionId;
+    } else if (formInvalidRef.current) {
+      applyFormInvalidVisual(doc, true);
     }
-  }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge]);
+  }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge, applyFormInvalidVisual]);
   useLayoutEffect(() => {
     syncCardDocument(false);
   }, [syncCardDocument]);
@@ -1007,6 +1044,11 @@ function GhostCardCanvas({
       measureHeight();
     }
   }, [busyKey, syncCardDocument, measureHeight]);
+  useLayoutEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body || busyRef.current) return;
+    applyFormInvalidVisual(doc, formInvalid);
+  }, [formInvalid, busyKey, applyFormInvalidVisual]);
 
   useEffect(() => {
     attachClickBridge();
@@ -1072,11 +1114,13 @@ function GhostCardCanvas({
     <div ref={anchorRef} className={formFields && !mailPanel ? 'relative rounded-xl border border-border bg-[var(--surface-elevated)]' : 'relative'}>
       {formFields ? <GhostCardForm key={formKey} fields={formFields} disabled={formBusy || busy !== null || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '')}
         expanded={mailPanel}
+        onValidationChange={handleFormValidationChange}
         onEnlarge={mail && sessionId && !mailPanel ? () => { void openMailCard(sessionId, callId).catch(() => toast.error(t('chat.ghostCall.formSyncFailed'))); } : undefined}
         readOnly={['sent', 'deleted'].includes(readMailCard(html)?.state ?? '')}
         images={readMailCard(html)?.images}
         mediaUrl={remoteMailImage ?? undefined}
         onAttach={readMailCard(html) && (!remote || remote.mailUpload) ? inline => {
+          if (formInvalidRef.current) return;
           const mail = readMailCard(html)!;
           const remoteSource = remoteRef.current;
           if (remoteSource && inline) return;
