@@ -351,6 +351,27 @@ describe('local-themes IPC broadcasts to detached windows', () => {
       'local-themes:changed',
       expect.objectContaining({ themes: [expect.objectContaining({ id: 'nordic-night-local' })] }),
     );
+    expect(await pending).toEqual(state.sidebarSend.mock.lastCall![1]);
+  });
+
+  it('returns a late scan error even after a newer successful scan', async () => {
+    const started = Promise.withResolvers<void>();
+    const result = Promise.withResolvers<Awaited<ReturnType<typeof themesLoader.loadLocalThemes>>>();
+    const scan = vi.spyOn(themesLoader, 'loadLocalThemes').mockImplementationOnce(() => {
+      started.resolve();
+      return result.promise;
+    });
+    try {
+      const list = state.handlers.get('local-themes:list')!;
+      const pending = list(event);
+      await started.promise;
+      expect(await list(event)).toMatchObject({ success: true });
+      result.resolve({ success: false, error: 'scan failed', themes: [], diagnostics: [] });
+      expect(await pending).toMatchObject({ success: false, error: 'scan failed' });
+      expect(state.sidebarSend).toHaveBeenCalledTimes(1);
+    } finally {
+      scan.mockRestore();
+    }
   });
 
   it('refreshes a sidebar that opened on a temporary edit before the file was restored', async () => {

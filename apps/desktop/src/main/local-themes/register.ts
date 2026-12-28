@@ -15,7 +15,7 @@ import { refreshAppearanceTheme } from '../appearance-settings-ipc';
 
 const log = createLogger('local-themes/register');
 let scanSeq = 0;
-let lastBroadcastScanSeq = 0;
+let lastBroadcast: { seq: number; payload: LocalThemesResult } | undefined;
 
 async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThemesResult> {
   check?.();
@@ -24,9 +24,10 @@ async function loadAndBroadcastLocalThemes(check?: () => void): Promise<LocalThe
   check?.();
   const seq = ++scanSeq;
   const payload = await loadLocalThemes();
-  if (payload.success && seq > lastBroadcastScanSeq) {
+  if (payload.success) {
+    if (lastBroadcast && seq < lastBroadcast.seq) return lastBroadcast.payload;
     check?.();
-    lastBroadcastScanSeq = seq;
+    lastBroadcast = { seq, payload };
     for (const window of BrowserWindow.getAllWindows()) {
       if (!isTrustedCindyRendererWindow(window)) continue;
       check?.();
@@ -60,7 +61,7 @@ export function startOmarchyThemeSync(): void {
 
 export function registerLocalThemesIpc(): void {
   scanSeq = 0;
-  lastBroadcastScanSeq = 0;
+  lastBroadcast = undefined;
   startOmarchyThemeSync();
   ipcMain.on('local-themes:list-sync', (event) => {
     event.returnValue = loadLocalThemesSync();
