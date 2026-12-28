@@ -267,13 +267,28 @@ export function createDelegationFakeMaker(opts?: { inputPerTurn?: number; output
   };
 }
 
+export async function runCleanupSteps(
+  steps: ReadonlyArray<() => unknown | Promise<unknown>>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, `Test cleanup failed with ${errors.length} errors`);
+}
+
 export async function createDelegationLocalRelay(t: TestContext) {
   const sockets = new Map<string, WebSocket>();
   const guestRoute = new Map<string, { memberId: string }>();
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
-  t.after(() => new Promise<void>(resolve => {
+  t.after(() => new Promise<void>((resolve, reject) => {
     for (const s of wss.clients) s.terminate();
-    wss.close(() => resolve());
+    wss.close(error => (error ? reject(error) : resolve()));
   }));
   wss.on('connection', (socket, req) => {
     const id = req.headers.authorization?.replace(/^Bearer synthetic-/, '') ?? '';
@@ -343,7 +358,6 @@ export async function createDelegationLocalRelay(t: TestContext) {
   const wsUrl = `ws://127.0.0.1:${address.port}`;
 
   const clients: DeviceLinkClient[] = [];
-  t.after(() => { for (const c of clients) c.stop(); });
 
   function spawnClient(deviceId: string, sharePeer?: { shareId: string; memberId: string }) {
     if (sharePeer) guestRoute.set(`${deviceId}:${sharePeer.shareId}`, { memberId: sharePeer.memberId });
@@ -354,6 +368,7 @@ export async function createDelegationLocalRelay(t: TestContext) {
       createWebSocket: (url, headers) => new WebSocket(url, { headers }),
     });
     clients.push(client);
+    t.after(() => client.stop());
     client.start();
     return client;
   }
