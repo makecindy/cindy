@@ -6,6 +6,8 @@ import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind } from 
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { createGenericOAuthService, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
 import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host/model-source-snapshots.js';
+import type { ProviderListing } from '../../../../desktop/src/main/maker-ipc/providerMutationCore.js';
+import { isCompleteModelListing } from '../../../../desktop/src/shared/customProviderUpdate.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
 import { createProviderModelFetch, type ProviderModelsFetchSpec } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
@@ -52,10 +54,24 @@ function supportedApi(api: string | undefined) {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'This native SDK does not support the Host request transport');
 }
 
+const listingLifetimes = new WeakMap<object, Map<string, AbortController>>();
+
+function beginListing(id: string, agent: AgentKind) {
+  const db = getCurrentDbClientSnapshot();
+  if (!db) refused();
+  let listings = listingLifetimes.get(db);
+  if (!listings) listingLifetimes.set(db, listings = new Map());
+  const key = JSON.stringify([storedCustomProviderId(id), agent]);
+  listings.get(key)?.abort();
+  const controller = new AbortController();
+  listings.set(key, controller);
+  return controller.signal;
+}
+
 export function createProviderFetchSources(ports: Ports) {
   type Operation = { id?: string; controller: AbortController };
   const operations = new WeakMap<object, Map<string, Operation>>();
-  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void }>();
+  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void; listing: ProviderListing }>();
 
   function capture(caller: HostIpcHandlerContext) {
     const document = ports.document(caller);
@@ -156,6 +172,7 @@ export function createProviderFetchSources(ports: Ports) {
           catalogPresetId: route.catalogPresetId, wireProtocol: input.wireProtocol ?? route.wireProtocol,
           apiKey: input.apiKey ?? (saved?.auth.method === 'apiKey' ? ports.readKey(id!, input.agent) : null),
           headers, redirect: 'error' as const } : input;
+        const superseded = id ? beginListing(id, input.agent) : undefined;
         const result = saved && id && saved.auth.method === 'oauth'
           ? await request.models.fetchSavedOAuthProviderModels(saved, input.agent, storedCustomProviderId(id),
             () => { request.reply(); return true; }, request.outbound, headers)
@@ -173,7 +190,8 @@ export function createProviderFetchSources(ports: Ports) {
         for (const [key, ticket] of receipts) {
           if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);
         }
-        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify });
+        const listing = { complete: isCompleteModelListing(result), ids: new Set(result.models?.map(model => model.id)), superseded };
+        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify, listing });
         if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
         return { ...result, listingReceipt: receipt };
       } finally { request.finish(); }
@@ -181,10 +199,11 @@ export function createProviderFetchSources(ports: Ports) {
     consumeListingReceipt(caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) {
       const doc = capture(caller);
       const ticket = receipts.get(receipt);
-      if (!ticket || ticket.consumed || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
+      if (!ticket || ticket.consumed || ticket.listing.superseded?.aborted
+        || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
       ticket.verify();
       ticket.consumed = true;
-      return () => { ticket.consumed = false; };
+      return { listing: ticket.listing, restore: () => { ticket.consumed = false; } };
     },
     async testConnection(caller: HostIpcHandlerContext, input: ProviderConnectionTestRequest) {
       if (input.kind === 'cancel') {

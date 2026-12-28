@@ -1,4 +1,4 @@
-import { AppServerResponseError } from './app-server/client.js';
+import { AppServerClient, AppServerResponseError } from './app-server/client.js';
 import { MODEL_REQUEST_SOURCE, MODEL_SUBAGENT_USAGE } from '../shared/tool-lifecycle.js';
 import { createHash } from 'node:crypto';
 import { execFileSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -14423,7 +14423,8 @@ describe('CodexAgent MCP thread context hooks', () => {
         if (method === 'thread/read') return { thread: { id: nativeId, modelProvider: savedProvider } };
         if (method === Method.TurnInterrupt) return {};
         return undefined;
-      }, { codexProxyActive: true, cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
+      }, { codexProxyActive: true, remoteCompactionProviderId: 'cindy_openai',
+        cindyRemoteCompactionProviderId: 'cindy_codex', localCompactionProviderId: 'cindy_summary',
         ...(reviewMode ? { userAgent: 'mock-codex/0.156.0' } : {}) });
       return { agent, host };
     }
@@ -14496,6 +14497,122 @@ describe('CodexAgent MCP thread context hooks', () => {
       additionalDetails: body + trailer,
       codexErrorInfo: 'other' as const,
     });
+    it.each([
+      'connect ECONNREFUSED 127.0.0.1:50626', 'Request timed out', 'upstream unreachable',
+      'unexpected status 502 Bad Gateway', 'HTTP 403 Forbidden', 'unknown failure', 'fork unavailable',
+      new AppServerResponseError(Method.ThreadFork, { code: -32001, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Server overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'currently overloaded' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'at capacity' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'overloaded_error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 500 Internal Server Error' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'broken pipe' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'Cannot fork thread', data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Cannot fork thread',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      ...[-32600, -32601, -32602, -32603].map(code =>
+        new AppServerResponseError(Method.ThreadFork, { code, message: 'Cannot fork thread' })),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: `no rollout found for thread id ${nativeId}`,
+        data: { status: 502 } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'no rollout found for thread id 0199ae4e-d6b0-7755-a755-66754cd7a848' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600,
+        message: 'failed to load configuration: Model provider `other` not found' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found',
+        data: { error: { code: 'rate_limit_exceeded' } } }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32601, message: 'Method not found: connection refused' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: '401 Unauthorized' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'HTTP 403 Forbidden' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'unexpected status 502 Bad Gateway' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32603, message: 'Request timed out' }),
+      new AppServerResponseError(Method.ThreadFork, { code: -32600, message: 'failed to load configuration',
+        data: { reason: 'cloudRequirements', action: 'relogin' } }),
+    ])('preserves the actual fork error after a compact proxy rejection: %s', async failure => {
+      const { host, handle, events } = await start();
+      try {
+        const error = typeof failure === 'string' ? new Error(failure) : failure;
+        const original = host.request.getMockImplementation()!;
+        host.request.mockImplementation(async (method, params) => {
+          if (method === Method.ThreadFork) throw error;
+          return original(method, params);
+        });
+        compact(host);
+        fail(host, 'turn-1', { message: compactPrefix
+          + 'request body too large: >258724529 bytes exceeds proxy limit of 44040192 bytes' + trailer, codexErrorInfo: 'other' });
+        const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+        await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+        expect(terminal()[0].data).toMatchObject({ message: `Codex automatic recovery failed: ${String(error)}` });
+        expect(handle.isTurnRunning?.()).toBe(false);
+        expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(1);
+      } finally { await handle.close(); }
+    });
+    it.each([
+      { code: -32601, message: 'Method not found' },
+      { code: -32600, message: `no rollout found for thread id ${nativeId}` },
+      { code: -32600, message: `session ${nativeId} is archived. Run \`codex unarchive ${nativeId}\` to unarchive it first.` },
+      { code: -32600, message: 'failed to load configuration: Model provider `cindy_summary` not found' },
+      'mismatch', 'start', 'rpc-start', 'response', 'completion',
+    ] as const)(
+      'keeps the local proxy limit when OpenAI summary recovery fails at %s', async stage => {
+        const { agent, host } = setup();
+        const handle = await agent.startSession({ sessionId: 'audio-task', providerId: 'openai',
+          model: 'gpt-6.3-astra', workingDir: '/repo' });
+        const events: AgentEvent[] = [];
+        void (async () => { for await (const event of handle.events()) events.push(event); })();
+        try {
+          await handle.send({ type: 'user', content: 'Adjust vocals and verify the mix.' });
+          expect(host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1])
+            .toMatchObject({ modelProvider: 'cindy_openai' });
+          const original = host.request.getMockImplementation()!;
+          const detail = (bytes: number) => `request body too large: >${bytes} bytes exceeds proxy limit of 44040192 bytes`;
+          host.request.mockImplementation(async (method, params) => {
+            if (method === Method.ThreadFork) {
+              if (typeof stage === 'object') {
+                const transport = new MockCodexTransport();
+                transport.setMockResponse(method, { error: stage });
+                const client = new AppServerClient({ createTransport: () => transport, logger: createNoopLogger() });
+                client.start();
+                try { return await client.request(method, params); }
+                finally { await client.close(); }
+              }
+              if (stage === 'mismatch') return { thread: { id: 'wrong-provider' }, modelProvider: 'cindy_openai' };
+            }
+            if (method === Method.TurnStart && (stage === 'start' || stage === 'rpc-start')) {
+              const message = 'unexpected status 413 Payload Too Large: ' + detail(397063340) + trailer;
+              throw stage === 'start' ? new Error(message) : new AppServerResponseError(method, { code: -32600, message });
+            }
+            return original(method, params);
+          });
+          host.getThreadHandlers()!.itemStarted!({ threadId: nativeId, turnId: 'turn-1',
+            item: { id: 'analysis', type: 'commandExecution', command: 'analyze vocals.wav', cwd: '/repo' } });
+          compact(host);
+          fail(host, 'turn-1', { message: compactPrefix + detail(346732205) + trailer, codexErrorInfo: 'other' });
+          const threadId = 'fork-thread-id';
+          const forkFailed = typeof stage === 'object' || stage === 'mismatch';
+          if (!forkFailed) {
+            await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)[1]?.[1])
+              .toMatchObject({ threadId, input: [] }));
+          }
+          if (stage === 'response' || stage === 'completion') {
+            await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+            const error = statusError(JSON.stringify({ error: { type: 'proxy_error',
+              reason: 'attachment_recovery_unavailable', message: detail(397063340) } }));
+            if (stage === 'completion') {
+              host.getThreadHandlers()!.turnCompleted!({ threadId, turn: { id: 'turn-2', status: 'failed', error } });
+            } else fail(host, 'turn-2', error, threadId);
+          }
+          const terminal = () => events.filter(e => e.type === 'error' && e.data.isTerminal);
+          await waitForExpectation(() => expect(terminal()).toHaveLength(1));
+          expect(terminal()[0].data).toMatchObject({
+            message: compactPrefix + detail(forkFailed ? 346732205 : 397063340),
+          });
+          expect(handle.isTurnRunning?.()).toBe(false);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadFork)).toHaveLength(1);
+          expect(host.request.mock.calls.filter(([m]) => m === Method.TurnStart)).toHaveLength(forkFailed ? 1 : 2);
+        } finally { await handle.close(); }
+      },
+    );
     it.each([
       { completedOnly: false, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
       { completedOnly: true, error: splitBudgetError, observed: '>33554432', limit: '33554432' },
