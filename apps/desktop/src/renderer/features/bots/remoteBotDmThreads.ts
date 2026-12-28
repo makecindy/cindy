@@ -39,6 +39,9 @@ export type RemoteBotDmThreadResolveResult =
   | { ok: true; session: Session }
   | { ok: false; kind: 'unavailable' | 'rootUnavailable' | 'failed' };
 
+const isDisplayableTime = (value: unknown): value is number =>
+  typeof value === 'number' && !Number.isNaN(new Date(value).getTime());
+
 export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadProfile | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const row = raw as Record<string, unknown>;
@@ -58,7 +61,7 @@ export function parseRemoteBotDmThreadProfile(raw: unknown): RemoteBotDmThreadPr
         ...(root && typeof root.rootSessionId === 'string' && typeof root.rootClientId === 'string'
           ? { threadRoot: { rootSessionId: root.rootSessionId, rootClientId: root.rootClientId } } : {}),
         ...(typeof session.lastMessagePreview === 'string' ? { lastMessagePreview: session.lastMessagePreview } : {}),
-        ...(Number.isSafeInteger(session.lastMessageAt) ? { lastMessageAt: session.lastMessageAt as number } : {}),
+        ...(isDisplayableTime(session.lastMessageAt) ? { lastMessageAt: session.lastMessageAt } : {}),
       });
     }
   }
@@ -132,7 +135,8 @@ async function readRemoteBotDmTopicIndex(
       if (!value && errorCode !== 'NOT_FOUND') throw new Error('Remote topic details are unavailable');
       const topic = topics.get(sessionId);
       if (topic && value?.status === 'active') {
-        rows.push({ sessionId, ...topic, title: value.title, updatedAt: Date.parse(value.updatedAt) });
+        const updatedAt = Date.parse(value.updatedAt);
+        rows.push({ sessionId, ...topic, title: value.title, updatedAt: isDisplayableTime(updatedAt) ? updatedAt : -Infinity });
       }
     }
   }
@@ -203,6 +207,8 @@ export function useRemoteBotDmTopicIndex(
           request('topics');
           return;
         }
+      } else if (push.channel === 'local-db:messages:deleted') {
+        if (sessionId === rootSessionId) { request('topics'); return; }
       } else if (push.channel !== 'local-db:sessions:patched' || !payload.patch
         || !('title' in payload.patch || 'status' in payload.patch)) return;
       if (listedIds.current?.has(sessionId)) request('all');

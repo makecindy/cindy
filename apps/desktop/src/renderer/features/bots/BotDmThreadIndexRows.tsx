@@ -19,6 +19,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, openingSe
   const ordered = [...topics].sort((a, b) =>
     Number((b.unreadCount ?? 0) > 0) - Number((a.unreadCount ?? 0) > 0) || topicTime(b) - topicTime(a));
   return ordered.map((topic) => {
+    const time = topicTime(topic);
     const unread = topic.unreadCount ?? 0;
     return (
       <button key={topic.sessionId} type="button" data-topic-session={topic.sessionId} onClick={() => onOpen(topic)}
@@ -36,7 +37,7 @@ export function BotDmThreadIndexRows<T extends IndexedTopic>({ topics, openingSe
             </span>
           ) : null}
           <span className="shrink-0 whitespace-nowrap text-11 tabular-nums text-[var(--text-tertiary)]">
-            <MessageRelativeTimeText createdAt={new Date(topicTime(topic)).toISOString()} />
+            <MessageRelativeTimeText createdAt={time === -Infinity ? undefined : new Date(time).toISOString()} />
           </span>
         </span>
         {topic.lastMessagePreview ? (

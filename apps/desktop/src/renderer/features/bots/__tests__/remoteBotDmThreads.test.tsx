@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { formatRelative } from '@/hooks/useRelativeTime';
 import type { BotChatIdentity } from '../BotSessionContentHeader';
 import { SESSION_READ_BATCH_LIMIT } from '../../../../shared/sessionRead';
 
@@ -569,6 +570,112 @@ describe('remote companion topic list', () => {
     await openList();
     await screen.findByText('Older topic');
     expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
+  });
+
+  const activity = (lastMessagePreview: string, day: string) =>
+    ({ lastMessagePreview, lastMessageAt: Date.parse(`2026-12-${day}T00:00:00Z`) });
+  const topicRows = () => [...document.querySelectorAll('[data-topic-session]')].map(row => ({
+    id: row.getAttribute('data-topic-session'),
+    time: row.querySelector(':scope > span:first-child > span:last-child')?.textContent,
+    preview: row.querySelector(':scope > span:nth-child(2)')?.textContent,
+  }));
+  const shownTime = (iso: string) => formatRelative(Date.parse(iso), Date.now(), h.t);
+
+  it('orders by the last message rather than the session update time and follows a reply that only changes the companion profile', async () => {
+    setTopics(projection('older', 'user-root', activity('Older reply', '04')), projection('newer', 'assistant-root', activity('Newer reply', '03')));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    expect(topicRows()).toEqual([
+      { id: 'older', time: shownTime('2026-12-04T00:00:00Z'), preview: 'Older reply' },
+      { id: 'newer', time: shownTime('2026-12-03T00:00:00Z'), preview: 'Newer reply' },
+    ]);
+    await withClock(async (settle) => {
+      setTopics(projection('older', 'user-root', activity('Older reply', '04')), projection('newer', 'assistant-root', activity('Latest reply', '05')));
+      await push('local-db:messages:created', { sessionId: 'newer', message: { clientId: 'reply' } });
+      await settle();
+      expect(topicRows()).toEqual([
+        { id: 'newer', time: shownTime('2026-12-05T00:00:00Z'), preview: 'Latest reply' },
+        { id: 'older', time: shownTime('2026-12-04T00:00:00Z'), preview: 'Older reply' },
+      ]);
+    });
+  });
+
+  it('returns to the previous sentence, time and place when the last turn of a topic is withdrawn', async () => {
+    setTopics(projection('older', 'user-root', activity('Withdrawn reply', '05')), projection('newer', 'assistant-root', activity('Newer reply', '04')));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Withdrawn reply');
+    await withClock(async (settle) => {
+      const before = reads();
+      setTopics(projection('older', 'user-root', activity('Earlier reply', '03')), projection('newer', 'assistant-root', activity('Newer reply', '04')));
+      await push('local-db:messages:deleted', { sessionId: 'unrelated', clientId: 'x', clientIds: ['x'] });
+      await push('local-db:messages:deleted', { sessionId: 'older', clientId: 'x', clientIds: ['x'] }, 'other');
+      await settle();
+      expect(reads()).toEqual(before);
+      await push('local-db:messages:deleted', { sessionId: 'older', clientId: 'ask', clientIds: ['ask', 'reply'] });
+      await settle();
+      expect(topicRows()).toEqual([
+        { id: 'newer', time: shownTime('2026-12-04T00:00:00Z'), preview: 'Newer reply' },
+        { id: 'older', time: shownTime('2026-12-03T00:00:00Z'), preview: 'Earlier reply' },
+      ]);
+      expect(reads()).toEqual([before[0]! + 1, before[1]! + 1]);
+    });
+  });
+
+  it('drops a topic whose root message is withdrawn from the main chat and only checks the names for other withdrawals', async () => {
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    await withClock(async (settle) => {
+      const before = reads();
+      await push('local-db:messages:deleted', { sessionId: 'canonical', clientId: 'other', clientIds: ['other'] });
+      await settle();
+      expect(reads()).toEqual([before[0]! + 1, before[1]]);
+      setTopics(projection('newer', 'assistant-root'));
+      await push('local-db:messages:deleted', { sessionId: 'canonical', clientId: 'user-root', clientIds: ['user-root'] });
+      await settle();
+      expect(topicTitles()).toEqual(['Newer topic']);
+    });
+  });
+
+  it('picks up a withdrawal that arrives while the topic is being read for the first time', async () => {
+    const slow = Promise.withResolvers<unknown[]>();
+    const details = readSessions;
+    readSessions = () => slow.promise;
+    setTopics(projection('older', 'user-root', activity('Withdrawn reply', '05')));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await waitFor(() => expect(invokeCalls('local-db:sessions:get-many')).toHaveLength(1));
+    readSessions = details;
+    setTopics(projection('older', 'user-root', activity('Earlier reply', '03')));
+    await push('local-db:messages:deleted', { sessionId: 'older', clientId: 'ask', clientIds: ['ask'] });
+    await act(async () => slow.resolve([sessions.older]));
+    expect(await screen.findByText('Earlier reply')).toBeTruthy();
+    expect(screen.queryByText('Withdrawn reply')).toBeNull();
+  });
+
+  it('uses the update time when the last message time is outside the calendar', async () => {
+    setTopics(projection('older', 'user-root', { lastMessageAt: 9_000_000_000_000_000 }), projection('newer', 'assistant-root'));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    expect(topicRows().map(({ id, time }) => [id, time])).toEqual([
+      ['newer', shownTime('2026-12-02T00:00:00Z')], ['older', shownTime('2026-12-01T00:00:00Z')],
+    ]);
+  });
+
+  it('keeps a topic without any usable time last and shows no time for it', async () => {
+    sessions.older = topicRow('older', { title: 'Older topic', updatedAt: 'not a date' });
+    sessions.dated = topicRow('dated', { title: 'Dated topic', updatedAt: 'not a date' });
+    setTopics(projection('older', 'user-root', { lastMessageAt: 9_000_000_000_000_000 }), projection('newer', 'assistant-root'),
+      projection('dated', 'dated-root', activity('Dated reply', '03')));
+    render(<RemoteBotSessionView />);
+    await openList();
+    await screen.findByText('Older topic');
+    expect(topicRows().map(({ id, time }) => [id, time])).toEqual([
+      ['dated', shownTime('2026-12-03T00:00:00Z')], ['newer', shownTime('2026-12-02T00:00:00Z')], ['older', ''],
+    ]);
   });
 
   it('opens the original topic in the native sidebar under its session title', async () => {
