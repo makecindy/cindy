@@ -1281,6 +1281,7 @@ export function installRemoteAgentHost(options: {
           }
           return { total: liveTotal + standbyPreparations, liveTotal, counts };
         };
+        let releaseLocation: (() => void) | null = null;
         let reservedRouteSlot = false;
         const releaseDirectRouteReservation = () => {
           if (!reservedRouteSlot) return;
@@ -1419,6 +1420,10 @@ export function installRemoteAgentHost(options: {
               .map((member) => member.key)
             : [];
         };
+        if (location) {
+          releaseLocation = await usage.reserveDirectTaskLocation(location);
+          if (!releaseLocation) return unavailable('history');
+        }
         const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
         const planSelected = async () => {
           if (location) {
@@ -1733,6 +1738,7 @@ export function installRemoteAgentHost(options: {
           }
           throw error;
         } finally {
+          releaseLocation?.();
           releaseDirectRouteReservation();
           releaseStandbyReservation();
           if (preparing) standbyPreparations--;

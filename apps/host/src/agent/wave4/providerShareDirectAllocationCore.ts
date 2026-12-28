@@ -277,6 +277,7 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
       const ctx = pin(controller, request.sessionId);
       const { auth, task, key, providerId, joinedAt, guard } = ctx;
       const model = () => ctx.model(request.model);
+      let releaseLocation: (() => void) | null = null;
       const run = async () => {
         model();
         expire();
@@ -289,6 +290,10 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
           if (preparing && (waiting.length >= limit('standby') ||
               [...reserved.values()].filter(row => row.standby).length >= limit('preparations'))) return null;
           reserved.set(key, { standby: preparing });
+          if (location) {
+            releaseLocation = await store.reserveDirectTaskLocation(location);
+            requireAccess(releaseLocation, 'history');
+          }
           return { location, last, full };
         });
         if (!start) return null;
@@ -460,7 +465,10 @@ export function createShareDirectAllocationCore(journal: DirectJournal, ports: D
       };
       const result = await queue.task(task, async () => {
         try { return await run(); }
-        finally { reserved.delete(key); }
+        finally {
+          releaseLocation?.();
+          reserved.delete(key);
+        }
       });
       auth.current();
       model();

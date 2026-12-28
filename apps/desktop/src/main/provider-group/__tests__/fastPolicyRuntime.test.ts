@@ -361,9 +361,9 @@ afterEach(() => vi.useRealTimers());
 const guestPeer = providerShareGuestPeer('share', 'member', 'laptop');
 const directTask = (sessionId: string) => hostSessionIdFor(guestPeer, sessionId);
 const usageFile = () => path.join(temporary, state.owner, 'usage.json');
-async function installDirectHost() {
+async function installDirectHost(now?: () => number) {
   state.direct = true;
-  state.usage = createProviderShareUsageStore(usageFile());
+  state.usage = createProviderShareUsageStore(usageFile(), { now });
   await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
   installRemoteAgentHost({ settleContextWindowBudget: () => null, userDataDir: path.join(temporary, state.owner),
     getMaker: () => { throw Error('Allocation must not start an agent on O'); } });
@@ -672,6 +672,25 @@ describe('durable direct task routing', () => {
       }
     },
   );
+
+  it('protects a released location when daily pruning runs during the capability check', async () => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    await state.hostDeps!.directGuestExecution!.release(guestPeer,
+      { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    const { RemoteAgentRunClient } = await import('../../remote-agent/controller/runClient.js');
+    const readCaps = RemoteAgentRunClient.caps;
+    vi.spyOn(RemoteAgentRunClient, 'caps').mockImplementationOnce(async (...args) => {
+      ledgerTime = Date.now();
+      await state.usage!.flush();
+      return readCaps(...args);
+    });
+    state.planDevice = 'two';
+    expect(await allocate('history')).toMatchObject({ deviceId: 'one' });
+    expect(await locate('history')).toEqual({ deviceId: 'one' });
+  });
 
   it('retains historical affinity on release but clears it on accepted fresh O fallback', async () => {
     await installDirectHost();

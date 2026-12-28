@@ -528,6 +528,8 @@ describe('provider share usage store', () => {
     const victim = { ...route, sessionId: 'task-9', committedAt: now - 400, executorDeviceId: 'old-pc' };
     const locations = Array.from({ length: 20_000 }, (_, index) => ({ ...route, sessionId: `task-${index}`, committedAt: now }));
     const switching = { ...route, sessionId: 'task-7', committedAt: now - 700 };
+    const resuming = { ...route, sessionId: 'task-8', committedAt: now - 800 };
+    locations[8] = resuming;
     locations[7] = switching;
     locations[3] = active;
     locations[6] = renewing;
@@ -536,6 +538,8 @@ describe('provider share usage store', () => {
       directTaskLocations: locations, directReceiptRoutes: [active, provisional], directCleanupTargets: [{ ...victim, cleanupEpoch: 7 }],
     }));
     const store = createProviderShareUsageStore(file, { now: () => now });
+    const release = await store.reserveDirectTaskLocation(resuming);
+    expect(release).toBeTypeOf('function');
     expect(await store.protectDirectTaskSwitch(switching, 'wrong-generation')).toBe(0);
     expect(await store.protectDirectTaskSwitch(switching, switching.generation)).toBeGreaterThan(now);
     const standby = { ...route, sessionId: 'standby', standbyOnly: true as const, standbyLimit: 1 };
@@ -577,6 +581,12 @@ describe('provider share usage store', () => {
     await later.registerDirectReceiptRoute(another);
     await later.commitDirectReceiptRoute(another);
     expect(later.findDirectTaskLocation(switching)).toBeNull();
+    expect(later.findDirectTaskLocation(resuming)?.committedAt).toBe(resuming.committedAt);
+    release!();
+    const afterRelease = { ...route, sessionId: 'after-release' };
+    await later.registerDirectReceiptRoute(afterRelease);
+    await later.commitDirectReceiptRoute(afterRelease);
+    expect(later.findDirectTaskLocation(resuming)).toBeNull();
     expect(compacted.directCleanupTargets).toContainEqual(expect.objectContaining({ executorDeviceId: 'old-pc', cleanupEpoch: 7 }));
     expect(createProviderShareUsageStore(file, { now: () => now }).findDirectTaskLocation(victim)).toBeNull();
   });

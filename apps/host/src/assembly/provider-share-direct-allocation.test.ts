@@ -143,6 +143,44 @@ test('release matches the generation, preserves history and refuses a relay of n
   assert.equal(await cold.locate(peer, locate), null);
 });
 
+for (const boundary of ['caps', 'authorize'] as const) {
+  test('keeps a historical assignment across eviction during ' + boundary, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await fixture(t);
+    const first = await f.allocate();
+    await f.direct.release(peer, release(first));
+    t.mock.timers.tick(120 * 86_400_000 - 1);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const pause = async () => {
+      entered.resolve();
+      await resume.promise;
+    };
+    if (boundary === 'caps') {
+      const caps = f.ports.caps;
+      f.ports.caps = async (...args) => { await pause(); return caps(...args); };
+    } else {
+      f.ports.authorize = async () => { await pause(); throw new Error('authorization failed'); };
+    }
+    const cold = f.start().direct;
+    const pending = cold.allocate(peer, request);
+    await Promise.race([entered.promise, pending]);
+    t.mock.timers.tick(1);
+    await f.open().flush();
+    const during = await f.start().direct.locate(peer, locate);
+    resume.resolve();
+    const result = await pending;
+    assert.deepEqual(during, { deviceId: 'first' });
+    if (boundary === 'caps') {
+      assert.equal(result?.deviceId, 'first');
+      assert.notEqual(result?.generation, first);
+    } else {
+      assert.equal(result, null);
+      assert.equal(await f.start().direct.locate(peer, locate), null);
+    }
+  });
+}
+
 test('only the current generation updates running load after restart', async t => {
   const f = await fixture(t);
   const first = await f.allocate();

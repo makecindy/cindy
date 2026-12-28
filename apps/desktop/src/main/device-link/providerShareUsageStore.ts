@@ -486,7 +486,10 @@ function serializeDelta(anchorId: string, state: DeltaState): Record<string, unk
   return out;
 }
 
+const allocatingLocations = new Map<string, Set<{ key: string; generation: string }>>();
+
 export function createProviderShareUsageStore(filePath: string, options: ProviderShareUsageStoreOptions = {}) {
+  const ledgerPath = path.resolve(filePath);
   const now = options.now ?? Date.now;
   const deltaMinBaseEntries = options.deltaMinBaseEntries ?? DEFAULT_DELTA_MIN_BASE_ENTRIES;
   const maxDeltaEntries = options.maxDeltaEntries ?? DEFAULT_MAX_DELTA_ENTRIES;
@@ -540,6 +543,9 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   function* evictableDirectTaskLocations(at: number, cutoff = Infinity) {
     const active = new Set<string>();
+    for (const { key, generation } of allocatingLocations.get(ledgerPath) ?? []) {
+      if (directTaskLocations.get(key)?.generation === generation) active.add(key);
+    }
     for (const route of directReceiptRoutes.values()) {
       if (route.revokedAt === undefined && route.expiresAt > at) active.add(directTaskLocationKey(route));
     }
@@ -1292,6 +1298,19 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       return findDirectTaskLocation({ ownerScope, ownerDeviceId, shareId, memberId, guestDeviceId, sessionId });
     },
     findDirectTaskLocation,
+    reserveDirectTaskLocation(location: ProviderShareDirectTaskLocation): Promise<(() => void) | null> {
+      return serializeMutation(async () => {
+        await loadAsync();
+        if (findDirectTaskLocation(location)?.generation !== location.generation) return null;
+        const reservation = { key: directTaskLocationKey(location), generation: location.generation };
+        const pending = allocatingLocations.get(ledgerPath) ?? new Set<typeof reservation>();
+        pending.add(reservation);
+        allocatingLocations.set(ledgerPath, pending);
+        return () => {
+          if (pending.delete(reservation) && !pending.size) allocatingLocations.delete(ledgerPath);
+        };
+      });
+    },
     protectDirectTaskSwitch(task: ProviderShareDirectTaskIdentity, generation: string): Promise<number> {
       return serializeMutation(async () => {
         await loadAsync();
