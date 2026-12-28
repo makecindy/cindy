@@ -894,6 +894,7 @@ import {
   archiveWorkersByTeam,
   createActiveTeam,
   getActiveTeamByLead,
+  getTeamByLeadSession,
   getSessionOrcaRole,
   getWorkerLink,
   isActiveWorkerStatus,
@@ -22008,6 +22009,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     getActiveTeamByLead,
+    getTeamByLeadSession,
     isOrphanedTeamInit,
     createActiveTeam: async (leadSessionId) => {
       const cleanup = orcaWorkerPermissionConfirmBridge.captureCleanupForReplacedTeam(leadSessionId);
@@ -22082,15 +22084,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     rollbackCreatedWorker: async ({ workerId, workerSessionId, releaseCreatedSession }, check) => {
       check?.();
-      if (await orcaRemoteWorkers.rollbackCreatedWorker(workerSessionId, check)) return;
+      if (await orcaRemoteWorkers.rollbackCreatedWorker(workerSessionId, check)) return false;
       check?.();
+      let released = true;
       if (releaseCreatedSession) {
-        await releaseCreatedSession().catch(() => undefined);
+        await releaseCreatedSession().catch(() => { released = false; });
       } else if (maker.getSession(workerSessionId)) {
-        await maker.closeSession(workerSessionId).catch(() => undefined);
+        await maker.closeSession(workerSessionId).catch(() => { released = false; });
       }
       check?.();
-      await archiveSingleWorkerSession(workerSessionId, check && (async () => check())).catch(() => undefined);
+      const archived = await archiveSingleWorkerSession(workerSessionId, check && (async () => check())).then(() => true, () => false);
       check?.();
       try {
         await removeWorker(workerId, check);
@@ -22100,6 +22103,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         check?.();
         if (worktreeManager.getForSession(workerSessionId)) await discardWorkerWorktree(workerSessionId, check);
       }
+      return released && archived && !maker.getSession(workerSessionId) && !worktreeManager.getForSession(workerSessionId);
     },
     broadcastSessionCreated,
     broadcastOrcaWorkerChanged: (leadSessionId) => {

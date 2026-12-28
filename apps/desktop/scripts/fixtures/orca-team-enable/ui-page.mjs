@@ -38,6 +38,7 @@ export default {
     'v5-new-progress-long-title': { about: 'Truncate the long Lead name on the canvas and fit the member and computer counts in the header', viewport: { width: 760, height: 840 } },
     'v5-summary': { about: 'Partial team summary with the v5 comparison data' },
     'reopen-draft': { about: 'Close an unsent team and reopen it with the same members and initial instruction' },
+    'first-rollback': { about: 'Edit a rolled-back first enable and reopen the planner in single mode' },
     'initial-tasks': { about: 'Compare team cards and the initial-task editor before and after inserting a suggested task', viewport: { width: 1440, height: 900 } },
   },
   async ready(page) {
@@ -647,7 +648,33 @@ export default {
     await ui.capture('entry');
     await team.click();
     await page.getByTestId('orca-team-new-dot').waitFor({ state: 'detached' });
-    await page.getByRole('button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    const templates = page.getByRole('combobox', { name: await ui.t('orca.teamView.templates'), exact: true });
+    const compact = await templates.isVisible();
+    if (compact) await templates.click();
+    await page.getByRole(compact ? 'option' : 'button', { name: await ui.t('orca.teamView.developmentReview'), exact: true }).click();
+    if (ui.case === 'first-rollback') {
+      const start = page.getByRole('button', { name: await ui.t('orca.teamView.start', { count: 2 }), exact: true });
+      const dialog = page.getByRole('dialog');
+      const edit = dialog.getByRole('button', { name: await ui.t('orca.teamProgress.edit'), exact: true });
+      const retry = dialog.getByRole('button', { name: await ui.t('orca.teamProgress.retry'), exact: true });
+      await start.click();
+      await edit.waitFor();
+      assert.ok(await retry.isEnabled());
+      await ui.capture('failed');
+      await edit.click();
+      await start.waitFor();
+      await ui.capture('editable');
+      await start.click();
+      await edit.waitFor();
+      await dialog.getByRole('button', { name: await ui.t('orca.teamProgress.done'), exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await open.click();
+      await single.click();
+      assert.equal(await single.getAttribute('aria-checked'), 'true');
+      assert.deepEqual(await page.evaluate(() => globalThis.collabStart.teamMembers()), []);
+      await ui.capture('single');
+      return;
+    }
     if (ui.case === 'initial-tasks') {
       const canvas = page.getByTestId('worker-team-canvas');
       const development = canvas.getByRole('button', { name: await ui.t('orca.createWorker.templates.developer.name'), exact: true });
