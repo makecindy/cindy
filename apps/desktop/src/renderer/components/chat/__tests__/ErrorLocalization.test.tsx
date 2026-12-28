@@ -1193,14 +1193,20 @@ describe('an ended remote run', () => {
     },
   );
 
-  it('keeps the unknown and more specific explanations when the reason does not say the run ended', async () => {
-    const h = await show(<ErrorBanner error="[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (read-failed)."
+  it('keeps the unknown explanation when the reason does not say the run ended', async () => {
+    await show(<ErrorBanner error="[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (read-failed)."
       errorReason="remote_agent_closed" agentDeviceId="share:one" networkRecoveryWait={wait} onRetry={vi.fn()} />);
     expect(screen.getByText(zhCN.sharedTaskRecovery.reason.unknown)).toBeTruthy();
-    h.unmount();
-    await show(<ErrorBanner error="[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing."
-      errorReason={REMOTE_RUN_MANUAL_RECOVERY_REASON} agentDeviceId="share:one" onRetry={vi.fn()} />);
+  });
+
+  it.each(['live', 'tail', 'history'] as const)('keeps the changed-share guidance in the %s error', async surface => {
+    const message = '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.';
+    const reason = REMOTE_RUN_MANUAL_RECOVERY_REASON;
+    await show(surface === 'live' ? <ErrorBanner error={message} errorReason={reason} agentDeviceId="share:one" onRetry={vi.fn()} />
+      : surface === 'tail' ? <ErrorTailErrorBanner errorText={message} errorReason={reason} agentDeviceId="share:one" onContinue={vi.fn()} onDismiss={vi.fn()} />
+      : <ErrorMessageCard message={message} reason={reason} />);
     expect(screen.getByText(zhCN.chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE)).toBeTruthy();
+    expect(screen.queryByText(zhCN.chat.errorBanner.remoteRunManual)).toBeNull();
   });
 
   it.each(SUPPORTED_LOCALES)('translates every state in %s', async locale => {
