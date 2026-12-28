@@ -5592,7 +5592,9 @@ describe('Bot adapters in the shared event pipeline', () => {
       const claudeAborted = event('done', { subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming' }, { source: 'claude-code' });
       const claudeCompleted = event('done', { result: 'Second reply', subtype: 'success', terminal_reason: 'completed' }, { source: 'claude-code' });
 
-      async function stoppableTurn(agentKind: 'claude-code' | 'codex', inputs = ['first-input']) {
+      async function stoppableTurn(agentKind: 'claude-code' | 'codex', inputs = ['first-input'], holdReceipt = false) {
+        const receipt = Promise.withResolvers<void>();
+        if (!holdReceipt) receipt.resolve();
         const provider = createAsyncQueue<AgentEvent>();
         let running = false;
         let stopRejected = false;
@@ -5616,6 +5618,7 @@ describe('Bot adapters in the shared event pipeline', () => {
                 await opts.persistUserMessage?.onPersisted?.();
               },
             });
+            await receipt.promise;
             return { kind: 'session-dispatch', source: agentKind, dispatched: true };
           },
           steerToAgent: vi.fn(), abortSession: () => confirmSessionStop(h.session, () => h.session.abort()), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
@@ -5658,6 +5661,9 @@ describe('Bot adapters in the shared event pipeline', () => {
             await vi.advanceTimersByTimeAsync(0);
           },
           goIdle: () => { running = false; },
+          releaseReceipt: () => receipt.resolve(),
+          reserveContinuation: () => coordinator.noteHostTurnContinuation(h.session.id, h.session.getTurnGeneration() + 1),
+          rollBackContinuation: () => coordinator.noteHostTurnContinuationFailed(h.session.id, h.session.getTurnGeneration() + 1),
           rejectStop: () => { running = false; stopRejected = true; },
           activeInput: () => coordinator.getActiveInputClientId(h.session.id),
           pushLate: (value: AgentEvent) => { provider.push({ ...value }); },
@@ -5693,17 +5699,66 @@ describe('Bot adapters in the shared event pipeline', () => {
         await turn.dispose();
       });
 
-      it('cancels when an overlapping stop succeeds after an earlier one was rejected', async () => {
+      it.each([
+        ['earlier stop rejected first', 0, true],
+        ['earlier stop rejected last', 0, false],
+        ['later stop rejected first', 1, true],
+        ['later stop rejected last', 1, false],
+      ] as const)('cancels once when one of two overlapping stops succeeds (%s)', async (_order, rejected, rejectedFirst) => {
         const turn = await stoppableTurn('claude-code');
         const attempts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
         await turn.stop(() => attempts[0].promise);
         await turn.stop(() => attempts[1].promise);
         turn.goIdle();
-        attempts[1].resolve();
-        attempts[0].reject(new Error('rejected'));
-        await microtasks();
-        await vi.advanceTimersByTimeAsync(0);
+        const settle = async (index: number) => {
+          if (index === rejected) attempts[index].reject(new Error('rejected'));
+          else attempts[index].resolve();
+          await microtasks();
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        await settle(rejectedFirst ? rejected : 1 - rejected);
+        await settle(rejectedFirst ? 1 - rejected : rejected);
+        await turn.finish(claudeAborted);
         expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        await turn.dispose();
+      });
+
+      it('does not cancel when every overlapping stop is rejected', async () => {
+        const turn = await stoppableTurn('claude-code');
+        await turn.stop(() => Promise.reject(new Error('rejected')));
+        await turn.stop(() => Promise.reject(new Error('rejected')));
+        expect(turn.receipts).toEqual([]);
+        await turn.dispose();
+      });
+
+      it('leaves the next turn alone when the stop overtook the dispatch receipt', async () => {
+        const turn = await stoppableTurn('claude-code', ['first-input', 'next-input'], true);
+        await turn.stop(turn.goIdle);
+        expect(turn.receipts).toEqual([{ input: 'first-input', action: 'cancel' }]);
+        turn.releaseReceipt();
+        await microtasks();
+        const dispatch = await turn.enqueueHeld('next-input');
+        turn.pushLate(claudeAborted);
+        await microtasks();
+        expect(turn.terminals.map(terminal => terminal.activeInputClientId)).toEqual(['first-input']);
+        await dispatch();
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts.at(-1)).toEqual({ input: 'next-input', action: 'complete', text: 'Second reply' });
+        await turn.dispose();
+      });
+
+      it('publishes the next reply when a stopped continuation never used its reserved turn', async () => {
+        const turn = await stoppableTurn('claude-code', ['first-input', 'next-input']);
+        turn.reserveContinuation();
+        await turn.stop(turn.goIdle);
+        turn.rollBackContinuation();
+        await turn.enqueue('next-input');
+        turn.pushLate(event('text', { text: 'Second reply' }, { source: 'claude-code' }));
+        await turn.finish(claudeCompleted);
+        expect(turn.receipts).toEqual([
+          { input: 'first-input', action: 'cancel' },
+          { input: 'next-input', action: 'complete', text: 'Second reply' },
+        ]);
         await turn.dispose();
       });
 

@@ -4699,8 +4699,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let activeContinuationId: number | null = null;
     let continuationCancellationGeneration: number | null = null;
     let stopTerminalEmittedGeneration: number | null = null;
-    let rejectedStopGeneration: number | null = null;
-    let confirmedStopGeneration: number | null = null;
+    let turnStop: { generation: number; pending: number; confirmed: number; rejected: boolean } | null = null;
     let continuationCancellationRequiresQueryRebuild = false;
     let wakeContractReconcileTimer: NodeJS.Timeout | null = null;
     const clearWakeContractReconciliation = (): void => {
@@ -6890,7 +6889,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async abort() {
-        rejectedStopGeneration = null;
+        if (turnStop?.pending === 0) turnStop.rejected = false;
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
@@ -6949,7 +6948,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           turnState.interruptGeneration = turnState.generation;
         }
         const foregroundWasInFlight = turnInFlight;
-        const stopGeneration = turnState.generation;
+        const stop = turnStop?.generation === turnState.generation
+          ? turnStop : { generation: turnState.generation, pending: 0, confirmed: 0, rejected: false };
+        turnStop = stop;
         const stopsRunningTurn = foregroundWasInFlight || awaitingContinuationAtUserStop?.state === 'awaiting';
         if (!sendInAcceptPhase) {
           clearPendingTools();
@@ -7021,16 +7022,27 @@ export class ClaudeCodeAgent extends BaseAgent {
           stopRetiringQueries.add(abortingQuery);
         }
         const ABORT_INTERRUPT_TIMEOUT_MS = 5_000;
+        let ownConfirmation = 0;
+        const confirmedElsewhere = () => stop.confirmed > ownConfirmation;
+        const superseded = () => turnState.generation !== stop.generation
+          && (confirmedElsewhere() || canceledBridgeQueries.has(abortingQuery));
+        stop.pending += 1;
         try {
-          await Promise.race([
-            q.interrupt(),
-            new Promise<void>((_, reject) =>
-              setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
-            ),
-          ]);
-          confirmedStopGeneration = stopGeneration;
-          rejectedStopGeneration = null;
+          try {
+            await Promise.race([
+              q.interrupt(),
+              new Promise<void>((_, reject) =>
+                setTimeout(() => reject(new Error('INTERRUPT_TIMEOUT')), ABORT_INTERRUPT_TIMEOUT_MS),
+              ),
+            ]);
+          } finally {
+            stop.pending -= 1;
+          }
+          ownConfirmation = 1;
+          stop.confirmed += 1;
+          if (superseded()) return;
           const { fulfilledWakeIds } = await settleWakeStopRequests(stopRequests);
+          if (superseded()) return;
           if (lastExplicitSendGeneration === bashStopGeneration) clearPendingBashContinuations();
           const stoppedClaim = markWakeTasksStopped(fulfilledWakeIds, 'user_stop');
           const cancelledContinuation = stoppedClaim ?? cancelActiveContinuation('user_stop');
@@ -7076,7 +7088,12 @@ export class ClaudeCodeAgent extends BaseAgent {
           }
         } catch (e) {
           const errMsg = e instanceof Error ? e.message : String(e);
+          if (confirmedElsewhere() || superseded()) {
+            log.debug('late Stop failure ignored after the turn was already stopped', { error: errMsg });
+            return;
+          }
           if (errMsg === 'INTERRUPT_TIMEOUT') {
+            stop.confirmed += 1;
             log.warn('interrupt timed out during user stop — closing query', {
               sdkSessionId,
             });
@@ -7104,19 +7121,18 @@ export class ClaudeCodeAgent extends BaseAgent {
             terminalBackgroundTaskIds.clear();
             if (!sendInAcceptPhase) turnInFlight = false;
           } else {
-            stopRetiringQueries.delete(abortingQuery);
-            turnState.interruptRequested = false;
-            if (stopsRunningTurn && confirmedStopGeneration !== stopGeneration && !canceledBridgeQueries.has(abortingQuery)) {
-              rejectedStopGeneration = stopGeneration;
-            }
-            if (!sendInAcceptPhase) turnInFlight = false;
             log.warn('abort threw', { error: String(e) });
+            stopRetiringQueries.delete(abortingQuery);
+            if (stopsRunningTurn && !stop.confirmed) stop.rejected = true;
+            if (stop.pending > 0) return;
+            turnState.interruptRequested = false;
+            if (!sendInAcceptPhase) turnInFlight = false;
           }
         }
       },
 
       wasStopRejected() {
-        return rejectedStopGeneration === turnState.generation;
+        return turnStop?.generation === turnState.generation && turnStop.rejected && turnStop.confirmed === 0;
       },
 
       async stopBackgroundTask(taskId: string) {

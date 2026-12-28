@@ -727,6 +727,7 @@ interface ActiveTurn {
   stopped?: boolean;
   stoppedByUser?: boolean;
   stopFailed?: boolean;
+  stopOutcome?: Promise<boolean>;
 }
 
 interface PendingCompactRequest {
@@ -3849,13 +3850,14 @@ export class AgentInputCoordinator {
 
     const stoppedTurn = state.activeTurn;
     if (stoppedTurn) stoppedTurn.stopFailed = false;
-    let stopFailed = false;
-    abortSession(sessionId)
-      .catch((err) => {
-        stopFailed = true;
-        log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
-      })
-      .finally(() => {
+    const earlierStop = stoppedTurn?.stopOutcome;
+    const stopOutcome = abortSession(sessionId).then(() => true, (err) => {
+      log.warn('abortSession failed', { sessionId, error: errorMessage(err) });
+      return earlierStop ?? false;
+    });
+    if (stoppedTurn) stoppedTurn.stopOutcome = stopOutcome;
+    void stopOutcome
+      .then((stopConfirmed) => {
         const current = this.states.get(sessionId);
         if (
           current !== state ||
@@ -3878,7 +3880,7 @@ export class AgentInputCoordinator {
           });
           return;
         }
-        if (stoppedTurn) stoppedTurn.stopFailed = stopFailed;
+        if (stoppedTurn) stoppedTurn.stopFailed = !stopConfirmed;
         this.reconcileAbortBoundary(
           sessionId,
           state,
@@ -5426,6 +5428,7 @@ export class AgentInputCoordinator {
   }
 
   noteHostTurnContinuation(sessionId: string, vendorTurnGeneration: number): void {
+    this.yieldSettledStopGeneration(sessionId, vendorTurnGeneration);
     const active = this.getState(sessionId).activeTurn;
     if (!active || !isActiveTurnDispatched(active)) return;
     if (active.vendorTurnGeneration === vendorTurnGeneration) return;
@@ -6541,6 +6544,15 @@ export class AgentInputCoordinator {
   ): void {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     active.vendorTurnGeneration = generation;
+    this.yieldSettledStopGeneration(sessionId, generation);
+  }
+
+  private yieldSettledStopGeneration(sessionId: string, reservedGeneration: number): void {
+    const state = this.getState(sessionId);
+    const stop = state.settledStop;
+    if (!stop || stop.generation < reservedGeneration) return;
+    if (stop.instanceId !== readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId))) return;
+    state.settledStop = { ...stop, generation: reservedGeneration - 1 };
   }
 
   private markActiveTurnDispatched(sessionId: string, active: ActiveTurn): void {
@@ -9578,8 +9590,10 @@ export class AgentInputCoordinator {
       const stopped = state.activeTurn;
       if (stopped?.stoppedByUser && !stopped.stopFailed) {
         this.deps.onStoppedTurnRelease?.(sessionId);
-        if (stopped.vendorTurnGeneration !== null && stopped.dispatchedInstanceId) {
-          state.settledStop = { instanceId: stopped.dispatchedInstanceId, generation: stopped.vendorTurnGeneration };
+        const instanceId = stopped.dispatchedInstanceId
+          ?? readSessionInstanceId(this.deps.getTurnSessionIdentity?.(sessionId));
+        if (stopped.vendorTurnGeneration !== null && instanceId) {
+          state.settledStop = { instanceId, generation: stopped.vendorTurnGeneration };
         }
       }
       state.activeTurn = null;

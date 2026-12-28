@@ -3574,18 +3574,58 @@ describe('completed Bash runtime retention', () => {
     } finally { stream.end(); await session.close(); }
   });
 
-  it.each(['rejected first', 'confirmed first'])('treats overlapping Stops as accepted when one is confirmed (%s)', async order => {
-    const { handle, stream, fakeQuery } = await startSessionWithStream();
+  it.each([
+    ['earlier Stop rejected first', 0, true],
+    ['earlier Stop rejected last', 0, false],
+    ['later Stop rejected first', 1, true],
+    ['later Stop rejected last', 1, false],
+  ] as const)('keeps the next turn intact after overlapping Stops (%s)', async (_order, rejected, rejectedFirst) => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'overlapping-stops', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: Array<{ type: string; result: unknown }> = [];
+    session.onEvent(e => {
+      if (e.type === 'done' || e.type === 'error') terminals.push({ type: e.type, result: (e.data as { result?: unknown }).result });
+    });
     const attempts = [createDeferred<void>(), createDeferred<void>()];
     fakeQuery.interrupt.mockImplementationOnce(() => attempts[0].promise).mockImplementationOnce(() => attempts[1].promise);
-    await handle.send({ type: 'user', content: 'first' });
-    const stops = [handle.abort(), handle.abort()];
-    const settle = [() => attempts[0].reject(new Error('control rejected')), () => attempts[1].resolve()];
-    const sequence = order === 'rejected first' ? [0, 1] : [1, 0];
-    for (const index of sequence) { settle[index](); await stops[index]; }
-    expect(handle.wasStopRejected?.()).toBe(false);
-    stream.end();
-    await handle.close();
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      const stops = [session.abort(), session.abort()];
+      const reject = async () => { attempts[rejected].reject(new Error('control rejected')); await stops[rejected]; };
+      const confirm = async () => { attempts[1 - rejected].resolve(); await stops[1 - rejected]; };
+      if (rejectedFirst) await reject();
+      await confirm();
+      expect(session.wasStopRejected()).toBe(false);
+      await session.send('second');
+      if (!rejectedFirst) await reject();
+      stream.emit(interruptedTurnResult());
+      await new Promise(resolve => setImmediate(resolve));
+      expect(session.isTurnRunning()).toBe(true);
+      expect(terminals).toEqual([]);
+      stream.emit(assistantText('second reply'));
+      stream.emit(turnResult('second reply'));
+      await waitFor(() => terminals.length > 0, 'second turn completed');
+      expect(terminals).toEqual([{ type: 'done', result: 'second reply' }]);
+    } finally { stream.end(); await session.close(); }
+  });
+
+  it('ignores an unanswered Stop that times out after the next turn started', async () => {
+    vi.useFakeTimers();
+    const { handle, stream, fakeQuery } = await startSessionWithStream();
+    try {
+      fakeQuery.interrupt.mockImplementationOnce(() => new Promise<void>(() => {}));
+      await handle.send({ type: 'user', content: 'first' });
+      const unanswered = handle.abort();
+      await handle.abort();
+      await handle.send({ type: 'user', content: 'second' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await unanswered;
+      expect(fakeQuery.close).not.toHaveBeenCalled();
+      expect(handle.isTurnRunning?.()).toBe(true);
+    } finally { vi.useRealTimers(); stream.end(); await handle.close(); }
   });
 
   it('delivers a completed result received with the interrupt receipt by the next tick', async () => {
