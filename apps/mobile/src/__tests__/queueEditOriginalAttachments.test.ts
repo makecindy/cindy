@@ -62,7 +62,12 @@ function editPage() {
   );
   const original = row('queued', [image('original')]);
   const other = row('other', [image('other-original')]);
-  const store: { pendingQueue: QueuedRemoteMessage[] } = { pendingQueue: [original, other] };
+  let queue: QueuedRemoteMessage[] = [original, other];
+  let queueVersion = 1;
+  const store = {
+    get pendingQueue() { return queue; },
+    set pendingQueue(next: QueuedRemoteMessage[]) { queue = next; queueVersion += 1; },
+  };
   const watchers = new Set<(projection: typeof store) => void>();
   const deleted: string[] = [];
   const released: string[] = [];
@@ -93,7 +98,7 @@ function editPage() {
         watchers.add(watch);
         return () => watchers.delete(watch);
       },
-      captureInputProjectionAuthorityEpoch: () => 1, getSessions: () => [session],
+      captureInputProjectionAuthorityEpoch: () => queueVersion, getSessions: () => [session],
       acquireSessionMessageWork: () => ({ release: noop }),
     },
     ...Object.fromEntries([
@@ -137,7 +142,10 @@ function editPage() {
       setComposerVoiceHoldArmed: noop, Keyboard: { dismiss: noop }, dismissPromptRecommendation: noop,
       emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: noop, exitQuestionReading: noop,
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
-      invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {}, applyProjectionIfCurrent: noop,
+      invoke: noop, rememberSentAttachmentPreviews: noop, attachmentPreviews: {},
+      applyProjectionIfCurrent: (reply: { pendingQueue: QueuedRemoteMessage[] }, version: number) => {
+        if (version === queueVersion) queue = reply.pendingQueue;
+      },
       attachments: attachmentsRef.current, formatRemoteError: String,
     })() as Promise<unknown>,
   };
@@ -248,6 +256,18 @@ describe('taking an original image off a queued message', () => {
     expect(edit.deleted).not.toContain('original');
   });
 
+  it.each(['the same message', 'another message'] as const)('keeps it when a newer update shows %s using it again', async (where) => {
+    const edit = editPage();
+    change(edit, 'removed');
+    await edit.save(async (item) => {
+      edit.push([item, edit.other]);
+      edit.push(where === 'the same message' ? [edit.original, edit.other]
+        : [item, { ...edit.other, files: edit.original.files }]);
+      return { pendingQueue: [item, edit.other] };
+    });
+    expect(edit.deleted).toEqual([]);
+  });
+
   it('still deletes a new upload as soon as it is taken off', () => {
     const edit = editPage();
     edit.begin(edit.original);
@@ -281,6 +301,28 @@ describe('a new image whose save reply was lost', () => {
     expect(edit.deleted).not.toContain('new-upload');
     expect(edit.deleted).not.toContain('original');
     expect(edit.watchers.size).toBe(exit === 'switch' ? 1 : 0);
+  });
+
+  it.each(['cancel', 'switch', 'leave'] as const)('is kept when only the merged message was seen using it (%s)', async (exit) => {
+    const edit = editPage();
+    const sent = await loseReply(edit, () => undefined);
+    edit.push([{ ...edit.other, files: [...(edit.other.files ?? []), ...(sent.files ?? [])] }]);
+    if (exit === 'cancel') edit.cancel();
+    else if (exit === 'switch') edit.begin(edit.other);
+    else edit.leavePage();
+    expect(edit.deleted).not.toContain('new-upload');
+  });
+
+  it('ignores unreadable attachment lists in queue updates', async () => {
+    const edit = editPage();
+    const sent = await loseReply(edit, () => undefined);
+    for (const files of [[null], {}] as unknown[]) {
+      expect(() => edit.push([{ ...sent, files } as QueuedRemoteMessage, edit.other])).not.toThrow();
+    }
+    edit.push([sent, edit.other]);
+    edit.push([edit.other]);
+    edit.cancel();
+    expect(edit.deleted).toEqual([]);
   });
 
   it('is kept when the edit was left before the save settled', async () => {

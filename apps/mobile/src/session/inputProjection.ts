@@ -349,23 +349,29 @@ export function queuedMessageHasEncodedQuotes(
   }
 }
 
+function queuedFileIds(item: QueuedRemoteMessage | undefined): string[] {
+  return Array.isArray(item?.files)
+    ? item.files.flatMap((file) => typeof file?.id === 'string' ? [file.id] : [])
+    : [];
+}
+
 export function queueEditMessageFileIds(
-  editing: { clientId: string; messageFileIds: ReadonlySet<string> },
+  editing: { messageFileIds: ReadonlySet<string> },
   projection: Pick<InputProjection, 'pendingQueue'>,
 ): Set<string> {
-  const row = projection.pendingQueue.find((item) => item.clientId === editing.clientId);
-  return new Set([...editing.messageFileIds, ...(row?.files ?? []).map((file) => file.id)]);
+  return new Set([...editing.messageFileIds, ...projection.pendingQueue.flatMap(queuedFileIds)]);
 }
 
 export function queueEditConfirmedRemovals<T extends { id: string }>(
   editing: { clientId: string; removedMessageFiles: readonly T[] },
-  projection: Pick<InputProjection, 'pendingQueue'>,
+  saved: Pick<InputProjection, 'pendingQueue'>,
+  latest: Pick<InputProjection, 'pendingQueue'>,
   savedFiles: readonly { id: string }[],
 ): T[] {
-  const row = projection.pendingQueue.find((item) => item.clientId === editing.clientId);
-  const rowFileIds = new Set((row?.files ?? []).map((file) => file.id));
+  const row = saved.pendingQueue.find((item) => item.clientId === editing.clientId);
+  const rowFileIds = new Set(queuedFileIds(row));
   if (!row || rowFileIds.size !== savedFiles.length || savedFiles.some((file) => !rowFileIds.has(file.id))) return [];
-  const referencedIds = new Set(projection.pendingQueue.flatMap((item) => (item.files ?? []).map((file) => file.id)));
+  const referencedIds = new Set([...saved.pendingQueue, ...latest.pendingQueue].flatMap(queuedFileIds));
   return editing.removedMessageFiles.filter((file) => !referencedIds.has(file.id));
 }
 

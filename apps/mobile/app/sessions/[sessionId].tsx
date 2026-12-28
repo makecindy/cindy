@@ -8693,12 +8693,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
               const projection = await maker.input.updateContent(sessionId, editingQueueItem.clientId, updated);
               editingQueueItem.messageFileIds = queueEditMessageFileIds(editingQueueItem, projection);
-              for (const removed of queueEditConfirmedRemovals(editingQueueItem, projection, sendAttachments)) {
-                discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
-              }
               rememberSentAttachmentPreviews(editingQueueItem.clientId, sendAttachments,
                 (attachment) => attachmentPreviews[attachment.id]);
               applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
+              const latest = remoteSessionStore.getInputProjection(sessionId);
+              for (const removed of queueEditConfirmedRemovals(editingQueueItem, projection, latest, sendAttachments)) {
+                discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+              }
             } catch (err) {
               if (
                 isChannelNotAllowedError(err)
