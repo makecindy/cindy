@@ -9,6 +9,7 @@ import { createHostChatgptAccounts, type HostChatgptAccountsPorts } from './chat
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { restoreCodexModelSnapshot } from '../../../desktop/src/main/subscription-accounts/codexModelSnapshot.js';
 import { accountDirectory, defaultPool, updatePool } from '../../../desktop/src/main/subscription-accounts/store.js';
@@ -192,3 +193,17 @@ for (const takenOver of [false, true]) {
     assert.deepEqual(saved?.models.map(model => model.id), takenOver ? undefined : ['gpt-listed']);
   });
 }
+
+test('models are not listed when the desktop app takes over while they are refreshed', async t => {
+  const f = await fixture(t, async listed => {
+    await listed([{ id: 'gpt-listed', model: 'gpt-listed', displayName: 'Listed' }]);
+    f.state.current = f.state.launches === 1;
+  });
+  t.after(() => setDiscoveredCodexModels([]));
+  const check = () => { if (!f.state.current) throw new Error('Subscription account owner changed'); };
+  await f.accounts.discoverModels(f.id, ACCOUNT_KEY);
+
+  await assert.rejects(f.accounts.rediscover('openai', [{ id: f.id, known: { accountKey: ACCOUNT_KEY } }], check, async () => true), /owner changed/);
+
+  assert.doesNotMatch(JSON.stringify(getActiveCatalog()), /gpt-listed/);
+});

@@ -28,6 +28,7 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { getActiveCatalog, setDiscoveredCodexModels } from '../../../desktop/src/main/maker-host/active-catalog.ts';
 import { closeCliProxyBridge } from '../../../desktop/src/main/maker-host/cli-proxy-bridge.ts';
 import { createCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { codexAccountDisplayKey } from '../../../desktop/src/main/maker-host/codex-auth-identity.ts';
@@ -586,6 +587,22 @@ test('a new task goes to an account that offers its model', unix, async t => {
   await f.runTask('task', 'openai');
 
   assert.deepEqual(f.launchedAs(), [SECOND]);
+});
+
+test('refreshing ChatGPT models lists what every account offers, and an account that cannot answer keeps its last models', unix, async t => {
+  const f = await fixture(t, { default: { models: ['gpt-main', 'gpt-both'] }, [SECOND]: { models: ['gpt-both', 'gpt-second'] }, [THIRD]: { models: ['gpt-apart'] } });
+  t.after(() => setDiscoveredCodexModels([]));
+  await createSubscriptionProvider('openai', THIRD, 'Work', () => 'aaaaaaaa');
+  const refresh = () => f.graph.maker.refreshAgentLocalModels('codex', { credentialMode: 'oauth-bearer' });
+  const listed = () => getActiveCatalog().providers.find(provider => provider.id === 'openai')!.models.codex!.map(model => model.id);
+
+  assert.equal(await refresh(), true);
+  assert.deepEqual(listed(), ['gpt-main', 'gpt-both', 'gpt-second']);
+
+  f.setAccount('default', { models: ['gpt-newer'] }, 2);
+  f.setAccount(SECOND, { models: [] }, 2);
+  await refresh();
+  assert.deepEqual(listed(), ['gpt-newer', 'gpt-both', 'gpt-second']);
 });
 
 test('a ChatGPT pool with an API key member is refused by name instead of quietly using a subscription account', unix, async t => {
