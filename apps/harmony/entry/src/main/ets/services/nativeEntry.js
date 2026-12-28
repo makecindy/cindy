@@ -90,8 +90,12 @@ async function unbindPush(token, access) {
   return tasks.status === 'fulfilled' && tasks.value?.deleted === true &&
     chat.status === 'fulfilled' && chat.value?.registered === false;
 }
+async function deleteDeviceToken() {
+  try { await pushService.deleteToken(); return true; }
+  catch { return false; }
+}
 const setting = id => 'cn.push.' + id;
-let activeWorkspace, rotation;
+let activeWorkspace, rotation, tokenDeletion;
 export function foreground(active) {
   const workspace = activeWorkspace;
   if (!workspace) return;
@@ -164,6 +168,11 @@ export function installInputs(workspace) {
       const epoch = ws.authEpoch;
       const current = () => activeWorkspace === ws && ws.native === this && ws.session?.id === owner && ws.authEpoch === epoch;
       if (!owner || !current()) return;
+      if (tokenDeletion) {
+        await tokenDeletion;
+        if (!current()) return;
+        rotatedToken = undefined;
+      }
       if (prompt) {
         try { await notification.requestEnableNotification(ws.context); }
         catch (error) { if (await notification.isNotificationEnabled()) throw error; }
@@ -171,7 +180,6 @@ export function installInputs(workspace) {
       const allowed = await notification.isNotificationEnabled();
       if (!current()) return;
       if (!allowed) {
-        stopRotation();
         await this.disablePush(owner, ws.access);
         throw feedbackError('push_permission');
       }
@@ -221,17 +229,23 @@ export function installInputs(workspace) {
       return tasks && chat ? 'push_enabled' : tasks ? 'push_task_only' : 'push_chat_only';
     },
     async disablePush(owner, access) {
-      const watching = activeWorkspace === workspace && rotation?.owner === owner ? rotation : undefined;
-      const replaced = () => rotation && rotation !== watching && rotation.owner === owner;
+      const watching = activeWorkspace?.native === this && rotation?.owner === owner ? rotation : undefined;
+      const ownsDeviceToken = () => activeWorkspace?.native === this && (!rotation || rotation === watching) &&
+        (!workspace.session || workspace.session.id === owner);
+      const sameOwnerReplaced = () => !ownsDeviceToken() && (activeWorkspace?.session?.id === owner || rotation?.owner === owner);
       const stored = await readSession(setting(owner));
       let retry = false;
       if (stored) {
-        if (replaced()) return;
+        if (sameOwnerReplaced()) return;
         const removed = await unbindPush(stored.token, access);
-        if (replaced()) return;
-        try { await pushService.deleteToken(); }
-        catch { retry = !!stored.token && !removed; }
-        if (replaced()) return;
+        if (sameOwnerReplaced()) return;
+        let invalidated = false;
+        if (ownsDeviceToken()) {
+          tokenDeletion ??= deleteDeviceToken().finally(() => { tokenDeletion = undefined; });
+          invalidated = await tokenDeletion;
+        }
+        if (sameOwnerReplaced()) return;
+        retry = !!stored.token && !removed && !invalidated;
       }
       if (watching && rotation === watching && (!retry || pushRegistration(stored) !== 'enabled')) stopRotation();
       if (retry) throw feedbackError('push_retry');

@@ -199,7 +199,10 @@ async function nativeEntryFixture(t, readSession) {
       assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
       calls.push({ body, method });
       if (method === 'PUT') return { registered: true, deliveryConfigured: true };
-      if (cleanup.failChat && url.includes('chat.test.invalid')) throw new Error('Chat unbind failed');
+      if (url.includes('chat.test.invalid')) {
+        await cleanup.unbindChat?.();
+        if (cleanup.failChat) throw new Error('Chat unbind failed');
+      }
       return url.includes('device-link') ? { deleted: true } : { registered: false };
     }
   };
@@ -282,42 +285,132 @@ test('token invalidation completes opt-out even if chat unbind fails', async t =
   assert.deepEqual(rotations, []);
 });
 
-test('failed push cleanup cannot keep a listener after system permission loss or an unconfirmed opt-in', async t => {
+test('failed cleanup on permission loss keeps an enabled watcher but never binds until reauthorized', async t => {
+  const { ws, notification, callbacks, cleanup, calls, rotations, pushCalls } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  ws.access = 'access';
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  const [rotate] = callbacks;
+  cleanup.failChat = cleanup.failToken = true;
+  notification.allowed = false;
+  await assert.rejects(ws.native.enablePush(ws, 'owner', false), { feedbackKey: 'push_retry' });
+  assert.equal(await ws.native.restorePush('owner'), 'enabled');
+  assert.deepEqual([...callbacks], [rotate]);
+  rotate('blocked');
+  assert.deepEqual(rotations, ['blocked']);
+  await assert.rejects(ws.native.enablePush(ws, 'owner', false, rotations[0]), { feedbackKey: 'push_retry' });
+  assert.deepEqual(calls.map(c => c.method), ['PUT', 'PUT', 'DELETE', 'DELETE', 'DELETE', 'DELETE']);
+  assert.equal(pushCalls.filter(c => c === 'getToken').length, 1);
+  cleanup.failChat = cleanup.failToken = false;
+  notification.allowed = true;
+  rotate('renewed');
+  assert.deepEqual(rotations, ['blocked', 'renewed']);
+  await ws.native.enablePush(ws, 'owner', false, rotations[1]);
+  assert.deepEqual(calls.slice(-2).map(c => [c.method, c.body.token]), [['PUT', 'renewed'], ['PUT', 'renewed']]);
+  assert.deepEqual([...callbacks], [rotate]);
+  notification.allowed = false;
+  await assert.rejects(ws.native.enablePush(ws, 'owner', false), { feedbackKey: 'push_permission' });
+  assert.equal(callbacks.size, 0);
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+});
+
+test('failed cleanup does not retain a listener for an unconfirmed opt-in', async t => {
   const { ws, notification, callbacks, cleanup, store } = await nativeEntryFixture(t);
   ws.session = { id: 'owner' };
   notification.allowed = true;
   await ws.native.enablePush(ws, 'owner', true);
-  cleanup.failChat = cleanup.failToken = true;
-  notification.allowed = false;
-  await assert.rejects(ws.native.enablePush(ws, 'owner', false), { feedbackKey: 'push_retry' });
-  assert.equal(callbacks.size, 0);
-  notification.allowed = true;
-  await ws.native.enablePush(ws, 'owner', false);
   assert.equal(callbacks.size, 1);
+  cleanup.failChat = cleanup.failToken = true;
   store.set('cn.push.owner', { enabled: false, confirmed: false, token: 'pending' });
   await assert.rejects(ws.native.disablePush('owner', 'access'), { feedbackKey: 'push_retry' });
   assert.equal(await ws.native.restorePush('owner'), 'pending');
   assert.equal(callbacks.size, 0);
 });
 
+test('late unbind cleans only the former account when another workspace has claimed the app token', async t => {
+  const { ws, notification, callbacks, installInputs, cleanup, pushCalls, store, rotations } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  const [stale] = callbacks;
+  const unbinding = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  cleanup.unbindChat = () => { unbinding.resolve(); return finish.promise; };
+  const disabling = ws.native.disablePush('owner', 'access');
+  await unbinding.promise;
+  const replacement = { ...ws, session: { id: 'other' } };
+  installInputs(replacement);
+  await replacement.native.enablePush(replacement, 'other', true);
+  const [current] = callbacks;
+  finish.resolve();
+  await disabling;
+  assert.equal(pushCalls.includes('deleteToken'), false);
+  assert.equal(await ws.native.restorePush('owner'), 'disabled');
+  assert.equal(await replacement.native.restorePush('other'), 'enabled');
+  assert.equal(store.get('cn.push.other').token, 'one');
+  assert.deepEqual([...callbacks], [current]);
+  stale('obsolete');
+  current('renewed');
+  assert.deepEqual(rotations, ['renewed']);
+});
+
+test('failed late unbind keeps the former account retryable before the replacement starts watching', async t => {
+  const { ws, notification, installInputs, cleanup, pushCalls, callbacks } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  cleanup.failChat = true;
+  cleanup.unbindChat = () => installInputs({ ...ws, session: { id: 'other' } });
+  await assert.rejects(ws.native.disablePush('owner', 'access'), { feedbackKey: 'push_retry' });
+  assert.equal(pushCalls.includes('deleteToken'), false);
+  assert.equal(await ws.native.restorePush('owner'), 'enabled');
+  assert.equal(callbacks.size, 0);
+});
+
+test('a replacement account obtains a fresh token after an in-flight device deletion', async t => {
+  const { ws, notification, installInputs, store, calls, callbacks } = await nativeEntryFixture(t);
+  ws.session = { id: 'owner' };
+  notification.allowed = true;
+  await ws.native.enablePush(ws, 'owner', true);
+  const deleting = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let deleted = false;
+  globalThis.nativeInputTest.push.deleteToken = async () => { deleting.resolve(); await finish.promise; deleted = true; };
+  globalThis.nativeInputTest.push.getToken = async () => deleted ? 'fresh' : 'stale';
+  const disabling = ws.native.disablePush('owner', 'access');
+  await deleting.promise;
+  const replacement = { ...ws, session: { id: 'other' } };
+  installInputs(replacement);
+  const registering = replacement.native.enablePush(replacement, 'other', true);
+  await new Promise(resolve => setImmediate(resolve));
+  finish.resolve();
+  await Promise.all([disabling, registering]);
+  assert.equal(store.get('cn.push.other').token, 'fresh');
+  assert.deepEqual(calls.slice(-2).map(c => [c.method, c.body.token]), [['PUT', 'fresh'], ['PUT', 'fresh']]);
+  assert.equal(callbacks.size, 1);
+});
+
 test('late push cleanup cannot remove a replacement workspace listener for the same owner', async t => {
-  const { ws, notification, callbacks, installInputs, rotations } = await nativeEntryFixture(t);
+  const { ws, notification, callbacks, installInputs, rotations, store } = await nativeEntryFixture(t);
   ws.session = { id: 'owner' };
   notification.allowed = true;
   await ws.native.enablePush(ws, 'owner', true);
   const deleting = Promise.withResolvers();
   const finish = Promise.withResolvers();
   globalThis.nativeInputTest.push.deleteToken = () => { deleting.resolve(); return finish.promise; };
+  globalThis.nativeInputTest.push.getToken = async () => 'fresh';
   const disabling = ws.native.disablePush('owner', 'access');
   await deleting.promise;
   const replacement = { ...ws };
   installInputs(replacement);
-  await replacement.native.enablePush(replacement, 'owner', true, 'replacement');
-  const [current] = callbacks;
+  const registering = replacement.native.enablePush(replacement, 'owner', true, 'replacement');
   finish.resolve();
-  await disabling;
+  await Promise.all([disabling, registering]);
+  const [current] = callbacks;
   assert.equal(callbacks.size, 1);
   assert.equal(await replacement.native.restorePush('owner'), 'enabled');
+  assert.equal(store.get('cn.push.owner').token, 'fresh');
   current('new');
   assert.deepEqual(rotations, ['new']);
 });
