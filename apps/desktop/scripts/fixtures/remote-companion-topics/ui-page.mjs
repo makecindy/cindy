@@ -45,7 +45,11 @@ export default {
     await list.click();
     await panel.getByRole('button', { name: /更新说明的初稿/ }).waitFor();
     assert.equal(await panel.getByRole('button', { name: /周会/ }).count(), 59);
+    const namedPanel = page.getByRole('complementary', { name: await ui.t('bots.groupChat.server.thread.indexTitle'), exact: true });
+    assert.equal(await panel.and(namedPanel).count(), 1, 'the list panel is announced by its title');
     const [chatBox, panelBox] = [await chatEditor(page).boundingBox(), await panel.boundingBox()];
+    const composerBox = await page.locator('[data-split-group-composer-drop-target]:not(aside *)').boundingBox();
+    assert.ok(composerBox.y + composerBox.height <= await page.evaluate(() => innerHeight), 'the chat input stays inside the window beside a long list');
     assert.ok(panelBox.y + panelBox.height <= await page.evaluate(() => innerHeight) + 1, 'a long list stays inside the window');
     assert.ok(chatBox.width >= 240 && panelBox.width >= 280 && panelBox.x + panelBox.width <= await page.evaluate(() => innerWidth) + 1);
     await ui.capture('list');

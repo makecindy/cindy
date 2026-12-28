@@ -818,7 +818,7 @@ describe('remote companion topic list', () => {
     const mount = async () => {
       render(native ? nativeHost(<RemoteBotSessionView />) : <RemoteBotSessionView />);
       await openList();
-      return (await screen.findByText('Older topic', {}, { timeout: 5000 })).closest('button')!;
+      return screen.findByRole('button', { name: /Older topic/ }, { timeout: 5000 });
     };
     const failOnce = (error: Error) => {
       const invoke = h.invoke.getMockImplementation()!;
@@ -890,7 +890,7 @@ describe('remote companion topic list', () => {
         channel !== 'local-db:sessions:get' || !['older', 'newer'].includes(args[0] as string) ? invoke(device, channel, args)
           : args[0] === 'older' ? slow.promise : next.promise);
       fireEvent.click(row);
-      fireEvent.click(screen.getByText('Newer topic'));
+      fireEvent.click(screen.getByRole('button', { name: /Newer topic/ }));
       await act(async () => slow.resolve(threadSession('older')));
       expect(opened()).toBe(0);
       expect(topicTitles()).toEqual(['Newer topic', 'Older topic']);
