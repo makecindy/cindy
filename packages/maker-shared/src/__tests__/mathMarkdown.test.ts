@@ -611,6 +611,117 @@ describe('tokenizeInlineMath', () => {
   });
 });
 
+describe('行内公式排版命令不再漏成正文(#27779)', () => {
+  const inline = (latex: string) => tokenizeInlineMath(latex).map((s) => s.text).join('');
+
+  it('displaystyle 被丢弃后,上下标仍按原样式渲染', () => {
+    expect(tokenizeInlineMath('\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}=1')).toEqual([
+      { kind: 'text', text: 'lim' },
+      { kind: 'sub', text: 'x', italic: true },
+      { kind: 'sub', text: '→+∞', italic: false },
+      { kind: 'var', text: 'x' },
+      { kind: 'sup', text: '^(1/√x)', italic: false },
+      { kind: 'text', text: '=1' },
+    ]);
+  });
+
+  it.each([
+    ['排版控制命令 displaystyle', '\\displaystyle x', 'x', 'x'],
+    ['排版控制命令 textstyle', '\\textstyle x', 'x', 'x'],
+    ['排版控制命令 scriptstyle', '\\scriptstyle x', 'x', 'x'],
+    ['排版控制命令 scriptscriptstyle', '\\scriptscriptstyle x', 'x', 'x'],
+    ['排版控制命令 limits', '\\lim\\limits_{x\\to 0}f(x)', 'limx→ 0f(x)', 'lim_(x→ 0)f(x)'],
+    ['排版控制命令 nolimits', '\\lim\\nolimits_{x\\to 0}f(x)', 'limx→ 0f(x)', 'lim_(x→ 0)f(x)'],
+    ['组合数 binom', '\\binom{n}{k}', 'C(n,k)', 'C(n,k)'],
+    ['向量箭头 overrightarrow', '\\overrightarrow{AB}', '→AB', '→AB'],
+    ['反向箭头 overleftarrow', '\\overleftarrow{AB}', '←AB', '←AB'],
+    ['加框 boxed', '\\boxed{x^2+1}', '[x²+1]', '[x²+1]'],
+    ['上置 overset', '\\overset{!}{=}', '=^!', '=^!'],
+    ['上置 stackrel', '\\stackrel{!}{=}', '=^!', '=^!'],
+    ['下置 underset', '\\underset{n}{\\sum}', '∑_n', '∑ₙ'],
+    ['花体 mathscr', '\\mathscr{X}', 'X', 'X'],
+    ['大并集 bigcup', '\\bigcup_{i} A_i', '⋃i Ai', '⋃ᵢ Aᵢ'],
+    ['大交集 bigcap', '\\bigcap_{j} B_j', '⋂j Bj', '⋂ⱼ Bⱼ'],
+    ['颜色 color 吃掉颜色参数', '\\color{red}{x}', 'x', 'x'],
+    ['颜色 textcolor 吃掉颜色参数', '\\textcolor{blue}{y}', 'y', 'y'],
+    ['否定 not', '\\not\\in', '∉', '∉'],
+    ['取模 pmod', 'a \\pmod{n} b', 'a (mod n) b', 'a (mod n) b'],
+    ['取模 bmod', 'a \\bmod b', 'a mod b', 'a mod b'],
+    ['公式编号 tag 被丢弃', 'x=1\\tag{1}', 'x=1', 'x=1'],
+  ])('%s', (_label, source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['矩阵环境 pmatrix', '\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}', '(a b; c d)'],
+    ['分段环境 cases', '\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}', '{x², x≥ 0; -x, x<0}'],
+    ['方括号环境 bmatrix', '\\begin{bmatrix}a\\\\b\\end{bmatrix}', '[a; b]'],
+    ['无括号环境 matrix', '\\begin{matrix}a & b\\end{matrix}', 'a b'],
+  ])('%s 的行列以空格与分号分隔', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['\\frac 后紧跟关系运算符时不多套一层括号', '\\frac{a}{b}\\to 1', 'a/b→ 1'],
+    ['\\frac 后紧跟 \\right 时不多套一层括号', '\\left(\\frac{a}{b}\\right)^n', '(a/b)ⁿ'],
+    ['\\frac 后紧跟乘性符号时仍套括号', '\\frac{a}{b}\\alpha', '(a/b)α'],
+    ['\\frac 后紧跟字母时仍套括号', '\\frac{a}{b}c', '(a/b)c'],
+  ])('%s', (_label, source, expected) => {
+    expect(inline(source)).toBe(expected);
+    expect(latexToUnicodeApproximation(source)).toBe(expected);
+  });
+
+  it.each([
+    ['\\displaystyle\\lim_{x\\to+\\infty}x^{1/\\sqrt{x}}=1', 'limx→+∞x^(1/√x)=1', 'lim_(x→+∞)x^(1/√x)=1'],
+    ['\\displaystyle\\sum_{n=1}^{\\infty}\\frac{1}{n^2}=\\frac{\\pi^2}{6}', '∑n=1^∞1/(n²)=(π²)/6', '∑ₙ₌₁^∞1/(n²)=(π²)/6'],
+    ['\\displaystyle\\int_0^1 x^2\\,dx=\\frac{1}{3}', '∫0¹ x² dx=1/3', '∫₀¹ x² dx=1/3'],
+    ['\\lim\\limits_{x\\to 0}\\frac{\\sin x}{x}=1', 'limx→ 0(sin x)/x=1', 'lim_(x→ 0)(sin x)/x=1'],
+    ['\\begin{pmatrix}a & b\\\\ c & d\\end{pmatrix}', '(a b; c d)', '(a b; c d)'],
+    ['\\begin{cases}x^2,&x\\ge 0\\\\-x,&x<0\\end{cases}', '{x², x≥ 0; -x, x<0}', '{x², x≥ 0; -x, x<0}'],
+    ['\\binom{n}{k}=\\frac{n!}{k!(n-k)!}', 'C(n,k)=(n!)/(k!(n-k)!)', 'C(n,k)=(n!)/(k!(n-k)!)'],
+    ['\\overrightarrow{AB}', '→AB', '→AB'],
+    ['\\boxed{x^2+1}', '[x²+1]', '[x²+1]'],
+    ['\\left(\\frac{a}{b}\\right)^n', '(a/b)ⁿ', '(a/b)ⁿ'],
+    ['x^2+y^2=r^2', 'x²+y²=r²', 'x²+y²=r²'],
+    ['\\frac{\\sin x}{x}\\to 1', '(sin x)/x→ 1', '(sin x)/x→ 1'],
+    ['\\displaystyle\\lim_{x\\to 0^+}x^x=1', 'limx→ 0⁺xˣ=1', 'lim_(x→ 0⁺)xˣ=1'],
+  ])('issue 复现清单 %s', (source, expectedInline, expectedShare) => {
+    expect(inline(source)).toBe(expectedInline);
+    expect(latexToUnicodeApproximation(source)).toBe(expectedShare);
+  });
+
+  it.each([
+    ['displaystyle', '\\displaystyle x'],
+    ['textstyle', '\\textstyle x'],
+    ['scriptstyle', '\\scriptstyle x'],
+    ['scriptscriptstyle', '\\scriptscriptstyle x'],
+    ['limits', '\\lim\\limits_{x}f(x)'],
+    ['nolimits', '\\lim\\nolimits_{x}f(x)'],
+    ['binom', '\\binom{n}{k}'],
+    ['overrightarrow', '\\overrightarrow{AB}'],
+    ['overleftarrow', '\\overleftarrow{AB}'],
+    ['boxed', '\\boxed{x}'],
+    ['overset', '\\overset{a}{b}'],
+    ['underset', '\\underset{a}{b}'],
+    ['stackrel', '\\stackrel{a}{b}'],
+    ['mathscr', '\\mathscr{X}'],
+    ['bigcup', '\\bigcup_i A_i'],
+    ['bigcap', '\\bigcap_i A_i'],
+    ['color', '\\color{red}{x}'],
+    ['textcolor', '\\textcolor{red}{x}'],
+    ['pmod', '\\pmod{n}'],
+    ['bmod', '\\bmod'],
+    ['tag', '\\tag{1}'],
+    ['begin', '\\begin{pmatrix}a\\end{pmatrix}'],
+    ['end', '\\begin{pmatrix}a\\end{pmatrix}'],
+  ])('命令名 %s 不出现在渲染结果里', (name, source) => {
+    expect(inline(source)).not.toContain(name);
+    expect(latexToUnicodeApproximation(source)).not.toContain(name);
+  });
+});
+
 describe('properties from fix history', () => {
   const B = '\\';
   const atom = fc.constantFrom(
@@ -680,6 +791,10 @@ describe('properties from fix history', () => {
       fc.constantFrom(
         `${B}frac`, `${B}sqrt`, `${B}text`, `${B}mathrm`, `${B}left`, `${B}right`, `${B}toString`,
         `${B}constructor`, `${B}__proto__`, `${B}hasOwnProperty`, `${B}alpha`, `${B}theta`, `${B},`,
+        `${B}displaystyle`, `${B}textstyle`, `${B}limits`, `${B}nolimits`, `${B}binom`, `${B}boxed`,
+        `${B}color`, `${B}textcolor`, `${B}mathscr`, `${B}overrightarrow`, `${B}overset`, `${B}underset`,
+        `${B}stackrel`, `${B}bigcup`, `${B}bigcap`, `${B}pmod`, `${B}bmod`, `${B}tag`, `${B}not`,
+        `${B}begin`, `${B}end`, `${B}${B}`, '&',
         '{', '}', '^', '_', '(', ')', '|', 'x', '2', '+', '=', ' ', "'", `${B}`,
       ),
       { maxLength: 30 },
