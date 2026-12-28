@@ -203,7 +203,18 @@ function restoreInlineProperty(el: HTMLElement, property: string, value: string,
   }
 }
 
-function restoreParentShorthand(el: HTMLElement, property: string): void {
+function dropReplacedShorthands(el: HTMLElement, seen?: ReadonlyMap<string, string>): void {
+  const byParent = originalParentShorthands.get(el);
+  for (const [parent, entry] of byParent ?? []) {
+    const current = el.style.getPropertyValue(parent);
+    if (!current || current === entry.value || current === seen?.get(parent)) continue;
+    byParent?.delete(parent);
+    originalInlineStyles.delete(el);
+  }
+}
+
+function restoreParentShorthand(el: HTMLElement, property: string, seen: ReadonlyMap<string, string>): void {
+  dropReplacedShorthands(el, seen);
   const byParent = originalParentShorthands.get(el);
   const entry = byParent?.get(DESIGN_PROP_PARENT_SHORTHAND[property] ?? '');
   if (!byParent || !entry) return;
@@ -250,6 +261,7 @@ function restoreParentShorthand(el: HTMLElement, property: string): void {
     }
   } catch {
   }
+  dropReplacedShorthands(el);
   if (records.length > 0) return;
   byParent.delete(entry.property);
   if (byParent.size === 0) originalParentShorthands.delete(el);
@@ -269,7 +281,9 @@ function revertStyleRecord(r: AppliedStyleRecord): void {
 function applyRecordedStyle(r: AppliedStyleRecord): boolean {
   if (!r.applied) return true;
   try {
-    return setStyleAndCheck(r.el, r.property, r.applied.value, r.applied.priority);
+    const unchanged = setStyleAndCheck(r.el, r.property, r.applied.value, r.applied.priority);
+    dropReplacedShorthands(r.el);
+    return unchanged;
   } catch {
     return false;
   }
@@ -277,6 +291,10 @@ function applyRecordedStyle(r: AppliedStyleRecord): boolean {
 
 function revertStyleRecords(records: AppliedStyleRecord[]): void {
   const targetedElements = new Set<HTMLElement>();
+  const seenShorthands = new Map(records.map(({ el }) => [
+    el,
+    new Map(['background', 'font'].map((parent) => [parent, el.style.getPropertyValue(parent)])),
+  ]));
   for (const el of new Set(records.map((r) => r.el))) {
     const backup = originalInlineStyles.get(el);
     const remaining = activeStyleRecordsFor(el);
@@ -296,6 +314,7 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
         if (!backup.hadStyleAttribute && backup.cssText === '' && el.getAttribute('style') === '') {
           el.removeAttribute('style');
         }
+        dropReplacedShorthands(el);
         let onlyPreviewChanged = el.style.cssText === backup.initialCssText;
         for (const r of remaining) onlyPreviewChanged = applyRecordedStyle(r) && onlyPreviewChanged;
         if (remaining.length === 0) {
@@ -314,7 +333,9 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
     targetedElements.add(el);
   }
   for (let i = records.length - 1; i >= 0; i--) {
-    if (targetedElements.has(records[i].el)) revertStyleRecord(records[i]);
+    if (!targetedElements.has(records[i].el)) continue;
+    revertStyleRecord(records[i]);
+    dropReplacedShorthands(records[i].el, seenShorthands.get(records[i].el));
   }
   const restoredShorthands = new Set<StyleEntry>();
   for (let i = records.length - 1; i >= 0; i--) {
@@ -324,7 +345,7 @@ function revertStyleRecords(records: AppliedStyleRecord[]): void {
     const entry = originalParentShorthands.get(el)?.get(parent);
     if (!entry || restoredShorthands.has(entry)) continue;
     restoredShorthands.add(entry);
-    restoreParentShorthand(el, property);
+    restoreParentShorthand(el, property, seenShorthands.get(el)!);
   }
   for (const el of targetedElements) syncExpectedInlineStyle(el);
 }

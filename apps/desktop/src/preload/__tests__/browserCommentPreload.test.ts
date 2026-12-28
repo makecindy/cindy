@@ -1582,4 +1582,120 @@ describe('browserCommentPreload command protocol', () => {
       expect(target.style.getPropertyValue(parent)).toBe(pageValue);
     },
   );
+
+  it.each<{
+    name: string;
+    parent: 'background' | 'font';
+    committed?: Record<string, string>;
+    pending: Record<string, string>;
+    keep?: Record<string, string>;
+    pageEditedFirst?: boolean;
+    duringShorthandWrite?: boolean;
+    onStyleChange?: number;
+    exitAfter?: boolean;
+  }>([
+    {
+      name: 'installed while one preview is cleared',
+      parent: 'background',
+      pending: { 'background-color': 'rgb(0, 0, 255)', 'font-size': '20px' },
+      keep: { 'font-size': '20px' },
+    },
+    {
+      name: 'installed while the only previewed property is reverted',
+      parent: 'font',
+      pending: { 'font-size': '20px' },
+      pageEditedFirst: true,
+    },
+    {
+      name: 'installed during cancel and still there after exit',
+      parent: 'background',
+      committed: { 'background-color': 'rgb(0, 0, 255)' },
+      pending: { 'background-color': 'rgb(0, 255, 0)' },
+      exitAfter: true,
+    },
+    {
+      name: 'installed before committed previews are replayed',
+      parent: 'background',
+      committed: { 'background-color': 'rgb(0, 0, 255)' },
+      pending: { color: 'rgb(0, 0, 255)' },
+      exitAfter: true,
+    },
+    {
+      name: 'installed while a committed preview is replayed',
+      parent: 'background',
+      committed: { 'background-color': 'rgb(0, 0, 255)' },
+      pending: { color: 'rgb(0, 0, 255)' },
+      onStyleChange: 2,
+      exitAfter: true,
+    },
+    {
+      name: 'installed while the old one is written back',
+      parent: 'background',
+      committed: { 'background-color': 'rgb(0, 0, 255)' },
+      pending: { 'background-color': 'rgb(0, 255, 0)' },
+      duringShorthandWrite: true,
+      exitAfter: true,
+    },
+  ])('keeps the page shorthand $name', async (row) => {
+    const { name, parent, committed, pending, keep, pageEditedFirst, duringShorthandWrite, exitAfter } = row;
+    let changesLeft = row.onStyleChange ?? 1;
+    const tag = `cindy-style-replaced-${name.replace(/[^a-z]+/g, '-')}`;
+    let armed = false;
+    const pageWrites = (style: CSSStyleDeclaration) => {
+      armed = false;
+      style.setProperty(parent, 'var(--page)');
+    };
+    customElements.define(tag, class extends HTMLElement {
+      static observedAttributes = ['style'];
+      attributeChangedCallback() {
+        if (armed && !duringShorthandWrite && --changesLeft === 0) pageWrites(this.style);
+      }
+    });
+    const target = document.createElement(tag);
+    target.setAttribute('style', `${parent}: var(--saved); color: black;`);
+    document.body.appendChild(target);
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: () => [target],
+    });
+    dispatchCommand(BROWSER_COMMENT_ENTER_MODE_CHANNEL, {
+      requestId: 'enter-replaced',
+      payload: { markerNumber: 1 },
+    });
+    await expectCommandResult('enter-replaced', true);
+    const blocker = latestOverlayShadow!.querySelector<HTMLElement>('.blocker')!;
+    blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    if (committed) {
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: committed, text: null });
+      dispatchCommand(BROWSER_COMMENT_COMMIT_PENDING_CHANNEL, {
+        requestId: 'commit-replaced',
+        payload: { nextMarkerNumber: 2 },
+      });
+      await expectCommandResult('commit-replaced', true);
+      blocker.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 30 }));
+    }
+    dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: pending, text: null });
+    if (pageEditedFirst) target.style.setProperty('opacity', '0.5');
+    if (duringShorthandWrite) {
+      const setProperty = target.style.setProperty.bind(target.style);
+      vi.spyOn(target.style, 'setProperty').mockImplementation((property, value, priority) => {
+        setProperty(property, value, priority);
+        if (armed && property === parent) pageWrites(target.style);
+      });
+    }
+
+    armed = true;
+    if (keep) {
+      dispatchNotification(BROWSER_COMMENT_DESIGN_PREVIEW_CHANNEL, { styles: keep, text: null });
+    } else {
+      dispatchCommand(BROWSER_COMMENT_CANCEL_PENDING_CHANNEL, { requestId: 'cancel-replaced' });
+      await expectCommandResult('cancel-replaced', true);
+    }
+    if (exitAfter) {
+      dispatchCommand(BROWSER_COMMENT_EXIT_MODE_CHANNEL, { requestId: 'exit-replaced' });
+      await expectCommandResult('exit-replaced', true);
+    }
+    expect(armed).toBe(false);
+    expect(target.style.getPropertyValue(parent)).toBe('var(--page)');
+  });
 });
