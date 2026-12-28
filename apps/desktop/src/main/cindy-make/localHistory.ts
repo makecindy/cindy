@@ -25,15 +25,57 @@ const WHITESPACE_DIFF_CHECK_ERRORS = new Set([
   'tab in indent',
 ]);
 
-function isWhitespaceOnlyDiffCheckOutput(raw: string): boolean {
-  if (!raw || !raw.endsWith('\n')) return false;
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+async function readChangedPaths(
+  git: ContentGit,
+  cwd: string,
+  before: string,
+  after: string,
+  output: string,
+): Promise<Set<string> | undefined> {
+  await git(
+    [
+      '-c',
+      'diff.relative=false',
+      'diff',
+      '--name-only',
+      '-z',
+      '--no-renames',
+      '--no-ext-diff',
+      '--no-textconv',
+      `--output=${output}`,
+      before,
+      after,
+      '--',
+    ],
+    cwd,
+  );
+  const raw = await readFile(output, 'utf8').catch(() => '');
+  if (!raw || !raw.endsWith('\0')) return undefined;
+  const changed = new Set<string>();
+  for (const filePath of raw.slice(0, -1).split('\0')) {
+    if (!filePath || hasControlCharacter(filePath)) return undefined;
+    changed.add(filePath);
+  }
+  return changed;
+}
+
+function isWhitespaceOnlyDiffCheckOutput(raw: string, changedPaths: ReadonlySet<string>): boolean {
+  if (!raw || !raw.endsWith('\n') || changedPaths.size === 0) return false;
   const lines = raw.slice(0, -1).split('\n');
   for (let index = 0; index < lines.length; index += 1) {
     const rawHeader = lines[index];
     const header = rawHeader.endsWith('\r') ? rawHeader.slice(0, -1) : rawHeader;
-    const match = /^.+:\d+: (.+)$/.exec(header);
-    if (!match) return false;
-    const message = match[1];
+    const match = /^(.+):(\d+): (.+)$/.exec(header);
+    if (!match || !changedPaths.has(match[1])) return false;
+    const message = match[3];
     if (message === 'new blank line at EOF.') continue;
     if (!message.endsWith('.')) return false;
     const kinds = message.slice(0, -1).split(', ');
@@ -53,6 +95,8 @@ export async function assertNoConflictMarkers(
   after: string,
 ): Promise<void> {
   const args = [
+    '-c',
+    'diff.relative=false',
     ...CONFLICT_MARKER_CHECK_CONFIG,
     'diff',
     '--no-ext-diff',
@@ -66,13 +110,21 @@ export async function assertNoConflictMarkers(
     if ((error as { exitCode?: number })?.exitCode !== 2) throw error;
     const temporary = await mkdtemp(path.join(os.tmpdir(), 'cindy-make-check-'));
     try {
+      const changedPaths = await readChangedPaths(
+        git,
+        cwd,
+        before,
+        after,
+        path.join(temporary, 'changed-paths.txt'),
+      );
+      if (!changedPaths) throw error;
       const output = path.join(temporary, 'diff-check.txt');
       try {
         await git([...args, `--output=${output}`, before, after, '--'], cwd);
       } catch (rerunError) {
         if ((rerunError as { exitCode?: number })?.exitCode !== 2) throw rerunError;
         const raw = await readFile(output, 'utf8').catch(() => '');
-        if (isWhitespaceOnlyDiffCheckOutput(raw)) return;
+        if (isWhitespaceOnlyDiffCheckOutput(raw, changedPaths)) return;
         throw rerunError;
       }
     } finally {

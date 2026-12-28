@@ -455,4 +455,53 @@ describe('cindy-make conflict-marker-only diff check', () => {
       await h.clean();
     }
   }, 60_000);
+
+  it('rejects unresolved conflict markers in POSIX filenames containing newlines or diagnostic-like prefixes', async (ctx) => {
+    if (process.platform === 'win32') {
+      ctx.skip();
+      return;
+    }
+    const h = await createRepoFixture({ strictWhitespace: true });
+    try {
+      const beforeHead = (await h.git(['rev-parse', 'HEAD'], h.source)).trim();
+      const conflictBlock = '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n';
+      const newlineName = 'a:1: trailing whitespace.\n+b.ts';
+      await writeFile(path.join(h.source, newlineName), conflictBlock);
+      await expect(
+        commitLocalFiles(h.git, h.source, 'Cindy Make: reject conflict in newline filename'),
+      ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(beforeHead);
+
+      await writeFile(path.join(h.source, 'a'), 'clean companion file\n');
+      await expect(
+        commitLocalFiles(
+          h.git,
+          h.source,
+          'Cindy Make: reject conflict in newline filename alongside matching prefix path',
+        ),
+      ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(beforeHead);
+
+      await rm(path.join(h.source, newlineName));
+      await rm(path.join(h.source, 'a'));
+
+      const colonName = 'a:1: trailing whitespace..ts';
+      await writeFile(path.join(h.source, colonName), conflictBlock);
+      await expect(
+        commitLocalFiles(h.git, h.source, 'Cindy Make: reject conflict in colon filename'),
+      ).rejects.toMatchObject({ code: 'gitFailed', exitCode: 2 });
+      expect((await h.git(['rev-parse', 'HEAD'], h.source)).trim()).toBe(beforeHead);
+
+      await writeFile(path.join(h.source, colonName), 'export const ok = true;  \n\n');
+      const committed = await commitLocalFiles(
+        h.git,
+        h.source,
+        'Cindy Make: allow whitespace edit in colon filename without control chars',
+      );
+      expect(committed.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(committed.commit).not.toBe(beforeHead);
+    } finally {
+      await h.clean();
+    }
+  }, 60_000);
 });
