@@ -10603,6 +10603,8 @@
         "manageAction": "Manage",
         "manageAria": "Manage {{name}}",
         "oauthAuthorizationExpired": "Authorization expired — reconnect required",
+        "oauthReconnectSuggested": "Account may need to be reconnected",
+        "oauthReconnectSuggestedInSource": "Account may need to be reconnected in {{name}}",
         "installAria": "Install {{name}}"
       },
       "market": {
@@ -14872,6 +14874,12 @@
       "terminateConfirmDescription": "This force-stops the Agent process. Every session using this process will be interrupted; send another message in an affected session to start an Agent again.",
       "terminated": "Stopped the {{name}} process",
       "terminateFailed": "Couldn't stop this process — it may have already exited. The list updates with the next sample.",
+      "running": "Running",
+      "idle": "Idle",
+      "shared": "Shared services",
+      "openSession": "Open session",
+      "unavailable": "Session unavailable",
+      "trend": "5 min peaks",
       "sessionDetail": "Session: {{title}}"
     }
   },
@@ -19632,7 +19640,6 @@
       "steerNotSent": "Message not sent. Steer is temporarily unavailable; your draft has been kept.",
       "credentialSwitchApplied": "Model provider switch is now in effect.",
       "credentialSwitchFailed": "Model provider switch failed. Choose the model again.",
-      "sharedAntigravityMemoryHint": "Shared Antigravity doesn’t automatically access this computer’s project memory. To use it, switch to a local model that supports Cindy memory.",
       "credentialSwitchKeptSettings": "The switch didn’t complete. The session will keep using its previous settings.",
       "modelSwitchContextGuard": {
         "warnToast": "This conversation already uses {{used}} — about {{pct}}% of the new model's {{total}} capacity",
@@ -23766,6 +23773,17 @@
     "feishuConfirm": "Confirm sending future results to {{name}}",
     "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
     "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
+    "runNotification": {
+      "failed": "{{channel}} notification not sent. {{reason}}",
+      "unknown": "{{channel}} notification delivery is unconfirmed. Check {{channel}}.",
+      "feishu": "Feishu",
+      "wecom": "WeCom group",
+      "NO_OWNER": "The bot has no recipient yet. Send it a message in Feishu first.",
+      "CONNECTION": "The bot is not connected.",
+      "OFF": "Group notifications are off, or the group bot URL is not set.",
+      "FAILED": "Sending failed.",
+      "code": "The request was rejected ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Silent run. Nothing sent.",
       "boundConversation": "Feishu chat linked to {{name}}",
@@ -24194,7 +24212,6 @@
         "silentRunTooltip": "In silent runs, successful results don't notify or auto-post to Feishu, WeCom, or groups by default. If the task prompt asks to notify under specific conditions, AI can request a notification. Failures still follow your notification settings; the same error may not notify again until it recovers.",
         "finishSendToFeishu": "Send result to Feishu bot",
         "finishSendToWecomGroup": "Send result to WeCom group",
-        "hostChatNotifyPaused": "The Cindy background service does not send Feishu or WeCom messages yet. Automations still run on schedule",
         "configWecomGroup": "Configure WeCom group notifications",
         "configFeishu": "Configure Feishu bot",
         "finishSendToGroup": "Post to Cindy group",
@@ -24754,6 +24771,7 @@
       "urlUnavailable": "The receiving address is unavailable right now.",
       "unsupportedFormat": "This version doesn't support this sender's format.",
       "quotaNotifyTitle": "Webhook delivery limit reached",
+      "skippedBacklog": "These events arrived before the upgrade finished, so they were not run.",
       "quotaExhausted": "Today's {{limit}} Webhook deliveries are used up and resume at {{time}}. Until then, outside events won't trigger tasks. Scheduled runs and model usage aren't affected.",
       "signedOut": "Sign in to your Cindy account to resume receiving. Your settings are kept.",
       "serviceUnavailable": "Webhook receiving isn't available in this environment.",
@@ -25507,6 +25525,8 @@
       "usageDiagnosisAgentDescription": "This creates a new session and fills the input with stats and transcript indexes. It will not send automatically.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin engine",
       "usageDiagnosisCancel": "Cancel",
       "usageCurrentCount": "Current version, 30 days",
       "usageTotalCount": "Last 30 days",
@@ -26152,7 +26172,6 @@
       "schedulePluginEngineUnsupported": "This device cannot run automations on a plugin engine yet",
       "scheduleScriptCapabilityUnsupported": "This device cannot run automation scripts that start sessions or read settings yet",
       "schedulePluginAccountUnsupported": "This device cannot run this plugin’s automation yet",
-      "scheduleEventTriggerUnsupported": "This device cannot start automations from a webhook or a PR change yet",
       "scheduleLegacyRoutineUnsupported": "This device cannot run buddy routines from an earlier version yet",
       "schedulePluginNotReady": "The plugin that checks this automation was not ready, so this run did not start",
       "hostProfileInUseByDesktop": "This data is in use by the Cindy desktop app running on its own. Quit it, then send again.",

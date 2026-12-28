@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "管理 {{name}}",
         "oauthAuthorizationExpired": "授權已失效，需重新連線",
+        "oauthReconnectSuggested": "帳號可能需要重新連線",
+        "oauthReconnectSuggestedInSource": "帳號可能需要重新連線，請到「{{name}}」中操作",
         "installAria": "安裝 {{name}}"
       },
       "market": {
@@ -14773,6 +14775,12 @@
       "terminateConfirmDescription": "將強制終止該 Agent 處理程序，使用該處理程序的所有任務都會中斷；之後在任一受影響任務裡繼續發訊息，即可按需重新啟動 Agent。",
       "terminated": "已終止 {{name}} 處理程序",
       "terminateFailed": "無法終止該處理程序，它可能已自行退出；列表會隨下一次取樣自動更新",
+      "running": "執行中",
+      "idle": "閒置",
+      "shared": "共用服務",
+      "openSession": "開啟任務",
+      "unavailable": "無法開啟任務",
+      "trend": "近 5 分鐘峰值",
       "sessionDetail": "任務：{{title}}"
     }
   },
@@ -19509,7 +19517,6 @@
       "steerNotSent": "未傳送，暫時無法插話，草稿已保留",
       "credentialSwitchApplied": "模型來源切換已生效。",
       "credentialSwitchFailed": "模型來源切換失敗，請重新選擇。",
-      "sharedAntigravityMemoryHint": "共用的 Antigravity 不會自動存取本機的專案記憶。如需使用，請切換至本機支援 Cindy 記憶的模型。",
       "credentialSwitchKeptSettings": "這次切換未完成，任務會繼續使用原來的設定。",
       "modelSwitchContextGuard": {
         "warnToast": "這段對話已經用了 {{used}}，換過去大約會佔新模型容量（{{total}}）的 {{pct}}%",
@@ -23593,6 +23600,17 @@
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
     "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
     "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
+    "runNotification": {
+      "failed": "{{channel}}通知沒有傳出。{{reason}}",
+      "unknown": "不確定{{channel}}通知是否送達，請到{{channel}}查看。",
+      "feishu": "飛書",
+      "wecom": "企業微信群",
+      "NO_OWNER": "機器人尚未繫結接收者，請先在飛書傳一則訊息給機器人。",
+      "CONNECTION": "機器人未連線。",
+      "OFF": "群組通知已關閉，或尚未設定群組機器人網址。",
+      "FAILED": "傳送時發生錯誤。",
+      "code": "對方拒絕了請求（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "靜默執行，未傳送",
       "boundConversation": "「{{name}}」連結的飛書對話",
@@ -24021,7 +24039,6 @@
         "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
-        "hostChatNotifyPaused": "由 Cindy 背景服務執行時，暫不傳送飛書和企業微信訊息，自動化照常執行",
         "configWecomGroup": "設定企業微信群通知",
         "configFeishu": "設定飛書機器人",
         "finishSendToGroup": "發到群組",
@@ -24581,6 +24598,7 @@
       "urlUnavailable": "接收位址暫時無法使用。",
       "unsupportedFormat": "目前版本不支援這個傳送方的格式。",
       "quotaNotifyTitle": "Webhook 接收次數已用完",
+      "skippedBacklog": "這些事件在升級完成之前就已收到，沒有補跑。",
       "quotaExhausted": "今天的 {{limit}} 次 Webhook 接收次數已用完，{{time}} 恢復。在此之前外部事件不會觸發任務；定時執行和模型用量不受影響。",
       "signedOut": "登入 Cindy 帳號後恢復接收，設定已保留。",
       "serviceUnavailable": "目前環境暫不提供 Webhook 接收服務。",
@@ -25332,6 +25350,8 @@
       "usageDiagnosisAgentDescription": "會建立一個新任務，並把統計資訊和對話索引填入輸入框，不會自動傳送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "當前版本 30 天",
       "usageTotalCount": "近 30 天使用",
@@ -25977,7 +25997,6 @@
       "schedulePluginEngineUnsupported": "這台裝置暫不支援用插件引擎執行自動化",
       "scheduleScriptCapabilityUnsupported": "這台裝置暫不支援會派發任務或讀取設定的腳本自動化",
       "schedulePluginAccountUnsupported": "這台裝置暫不支援執行這個插件的自動化",
-      "scheduleEventTriggerUnsupported": "這台裝置暫不支援由 Webhook 或 PR 變化觸發的自動化",
       "scheduleLegacyRoutineUnsupported": "這台裝置暫不支援舊版的夥伴例行任務",
       "schedulePluginNotReady": "負責前置檢查的插件還沒有準備好，這次沒有執行",
       "hostProfileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",

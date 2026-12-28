@@ -98,6 +98,7 @@ export function createHostEventPersistence(deps: {
       content,
       answer,
       finalSnapshot,
+      unlessRewound,
     ) {
       const owner = deps.getOwner?.();
       const client = owner?.client ?? getDbClient();
@@ -130,6 +131,9 @@ export function createHostEventPersistence(deps: {
         content,
         answer,
         finalSnapshot?.assertCommit,
+        undefined,
+        undefined,
+        unlessRewound,
       );
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {

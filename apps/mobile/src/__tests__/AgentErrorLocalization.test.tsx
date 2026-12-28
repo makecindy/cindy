@@ -881,7 +881,18 @@ describe('Pi catalog miss on a retryable user queue head', () => {
       onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
   };
 
-  it.each([error, error + ' Choose a different model for this task.'])('opens the picker without retrying: %s', async message => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance outside queue recovery (%s)', code => {
+    const wrapped = error.replace('LAZY_CREATE_FAILED', code);
+    expect(localizeAgentError(undefined, null, wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+    expect(localizeUnclassifiedAgentError(wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+  });
+
+  it.each([
+    error,
+    error + ' Choose a different model for this task.',
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'),
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') + ' Choose a different model for this task.',
+  ])('opens the picker without retrying: %s', async message => {
     retry.mockClear();
     openPicker.mockClear();
     await show({ error: message });
@@ -908,7 +919,8 @@ describe('Pi catalog miss on a retryable user queue head', () => {
   });
 
   it.each([
-    { error: 'Upstream said: ' + error }, { error: error + '\n' }, { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { error: 'Upstream said: ' + error }, { error: error + '\n' },
+    { error: 'Upstream said: ' + error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
     { recovery: null }, { recovery: { kind: 'active-turn', clientId: 'a' } },
     { pendingQueue: [{ clientId: 'a', held: true }] }, { pendingQueue: [{ clientId: 'x' }, { clientId: 'a' }] },
     { pendingQueue: [] }, { tailRecovery: null }, { tailRecovery: { id: 't', action: 'dismiss' } },

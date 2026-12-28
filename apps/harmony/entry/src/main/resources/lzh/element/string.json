@@ -2344,6 +2344,9 @@
       "name": "feedback_duplicate_picture",
       "value": "稿中已有此圖"
     },
+    {"name": "feedback_resume_neutral", "value": "復連"},
+    {"name": "feedback_resume_succeeded", "value": "已復連"},
+    {"name": "feedback_resume_failed", "value": "復連未成"},
     {
       "name": "feedback_action_unavailable",
       "value": "此機或此事不可行此舉"

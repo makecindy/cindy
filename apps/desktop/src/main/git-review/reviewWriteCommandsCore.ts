@@ -277,6 +277,8 @@ export type GitReviewRemoteOpResult =
   | { ok: false; code: 'OVERSIZE' }
   | { ok: false; message: string };
 
+export const SSH_REVIEW_UNAVAILABLE = 'SSH workspace review is unavailable on the controlled device';
+
 function bad(message: string): GitReviewRemoteOpResult {
   return { ok: false, message };
 }
@@ -328,7 +330,7 @@ export async function handleGitReviewRemoteOp(
     const message = err instanceof Error ? err.message : String(err);
     if (/\[SSH_[A-Z_]+\]/.test(message)) {
       log.warn('git-review remote-op SSH backend unavailable', { op: args.op });
-      return bad('SSH workspace review is unavailable on the controlled device');
+      return bad(SSH_REVIEW_UNAVAILABLE);
     }
     log.warn('git-review remote-op failed', { op: args.op, message });
     return bad(message);

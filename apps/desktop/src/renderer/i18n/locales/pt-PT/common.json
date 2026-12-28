@@ -10706,6 +10706,8 @@
         "manageAction": "Gerir",
         "manageAria": "Gerir {{name}}",
         "oauthAuthorizationExpired": "Autorização expirada — é necessário voltar a ligar",
+        "oauthReconnectSuggested": "Poderá ser necessário voltar a ligar a conta",
+        "oauthReconnectSuggestedInSource": "Poderá ser necessário voltar a ligar a conta em {{name}}",
         "installAria": "Instalar {{name}}"
       },
       "market": {
@@ -15027,6 +15029,12 @@
       "terminateConfirmDescription": "Esta ação força a paragem do processo de Agent. Todas as tarefas que utilizem este processo serão interrompidas; envie outra mensagem numa tarefa afetada para iniciar novamente um Agent.",
       "terminated": "O processo {{name}} foi parado",
       "terminateFailed": "Não foi possível parar este processo — poderá já ter terminado. A lista será atualizada na próxima amostra.",
+      "running": "Em execução",
+      "idle": "Inativo",
+      "shared": "Serviços partilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }
@@ -19843,7 +19851,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
-      "sharedAntigravityMemoryHint": "O Antigravity partilhado não acede automaticamente à memória local do projeto. Para a utilizar, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A alteração não foi concluída. A tarefa continuará a usar as definições anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já utiliza {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",
@@ -24070,6 +24077,17 @@
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a ligação do Feishu e a conversa associada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",
+    "runNotification": {
+      "failed": "Notificação não enviada ({{channel}}). {{reason}}",
+      "unknown": "Entrega não confirmada ({{channel}}). Verifique a conversa.",
+      "feishu": "Feishu",
+      "wecom": "grupo do WeCom",
+      "NO_OWNER": "O bot ainda não tem destinatário. Envie-lhe primeiro uma mensagem no Feishu.",
+      "CONNECTION": "O bot não está ligado.",
+      "OFF": "As notificações do grupo estão desativadas ou falta o URL do bot.",
+      "FAILED": "Ocorreu um erro ao enviar.",
+      "code": "O pedido foi recusado ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "Execução silenciosa. Nada foi enviado.",
       "boundConversation": "Conversa do Feishu associada a {{name}}",
@@ -24498,7 +24516,6 @@
         "silentRunTooltip": "Nas execuções silenciosas, por predefinição os resultados bem-sucedidos não geram notificação nem são enviados automaticamente para o Feishu, WeCom ou grupos. Se o prompt da tarefa pedir aviso em condições específicas, a IA pode solicitar uma notificação. As falhas continuam a ser notificadas de acordo com as definições de notificação; o mesmo erro pode não voltar a ser notificado até ser resolvido.",
         "finishSendToFeishu": "Enviar para FeishuBot ao terminar",
         "finishSendToWecomGroup": "Enviar resultado para o grupo WeCom",
-        "hostChatNotifyPaused": "O serviço em segundo plano do Cindy ainda não envia mensagens do Feishu nem do WeCom. As automatizações continuam a ser executadas conforme o agendamento",
         "configWecomGroup": "Configurar notificações de grupo WeCom",
         "configFeishu": "Configurar FeishuBot",
         "finishSendToGroup": "Enviar para o grupo da Cindy",
@@ -25058,6 +25075,7 @@
       "urlUnavailable": "O endereço de receção não está disponível de momento.",
       "unsupportedFormat": "Esta versão não suporta o formato deste remetente.",
       "quotaNotifyTitle": "Limite de receções de Webhook atingido",
+      "skippedBacklog": "Estes eventos chegaram antes do fim da atualização e não foram executados.",
       "quotaExhausted": "As {{limit}} receções de Webhook de hoje esgotaram-se e são retomadas às {{time}}. Até lá, os eventos externos não acionam tarefas. As execuções agendadas e a utilização do modelo não são afetadas.",
       "signedOut": "Inicie sessão na sua conta Cindy para retomar a receção. As suas definições foram mantidas.",
       "serviceUnavailable": "A receção de Webhook não está disponível neste ambiente.",
@@ -25823,6 +25841,8 @@
       "usageDiagnosisAgentDescription": "Isto cria uma nova tarefa e preenche a entrada com estatísticas e índices de transcrições. Não será enviada automaticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Motor de plugin",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versão atual, 30 dias",
       "usageTotalCount": "Últimos 30 dias",
@@ -26478,7 +26498,6 @@
       "schedulePluginEngineUnsupported": "Este dispositivo ainda não pode executar automatizações com um motor de plugin",
       "scheduleScriptCapabilityUnsupported": "Este dispositivo ainda não pode executar scripts de automatização que iniciem tarefas ou leiam definições",
       "schedulePluginAccountUnsupported": "Este dispositivo ainda não pode executar a automatização deste plugin",
-      "scheduleEventTriggerUnsupported": "Este dispositivo ainda não pode iniciar automatizações a partir de um webhook ou de uma alteração num PR",
       "scheduleLegacyRoutineUnsupported": "Este dispositivo ainda não pode executar rotinas de amigos de uma versão anterior",
       "schedulePluginNotReady": "O plugin que verifica esta automatização não estava pronto, por isso esta execução não começou",
       "hostProfileInUseByDesktop": "Estes dados estão a ser usados pela aplicação de computador da Cindy, que está a ser executada sozinha. Fecha-a e envia novamente.",

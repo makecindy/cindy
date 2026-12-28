@@ -129,6 +129,7 @@ import {
   sortInstalledForDisplay,
   type GhostPluginListItem,
 } from './lib/ghostPluginViewModel';
+import { oauthReconnectSuggestionText } from './lib/oauthReconnectSuggestion';
 import {
   githubUpdateKey,
   ignoredRoundStorageKey,
@@ -3169,12 +3170,14 @@ export const GhostPluginCard = memo(function GhostPluginCard({
     item.approvalState !== undefined && item.approvalState !== 'approved';
   const showDisabledStatus = !readOnly && !item.restartRequired && enabled === false && !item.retirement && !needsReapproval;
   const muted = enabled === false && !item.retirement && !needsReapproval;
-  const warningKeys = ([
-    item.restartRequired ? 'settings.ghosts.errors.restartRequired' : null,
-    needsReapproval ? 'settings.ghosts.reapproval.badge' : null,
-    item.oauthAuthorizationExpired ? 'settings.ghosts.page.oauthAuthorizationExpired' : null,
-  ] as const).filter(key => key !== null);
-  const compact = !readOnly && !item.retirement && warningKeys.length === 0;
+  const warnings = [
+    item.restartRequired ? t('settings.ghosts.errors.restartRequired') : null,
+    needsReapproval ? t('settings.ghosts.reapproval.badge') : null,
+    item.oauthAuthorizationExpired ? t('settings.ghosts.page.oauthAuthorizationExpired') : null,
+    item.oauthReauthorizationSuggested && enabled !== false && !needsReapproval
+      ? oauthReconnectSuggestionText(t, item.oauthReauthorizationSuggested) : null,
+  ].filter(text => text !== null);
+  const compact = !readOnly && !item.retirement && warnings.length === 0;
   const localUnread = useGhostUnread(item.id);
   const localUnreadSummary = useGhostUnreadSummary(item.id);
   const unread = showLocalUnread && localUnread;
@@ -3338,11 +3341,11 @@ export const GhostPluginCard = memo(function GhostPluginCard({
           ) : null}
           {item.retirement ? (
             <span> · {t('settings.ghosts.retirement.status')}</span>
-          ) : warningKeys.map((key, index) => (
-            <span key={key} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
+          ) : warnings.map((text, index) => (
+            <span key={text} className="inline-flex min-w-0 items-center gap-1 text-[var(--warning-fg)]">
               {' · '}
               {index === 0 ? <AlertTriangle size={11} className="shrink-0" aria-hidden="true" /> : null}
-              <span>{t(key)}</span>
+              <span>{text}</span>
             </span>
           ))}
         </span>

@@ -10541,6 +10541,8 @@
         "manageAction": "管理",
         "manageAria": "{{name}} を管理",
         "oauthAuthorizationExpired": "認証期限切れ・再接続が必要",
+        "oauthReconnectSuggested": "アカウントの再接続が必要な可能性があります",
+        "oauthReconnectSuggestedInSource": "アカウントの再接続が必要な可能性があります。「{{name}}」で操作してください",
         "installAria": "{{name}} をインストール"
       },
       "market": {
@@ -14773,6 +14775,12 @@
       "terminateConfirmDescription": "この Agent プロセスを強制終了します。このプロセスを使用しているすべてのタスクが中断されます。影響を受けたタスクでメッセージを送信すると、必要に応じて Agent を再起動できます。",
       "terminated": "{{name}} プロセスを終了しました",
       "terminateFailed": "プロセスを終了できませんでした。すでに終了している可能性があります。リストは次回のサンプリングで自動的に更新されます",
+      "running": "実行中",
+      "idle": "待機中",
+      "shared": "共有サービス",
+      "openSession": "タスクを開く",
+      "unavailable": "タスクを開けません",
+      "trend": "直近 5 分の最大値",
       "sessionDetail": "タスク：{{title}}"
     }
   },
@@ -19509,7 +19517,6 @@
       "steerNotSent": "送信されていません。現在は割り込みできません。下書きは保持されています。",
       "credentialSwitchApplied": "モデルプロバイダーの切り替えが有効になりました。",
       "credentialSwitchFailed": "モデルプロバイダーの切り替えに失敗しました。モデルを選び直してください。",
-      "sharedAntigravityMemoryHint": "共有の Antigravity はこの端末のプロジェクトメモリに自動ではアクセスしません。利用するには、Cindy メモリに対応したローカルモデルに切り替えてください。",
       "credentialSwitchKeptSettings": "切り替えは完了しませんでした。タスクは引き続き元の設定を使用します。",
       "modelSwitchContextGuard": {
         "warnToast": "この会話はすでに {{used}} 使っています。切替後は新しいモデルの容量（{{total}}）の約 {{pct}}% になります",
@@ -23593,6 +23600,17 @@
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
+    "runNotification": {
+      "failed": "{{channel}}への通知を送信できませんでした。{{reason}}",
+      "unknown": "{{channel}}への通知の送達は未確認です。{{channel}}を確認してください。",
+      "feishu": "Feishu",
+      "wecom": "WeCom グループ",
+      "NO_OWNER": "ボットの送信先がまだありません。先に Feishu でボットにメッセージを送ってください。",
+      "CONNECTION": "ボットが接続されていません。",
+      "OFF": "グループ通知がオフか、グループボットの URL が未設定です。",
+      "FAILED": "送信中にエラーが発生しました。",
+      "code": "リクエストが拒否されました（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "サイレント実行のため、送信しませんでした。",
       "boundConversation": "{{name}} に紐づいた Feishu チャット",
@@ -24021,7 +24039,6 @@
         "silentRunTooltip": "サイレント実行では、正常な結果はデフォルトで通知されず、Feishu、WeCom、グループにも自動送信されません。タスク説明で特定条件の通知を求めている場合、AI が通知をリクエストできます。失敗は引き続き通知設定に従って通知されますが、同じエラーは復旧するまで再通知されない場合があります。",
         "finishSendToFeishu": "完了時に Feishu Bot に送信",
         "finishSendToWecomGroup": "完了時に WeCom グループへ送信",
-        "hostChatNotifyPaused": "Cindy バックグラウンドサービスは、Feishu と WeCom へのメッセージ送信にまだ対応していません。自動化は予定どおり実行されます",
         "configWecomGroup": "WeCom グループ通知を設定",
         "configFeishu": "Feishu Bot を設定",
         "finishSendToGroup": "グループに送信",
@@ -24581,6 +24598,7 @@
       "urlUnavailable": "受信アドレスは現在利用できません。",
       "unsupportedFormat": "このバージョンではこの送信元の形式に対応していません。",
       "quotaNotifyTitle": "Webhook の受信回数が上限に達しました",
+      "skippedBacklog": "これらのイベントはアップグレードの完了前に届いたため、実行されませんでした。",
       "quotaExhausted": "本日の Webhook 受信回数 {{limit}} 回を使い切りました。{{time}} に再開します。それまで外部イベントではタスクは実行されません。スケジュール実行とモデルの利用枠には影響しません。",
       "signedOut": "Cindy アカウントにログインすると受信を再開します。設定は保持されています。",
       "serviceUnavailable": "この環境では Webhook の受信を利用できません。",
@@ -25332,6 +25350,8 @@
       "usageDiagnosisAgentDescription": "新しいタスクを作成し、統計情報と会話インデックスを入力欄に入れます。自動送信はしません。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "プラグインエンジン",
       "usageDiagnosisCancel": "キャンセル",
       "usageCurrentCount": "現行版 30 日間",
       "usageTotalCount": "直近 30 日",
@@ -25977,7 +25997,6 @@
       "schedulePluginEngineUnsupported": "このデバイスは、プラグインエンジンでの自動化の実行にまだ対応していません",
       "scheduleScriptCapabilityUnsupported": "このデバイスは、タスクの開始や設定の読み取りを行う自動化スクリプトにまだ対応していません",
       "schedulePluginAccountUnsupported": "このデバイスは、このプラグインの自動化の実行にまだ対応していません",
-      "scheduleEventTriggerUnsupported": "このデバイスは、Webhook や PR の変更による自動化の開始にまだ対応していません",
       "scheduleLegacyRoutineUnsupported": "このデバイスは、旧バージョンの仲間のルーティンにまだ対応していません",
       "schedulePluginNotReady": "この自動化の事前チェックを行うプラグインの準備ができていなかったため、今回は実行されませんでした",
       "hostProfileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
