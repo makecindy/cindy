@@ -205,9 +205,10 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [localConfirmed, remoteOrigin, sessionId, workingDir, filePath]);
   const gitTarget = useMemo<DocumentGitTarget | null>(() => {
     if (!currentRelPath || !sessionId) return null;
-    return { sessionId, workingDir, relPath: currentRelPath };
-  }, [currentRelPath, sessionId, workingDir]);
-  const [review, setReview] = useState<(DocumentGitTarget & { refreshToken: number }) | null>(null);
+    return { sessionId, workingDir, relPath: currentRelPath, refreshToken };
+  }, [currentRelPath, sessionId, workingDir, refreshToken]);
+  const [review, setReview] = useState<DocumentGitTarget | null>(null);
+  const [settledReviewToken, setSettledReviewToken] = useState(refreshToken);
   useEffect(() => {
     setReview(null);
   }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
@@ -617,7 +618,11 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
 
   const changesMenu = gitTarget && loadState.phase === 'ready' ? (
-    <DropdownMenuItem onClick={() => { setSearch(false); setReview({ ...gitTarget, refreshToken }); }}>
+    <DropdownMenuItem onClick={() => {
+      setSearch(false);
+      setSettledReviewToken(refreshToken);
+      setReview(gitTarget);
+    }}>
       <GitCompareArrows className="mr-2 h-4 w-4" />
       {t('chat.agentActionRow.verb.gitDiff')}
     </DropdownMenuItem>
@@ -655,7 +660,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
           <>
             <PreviewHeader
               name={displayName}
-              detail={refreshToken > 0 && changesTarget.refreshToken !== refreshToken
+              detail={refreshToken > 0 && settledReviewToken !== refreshToken
                 ? <span role="status">{t('rightSidebar.review.loadingTitle')}</span>
                 : t('chat.agentActionRow.verb.gitDiff')}
               onClose={handleClose}
@@ -669,7 +674,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
               }
             />
             <Suspense fallback={null}>
-              <DocumentGitChanges key={changesTarget.refreshToken} target={changesTarget} />
+              <DocumentGitChanges target={changesTarget} onSettled={setSettledReviewToken} />
             </Suspense>
           </>
         ) : <>

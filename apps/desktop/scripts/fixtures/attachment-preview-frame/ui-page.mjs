@@ -73,7 +73,10 @@ export default {
       const loading = page.getByText(await ui.t('rightSidebar.review.loadingTitle'), { exact: true });
       const readingFile = page.locator('body[data-reading="file"]');
       await readingFile.waitFor();
-      if (ui.role === 'after') await loading.waitFor();
+      if (ui.role === 'after') {
+        await loading.waitFor();
+        assert(await previous.isVisible());
+      }
       await ui.capture('reading-file');
       await readingFile.dispatchEvent('fixture-read-ready');
       const readingDiff = page.locator('body[data-reading="diff"]');
@@ -81,7 +84,7 @@ export default {
       await badge.waitFor({ state: 'hidden' });
       if (ui.role === 'after') {
         await loading.waitFor();
-        assert.equal(await previous.count(), 0);
+        assert(await previous.isVisible());
       }
       await ui.capture('reading-changes');
       await readingDiff.dispatchEvent('fixture-read-ready');

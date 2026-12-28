@@ -9,6 +9,7 @@ export interface DocumentGitTarget {
   sessionId: string;
   workingDir: string;
   relPath: string;
+  refreshToken: number;
 }
 
 type ChangeResult = FileDiff[] | 'unavailable' | 'error';
@@ -36,17 +37,22 @@ async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget
   return [unstaged.diff, staged.diff].filter((diff): diff is FileDiff => diff !== null);
 }
 
-export default function DocumentGitChanges({ target }: { target: DocumentGitTarget }) {
+export default function DocumentGitChanges({ target, onSettled }: {
+  target: DocumentGitTarget;
+  onSettled: (refreshToken: number) => void;
+}) {
   const { t } = useTranslation();
   const [result, setResult] = useState<ChangeResult | null>(null);
   useEffect(() => {
     let current = true;
-    void readChanges(target).then(
-      value => { if (current) setResult(value); },
-      () => { if (current) setResult('error'); },
-    );
+    const finish = (value: ChangeResult) => {
+      if (!current) return;
+      setResult(value);
+      onSettled(target.refreshToken);
+    };
+    void readChanges(target).then(finish, () => finish('error'));
     return () => { current = false; };
-  }, [target]);
+  }, [target, onSettled]);
 
   if (!Array.isArray(result) || !result.length) {
     return (
