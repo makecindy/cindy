@@ -31,7 +31,7 @@
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
 | `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
-| `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起。`action=microphone` 时另带 `stage`、`reason`、`source` 和 `capturedAudioMs`，含义见下文「通话为什么以麦克风错误结束」。电脑拒绝或结束通话时另带 `stage` 和 `reason`，含义见「电脑为什么结束通话」 |
+| `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起。`action=microphone` 时另带 `stage`、`reason`、`source` 和 `capturedAudioMs`，含义见下文「通话为什么以麦克风错误结束」。电脑拒绝或结束通话时另带 `stage`，多数还带 `reason`，含义见「电脑为什么结束通话」 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`。听写中断按取消收尾。`engine` 为实际尝试的云端引擎（`volcengine`、`qwen`、`whisper` 或 `unknown`），`retryCount` 为本轮已发起的识别恢复次数（含空稿重试和混合通道自主恢复），`capturedAudioMs` 为采集或回放的音频时长 |
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
 | `MOBILE_VIDEO_START_SLOW` | 可见的本地转发视频请求自动播放、累计前台时长达到 10 秒时仍在起点加载就记一次（也可能恰在切到后台的那一刻记录），首帧和开始播放分开计量。`durationMs` 是达到 10 秒时累计的前台时长，可超过门限，不是实际起播耗时。`action` 只记上报那一刻能直接读到的事实，不推断是否调用过播放：`frame`/`no_frame` 表示当前播放器在可见期间是否收到过首帧回调。隐藏期间到达的回调不计，所以 `no_frame` 不能证明原生层从未出帧；重新显示或重播不清零，所以 `frame` 不能证明本轮已出帧。`phase` 只描述本次观察期间看到的、已交给手机本地播放地址的连续数据范围。「交出」指原生层已接受这段数据的回包，不保证已写入连接，也不保证播放器已读到；不区分数据来自电脑还是手机缓存，也不据此判断慢在链路还是播放器。取值：`none` 还没交出任何数据、`opening` 只交出了开头预取的那一段、`beyond` 交出的连续范围已超过开头、`complete` 已交出全部数据、`gap` 观察到不连续的范围后停止观察、`ended` 起播判断已满足并停止观察（后两种在停止之后的交出情况不再观察）；`unknown` 本次观察之前这条流已有数据交出、同一条流先后或同时有多个观察（例如隐藏再显示、播放器重建、两个播放器共用一条流），无法确定本次观察完整；`unwatched` 这条流不上报交出进度（安卓或未走分段快读的流），或这条流已关闭。`phase` 为 `unknown` 或 `unwatched` 时，不单凭 `action` 下结论 |
@@ -83,7 +83,7 @@
 `reason` 只取代码里写死的值，不记录电脑返回的原文：
 
 - 电脑与语音服务之间：`quota` 额度用完，`socket_close_<关闭码>` 和 `socket_error_<HTTP 状态码>` 是语音服务断开或拒绝握手（不在固定清单里的码只记 `socket_close`、`socket_error`），`dial_timeout`、`dial_rate_limit`、`pong_timeout`、`provider_error`、`response_failed`、`native_server_error` 等沿用电脑日志 `realtime session disconnected` 的 `reason`。`native_idle_timeout` 是语音服务在接通前因空闲关闭。`connection_changed` 是通话期间语音服务的连接配置变了，不能据此断定换了账号。`stage=host_error` 且 `phase=reconnecting` 时，`reason` 通常是最后一次重连失败的原因；配置在重试之间变化时是 `connection_changed`。
-- 语音合成模式：`send` 没能把话交给任务，`speech` 合成失败，`speech_format_unsupported` 模型的音频格式不能传到手机，`recognition_failed` 听写中断。旧版电脑端会把用户说到一半的话放在错误里，所以这个模式只认这四个值；内容和手机上的草稿相同时，也记为 `recognition_failed`。
+- 语音合成模式：`send` 没能把话交给任务，`speech` 合成失败，`speech_format_unsupported` 模型的音频格式不能传到手机，`recognition_failed` 听写中断。旧版电脑端会把用户说到一半的话放在错误里，所以这个模式只认这四个值；内容和手机上的非空草稿相同时，也记为 `recognition_failed`。手机没收到那段草稿时，恰好与这四个值相同的话仍可能被误记。
 - 请求被拒：`busy`、`model_unavailable`、`invalid_request`、`invalid_session`、`invalid_companion`、`changing_account`、`call_ended`，以及 `not_connected`、`link_not_open`、`device_offline`、`invoke_timeout` 等设备连接错误码。`voice_call_failed` 是电脑没有给出可识别的原因。
 - `unspecified` 是电脑推来的错误没有内容，通常是旧版电脑端。`other` 是推来的内容不在清单里，或请求被拒时没有可识别的错误码。两者都不能当成网络问题。
 
