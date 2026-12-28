@@ -38,6 +38,7 @@ import type { ExecutorAction } from '../executor/gate';
 import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
 import { resolveExecutorShell } from '../executor/shell';
+import { normalizeAgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { describePermissionAction } from '@cindy/maker-shared';
 import {
   hasProviderShareCredentialSessionApproval,
@@ -553,6 +554,13 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
 
   const deliverRemoteEvent = (input: AgentEvent): void => {
     if (disposed) return;
+    if (input.type === 'agent_task_update' && Array.isArray(state.backgroundTasks)) {
+      const update = normalizeAgentTaskUpdate(input.data);
+      if (update && update.status !== 'running') {
+        const backgroundTasks = (state.backgroundTasks as BackgroundTaskSnapshot[]).filter(task => task.taskId !== update.taskId);
+        if (backgroundTasks.length !== state.backgroundTasks.length) state = { ...state, backgroundTasks };
+      }
+    }
     let typed = input;
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);

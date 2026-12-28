@@ -805,6 +805,7 @@ describe('production Session event pipeline', () => {
       current.emit(event('status', { isRunning: true }, { turnOrigin: { kind: 'goal' } }));
       current.emit(event(terminal, terminal === 'status' ? { isRunning: false } : {}, { turnOrigin: { kind: 'goal' } }));
       await microtasks();
+      expect(current.deps.sessionListActivityTracker.endIfTracked('task')).toBe(false);
       expect(current.deps.noteSessionListActivity).not.toHaveBeenCalled();
       current.emit(event('compact_boundary'));
       current.emit(event(terminal, terminal === 'status' ? { isRunning: false } : {}, { turnScope: 'background' }));

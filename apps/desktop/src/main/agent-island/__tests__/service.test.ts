@@ -5209,6 +5209,7 @@ describe('AgentIslandService native publishing', () => {
     service.deferRemoteAuthRetryError(meta, authenticationErrorEvent('invalid api key'));
     service.handleAgentEvent(meta, doneEvent());
 
+    expect(service.reconcileSessionIdle(meta.sessionId)).toBe(false);
     expect(service.resolveDeferredRemoteAuthRetryError(meta.sessionId)).toBe(true);
     expect(service.resolveDeferredRemoteAuthRetryError(meta.sessionId)).toBe(false);
     expect(playSound).toHaveBeenCalledTimes(1);
@@ -5240,6 +5241,7 @@ describe('AgentIslandService native publishing', () => {
 
       service.deferRemoteAuthRetryError(meta, authenticationErrorEvent('background 401'));
       service.handleAgentEvent(meta, doneEvent());
+      expect(service.reconcileSessionIdle(meta.sessionId)).toBe(false);
       await vi.advanceTimersByTimeAsync(29_999);
       expect(publish.mock.calls.at(-1)?.[0].sessions[0]).toMatchObject({
         sessionId: 'background-auth',

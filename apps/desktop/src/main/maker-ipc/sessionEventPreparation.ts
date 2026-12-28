@@ -314,9 +314,13 @@ export function prepareSessionEvent(
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
       const wasInTurn = deps.sessionTurnActivityTracker.isSessionInTurn(session.id);
       if (!wasInTurn || event.sessionTurnGeneration !== undefined) {
-        deps.sessionListActivityTracker.start(session.id, event.sessionTurnGeneration === undefined
-          ? undefined
-          : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`);
+        if (event.turnOrigin?.kind === 'goal') {
+          deps.sessionListActivityTracker.deleteSession(session.id);
+        } else {
+          deps.sessionListActivityTracker.start(session.id, event.sessionTurnGeneration === undefined
+            ? undefined
+            : `${event.sessionInstanceId ?? session.instanceId}:${event.sessionTurnGeneration}`);
+        }
       }
       if (!wasInTurn && event.source === 'claude-code') {
         const startedProductTurn = deps.productTurnWallClockTracker.start(session.id);

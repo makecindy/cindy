@@ -1407,6 +1407,7 @@ export class AgentIslandService {
       session.phase !== 'running' ||
       !session.running ||
       session.backgroundWork ||
+      this.deferredRemoteAuthErrors.has(sessionId) ||
       session.pendingInteractionIds.size > 0
     ) {
       if (releasedHold) this.publish();
@@ -1423,7 +1424,6 @@ export class AgentIslandService {
     }
     this.clearSilencedRunForSession(sessionId);
     this.sessionHadAttentionAtRunStart.delete(sessionId);
-    this.clearDeferredRemoteAuthError(sessionId);
     this.deletePermissionRequestsForSession(sessionId);
     removeAgentIslandSession(this.state, sessionId);
     this.publish();

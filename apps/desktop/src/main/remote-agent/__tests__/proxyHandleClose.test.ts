@@ -1517,6 +1517,33 @@ describe('shared provider revocation during continuation and background tasks', 
     }
   });
 
+  it.each(['completed', 'failed', 'stopped'] as const)('does not fail an already terminal %s task when the last state frame is lost', async status => {
+    const f = remoteSubagentFixture();
+    try {
+      f.deliver({
+        t: 'state',
+        state: { backgroundTasks: [{ taskId: 'finished' }, { taskId: 'pending' }] },
+      });
+      f.deliver({
+        t: 'event',
+        event: {
+          type: 'agent_task_update',
+          source: 'claude-code',
+          turnScope: 'background',
+          data: { taskId: 'finished', status, summary: 'original result' },
+        },
+      });
+      f.deliver({ t: 'closed', reason: 'access-revoked' });
+      await vi.waitFor(() => expect(f.seen.filter(e => e.type === 'agent_task_update').map(e => e.data)).toMatchObject([
+        { taskId: 'finished', status, summary: 'original result' },
+        { taskId: 'pending', status: 'failed' },
+      ]));
+      expect(f.controller.isQuiet()).toBe(true);
+    } finally {
+      await f.session.close();
+    }
+  });
+
   it('clears dead remote tasks on unexpected close and idle interruption without failing tasks on detach', async () => {
     const fIdle = remoteSubagentFixture([{ taskId: 'local-keep', taskType: 'local_bash' }]);
     try {
