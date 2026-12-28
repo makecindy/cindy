@@ -259,6 +259,7 @@ export interface SchedulerMcpDeps {
   captureFeishuDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<void>) | undefined;
   captureCindyGroupDeliveryOwner?(context: LiziMcpSessionContext): ((plan: import('@cindy/maker-scheduler').Schedule) => Promise<'authorized' | 'confirm' | undefined>) | undefined;
   resolveCallerCompanionBotId?(sessionId: string): Promise<string | undefined>;
+  isWechatCaller?(context: LiziMcpSessionContext): boolean;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
   getLocalDeviceId?: () => string | null;
   supportsScheduleDesktopNotification?: boolean;
@@ -806,9 +807,12 @@ export type LiziMcpCallerKind = 'root' | 'descendant' | 'unknown';
 export interface LiziMcpSessionContext {
   agentKind: string;
   workingDir: string;
+  deviceId?: string;
   startupCatalogKey?: object;
   hostCaller?: Extract<import('./tool-call-authority.js').HostToolCaller, { kind: 'plugin' }>;
   memoryScopeKey?: string;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   getSessionContext?: () => LiziMcpSessionContext | undefined;
   remoteHostId?: string;
   vendorOptions?: Record<string, unknown>;

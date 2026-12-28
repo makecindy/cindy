@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { memoryScopeArg, withStore, type MemoryScopeName } from './_shared.js';
+import { availableScopes, memoryScopeArg, withStore, type MemoryScopeName } from './_shared.js';
 import type { MemoryMcpDeps, MemoryProviderHit } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 
@@ -27,6 +27,7 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
     },
     handler: async ({ query, scope, type, limit }) =>
       withStore(deps, async (_store, ctx) => {
+        availableScopes(ctx, scope as MemoryScopeName | undefined);
         const opts: { type?: typeof type; excludeTypes?: readonly ('digest')[]; limit?: number } = {};
         if (type) opts.type = type;
         else opts.excludeTypes = ['digest'];
@@ -61,7 +62,7 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
           const providerOpts = type && type !== 'digest'
             ? { type, ...(limit ? { limit } : {}) }
             : (limit ? { limit } : {});
-          const pending = type === 'digest' || scope !== undefined
+          const pending = ctx.projectOnly || type === 'digest' || scope !== undefined
             ? undefined
             : deps.searchProviders?.(query, providerOpts, deps.getSessionContext?.());
           if (!pending) return { hits, count: hits.length };

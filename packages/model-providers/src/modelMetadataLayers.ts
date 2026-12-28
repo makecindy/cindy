@@ -146,31 +146,33 @@ export function mergeModelMetadata(
   ...layers: (ModelMetadata | undefined)[]
 ): ModelMetadata {
   const result: ModelMetadata = {};
-  for (const layer of layers) {
-    if (layer === undefined) continue;
-    const fields = pickModelMetadata(layer);
-    Object.assign(result, fields);
-    for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
-      const flag = fields[flagKey];
-      if (flag !== undefined && fields.modalities === undefined && result.modalities) {
-        const hasModality = result.modalities.input.includes(modality);
-        if (flag === false && hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: result.modalities.input.filter((item) => item !== modality),
-          };
-        } else if (flag === true && !hasModality) {
-          result.modalities = {
-            ...result.modalities,
-            input: [...result.modalities.input, modality],
-          };
-        }
-      } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
-        result[flagKey] = fields.modalities.input.includes(modality);
+  for (const layer of layers) mergeModelMetadataLayer(result, layer);
+  return result;
+}
+
+export function mergeModelMetadataLayer(result: ModelMetadata, layer: ModelMetadata | undefined): void {
+  if (layer === undefined) return;
+  const fields = pickModelMetadata(layer);
+  Object.assign(result, fields);
+  for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
+    const flag = fields[flagKey];
+    if (flag !== undefined && fields.modalities === undefined && result.modalities) {
+      const hasModality = result.modalities.input.includes(modality);
+      if (flag === false && hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: result.modalities.input.filter((item) => item !== modality),
+        };
+      } else if (flag === true && !hasModality) {
+        result.modalities = {
+          ...result.modalities,
+          input: [...result.modalities.input, modality],
+        };
       }
+    } else if (fields.modalities !== undefined && flag === undefined && result[flagKey] !== undefined) {
+      result[flagKey] = fields.modalities.input.includes(modality);
     }
   }
-  return result;
 }
 export function findBaseModel(
   registry: ModelRegistry | undefined,
@@ -561,7 +563,7 @@ export function mergeDiscoveredRuntimeModels(
         ...(hideNew ? { defaultEnabled: false } : {}),
       });
     else {
-      const { discoveredCost: _staleCost, ...existingModel } = models[index];
+      const { discoveredCost: _staleCost, missingUpstream: _missing, ...existingModel } = models[index];
       models[index] = {
         ...existingModel,
         ...accountCapabilities,

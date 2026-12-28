@@ -5584,6 +5584,27 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getMessages('s2')[0].agentMeta?.modelMismatch).toBeUndefined();
   });
 
+  it('reports every queue update of a task to its watcher, even inside one batch', () => {
+    const seen: string[][] = [];
+    const stop = remoteSessionStore.subscribeInputProjection('s1', projection => {
+      seen.push(projection.pendingQueue.map(item => item.clientId));
+    });
+    const push = (sessionId: string, ids: string[]) => {
+      const next = projection(sessionId);
+      const pendingQueue = ids.map(clientId => ({ ...next.pendingQueue[0]!, clientId }));
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:input:projection', { ...next, pendingQueue });
+    };
+    remoteSessionStore.batch(() => {
+      push('s1', ['q-1', 'q-2']);
+      push('s2', ['other']);
+      push('s1', ['q-2']);
+    });
+    expect(seen).toEqual([['q-1', 'q-2'], ['q-2']]);
+    stop();
+    push('s1', []);
+    expect(seen).toHaveLength(2);
+  });
+
   it('applies input projection push and exposes an empty stable fallback', () => {
     expect(remoteSessionStore.getInputProjection('missing')).toBe(
       remoteSessionStore.getInputProjection('missing'),
@@ -9229,24 +9250,4 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   expect(countRemoteSessionStoreSubscribers()).toBe(before + releases.length);
   releases.forEach(release => release());
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
-});
-
-it('keeps when an automatic run started from both the pushed activity and the active-task list', () => {
-  remoteSessionStore.clear();
-  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-auto')]);
-  const start = () => remoteSessionStore.getSessionLiveActivity('s-auto', 'dev-1')?.autoRunStartedAtMs;
-  const push = (patch: object) => remoteSessionStore.applySessionActivity('dev-1', {
-    sessionId: 's-auto', phase: 'running', compactDetail: 'Checking', attention: false, ...patch,
-  });
-  push({ autoRunStartedAtMs: 500 });
-  expect(start()).toBe(500);
-  push({});
-  expect(start()).toBeUndefined();
-  const active = { sessionId: 's-auto', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
-  remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ ...active, activityAutoRunStartedAtMs: 700 }]);
-  expect(start()).toBe(700);
-  push({ phase: 'needs-interaction', autoRunStartedAtMs: 700 });
-  expect(start()).toBeUndefined();
-  push({ autoRunStartedAtMs: 'soon' });
-  expect(start()).toBeUndefined();
 });

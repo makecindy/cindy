@@ -69,6 +69,7 @@ export const TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'send_group_message',
   'reply_group_thread',
   'set_group_reaction',
+  'set_group_avatar',
 ]);
 
 export function isProjectAccessAction(tool: string | undefined, args: unknown): boolean {
@@ -243,7 +244,7 @@ function digestFileSummary(
   ]) ?? null;
 }
 
-type LocalTaskActionDigestFormat = 'current' | 'legacy-empty-group-reply-slot';
+type LocalTaskActionDigestFormat = 'current' | 'legacy-group-reply-flag-slot';
 
 function digestOriginSummary(
   origin: AgentInputQueuedMessage['origin'],
@@ -251,6 +252,19 @@ function digestOriginSummary(
 ) {
   if (!origin) return null;
   if (origin.kind === 'session') {
+    if (format === 'legacy-group-reply-flag-slot') {
+      return [
+        'session',
+        origin.senderSessionId,
+        origin.senderBotId ?? null,
+        origin.displayText ?? null,
+        origin.groupThread ?? null,
+        origin.groupRequest ?? null,
+        origin.groupReplyUnavailable === true ? true : null,
+        origin.pluginReply ?? null,
+        ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ];
+    }
     return [
       'session',
       origin.senderSessionId,
@@ -258,7 +272,6 @@ function digestOriginSummary(
       origin.displayText ?? null,
       origin.groupThread ?? null,
       origin.groupRequest ?? null,
-      ...(format === 'legacy-empty-group-reply-slot' ? [null] : []),
       origin.pluginReply ?? null,
       ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
       ...(origin.groupReplyUnavailable === true ? [['group-reply-unavailable']] : []),
@@ -415,12 +428,7 @@ export function restoreLocalTaskActionAuth(
   const { origin } = stable;
   if (
     origin?.kind !== 'session'
-    || origin.senderSessionId !== auth.senderSessionId
-    || origin.groupReplyUnavailable !== undefined
-    || origin.groupThread !== undefined
-    || origin.groupRequest !== undefined
-    || origin.pluginReply !== undefined
-    || auth.textDigest !== digestLocalTaskAction(target, stable, auth, 'legacy-empty-group-reply-slot')
+    || auth.textDigest !== digestLocalTaskAction(target, stable, auth, 'legacy-group-reply-flag-slot')
   ) return undefined;
   return { ...auth, textDigest };
 }

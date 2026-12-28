@@ -151,6 +151,62 @@ it('gates every legacy-only provider share registration on the one cutover flag 
   expect(block).toContain('configureRemoteDecisionsAccess({');
 });
 
+it('gates every legacy-only provider group registration on the one cutover flag and uses the cutover nowhere else', () => {
+  const entry = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  expect(entry.split('createProviderGroupDesktopCutover(').length - 1).toBe(1);
+  expect(entry.split('\n').map(line => line.trim()).filter(line => /\bproviderGroup\./.test(line))).toEqual([
+    'if (providerGroup.receivePush(channel, payload, ownerStamp)) return;',
+    'if (!providerGroup.hostOwnsGroups) registerProviderGroupIpc({ reshare: providerGroupReshare });',
+    "registerProviderGroupRemoteHandler(providerGroup.remoteHandlerOptions(() => providerGroupReshare.kick('group')));",
+    'if (!providerGroup.hostOwnsGroups) registerProviderGroupReshare();',
+  ]);
+  for (const call of ['registerProviderGroupIpc(', 'registerProviderGroupRemoteHandler(', 'registerProviderGroupReshare(']) {
+    expect(entry.split(call).length - 1, call).toBe(1);
+  }
+  const pgDir = path.join(desktopMain, 'provider-group');
+  const cutoverDesktop = read(path.join(pgDir, 'providerGroupCutover.desktop.ts'));
+  expect(cutoverDesktop).not.toMatch(/providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)/);
+  expect(cutoverDesktop).toContain('canDeliverHostGroupChangedToWindow(');
+  const predicate = read(path.join(pgDir, 'hostOwnedGroup.desktop.ts'));
+  expect(predicate).not.toMatch(/from ['"]electron['"]/);
+  expect(predicate).toContain('isProviderGroupHostOwned(isHostClientMode(), HOST_IPC_ENTRIES)');
+
+  const store = read(path.join(pgDir, 'store.ts'));
+  const bindings = read(path.join(pgDir, 'bindings.desktop.ts'));
+  const fastPolicy = read(path.join(pgDir, 'fastPolicyStore.ts'));
+  const sessionPrefs = read(path.join(pgDir, 'sessionPrefs.ts'));
+  const coolingStore = read(path.join(pgDir, 'coolingStore.ts'));
+  const registration = read(path.join(pgDir, 'remoteRegistration.ts'));
+
+  expect(store).toMatch(/hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned/);
+  for (const name of ['updateProviderGroup', 'completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) {
+    expect(store, name).toMatch(new RegExp(`${name}\\b[^\\n]*groupWrite\\(`));
+  }
+  expect(store).toMatch(/writeProviderGroup = hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned, desktopSubscriptionMutation\(view\.writeProviderGroup\)\)/);
+  expect(bindings).toMatch(/hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned/);
+  for (const name of ['markProviderGroupReleased', 'pruneProviderGroupBindings']) {
+    expect(bindings, name).toMatch(new RegExp(`${name}\\b[^\\n]*groupWrite\\(`));
+  }
+  expect(bindings).toMatch(/writeProviderGroupBinding = hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned, desktopSubscriptionMutation\(bindings\.writeProviderGroupBinding\)\)/);
+  expect(fastPolicy).toMatch(/hostOwnedGroupWrite\(hostOwned,/);
+  expect(fastPolicy.match(/barred\(createOverrideSettingsFile</g)?.length).toBe(2);
+  expect(fastPolicy.match(/\}\), hostOwned\);/g)?.length).toBe(2);
+  expect(fastPolicy).toMatch(/hostOwned:\s*isDesktopProviderGroupHostOwned/);
+  expect(sessionPrefs).toMatch(/const updateAtomically = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
+  expect(coolingStore).toMatch(/export const writeProviderGroupCooling = hostOwnedGroupWrite\(\s*isDesktopProviderGroupHostOwned,/);
+  expect(read(path.join(pgDir, 'runtime.ts'))).toMatch(/writeCooling:\s*\(value\)\s*=>\s*\{\s*void writeProviderGroupCooling\(value\)\.catch\(/);
+  expect(registration).toMatch(/rebalanceDecision:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
+  expect(registration).toMatch(/rebalancePreference:\s*hostOwnedGroupWrite\(isDesktopProviderGroupHostOwned,/);
+  for (const kept of [
+    'replaceReportedUsage:',
+    "raw.action === 'receive-share'",
+    'handleProviderManagementRequest(raw, options)',
+    'continuity.handle(controller, raw)',
+  ]) {
+    expect(registration, kept).toContain(kept);
+  }
+});
+
 it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
   const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
   const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
@@ -176,6 +232,18 @@ describe('Host owner-scoped desktop events', () => {
 });
 
 describe('Host main.ts wiring', () => {
+  it('resumes interrupted invitations only after credentials and chat connections are attached', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const at = (text: string) => {
+      const index = main.indexOf(text);
+      assert.ok(index >= 0 && main.indexOf(text, index + 1) < 0, text);
+      return index;
+    };
+    const attached = at('\n  completeLiveStartup({ credentials,');
+    assert.ok(at('\n  productionOwner = startHostProductionOwnerWithLocalGroupRooms(') < attached);
+    assert.ok(at('\n  resumeCompanionInvitations();\n}') > attached);
+  });
+
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     const monitor = call(main, 'createHostProfileCoexistenceMonitor(');
@@ -261,6 +329,20 @@ describe('Host main.ts wiring', () => {
     assert.ok(httpLogout.indexOf('deps.beginOwnerBoundaryStop?.()') < httpLogout.indexOf('deps.platformClient?.()?.close()'));
   });
 
+  it('gives shared places back before the account boundary begins and before the device link is taken away', () => {
+    const main = read(path.join(hostSrc, 'main.ts'));
+    const handoff = main.slice(main.indexOf('async function beginHostOwnerHandoff('), main.indexOf('const reportSkillRecoveryError'));
+    const handoffAfterReturn = call(handoff, 'withPlacesReturned(');
+    assert.ok(handoffAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'handoff',async()=>{"));
+    assert.ok(handoffAfterReturn.includes('beginAppSessionBoundary();'));
+    assert.equal(handoff.split('beginAppSessionBoundary(').length - 1, 1);
+    const teardown = main.slice(main.indexOf('async function disposeOwnerRuntimeWithMaintenance('));
+    const linkAfterReturn = call(teardown, 'withPlacesReturned(');
+    assert.ok(linkAfterReturn.startsWith("withPlacesReturned(agentGraph?.sharedModelTasks,'close',()=>{"));
+    assert.ok(linkAfterReturn.includes('deviceLink=null;'));
+    assert.ok(teardown.indexOf('withPlacesReturned(') < teardown.indexOf('deviceLink = null;'));
+  });
+
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
@@ -292,7 +374,7 @@ describe('Host main.ts wiring', () => {
     assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
     assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    if (unattended) await assertUnattendedDesktopIdle(unattended);\n    await runLoginCommand(process.argv.slice(3));"));
     assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
-    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
+    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await new Promise<void>\(resolve => setImmediate\(resolve\)\);\n    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);
@@ -766,7 +848,7 @@ describe('shared turn files moved out of register.ts', () => {
   it('routes silent-stop continuation through the Desktop owner binding', () => {
     const registerSource = read(path.join(desktopMain, 'maker-ipc/register.ts'));
     const start = registerSource.indexOf('async function handleSilentStopTurnEnd(');
-    const end = registerSource.indexOf('function isFencedStaleProductTerminal(', start);
+    const end = registerSource.indexOf('function isFencedStaleSessionTerminal(', start);
     expect(registerSource.slice(start, end)).toContain(
       'await handleDesktopSilentStopTurnEnd(session, doneAt, turnLeaseId, turnOrigin, {',
     );
@@ -1745,8 +1827,12 @@ describe('Desktop provider writers', () => {
       .filter(([file, text]) => file !== 'assembly/provider-group-share-read.ts'
         && /provider-group-share-read(\.[cm]?[jt]s)?['"]|\bcreateHostGroupShareRead\b/.test(text))
       .map(([file]) => file).sort();
-    if (JSON.stringify(loaders) !== JSON.stringify(['assembly/provider-group-owner.ts'])) {
-      return `group share read loaders must be only assembly/provider-group-owner.ts, got ${JSON.stringify(loaders)}`;
+    if (JSON.stringify(loaders) !== JSON.stringify(['assembly/provider-group-owner.ts', 'assembly/shared-model-source.ts'])) {
+      return `group share read loaders must be only assembly/provider-group-owner.ts and assembly/shared-model-source.ts, got ${JSON.stringify(loaders)}`;
+    }
+    const sharedModels = files.get('assembly/shared-model-source.ts') ?? '';
+    if (/provider-group-(?!share-read)|provider-group\//.test(sharedModels)) {
+      return 'assembly/shared-model-source.ts may load only the share read, never the dormant group owner or its runtime';
     }
     const reachability = hostDormantOwnerReachabilityProblem(files, graph);
     if (reachability) return reachability;
@@ -1810,9 +1896,12 @@ describe('Desktop provider writers', () => {
   }
 
   const HOST_SHARE_BOUNDARY_USERS: Record<string, readonly string[]> = {
+    'provider-share-boundary': [],
+    createHostProviderShareBoundary: ['assembly/provider-share-boundary.ts'],
+    providerShareBoundaryCore: ['assembly/provider-share-boundary.ts'],
     onDesktopSettingsCommitted: [
-      'assembly/device-link-settings-observation-runtime.ts', 'assembly/settings-observation-links.ts',
-      'device-link/settingsObservationLinksCore.ts',
+      'assembly/device-link-settings-observation-runtime.ts', 'assembly/provider-share-boundary.ts',
+      'assembly/settings-observation-links.ts', 'device-link/settingsObservationLinksCore.ts',
     ],
     onHostMainWindowConnected: ['assembly/settings-observation-links.ts', 'ipc/document-lifetime.ts'],
   };
@@ -1826,14 +1915,17 @@ describe('Desktop provider writers', () => {
     return null;
   }
 
-  it('keep the two sources of the Host share boundary dormant until the sharing cutover', () => {
+  it('keep the Host share boundary supply and its two sources dormant until the sharing cutover', () => {
     const files = readHostProductionFiles();
     assert.equal(hostShareBoundaryProblem(files), null);
     const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
     assert.equal(hostShareBoundaryProblem(windowsPaths), null, 'Windows path separators must normalize identically');
     const mutations: Record<string, [file: string, added: string]> = {
+      'main builds the supply': ['main.ts', "import { createHostProviderShareBoundary } from './assembly/provider-share-boundary.js';"],
+      'main loads the supply without naming it': ['main.ts', "import * as supply from './assembly/provider-share-boundary.js';"],
       'main subscribes to desktop settings commits': ['main.ts', 'hostSettingsObservation.onDesktopSettingsCommitted(() => {});'],
       'another module listens for the main window': ['assembly/wiring/index.ts', "import { onHostMainWindowConnected } from '../../ipc/document-lifetime.js';"],
+      'another module builds the core': ['assembly/provider-group-wiring.ts', "import { createShareBoundary } from '../agent/wave4/providerShareBoundaryCore.js';"],
     };
     for (const [name, [file, added]] of Object.entries(mutations)) {
       assert.ok(files.has(file), file);
@@ -1841,7 +1933,7 @@ describe('Desktop provider writers', () => {
     }
   });
 
-  it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
+  it('keep the Host group share read read-only, loaded by the dormant group owner and shared model tasks alone', () => {
     const files = readHostProductionFiles();
     assert.equal(hostGroupShareReadProblem(files), null);
     const windowsPaths = new Map([...files.entries()].map(([file, text]) => [file.replaceAll('/', '\\'), text]));
@@ -1857,6 +1949,8 @@ describe('Desktop provider writers', () => {
       'main imports dormant top-level host factory': mutate('main.ts', text => `import { createHostProviderGroupHost } from './assembly/provider-group/provider-group-host.js';\n${text}`),
       'main imports dormant owner directly': mutate('main.ts', text => `import { wireHostProviderGroupOwner } from './assembly/provider-group-owner.js';\n${text}`),
       'production wiring imports dormant family': mutate('assembly/wiring/index.ts', text => `import { wireProviderGroupFamily } from '../provider-group/provider-group.js';\n${text}`),
+      'shared model tasks load the dormant owner': mutate('assembly/shared-model-source.ts', text => `import { wireHostProviderGroupOwner } from './provider-group-owner.js';\n${text}`),
+      'shared model tasks load the group storage': mutate('assembly/shared-model-source.ts', text => `import { createHostGroupStorage } from './provider-group-storage.js';\n${text}`),
       'share-read wires guestEvents': mutate('assembly/provider-group-share-read.ts', text => `${text}\nvoid guestEvents;`),
     };
     for (const [name, mutated] of Object.entries(mutations)) {

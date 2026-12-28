@@ -6,6 +6,8 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
   listeners: new Set<() => void>(), rowRenders: [] as string[], query: vi.fn() }));
 vi.mock('@/session/useRemoteCompanionQuery', () => ({ useRemoteCompanionQuery: h.query }));
+vi.mock('react-native-reanimated', async () => (await import('./homeRowFixture')).rowReanimatedModule(({ testID }: any) => el('i', { 'data-testid': testID })));
+vi.mock('@/platform/gestureHandler', async () => (await import('./homeRowFixture')).rowGestureModule);
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
   LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
@@ -43,7 +45,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
 vi.mock('@/session/CompanionPresenceRing', () => ({ CompanionPresenceRing: ({ active }: any) => active ? el('i', { 'data-testid': 'ring' }) : null }));
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
-  BotGroupListRow: ({ row, active, pinned, onPress, onLongPress, onTogglePin, statusOverride }: any) => el('div', null,
+  BotGroupListRow: ({ row, active, pinned, onPress, onLongPress, onTogglePin, statusOverride, trailingAction }: any) => el('div', null,
     el('button', {
       'data-testid': `group.${row.item.ref.id}`,
       'data-group-status': statusOverride,
@@ -52,6 +54,7 @@ vi.mock('@/session/BotGroupList', () => ({ OFFLINE_AVATAR_OPACITY: 0.45,
       onClick: onPress,
       onContextMenu: onLongPress ? (event: MouseEvent) => { event.preventDefault(); onLongPress(); } : undefined,
     }, row.item.display.title),
+    trailingAction ?? null,
     onTogglePin ? el('button', { 'data-testid': `group.pin.${row.item.ref.id}`, onClick: onTogglePin }, 'pin') : null) }));
 vi.mock('@/session/SwipeableCompanionRow', () => ({
   SwipeableCompanionRow: ({ children, enabled = true, registry, onTogglePin, actionTestID }: any) => el('div', null,
@@ -68,7 +71,10 @@ vi.mock('lucide-react-native', () => ({
   Pin: ({ testID }: any) => el('i', { 'data-testid': testID ?? 'icon-pin' }),
   PinOff: () => null, RefreshCw: () => null, Search: () => null, X: () => null,
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, options?: { count?: number }) => options?.count === undefined ? key : `${key}:${options.count}`,
+  i18n: { language: 'en' },
+}) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
 vi.mock('@/theme', async () => {
@@ -90,6 +96,8 @@ import { HomeActiveSelectionProvider } from '@/session/HomeActiveSelectionContex
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
 import * as markdown from '../session/messageMarkdown';
+import { beginPendingOpen, cancelWaitingOpen } from '../session/pendingOpen';
+import { touchRow } from './homeRowFixture';
 function Rows(props: Parameters<typeof useTeammateRowRenderer>[0]) {
   const entries = useTeammateEntries(props.items, props.groups?.items);
   const render = useTeammateRowRenderer(props);
@@ -129,6 +137,18 @@ function topicList() {
   return { row, onSelect, onOpen, toggle, show };
 }
 
+it('uses generic disclosure labels when only conversation topics can be shown', async () => {
+  const { show } = topicList();
+  h.query.mockReturnValue({ online: true, value: [] });
+  const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
+  await show(false);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showMore');
+  await show(true);
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.glance.showLess');
+  await show(false, false);
+  expect(toggle()).toBeNull();
+});
+
 it('opens an existing topic under its companion without querying collapsed rows or changing the main conversation', async () => {
   const { row, onSelect, onOpen, toggle, show } = topicList();
   const first = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };
@@ -160,6 +180,25 @@ it('opens an existing topic under its companion without querying collapsed rows 
   expect(button('home.teammateThread.recent')).toBeNull();
   await show(false);
   expect(button('home.teammateThread.recent')).toBeNull();
+});
+
+it('makes topics answer the touch, and lights only the one being opened on its own device', async () => {
+  const thread = { sessionId: 'old', rootSessionId: 'dm', rootClientId: 'm1', lastReplyAt: 42, replyCount: 1 };
+  h.query.mockReset().mockImplementation((_device, channel, args) => ({
+    online: true,
+    value: channel === 'local-db:bots:dm-thread:list' ? [thread, { ...thread, sessionId: 'recent', lastReplyAt: 162 }]
+      : { id: args[0], title: args[0], status: 'active', source: 'bot' },
+  }));
+  await topicList().show();
+  const finger = touchRow('home.teammateThread.recent');
+  expect(finger.gesture.enabled).toBe(true);
+  const lit = () => [...node.querySelectorAll('button')].filter(row => row.querySelector('[data-testid="home.pendingOpen"]')).map(row => row.dataset.testid);
+  try {
+    await act(async () => { beginPendingOpen({ kind: 'task', id: 'recent', deviceId: 'other-host' }); });
+    expect(lit()).toEqual([]);
+    await act(async () => { beginPendingOpen({ kind: 'task', id: 'recent', deviceId: 'host' }); });
+    expect(lit()).toEqual(['home.teammateThread.recent']);
+  } finally { await act(async () => cancelWaitingOpen()); }
 });
 
 it('loads only visible topic titles and excludes archived, empty or mismatched sessions', async () => {
@@ -281,6 +320,17 @@ it('opens each same-named companion topic on its own device and retries a failed
   expect(onOpen).toHaveBeenLastCalledWith(rowA, sessionA, threadA);
 });
 
+it('lights only the companion row being opened', async () => {
+  const other = { ...item, key: 'host:other', item: { ...item.item, ref: { ...item.item.ref, id: 'other' }, display: { title: 'Aster' } } };
+  await act(async () => root.render(el(Rows, { items: [item, other], isOnline: () => true, onSelect: vi.fn() })));
+  const lit = () => [...node.querySelectorAll('button')].filter(row => row.querySelector('[data-testid="home.pendingOpen"]')).map(row => row.textContent!.match(/Mimi|Aster/)![0]);
+  try {
+    await act(async () => { beginPendingOpen({ kind: 'companion', id: 'other', deviceId: 'host' }); });
+    expect(lit()).toEqual(['Aster']);
+    await act(async () => { beginPendingOpen({ kind: 'companion', id: 'bot', deviceId: 'host' }); });
+    expect(lit()).toEqual(['Mimi']);
+  } finally { await act(async () => cancelWaitingOpen()); }
+});
 it('marks an offline teammate in words, without device identity', async () => {
   await render(false);
   expect(node.textContent).not.toMatch(/Computer identity/);
@@ -374,6 +424,78 @@ it('prefixes a teammate stopped on a question or permission with 「等你确认
     onSelect: vi.fn() })));
   expect(node.textContent).toContain('devices.companions.awaiting · Last reply');
   h.awaiting = new Set();
+});
+
+it('labels nested task toggles by awaiting count while keeping other tasks expandable', async () => {
+  const makeSummary = (awaitingCount: number, total: number) => {
+    const tasks = Array.from({ length: total }, (_, index) => ({
+      session: { id: `child-task-${index}`, title: `Child task ${index}`, status: 'active', deviceLinkDeviceId: 'host' },
+      status: index < awaitingCount ? 'awaiting' : 'running',
+    }));
+    const awaiting = tasks.slice(0, awaitingCount);
+    const working = tasks.slice(awaitingCount);
+    return {
+      sidebarTasks: tasks,
+      allTasks: tasks,
+      inbox: awaiting,
+      working,
+      snoozed: [],
+      archived: [],
+      inboxCount: awaiting.length,
+      workingCount: working.length,
+      snoozedCount: 0,
+      archivedCount: 0,
+      awaitingCount,
+      errorCount: 0,
+      unreadDoneCount: awaitingCount > 0 ? 0 : working.length,
+      unreadDoneKeys: [],
+    };
+  };
+  const props = (awaiting: number, expanded = false) => ({
+    items: [item],
+    isOnline: () => true,
+    onSelect: vi.fn(),
+    teammateKeyForRow: () => 'tm',
+    taskSummaries: new Map([['tm', makeSummary(awaiting, 3) as any]]),
+    expandedTasksByKey: { tm: expanded },
+    onToggleTeammateTasks: vi.fn(),
+    onOpenTask: vi.fn(),
+  });
+  const toggle = () => node.querySelector('[data-testid="teammates.tasksToggle.host.bot"]');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.needsResponse:2');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(0)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.expandNested');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, props(2, true)))));
+  expect(toggle()?.getAttribute('aria-label')).toBe('Mimi, devices.companions.collapseNested');
+
+  const group = {
+    key: 'host:g1',
+    host: item.host,
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' },
+      revision: '1',
+      links: [],
+      display: { title: 'Launch' },
+    },
+  };
+  const groupProps = (awaiting: number, expanded = false) => ({
+    items: [],
+    isOnline: () => true,
+    onSelect: vi.fn(),
+    groups: { items: [group], isOnline: () => true, onSelect: vi.fn() },
+    groupTaskSummaries: new Map([['g1', makeSummary(awaiting, 3) as any]]),
+    expandedTasksByKey: { 'group:g1': expanded },
+    onOpenTask: vi.fn(),
+    onToggleTeammateTasks: vi.fn(),
+  });
+  const groupToggle = () => node.querySelector('[data-testid="botGroups.tasksToggle.host.g1"]');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.needsResponse:2');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(0)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.expandNested');
+  await act(async () => root.render(el(selection.Provider, { value: 'none' }, el(Rows, groupProps(2, true)))));
+  expect(groupToggle()?.getAttribute('aria-label')).toBe('Launch, devices.companions.collapseNested');
 });
 
 it('mixes group chats into the list by latest activity', async () => {

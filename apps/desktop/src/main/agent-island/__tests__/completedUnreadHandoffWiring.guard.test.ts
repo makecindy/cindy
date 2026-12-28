@@ -25,13 +25,63 @@ describe('completed unread handoff wiring', () => {
     expect(handler.indexOf('listRestoredActiveSessions()', restored + 1)).toBe(-1);
   });
 
-  it('only reads the reply id on the ordinary send path and never throws or blocks it', () => {
+  it('tracks only the user\'s own input at the entry and clears it only once the input is accepted', () => {
     const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
     const start = source.indexOf('function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {');
     const body = source.slice(start, source.indexOf('\n}\n', start));
     expect(start).toBeGreaterThan(0);
-    expect(body.split('\n')[1]).toBe("  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }");
-    expect(body.match(/noteAskUserFollowUp/g)).toHaveLength(1);
+    expect(body.split('\n').slice(1, 3).join('\n')).toBe(
+      "  if (typeof clientId === 'string' && clientId && !isSyntheticTriggerText(text) && !isRemoteExecBackgroundWakeupClientId(clientId)\n"
+      + '    && !getDeviceLinkInvokeContext()?.sharedTask) trackRestoredQuestionInput(sessionId, clientId);',
+    );
     expect(body).toContain('const runner = activeStartupAutoResumeRunner;');
+    for (const hook of ['onSteerAccepted: async (sessionId, item) => {', 'onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {']) {
+      const at = source.indexOf(hook);
+      expect(at, hook).toBeGreaterThan(0);
+      expect(source.slice(at).split('\n')[1]).toBe('      noteRestoredQuestionInputAccepted(sessionId, item.clientId);');
+    }
+    expect(source).toContain('noteAsyncQuestionReplyClientId, noteUserAnswer: trackRestoredQuestionInput,');
+    expect(source.match(/trackRestoredQuestionInput\(/g)).toHaveLength(2);
+    expect(source.match(/noteRestoredQuestionInputAccepted\(/g)).toHaveLength(3);
+    expect(source).not.toContain('noteAskUserFollowUp');
+  });
+
+  it('tracks a card answer only when the owner gives it, before it is delivered', () => {
+    const dispatcher = readFileSync(new URL('../../maker-ipc/asyncQuestionInput.ts', import.meta.url), 'utf8');
+    expect(dispatcher).toContain("const ownDevice = rendererInput || readDeviceLinkModelSelectionOrigin() === 'owner';");
+    const track = dispatcher.indexOf("if (!sharedTask && (ownDevice || (channelAnswer ? isOwnerChannelQuestionAnswer(origin)\n      : origin?.surface !== 'im' || isOwnerDirectImOrigin(origin)))) noteUserAnswer(session.id, item.clientId);");
+    expect(track).toBeGreaterThan(0);
+    expect(track).toBeLessThan(dispatcher.indexOf('inputCoordinator.steerControlInput('));
+    expect(dispatcher.match(/noteUserAnswer\(/g)).toHaveLength(2);
+  });
+
+  it('clears when the user, not a shared-task guest, answers a blocking card on any device', () => {
+    const source = readFileSync(new URL('../../maker-ipc/register.ts', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf('MAKER_INVOKE.RESOLVE_INTERACTION,'));
+    const resolved = handler.indexOf('if (resolvePendingInteraction(requestId, submitted.decision, false, submitted.planSource)) {');
+    expect(resolved).toBeGreaterThan(0);
+    expect(handler.slice(resolved).split('\n').slice(1, 4).join('\n')).toBe([
+      "        if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery !== 'async' && !sharedTask) {",
+      "          try { getAgentIslandService()?.noteAcceptedUserInput(pendingQuestion.sessionId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }",
+      '        }',
+    ].join('\n'));
+  });
+
+  it('clears on the owner\'s messages and card answers on the official Feishu route', () => {
+    const runner = readFileSync(new URL('../../hook-control/session-runner.ts', import.meta.url), 'utf8');
+    expect(runner).toContain("const answerOrigin = channelQuestionAnswerOrigin(origin, activate, ownerHookSource === 'feishu' && req.laneKind !== 'group');");
+    const dispatched = runner.indexOf("if (outcome.dispatched && ownerHookSource === 'feishu' && req.laneKind !== 'group' && !req.worktreeContinuation) {");
+    expect(dispatched).toBeGreaterThan(runner.indexOf('readImRuntimePorts().pendingHandoff.consume(session.id);'));
+    expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(session.id)')).toBeGreaterThan(dispatched);
+  });
+
+  it('clears on an accepted IM message only when the owner sends it in a private chat', () => {
+    const runner = readFileSync(new URL('../../im/shared/turnRunner.ts', import.meta.url), 'utf8');
+    const accepted = runner.indexOf('      if (sendResult.accepted) {');
+    const owner = runner.indexOf("if ((item.channelToolScope?.chatKind ?? 'group') === 'direct' && resolveTurnRequesterIsOwner(item.requesterIsOwner, item.channelToolScope)) {", accepted);
+    expect(accepted).toBeGreaterThan(0);
+    expect(owner - accepted).toBeLessThan(200);
+    expect(runner.indexOf('getAgentIslandService()?.noteAcceptedUserInput(rowId)')).toBeGreaterThan(owner);
+    expect(runner.match(/noteAcceptedUserInput\(/g)).toHaveLength(1);
   });
 });

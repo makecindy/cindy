@@ -2,6 +2,7 @@ import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess, resolveOpenableBotGroupProcessOrigin } from './BotGroupProcess';
 import { ArrowUpRight, Bot, FileText } from 'lucide-react';
 import { UNSAFE_NavigationContext } from 'react-router-dom';
+import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useBotProfiles } from './botStore';
@@ -279,6 +280,7 @@ export interface BotGroupTimelineItemProps {
   firstRow?: boolean;
   presentation?: 'bubble' | 'thread';
   topicMode?: boolean;
+  initialTopicExpanded?: boolean;
   pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates;
   message: BotGroupTimelineMessage;
   continued: boolean;
@@ -345,11 +347,11 @@ export interface BotGroupTimelineItemProps {
 const TOPIC_CARD_COLLAPSE_THRESHOLD_PX = 280;
 const TOPIC_CARD_COLLAPSED_HEIGHT_PX = 260;
 
-function TopicCardBody({ children }: { children: ReactNode }) {
+function TopicCardBody({ children, initiallyExpanded = false }: { children: ReactNode; initiallyExpanded?: boolean }) {
   const { t } = useTranslation();
   const contentRef = useRef<HTMLDivElement>(null);
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
 
   useLayoutEffect(() => {
     const el = contentRef.current;
@@ -369,6 +371,7 @@ function TopicCardBody({ children }: { children: ReactNode }) {
     <div className="relative min-w-0">
       <div
         ref={contentRef}
+        data-group-topic-expanded={expanded || undefined}
         className={cn('min-w-0', collapsed && 'folded-body-fade-bottom overflow-hidden')}
         style={collapsed ? { maxHeight: `${TOPIC_CARD_COLLAPSED_HEIGHT_PX}px` } : undefined}
       >
@@ -500,7 +503,11 @@ function syncNarrowToolbarPlacement(article: HTMLElement) {
   const toolbar = article.querySelector<HTMLElement>('.chat-bubble-toolbar');
   if (!layout || !toolbar) return;
   const layoutRect = layout.getBoundingClientRect();
-  if (layoutRect.width > NARROW_BUBBLE_LAYOUT_MAX_PX) {
+  const layoutStyle = getComputedStyle(layout);
+  const layoutContentWidth = layoutRect.width
+    - parseFloat(layoutStyle.paddingLeft) - parseFloat(layoutStyle.paddingRight)
+    - parseFloat(layoutStyle.borderLeftWidth) - parseFloat(layoutStyle.borderRightWidth);
+  if (layoutContentWidth > NARROW_BUBBLE_LAYOUT_MAX_PX) {
     delete layout.dataset.narrowToolbar;
     return;
   }
@@ -826,12 +833,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   ) : null;
 
   if (message.kind === 'message' && self && !thread && !topicCard) {
+    const showTextReadTail = hasReadMark && !hasAttachments && !hasTaskEntries && !showEdited;
+    const showAttachmentReadTail = hasReadMark && hasAttachments && !hasTaskEntries && !showEdited;
     const selfContentBody = (
       <>
         {quote}
         {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
-        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={showTextReadTail} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" readTail={showAttachmentReadTail} onRetryAttachment={retryAttachment} />
         {taskEntries}
         {showEdited ? (
           <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
@@ -839,7 +848,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {t('bots.groupChat.server.edit.edited')}
             </span>
           </div>
-        ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
+        ) : hasReadMark && hasTaskEntries ? <ReadTailRow /> : null}
         {readMark}
       </>
     );
@@ -1118,7 +1127,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {message.title}
                     </h3>
                   ) : null}
-                  <TopicCardBody>
+                  <TopicCardBody initiallyExpanded={props.initialTopicExpanded}>
                     <div className="flex min-w-0 flex-col gap-2">
                       {quote}
                       {hasText ? (
@@ -1335,23 +1344,17 @@ function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { ent
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
-  const [slow, setSlow] = useState(false);
+  const announce = useDelayedFlag(sending, 600);
+  const delayed = useDelayedFlag(sending && !blocked, 30_000);
   const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    if (!sending) {
-      setSlow(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setSlow(true), 600);
-    return () => window.clearTimeout(timer);
-  }, [sending]);
+  const showHint = blocked || delayed;
   return (
     <>
-      {sending && slow ? (
-        <p role="status" className={blocked
-          ? cn('select-none text-12 leading-[1.33] text-[var(--text-secondary-mid)]', align === 'end' && 'text-right') : 'sr-only'}>
-          <span className={blocked ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
-          {blocked ? <span>{t('bots.groupChat.outbox.waitingForFailed')}</span> : null}
+      {sending && announce ? (
+        <p role="status" className={showHint ? cn('max-w-full select-none text-12 leading-[1.33]',
+          blocked ? 'text-[var(--text-secondary-mid)]' : 'text-[var(--text-primary)]', align === 'end' && 'text-right') : 'sr-only'}>
+          <span className={showHint ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
+          {showHint ? <span>{blocked ? t('bots.groupChat.outbox.waitingForFailed') : t('bots.groupChat.outbox.awaitingConfirmation')}</span> : null}
         </p>
       ) : null}
       {entry.status === 'failed' ? (
