@@ -24,6 +24,7 @@ export interface ImportedImBotPorts {
 const string = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
 function issueOf(channel: string, error: unknown): string {
+  if (error instanceof CompanionImportError && error.code === 'IMPORT_IM_UNAVAILABLE') throw error;
   const message = error instanceof Error ? error.message : '';
   const issue = /\bownerUserId is invalid\b/.test(message) ? 'IMPORT_IM_BOT_OWNER_MISSING'
     : /\b(TOKEN_IN_USE|APP_IN_USE):/.test(message) ? 'IMPORT_IM_BOT_IN_USE'
@@ -73,9 +74,6 @@ export async function connectImportedImBot(ports: ImportedImBotPorts, botId: str
   try {
     const existing = target.existing();
     if (existing) return existing === 'self' ? undefined : 'IMPORT_IM_BOT_IN_USE';
-  } catch (error) {
-    if (error instanceof CompanionImportError && error.code === 'IMPORT_IM_UNAVAILABLE') throw error;
-    return issueOf(target.channel, error);
-  }
+  } catch (error) { return issueOf(target.channel, error); }
   return target.connect();
 }

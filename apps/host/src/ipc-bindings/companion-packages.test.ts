@@ -563,32 +563,36 @@ for (const moment of ['while the user is being asked', 'after the original autom
 
 function chatConnections() {
   const connected: string[] = [];
-  const chat = { connected, online: true, refused: 0, onAdd: () => {}, open(): ImportedImBotPorts {
+  const chat = { connected, online: true, refused: 0, onCheck: () => {}, onAdd: () => {}, open(): ImportedImBotPorts {
     const assertOnline = () => { if (!chat.online) { chat.refused++; throw new Error('IM_RETIRED'); } };
     assertOnline();
     return {
       find() { assertOnline(); return connected.length ? { botId: connected[0]! } : null; },
-      async assertAddable() { assertOnline(); },
+      async assertAddable() { assertOnline(); chat.onCheck(); assertOnline(); },
       async add(input) { assertOnline(); connected.push(input.botId); chat.onAdd(); assertOnline(); },
     };
   } };
   return chat;
 }
 
-test('a chat bot stays with its original app until chat connections are available, then moves by itself', { timeout: 60_000 }, async t => {
+for (const [reason, refused, lose] of [
+  ['chat connections are available', 1, chat => { chat.online = false; }],
+  ['chat connections that closed during its check are back', 2, chat => { chat.onCheck = () => { chat.online = false; }; }],
+] as Array<[string, number, (chat: ReturnType<typeof chatConnections>) => void]>) test(`a chat bot stays with its original app until ${reason}, then moves by itself`, { timeout: 60_000 }, async t => {
   const host = await importFixture(t, true);
   const chat = chatConnections();
-  chat.online = false;
+  lose(chat);
   host.state.chat = chat.open;
   const { run } = await host.start();
   const { requestId, botId } = await run();
   const waiting = await host.settled(requestId);
   assert.deepEqual(waiting.checks.filter(check => check.status === 'needs-attention').map(check => check.message), ['IMPORT_IM_BOT_CONNECT_FAILED']);
-  assert.equal(chat.refused, 1);
+  assert.equal(chat.refused, refused);
   assert.equal(host.sourceChat(), undefined);
   assert.equal(host.sourceRunning(), false);
   assert.deepEqual(host.schedule(), ['active']);
 
+  chat.onCheck = () => {};
   chat.online = true;
   await host.resume();
   await until(async () => (await host.status(requestId))?.status === 'complete', 'the chat bot to move');
