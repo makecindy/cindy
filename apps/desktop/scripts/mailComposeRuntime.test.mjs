@@ -2474,6 +2474,38 @@ test('an oversized image rejection keeps an earlier accepted attachment schedule
   assert.equal(f.current().editor.bodyHtml.includes('cid-large'), false);
 });
 
+test('an attachment pick is rejected while the draft record is pending after a failed syncing card', async () => {
+  let failSyncing = false;
+  const f = fixture({
+    richText: true,
+    sendCard: (card) => {
+      if (failSyncing && card.type === 'mail-draft-update' && card.draft?.state === 'syncing') {
+        failSyncing = false;
+        throw new Error('status unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  await f.card('change', { ...f.cardValues(), subject: 'Pending' });
+  failSyncing = true;
+  await f.advance(2000);
+  assert.equal(f.records()[key].state, 'pending');
+  await f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:attach:' + key,
+    callId: 'card-call',
+    clickId: 'attach-pending-record',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'late.txt', bytes: 6 },
+  });
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-pending-record')?.status, 'rejected');
+  await f.advance(2000);
+  assert.equal(f.writes.length, 0);
+  assert.equal(f.current().attachments.length, 0);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();

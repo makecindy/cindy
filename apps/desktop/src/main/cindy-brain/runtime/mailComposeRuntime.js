@@ -1479,6 +1479,13 @@ var cindyMail = (function () {
         if (edit.error) edit.error = undefined;
         clearTimeout(edit.timer);
         edit.timer = undefined;
+        const recordFailure = (state) => state === 'pending'
+          ? { ok: false, execution: 'unknown', message: "之前操作的结果尚未确认，请先检查邮箱，未再次发送。" }
+          : { ok: false, execution: 'not_executed', message: copy.failed };
+        if (record.state !== 'draft' && !edit.syncing) {
+          edit.error = recordFailure(record.state);
+          return edit.error;
+        }
         const liveForAttachment = () =>
           mailEdits.get(key) === edit && !edit.sent && !edit.sending && !edit.deleting &&
           (!edit.pendingSend || edit.pendingSend.waitingAttachments === true);
@@ -1540,9 +1547,13 @@ var cindyMail = (function () {
         if (!liveForAttachment())
           return { ok: false, execution: 'not_executed', message: copy.failed };
         if (edit.syncing) {
-          await navigator.locks.request("mail-compose:" + key, () => {});
+          const currentRecord = await navigator.locks.request("mail-compose:" + key, async () => (await mailRecords())[key]);
           if (!liveForAttachment())
             return { ok: false, execution: 'not_executed', message: copy.failed };
+          if (currentRecord && currentRecord.state !== 'draft') {
+            edit.error = recordFailure(currentRecord.state);
+            return edit.error;
+          }
         }
         if (edit.savedAttachments?.has(message.mailAttachment))
           return { ok: true, accepted: true };
