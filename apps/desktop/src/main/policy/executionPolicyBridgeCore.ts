@@ -6,6 +6,7 @@ import {
   assertSealedExecutionSubject,
   deriveExecutionActor,
   evaluateTurnExecutionPolicy,
+  isExternalAutoReviewRequester,
   resolveHostExecutionSubject,
   type ExecutionActor,
   type ExecutionSubject,
@@ -97,6 +98,19 @@ export function evaluateImBotTurn(
     taskPermissionMode: input.taskPermissionMode,
     guestCapped: input.guestCapped,
   });
+}
+
+export function resolveImBotExecutionActor(
+  input: ImBotAdapterInput & { readonly turnPolicy?: TurnPermissionPolicy },
+): ExecutionActor {
+  const isOwner = input.isOwner === true
+    ? true
+    : input.isOwner === false
+      || input.guestCapped === true
+      || isExternalAutoReviewRequester(input.turnPolicy?.autoReviewContext)
+      ? false
+      : undefined;
+  return deriveExecutionActor(adaptImBotToExecutionSubject({ ...input, isOwner }));
 }
 
 export function resolveImBotTurnPermissionPolicy(

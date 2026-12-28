@@ -25,6 +25,7 @@ import {
   materializeTurnPermissionPolicy,
   resolveCanonicalForceConfirmToolCall,
   resolveExecutionActorFromTurnContext,
+  resolveImBotExecutionActor,
   resolveImBotTurnPermissionPolicy,
   resolvePeerInboxTurnPermissionPolicy,
   resolveSharedTaskGuestTurnPermissionPolicy,
@@ -417,6 +418,21 @@ describe('executionPolicyBridgeCore wire compatibility and 4-engine invariants',
       version: 1,
       kind: 'owner',
       surface: 'desktop',
+    });
+    expect(resolveImBotExecutionActor({ channel: 'feishu', isOwner: true, chatKind: 'direct' })).toEqual({
+      version: 1,
+      kind: 'owner',
+      surface: 'im-owner',
+    });
+    expect(resolveImBotExecutionActor({ channel: 'feishu', isOwner: false, chatKind: 'group' })).toEqual({
+      version: 1,
+      kind: 'guest',
+      surface: 'im-bot',
+    });
+    expect(resolveImBotExecutionActor({ channel: 'feishu', isOwner: undefined, chatKind: 'group' })).toEqual({
+      version: 1,
+      kind: 'unknown',
+      surface: 'im-bot',
     });
   });
 });

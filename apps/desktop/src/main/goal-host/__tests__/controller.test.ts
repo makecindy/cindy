@@ -281,7 +281,7 @@ describe('questionsLookLikeGoalClarification', () => {
 class FakeSession implements SessionLike {
   readonly id: string;
   readonly agentKind: SessionLike['agentKind'];
-  readonly sends: Array<{ content: string; originKind?: string }> = [];
+  readonly sends: Array<{ content: string; originKind?: string; executionActor?: unknown }> = [];
   private listener: ((event: AgentEvent) => void) | null = null;
   running = false;
   generation = 0;
@@ -297,10 +297,10 @@ class FakeSession implements SessionLike {
 
   async send(
     message: { type: 'user'; content: string } | string,
-    opts?: { origin?: { kind?: string }; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
+    opts?: { origin?: { kind?: string }; executionActor?: unknown; onDispatching?: () => void; onAccepted?: () => void | Promise<void>; signal?: AbortSignal },
   ): Promise<SessionSendResult> {
     const content = typeof message === 'string' ? message : message.content;
-    this.sends.push({ content, originKind: opts?.origin?.kind });
+    this.sends.push({ content, originKind: opts?.origin?.kind, executionActor: opts?.executionActor });
     opts?.onDispatching?.();
     const accepted = opts?.onAccepted?.();
     if (accepted) await accepted;
@@ -5799,6 +5799,11 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }
@@ -5828,6 +5833,11 @@ describe('GoalController', () => {
       await local.controller.resumeRestoredQuota(async () => true);
       expect(tryModelGroupRecovery).not.toHaveBeenCalled();
       expect(session.sends).toHaveLength(1);
+      expect(session.sends[0]?.executionActor).toEqual({
+        version: 1,
+        kind: 'automation',
+        surface: 'session-handoff',
+      });
     } finally {
       await local.controller.dispose();
     }

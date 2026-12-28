@@ -4,6 +4,7 @@ import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
 import { ACP_ACTION_REQUIRED_REASON, ACP_POLICY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
+import { resolveExecutionActorFromTurnContext } from '../policy/executionPolicyBridgeCore.js';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
 import { prependHandoffToUserMessage } from '../maker-ipc/agentHandoff';
@@ -3024,6 +3025,7 @@ export class GoalController {
           outgoing as { type: 'user'; content: string },
           {
             origin: { kind: 'goal', goalSessionId: sessionId },
+            executionActor: resolveExecutionActorFromTurnContext({ sessionId, originKind: 'goal' }),
             planMode: false,
             onTurnReserved: noteReserved && (generation => {
               if (!isCurrentDispatch()) throw new GoalUpdateSupersededError();
