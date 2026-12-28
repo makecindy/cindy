@@ -646,6 +646,48 @@ export interface ImTurnRunnerDeps {
   personalGuests?: { queueLimit: number };
 }
 
+const PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
+  'DISCORD_OUTBOX_CAPACITY',
+  'DISCORD_OUTBOX_STORAGE_UNAVAILABLE',
+  'DISCORD_OUTBOX_INVALID',
+  'DISCORD_OUTBOX_STOPPED',
+  'DISCORD_OUTBOX_EXPIRED',
+  'DISCORD_OUTBOX_REVOKED',
+  'DISCORD_REPLY_ANCHOR_CHANGED',
+  'DISCORD_ACCOUNT_CHANGED',
+  'DISCORD_CONNECTION_INVALID',
+  'IM_ACCOUNT_SCOPE_CLOSED',
+  'EACCES',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOENT',
+  'ENOSPC',
+  'EPERM',
+  'EPIPE',
+  'EROFS',
+  'ETIMEDOUT',
+]);
+
+function classifyPreDispatchNoticeDeliveryErrorCode(err: unknown): string {
+  const sanitized = sanitizeSendOutcomeError(err);
+  if (sanitized.errorCode) return sanitized.errorCode;
+  if (err instanceof Error) {
+    const rawCode = (err as { code?: unknown }).code;
+    if (typeof rawCode === 'string' && PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(rawCode)) {
+      return rawCode;
+    }
+    if (PRE_DISPATCH_NOTICE_DELIVERY_DIAGNOSTIC_CODES.has(err.message)) {
+      return err.message;
+    }
+    if (err.name === 'AbortError') return 'ABORTED';
+    if (err.name === 'TimeoutError') return 'TIMEOUT';
+    return 'DELIVERY_ERROR';
+  }
+  return 'NON_ERROR_THROW';
+}
+
 export function createTurnRunner(
   adapter: ImChannelAdapter,
   repo: ImSessionRepo,
@@ -4928,6 +4970,13 @@ export function createTurnRunner(
     }
     if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
     if (failure.turn.queueMode === 'internal') {
+      let deliveryStage:
+        | 'prepare_notice'
+        | 'early_reject'
+        | 'chunked_commit_final'
+        | 'rich_card_commit_final'
+        | 'stream_finalize'
+        | 'send_text' = 'prepare_notice';
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
         const [, unsupportedKind = '', rejectedMode = ''] = failure.reason.split(':');
@@ -4956,6 +5005,7 @@ export function createTurnRunner(
           if (!settleClaim(item, failure.reason, message, Boolean(failure.recordFailure && failure.turn.recordTopicError))) return;
           await completeTurnCallbackAfterAck(failure.turn);
         }
+        deliveryStage = 'early_reject';
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
@@ -4963,6 +5013,7 @@ export function createTurnRunner(
             output.kind === 'chunked-text' &&
             failure.turn.chunkedReplyBegun
           ) {
+            deliveryStage = 'chunked_commit_final';
             await output.commitFinal({
               userId,
               text: message,
@@ -4971,6 +5022,7 @@ export function createTurnRunner(
               errorCode: failure.reason,
             });
           } else if (output.kind === 'rich-card' && output.commitFinal && failure.turn.streamingHandle && failure.turn.userMessageId) {
+            deliveryStage = 'rich_card_commit_final';
             failure.turn.streamingHandle.close();
             await output.commitFinal({
               userId,
@@ -4984,8 +5036,10 @@ export function createTurnRunner(
               threadTs: failure.turn.scopeKey,
             });
           } else if (failure.turn.streamingHandle) {
+            deliveryStage = 'stream_finalize';
             await finalizeTurnStream(failure.turn, message);
           } else {
+            deliveryStage = 'send_text';
             await sendTextClaimingOpener(userId, message, failure.turn.scopeKey);
           }
         }
@@ -5019,7 +5073,15 @@ export function createTurnRunner(
             log.warn(`permissionModeFix card send failed (non-fatal): ${msg}`);
           }
         }
-      } catch {
+      } catch (deliveryErr) {
+        log.warn('pre-dispatch failure notice delivery failed', {
+          operation: 'im.pre_dispatch_failure_notice',
+          stage: deliveryStage,
+          diagnosticCode: classifyPreDispatchNoticeDeliveryErrorCode(deliveryErr),
+          channel,
+          sessionId: hashLogSessionId(state.makerSession.id),
+          failureReason: failure.reason,
+        });
       }
     }
     if (finishDeferredDetachIfIdle(state)) return;

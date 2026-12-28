@@ -11253,5 +11253,205 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         await localRunner.disposeAllSessions();
       }
     });
+
+    it.each([
+      {
+        label: 'outbox capacity error',
+        rejection: new Error('DISCORD_OUTBOX_CAPACITY'),
+        expectedCode: 'DISCORD_OUTBOX_CAPACITY',
+        forbiddenTokens: [] as string[],
+      },
+      {
+        label: 'sensitive raw error message',
+        rejection: new Error('Bearer SECRET_TOKEN_12345 sensitive user body'),
+        expectedCode: 'DELIVERY_ERROR',
+        forbiddenTokens: ['SECRET_TOKEN_12345', 'sensitive user body'],
+      },
+    ])('logs controlled diagnostics without leaking raw text when rich-card commitFinal fails ($label)', async ({ rejection, expectedCode, forbiddenTokens }) => {
+      const handles: Array<ReturnType<typeof makeStreamHandle>> = [];
+      mocks.feishuIm.startStreamingText.mockImplementation(async () => {
+        const handle = makeStreamHandle(`stream-commit-${handles.length + 1}`);
+        handles.push(handle);
+        return handle;
+      });
+      const commitFinal = vi.fn(async () => {
+        if (commitFinal.mock.calls.length === 2) throw rejection;
+      });
+      const durableAdapter: ImChannelAdapter = {
+        ...fakeAdapter,
+        output: {
+          kind: 'rich-card',
+          im: mocks.feishuIm as unknown as ChannelIM,
+          commitFinal,
+        },
+      };
+
+      let firstSendCount = 0;
+      const firstHarness = createSessionHarness(async () => {
+        firstSendCount += 1;
+        if (firstSendCount === 2) throw new Error('401: invalid api key');
+        return { accepted: true };
+      }, SESSION_ID);
+      const thirdHarness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+
+      let activeSession: Session | undefined = firstHarness.session;
+      let createCalls = 0;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => {
+          createCalls += 1;
+          if (createCalls === 1) return firstHarness.session;
+          if (createCalls === 2) throw new Error('backup runtime failed to start');
+          activeSession = thirdHarness.session;
+          return thirdHarness.session;
+        }),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+
+      const localRunner = createTurnRunner(durableAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback: vi.fn(async () => {
+          activeSession = undefined;
+          emitMakerEvent({ type: 'session:closed', sessionId: SESSION_ID, session: firstHarness.session, reason: 'agent-switch' });
+          return { outcome: 'switched' as const, sourceSwitch: { from: 'Primary', to: 'Backup' } };
+        }),
+      });
+
+      const complete2 = vi.fn();
+      const complete3 = vi.fn();
+
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'commit first',
+          attachments: [],
+          userMessageId: 'msg-commit-1',
+        });
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'commit second',
+          attachments: [],
+          userMessageId: 'msg-commit-2',
+          onTurnComplete: complete2,
+        });
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'commit third',
+          attachments: [],
+          userMessageId: 'msg-commit-3',
+          onTurnComplete: complete3,
+        });
+
+        firstHarness.emit({ type: 'text', data: { text: 'first ok', isFinal: true } });
+        firstHarness.emit({ type: 'done', data: {} });
+
+        await vi.waitFor(() => expect(thirdHarness.send).toHaveBeenCalledTimes(1));
+
+        expect(handles[1]?.close).toHaveBeenCalledTimes(1);
+        expect(commitFinal).toHaveBeenCalledTimes(2);
+        expect(complete2).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-commit-2', 'rx-msg-commit-2');
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          'pre-dispatch failure notice delivery failed',
+          expect.objectContaining({
+            operation: 'im.pre_dispatch_failure_notice',
+            stage: 'rich_card_commit_final',
+            diagnosticCode: expectedCode,
+            channel: 'feishu',
+            sessionId: expect.stringMatching(/^session:[a-f0-9]{12}$/),
+          }),
+        );
+        const loggedWarnings = JSON.stringify(mocks.logger.warn.mock.calls);
+        for (const token of forbiddenTokens) {
+          expect(loggedWarnings).not.toContain(token);
+        }
+
+        thirdHarness.emit({ type: 'text', data: { text: 'third ok', isFinal: true } });
+        thirdHarness.emit({ type: 'done', data: {} });
+        await vi.waitFor(() => expect(complete3).toHaveBeenCalledTimes(1));
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
+
+    it.each([
+      {
+        mode: 'send_text' as const,
+        expectedStage: 'send_text',
+        expectedCode: 'DELIVERY_ERROR',
+        forbiddenTokens: ['TOKEN_LEAK_999', 'private prompt'],
+      },
+      {
+        mode: 'chunked_commit_final' as const,
+        expectedStage: 'chunked_commit_final',
+        expectedCode: 'ENOSPC',
+        forbiddenTokens: ['TOKEN_LEAK_888', '/private/path'],
+      },
+    ])('logs controlled diagnostics without leaking raw text when $mode fails on pre-dispatch failure', async ({ mode, expectedStage, expectedCode, forbiddenTokens }) => {
+      const chunkedCommitFinal = vi.fn(async () => {
+        if (mode === 'chunked_commit_final') {
+          throw Object.assign(new Error('TOKEN_LEAK_888 /private/path'), { code: 'ENOSPC' });
+        }
+      });
+      if (mode === 'send_text') {
+        mocks.feishuIm.sendText.mockRejectedValueOnce(new Error('TOKEN_LEAK_999 private prompt'));
+      }
+      const deliveryAdapter: ImChannelAdapter = mode === 'chunked_commit_final'
+        ? {
+            ...fakeAdapter,
+            output: {
+              kind: 'chunked-text',
+              beginReply: vi.fn(async () => undefined),
+              sendChunk: vi.fn(async () => undefined),
+              commitFinal: chunkedCommitFinal,
+            },
+          }
+        : fakeAdapter;
+
+      const firstHarness = createSessionHarness(async () => ({ accepted: false, reason: 'cancelled-before-dispatch' }), SESSION_ID);
+      mocks.getMaker.mockReturnValue(createMakerHarness(firstHarness.session));
+      const localRunner = createTurnRunner(deliveryAdapter, fakeRepo, fakeCards);
+      const complete = vi.fn();
+
+      try {
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: 'delivery fail test',
+          attachments: [],
+          userMessageId: `msg-delivery-${mode}`,
+          onTurnComplete: complete,
+        });
+
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith(`msg-delivery-${mode}`, `rx-msg-delivery-${mode}`);
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          'pre-dispatch failure notice delivery failed',
+          expect.objectContaining({
+            operation: 'im.pre_dispatch_failure_notice',
+            stage: expectedStage,
+            diagnosticCode: expectedCode,
+            channel: 'feishu',
+            sessionId: expect.stringMatching(/^session:[a-f0-9]{12}$/),
+          }),
+        );
+        const loggedWarnings = JSON.stringify(mocks.logger.warn.mock.calls);
+        for (const token of forbiddenTokens) {
+          expect(loggedWarnings).not.toContain(token);
+        }
+      } finally {
+        await localRunner.disposeAllSessions();
+      }
+    });
   });
 });
