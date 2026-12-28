@@ -198,6 +198,11 @@ export function useMobileQuestionJump(input: {
       }
       const failure = classifyNavIndexError(error);
       if (failure.kind === 'aborted') return 'stale';
+      if (failure.code === 'SYNC_NOT_FOUND') {
+        report('NAV_INDEX_TARGET_NOT_FOUND');
+        onNotFound();
+        return 'notFound';
+      }
       report(failure.code);
       onError(error);
       return 'failed';

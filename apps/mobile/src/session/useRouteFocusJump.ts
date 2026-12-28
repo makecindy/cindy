@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { mobileDebugLog } from '../debug/mobileDebugLog';
 import type { MobileQuestionJumpOutcome } from './useMobileQuestionJump';
 
 export const ROUTE_FOCUS_HISTORY_WAIT_MS = 15_000;
+export const ROUTE_FOCUS_RETRY_MS = 500;
 
-export type RouteFocusStep = 'idle' | 'waiting' | 'jumping' | 'done' | 'legacy' | 'cancelled';
+export type RouteFocusStep = 'idle' | 'waiting' | 'jumping' | 'retrying' | 'done' | 'legacy' | 'cancelled';
+
+const budgeted = new Set<RouteFocusStep>(['waiting', 'jumping', 'retrying']);
 
 export function useRouteFocusJump({
   focusKey, clientId, inTimeline, historyReady, historyFailed, active, jump, cancelJump, onUnavailable,
-  waitMs = ROUTE_FOCUS_HISTORY_WAIT_MS,
+  waitMs = ROUTE_FOCUS_HISTORY_WAIT_MS, retryMs = ROUTE_FOCUS_RETRY_MS,
 }: {
   focusKey: string | null;
   clientId: string | null;
@@ -19,6 +23,7 @@ export function useRouteFocusJump({
   cancelJump: () => void;
   onUnavailable: () => void;
   waitMs?: number;
+  retryMs?: number;
 }): { step: RouteFocusStep; cancel: () => void } {
   const [state, setState] = useState<{ key: string | null; step: RouteFocusStep }>({ key: null, step: 'idle' });
   const step: RouteFocusStep = !focusKey || !clientId ? 'idle' : state.key === focusKey ? state.step : 'waiting';
@@ -28,45 +33,63 @@ export function useRouteFocusJump({
   keyRef.current = focusKey;
   const stepRef = useRef(step);
   stepRef.current = step;
-  const move = useCallback((key: string, next: RouteFocusStep) => {
-    if (keyRef.current === key) setState({ key, step: next });
+  const budget = useRef({ key: null as string | null, remaining: waitMs });
+  if (budget.current.key !== focusKey) budget.current = { key: focusKey, remaining: waitMs };
+  const move = useCallback((key: string, next: RouteFocusStep, outcome?: string) => {
+    if (keyRef.current !== key) return;
+    stepRef.current = next;
+    setState({ key, step: next });
+    if (next === 'done' || next === 'legacy' || next === 'cancelled') {
+      mobileDebugLog('info', 'device-link', '[route-focus]', { step: next, ...(outcome ? { outcome } : {}) });
+    }
   }, []);
 
+  const inBudget = budgeted.has(step);
   useEffect(() => {
-    if (step !== 'waiting' || !focusKey) return undefined;
-    const timer = setTimeout(() => move(focusKey, 'legacy'), waitMs);
+    if (!inBudget || !active || !focusKey) return undefined;
+    const started = Date.now();
+    const timer = setTimeout(() => {
+      if (keyRef.current !== focusKey || !budgeted.has(stepRef.current)) return;
+      if (stepRef.current === 'jumping') latest.current.cancelJump();
+      move(focusKey, 'legacy', 'timeout');
+    }, budget.current.remaining);
+    return () => {
+      clearTimeout(timer);
+      if (budget.current.key === focusKey) budget.current.remaining = Math.max(0, budget.current.remaining - (Date.now() - started));
+    };
+  }, [active, focusKey, inBudget, move]);
+
+  useEffect(() => {
+    if (step !== 'retrying' || !focusKey || !active) return undefined;
+    const timer = setTimeout(() => {
+      if (keyRef.current === focusKey && stepRef.current === 'retrying') move(focusKey, 'waiting');
+    }, retryMs);
     return () => clearTimeout(timer);
-  }, [focusKey, move, step, waitMs]);
+  }, [active, focusKey, move, retryMs, step]);
 
   useEffect(() => {
     if (step !== 'waiting' || !focusKey || !clientId) return;
-    if (inTimeline) return move(focusKey, 'done');
-    if (!active) return move(focusKey, 'cancelled');
-    if (historyFailed && !historyReady) return move(focusKey, 'legacy');
-    if (!historyReady) return;
+    if (inTimeline) return move(focusKey, 'done', 'in-timeline');
+    if (historyFailed && !historyReady) return move(focusKey, 'legacy', 'history-failed');
+    if (!active || !historyReady) return;
     move(focusKey, 'jumping');
     void (async () => {
       let outcome = await latest.current.jump(clientId);
-      if (outcome === 'unavailable' && keyRef.current === focusKey && stepRef.current === 'jumping') {
-        outcome = await latest.current.jump(clientId);
-      }
-      if (keyRef.current !== focusKey || stepRef.current !== 'jumping') return;
+      const stillJumping = () => keyRef.current === focusKey && stepRef.current === 'jumping';
+      if (outcome === 'unavailable' && stillJumping()) outcome = await latest.current.jump(clientId);
+      if (!stillJumping()) return;
+      if (outcome === 'stale') return move(focusKey, 'retrying');
       if (outcome === 'unavailable') latest.current.onUnavailable();
-      move(focusKey, 'done');
+      move(focusKey, 'done', outcome);
     })();
   }, [active, clientId, focusKey, historyFailed, historyReady, inTimeline, move, step]);
 
   const cancel = useCallback(() => {
     const key = keyRef.current;
-    if (!key || (stepRef.current !== 'waiting' && stepRef.current !== 'jumping')) return;
+    if (!key || !budgeted.has(stepRef.current)) return;
     if (stepRef.current === 'jumping') latest.current.cancelJump();
-    stepRef.current = 'cancelled';
-    move(key, 'cancelled');
+    move(key, 'cancelled', 'user');
   }, [move]);
-
-  useEffect(() => {
-    if (step === 'jumping' && !active) cancel();
-  }, [active, cancel, step]);
 
   return { step, cancel };
 }

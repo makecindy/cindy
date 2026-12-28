@@ -85,7 +85,7 @@ describe('opening a linked message before the history is ready', () => {
     expect(calls.jump).not.toHaveBeenCalled();
   });
 
-  it('gives up quietly once the user sends, scrolls or leaves, and never jumps later', async () => {
+  it('gives up quietly once the user sends or scrolls, and never jumps later', async () => {
     const { calls, render } = harness();
     await render();
     act(() => latest.cancel());
@@ -94,12 +94,27 @@ describe('opening a linked message before the history is ready', () => {
     await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS); });
     expect(calls.jump).not.toHaveBeenCalled();
     expect(latest.step).toBe('cancelled');
+  });
 
-    await render({ focusKey: 's1:early:2', historyReady: false });
+  it('waits while the page is not in front, without counting that time, and jumps once it is', async () => {
+    const { calls, render } = harness();
     await render({ active: false });
-    await render({ active: true, historyReady: true });
+    await render({ active: false, historyReady: true });
+    await act(async () => { vi.advanceTimersByTime(ROUTE_FOCUS_HISTORY_WAIT_MS * 2); });
     expect(calls.jump).not.toHaveBeenCalled();
-    expect(latest.step).toBe('cancelled');
+    expect(latest.step).toBe('waiting');
+    await render({ active: true, historyReady: true });
+    expect(calls.jump).toHaveBeenCalledExactlyOnceWith('early');
+    expect(latest.step).toBe('done');
+  });
+
+  it('tries again after a jump comes back stale instead of ending silently', async () => {
+    const { calls, render } = harness(['stale', 'focused']);
+    await render({ historyReady: true });
+    expect(latest.step).toBe('retrying');
+    await act(async () => { vi.advanceTimersByTime(500); });
+    expect(calls.jump).toHaveBeenCalledTimes(2);
+    expect(latest.step).toBe('done');
   });
 
   it('stops a jump that is already reading when the user scrolls', async () => {
