@@ -1446,6 +1446,8 @@
     "permissionHint": "Di komputer, izinkan Rekam Layar dan Aksesibilitas di pengaturan sistem, lalu sambungkan lagi.",
     "inputUnsupported": "Cindy belum mendukung kontrol keyboard dan mouse jarak jauh untuk lingkungan desktop komputer ini saat ini.",
     "controlUnavailable": "Kontrol keyboard dan mouse jarak jauh sementara tidak tersedia. Sambungkan lagi untuk mencoba.",
+    "standbyHint": "Jika diaktifkan, layanan dapat menunggu koneksi di latar belakang setelah Anda keluar dari Cindy. Perangkat dapat terhubung kembali setelah Anda memutus koneksi. Matikan opsi ini untuk menghentikan layanan.",
+    "windowsStandbyHint": "Layanan latar belakang dapat dimulai saat Anda masuk ke Windows dan menunggu koneksi setelah Anda keluar dari Cindy. Perangkat dapat terhubung kembali setelah Anda memutus koneksi. Matikan opsi ini untuk menghentikan layanan.",
     "backgroundService": "Desktop jarak jauh tetap berjalan di latar belakang setelah Anda keluar dari Cindy. Matikan opsi ini untuk menghentikan layanan.",
     "beingControlled": "Desktop-mu sedang dikendalikan dari jarak jauh",
     "beingViewed": "Desktop-mu sedang dilihat dari jarak jauh",
