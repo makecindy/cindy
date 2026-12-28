@@ -20507,6 +20507,39 @@ function historyToolName(m: Message): string | undefined {
   return typeof toolName === 'string' ? toolName : undefined;
 }
 
+function historyUserImages(m: Message, parsed: ReturnType<typeof parseUserContent>): RenderImageAttachment[] {
+  const { images, files, text } = parsed;
+  const meta = m.agentMeta;
+  if (images.length || files.length || !meta || meta.delivery !== 'turn' || meta.origin ||
+      meta.mcpApp || meta.inputNotice || meta.autoResume || meta.botPrivateReply ||
+      meta.autoReviewUserText !== text || meta.sourceDevice || meta.sourcePlugin || meta.sourceGroup ||
+      meta.imSource || meta.hookSource || meta.queuedBatchHeadClientId || meta.remoteContentTruncated ||
+      meta.remoteRowsTrimmed || !('agentFacingWireContent' in meta)) return images;
+
+  const content = m.content;
+  if (!content || typeof content !== 'object' || !('images' in content) ||
+      !Array.isArray(content.images) || content.images.length !== 0) return images;
+  const wire = meta.agentFacingWireContent;
+  if (!wire || typeof wire !== 'object' || !('type' in wire) || wire.type !== 'user' ||
+      !('content' in wire) || !Array.isArray(wire.content)) return images;
+  const blocks = wire.content;
+  if (text && (blocks[0]?.type !== 'text' || blocks[0].text !== text)) return images;
+
+  const recovered: RenderImageAttachment[] = [];
+  for (let i = text ? 1 : 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block?.type !== 'image' || block.pathOrigin !== 'desktop-host' || block.path || block.url ||
+        typeof block.base64 !== 'string' || !block.base64 ||
+        typeof block.mimeType !== 'string' || !/^image\/(png|jpeg|gif|webp)$/i.test(block.mimeType)) return images;
+    recovered.push({
+      base64: block.base64,
+      mimeType: block.mimeType,
+      ...(typeof block.originalName === 'string' ? { originalName: block.originalName } : {}),
+    });
+  }
+  return recovered;
+}
+
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   const createdAtById = new Map(serverMsgs.map((m) => [m.clientId, m.createdAt]));
   const rowByClientId = new Map(serverMsgs.map((m) => [m.clientId, m]));
@@ -20958,6 +20991,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       }
       const parsed = parseUserContent(codexImportUserContentForDisplay(m.clientId, m.content));
       if (isAsyncQuestionReplyClientId(m.clientId)) parsed.text = asyncQuestionReplyDisplayText(parsed.text);
+      const images = historyUserImages(m, parsed);
       const automationOrigin = toMessageAutomationOrigin(m.agentMeta?.origin);
       const delivery = m.agentMeta?.delivery;
       const goalObjective = m.agentMeta?.goalObjective;
@@ -20985,7 +21019,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
           : {}),
         ...(m.agentMeta?.inputNotice === 'oversized-input-skipped'
           ? { inputNotice: m.agentMeta.inputNotice } : {}),
-        ...(parsed.images.length > 0 && { images: parsed.images }),
+        ...(images.length > 0 && { images }),
         ...(parsed.files.length > 0 && { files: parsed.files }),
         ...(parsed.quotesEncoded === true && { quotesEncoded: true }),
         ...(parsed.replyQuote && { replyQuote: parsed.replyQuote }),
