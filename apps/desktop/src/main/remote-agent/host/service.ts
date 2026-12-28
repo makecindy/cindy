@@ -1835,6 +1835,7 @@ export function installRemoteAgentHost(options: {
             && route.executorDeviceId !== loc.executorDeviceId)) return null;
           return {
             kind: 'historical' as const,
+            location: loc,
             ownerScope: ctx.identity.ownerScope,
             ownerDeviceId: ctx.identity.ownerDeviceId,
             joinedAt: ctx.joinedAt,
@@ -1872,6 +1873,7 @@ export function installRemoteAgentHost(options: {
           if (Date.now() - at >= 2 * 60_000) directSwitchAttempts.delete(id);
         }
         if (directSwitchAttempts.size > 512) directSwitchAttempts.delete(directSwitchAttempts.keys().next().value!);
+        let releaseLocation: (() => void) | null = null;
         const work = (async (): Promise<{ token?: string; generation?: string }> => {
           const peer = parseProviderSharePeer(controller);
           const target = resolveSwitchTarget();
@@ -1915,6 +1917,10 @@ export function installRemoteAgentHost(options: {
             if (Date.now() - item.at >= (item.confirmed ? 10 : 2) * 60_000) directSwitchIssued.delete(id);
           }
           if (directSwitchIssued.size >= 512) return {};
+          if (target.kind === 'historical') {
+            releaseLocation = await usage.reserveDirectTaskLocation(target.location);
+            if (!releaseLocation || !valid()) return {};
+          }
           const group = readProviderGroup(target.groupProviderId);
           const matchedKeys = group?.members.filter((member) => member.kind === 'device'
             && member.agentDeviceId === target.executorDeviceId).map((member) => member.key) ?? [];
@@ -1975,7 +1981,10 @@ export function installRemoteAgentHost(options: {
           directSwitchIssued.set(key, { generation: target.generation,
             executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
           return { token, generation: target.generation };
-        })().finally(() => { directSwitchPending.delete(key); });
+        })().finally(() => {
+          releaseLocation?.();
+          directSwitchPending.delete(key);
+        });
         directSwitchPending.set(key, work);
         return work;
       },

@@ -102,11 +102,10 @@ export function createShareDirectSwitchCore(allocation: DirectAllocation, ports:
     }
   }
 
-  async function offer(ctx: Context, controller: string, generation?: string): ReturnType<DirectGuest['switch']> {
+  async function offer(ctx: Context, controller: string, generation: string): ReturnType<DirectGuest['switch']> {
     const { auth, task, key } = ctx;
-    await transaction(auth, async store => ctx.read(store));
     const target = inspect(ctx);
-    ensure(target && (generation === undefined || target.location.generation === generation));
+    ensure(target && target.location.generation === generation);
     const route = Object.freeze({ ...target.location });
     const recheck = () => {
       const latest = inspect(ctx);
@@ -173,7 +172,21 @@ export function createShareDirectSwitchCore(allocation: DirectAllocation, ports:
       const { key } = ctx;
       const previous = pending.get(key);
       if (!previous && pending.size >= 32) return {};
-      const work = previous ?? queue.task(ctx.task, () => offer(ctx, controller, generation));
+      let releaseLocation: (() => void) | null = null;
+      const work = previous ?? queue.task(ctx.task, async () => {
+        try {
+          const reservedGeneration = await transaction(ctx.auth, async store => {
+            const { location } = ctx.read(store);
+            ensure(location && (generation === undefined || location.generation === generation));
+            releaseLocation = await store.reserveDirectTaskLocation(location);
+            ensure(releaseLocation);
+            return location.generation;
+          });
+          return await offer(ctx, controller, reservedGeneration);
+        } finally {
+          releaseLocation?.();
+        }
+      });
       pending.set(key, work);
       try {
         const result = await work;

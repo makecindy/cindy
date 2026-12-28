@@ -673,6 +673,34 @@ describe('durable direct task routing', () => {
     },
   );
 
+  it.each(['offer', 'error'] as const)('protects released history during switch planning until %s', async outcome => {
+    let ledgerTime = Date.now() - 120 * 86_400_000;
+    await installDirectHost(() => ledgerTime);
+    const first = await allocate('history');
+    if (!first?.generation) throw new Error('Expected a direct task grant');
+    const direct = state.hostDeps!.directGuestExecution!;
+    await direct.release(guestPeer, { op: 'direct-release', sessionId: 'history', generation: first.generation });
+    let during: Awaited<ReturnType<typeof locate>> | undefined;
+    state.plan.mockImplementationOnce(async () => {
+      ledgerTime = Date.now();
+      await state.usage!.flush();
+      during = await locate('history');
+      if (outcome === 'error') throw new Error('planning failed');
+      return { kind: 'member', agentDeviceId: 'two', providerId: 'openai', memberKey: 'device:two:openai' };
+    });
+    const result = await direct.switch(guestPeer, { op: 'direct-switch', sessionId: 'history' });
+    expect(during).toEqual({ deviceId: 'one' });
+    if (outcome === 'offer') {
+      expect(result.token).toBeTruthy();
+      expect(result.generation).toBe(first.generation);
+    } else {
+      expect(result).toEqual({});
+    }
+    ledgerTime += 86_400_000;
+    await state.usage!.flush();
+    expect(await locate('history')).toBeNull();
+  });
+
   it('protects a released location when daily pruning runs during the capability check', async () => {
     let ledgerTime = Date.now() - 120 * 86_400_000;
     await installDirectHost(() => ledgerTime);

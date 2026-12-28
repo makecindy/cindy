@@ -188,6 +188,37 @@ test('a released task can offer a switch from durable history after restart', as
   assert.equal(await cold.locate!(peer, locate), null);
 });
 
+for (const outcome of ['offer', 'error'] as const) {
+  test('reserves released history across switch planning until ' + outcome, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await fixture(t);
+    const generation = await f.allocate();
+    const route = f.active()[0]!;
+    await f.direct.release(peer, release(generation));
+    t.mock.timers.tick(120 * 86_400_000 - 1);
+    const cold = f.build(f.start());
+    let during: string | undefined;
+    f.options.plan = async () => {
+      t.mock.timers.tick(1);
+      await f.open().flush();
+      during = f.open().findDirectTaskLocation(route)?.generation;
+      if (outcome === 'error') throw new Error('planning failed');
+      return { kind: 'local' };
+    };
+    const result = await cold.switch(peer, change(generation));
+    assert.equal(during, generation);
+    if (outcome === 'offer') {
+      assert.ok(result.token);
+      assert.equal(result.generation, generation);
+    } else {
+      assert.deepEqual(result, {});
+    }
+    t.mock.timers.tick(180_001);
+    await f.open().flush();
+    assert.equal(await cold.locate!(peer, locate), null);
+  });
+}
+
 test('an outstanding historical switch survives location expiry until confirmation', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const f = await fixture(t);
