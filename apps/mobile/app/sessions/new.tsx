@@ -71,6 +71,7 @@ import {
   openNewSessionPluginPalette,
   captureNewSessionOwner,
   createInitialNewSessionDraft,
+  isNewSessionIncomingShareReady,
   markNewSessionIncomingShare,
   patchNewSessionDraft,
   restoreNewSessionDraft,
@@ -2371,7 +2372,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   );
 
   const patchDraft = useCallback((patch: Partial<NewSessionDraft>) => {
-    const previousFirstMessage = firstMessageRef.current;
     patchNewSessionDraft(
       {
         firstMessageRef,
@@ -2379,13 +2379,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         editRecoveredDraft,
         voiceDictionaryLearningTrackerRef,
         setFirstMessage: firstMessageStore.setText,
+        syncFirstMessage: (next) => syncedComposerDraftRef.current?.syncText(next),
         setDraft,
       },
       patch,
     );
-    if (patch.firstMessage !== undefined && firstMessageRef.current !== previousFirstMessage) {
-      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
-    }
   }, [editRecoveredDraft, firstMessageStore]);
   const holdToTalkCreatePendingRef = useRef<HoldToTalkPendingCreate | null>(null);
   const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
@@ -2541,7 +2539,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [patchDraft, setFirstMessageSelection]);
 
   const setFirstMessageDraft = useCallback((next: SetStateAction<string>) => {
-    const previousFirstMessage = firstMessageRef.current;
     setNewSessionFirstMessage(
       {
         firstMessageRef,
@@ -2549,13 +2546,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         editRecoveredDraft,
         voiceDictionaryLearningTrackerRef,
         setFirstMessage: firstMessageStore.setText,
+        syncFirstMessage: (value) => syncedComposerDraftRef.current?.syncText(value),
         setDraft,
       },
       next,
     );
-    if (firstMessageRef.current !== previousFirstMessage) {
-      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
-    }
   }, [editRecoveredDraft, firstMessageStore]);
 
   const cancelVoiceForDeviceSwitch = useCallback(() => {
@@ -2676,19 +2671,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       };
     });
   }, [attachments, auth, cancelVoiceForDeviceSwitch, creating, discardAllPendingUploads, voiceIsProcessing, voiceState]);
-
-  const incomingShareDeviceSettled = !!selectedDeviceId
-    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
-  useIncomingShareComposer({
-    destination: 'new',
-    ready: isShareTargetFocused && newSessionPreferencesLoaded && !creating
-      && (!!incomingShareBatch?.newSessionDevice || incomingShareDeviceSettled),
-    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
-    appendText: (text) => appendNewSessionSharedText({ firstMessageRef, creatingRef, editRecoveredDraft,
-      voiceDictionaryLearningTrackerRef, setFirstMessage: firstMessageStore.setText, setDraft }, text),
-    attachmentCount: attachments.length,
-    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
-  });
 
   const handleBack = useCallback(() => {
     goBackGuarded(router, '/devices');
@@ -5021,6 +5003,33 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
   });
   syncedComposerDraftRef.current = syncedComposerDraft;
+  const incomingShareDeviceSettled = !!selectedDeviceId
+    && (userTouchedDeviceRef.current || !preferredDefaultDevice || selectedDeviceId === preferredDefaultDevice.deviceId);
+  useIncomingShareComposer({
+    destination: 'new',
+    ready: isNewSessionIncomingShareReady({
+      focused: isShareTargetFocused,
+      preferencesLoaded: newSessionPreferencesLoaded,
+      creating,
+      selectedDeviceId,
+      targetDeviceId: incomingShareBatch?.newSessionDevice?.deviceId,
+      deviceSettled: incomingShareDeviceSettled,
+      draftSyncPaused: newSessionDraftSyncPaused,
+      draftHydrated: syncedComposerDraft.hydrated,
+    }),
+    deviceSelection: { selectedId: selectedDeviceId, select: selectDevice },
+    appendText: (text) => appendNewSessionSharedText({
+      firstMessageRef,
+      creatingRef,
+      editRecoveredDraft,
+      voiceDictionaryLearningTrackerRef,
+      setFirstMessage: firstMessageStore.setText,
+      syncFirstMessage: (value) => syncedComposerDraftRef.current?.syncText(value, { immediate: true }),
+      setDraft,
+    }, text),
+    attachmentCount: attachments.length,
+    enqueueUploads, getPendingUploadCount, onError: setAttachmentError,
+  });
   useRemoteDraftImagePreviews({
     enabled: Boolean(selectedDeviceId && deviceLinkStatus === 'online' && deviceAvailable !== false),
     scopeKey: selectedDeviceId ?? '',

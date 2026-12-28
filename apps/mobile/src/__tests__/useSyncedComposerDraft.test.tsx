@@ -3803,6 +3803,72 @@ describe('useSyncedComposerDraft', () => {
     })]]]);
   });
 
+  it('tracks per-scope hydration across online, offline, failure, and immediate text persistence', async () => {
+    let text = '';
+    let resolveRemote!: (value: unknown) => void;
+    const invoke = vi.fn(async (_deviceId: string, channel: string) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return await new Promise<unknown>((resolve) => {
+          resolveRemote = resolve;
+        });
+      }
+      return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, applied: true, revision: 2, draft: null };
+    });
+
+    const hook = mountHook({
+      localDeviceId: 'phone-1',
+      deviceId: 'mac-a',
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      invoke: invoke as unknown as RemoteInvoke,
+      connected: true,
+      getCurrentText: () => text,
+      getCurrentAttachments: () => [],
+      onApplyRemoteText: (next) => { text = next; },
+      onApplyRemoteAttachments: () => {},
+      onRemoteCleared: () => { text = ''; },
+    });
+
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(false);
+
+    await act(async () => {
+      resolveRemote({
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        revision: 1,
+        draft: {
+          sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+          text: 'Remote draft A',
+          attachments: [],
+          revision: 1,
+          updatedAt: 1000,
+          sourceDeviceId: 'desktop-a',
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+    expect(text).toBe('Remote draft A');
+
+    vi.mocked(AsyncStorage.setItem).mockClear();
+    act(() => {
+      hook.current.syncText('Remote draft A\n\nShared link', { immediate: true });
+    });
+    expect(AsyncStorage.setItem).toHaveBeenCalled();
+
+    hook.rerender({ deviceId: 'mac-b', connected: false });
+    expect(hook.current.hydrated).toBe(false);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hook.current.hydrated).toBe(true);
+  });
+
   it('keeps concurrent remote image preview resolutions alive across preview state updates and discards stale scope results', async () => {
     const resolvers = new Map<string, (url: string) => void>();
     const fetchCalls: string[] = [];

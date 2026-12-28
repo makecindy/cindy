@@ -224,6 +224,24 @@ export function captureNewSessionOwner(
   };
 }
 
+export function isNewSessionIncomingShareReady(input: {
+  focused: boolean;
+  preferencesLoaded: boolean;
+  creating: boolean;
+  selectedDeviceId: string;
+  targetDeviceId?: string | null;
+  deviceSettled: boolean;
+  draftSyncPaused: boolean;
+  draftHydrated: boolean;
+}): boolean {
+  if (!input.focused || !input.preferencesLoaded || input.creating) return false;
+  if (input.targetDeviceId && input.selectedDeviceId !== input.targetDeviceId) {
+    return true;
+  }
+  if (!input.targetDeviceId && !input.deviceSettled) return false;
+  return input.draftSyncPaused || input.draftHydrated;
+}
+
 export interface NewSessionDraftEditTarget {
   firstMessageRef: RefObject<string>;
   creatingRef: RefObject<boolean>;
@@ -232,6 +250,7 @@ export interface NewSessionDraftEditTarget {
     inspectDraft(text: string): void;
   } | null>;
   setFirstMessage?: (text: string) => void;
+  syncFirstMessage?: (text: string) => void;
   setDraft: Dispatch<SetStateAction<NewSessionDraft>>;
 }
 
@@ -240,6 +259,7 @@ export function patchNewSessionDraft(
   patch: Partial<NewSessionDraft>,
 ): void {
   if (patch.firstMessage !== undefined) {
+    const previousFirstMessage = target.firstMessageRef.current;
     target.firstMessageRef.current = patch.firstMessage;
     if (!target.creatingRef.current) {
       target.editRecoveredDraft({
@@ -256,8 +276,16 @@ export function patchNewSessionDraft(
       if (Object.keys(rest).length > 0) {
         target.setDraft((current) => ({ ...current, ...rest }));
       }
+      if (patch.firstMessage !== previousFirstMessage) {
+        target.syncFirstMessage?.(patch.firstMessage);
+      }
       return;
     }
+    target.setDraft((current) => ({ ...current, ...patch }));
+    if (patch.firstMessage !== previousFirstMessage) {
+      target.syncFirstMessage?.(patch.firstMessage);
+    }
+    return;
   }
   target.setDraft((current) => ({ ...current, ...patch }));
 }
@@ -266,8 +294,9 @@ export function setNewSessionFirstMessage(
   target: NewSessionDraftEditTarget,
   next: SetStateAction<string>,
 ): void {
+  const previousFirstMessage = target.firstMessageRef.current;
   const value =
-    typeof next === "function" ? next(target.firstMessageRef.current) : next;
+    typeof next === "function" ? next(previousFirstMessage) : next;
   target.firstMessageRef.current = value;
   if (!target.creatingRef.current)
     target.editRecoveredDraft({ firstMessage: value });
@@ -277,6 +306,9 @@ export function setNewSessionFirstMessage(
     target.setDraft((current) => ({ ...current, firstMessage: value }));
   }
   target.voiceDictionaryLearningTrackerRef.current?.inspectDraft(value);
+  if (value !== previousFirstMessage) {
+    target.syncFirstMessage?.(value);
+  }
 }
 
 export function appendNewSessionSharedText(
