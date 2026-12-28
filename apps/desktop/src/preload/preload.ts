@@ -2224,7 +2224,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       open: boolean;
       hostSessionId?: string | null;
     }> => ipcRenderer.invoke('maker:rsb-window:get-state'),
-    open: (options?: { userInitiated?: boolean; sessionId?: string }): Promise<void> =>
+    open: (options?: { userInitiated?: boolean; navigate?: boolean; sessionId?: string }): Promise<void> =>
       ipcRenderer.invoke('maker:rsb-window:open', options),
     close: (): Promise<void> => ipcRenderer.invoke('maker:rsb-window:close'),
     setDetached: (

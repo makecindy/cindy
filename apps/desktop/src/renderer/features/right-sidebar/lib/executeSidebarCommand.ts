@@ -25,7 +25,12 @@ export async function executeSidebarCommand(
   isTargetCurrent?: (sessionId: string) => boolean,
 ): Promise<void> {
   if (command.type === 'open-plugin-view') {
-    await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
+    if (command.userInitiated !== undefined || command.navigate === true) {
+      await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput, undefined,
+        { userInitiated: command.userInitiated === true, ...(command.navigate === true ? { navigate: true } : {}) });
+    } else {
+      await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
+    }
     return;
   }
   if (command.type === 'open-mail-card') {

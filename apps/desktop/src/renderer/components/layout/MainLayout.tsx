@@ -1295,6 +1295,7 @@ function MainLayoutContent() {
           void window.electronAPI.rightSidebarWindow
             .open({
               userInitiated: opts.userInitiated !== false,
+              ...(opts.navigate === true ? { navigate: true } : {}),
               sessionId: targetSessionId,
             })
             .catch(() => undefined);

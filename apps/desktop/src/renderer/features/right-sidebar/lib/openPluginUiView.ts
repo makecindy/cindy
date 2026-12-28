@@ -21,7 +21,7 @@ export async function openPluginUiView(
   if (!ghost || !view) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
   if (view.scope !== 'task') {
     const route = await routeSidebarCommand({ type: 'open-plugin-view', instanceId, resourceViewId: viewId,
-      ...(input === undefined ? {} : { resourceInput: input }) }, { userInitiated });
+      ...(input === undefined ? {} : { resourceInput: input }), ...(navigate ? { navigate: true } : {}) }, { userInitiated });
     if (route !== 'attached' && route !== 'routed') throw new Error('MCP_APP_HOST_NOT_READY');
     if (route === 'attached') {
       const tab = addGlobalPluginTab(instanceId, { ghost, resourceViewId: viewId, resourceInput: input });

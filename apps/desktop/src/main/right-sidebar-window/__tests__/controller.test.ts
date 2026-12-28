@@ -172,9 +172,26 @@ it('routes a global plugin view to the detached host without changing its task',
   h.sends.length = 0; h.sendTargets.length = 0;
   const command = { type: 'open-plugin-view' as const, instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } };
   await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: true })).resolves.toBe('routed');
-  expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual([{ channel: 'cmd-channel', payload: command }]);
+  expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual([
+    { channel: 'cmd-channel', payload: { ...command, userInitiated: true } },
+  ]);
   expect(h.sendTargets.at(-1)).toBe(h.windows[0].webContents.id);
   expect(h.controller.getContext()?.sessionId).toBe('s1');
+});
+
+it('focuses an open detached sidebar host for explicit plugin view navigation', async () => {
+  const h = makeHarness({ detached: true });
+  h.controller.setContext(ctx);
+  h.controller.open({ userInitiated: false });
+  const win = h.windows[0];
+  markReady(h.controller, win);
+  win.focus.mockClear();
+  const command = { type: 'open-plugin-view' as const, instanceId: 'sim', resourceViewId: 'board', navigate: true };
+  await expect(h.controller.routeCommand({ command, allowOpen: true, userInitiated: false })).resolves.toBe('routed');
+  expect(win.focus).toHaveBeenCalledTimes(1);
+  expect(h.sends.filter(entry => entry.channel === 'cmd-channel')).toEqual([
+    { channel: 'cmd-channel', payload: { ...command, userInitiated: false } },
+  ]);
 });
 
 beforeEach(() => { vi.useFakeTimers(); });

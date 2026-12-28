@@ -110,6 +110,19 @@ describe('openPluginTaskTab', () => {
     expect(getActiveGlobalTabId()).toBe(route === 'attached' ? target!.id : previous.id);
     if (route !== 'attached') expect(target).toBeUndefined();
   });
+  it('forwards explicit navigation for a global view to the detached sidebar owner', async () => {
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
+      approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3,
+        id: 'sim', name: 'Sim', kind: 'chip', entry: 'main.js', version: '1',
+        mcpApps: { ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+          host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board' }] } } } };
+    installed.ghosts = [ghost];
+    vi.mocked(routeSidebarCommand).mockResolvedValue('routed');
+    await openPluginUiView('sim', 'board', null, undefined, undefined, { userInitiated: false, navigate: true });
+    expect(routeSidebarCommand).toHaveBeenLastCalledWith(
+      { type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', navigate: true }, { userInitiated: false });
+    expect(visibility).toHaveBeenLastCalledWith('open', { userInitiated: false, navigate: true });
+  });
   it('keeps a programmatic host-ui open from being treated as a user toggle', async () => {
     const ghost: InstalledGhost = { enabled: true, dir: '/fixture', uiCapabilityApproved: true,
       approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3,

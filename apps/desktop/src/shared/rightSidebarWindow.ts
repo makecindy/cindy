@@ -38,7 +38,14 @@ export interface RsbWindowContext {
 }
 
 export type RsbWindowCommand =
-  | { type: 'open-plugin-view'; instanceId: string; resourceViewId: string; resourceInput?: Record<string, unknown> }
+  | {
+      type: 'open-plugin-view';
+      instanceId: string;
+      resourceViewId: string;
+      resourceInput?: Record<string, unknown>;
+      userInitiated?: boolean;
+      navigate?: boolean;
+    }
   | {
       type: 'open-plugin-task';
       sessionId: string;

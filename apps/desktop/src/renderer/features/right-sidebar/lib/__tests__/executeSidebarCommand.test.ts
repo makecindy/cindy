@@ -63,6 +63,12 @@ describe('executeSidebarCommand', () => {
     expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
     expect(ensureHydrated).not.toHaveBeenCalled();
   });
+  it('keeps explicit navigation through the detached global view command', async () => {
+    await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board',
+      userInitiated: false, navigate: true });
+    expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, undefined, undefined,
+      { userInitiated: false, navigate: true });
+  });
 
   it('hands the selected frame to the detached sidebar without routing it back', async () => {
     const preview = { kind: 'video' as const, name: 'clip.mp4', src: 'cindy-media://blobs/clip.mp4', time: 2.5 };
