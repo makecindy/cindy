@@ -31,7 +31,13 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { validateHandoffWorkingDir, type HandoffWorkingDirValidation } from './handoffWorkingDir.js';
-import { selectTrailingSpaceWorkingDir, type RemoteWorkingDirCheckResult } from '../device-link/remote-workdir-guard.js';
+import {
+  checkRemoteWorkingDir,
+  remoteWorkingDirRejectionToIpcError,
+  selectTrailingSpaceWorkingDir,
+  type RemoteWorkingDirCheckResult,
+  type RemoteWorkingDirRejectionReason,
+} from '../device-link/remote-workdir-guard.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
@@ -47,24 +53,19 @@ import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js
 
 const log = createLogger('orca-remote-worker');
 
-function trailingSpaceWorkingDirUnavailable(dir: string): { ok: false; message: string } {
-  return { ok: false, message: `working_dir 不存在或不可访问:${path.resolve(dir)}` };
+function trailingSpaceWorkingDirError(dir: string, reason?: RemoteWorkingDirRejectionReason) {
+  return reason === 'timeout'
+    ? remoteWorkingDirRejectionToIpcError(reason)
+    : { code: 'INVALID_PARAMS' as const, message: `working_dir 不存在或不可访问:${path.resolve(dir)}` };
 }
 
 async function selectFsWorkingDir(rawDir: string): Promise<{ selected: RemoteWorkingDirCheckResult; failedDir: string }> {
   let failedDir = rawDir;
   const selected = !rawDir.endsWith(' ')
     ? { allowed: true as const, source: 'filesystem' as const, workingDir: rawDir }
-    : await selectTrailingSpaceWorkingDir(rawDir, async (dir) => {
+    : await selectTrailingSpaceWorkingDir(rawDir, (dir) => {
         failedDir = dir;
-        try {
-          return (await fs.promises.stat(dir)).isDirectory()
-            ? { allowed: true, source: 'filesystem' }
-            : { allowed: false, reason: 'not-directory' };
-        } catch (error) {
-          const code = (error as { code?: string } | null)?.code;
-          return { allowed: false, reason: code === 'ENOENT' ? 'not-found' : 'unavailable' };
-        }
+        return checkRemoteWorkingDir(dir);
       }, dir => path.resolve(dir));
   return { selected, failedDir };
 }
@@ -73,12 +74,12 @@ export async function validateOrcaRemoteWorkerWorkingDir(rawDir: string): Promis
   if (!rawDir.endsWith(' ')) return validateHandoffWorkingDir(rawDir);
   if (!path.isAbsolute(rawDir)) return { ok: false, message: `working_dir 必须是绝对路径:${rawDir}` };
   const { selected, failedDir } = await selectFsWorkingDir(rawDir);
-  if (!selected.allowed) return trailingSpaceWorkingDirUnavailable(failedDir);
+  if (!selected.allowed) return { ok: false, message: trailingSpaceWorkingDirError(failedDir, selected.reason).message };
   const dir = selected.workingDir ?? rawDir;
   try {
     return { ok: true, dir: await fs.promises.realpath(path.resolve(dir)) };
   } catch {
-    return trailingSpaceWorkingDirUnavailable(dir);
+    return { ok: false, message: trailingSpaceWorkingDirError(dir).message };
   }
 }
 
@@ -194,7 +195,10 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     if (request.workingDir && !deps.workingDirValidated) {
       const { selected, failedDir } = await selectFsWorkingDir(request.workingDir);
       assertOwner();
-      if (!selected.allowed) throwIpcError('INVALID_PARAMS', trailingSpaceWorkingDirUnavailable(failedDir).message);
+      if (!selected.allowed) {
+        const { code, message } = trailingSpaceWorkingDirError(failedDir, selected.reason);
+        throwIpcError(code, message);
+      }
       const workingDir = selected.workingDir ?? request.workingDir;
       if (workingDir !== request.workingDir) request = { ...request, workingDir };
     }

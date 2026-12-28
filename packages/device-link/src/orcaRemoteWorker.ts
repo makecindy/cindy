@@ -310,13 +310,17 @@ function requiredString(value: unknown, field: string, max = MAX_TEXT): string {
   return parsed;
 }
 
+export function stripOrcaRemoteWorkerTrailingSpaces(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x20) end--;
+  return value.slice(0, end);
+}
+
 export function normalizeOrcaRemoteWorkerWorkingDir(value: string): string {
   const trimmed = value.trim();
   if (!value.startsWith('/')) return trimmed;
-  let end = value.length;
-  while (end > 0 && value.charCodeAt(end - 1) === 0x20) end--;
-  const trailingSpaces = value.slice(end);
-  return trailingSpaces ? trimmed + trailingSpaces : trimmed;
+  const trailingSpaces = value.slice(stripOrcaRemoteWorkerTrailingSpaces(value).length);
+  return trimmed + trailingSpaces;
 }
 
 function parseWorkingDir(value: unknown): string | undefined {

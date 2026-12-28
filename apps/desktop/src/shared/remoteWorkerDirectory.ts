@@ -1,4 +1,4 @@
-import { normalizeOrcaRemoteWorkerWorkingDir } from '@cindy/device-link';
+import { normalizeOrcaRemoteWorkerWorkingDir, stripOrcaRemoteWorkerTrailingSpaces } from '@cindy/device-link';
 
 export type RemoteWorkingDirRejectionReason =
   'invalid' | 'not-found' | 'not-directory' | 'unavailable' | 'timeout' | 'ambiguous';
@@ -12,9 +12,7 @@ export async function selectTrailingSpaceWorkingDir(
 ): Promise<RemoteWorkingDirCheckResult> {
   const first = await probe(rawDir);
   if (first.allowed || first.reason !== 'not-found') return first;
-  let end = rawDir.length;
-  while (end > 0 && rawDir.charCodeAt(end - 1) === 0x20) end--;
-  const stripped = rawDir.slice(0, end);
+  const stripped = stripOrcaRemoteWorkerTrailingSpaces(rawDir);
   if (!stripped || stripped === rawDir) return first;
   const target = resolveTarget(stripped);
   if (normalizeOrcaRemoteWorkerWorkingDir(target) !== target) return first;

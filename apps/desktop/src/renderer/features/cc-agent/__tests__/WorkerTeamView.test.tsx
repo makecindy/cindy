@@ -25,7 +25,7 @@ import { buildWorkerRequest, createWorkerDraft, type WorkerDraftValues, type Wor
 import type { SelectableCompanion } from '../WorkerFormFields';
 import { workerTeamMemberDraft, type WorkerTeamDevice, type WorkerTeamDraft, type WorkerTeamExistingMember, type WorkerTeamLimits } from '../workerTeamDraft';
 import { readNewTaskTeamDraft } from '../newTaskTeamDraft';
-import { favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
+import { createFavoriteProjectCheck, favoriteFieldValue, restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember, workerTeamDraftSignature, type WorkerTeamFavoritesContext } from '../workerTeamFavoriteDraft';
 
 const recognition = vi.hoisted(() => new Map<string, PromiseWithResolvers<string | null>>());
 const liveMembers = vi.hoisted(() => ({
@@ -2647,6 +2647,28 @@ describe('team favorites', () => {
       expect(stat).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('keeps a long saved remote directory and strips only its final ASCII spaces for fallback', async () => {
+    setUpFavoriteStorage();
+    const directory = '/work/' + ' '.repeat(100_000) + 'notes ';
+    const fallback = directory.slice(0, -1);
+    const stat = vi.fn(async (_id, _channel, [{ path }]) => ({ kind: path === fallback ? 'dir' : 'missing' }));
+    Object.assign(window.electronAPI, { deviceLink: { invoke: statPathOnly(stat) } });
+    const snapshot = { role: 'developer', agent: 'codex' as const, model: '', providerId: null, executionDeviceId: 'remote', workingDir: directory };
+    const replace = RegExp.prototype[Symbol.replace];
+    const scopedReplace = vi.spyOn(RegExp.prototype, Symbol.replace).mockImplementation(function (this: RegExp, value, replacement) {
+      if (value === directory && this.source === ' +$') throw new Error('Unbounded trailing-space search');
+      return replace.call(this, value, replacement);
+    });
+    try {
+      await expect(createFavoriteProjectCheck(localFavoriteContext)(snapshot, true)).resolves.toEqual({
+        snapshot: { ...snapshot, workingDir: fallback },
+        fields: [],
+      });
+    } finally {
+      scopedReplace.mockRestore();
+    }
+  });
 
   it('still falls back for a remote favorite path whose names only begin with dots', async () => {
     setUpFavoriteStorage();

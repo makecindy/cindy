@@ -13,6 +13,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual, default: { ...actual, promises }, promises };
 });
 
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs/promises')>(),
+  stat: statMock,
+}));
+
+import { checkRemoteWorkingDir } from '../../device-link/remote-workdir-guard.js';
 import {
   createOrcaRemoteWorkerSessionOpener,
   validateOrcaRemoteWorkerWorkingDir,
@@ -122,6 +128,38 @@ describe('remote Worker trailing-space directory selection', () => {
       .rejects.toThrow(/INVALID_PARAMS.*不存在或不可访问/);
     expect(statMock.mock.calls.map(([target]) => target)).toEqual([raw]);
     expect(openSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['original', 'fallback'])('times out when the %s post-guard stat stalls', async (phase) => {
+    const directory = '/work/Interview ';
+    statMock.mockResolvedValueOnce({ isDirectory: () => true });
+    await expect(checkRemoteWorkingDir(directory)).resolves.toMatchObject({ allowed: true });
+    statMock.mockClear();
+    vi.useFakeTimers();
+    const { promise: stalled, resolve: releaseStat } = Promise.withResolvers<{ isDirectory(): boolean }>();
+    if (phase === 'fallback') statMock.mockRejectedValueOnce(fsError('ENOENT'));
+    statMock.mockReturnValue(stalled);
+    const outcome = vi.fn();
+    const opening = createOpener()({ ...request, workingDir: directory }, lead).then(
+      () => outcome('opened'),
+      (error: Error) => outcome(error.message),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(outcome).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/REMOTE_WORKDIR_UNAVAILABLE.*Remote working directory check timed out/),
+      );
+      expect(statMock.mock.calls.map(([target]) => target)).toEqual(
+        phase === 'original' ? [directory] : [directory, directory.trimEnd()],
+      );
+      expect(openSessionMock).not.toHaveBeenCalled();
+    } finally {
+      releaseStat({ isDirectory: () => true });
+      await opening;
+      vi.useRealTimers();
+    }
   });
 
   it('refuses a permission error without falling back', async () => {

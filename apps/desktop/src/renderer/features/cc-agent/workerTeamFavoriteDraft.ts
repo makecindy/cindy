@@ -1,4 +1,4 @@
-import { normalizeOrcaRemoteWorkerWorkingDir } from '@cindy/device-link';
+import { normalizeOrcaRemoteWorkerWorkingDir, stripOrcaRemoteWorkerTrailingSpaces } from '@cindy/device-link';
 import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import { deviceLinkBrowseAdapter } from '@/components/new-chat/remoteBrowseAdapters';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -159,7 +159,7 @@ export function favoriteFieldValue(values: WorkerDraftValues, field: ProjectFiel
 }
 
 function hasParentSegment(directory: string): boolean {
-  return directory.replace(/ +$/, '').split('/').includes('..');
+  return stripOrcaRemoteWorkerTrailingSpaces(directory).split('/').includes('..');
 }
 
 function resolvePosixDirectory(directory: string): string {
