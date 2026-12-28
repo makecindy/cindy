@@ -144,6 +144,12 @@ export function createHostScheduleNotifier(deps: {
     return 'done';
   }
 
+  const requestRetry = (fromFlush: boolean): Promise<void> | void => {
+    if (isWriteStopped(deps.assertWritable)) return;
+    if (fromFlush) { retryAgain = true; return; }
+    return notifier.flushPending();
+  };
+
   async function notifyInternal(schedule: Schedule, run: ScheduleRun, fromFlush: boolean): Promise<void> {
     const ports = deps.ports();
     if (!ports || !(schedule.notify.feishu || schedule.notify.wecomGroup)) return;
@@ -183,11 +189,7 @@ export function createHostScheduleNotifier(deps: {
     }).notify(schedule, run);
     if (notifyGuard.isStopped()) {
       rememberDeferred(schedule, run);
-      if (!isWriteStopped(deps.assertWritable)) {
-        if (fromFlush) retryAgain = true;
-        else await notifier.flushPending();
-        return;
-      }
+      if (!isWriteStopped(deps.assertWritable)) { await requestRetry(fromFlush); return; }
       notifyGuard.check();
       throw new Error('Profile hold changed');
     }
@@ -198,11 +200,7 @@ export function createHostScheduleNotifier(deps: {
       catch (error) {
         if (guard.isStopped()) {
           rememberDeferred(schedule, run);
-          if (!isWriteStopped(deps.assertWritable)) {
-            if (fromFlush) retryAgain = true;
-            else await notifier.flushPending();
-            return;
-          }
+          if (!isWriteStopped(deps.assertWritable)) { await requestRetry(fromFlush); return; }
           throw error;
         }
         persisted = false;
@@ -216,10 +214,7 @@ export function createHostScheduleNotifier(deps: {
       if (status === 'held') return;
       if (status === 'retry') retry = true;
     }
-    if (retry && persisted && !isWriteStopped(deps.assertWritable)) {
-      if (fromFlush) retryAgain = true;
-      else await notifier.flushPending();
-    }
+    if (retry && persisted) await requestRetry(fromFlush);
   }
 
   const notifier: HostScheduleNotifier = {
@@ -241,7 +236,7 @@ export function createHostScheduleNotifier(deps: {
             if (activeOwnerScopeKey() !== ownerScope || isWriteStopped(deps.assertWritable)) return;
             const status = await deliverPending(item, true);
             if (status === 'held') return;
-            if (status === 'retry') { retryAgain = true; break; }
+            if (status === 'retry') { requestRetry(true); continue; }
           }
         } while ((flushAgain || (retryAgain && transientRetries++ < 1)) && !isWriteStopped(deps.assertWritable));
       })().finally(() => { flushing = null; });

@@ -665,3 +665,51 @@ test('Bugbot regressions: pre-ingress Feishu stays pending without blocking WeCo
   assert.deepEqual(listPendingRunNotifications(), []);
   assert.equal(readRunNotificationSummaries()('deferred-replay-retry'), '');
 });
+
+test('a pending item failing claim on both passes does not block later pending items', async t => {
+  const f = fixture(t);
+  const ledgerPath = ownerScopedUserDataPath('scheduled-run-notifications.json');
+  await enqueuePendingRunNotifications([
+    { key: runNotificationKey('blocked-first'), channel: 'feishu', markdown: 'first-msg' },
+    { key: runNotificationKey('healthy-second'), channel: 'wecom', markdown: 'second-msg' },
+  ], () => {});
+  const events: string[] = [];
+  const ports: HostScheduleNotificationPorts = {
+    feishu: check => {
+      check();
+      return {
+        ownerOpenId: () => 'ou_owner',
+        async sendToOwner(_openId, markdown, beforeSend) {
+          events.push(`feishu-try:${markdown}`);
+          const backup = fs.readFileSync(ledgerPath, 'utf8');
+          fs.writeFileSync(ledgerPath, '{broken');
+          try { await beforeSend?.(); }
+          finally { fs.writeFileSync(ledgerPath, backup); }
+          events.push(`feishu-sent:${markdown}`);
+        },
+        async sendForSession() {},
+      };
+    },
+    async publishWecom(markdown, check, beforeSend) {
+      check();
+      await beforeSend?.();
+      events.push(`wecom-sent:${markdown}`);
+    },
+  };
+  const notifier = createHostScheduleNotifier({
+    ports: () => ports,
+    assertWritable() { if (!f.state.writable) throw new Error('profile held'); },
+    hasUnrecoveredMatchingFailure: async () => false,
+    logger: { warn: message => { f.warnings.push(message); } },
+  });
+
+  await notifier.flushPending();
+  assert.deepEqual(events, [
+    'feishu-try:first-msg',
+    'wecom-sent:second-msg',
+    'feishu-try:first-msg',
+  ]);
+  assert.deepEqual(listPendingRunNotifications().map(item => [item.channel, item.markdown]), [['feishu', 'first-msg']]);
+  assert.equal(readRunNotificationSummaries()('blocked-first'), '');
+  assert.equal(readRunNotificationSummaries()('healthy-second'), '');
+});
