@@ -580,6 +580,11 @@ export async function checkLocalPluginEngineCandidateAvailable(
   return (await probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options)).available;
 }
 
+export function pluginEngineAccountOffered(providerId: string, accountId: string): boolean {
+  const ref = parsePluginEngineProviderId(providerId);
+  return !!ref && providerAccounts(effectivePluginEnginePool(ref.engineKey), ref.suffix).some(account => account.id === accountId);
+}
+
 export async function bindSessionPluginEngineAccount(
   sessionId: string,
   providerId: string,
