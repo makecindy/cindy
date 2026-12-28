@@ -33,7 +33,7 @@ describe('when locating a linked message fails', () => {
   });
 
   it('shows the could-not-locate notice for an unreachable computer in both the jump and the old lookup', () => {
-    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8');
+    const screen = readFileSync('app/sessions/[sessionId].tsx', 'utf8').replace(/\r\n/g, '\n');
     const notice = "showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS);";
     expect(screen).toContain(`if (classifyRouteFocusFailure(error) === 'unreachable') {\n        ${notice}`);
     expect(screen).toContain(`} else if (failure === 'unreachable') {\n          ${notice}\n          finishLegacyRouteFocus('timeout');`);
