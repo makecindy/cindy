@@ -98,3 +98,92 @@ describe('companion reply list read position', () => {
     expect(onRead).not.toHaveBeenCalled();
   });
 });
+
+describe('companion reply that arrives while the topic is collapsed', () => {
+  const viewportHeight = 600;
+  let panelWidth = 440;
+  let replyHeight = 40;
+  let observers: Set<() => void>;
+  const rowHeight = (row: Element) => (panelWidth === 0 ? 3_000 : row.textContent?.includes('Late') ? replyHeight : 40);
+  const rows = (root: ParentNode) => [...root.querySelectorAll('[data-render-item-key]')];
+  const contentHeight = (root: ParentNode) => rows(root).reduce((sum, row) => sum + rowHeight(row), 0);
+  const isScroller = (node: Element) => node.hasAttribute('data-scroll-container');
+  const asked: ChatMessage[] = [...messages, { clientId: 'ask-again', role: 'user', content: 'Again', createdAt: at(8) }];
+  const answered: ChatMessage[] = [...asked,
+    { clientId: 'late', role: 'assistant', content: 'Late reply', turnCompleted: true, createdAt: at(9) }];
+  const resize = async () => {
+    act(() => { observers.forEach(notify => notify()); });
+    await nextFrame();
+  };
+
+  beforeEach(() => {
+    panelWidth = 440;
+    replyHeight = 40;
+    observers = new Set();
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly notify: () => void;
+      constructor(callback: ResizeObserverCallback) { this.notify = () => callback([], this as unknown as ResizeObserver); }
+      observe() { observers.add(this.notify); }
+      unobserve() {}
+      disconnect() { observers.delete(this.notify); }
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => panelWidth);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return isScroller(this) ? viewportHeight : contentHeight(this);
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Math.max(isScroller(this) ? viewportHeight : 0, contentHeight(this));
+    });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const scroller = this.closest('[data-scroll-container]');
+      if (!scroller || isScroller(this)) return new DOMRect(0, 0, panelWidth, viewportHeight);
+      const all = rows(scroller);
+      const index = all.indexOf(this);
+      const top = all.slice(0, Math.max(0, index)).reduce((sum, row) => sum + rowHeight(row), 0);
+      return new DOMRect(0, top - scroller.scrollTop, panelWidth, index < 0 ? contentHeight(this) : rowHeight(this));
+    });
+  });
+
+  const reopenAfterReply = async (sessionId: string) => {
+    const view = render(stream({ sessionId, messages: asked }));
+    await resize();
+    panelWidth = 0;
+    view.rerender(stream({ sessionId, messages: asked, onBotReadThrough: undefined }));
+    await resize();
+    onRead.mockClear();
+    view.rerender(stream({ sessionId, messages: answered, onBotReadThrough: undefined }));
+    await resize();
+    panelWidth = 440;
+    view.rerender(stream({ sessionId, messages: answered }));
+    await nextFrame();
+    await resize();
+    return view.container.querySelector<HTMLElement>('[data-scroll-container]')!;
+  };
+
+  it('is read once the topic is open again and the whole reply is on screen', async () => {
+    await reopenAfterReply('short-reply');
+    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+
+  it('stays unread in a background window until the window is focused', async () => {
+    focused = false;
+    await reopenAfterReply('background-window');
+    expect(onRead).not.toHaveBeenCalled();
+    focused = true;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+
+  it('stays unread while the end of a long reply is below the screen', async () => {
+    replyHeight = 2_000;
+    const scroller = await reopenAfterReply('long-reply');
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(onRead).not.toHaveBeenCalled();
+    scroller.scrollTop = scroller.scrollHeight - viewportHeight;
+    fireEvent.wheel(scroller, { deltaY: 200 });
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(onRead).toHaveBeenLastCalledWith(Date.parse(at(9)));
+  });
+});
