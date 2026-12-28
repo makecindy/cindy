@@ -497,6 +497,147 @@ test('claude-code rewind refuses before touching the engine when the task is bus
   await assert.rejects(f.run('q1', { allowFileRestore: false, requireLatestUser: true }), { code: 'REWIND_TARGET_NOT_LATEST' });
 });
 
+async function codexOrPiBoundaryFixture(
+  t: TestContext,
+  agentKind: 'codex' | 'pi',
+  boundaryRole: 'agent_switch' | 'context_rebuild',
+  opts: { withConversation: boolean; secondTurn?: boolean },
+) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `guarded-rewind-${agentKind}-boundary-`)));
+  const cleanup: Array<() => unknown> = [];
+  t.after(async () => {
+    try { for (const close of cleanup.reverse()) await close(); }
+    finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  const occupancy = await acquireHostAdmission(root, { verifyRetirement: async () => {}, fenceDatabases: async () => {} }, true);
+  cleanup.push(() => occupancy.release());
+  const lease = occupancy.admission!;
+  const db = openForkDatabase(root);
+  cleanup.push(() => db.close());
+  db.raw.prepare("UPDATE sessions SET agent_kind = ?, sdk_session_id = 'source-native' WHERE id = 'source'").run(agentKind);
+  db.raw.prepare("DELETE FROM messages WHERE session_id = 'source'").run();
+  const insert = db.raw.prepare(
+    'INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  insert.run('q0', 'q0', 'source', 'user', JSON.stringify({ text: '前序对话主题' }), 1000, null, null);
+  insert.run('a0', 'a0', 'source', 'assistant', JSON.stringify('前序对话答复'), 2000, null, null);
+  if (boundaryRole === 'agent_switch') {
+    insert.run(
+      'b1',
+      'b1',
+      'source',
+      'agent_switch',
+      JSON.stringify({ fromAgentKind: 'cc', toAgentKind: agentKind, fromSdkSessionId: 'cc-old', handoff: 'old', consumed: true }),
+      3000,
+      null,
+      null,
+    );
+  } else {
+    insert.run(
+      'b1',
+      'b1',
+      'source',
+      'context_rebuild',
+      JSON.stringify({ reason: 'model-window-switch', handoff: 'old', consumed: true }),
+      3000,
+      3000,
+      null,
+    );
+  }
+  insert.run('q1', 'q1', 'source', 'user', JSON.stringify({ text: '边界后首条消息' }), 4000, null, null);
+  insert.run('a1', 'a1', 'source', 'assistant', JSON.stringify('边界后首条回复'), 5000, null, null);
+  if (opts.secondTurn) {
+    insert.run('q2', 'q2', 'source', 'user', JSON.stringify({ text: '边界后第二条消息' }), 6000, null, null);
+    insert.run('a2', 'a2', 'source', 'assistant', JSON.stringify('边界后第二条回复'), 7000, null, null);
+  }
+  const nativeCalls: Array<RewindCommitOptions | undefined> = [];
+  let closes = 0;
+  const handle = {
+    id: 'source-native',
+    finalDispatchGuard: true,
+    setInteractionResolver() {},
+    async commitRewindFiles(_user: string, _prior: string, callOpts?: RewindCommitOptions, beforeDispatch?: () => void) {
+      nativeCalls.push(callOpts);
+      beforeDispatch?.();
+      return { sdkSessionId: 'source-native' };
+    },
+    async close() { closes += 1; },
+  } as unknown as AgentSessionHandle;
+  const capabilities = { rewind: { supported: true } } as Capabilities;
+  const session = new Session({ id: 'source', agentKind, workDir: root, handle, capabilities, logger, turnStallMs: 0 });
+  cleanup.push(() => session.close());
+  let live: Session | undefined = session;
+  const maker = { getSession: (id: string) => id === 'source' ? live : undefined };
+  const owner = { dataOwnerId: db.owner, ownerGeneration: 1 };
+  const commit = bindRewindCommitSource({
+    admission: () => lease,
+    getMaker: () => maker,
+    readOwner: () => owner,
+    isDocumentCurrent: () => true,
+    holdGeneration: () => 1,
+    assertWritable() {},
+    async drain() {},
+    async publish(_, _ids, check) { check(); },
+    ...(opts.withConversation
+      ? {
+          conversation: {
+            getSessionMeta: async () => null as never,
+            resolveHandoffWindow: async () => 200_000,
+            async closeRuntime(target) { assert.equal(target, live); await target.close(); live = undefined; },
+            rewound() {},
+          },
+        }
+      : {}),
+  });
+  const read = <T>(sql: string) => db.raw.prepare(sql).pluck().all() as T[];
+  return {
+    nativeCalls,
+    closes: () => closes,
+    live: () => live,
+    sdk: () => read<string | null>("SELECT sdk_session_id FROM sessions WHERE id = 'source'")[0],
+    markers: () => read<string>("SELECT content FROM messages WHERE role = 'context_rebuild' ORDER BY created_at, rowid")
+      .map(content => JSON.parse(content) as { reason?: string; consumed?: boolean; handoff?: string }),
+    run: (clientId: string) => commit(['source', clientId, { allowFileRestore: false, requireLatestUser: true }], {
+      owner, caller: 'local', callerDocument: 'doc', signal: new AbortController().signal,
+    }),
+  };
+}
+
+for (const agentKind of ['codex', 'pi'] as const) {
+  for (const boundaryRole of ['agent_switch', 'context_rebuild'] as const) {
+    test(`${agentKind} host rewind rebuilds context for the first user message after ${boundaryRole}`, async t => {
+      const f = await codexOrPiBoundaryFixture(t, agentKind, boundaryRole, { withConversation: true });
+      await f.run('q1');
+      assert.equal(f.nativeCalls.length, 0);
+      assert.equal(f.closes(), 1);
+      assert.equal(f.live(), undefined);
+      assert.equal(f.sdk(), null);
+      const latest = f.markers().at(-1);
+      assert.equal(latest?.reason, 'message-rewind');
+      assert.equal(latest?.consumed, false);
+      assert.match(latest?.handoff ?? '', /前序对话主题[\s\S]*前序对话答复/);
+      assert.doesNotMatch(latest?.handoff ?? '', /边界后首条消息/);
+    });
+  }
+
+  test(`${agentKind} host rewind keeps native rollback for the second user message after agent_switch`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', { withConversation: true, secondTurn: true });
+    await f.run('q2');
+    assert.equal(f.nativeCalls.length, 1);
+    assert.equal(f.nativeCalls[0]?.tailTurnsToDrop, 1);
+    assert.equal(f.closes(), 0);
+    assert.equal(f.sdk(), 'source-native');
+    assert.equal(f.markers().length, 0);
+  });
+
+  test(`${agentKind} host native-only rewind refuses first user message after agent_switch without conversation rebuild`, async t => {
+    const f = await codexOrPiBoundaryFixture(t, agentKind, 'agent_switch', { withConversation: false });
+    await assert.rejects(f.run('q1'), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.equal(f.nativeCalls.length, 0);
+    assert.equal(f.sdk(), 'source-native');
+  });
+}
+
 test('claude-code rewinds a queued batch only after every message was confirmed', async t => {
   const batch = { queuedBatchHeadClientId: 'q1', origin: { kind: 'session' } };
   const f = await claudeFixture(t, [...claudeRows.slice(0, 2),

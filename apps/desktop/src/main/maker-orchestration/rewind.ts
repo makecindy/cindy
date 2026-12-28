@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
@@ -76,6 +76,91 @@ function rewindError(code: RewindErrorCode, message: string): Error {
 
 function activeSdkSessionId(value: string | undefined): string | undefined {
   return value && value !== '<pending>' ? value : undefined;
+}
+
+async function rewindsFirstVisibleUserAfterNativeBoundary(
+  sessionId: string,
+  target: { createdAt: number; rowid: number },
+  boundaryRole: SQL | undefined,
+): Promise<boolean> {
+  const db = getDbClient().drizzle;
+  const clearedAt = await rereadSessionClearedAt(sessionId);
+  if (clearedAt !== null && target.createdAt <= clearedAt) {
+    return false;
+  }
+  const afterClear = clearedAt === null ? undefined : gt(messages.createdAt, clearedAt);
+  const [latestBoundary] = await db
+    .select({ rowid: messageRowid, createdAt: messages.createdAt })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        boundaryRole,
+        afterClear,
+        or(
+          lt(messages.createdAt, target.createdAt),
+          and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+        ),
+      ),
+    )
+    .orderBy(desc(messages.createdAt), desc(messageRowid))
+    .limit(1);
+  if (!latestBoundary) {
+    return false;
+  }
+
+  const usersAfterBoundary = await db
+    .select({
+      clientId: messages.clientId,
+      content: messages.content,
+      agentMeta: messages.agentMeta,
+    })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        or(
+          gt(messages.createdAt, latestBoundary.createdAt),
+          and(eq(messages.createdAt, latestBoundary.createdAt), gt(messageRowid, latestBoundary.rowid)),
+        ),
+        or(
+          lt(messages.createdAt, target.createdAt),
+          and(eq(messages.createdAt, target.createdAt), lt(messageRowid, target.rowid)),
+        ),
+      ),
+    );
+  if (
+    usersAfterBoundary.some((row) =>
+      isEditableVisibleUserRow({
+        role: 'user',
+        clientId: row.clientId,
+        content: row.content,
+        agentMeta: row.agentMeta,
+      }),
+    )
+  ) {
+    return false;
+  }
+
+  const [priorUser] = await db
+    .select({ rowid: messageRowid })
+    .from(messages)
+    .where(
+      and(
+        eq(messages.sessionId, sessionId),
+        eq(messages.role, 'user'),
+        isNull(messages.rewindAt),
+        afterClear,
+        or(
+          lt(messages.createdAt, latestBoundary.createdAt),
+          and(eq(messages.createdAt, latestBoundary.createdAt), lt(messageRowid, latestBoundary.rowid)),
+        ),
+      ),
+    )
+    .limit(1);
+  return Boolean(priorUser);
 }
 
 async function targetHasNewerVisibleUserMessage(
@@ -336,7 +421,13 @@ export async function loadRewindContext(
     )
     .limit(1);
 
-  if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget) {
+  const rewindsAfterNativeBoundary =
+    !detachedResetEngine &&
+    !boundaryAfterTarget &&
+    (agentKind === 'codex' || agentKind === 'pi') &&
+    (await rewindsFirstVisibleUserAfterNativeBoundary(sessionId, target, boundaryRole));
+
+  if (agentKind === 'acp' || detachedResetEngine || boundaryAfterTarget || rewindsAfterNativeBoundary) {
     const tailTurns = await loadTailUserTurns(sessionId, target);
     const targetStillVisible = tailTurns.some((row) => row.rowid === target.rowid);
     if (!targetStillVisible) {
@@ -344,7 +435,7 @@ export async function loadRewindContext(
     }
     const codexUserMessages = tailTurns.map((row) => ({ clientId: row.clientId, createdAt: row.createdAt }));
     log.debug(
-      `[rewind] native context rebuild agent=${agentKind} sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} crossesNativeBoundary=${Boolean(boundaryAfterTarget)} detached=${detached}`,
+      `[rewind] native context rebuild agent=${agentKind} sessionId=${sessionId.slice(0, 8)} clientId=${clientId} target.createdAt=${target.createdAt} tailTurns=${tailTurns.length} crossesNativeBoundary=${Boolean(boundaryAfterTarget)} rewindsAfterNativeBoundary=${rewindsAfterNativeBoundary} detached=${detached}`,
     );
     return {
       targetCreatedAt: target.createdAt,

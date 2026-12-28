@@ -8,6 +8,7 @@ import {
   isCodexNativeThreadStart, resolveCodexForkEventTimestamp, resolveCodexTurnAnchor, type CodexNativeBoundaryRow,
 } from '../../../../desktop/src/main/maker-orchestration/fork.js';
 import { requireString, throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { isEditableVisibleUserRow } from '../../../../desktop/src/shared/interruptedTurn.js';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { bindSessionHistoryRestore } from '../../assembly/session-history-restore.js';
 import type { RestoreWorkspace } from '../wave4/restoreWorkspace.js';
@@ -63,12 +64,12 @@ function readAnchor(db: Database.Database, session: Task, clientId: string): Anc
 }
 
 function nativePlan(db: Database.Database, session: Session, anchor: Anchor): NativePlan {
-  const rows = db.prepare(`SELECT id, role,
-    CASE WHEN role = 'agent_switch' OR (role = 'assistant' AND ? = 'codex') THEN content ELSE '' END AS content,
+  const rows = db.prepare(`SELECT id, client_id AS clientId, role,
+    CASE WHEN role IN ('agent_switch', 'user') OR (role = 'assistant' AND ? = 'codex') THEN content ELSE '' END AS content,
     agent_meta AS agentMeta, created_at AS createdAt
     FROM messages WHERE session_id = ? AND created_at > ? AND (rewind_at IS NULL OR role = 'context_rebuild')
     AND role IN ('user','assistant','tool_use','tool_result','thinking','agent_switch','context_rebuild')
-    ORDER BY created_at, rowid`).all(session.agentKind, session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & { id: string })[];
+    ORDER BY created_at, rowid`).all(session.agentKind, session.id, anchor.clear ?? -1) as (CodexNativeBoundaryRow & { id: string; clientId: string })[];
   const index = rows.findIndex(row => row.id === anchor.id);
   if (index < 0) return changed();
   const tail = rows.slice(index);
@@ -76,6 +77,21 @@ function nativePlan(db: Database.Database, session: Session, anchor: Anchor): Na
   const turns = tail.filter(row => row.role === 'user');
   if (turns.some(row => row.agentMeta && JSON.parse(row.agentMeta)?.queuedBatchHeadClientId)) return unsupported();
   const before = rows.slice(0, index);
+  let lastBoundaryIndex = -1;
+  for (let i = before.length - 1; i >= 0; i -= 1) {
+    const role = before[i]!.role;
+    if (role === 'agent_switch' || role === 'context_rebuild') {
+      lastBoundaryIndex = i;
+      break;
+    }
+  }
+  if (
+    lastBoundaryIndex >= 0 &&
+    before.slice(0, lastBoundaryIndex).some(row => row.role === 'user') &&
+    !before.slice(lastBoundaryIndex + 1).some(row => isEditableVisibleUserRow(row))
+  ) {
+    return unsupported();
+  }
   const tailTurnsToDrop = turns.length;
   return matchEngineKind<NativePlan>(session.agentKind, {
     acp: unsupported,

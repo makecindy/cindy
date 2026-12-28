@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 
 import type { DbClient } from '../localDb/client/DbClient';
-import { hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
+import { findPendingAgentHandoff, hasPendingMessageRewind } from '../localDb/agentHandoffPendingQueries.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
 import { tx } from '../localDb/worker/opHandlers/tx.js';
@@ -221,7 +221,7 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     });
   });
 
-  it('keeps a hidden context_rebuild marker as the native-thread cutoff', async () => {
+  it('keeps a hidden context_rebuild marker as the native-thread cutoff for later turns', async () => {
     insertSession();
     insertMessage({ id: 'old-user', role: 'user', createdAt: 1000 });
     insertMessage({
@@ -246,13 +246,13 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
         contextRebuild: { reason: 'context-overflow', handoff: 'summary' },
       }),
     });
+    insertMessage({ id: 'first-after-rebuild', role: 'user', createdAt: 2700 });
     insertMessage({ id: 'target', role: 'user', createdAt: 3000 });
 
     await commitRewindAtMessage('sess-1', 'target');
 
     expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
       tailTurnsToDrop: 1,
-      rewindsToNativeThreadStart: true,
     });
   });
 
@@ -500,5 +500,406 @@ describe('editing the latest message sent before the task changed engines', () =
     expect(marker.handoff).toContain('本周待办有三项');
     expect(marker.handoff).not.toContain('看看最新回复');
     expect(marker.handoff).not.toContain('已继续处理');
+  });
+});
+
+describe('Codex and Pi first user turn after native boundary preserves prior history on rewind', () => {
+  it.each([
+    { agent: 'codex', boundary: 'agent_switch', mode: 'edit-last' },
+    { agent: 'codex', boundary: 'agent_switch', mode: 'rewind' },
+    { agent: 'codex', boundary: 'context_rebuild', mode: 'edit-last' },
+    { agent: 'codex', boundary: 'context_rebuild', mode: 'rewind' },
+    { agent: 'pi', boundary: 'agent_switch', mode: 'edit-last' },
+    { agent: 'pi', boundary: 'agent_switch', mode: 'rewind' },
+    { agent: 'pi', boundary: 'context_rebuild', mode: 'edit-last' },
+    { agent: 'pi', boundary: 'context_rebuild', mode: 'rewind' },
+  ] as const)(
+    '$agent: rebuilds native context and produces pending handoff when $mode targets the first message after $boundary',
+    async ({ agent, boundary, mode }) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({
+        id: 'prior-user',
+        role: 'user',
+        createdAt: 1000,
+        content: JSON.stringify({ text: '项目背景：重构支付对账任务', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'prior-asst',
+        role: 'assistant',
+        createdAt: 2000,
+        content: JSON.stringify('已了解，对账口径按结算日归集'),
+      });
+      insertMessage(
+        boundary === 'agent_switch'
+          ? {
+              id: 'boundary-1',
+              role: 'agent_switch',
+              createdAt: 3000,
+              content: JSON.stringify({
+                fromAgentKind: 'cc',
+                toAgentKind: agent,
+                fromModel: 'claude-sonnet-4-6',
+                toModel: 'gpt-5.4',
+                fromSdkSessionId: 'claude-old',
+                handoff: 'old consumed handoff',
+                consumed: true,
+              }),
+            }
+          : {
+              id: 'boundary-1',
+              role: 'context_rebuild',
+              createdAt: 3000,
+              rewindAt: 3000,
+              content: JSON.stringify({
+                reason: 'model-window-switch',
+                handoff: 'old consumed handoff',
+                consumed: true,
+              }),
+            },
+      );
+      insertMessage({
+        id: 'first-after-boundary',
+        role: 'user',
+        createdAt: 4000,
+        content: JSON.stringify({ text: '继续查差异明细', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'first-after-boundary-asst',
+        role: 'assistant',
+        createdAt: 5000,
+        content: JSON.stringify('正在排查差异'),
+      });
+
+      await commitRewindAtMessage(
+        'sess-1',
+        'first-after-boundary',
+        mode === 'edit-last' ? { requireLatestUser: true, allowFileRestore: false } : { allowFileRestore: false },
+      );
+
+      expect(commitRewindFilesMock).not.toHaveBeenCalled();
+      expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+      const sessionRow = await client.drizzle.select().from(sessions).get();
+      expect(sessionRow?.sdkSessionId).toBeNull();
+      const pending = await findPendingAgentHandoff('sess-1');
+      expect(pending).toBeTruthy();
+      expect(pending).toContain('重构支付对账任务');
+      expect(pending).toContain('对账口径按结算日归集');
+      expect(pending).not.toContain('继续查差异明细');
+      expect(pending).not.toContain('正在排查差异');
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$agent: keeps native rollback when editing the second user message after a switch',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({
+        id: 'prior-user',
+        role: 'user',
+        createdAt: 1000,
+        content: JSON.stringify({ text: '旧对话背景', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'prior-asst',
+        role: 'assistant',
+        createdAt: 2000,
+        content: JSON.stringify('旧对话回复'),
+      });
+      insertMessage({
+        id: 'switch-1',
+        role: 'agent_switch',
+        createdAt: 3000,
+        content: JSON.stringify({
+          fromAgentKind: 'cc',
+          toAgentKind: agent,
+          fromSdkSessionId: 'claude-old',
+          handoff: 'consumed handoff',
+          consumed: true,
+        }),
+      });
+      insertMessage({
+        id: 'first-after',
+        role: 'user',
+        createdAt: 4000,
+        content: JSON.stringify({ text: '切换后第一条', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'first-after-asst',
+        role: 'assistant',
+        createdAt: 5000,
+        content: JSON.stringify('第一条回复'),
+        agentMeta: JSON.stringify({
+          turnCompleted: true,
+          nativeForkAnchor: {
+            agentKind: 'codex',
+            kind: 'turn',
+            sdkSessionId: 'codex-thread-live',
+            id: 'turn-first-after',
+          },
+        }),
+      });
+      insertMessage({
+        id: 'second-after',
+        role: 'user',
+        createdAt: 6000,
+        content: JSON.stringify({ text: '切换后第二条', images: [], files: [] }),
+      });
+      insertMessage({
+        id: 'second-after-asst',
+        role: 'assistant',
+        createdAt: 7000,
+        content: JSON.stringify('第二条回复'),
+      });
+
+      await commitRewindAtMessage('sess-1', 'second-after', {
+        requireLatestUser: true,
+        allowFileRestore: false,
+      });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      if (agent === 'codex') {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+          tailTurnsToDrop: 1,
+          lastTurnId: 'turn-first-after',
+        });
+      } else {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      }
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$agent: keeps native rollback when editing the first message of a session without boundaries',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'first-user', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '首条消息' }) });
+      insertMessage({ id: 'first-asst', role: 'assistant', createdAt: 2000, content: JSON.stringify('首条回复') });
+
+      await commitRewindAtMessage('sess-1', 'first-user', {
+        requireLatestUser: true,
+        allowFileRestore: false,
+      });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      if (agent === 'codex') {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+          tailTurnsToDrop: 1,
+          rewindsToNativeThreadStart: true,
+        });
+      } else {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      }
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it.each(['codex', 'pi'] as const)(
+    '$agent: ignores a rewound agent_switch boundary and keeps native rollback',
+    async (agent) => {
+      fakeSession.agentKind = agent;
+      insertSession({ agentKind: agent });
+      txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+      insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '第一轮' }) });
+      insertMessage({
+        id: 'a1',
+        role: 'assistant',
+        createdAt: 2000,
+        content: JSON.stringify('第一轮回复'),
+        agentMeta: JSON.stringify({
+          turnCompleted: true,
+          nativeForkAnchor: {
+            agentKind: 'codex',
+            kind: 'turn',
+            sdkSessionId: 'codex-thread-live',
+            id: 'turn-1',
+          },
+        }),
+      });
+      insertMessage({
+        id: 'rewound-switch',
+        role: 'agent_switch',
+        createdAt: 2500,
+        rewindAt: 2600,
+        content: JSON.stringify({
+          fromAgentKind: 'cc',
+          toAgentKind: agent,
+          fromSdkSessionId: 'claude-old',
+          handoff: 'stale',
+          consumed: true,
+        }),
+      });
+      insertMessage({ id: 'u2', role: 'user', createdAt: 3000, content: JSON.stringify({ text: '第二轮' }) });
+      insertMessage({ id: 'a2', role: 'assistant', createdAt: 4000, content: JSON.stringify('第二轮回复') });
+
+      await commitRewindAtMessage('sess-1', 'u2', {
+        requireLatestUser: true,
+        allowFileRestore: false,
+      });
+
+      expect(closeSessionMock).not.toHaveBeenCalled();
+      if (agent === 'codex') {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+          tailTurnsToDrop: 1,
+          lastTurnId: 'turn-1',
+        });
+      } else {
+        expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', { tailTurnsToDrop: 1 });
+      }
+      expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+    },
+  );
+
+  it('codex: rebuilds across multiple consecutive boundaries and preserves pre-switch history', async () => {
+    fakeSession.agentKind = 'codex';
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '初始需求确认' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('初始方案已确认') });
+    insertMessage({
+      id: 'switch-1',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'pi', fromSdkSessionId: 'cc-1', handoff: 'h1', consumed: false }),
+    });
+    insertMessage({
+      id: 'switch-2',
+      role: 'agent_switch',
+      createdAt: 3500,
+      content: JSON.stringify({ fromAgentKind: 'pi', toAgentKind: 'codex', fromSdkSessionId: null, handoff: 'h2', consumed: true }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '切换后首次提问' }) });
+    insertMessage({ id: 'a2', role: 'assistant', createdAt: 5000, content: JSON.stringify('切换后首次回答') });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('初始需求确认');
+    expect(pending).toContain('初始方案已确认');
+    expect(pending).not.toContain('切换后首次提问');
+  });
+
+  it('codex: rebuilds when an unconsumed switch handoff still exists before the edited first message', async () => {
+    fakeSession.agentKind = 'codex';
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '切换前上下文' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('切换前结论') });
+    insertMessage({
+      id: 'switch-unconsumed',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'cc-1', handoff: 'pending handoff', consumed: false }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '失败的首条消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    expect(await hasPendingMessageRewind('sess-1', null)).toBe(true);
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('切换前上下文');
+    expect(pending).toContain('切换前结论');
+    expect(pending).not.toContain('失败的首条消息');
+  });
+
+  it('pi: rebuilds when only a synthetic user row lies between the boundary and the first visible user message', async () => {
+    fakeSession.agentKind = 'pi';
+    insertSession({ agentKind: 'pi' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u1', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '早期需求说明' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2000, content: JSON.stringify('早期回复') });
+    insertMessage({
+      id: 'rebuild-1',
+      role: 'context_rebuild',
+      createdAt: 3000,
+      rewindAt: 3000,
+      content: JSON.stringify({ reason: 'context-overflow', handoff: 'overflow summary', consumed: true }),
+    });
+    insertMessage({
+      id: 'synthetic-recovery',
+      role: 'user',
+      createdAt: 3200,
+      content: '[UI_ACTION_TRIGGER] The previous turn errored partway through.',
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '重建后第一条可见消息' }) });
+    insertMessage({ id: 'a2', role: 'assistant', createdAt: 5000, content: JSON.stringify('重建后回复') });
+
+    await commitRewindAtMessage('sess-1', 'u2', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('早期需求说明');
+    expect(pending).toContain('早期回复');
+    expect(pending).not.toContain('重建后第一条可见消息');
+  });
+
+  it('codex: does not rebuild when /clear erased all history before the switch', async () => {
+    fakeSession.agentKind = 'codex';
+    insertSession({ agentKind: 'codex', clearedAt: 2500 });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u-old', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '清空前旧消息' }) });
+    insertMessage({ id: 'a-old', role: 'assistant', createdAt: 2000, content: JSON.stringify('清空前回复') });
+    insertMessage({
+      id: 'switch-after-clear',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: null, handoff: '', consumed: true }),
+    });
+    insertMessage({ id: 'u-new', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '清空后首条消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u-new', { requireLatestUser: true, allowFileRestore: false });
+
+    expect(closeSessionMock).not.toHaveBeenCalled();
+    expect(commitRewindFilesMock).toHaveBeenCalledWith('', '', {
+      tailTurnsToDrop: 1,
+      rewindsToNativeThreadStart: true,
+    });
+    expect(await findPendingAgentHandoff('sess-1')).toBeNull();
+  });
+
+  it('codex: rewinding to a message before an agent_switch still rebuilds context', async () => {
+    fakeSession.agentKind = 'codex';
+    insertSession({ agentKind: 'codex' });
+    txMock.mockImplementation(async (name, args) => tx(sqlite, { name, args }) as string[]);
+
+    insertMessage({ id: 'u0', role: 'user', createdAt: 1000, content: JSON.stringify({ text: '最早期问题' }) });
+    insertMessage({ id: 'a0', role: 'assistant', createdAt: 1500, content: JSON.stringify('最早期回答') });
+    insertMessage({ id: 'u1', role: 'user', createdAt: 2000, content: JSON.stringify({ text: '切换前被回退的消息' }) });
+    insertMessage({ id: 'a1', role: 'assistant', createdAt: 2500, content: JSON.stringify('切换前被回退的回复') });
+    insertMessage({
+      id: 'switch-1',
+      role: 'agent_switch',
+      createdAt: 3000,
+      content: JSON.stringify({ fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'cc-1', handoff: 'h1', consumed: true }),
+    });
+    insertMessage({ id: 'u2', role: 'user', createdAt: 4000, content: JSON.stringify({ text: '切换后消息' }) });
+
+    await commitRewindAtMessage('sess-1', 'u1', { allowFileRestore: false });
+
+    expect(commitRewindFilesMock).not.toHaveBeenCalled();
+    expect(closeSessionMock).toHaveBeenCalledWith('sess-1');
+    const pending = await findPendingAgentHandoff('sess-1');
+    expect(pending).toContain('最早期问题');
+    expect(pending).toContain('最早期回答');
+    expect(pending).not.toContain('切换前被回退的消息');
   });
 });
