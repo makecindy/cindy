@@ -469,10 +469,10 @@ describe('RemoteTerminalScreen', () => {
     await act(async () => {});
   };
 
-  const pushOutput = (sessionId: string, seq: number, chunk: string) =>
+  const pushOutput = (sessionId: string, seq: number, chunk: string, generation = 'gen-1') =>
     act(async () => {
       for (const listener of mocks.eventListeners) {
-        listener('pc-1', { sessionId, generation: 'gen-1', event: { type: 'data', seq, chunk } });
+        listener('pc-1', { sessionId, generation, event: { type: 'data', seq, chunk } });
       }
     });
 
@@ -583,6 +583,114 @@ describe('RemoteTerminalScreen', () => {
       expect(container.textContent).toContain('[one][two][three][four]');
     },
   );
+
+  const replacementTerminal = (sessionId: string, cursor: number) => ({
+    version: 1, sessionId, generation: 'gen-2', cursor,
+    shellId: 'zsh', shellDisplayName: 'zsh', pid: 43, cwd: '/work/app',
+    cols: 80, rows: 24, status: 'running', exit: null, reattached: false,
+  });
+
+  const disconnectHost = () => act(async () => {
+    for (const disconnect of mocks.disconnectListeners) disconnect('pc-1');
+  });
+
+  it.each([
+    ['term_probe', 1],
+    ['term_other', 0],
+  ] as const)('shows replacement output before a heartbeat for %s at cursor %i', async (sessionId, cursor) => {
+    await mountRunningSession('term_probe');
+    let finishStatus!: (value: unknown) => void;
+    let finishOldRead!: (value: unknown) => void;
+    mocks.invoke
+      .mockImplementationOnce(() => new Promise(resolve => { finishStatus = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }))
+      .mockResolvedValueOnce(replacementTerminal(sessionId, cursor))
+      .mockResolvedValueOnce({
+        version: 1, sessionId, generation: 'gen-2', cursor: 1,
+        chunks: [{ seq: 1, data: '[new]' }], resetRequired: false, truncated: false,
+        hasMore: false, droppedBytes: 0, exit: null,
+      });
+    await disconnectHost();
+    await pushOutput('term_probe', 5, '[old push]');
+    const reads = () => mocks.invoke.mock.calls
+      .filter(([, , [request]]) => request.op === 'read')
+      .map(([, , [request]]) => request.generation);
+    expect(reads()).toEqual(['gen-1']);
+    await act(async () => finishStatus({ version: 1, enabled: true }));
+    const readsBeforeOldReply = reads();
+    await act(async () => finishOldRead({
+      version: 1, sessionId: 'term_probe', generation: 'gen-1', cursor: 5,
+      chunks: [{ seq: 5, data: '[old read]' }], resetRequired: true, truncated: true,
+      hasMore: false, droppedBytes: 10, exit: null,
+    }));
+    await pushOutput(sessionId, cursor + 1, '[live]', 'gen-2');
+    expect(renderedRows()[0]?.textContent).toBe(cursor ? '[new][live]' : '[live]');
+    expect(readsBeforeOldReply).toEqual(cursor ? ['gen-1', 'gen-2'] : ['gen-1']);
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'ping')).toBe(false);
+  });
+
+  it.each(['status', 'open'])('keeps reconnecting when the old terminal closes during %s', async (op) => {
+    await mountRunningSession('term_probe');
+    const status = { version: 1, enabled: true };
+    const opened = replacementTerminal(op === 'status' ? 'term_new' : 'term_probe', 0);
+    let finish!: (value: unknown) => void;
+    if (op === 'open') mocks.invoke.mockResolvedValueOnce(status);
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    if (op === 'status') mocks.invoke.mockResolvedValueOnce(opened);
+    await disconnectHost();
+    expect(mocks.invoke.mock.calls.at(-1)?.[2][0].op).toBe(op);
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId: 'term_probe', generation: 'gen-1', event: { type: 'closed', reason: 'closed' },
+      });
+    });
+    await act(async () => finish(op === 'status' ? status : opened));
+    await pushOutput(opened.sessionId, 1, '[connected]', opened.generation);
+    expect(renderedRows()[0]?.textContent).toBe('[connected]');
+    expect(container.querySelector('[data-testid="remoteTerminal.disconnectedBanner"]')).toBeNull();
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'close')).toBe(false);
+  });
+
+  it.each(['disabled', 'revoked'] as const)('stops a pending reconnect when access is %s', async (reason) => {
+    await mountRunningSession('term_probe');
+    let finishOpen!: (value: unknown) => void;
+    mocks.invoke.mockResolvedValueOnce({ version: 1, enabled: true })
+      .mockImplementationOnce(() => new Promise(resolve => { finishOpen = resolve; }));
+    await disconnectHost();
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId: 'term_probe', generation: 'gen-1', event: { type: 'closed', reason },
+      });
+    });
+    await act(async () => finishOpen(replacementTerminal('term_probe', 1)));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('remoteTerminal.errors.' + reason);
+    expect(mocks.invoke.mock.calls.some(([, , [request]]) => request.op === 'read')).toBe(false);
+  });
+
+  it('drains the restarted terminal while a previous read is still pending', async () => {
+    const sessionId = 'term_restart_replay';
+    await mountRunningSession(sessionId);
+    await act(async () => {
+      for (const listener of mocks.eventListeners) listener('pc-1', {
+        sessionId, generation: 'gen-1', event: { type: 'exit', exit: { code: 0, signal: null }, cursor: 0 },
+      });
+    });
+    let finishOld!: (value: unknown) => void;
+    let finishNew!: (value: unknown) => void;
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(replacementTerminal(sessionId, 1))
+      .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
+    await pushOutput(sessionId, 5, '[old]');
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="remoteTerminal.restart"]')!.click());
+    await pushOutput(sessionId, 2, '[live]', 'gen-2');
+    await act(async () => finishOld(null));
+    await act(async () => finishNew({
+      version: 1, sessionId, generation: 'gen-2', cursor: 1,
+      chunks: [{ seq: 1, data: '[restart]' }], resetRequired: false, truncated: false,
+      hasMore: false, droppedBytes: 0, exit: null,
+    }));
+    expect(renderedRows()[0]?.textContent).toBe('[restart][live]');
+  });
 
   it('asks again after reconnecting without fresh mode information', async () => {
     await mountRunningSession('term_again');

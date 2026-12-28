@@ -215,7 +215,7 @@ export default function RemoteTerminalScreen() {
   const sessionIdRef = useRef<string | null>(null);
   const generationRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
-  const replayingRef = useRef<boolean>(false);
+  const activeReplayRef = useRef<symbol | null>(null);
   const gapPendingRef = useRef<boolean>(false);
   const pendingExitRef = useRef<RemoteTerminalExitInfo | null>(null);
   const knownHostCursorRef = useRef<number>(0);
@@ -250,14 +250,12 @@ export default function RemoteTerminalScreen() {
   }, []);
 
   const resetStreamSyncState = useCallback(() => {
-    connectAttemptRef.current += 1;
-    replayingRef.current = false;
+    activeReplayRef.current = null;
     gapPendingRef.current = false;
     pendingExitRef.current = null;
     knownHostCursorRef.current = 0;
     pendingExitNeedsTailReadRef.current = false;
     bufferedEventsRef.current = [];
-    return connectAttemptRef.current;
   }, []);
 
   const bufferPushEvent = useCallback((payload: RemoteTerminalPushPayload) => {
@@ -280,11 +278,9 @@ export default function RemoteTerminalScreen() {
       generationRef.current = null;
       resetStreamSyncState();
       setCloseReason(reason);
-      if (reason === 'disabled') {
-        setErrorKind('disabled');
-        setPhase('error');
-      } else if (reason === 'revoked') {
-        setErrorKind('revoked');
+      if (reason === 'disabled' || reason === 'revoked') {
+        connectAttemptRef.current += 1;
+        setErrorKind(reason);
         setPhase('error');
       } else {
         setPhase('disconnected');
@@ -340,13 +336,15 @@ export default function RemoteTerminalScreen() {
 
   const catchUpAndDrain = useCallback(
     async (sid: string, generation: string, expectedAttempt = connectAttemptRef.current) => {
-      const stillActive = () =>
+      const currentConnection = () =>
         mountedRef.current &&
         connectAttemptRef.current === expectedAttempt &&
         sessionIdRef.current === sid &&
         generationRef.current === generation;
-      if (replayingRef.current || !stillActive()) return;
-      replayingRef.current = true;
+      if (activeReplayRef.current || !currentConnection()) return;
+      const replay = Symbol();
+      activeReplayRef.current = replay;
+      const stillActive = () => activeReplayRef.current === replay && currentConnection();
       const startedWithPendingTailRead = pendingExitNeedsTailReadRef.current;
       let outcome = { completed: false, sawHostExit: false };
       try {
@@ -355,7 +353,7 @@ export default function RemoteTerminalScreen() {
         outcome = { completed: false, sawHostExit: false };
       } finally {
         if (!stillActive()) return;
-        replayingRef.current = false;
+        activeReplayRef.current = null;
 
         const closedEvent = bufferedEventsRef.current.find(
           (item): item is RemoteTerminalPushPayload & { event: { type: 'closed'; reason: RemoteTerminalCloseReason } } =>
@@ -454,7 +452,7 @@ export default function RemoteTerminalScreen() {
         return;
       }
 
-      if (replayingRef.current || gapPendingRef.current) {
+      if (activeReplayRef.current || gapPendingRef.current) {
         bufferPushEvent(payload);
         return;
       }
@@ -511,6 +509,7 @@ export default function RemoteTerminalScreen() {
   const closeCurrentSession = useCallback(
     async (explicit = false) => {
       retireRestart();
+      connectAttemptRef.current += 1;
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
       generationRef.current = null;
@@ -544,7 +543,8 @@ export default function RemoteTerminalScreen() {
         setPhase('error');
         return;
       }
-      const attempt = resetStreamSyncState();
+      const attempt = ++connectAttemptRef.current;
+      resetStreamSyncState();
       setPhase('connecting');
       setErrorKind(null);
       setCloseReason(null);
@@ -565,6 +565,7 @@ export default function RemoteTerminalScreen() {
         }
 
         const existingId = reattach ? sessionIdRef.current : null;
+        const existingGeneration = generationRef.current;
         const { cols, rows } = geometryRef.current;
         const openRaw = await invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [
           {
@@ -593,9 +594,13 @@ export default function RemoteTerminalScreen() {
           return;
         }
 
-        const prevGeneration = generationRef.current;
+        if (existingId === opened.sessionId && existingGeneration === opened.generation && !sessionIdRef.current) {
+          return;
+        }
+        const keepBuffer = opened.reattached && sessionIdRef.current === opened.sessionId
+          && generationRef.current === opened.generation;
+        if (!keepBuffer) resetStreamSyncState();
         const prevCursor = lastSeqRef.current;
-        const keepBuffer = opened.reattached && prevGeneration === opened.generation;
         const startCursor = keepBuffer ? prevCursor : 0;
         const needsCatchUp = opened.cursor > startCursor;
         knownHostCursorRef.current = Math.max(keepBuffer ? knownHostCursorRef.current : 0, opened.cursor);
@@ -608,6 +613,7 @@ export default function RemoteTerminalScreen() {
 
         sessionIdRef.current = opened.sessionId;
         generationRef.current = opened.generation;
+        setCloseReason(null);
         setShellLabel(opened.shellDisplayName);
         setCwdLabel(opened.cwd);
 
@@ -688,7 +694,7 @@ export default function RemoteTerminalScreen() {
       void connectOrReattach(true);
       return;
     }
-    if (prev !== 'online' && phase === 'running' && generationRef.current && !replayingRef.current) {
+    if (prev !== 'online' && phase === 'running' && generationRef.current && !activeReplayRef.current) {
       void catchUpAndDrain(sessionIdRef.current, generationRef.current);
     }
   }, [catchUpAndDrain, closeReason, connectOrReattach, linkStatus, phase]);
@@ -702,11 +708,13 @@ export default function RemoteTerminalScreen() {
     const timer = setInterval(() => {
       const sentSid = sessionIdRef.current;
       const sentGen = generationRef.current;
+      const sentAttempt = connectAttemptRef.current;
       if (!active || !sentSid || !sentGen) return;
       void invoke(deviceId, DL_REMOTE_TERMINAL_CHANNEL, [{ op: 'ping', sessionId: sentSid }])
         .then((raw) => {
           if (
             !mountedRef.current ||
+            connectAttemptRef.current !== sentAttempt ||
             sessionIdRef.current !== sentSid ||
             generationRef.current !== sentGen
           ) {
@@ -729,12 +737,12 @@ export default function RemoteTerminalScreen() {
             pendingExitNeedsTailReadRef.current;
           if (needsCatchUp) {
             gapPendingRef.current = true;
-            if (!replayingRef.current) {
+            if (!activeReplayRef.current) {
               void catchUpAndDrain(sentSid, sentGen);
             }
             return;
           }
-          if (pendingExitRef.current && !replayingRef.current) {
+          if (pendingExitRef.current && !activeReplayRef.current) {
             const finalExit = pendingExitRef.current;
             pendingExitRef.current = null;
             showExit(finalExit);
@@ -743,6 +751,7 @@ export default function RemoteTerminalScreen() {
         .catch(() => {
           if (
             mountedRef.current &&
+            connectAttemptRef.current === sentAttempt &&
             sessionIdRef.current === sentSid &&
             generationRef.current === sentGen &&
             phaseRef.current === 'running'
@@ -839,7 +848,7 @@ export default function RemoteTerminalScreen() {
         .replace(/\r?\n/g, '\r');
       if (!text && paste) return;
       const bracketed = () => bufferRef.current.bracketedPaste
-        && !gapPendingRef.current && !replayingRef.current && linkStatus === 'online';
+        && !gapPendingRef.current && !activeReplayRef.current && linkStatus === 'online';
       if (text.includes('\r') && !bracketed()) {
         const preview = text.replace(/\r/g, '\n');
         const accepted = await showConfirm({
@@ -928,7 +937,7 @@ export default function RemoteTerminalScreen() {
       ]);
       if (!current()) return;
       const opened = parseRemoteTerminalOpenReply(raw);
-      if (opened) {
+      if (opened && opened.sessionId === sid) {
         resetStreamSyncState();
         generationRef.current = opened.generation;
         lastSeqRef.current = 0;
