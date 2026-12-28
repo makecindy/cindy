@@ -288,6 +288,22 @@ describe('opening links while an earlier part of the task is open for reading', 
     expect(w.onError).not.toHaveBeenCalled();
   });
 
+  it('neither jumps nor speaks up when the page goes away while a jump is still on its way', async () => {
+    const w = await readingWorld(['ancient', 'missing']);
+    await open(w, 'session:ancient:1', 'ancient');
+    await vi.waitFor(() => expect(pending.has('ancient')).toBe(true));
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => {
+      pending.get('ancient')!.resolve([ancient]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(w.onFocus).not.toHaveBeenCalled();
+    expect(w.onNotFound).not.toHaveBeenCalled();
+    expect(w.onError).not.toHaveBeenCalled();
+    expect(w.onLegacyTimeout).not.toHaveBeenCalled();
+  });
+
   it('only honours the last link when an earlier jump is still on its way', async () => {
     const w = await readingWorld(['ancient', 'missing']);
     await open(w, 'session:ancient:1', 'ancient');
