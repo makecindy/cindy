@@ -18,6 +18,7 @@ import {
 } from '../../../desktop/src/main/appSessionState.js';
 import { recordGhostPickedDir } from '../../../desktop/src/main/cindy-brain/pickGrantsStore.js';
 import { readPluginTaskConfig, writePluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import {
   getPersistedInputClientIds,
   loadAgentInputQueueSnapshotState,
@@ -124,7 +125,8 @@ async function setupFixture(
   process.env.CINDY_HOST_APP_DATA_DIR = profile;
   configureAppDataDir(profile);
   configureHostOwner({ userDataDir: profile, mode: 'local', ownerId: LOCAL_DATA_OWNER_ID });
-  const ownerDir = ownerScopedUserDataPath(profile);
+  const ownerDir = ownerScopedUserDataPath();
+  assert.equal(ownerDir, ownerScopedPath(profile, LOCAL_DATA_OWNER_ID));
   await fs.mkdir(ownerDir, { recursive: true });
   cleanup.after(() => {
     configureHostOwner({ userDataDir: profile, ownerId: null });
