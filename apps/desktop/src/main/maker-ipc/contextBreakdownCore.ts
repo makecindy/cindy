@@ -30,6 +30,12 @@ const CJK_REGEX = /[\u3400-\u9FFF\uF900-\uFAFF\u3040-\u30FF\uAC00-\uD7AF]/g;
 
 const DATA_IMAGE_REGEX = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
 
+const DATA_URL_PARAMETERS = /(?:;[\w!#$%&'*+.^`|~-]+=[\w!#$%&'*+.^`|~-]+)*/.source;
+const BASE64_DATA_URL_HEADER = /^data:(image\/)?(?:"(?:[^"\\]|\\.)*"|;[ \t]+|[^\s",])*;base64,/i;
+const MAX_DATA_URL_HEADER_LENGTH = 1024;
+const ARRAY_DATA_IMAGE_REGEX = new RegExp(`data:image/[a-z0-9.+-]+${DATA_URL_PARAMETERS};base64,[a-z0-9+/=_-]+`, 'gi');
+const INLINE_NON_IMAGE_DATA_REGEX = new RegExp(`(?<!\\w)data:(?!image/)(?:[a-z0-9.+-]+/[a-z0-9.+-]+)?${DATA_URL_PARAMETERS};base64,[a-z0-9+/=_-]+`, 'gi');
+
 export const TOKENS_PER_IMAGE = 1600;
 
 export const TOKENS_PER_FILE_BASELINE = 500;
@@ -52,9 +58,18 @@ const MEDIA_BLOCK_TYPES = new Set([
 const MEDIA_DATA_FIELDS = new Set(['data', 'base64', 'b64_json']);
 const MAX_MEDIA_STRIP_DEPTH = 64;
 
+function normalizeDataUrl(value: string): string {
+  const match = BASE64_DATA_URL_HEADER.exec(value.slice(0, MAX_DATA_URL_HEADER_LENGTH));
+  if (!match) return value.replace(INLINE_NON_IMAGE_DATA_REGEX, '');
+  return match[1] ? 'data:image/png;base64,A' : '';
+}
+
 function stripMediaBlockData(value: unknown, insideMediaBlock = false, nestedFile = false, depth = 0): unknown {
   if (depth >= MAX_MEDIA_STRIP_DEPTH && (typeof value === 'object' || (typeof value === 'string' && !insideMediaBlock))) return '[nested content omitted]';
-  if (typeof value === 'string') return value.startsWith('data:') ? '' : value;
+  if (typeof value === 'string') {
+    if (insideMediaBlock) return value.startsWith('data:') ? '' : value;
+    return normalizeDataUrl(value);
+  }
   if (Array.isArray(value)) return value.map((entry) => stripMediaBlockData(entry, insideMediaBlock, false, depth + 1));
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;
@@ -115,12 +130,12 @@ export function estimateTextTokens(text: string): number {
   return Number.isFinite(total) && total > 0 ? total : 0;
 }
 
-export function cleanSingleLinePreview(text: string, maxChars = 72): string {
+export function cleanSingleLinePreview(text: string, maxChars = 72, imageRegex = DATA_IMAGE_REGEX): string {
   if (!text || typeof text !== 'string') return '';
   const noSuffix = text.replace(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX, '');
   const lines = noSuffix.split('\n').filter((line) => !line.includes('<!-- cindy-composer-quote -->'));
   const stripped = lines.join(' ');
-  const noDataUris = stripped.replace(DATA_IMAGE_REGEX, '[Image]');
+  const noDataUris = stripped.replace(imageRegex, '[Image]');
   const collapsed = noDataUris.replace(/\s+/g, ' ').trim();
   return collapsed.length > maxChars ? collapsed.slice(0, maxChars) : collapsed;
 }
@@ -326,7 +341,8 @@ function extractToolResultMeta(
     for (const b of parsed) {
       if (b === null || b === undefined) continue;
       if (typeof b === 'string') {
-        if (!b.startsWith('data:')) textParts.push(b);
+        const normalized = normalizeDataUrl(b);
+        if (normalized || b === '') textParts.push(normalized);
       } else if (typeof b === 'number' || typeof b === 'boolean') {
         textParts.push(String(b));
       } else if (typeof b === 'object') {
@@ -591,6 +607,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
       }
     } else if (role === 'tool_result') {
       const meta = extractToolResultMeta(msg, parsed);
+      const dataImageRegex = Array.isArray(parsed) ? ARRAY_DATA_IMAGE_REGEX : DATA_IMAGE_REGEX;
       if (meta.isTruncated) {
         hasTruncatedToolResults = true;
       }
@@ -620,10 +637,10 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
         thisMediaCount = processImageCount;
       } else {
         const cleanedText = readToolProcessText(meta.text) ?? meta.text;
-        const inlineMatches = cleanedText.match(DATA_IMAGE_REGEX);
+        const inlineMatches = cleanedText.match(dataImageRegex);
         const inlineCount = inlineMatches ? inlineMatches.length : 0;
         const totalImages = meta.imageCount + inlineCount + processImageCount;
-        const sanitizedText = inlineCount > 0 ? cleanedText.replace(DATA_IMAGE_REGEX, ' ') : cleanedText;
+        const sanitizedText = inlineCount > 0 ? cleanedText.replace(dataImageRegex, ' ') : cleanedText;
 
         thisToolTokens = estimateTextTokens(sanitizedText);
         thisMediaTokens = totalImages * TOKENS_PER_IMAGE;
@@ -644,7 +661,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
           preview = '[Compacted result]';
         } else {
           const cleanedText = readToolProcessText(meta.text) ?? meta.text;
-          preview = cleanSingleLinePreview(cleanedText) || `${label} result`;
+          preview = cleanSingleLinePreview(cleanedText, undefined, dataImageRegex) || `${label} result`;
         }
 
         const isMediaPrimary = thisMediaTokens >= thisToolTokens && thisMediaTokens > 0;
