@@ -205,6 +205,7 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
     ledgerReadable = true;
     ledgerWritable = true;
     __testing.resetAbandonedSessionCreates();
+    __testing.resetActiveWorktreeCreations();
     __testing.setLedgerApi({
       list: async () => ({
         records: ledgerRecords,
@@ -1124,5 +1125,165 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
       }),
     ).resolves.toEqual({ recovered: true });
     await expect(listPendingRemotePrecreatedWorktrees()).resolves.toEqual([]);
+  });
+
+  it('skips active in-progress creations during recovery and releases the marker after takeover, failure, or restart', async () => {
+    const firstKey = 'recovery-first-0001';
+    const secondKey = 'recovery-second-0002';
+    const firstPath = '/remote/repo/.cindy-worktrees/first';
+    const secondPath = '/remote/repo/.cindy-worktrees/second';
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const discardedIds: string[] = [];
+
+    const makeInvoke = () =>
+      vi.fn(async (channel: string, [arg]: unknown[]) => {
+        if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+        if (channel === 'worktree:discard-precreated') {
+          discardedIds.push((arg as { sessionId: string }).sessionId);
+          return { discarded: true, branchDeleted: true };
+        }
+        if (channel === 'worktree:create') {
+          const req = arg as { sessionId: string; baseRepo: string; name: string; sourceBranch: string; recoveryKey: string };
+          if (req.sessionId === 'session-first') {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+          }
+          return {
+            ok: true,
+            meta: {
+              ...req,
+              path: req.sessionId === 'session-first' ? firstPath : secondPath,
+              branch: `cindy/${req.name}`,
+              createdAt: '2026-12-26T00:00:00.000Z',
+            },
+          };
+        }
+        if (channel === 'maker:create-session') {
+          return { sessionId: (arg as { id: string }).id };
+        }
+        throw new Error(`unexpected ${channel}`);
+      });
+
+    const firstInvoke = makeInvoke();
+    const firstPromise = precreateRemoteDraftWorktree({
+      deviceId: DEVICE_ID,
+      sessionId: 'session-first',
+      dataOwnerId: 'owner-1',
+      baseRepo: '/remote/repo',
+      name: 'first',
+      sourceBranch: 'main',
+      resolveName: async (name) => name,
+      makeRecoveryKey: () => firstKey,
+      invoke: firstInvoke,
+      isCurrent: () => true,
+      progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+    });
+    await firstStarted.promise;
+
+    const singleInvoke = makeInvoke();
+    await expect(
+      recoverSinglePendingRemotePrecreatedWorktree({
+        record: ledgerRecords.find((record) => record.sessionId === 'session-first')!,
+        invoke: singleInvoke,
+      }),
+    ).resolves.toEqual({
+      recovered: false,
+      failureKind: 'in-progress',
+      preserveReason: 'in-progress',
+    });
+    expect(singleInvoke).not.toHaveBeenCalled();
+
+    const secondInvoke = makeInvoke();
+    await expect(
+      precreateRemoteDraftWorktree({
+        deviceId: DEVICE_ID,
+        sessionId: 'session-second',
+        dataOwnerId: 'owner-1',
+        baseRepo: '/remote/repo',
+        name: 'second',
+        sourceBranch: 'main',
+        resolveName: async (name) => name,
+        makeRecoveryKey: () => secondKey,
+        invoke: secondInvoke,
+        isCurrent: () => true,
+        progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+      }),
+    ).resolves.toMatchObject({ ok: true, path: secondPath, recoveryKey: secondKey });
+    expect(discardedIds).toEqual([]);
+
+    releaseFirst.resolve();
+    const firstResult = await firstPromise;
+    expect(firstResult).toMatchObject({ ok: true, path: firstPath, recoveryKey: firstKey });
+
+    const midRecovery = await recoverPendingRemotePrecreatedWorktrees({
+      deviceId: DEVICE_ID,
+      dataOwnerId: 'owner-1',
+      invoke: makeInvoke(),
+    });
+    expect(midRecovery).toMatchObject({ attempted: 0, recovered: 0, retained: 0, storageReadable: true });
+    expect(discardedIds).toEqual([]);
+
+    await expect(
+      createRemoteSessionWithPrecreatedWorktree({
+        deviceId: DEVICE_ID,
+        sessionId: 'session-first',
+        dataOwnerId: 'owner-1',
+        path: firstPath,
+        recoveryKey: firstKey,
+        createArgs: { id: 'session-first' },
+        invoke: makeInvoke(),
+      }),
+    ).resolves.toBe('session-first');
+    expect(ledgerRecords.some((record) => record.sessionId === 'session-first')).toBe(false);
+
+    __testing.resetActiveWorktreeCreations();
+    const afterRestart = await recoverPendingRemotePrecreatedWorktrees({
+      deviceId: DEVICE_ID,
+      dataOwnerId: 'owner-1',
+      invoke: makeInvoke(),
+    });
+    expect(afterRestart).toMatchObject({ attempted: 1, recovered: 1, retained: 0, storageReadable: true });
+    expect(discardedIds).toEqual(['session-second']);
+    await expect(listPendingRemotePrecreatedWorktrees('owner-1')).resolves.toEqual([]);
+  });
+
+  it('releases the in-progress marker when precreate fails so subsequent recovery can clean up', async () => {
+    const failedInvoke = vi.fn(async (channel: string) => {
+      if (channel === 'worktree:create') throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+      throw new Error(`unexpected ${channel}`);
+    });
+    await expect(
+      precreateRemoteDraftWorktree({
+        deviceId: DEVICE_ID,
+        sessionId: 'session-failed',
+        dataOwnerId: 'owner-1',
+        baseRepo: '/remote/repo',
+        name: 'failed',
+        sourceBranch: 'main',
+        resolveName: async (name) => name,
+        makeRecoveryKey: () => 'recovery-failed-0001',
+        invoke: failedInvoke,
+        isCurrent: () => true,
+        progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+      }),
+    ).rejects.toMatchObject({ failureKind: 'offline' });
+
+    const cleanupInvoke = vi.fn(async (channel: string) => {
+      if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] Session 不存在');
+      if (channel === 'worktree:discard-precreated') return { discarded: true, branchDeleted: true };
+      throw new Error(`unexpected ${channel}`);
+    });
+    await expect(
+      recoverPendingRemotePrecreatedWorktrees({
+        deviceId: DEVICE_ID,
+        dataOwnerId: 'owner-1',
+        invoke: cleanupInvoke,
+      }),
+    ).resolves.toMatchObject({ attempted: 1, recovered: 1, retained: 0, storageReadable: true });
+    expect(cleanupInvoke).toHaveBeenCalledWith('worktree:discard-precreated', [
+      { sessionId: 'session-failed', recoveryKey: 'recovery-failed-0001' },
+    ]);
+    await expect(listPendingRemotePrecreatedWorktrees('owner-1')).resolves.toEqual([]);
   });
 });

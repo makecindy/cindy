@@ -583,9 +583,14 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           const result: QueueResult = { ok: true, messages: raw.messages };
           const stall = raw.queueStall;
           if (stall && typeof stall === 'object' && 'queuedMessageId' in stall && 'reason' in stall
-            && typeof stall.queuedMessageId === 'string' && stall.queuedMessageId === result.messages[0]?.queuedMessageId
+            && typeof stall.queuedMessageId === 'string'
             && (stall.reason === 'dispatch_blocked' || stall.reason === 'delivery_unknown' || stall.reason === 'retry_required')) {
-            result.queueStall = { queuedMessageId: stall.queuedMessageId, reason: stall.reason };
+            const index = result.messages.findIndex(
+              (entry) => entry?.queuedMessageId === stall.queuedMessageId && entry?.held !== true,
+            );
+            if (index >= 0 && result.messages.slice(0, index).every((entry) => entry?.held === true || entry?.source === 'orca')) {
+              result.queueStall = { queuedMessageId: stall.queuedMessageId, reason: stall.reason };
+            }
           }
           return result;
         },

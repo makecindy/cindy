@@ -1463,6 +1463,16 @@ async function offer(
     if (process.platform === 'win32' && !nativeAvailable) {
       await diagnoseWindowsCaptureFailure('offer', windowsSupport, offerCurrent);
     }
+    if (
+      process.platform === 'win32' &&
+      nativeAvailable &&
+      source &&
+      (settings || !cursorOverlay)
+    ) {
+      const lockState = await readWindowsLockStateSafely();
+      if (!offerCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
+      if (lockState === 'locked') source = null;
+    }
     const nativeAudio = settings?.audio === true && usesLinuxNativeAudio();
     slot.captureGrant = source || (gpuOnly && settings?.audio)
       ? {

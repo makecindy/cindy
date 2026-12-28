@@ -4,10 +4,13 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/main/maker-host/pi-google-ai-ultra.desktop.ts"
+  - "apps/desktop/src/main/maker-host/pi-host.ts"
+  - "packages/maker-core/src/agents/pi/index.ts"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
@@ -38,7 +41,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -55,6 +58,8 @@ To see the latest models from another computer signed in to your account, select
 ## Check your organization’s model group quotas on desktop
 
 Sign in with your organization account and open the model selector in a new task. Click the balance or limit notice next to a model to see how much you’ve used, the limit, the remaining balance and the reset time when available.
+
+You can check limits for Cindy AI and organization-provided models (BYOK), including models available only through a plugin. You won’t see a group quota if the model requires approval, an unlimited group grants access, or you use a personal API key.
 
 When both limits apply, the list shows the smaller remaining balance and its period. Click the badge to see both. If both limits are exhausted, the badge shows the one that resets later. You can use the model again when both periods have a balance.
 
@@ -121,5 +126,7 @@ If the result is unexpected, check which account the task used and whether its d
 ## Use Google AI Ultra with Pi
 
 In **Settings → Model Providers**, select **Add provider**, then **Google AI Ultra (Pi)**. If Cindy detects an existing Ultra login in your local Pi configuration, choose **Use local Pi sign-in**. Otherwise, choose **Sign in** and finish Google authorization in your browser. In a new Pi task, pick one of the Ultra models.
+
+Google AI Ultra uses a local Pi sign-in. If a task on another computer or over SSH says it can't use this provider, choose another provider or start a local Pi task on the computer where you signed in.
 
 Cindy reads the Ultra login from the Pi directory specified by `PI_CODING_AGENT_DIR`, or from `~/.pi/agent` by default. It stores a separate copy for the current Cindy profile. Cindy's Pi runtime refreshes that copy independently. If the authorization expires or you switch accounts in the CLI, open the connection again and import the intended login.

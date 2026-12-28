@@ -25,7 +25,8 @@ import { Tip } from '@/components/ui/tooltip';
 import { Kbd } from '@/components/ui/kbd';
 import { Button } from '@/components/ui/button';
 import type { PendingPermission } from '@/lib/makerChatStore';
-import { describeSessionPermissionScope } from '@/lib/permissionSuggestionScope';
+import { describeSessionPermissionScope } from '@cindy/maker-shared/permission-suggestion-scope';
+import { useCardInputDeviceActions } from './useCardInputDeviceActions';
 import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallConsent';
 import {
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
@@ -39,6 +40,7 @@ interface PermissionPromptProps {
   allowPersistentGrant?: boolean;
   keyboardShortcutsEnabled?: boolean;
   onRespond: (result: CCAgentPermissionResult) => void;
+  inputDeviceActionsEnabled?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -120,6 +122,7 @@ const initialInteraction = { pointerId: null as number | null, spaceDown: false,
 export function PermissionPrompt({
   permission,
   onRespond,
+  inputDeviceActionsEnabled = false,
   companion,
   allowPersistentGrant = true,
   keyboardShortcutsEnabled: keyboardShortcutsRequested = true,
@@ -202,8 +205,11 @@ export function PermissionPrompt({
       ? permission.sharedProviderTrust
       : null;
   const scopeLabels = useMemo(
-    () => describeSessionPermissionScope(sessionSuggestions),
-    [sessionSuggestions],
+    () => describeSessionPermissionScope(sessionSuggestions, {
+      editFolder: (path) => t('newChat.permissionPrompt.scopeEditFolder', { path }),
+      accessFolder: (path) => t('newChat.permissionPrompt.scopeAccessFolder', { path }),
+    }),
+    [sessionSuggestions, t],
   );
   const allowScope = scopeLabels?.join(t('newChat.permissionPrompt.ruleSeparator')) ?? null;
 
@@ -281,6 +287,13 @@ export function PermissionPrompt({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [keyboardShortcutsEnabled, handleAllowOnce, handleAlwaysAllow, handleDeny]);
+
+  useCardInputDeviceActions({
+    enabled: inputDeviceActionsEnabled,
+    cardRef,
+    onApprove: handleAllowOnce,
+    onDecline: handleDeny,
+  });
 
   return (
     <div
