@@ -67,7 +67,7 @@ import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, isSessionAgentRequestReceipt, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
   admitTaskAction,
   bindTaskActionInput,
@@ -180,6 +180,30 @@ import {
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 
+
+const mockLifecycle = vi.hoisted(() => {
+  const { fn, spyOn } = vi;
+  const sharedMocks: MockInstance[] = [];
+  const currentTestMocks: MockInstance[] = [];
+  let insideTest = false;
+  const track = <T extends MockInstance>(mock: T): T => {
+    (insideTest ? currentTestMocks : sharedMocks).push(mock);
+    return mock;
+  };
+  vi.fn = ((...args: Parameters<typeof fn>) => track(fn(...args))) as typeof fn;
+  vi.spyOn = ((...args: Parameters<typeof spyOn>) => track(spyOn(...args))) as typeof spyOn;
+  return {
+    beginTest() {
+      insideTest = true;
+      for (const mock of sharedMocks) mock.mockClear();
+    },
+    endTest() {
+      insideTest = false;
+      for (const mock of [...sharedMocks, ...currentTestMocks].reverse()) mock.mockRestore();
+      currentTestMocks.length = 0;
+    },
+  };
+});
 
 const mocks = vi.hoisted(() => {
   const logger = {
@@ -5168,7 +5192,7 @@ const startTimer = globalThis.setTimeout;
 const leftoverTimers = new Set<ReturnType<typeof setTimeout>>();
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  mockLifecycle.beginTest();
   globalThis.setTimeout = Object.assign((...args: Parameters<typeof startTimer>) => {
     const timer = startTimer(...args);
     leftoverTimers.add(timer);
@@ -5178,7 +5202,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.restoreAllMocks();
+  mockLifecycle.endTest();
   globalThis.setTimeout = startTimer;
   for (const timer of leftoverTimers) clearTimeout(timer);
   leftoverTimers.clear();
