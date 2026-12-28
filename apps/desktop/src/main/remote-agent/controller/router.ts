@@ -7,7 +7,7 @@ import { CINDY_EXEC_MCP_SERVER, handleExecMcpRequest } from '../executor/ccMcp';
 import { ExecutorRequestError, type RemoteExecutor } from '../executor/executor';
 import { pathTextContext } from '../executor/workspace';
 import { FORWARD_RESPONSE_HEADERS } from './execServerHttpRequest';
-import { mapMcpRequestBody } from './mcpArguments';
+import { mapMcpToolCall } from './mcpArguments';
 
 export interface LocalMcpTarget {
   url: string;
@@ -135,7 +135,7 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
     const response = await doFetch(target.url, {
       method,
       headers: outgoing,
-      ...(body && method !== 'GET' && method !== 'HEAD' ? { body: new Uint8Array(mapMcpRequestBody(body, workspace, name)) } : {}),
+      ...(body && method !== 'GET' && method !== 'HEAD' ? { body: new Uint8Array(mapMcpToolCall(body, workspace, name)?.body ?? body) } : {}),
       signal,
     });
     let data = Buffer.from(await response.arrayBuffer());

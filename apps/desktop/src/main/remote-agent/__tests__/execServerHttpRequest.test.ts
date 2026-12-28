@@ -110,6 +110,19 @@ describe('workspace paths in requests to configured MCP servers', () => {
     ]);
   });
 
+  it('change a header only with the argument it repeats', () => {
+    const file = `${VIRTUAL}/a.txt`;
+    const mapped = path.join(local, 'a.txt');
+    const headers = (args: unknown, ...names: string[]) => {
+      const { params, result } = send(call(args), names.map((name) => ({ name: `mcp-param-${name}`, value: file })));
+      return { kept: result === params, values: result.headers.map(({ value }) => value) };
+    };
+    expect(headers({ path: file, old_text: file }, 'path', 'old_text')).toEqual({ kept: false, values: [encoded(mapped), file] });
+    expect(headers({ edit: { file_path: file, old_text: file } }, 'File-Path', 'OldText')).toEqual({ kept: false, values: [encoded(mapped), file] });
+    expect(headers({ path: file, paths: [file] }, 'source')).toEqual({ kept: false, values: [encoded(mapped)] });
+    expect(headers({ path: file, old_text: file }, 'source')).toEqual({ kept: true, values: [file] });
+  });
+
   it.each<[string, string | Buffer]>([
     ['text', `path=${VIRTUAL}/a.txt`],
     ['incomplete JSON', `{"method":"tools/call","params":{"arguments":{"path":"${VIRTUAL}/a.txt"`],

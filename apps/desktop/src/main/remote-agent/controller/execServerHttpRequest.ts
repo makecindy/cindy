@@ -1,6 +1,6 @@
 import type { ExecutorWorkspace } from '../executor/workspace';
 import type { ConfiguredHttpServer } from './execServerDiscovery';
-import { mapMcpRequestBody } from './mcpArguments';
+import { mapMcpToolCall, type TextArgument } from './mcpArguments';
 
 export const HTTP_REQUEST_METHOD = 'http/request';
 export const FORWARD_RESPONSE_HEADERS: ReadonlySet<string> = new Set(['content-type', 'mcp-session-id', 'mcp-protocol-version']);
@@ -65,24 +65,34 @@ interface HttpRequestParams {
   streamResponse: boolean;
 }
 
-function localHeaderValue(value: string, changes: ReadonlyMap<string, string>): string {
+const headerWord = (name: string) => name.toLowerCase().replace(/[-_]/g, '');
+
+function localParameterHeader(name: string, value: string, texts: readonly TextArgument[]): string | null {
   const encoded = ENCODED_HEADER_VALUE.exec(value)?.[1];
-  const local = changes.get(encoded === undefined ? value : Buffer.from(encoded, 'base64').toString('utf8'));
-  if (local === undefined) return value;
+  const sent = encoded === undefined ? value : Buffer.from(encoded, 'base64').toString('utf8');
+  const sources = texts.filter(({ before }) => before === sent);
+  const word = headerWord(name.slice(PARAMETER_HEADER_PREFIX.length));
+  const named = sources.filter((source) => headerWord(source.name) === word);
+  const results = [sources, named].map((items) => new Set(items.map(({ after }) => after))).find(({ size }) => size === 1);
+  if (!results) return sources.length ? null : value;
+  const [local] = results;
+  if (local === sent) return value;
   return PLAIN_HEADER_VALUE.test(local) && !ENCODED_HEADER_VALUE.test(local)
     ? local : `=?base64?${Buffer.from(local, 'utf8').toString('base64')}?=`;
 }
 
 export function withLocalArguments(params: HttpRequestParams, workspace: ExecutorWorkspace): HttpRequestParams {
   if (params.bodyBase64 === null) return params;
-  const changes = new Map<string, string>();
-  const body = Buffer.from(params.bodyBase64, 'base64');
-  const mapped = mapMcpRequestBody(body, workspace, undefined, changes);
-  if (mapped === body) return params;
-  const headers = params.headers.map((header) => (
-    header.name.startsWith(PARAMETER_HEADER_PREFIX) ? { ...header, value: localHeaderValue(header.value, changes) } : header
-  ));
-  return { ...params, headers, bodyBase64: mapped.toString('base64') };
+  const call = mapMcpToolCall(Buffer.from(params.bodyBase64, 'base64'), workspace);
+  if (!call) return params;
+  const headers: HttpRequestParams['headers'] = [];
+  for (const header of params.headers) {
+    const value = header.name.startsWith(PARAMETER_HEADER_PREFIX)
+      ? localParameterHeader(header.name, header.value, call.texts) : header.value;
+    if (value === null) return params;
+    headers.push({ ...header, value });
+  }
+  return { ...params, headers, bodyBase64: call.body.toString('base64') };
 }
 
 export function configuredHttpRequest(

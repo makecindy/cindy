@@ -619,6 +619,11 @@ export class ExecServerRelay {
     child.stderr.on('data', (chunk: Buffer) => {
       stderrBytes += chunk.length;
     });
+    child.stdin.on('error', (error) => {
+      if (connection.closed) return;
+      this.deps.log?.warn('remote agent: exec-server input closed', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
+      child.kill();
+    });
     child.on('error', (error) => {
       if (this.connections.get(connId) !== connection) return;
       this.deps.log?.warn('remote agent: exec-server process error', { connId, code: (error as NodeJS.ErrnoException).code ?? 'unknown' });
@@ -723,7 +728,7 @@ export class ExecServerRelay {
 
   private async forwardHttpRequest(connId: string, connection: Connection, message: ForwardedMessage): Promise<void> {
     const current = await this.readConfiguredServers(connection);
-    if (!current) return;
+    if (!current || connection.closed) return;
     const servers = current.filter((server) => this.deps.httpServers?.some(({ url, tokenVariable }) => (
       url === server.url && tokenVariable === server.tokenVariable
     )));

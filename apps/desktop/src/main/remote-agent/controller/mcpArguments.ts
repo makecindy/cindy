@@ -72,31 +72,35 @@ function mapArguments(
   }));
 }
 
-function collectChanges(before: unknown, after: unknown, changes: Map<string, string>): void {
-  if (typeof before === 'string') {
-    if (typeof after === 'string' && after !== before) changes.set(before, after);
-  } else if (before && after && typeof before === 'object') {
-    for (const [key, item] of Object.entries(before)) collectChanges(item, (after as Record<string, unknown>)[key], changes);
-  }
+export interface TextArgument {
+  name: string;
+  before: string;
+  after: string;
 }
 
-export function mapMcpRequestBody(
+function textArguments(before: unknown, after: unknown): TextArgument[] {
+  if (!before || typeof before !== 'object' || Array.isArray(before)) return [];
+  return Object.entries(before).flatMap(([name, item]) => {
+    const mapped = (after as Record<string, unknown>)[name];
+    return typeof item === 'string' ? [{ name, before: item, after: String(mapped) }] : textArguments(item, mapped);
+  });
+}
+
+export function mapMcpToolCall(
   body: Buffer,
   workspace: ExecutorWorkspace,
   serverName?: string,
-  changes = new Map<string, string>(),
-): Buffer {
-  if (!isUtf8(body)) return body;
+): { body: Buffer; texts: TextArgument[] } | null {
+  if (!isUtf8(body)) return null;
   try {
     const message = JSON.parse(body.toString('utf8'));
     const before = message.params?.arguments;
-    if (message.method !== 'tools/call' || !before) return body;
+    if (message.method !== 'tools/call' || !before) return null;
     const after = mapArguments(before, workspace, serverName === undefined ? undefined : HANDOFF_TEXT_ARGUMENTS.get(serverName));
-    if (JSON.stringify(after) === JSON.stringify(before)) return body;
-    collectChanges(before, after, changes);
+    if (JSON.stringify(after) === JSON.stringify(before)) return null;
     message.params.arguments = after;
-    return Buffer.from(JSON.stringify(message));
+    return { body: Buffer.from(JSON.stringify(message)), texts: textArguments(before, after) };
   } catch {
-    return body;
+    return null;
   }
 }
