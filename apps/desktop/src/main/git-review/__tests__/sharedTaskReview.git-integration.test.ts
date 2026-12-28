@@ -21,6 +21,10 @@ vi.mock('electron', () => ({
   app: { once: vi.fn(), on: vi.fn(), getPath: () => home, getAppPath: () => home, getVersion: () => 'test' },
   ipcMain: { handle: vi.fn() }, shell: { openPath: vi.fn() }, nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
+vi.mock('../../appSessionState.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../appSessionState.js')>(),
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: 'owner-a', generation: 1 }),
+}));
 vi.mock('../../git-context/sessionDirResolver.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../git-context/sessionDirResolver.js')>();
   return { ...actual, resolveSessionGitDirLive: async (input: { fallbackWorkingDir: string | null }) =>
@@ -34,6 +38,7 @@ vi.mock('../sshReviewBackend.js', async () => {
 
 import { assertSharedTaskInvoke, type SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { dataOwnerStorageKey } from '../../dataOwnerPath.js';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath.js';
 import type { ReviewData, ReviewFileDiffData } from '../types.js';
 import { __gitReviewDeviceOpTesting } from '../device-op.js';
@@ -109,6 +114,34 @@ it('keeps every change of a managed workspace visible wherever the last edit was
   session.workingDir = home;
   session.edited = '';
   expect((await review<ReviewData>('get', {}, guest)).status!.files.map(file => file.path)).toEqual(['notes/plan.md']);
+});
+
+it.runIf(process.platform === 'win32')('reviews ordinary sibling changes from a managed task subdirectory without exposing protected links', async () => {
+  const managed = (owner: string) => path.join(appData, 'CindyGlobal', 'owners', dataOwnerStorageKey(owner), 'dialogues', '2026-12-27', 'shared');
+  const workspace = managed('owner-a');
+  const inside = (name: string) => path.relative(home, path.join(workspace, name));
+  await put(inside('task/inside.txt'), 'one\n');
+  await put(inside('sibling/outside.txt'), 'one\n');
+  await runGit(['init', '-q'], { cwd: workspace });
+  await runGit(['add', '-A'], { cwd: workspace });
+  await put(inside('sibling/outside.txt'), 'two\n');
+  await fs.symlink(path.join(home, '.ssh'), path.join(workspace, 'protected'), 'junction');
+  session.workingDir = path.join(workspace, 'task');
+
+  const seen = await review<ReviewData>('get', {}, guest);
+  expect(seen.status!.files.map(file => file.path).sort()).toEqual(['sibling/outside.txt', 'task/inside.txt']);
+  expect(seen.summary).toMatchObject({ totalFiles: 2, stagedFiles: 2, unstagedFiles: 1, untrackedFiles: 0 });
+  expect(seen.diffs.unstaged.map(diff => diff.path)).toEqual(['sibling/outside.txt']);
+  const request = { source: 'unstaged', path: 'sibling/outside.txt' };
+  expect((await review<ReviewFileDiffData>('file-diff', request, guest)).diff?.rawPatch).toContain('+two');
+  expect(JSON.stringify(seen)).not.toContain('synthetic-');
+
+  const other = managed('owner-b');
+  await fs.mkdir(path.dirname(other), { recursive: true });
+  await fs.rename(workspace, other);
+  session.workingDir = path.join(other, 'task');
+  expect((await review<ReviewData>('get', {}, guest)).status!.files).toEqual([]);
+  expect((await review<ReviewFileDiffData>('file-diff', request, guest)).diff).toBeNull();
 });
 
 it('answers a guest file diff only for places the guest can reach', async () => {
