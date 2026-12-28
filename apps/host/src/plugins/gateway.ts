@@ -4,7 +4,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import type { LiziMcpProvider } from '@cindy/mcps';
+import type {
+  LiziMcpProvider,
+  SessionPathAuthorizationRequest,
+} from '@cindy/mcps';
 import { createCindyGhostsMcpServer } from 'cindy-tools';
 import {
   createGhostGateway,
@@ -400,6 +403,8 @@ export function createHostPluginGateway(options: GatewayOptions) {
     () => readDeviceLinkModelSelectionOrigin() === 'owner', pageViews.bind);
   return {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
+    authorizeSessionPath: (request: SessionPathAuthorizationRequest) =>
+      gateway.authorizeDesktopSessionPath(request, hostDeps.getLiveSessionGrantState),
     remoteGhostCallTracker,
     listLocalReadyPluginSnapshots: () => gateway.listLocalReadyPluginSnapshots(),
     readRemoteGhostManual: (request: RemoteGhostManualRequest) => gateway.readRemoteGhostManual(request),

@@ -1,3 +1,4 @@
+import { createHostImOutboundProvider, type HostImOutboundPorts } from '../assembly/im-outbound.js';
 import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
@@ -95,6 +96,7 @@ interface Options {
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
+  imOutbound?: Omit<HostImOutboundPorts, 'current' | 'profileHold' | 'getSession'>;
   t(key: string): string;
 }
 
@@ -430,6 +432,10 @@ export function createHostToolService(options: Options) {
         getSession: options.getSession, pluginDirectory: id => ownerScopedPath(options.profileDir, options.ownerId, 'ghost-fs', id) }),
     },
   });
+
+  if (options.imOutbound) providers.push(createHostImOutboundProvider({
+    ...options.imOutbound, current, profileHold: () => options.profileHold?.() ?? null, getSession: options.getSession,
+  }));
 
   services.replace(providers);
   return {

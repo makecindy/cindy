@@ -2121,6 +2121,19 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },
+    imOutbound: {
+      holdGeneration: () => inputQueue.profileHoldGeneration(),
+      getInputState: id => inputQueue.taskActionInput(id),
+      isActiveInputAccountScoped: id => inputQueue.isActiveInputAccountScoped(id),
+      isSharedGuestTurnActive,
+      isSessionSharedTaskActive,
+      authorizePath: request => pluginGateway?.authorizeSessionPath(request)
+        ?? Promise.resolve({ allowed: false, reason: 'Host plugin gateway is unavailable.' }),
+      officialConnection: () => telegram?.officialFeishuSettings() ?? null,
+      slackBridge: () => null,
+      peerInbox: () => hostPeerInbox?.inbox() ?? null,
+      outboundFetch: (input, init) => hostOutbound.outboundFetch(String(input), init),
+    },
   });
   maintenanceLifecycle.registerHostTerminal(hostTools.terminal, getActiveDataOwnerPushStamp());
   chromiumReadiness = await pluginChromium.probe();
