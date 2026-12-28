@@ -2,7 +2,7 @@ import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projec
 import type { JSONContent } from '@tiptap/core';
 
 import type { ComposerDraft } from '@/lib/composerDraftStore';
-import { formatQuoteForSend, parseChatQuoteSegments, type ChatQuoteSegment } from '@/lib/chatQuotes';
+import { locateChatQuoteTextSegmentStarts, parseChatQuoteSegments } from '@/lib/chatQuotes';
 import { COMPOSER_QUOTE_NODE_TYPE } from '@/lib/composerQuoteDocument';
 import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -248,20 +248,6 @@ function collectInlineReplacements(entry: ComposerDocumentSource, text: string):
   return accepted;
 }
 
-function locateTextSegmentStarts(
-  text: string,
-  segments: readonly ChatQuoteSegment[],
-): Array<number | null> {
-  let cursor = 0;
-  return segments.map((segment) => {
-    const value = segment.kind === 'quote' ? formatQuoteForSend(segment.quote) : segment.text;
-    const start = text.indexOf(value, cursor);
-    if (start < 0) return null;
-    cursor = start + value.length;
-    return segment.kind === 'text' ? start : null;
-  });
-}
-
 function textSegmentNodes(
   text: string,
   sourceStart: number | null,
@@ -290,7 +276,7 @@ export function structuredQueueDocument(entry: ComposerDocumentSource, text: str
   const segments = entry.chatMessage.quotesEncoded
     ? parseChatQuoteSegments(text)
     : [{ kind: 'text' as const, text }];
-  const segmentStarts = locateTextSegmentStarts(text, segments);
+  const segmentStarts = locateChatQuoteTextSegmentStarts(text, segments);
   const replacements = collectInlineReplacements(entry, text);
   const content: JSONContent[] = [];
   let inlineContent: JSONContent[] = [];
