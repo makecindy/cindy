@@ -180,6 +180,7 @@ describe('opening an early-message link right after the app starts', () => {
     expect(screen).toContain("onLegacyTimeout: () => showTransientNotice(t('session.screen.locateMessageTimedOut'), SESSION_TRANSIENT_NOTICE_READ_MS),");
     expect(screen).not.toContain("setError(t('session.screen.locateMessageNotFound'))");
     expect(screen).toContain('  const routeFocusForeground = useRouteFocusForeground(routeFocusKey, appStateActive);');
+    expect(screen).toContain('          if (!found && !remoteSessionStore.isSessionMessageAuthorityCurrent(messageAuthority)) return releasePendingRouteFocusLookup();\n          if (!found) showTransientNotice');
     expect(screen).toContain("    if (routeFocusStep === 'cancelled' || routeFocusStep === 'expired' || (!existingItemKey && routeFocusStep !== 'legacy')) return;");
     expect(screen).toContain('    inTimeline: Boolean(routeFocusClientId && !detachedReading && findMobileRenderItemKeyByClientId(renderItems, routeFocusClientId)),');
     expect(screen).toContain('    active: creationScreenFocused && routeFocusForeground,\n    jump: jumpToQuestion,');
