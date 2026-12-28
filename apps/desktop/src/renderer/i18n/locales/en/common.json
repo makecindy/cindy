@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Unavailable"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker reports",
+        "preview": "Preview",
+        "oneLine": "One line"
+      },
       "userBubble": {
         "title": "My message bubble color",
         "presets": "Color",
@@ -20033,7 +20038,7 @@
       "setAsDefault": "Set as default",
       "isolateOnDemand": "On demand",
       "isolateNow": "Immediately",
-      "onDemandHint": "Start with read-only access. Create a workspace for edits, builds or tests.",
+      "onDemandHint": "Start read-only. Edits, builds, tests, some queries and desktop actions may require a workspace.",
       "immediateHint": "Prepare a separate workspace before the session starts.",
       "slowProjectHint": "This project takes time to prepare. We recommend creating the workspace on demand.",
       "globalDefault": "Global default",
@@ -20855,7 +20860,7 @@
       "enablePlugin": "Turn on plugin",
       "dismissTitle": "Dismiss past failure notice"
     },
-    "worktreeCheckoutPending": "Checkout pending. The reserved branch {{branch}} will be created when the workspace is checked out. Until then, plugin calls and external access are limited. A missing tool in this state cannot diagnose plugin installation, authorization, or gateway health.",
+    "worktreeCheckoutPending": "Workspace {{workspace}} is pending checkout. Git creates branch {{branch}} at checkout. The read-only snapshot limits plugin calls and web access and blocks desktop actions. Ask Cindy to check out the workspace and continue here. Missing tools alone say nothing about plugin installation, permissions or gateway status.",
     "worktreeRestoreBanner": {
       "text": "This session's worktree “{{name}}” has been cleaned up (directory missing).",
       "textAutoRestoreFailed": "Worktree “{{name}}” couldn't be restored automatically when your message was sent: {{message}}.",

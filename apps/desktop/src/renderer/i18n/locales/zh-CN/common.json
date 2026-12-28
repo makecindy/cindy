@@ -2694,6 +2694,11 @@
       "deviceUnavailable": "暂不可用"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker 汇报",
+        "preview": "预览",
+        "oneLine": "仅一行"
+      },
       "userBubble": {
         "title": "我的消息气泡颜色",
         "presets": "颜色",
@@ -19901,7 +19906,7 @@
       "setAsDefault": "设为默认",
       "isolateOnDemand": "按需创建",
       "isolateNow": "立即创建",
-      "onDemandHint": "先开始对话，需要操作项目时再创建独立工作区。",
+      "onDemandHint": "先用只读快照。编辑、构建、测试、部分查询和桌面操作可能需要创建工作区。",
       "immediateHint": "开始任务前先准备好独立工作区。",
       "slowProjectHint": "这个项目准备较慢，建议按需创建。",
       "globalDefault": "全局默认",
@@ -20716,7 +20721,7 @@
       "enablePlugin": "启用插件",
       "dismissTitle": "关闭历史失败提示"
     },
-    "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
+    "worktreeCheckoutPending": "工作区 {{workspace}} 待检出。检出时才会创建分支 {{branch}}。只读快照限制插件调用和外部访问，暂不支持桌面操作。可在本任务中请 Cindy 检出后继续。仅凭工具缺失无法判断插件是否已安装、已授权或网关是否正常。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",

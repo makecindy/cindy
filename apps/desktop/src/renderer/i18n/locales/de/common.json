@@ -2732,6 +2732,11 @@
       "deviceUnavailable": "Nicht verfügbar"
     },
     "appearance": {
+      "workerReports": {
+        "title": "Worker-Berichte",
+        "preview": "Vorschau",
+        "oneLine": "Eine Zeile"
+      },
       "userBubble": {
         "title": "Farbe meiner Nachrichtenblasen",
         "presets": "Farbe",
@@ -20035,7 +20040,7 @@
       "setAsDefault": "Als Standard",
       "isolateOnDemand": "Bei Bedarf",
       "isolateNow": "Sofort",
-      "onDemandHint": "Starte den Chat direkt. Ein separater Arbeitsbereich entsteht erst, wenn die Aufgabe das Projekt benötigt.",
+      "onDemandHint": "Starte schreibgeschützt. Änderungen, Builds, Tests, manche Abfragen und Desktop-Aktionen können einen Arbeitsbereich erfordern.",
       "immediateHint": "Ein separater Arbeitsbereich wird vor Aufgabenbeginn eingerichtet.",
       "slowProjectHint": "Dieses Projekt braucht Zeit. Wir empfehlen die Einrichtung bei Bedarf.",
       "globalDefault": "Globaler Standard",
@@ -20820,7 +20825,7 @@
       "enablePlugin": "Plugin aktivieren",
       "dismissTitle": "Hinweis auf früheren Fehler schließen"
     },
-    "worktreeCheckoutPending": "Checkout ausstehend. Der reservierte Branch {{branch}} wird beim Checkout des Aufgabenarbeitsbereichs erstellt. Bis dahin sind Plugin-Aufrufe und externe Zugriffe eingeschränkt. Ein fehlendes Werkzeug gibt in diesem Zustand keinen Aufschluss über Installation, Autorisierung oder Gateway-Status.",
+    "worktreeCheckoutPending": "Checkout für {{workspace}} steht aus. Erst dabei wird der Branch {{branch}} erstellt. Der schreibgeschützte Snapshot beschränkt Plugin-Aufrufe und externe Zugriffe und blockiert Desktop-Aktionen. Bitte Cindy, den Checkout durchzuführen und hier fortzufahren. Fehlende Tools allein geben keinen Aufschluss über Plugin-Installation, Berechtigungen oder Gateway-Status.",
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",

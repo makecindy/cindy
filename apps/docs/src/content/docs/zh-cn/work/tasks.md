@@ -56,6 +56,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
+  - "apps/desktop/src/renderer/components/chat/AgentMessage.tsx"
+  - "apps/desktop/src/renderer/components/settings/ChatLayoutSettings.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
   - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
   - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
@@ -70,6 +72,8 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/mobile/src/session/AgentMessageView.tsx"
+  - "apps/mobile/src/settings/ReadingAppearanceSettings.tsx"
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
@@ -89,8 +93,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-26
-verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
+verified: 2026-12-27
+verifiedRevision: 445f0ba1190d685d665703d76d07af4dd06a1450
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -114,11 +118,13 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 
 任务使用快照时，权限选择器旁会显示 **只读快照**。浏览器只能读取指定文档站，桌面操作工具暂不可用。如果快照拦截了网址，Cindy 可以说明请求尚未发往网站。检出隔离副本后，所选权限档生效。
 
-桌面本机任务在等待检出时会显示预留分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
+桌面本机任务在等待检出时会显示预留的工作区名和分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
 
 如果 Git 后台检出失败，即使独立副本的目录还在，Cindy 也会阻止本机任务在不完整的副本中开始下一轮。如果桌面横幅提示 Git 无法读取检出所需的对象，请先将缺失的对象下载到本地仓库，再重试。请先检查本地仓库能否正常检出所选分支。如果重发仍失败，保留原副本中的改动，再新建任务并选择 **新建独立副本**。
 
-本机 Claude Code 和 Codex 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。
+本机 Claude Code、Codex 和 Pi 可以在原任务里申请检出。例如，直接说“用插件查询本机请求历史”或“点击已打开的计算器里的数字 7”。外部只读查询会优先使用获准的项目查询。如果快照无法完成请求，可以直接说“请检出独立副本并继续刚才的请求”，无需修改文件或提交代码。切换到自动模式不会检出副本。
+
+本机 Claude Code 和 Codex 会先请你确认检出。确认只允许准备副本，拒绝或取消会保留只读快照。检出后，Cindy 在同一提交上继续原请求。命令、联网、插件调用和桌面操作仍须遵守工具和操作系统的权限设置。
 
 如果 Claude Code、Codex 或 Pi 提示 GitHub 查询不可用，请检查查询参数，并确认 cindy-github 插件已安装、启用并获得授权。
 
@@ -143,6 +149,8 @@ verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 在已打开的桌面任务里，输入框下方的存储提示会显示后台估算的占用和可清理空间。首次估算前会显示 **未估算**。悬停可查看估算时间，在面板里点击刷新可以优先重新估算。磁盘空间告警根据磁盘剩余空间显示。
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
+
+在电脑或手机上打开 **设置 → 外观 → Worker 汇报**，选择 **仅一行**，每条汇报就只显示发送方一行。异常终止的汇报仍有红色警告标记。点发送方可展开全文，再点一次收起。选回 **预览** 即可恢复默认显示。每台设备分别保存选择。
 
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
