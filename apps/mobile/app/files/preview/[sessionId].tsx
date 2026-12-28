@@ -675,7 +675,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   }, [showNotice, t]);
 
   const sendToSession = useCallback((item: FileBrowserGridItem) => {
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath);
+    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, 'file', deviceId);
     router.navigate({
       pathname: '/sessions/[sessionId]',
       params: {

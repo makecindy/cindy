@@ -514,7 +514,7 @@ function RemoteFileBrowserContent() {
         return;
       }
     }
-    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, item.kind);
+    const merged = mergePathIntoComposerDraft(sessionId, item.relPath, item.kind, deviceId);
     router.navigate({
       pathname: '/sessions/[sessionId]',
       params: {
@@ -668,7 +668,7 @@ function RemoteFileBrowserContent() {
 
   const sendCurrentDirToSession = useCallback(() => {
     setTitleMenuOpen(false);
-    const merged = mergePathIntoComposerDraft(sessionId, relPath, 'dir');
+    const merged = mergePathIntoComposerDraft(sessionId, relPath, 'dir', deviceId);
     router.navigate({
       pathname: '/sessions/[sessionId]',
       params: {

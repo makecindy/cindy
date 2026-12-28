@@ -362,6 +362,33 @@ export function recordPendingRemoteDraftClear(
   );
 }
 
+export function recordPendingLocalDraftText(
+  deviceId: string,
+  sessionKey: string,
+  text: string,
+): void {
+  if (!deviceId || !sessionKey) return;
+  const prev = readSyncedComposerDraftSync(deviceId, sessionKey);
+  writeSyncedComposerDraft(
+    deviceId,
+    sessionKey,
+    {
+      deviceId,
+      sessionKey,
+      text,
+      attachments: prev?.attachments ?? [],
+      revision: prev?.revision ?? 0,
+      updatedAt: Math.max(Date.now(), (prev?.updatedAt ?? 0) + 1),
+      dirtyText: true,
+      ...(prev?.pendingClear ? { pendingClear: prev.pendingClear } : {}),
+      ...(prev?.pendingRemovedAttachmentIds?.length
+        ? { pendingRemovedAttachmentIds: prev.pendingRemovedAttachmentIds }
+        : {}),
+    },
+    { immediate: true },
+  );
+}
+
 export function preserveRecoveredLocalDraft(
   deviceId: string,
   sessionKey: string,

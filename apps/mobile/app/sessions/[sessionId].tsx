@@ -13002,17 +13002,20 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         });
         return;
       case 'sendToSession': {
+        const editingOtherMessage = Boolean(queueEditingRef.current || messageEditingRef.current);
+        const persistOptions = editingOtherMessage ? { persist: false } : undefined;
         const merged = mergePathIntoComposerDraft(
           sessionId,
           (target.scope ? null : target.relPath) ?? target.absPath,
           target.kind === 'directory' ? 'dir' : 'file',
+          editingOtherMessage ? undefined : deviceId,
         );
         const mergedDocument = readComposerDocumentDraftSync(sessionId);
         if (mergedDocument) {
-          applyComposerDocument(mergedDocument, { persist: false });
+          applyComposerDocument(mergedDocument, persistOptions);
           composerInputRef.current?.applyDocumentAndSetSelectionToEnd(mergedDocument);
         } else {
-          applyComposerDraft(merged, { persist: false });
+          applyComposerDraft(merged, persistOptions);
           composerInputRef.current?.applyDocumentAndSetSelectionToEnd(composerDocumentRef.current);
         }
         setChipMenuTarget(null);

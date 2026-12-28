@@ -12,6 +12,7 @@ import {
 } from '@/session/composerDocument';
 import { serializeAtResource } from '@/session/composerPalette';
 import { imageMimeFromUrl } from '@/session/remoteMediaDiskCache';
+import { recordPendingLocalDraftText } from '@/session/syncedComposerDraftStore';
 
 const SHARE_MIME_BY_EXT: Record<string, string> = {
   pdf: 'application/pdf',
@@ -54,6 +55,7 @@ export function mergePathIntoComposerDraft(
   sessionId: string,
   relPath: string,
   kind: 'file' | 'dir' = 'file',
+  deviceId?: string,
 ): string {
   const existing = readComposerDraftSync(sessionId) ?? '';
   const token = serializeAtResource({ type: kind, relPath });
@@ -73,6 +75,7 @@ export function mergePathIntoComposerDraft(
   const merged = composerDocumentProjectedText(mergedDocument);
   saveComposerDocumentDraft(sessionId, mergedDocument);
   saveComposerDraft(sessionId, merged);
+  if (deviceId) recordPendingLocalDraftText(deviceId, sessionId, merged);
   return merged;
 }
 
