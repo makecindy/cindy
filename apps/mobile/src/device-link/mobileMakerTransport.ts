@@ -3,6 +3,7 @@ import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { ComposerSlashCommand } from '@cindy/maker-shared/composer-palette';
+import { hasVideoCover } from '@cindy/maker-shared/attachment-preview';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
 import {
   tryMobilePeerFile,
@@ -1142,13 +1143,23 @@ export function createMobileMakerTransport({
       ], mediaStart ? opts?.signal : undefined, inlineOriginal);
     };
     if (opts?.metadataOnly) return fetch(true, true, false, true);
+    if (opts?.thumbnail && hasVideoCover(url)) {
+      return fetch(true, true).then(cover => {
+        if (!cover.inlineBase64 || !cover.mimeType.startsWith('image/')) throw new Error('VIDEO_COVER_UNAVAILABLE');
+        return cover;
+      });
+    }
     const withDownload = (result: MobileRemoteMediaFetchResult): MobileRemoteMediaFetchResult => {
       if (stream || opts?.thumbnail || peerPreview || !result.ossKey || !validFileVersion(result.version)) return result;
       return { ...result, cacheDownload: async (downloadUrl, onProgress) => {
         const active = () => fileIsCurrent() && !opts?.signal?.aborted;
         if (!active()) throw new Error('FILE_PEER_CANCELLED');
         const cache = await getFileCache().catch(() => null);
-        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal, onProgress).catch(() => null);
+        const local = await cache?.download(deviceId, cacheUrl, result, downloadUrl, active, opts?.signal, onProgress)
+          .catch((error: unknown) => {
+            if (error instanceof Error && error.message === 'DOWNLOAD_INTERRUPTED') throw error;
+            return null;
+          });
         if (!active()) {
           const uri = local && peerMediaUri(local);
           if (uri) releasePeerMedia(uri);
@@ -1325,7 +1336,11 @@ export function createMobileMakerTransport({
                     url,
                     opts?.signal,
                     trace || undefined,
-                    opts?.skipCache ? { ...metadata, skipCache: true } : metadata,
+                    opts?.skipCache || opts?.yieldsToReads ? {
+                      ...metadata,
+                      ...(opts.skipCache ? { skipCache: true } : {}),
+                      ...(opts.yieldsToReads ? { yieldsToReads: true } : {}),
+                    } : metadata,
                     opts?.onProgress,
                     peerPreview,
                     videoCompat,
