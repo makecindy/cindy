@@ -273,9 +273,12 @@ export async function applySetupPlan(
             if (changedSinceReadback) return {};
           }
           const { apply } = splitSettingsValues(values, customizedHere);
-          writer[0]?.recordWritten([...previous, ...Object.keys(apply)]);
+          writer[0]?.recordWritten(item.id === 'appShortcuts' ? previous : [...previous, ...Object.keys(apply)]);
           return apply;
-        }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; }).catch((error: unknown) => {
+        }, deps.assertCurrent, writer[0]?.publishLocked, names => {
+          accepted = names;
+          if (item.id === 'appShortcuts') writer[0]?.recordWritten([...previous, ...names]);
+        }).catch((error: unknown) => {
           if (item.id !== 'appShortcuts' || !(error instanceof ShortcutReservationError)) throw error;
           accepted = [];
           return error;

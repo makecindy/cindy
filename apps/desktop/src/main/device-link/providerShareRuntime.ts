@@ -75,9 +75,10 @@ import { getPluginHarnessRegistry, requestPluginHarnessRefresh } from '../cindy-
 import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCache.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, readPluginEngineModelCatalog } from '../maker-ipc/pluginEnginesIpc.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
+import { readInheritedAutoReservePercent } from './providerShareReserveRuntime.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
 import {
   createProviderShareLink, executeProviderShareOwnerWriteCommand, parseProviderShareOwnerWriteCommand,
@@ -89,6 +90,7 @@ import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './p
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
+import { markMainLoopOperation } from '../diagnostics/eventLoopLagMonitorCore.js';
 import { focusMainWindow } from '../deepLink.js';
 
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -463,7 +465,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       queuePolicyChangePublish();
     }
   });
-  const timer = setInterval(() => queueAvailabilitySync({ publish: true, guests: true, usage: true }), 60_000);
+  const timer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-availability');
+    queueAvailabilitySync({ publish: true, guests: true, usage: true });
+  }, 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
   availabilityShareSnapshots = new Map();
@@ -495,7 +500,10 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   shareInvoke = options.invoke ?? null;
   directForgetEpoch += 1;
   if (directForgetTimer) clearInterval(directForgetTimer);
-  directForgetTimer = setInterval(() => { void retryDirectForgets(); }, 60_000);
+  directForgetTimer = setInterval(() => {
+    markMainLoopOperation('timer:provider-share-forget');
+    void retryDirectForgets();
+  }, 60_000);
   (directForgetTimer as { unref?: () => void }).unref?.();
   const readInvoke = options.invoke;
   running = true;
@@ -934,12 +942,15 @@ const modelAccessPorts: ProviderShareModelAccessPorts = {
     captureMemberWrite: captureProviderShareMemberWrite,
     budgetStatus: (providerId, memberId) => readMemberBudgetStatus(providerId, memberId, true),
   },
-  pluginEngine: providerId => listPluginEngineViews().find(entry => entry.providerId === providerId),
+  pluginEngine: providerId => readPluginEngineModelCatalog(providerId),
   shareLabel: providerId => getProviderShareHostSnapshot().find(share => share.providerId === providerId)?.providerLabel,
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   read: (providerId, memberId) => remoteModelAccess.read(providerId, memberId),
-  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner) =>
-    remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
+  readInheritedReserve: (providerId) => readInheritedAutoReservePercent(providerId),
+  save: (providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent) =>
+    shareReservePercent !== undefined
+      ? remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner, shareReservePercent)
+      : remoteModelAccess.set(providerId, models, memberId, assertScope, memberBudget, assertOwner),
   async afterSaved({ providerId, pluginEngine }, assertOwner) {
     await revalidateRemoteModelAccess();
     assertOwner();

@@ -6,6 +6,7 @@ import { safeStringify, serializePersistedAgentMeta } from './mapper.js';
 import { drizzleForWrite } from './client/drizzleProxy.js';
 import { assertMemberFence, memberWriter } from '../device-link/memberWriteFence.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { trackShownCardWrite } from '../git-context/shownCards.js';
 
 export async function writeWindowMessageAgentMeta(
   client: DbClient,
@@ -39,18 +40,35 @@ export async function writeMessageContentRow(
   autoReviewAnswer?: { text: string; acceptedAt: number; replyClientId?: string },
   assertCommit?: () => void,
   remoteReadCursor?: { runId: string; offset: number; projectionIndex?: number },
+  toolResultIsError?: boolean | null,
+): Promise<typeof messages.$inferSelect | undefined> {
+  const serialized = safeStringify(content);
+  return trackShownCardWrite(client, { sessionId, clientId, content: serialized }, () =>
+    writeSerializedContentRow(client, sessionId, clientId, serialized, autoReviewAnswer, assertCommit, remoteReadCursor, toolResultIsError));
+}
+
+async function writeSerializedContentRow(
+  client: DbClient,
+  sessionId: string,
+  clientId: string,
+  serialized: string,
+  autoReviewAnswer: { text: string; acceptedAt: number; replyClientId?: string } | undefined,
+  assertCommit: (() => void) | undefined,
+  remoteReadCursor: { runId: string; offset: number; projectionIndex?: number } | undefined,
+  toolResultIsError: boolean | null | undefined,
 ): Promise<typeof messages.$inferSelect | undefined> {
   const db = client.drizzle;
-  const serialized = safeStringify(content);
-  if (remoteReadCursor !== undefined) {
+  if (remoteReadCursor !== undefined || toolResultIsError !== undefined) {
+    const meta = sql`CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END`;
     const update = drizzleForWrite(client, assertCommit).update(messages)
       .set({
         content: serialized,
-        agentMeta: sql`json_set(CASE WHEN json_valid(${messages.agentMeta}) THEN ${messages.agentMeta} ELSE '{}' END,
-          '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`,
+        agentMeta: remoteReadCursor !== undefined
+          ? sql`json_set(${meta}, '$.remoteReadCursor', json(${JSON.stringify(remoteReadCursor)}))`
+          : sql`json_patch(${meta}, ${JSON.stringify({ toolResultIsError })})`,
       })
       .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, clientId),
-        eq(messages.role, 'assistant'), isNull(messages.rewindAt)));
+        eq(messages.role, remoteReadCursor !== undefined ? 'assistant' : 'tool_result'), isNull(messages.rewindAt)));
     if (!client.drizzleWithPreSend) assertCommit?.();
     if ((await update.run()).changes === 0) return undefined;
   } else if (autoReviewAnswer !== undefined) {

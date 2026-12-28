@@ -469,6 +469,32 @@ describe('buttons that need the task workspace', () => {
     }
   });
 
+  it('switches from restoring text back to the button’s own processing text once the workspace is back', async () => {
+    const { tracker, dispatcher, sendToGhost } = setup(PLAY, restoring(async () => true));
+    expect(await dispatcher.dispatch('call', 'open_phone')).toEqual({ ok: true });
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open_phone', label: 'Opening…', phase: 'pending' });
+    vi.advanceTimersByTime(60_000);
+    expect(tracker.view('call')?.phase).toBe('slow');
+  });
+
+  it('returns a restored button without processing text to the normal short lock', async () => {
+    const ready = Promise.withResolvers<boolean>();
+    const { tracker, dispatcher, sendToGhost } = setup(
+      '<button data-ghost-action="open" data-ghost-restore-workspace>Open</button>',
+      restoring(() => ready.promise),
+    );
+    expect(await dispatcher.dispatch('call', 'open')).toEqual({ ok: true });
+    vi.advanceTimersByTime(5_000);
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open', label: 'Restoring…', phase: 'slow' });
+    ready.resolve(true);
+    await vi.waitFor(() => expect(sendToGhost).toHaveBeenCalledOnce());
+    expect(tracker.view('call')).toMatchObject({ actionId: 'open', phase: 'pending' });
+    expect(tracker.view('call')?.label).toBeUndefined();
+    vi.advanceTimersByTime(3_000);
+    expect(tracker.view('call')).toBeNull();
+  });
+
   it('keeps the declaration only on a real action button', () => {
     const clean = (html: string) => (sanitizeGhostCardHtml(html) as { html: string }).html;
     expect(clean(PLAY)).toContain('data-ghost-restore-workspace=""');

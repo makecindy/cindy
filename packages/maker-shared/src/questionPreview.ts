@@ -122,19 +122,23 @@ export function isOwnQuestion(source: {
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
 
-function truncatePreview(text: string): string {
-  if (text.length <= NAV_RAIL_PROMPT_MAX_CHARS) return text;
-  const preview = text.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
-  const lastCodeUnit = preview.charCodeAt(preview.length - 1);
-  return lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? preview.slice(0, -1) : preview;
+export function clipPreviewText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars);
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return text.slice(0, end);
 }
 
 export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
   if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
-  const preview = truncatePreview(classification.items
-    .filter((item) => item.status === 'answered')
-    .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
-    .join(' · '));
+  const preview = clipPreviewText(
+    classification.items
+      .filter((item) => item.status === 'answered')
+      .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
+      .join(' · '),
+    NAV_RAIL_PROMPT_MAX_CHARS,
+  );
   const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
   return {
     preview,
@@ -150,7 +154,7 @@ function appendPreviewWords(preview: string, line: string): { text: string; full
   for (const [word] of line.matchAll(previewWord)) {
     preview += (preview ? ' ' : '') + word;
     if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) {
-      return { text: truncatePreview(preview), full: true };
+      return { text: clipPreviewText(preview, NAV_RAIL_PROMPT_MAX_CHARS), full: true };
     }
   }
   return { text: preview, full: false };

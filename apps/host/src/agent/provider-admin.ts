@@ -28,6 +28,7 @@ import {
   setProviderPresentation,
 } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
 import { beginProviderRouteMutation } from '../../../desktop/src/main/maker-host/provider-route.js';
+import { detachRemovedProviders } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { stageProviderModelPriceOverridesClear } from '../../../desktop/src/main/usage/modelPriceOverrideStore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
@@ -223,6 +224,11 @@ export function createHostProviderAdmin(deps: HostProviderAdminDeps): HostProvid
       const guard = captured();
       guard();
       await deps.pruneProviderGroupBindings(providerId, guard);
+    },
+    detachRemovedProviders: async (isRemoved, assertCurrent) => {
+      const guard = captured();
+      guard();
+      await detachRemovedProviders(isRemoved, () => { guard(); assertCurrent(); });
     },
     withDeletionPrecondition: (providerId, run) => {
       const guard = captured();

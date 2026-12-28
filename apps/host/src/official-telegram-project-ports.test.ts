@@ -33,7 +33,7 @@ function fixture(t: import('node:test').TestContext, ownerId: string) {
 
 function createRuntime(ownerRoot: string, isCurrent: () => boolean) {
   return createHostOfficialTelegramRuntime({
-    owner: {}, ownerRoot, isCurrent, assertWritable() {},
+    owner: { client: {} }, ownerRoot, isCurrent, assertWritable() {},
     accountFingerprint: 'fixture-account', agents: [], deviceInfo: {},
     getAuthToken: async () => null, refreshAuthToken: async () => null, getTelegramUrl: () => '',
     createTransport: () => ({ send: () => false, close() {}, connect() {} }),
@@ -88,7 +88,7 @@ test('the official runtime installs owner project ports while running and withdr
 
 test('installed project ports are released by reference', () => {
   const deps = {
-    workspaces: () => ({}), syncWorkspaces: async () => {}, routePorts: {} as never,
+    workspaces: () => ({}), removedProjects: () => ({}), syncWorkspaces: async () => {}, loadCatalog: async () => null, routePorts: {} as never,
     listProviders: async () => [], isCurrent: () => true, assertCurrent() {}, log: { warn() {} },
   };
   const older = createHostImProjectPorts(deps);

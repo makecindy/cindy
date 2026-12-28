@@ -17,12 +17,13 @@ import { createLogger } from '../logger.js';
 
 import type { ModelGroupResolveLimits } from './resolver.js';
 import type { AppliedModelGroupBinding, ModelGroupSessionTarget } from './sessionBindings.js';
+import { createModelGroupRetryFilter } from './startRetry.js';
 
 const log = createLogger('model-groups:session-start');
 
 export interface ModelGroupSessionStartPorts {
   resolve(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult>;
-  resolveForStart?(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  resolveForStart?(request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits): Promise<ModelGroupResolveResult>;
   discardDecision?(decisionId: string): void;
   commit(decisionId: string): void;
   bind(sessionId: string, selection: ModelGroupSelection, pickedKey: string, options?: AppliedModelGroupBinding['options']): void;
@@ -145,12 +146,18 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
     }
   };
 
+  const resolveStart = (request: ModelGroupResolveRequest, limits?: ModelGroupResolveLimits) => (
+    ports.resolveForStart
+      ? (limits === undefined ? ports.resolveForStart(request) : ports.resolveForStart(request, limits))
+      : ports.resolve(request, limits)
+  );
+
   return {
     async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string; throwOnResolveError?: boolean; onResolveError?: () => void }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
-        result = await (ports.resolveForStart ?? ports.resolve)({
+        result = await resolveStart({
           selection,
           ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
@@ -205,7 +212,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       const eligible = (candidate: typeof route) => candidate.agentKind === 'acp' && candidate.model === route.model
         && !!candidate.agentDeviceId && isProviderShareAgentDeviceId(candidate.agentDeviceId)
         && !attempted.has(candidate.agentDeviceId);
-      const result = await ports.resolve({ selection: item.selection, context: { hasImages } }, {
+      const result = await resolveStart({ selection: item.selection, context: { hasImages } }, {
         autoSwitchCandidate: eligible,
       });
       if (prepared.get(token) !== item || result.outcome !== 'routed' || !eligible(result.route)) {
@@ -234,37 +241,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
           unavailableDeviceId: options.unavailableDeviceId,
         });
       }
-      const failedKey = failed
-        ? modelGroupCandidateKey({
-            agentKind: failed.agentKind,
-            model: failed.model,
-            providerId: failed.providerId,
-            agentDeviceId: failed.agentDeviceId ?? undefined,
-            accountId: failed.accountId,
-          })
-        : null;
-      const failedLoc = failed?.agentDeviceId ?? undefined;
-      const eligible = (candidate: ModelGroupCandidate): boolean => {
-        const key = modelGroupCandidateKey(candidate);
-        if (attempted.has(key)) return false;
-        if (failedKey && key === failedKey) return false;
-        if (options.unavailableDeviceId && candidate.agentDeviceId === options.unavailableDeviceId) return false;
-        if (failed) {
-          const candLoc = candidate.agentDeviceId ?? undefined;
-          if (options.connectionUnreachable && candLoc === failedLoc && candidate.providerId === failed.providerId) {
-            return false;
-          }
-          if (
-            options.accountUnavailable
-            && candLoc === failedLoc
-            && candidate.providerId === failed.providerId
-            && (!failed.accountId || !candidate.accountId || candidate.accountId === failed.accountId)
-          ) {
-            return false;
-          }
-        }
-        return true;
-      };
+      const eligible = createModelGroupRetryFilter(failed, attempted, options);
       const context = item.requestOptions.context || item.requestOptions.scheduled || options.hasImages !== undefined
         ? {
             ...item.requestOptions.context,
@@ -272,7 +249,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
             ...(options.hasImages !== undefined ? { hasImages: options.hasImages } : {}),
           }
         : undefined;
-      const result = await ports.resolve({
+      const result = await resolveStart({
         selection: item.selection,
         ...(context ? { context } : {}),
         ...(item.requestOptions.localOnly ? { location: { agentDeviceId: null } } : {}),

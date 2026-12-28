@@ -228,11 +228,23 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
         written = starting;
       },
       seal() {
+        const discardStopping = () => {
+          const current = readRelayHandover(file);
+          if (current.status === 'record' && current.record.handoverId === handoverId && current.record.phase === 'stopping') {
+            removeRelayHandover(file);
+          }
+        };
         if (!written || ports.owner() !== owner) {
+          if (written) discardStopping();
           throw new RelayHandoverError('RELAY_HANDOVER_CONFLICT', 'The relay account changed during the handover');
         }
         const sealed: RelayHandoverRecord = { ...written, phase: 'released', updatedAt: now() };
-        writeRelayHandover(file, sealed);
+        try {
+          writeRelayHandover(file, sealed);
+        } catch (error) {
+          discardStopping();
+          throw error;
+        }
         written = sealed;
       },
     };
