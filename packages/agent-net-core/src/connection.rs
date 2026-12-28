@@ -635,10 +635,22 @@ impl Connection {
         }
         state.pending.extend(&data[..accepted]);
         self.send_buffered += accepted;
-        if accepted > 0 && self.in_flight == 0 && !was_runnable && self.next_stream().is_some() {
-            self.progress_at = now_us;
+        if accepted > 0 {
+            self.reset_stall_clock_on_runnable_transition(now_us, was_runnable);
         }
         accepted
+    }
+
+    fn reset_stall_clock_when_work_starts(&mut self, now_us: u64) {
+        if self.in_flight == 0 {
+            self.progress_at = now_us;
+        }
+    }
+
+    fn reset_stall_clock_on_runnable_transition(&mut self, now_us: u64, was_runnable: bool) {
+        if !was_runnable && self.next_stream().is_some() {
+            self.reset_stall_clock_when_work_starts(now_us);
+        }
     }
 
     pub fn stream_buffered(&self, stream: u32) -> usize {
@@ -1128,6 +1140,7 @@ impl Connection {
                     self.grant_all = true;
                 }
                 Frame::Credit { stream, end } => {
+                    let was_runnable = self.next_stream().is_some();
                     let mut runnable = false;
                     if let Some(state) = self.send_streams.get_mut(&stream) {
                         let credit_end = state.credit_end.max(wire::expand(end, state.credit_end, wire::SEQUENCE_BITS));
@@ -1137,7 +1150,7 @@ impl Connection {
                             if runnable { state.progress_at = now_us; }
                         }
                     }
-                    if runnable { self.progress_at = now_us; }
+                    if runnable { self.reset_stall_clock_on_runnable_transition(now_us, was_runnable); }
                 }
                 Frame::Parity { first, count, index, length, payload } => {
                     ack_eliciting = true;
@@ -1724,8 +1737,8 @@ impl Connection {
         if size > room {
             return None;
         }
-        if count == 0 && !self.bytes_waiting() {
-            self.progress_at = now_us;
+        if count == 0 && (!self.bytes_waiting() || (fin && self.in_flight == 0)) {
+            self.reset_stall_clock_when_work_starts(now_us);
         }
         let mut data = self.take_buffer();
         let state = self.send_streams.get_mut(&id)?;
@@ -2350,5 +2363,40 @@ mod tests {
         let runnable = stalled.open_stream(Priority::Normal).expect("runnable stream");
         assert_eq!(stalled.send_stream(8_910_000, runnable, b"new work"), 8);
         assert_eq!(stalled.send_progress(8_910_000).stalled_us, 8_910_000);
+    }
+
+    #[test]
+    fn connection_stall_clock_starts_for_fin_only_work_after_flow_control() {
+        const NOW: u64 = 8_910_000;
+        for abandon in [false, true] {
+            let mut connection = Connection::new(Config::default(), 0);
+            let blocked = connection.open_stream(Priority::Normal).expect("blocked stream");
+            connection.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+            assert_eq!(connection.send_stream(0, blocked, b"flow controlled"), 15);
+            assert_eq!(connection.send_progress(NOW).stalled_us, 0);
+
+            let fin = connection.open_stream(Priority::Normal).expect("fin-only stream");
+            if abandon {
+                assert_eq!(connection.abandon_stream(fin), Some(0));
+            } else {
+                assert!(connection.finish_stream(fin));
+            }
+            assert_eq!(connection.next_stream(), Some(fin));
+            assert!(connection.cut_segment(NOW, fin, usize::MAX).is_some());
+            assert!(connection.send_streams.get(&fin).expect("fin stream state").fin_sent);
+            connection.in_flight = 1;
+            assert_eq!(connection.send_progress(NOW).stalled_us, 0);
+            assert_eq!(connection.send_progress(NOW + 10_000).stalled_us, 10_000);
+        }
+
+        let mut stalled = Connection::new(Config::default(), 0);
+        let blocked = stalled.open_stream(Priority::Normal).expect("blocked stream");
+        stalled.send_streams.get_mut(&blocked).expect("blocked stream state").credit_end = 0;
+        assert_eq!(stalled.send_stream(0, blocked, b"flow controlled"), 15);
+        stalled.in_flight = 1;
+        let fin = stalled.open_stream(Priority::Normal).expect("fin-only stream");
+        assert!(stalled.finish_stream(fin));
+        assert!(stalled.cut_segment(NOW, fin, usize::MAX).is_some());
+        assert_eq!(stalled.send_progress(NOW).stalled_us, NOW);
     }
 }
