@@ -102,7 +102,7 @@ import {
 import { PROVIDER_GROUP_LOCAL_MEMBER_KEY, type ProviderGroupCoolingInfo, type ProviderGroupUsageLimit } from '../../../shared/providerGroup';
 import { planGroupReplacement, sameRelayMember } from '../../provider-group/guestRelay';
 import { isClaudeSubscriptionStartupRejection, isKnownSubscriptionAccountError, isRemovedClaudeSubscriptionStartupRejection } from '../subscriptionAccountRejection';
-import { decideProviderGroupFailure, describeProviderGroupFailure, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
+import { decideProviderGroupFailure, describeProviderGroupFailure, isNativeHistoryUnavailable, providerGroupFailureSignals, providerGroupUnavailableError, REMOTE_AGENT_CLOSED_REASON } from '../../provider-group/failurePolicy';
 import { poolFailuresAfterOutput } from '../../subscription-accounts/session.js';
 import { isAccountUsageLimitError } from '../../maker-ipc/usageLimitAutoResume';
 import { projectPathText } from '../executor/workspace';
@@ -614,6 +614,7 @@ interface Run {
   groupLoad?: GroupRelayLoad;
   groupFreshStart?: { avoid: readonly string[] };
   groupResumed?: boolean;
+  requireNativeResume?: true;
   localWs?: Set<string>;
   activeTurn?: boolean;
   terminalOwnership?: RemoteTurnTerminalOwnership;
@@ -2780,6 +2781,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     run: Run, member: GroupRelayMember, error: unknown, model: string, downstreamRunId?: string,
   ): Promise<void> {
     if ((!run.acceptsGroupSwitch && !run.localAccountSwitchOnly) || run.closing) return;
+    if (run.requireNativeResume && isNativeHistoryUnavailable(error)) return;
     const stopped = isStoppedAgentStartup(error);
     const failureInput = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND ? pluginEngineFailureCause(error) : error;
     const relayedAccountError = run.groupResumed && run.kind === 'claude-code' && member.sameAccount
@@ -6050,6 +6052,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(switchTrace ? { switchTrace, switchTraceSourceDeviceId } : {}),
           sessionId: payload.sessionId,
           ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
+          ...(payload.options.requireNativeResume ? { requireNativeResume: true } : {}),
           authorizedModel: payload.options.model,
           ...(trust === 'owner' && payload.options.subscriptionReservePercent
             ? { controllerReservePercent: payload.options.subscriptionReservePercent }

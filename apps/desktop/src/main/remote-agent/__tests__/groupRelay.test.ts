@@ -356,7 +356,8 @@ function runId(): string {
   return `11111111-${runSeq.toString(16).padStart(4, '0')}-4111-8111-${String(runSeq).padStart(12, '0')}`;
 }
 
-async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal) {
+async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload: Record<string, unknown>, observer?: Partial<RemoteAgentRunHandlers>, startupSignal?: AbortSignal,
+  kind: 'claude-code' | 'codex' | 'pi' = 'claude-code') {
   const poller = new RemoteAgentPoller(async (args) => {
     const request = jsonRoundTrip(args[0]) as { op: string };
     return jsonRoundTrip(await env.owner.handle(guest, request, request.op === 'open' ? startupSignal : undefined));
@@ -381,7 +382,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
   }, () => `22222222-2222-4222-8222-${String(++counter + runSeq * 100).padStart(12, '0')}`);
   let closedReason: string | null = null;
-  const started = await client.open('claude-code', payload);
+  const started = await client.open(kind, payload);
   return { client, started, stream, isClosed: () => closedReason !== null, closedReason: () => closedReason };
 }
 
@@ -4164,6 +4165,143 @@ describe('provider group "switch to another computer" for shared users', () => {
       expect(switchTokenIn(guest.stream) !== undefined).toBe(unfinished);
       expect(record.sends).toHaveLength(mode === 'new-send' ? 2 : 1);
     } finally { await env.owner.dispose(); await env.members.mini.dispose(); await env.members.studio.dispose(); }
+  });
+
+  describe('when a switched-back conversation is missing on the executor', () => {
+    const LOCAL = 'local';
+    const missingHistory = {
+      codex: 'Failed to resume Codex thread: Error: codex app-server thread/resume error -32600: no rollout found for thread id 019c0000-0000-7000-8000-000000000001',
+      pi: 'Native Pi history is unavailable; refusing an empty replacement',
+    };
+    const turnFailures = {
+      quota: USAGE_LIMIT_ERROR,
+      auth: { type: 'error', data: { message: 'authentication failed', sdkError: 'authentication_failed', errorStatus: 401, isTerminal: true } } as AgentEvent,
+    };
+
+    function resumeSetup(order: string[], spareAccount: boolean) {
+      const failure: { onResume?: Error } = {};
+      const beforeStart = async (input: HostedStartInput) => {
+        if (failure.onResume && input.options.resumeSessionId) throw failure.onResume;
+      };
+      const probe = vi.fn(async () => spareAccount);
+      const env = setup({ owner: { beforeStart, canSwitchLocalAccount: probe }, mini: { beforeStart } });
+      const members = [MEMBER_MINI, MEMBER_STUDIO];
+      env.relay.plan.mockImplementation(async ({ exclude }) => {
+        const key = order.find(candidate => !exclude.has(candidate));
+        if (!key) return { kind: 'unavailable' };
+        return key === LOCAL ? { kind: 'local' } : { kind: 'member', ...members.find(member => member.memberKey === key)! };
+      });
+      env.relay.noteStartFailure.mockImplementation(startFailurePolicy(true));
+      return { env, probe, failure, order };
+    }
+
+    async function openThenFailResume(
+      { env, failure }: ReturnType<typeof resumeSetup>, kind: 'codex' | 'pi', error: Error, requireNativeResume: boolean,
+    ) {
+      const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }), undefined, undefined, kind);
+      const nativeId = first.started.id as string;
+      await first.client.close('close', 'navigation');
+      await waitFor(() => env.owner.runCount() === 0);
+      failure.onResume = error;
+      const states: Record<string, unknown>[] = [];
+      await expect(openAsGuest(env, GUEST_A, openPayload(SESSION, {
+        acceptsGroupSwitch: true, options: { resumeSessionId: nativeId, ...(requireNativeResume ? { requireNativeResume } : {}) },
+      }), { onState: state => { states.push(state); } }, undefined, kind)).rejects.toThrow(error.message);
+      return states.map(state => state.providerGroupSwitch).find((token): token is string => typeof token === 'string');
+    }
+
+    const lastExcluded = (env: ReturnType<typeof setup>) => [...env.relay.plan.mock.lastCall![0].exclude];
+
+    async function disposeAll(env: ReturnType<typeof setup>) {
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+
+    it.each((['codex', 'pi'] as const).flatMap(kind => (['quota', 'auth'] as const).map(cause => ({ kind, cause }))))(
+      'still moves the rebuilt $kind task to a spare local account after its first turn fails ($cause)', async ({ kind, cause }) => {
+        const scenario = resumeSetup([LOCAL], true);
+        const { env, probe } = scenario;
+        try {
+          const offered = await openThenFailResume(scenario, kind, new Error(missingHistory[kind]), true);
+          const rebuilt = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }), undefined, undefined, kind);
+          expect(env.ownerStarted).toHaveLength(2);
+          await rebuilt.client.call('send', [{ content: 'continue', attachments: [] }, {}]);
+          env.ownerStarted[1].emit(turnFailures[cause]);
+          await waitFor(() => rebuilt.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+          expect(probe).toHaveBeenCalledTimes(1);
+          const token = switchTokenIn(rebuilt.stream);
+          expect(token).toBeTruthy();
+          expect(offered).toBeUndefined();
+          expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
+          await rebuilt.client.close('close', 'navigation');
+          const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }),
+            undefined, undefined, kind);
+          expect(env.ownerStarted).toHaveLength(3);
+          await moved.client.close('close', 'navigation');
+        } finally { await disposeAll(env); }
+      });
+
+    it.each(['codex', 'pi'] as const)('keeps the first computer available after a relayed %s task is rebuilt elsewhere', async kind => {
+      const scenario = resumeSetup([MEMBER_MINI.memberKey, MEMBER_STUDIO.memberKey], false);
+      const { env, order } = scenario;
+      try {
+        const offered = await openThenFailResume(scenario, kind, new Error(missingHistory[kind]), true);
+        order.reverse();
+        const rebuilt = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }), undefined, undefined, kind);
+        expect(env.memberStarted.studio).toHaveLength(1);
+        await rebuilt.client.call('send', [{ content: 'continue', attachments: [] }, {}]);
+        env.memberStarted.studio[0].emit(USAGE_LIMIT_ERROR);
+        await waitFor(() => rebuilt.stream.some(item => item.t === 'event' && item.event.type === 'error'));
+        expect(lastExcluded(env)).toEqual([MEMBER_STUDIO.memberKey]);
+        const token = switchTokenIn(rebuilt.stream);
+        expect(token).toBeTruthy();
+        expect(offered).toBeUndefined();
+        expect(env.relay.noteStartFailure).not.toHaveBeenCalled();
+        await rebuilt.client.close('close', 'navigation');
+        const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }),
+          undefined, undefined, kind);
+        expect(env.memberStarted.mini).toHaveLength(2);
+        await moved.client.close('close', 'navigation');
+      } finally { await disposeAll(env); }
+    });
+
+    it.each([
+      '[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted',
+      '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login',
+    ])('still offers a spare account when the original conversation is blocked by the account: %s', async message => {
+      const scenario = resumeSetup([LOCAL], true);
+      try {
+        expect(await openThenFailResume(scenario, 'codex', new AgentStartupStoppedError(new Error(message)), true)).toBeTruthy();
+        expect(scenario.probe).toHaveBeenCalledTimes(1);
+      } finally { await disposeAll(scenario.env); }
+    });
+
+    it('still offers another computer when the original conversation is blocked on a relayed computer', async () => {
+      const scenario = resumeSetup([MEMBER_MINI.memberKey, MEMBER_STUDIO.memberKey], false);
+      const { env } = scenario;
+      try {
+        expect(await openThenFailResume(scenario, 'codex', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] quota exhausted'), true)).toBeTruthy();
+        expect(env.relay.noteStartFailure).toHaveBeenCalledTimes(1);
+        expect(lastExcluded(env)).toEqual([MEMBER_MINI.memberKey]);
+      } finally { await disposeAll(env); }
+    });
+
+    it.each([
+      { placement: 'local', order: [LOCAL, MEMBER_STUDIO.memberKey] },
+      { placement: 'member', order: [MEMBER_MINI.memberKey, MEMBER_STUDIO.memberKey] },
+    ])('still offers another computer for an ordinary resume whose history is missing ($placement)', async ({ order }) => {
+      const scenario = resumeSetup(order, false);
+      const { env } = scenario;
+      try {
+        const token = await openThenFailResume(scenario, 'codex', new Error(missingHistory.codex), false);
+        expect(token).toBeTruthy();
+        expect(lastExcluded(env)).toEqual([order[0]]);
+        const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true, groupSwitchToken: token }),
+          undefined, undefined, 'codex');
+        expect(env.memberStarted.studio).toHaveLength(1);
+        await moved.client.close('close', 'navigation');
+      } finally { await disposeAll(env); }
+    });
   });
 
   it('stops offering once every computer has been tried this round', async () => {
