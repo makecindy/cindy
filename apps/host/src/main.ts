@@ -375,7 +375,7 @@ import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
 import { createHostUsageRecording } from './agent/usage-recording.ts';
-import { createHostAnalyticsPreferenceNotifier, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
+import { createHostAnalyticsPreferenceNotifier, isHostProfileWriteBlocked, wireHostCompanyTokenReporting } from './assembly/company-token-reporting.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
@@ -7171,7 +7171,9 @@ let shuttingDown = false;
 const hostCompanyTokenReporting = wireHostCompanyTokenReporting({
   profileDir, fetch: hostAuthFetch, projectAuthState, getAccessToken: () => currentSessionToken,
   getRealm: () => account.realm, isAuthClosed: () => authClosed, isShuttingDown: () => shuttingDown,
-  isProfileHeld: () => Boolean(inputQueue.profileHoldReason()), refreshAuth: refreshAuthSession,
+  isProfileHeld: () => isHostProfileWriteBlocked({
+    holdReason: inputQueue.profileHoldReason(), coexistenceState: runtime.coexistence?.state,
+  }), refreshAuth: refreshAuthSession,
   eventHub, profileHolds, profileWritableListeners, subscribePreference: analyticsPreferenceChanges.subscribe,
 });
 let linuxInstallWatch: ReturnType<typeof startLinuxInstallWatch> | undefined;

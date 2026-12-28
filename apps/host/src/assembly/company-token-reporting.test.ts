@@ -16,6 +16,7 @@ import { projectHostAuthState } from '../auth-state.ts';
 import {
   createHostAnalyticsPreferenceNotifier,
   createHostCompanyTokenReporting,
+  isHostProfileWriteBlocked,
   wireHostCompanyTokenReporting,
 } from './company-token-reporting.ts';
 import { commitAnalyticsPreference } from '../agent/wave4/analyticsPreferenceCore.ts';
@@ -1094,4 +1095,33 @@ test('8. commitAnalyticsPreference notifies company token reporting before post-
     fixture.dispose();
     await server.close();
   }
+});
+
+test('9. Signed-out Host beside Desktop never purges the shared outbox on the 12h timer until it owns the profile', { timeout: 30_000 }, async () => {
+  const ownerScope = { owner: JSON.stringify(['cn', 'org-desktop', 'org-member-desktop']), orgRevision: 1, memberRevision: 1 };
+  const outboxHeldByDesktop = (held: boolean) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    // A signed-out Host never starts ensureRuntime(), so no queue hold is set; only the coexistence state is known.
+    const fixture = createHostFixture('http://127.0.0.1:1', { authenticated: false, user: null, token: null, realm: null, deviceId: null });
+    try {
+      fixture.state.held = held;
+      new CompanyTokenQueue(fixture.outboxFile).add(ownerScope, [
+        { day: '2025-01-04', model: 'gpt-5', input: 20, output: 5, cacheRead: 0, cacheWrite: 0 },
+      ]);
+      mock.timers.tick(12 * 60 * 60_000 + 1_000);
+      return fs.existsSync(fixture.outboxFile);
+    } finally {
+      fixture.dispose();
+      mock.timers.reset();
+    }
+  };
+
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'desktop-running' }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: undefined }), true, 'unverified ownership must block');
+  assert.equal(isHostProfileWriteBlocked({ holdReason: 'desktop', coexistenceState: 'clear' }), true);
+  assert.equal(isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'clear' }), false);
+
+  const blocked = isHostProfileWriteBlocked({ holdReason: null, coexistenceState: 'desktop-running' });
+  assert.equal(outboxHeldByDesktop(blocked), true, 'Desktop-held profile: timer-driven refresh must not delete the outbox');
+  assert.equal(outboxHeldByDesktop(false), false, 'control: a Host that owns the profile purges the signed-out outbox');
 });
