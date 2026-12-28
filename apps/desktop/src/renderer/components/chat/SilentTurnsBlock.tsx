@@ -20,7 +20,9 @@ function useSettled(arriving: boolean): boolean {
   const [settled, setSettled] = useState(!arriving);
   useEffect(() => {
     if (settled) return;
-    const frame = requestAnimationFrame(() => setSettled(true));
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setSettled(true));
+    });
     return () => cancelAnimationFrame(frame);
   }, [settled]);
   return settled;
@@ -35,7 +37,7 @@ function SilentTurnSegment({ arriving, open, items, renderItem }: {
   const settled = useSettled(arriving);
   const shown = open || !settled;
   return (
-    <Collapse open={shown}>
+    <Collapse open={shown} openAfterPaint>
       <div className="flex flex-col gap-3.5 pt-3.5">{shown ? items.map(renderItem) : null}</div>
     </Collapse>
   );
@@ -119,7 +121,7 @@ export function SilentTurnsBlock({ item, gate, revealKey, hostSessionId, spacer,
         !headerSettled && '-mt-3.5',
       )}
     >
-      {startsEmpty ? <Collapse open={headerSettled}>{row}</Collapse> : row}
+      {startsEmpty ? <Collapse open={headerSettled} openAfterPaint>{row}</Collapse> : row}
       {segments.map(segment => (
         <SilentTurnSegment
           key={`${segment.key}:${segmentKey}`}
