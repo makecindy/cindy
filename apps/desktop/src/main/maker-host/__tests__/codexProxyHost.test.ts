@@ -9706,6 +9706,92 @@ describe('codex proxy host', () => {
     }
   });
 
+  it('sets reasoning_effort to none for GPT-6 Luna Chat tool requests in both native and custom-path Codex bridges', async () => {
+    const host = await freshCodexProxyHost();
+    const proxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const chat = await vi.importActual<typeof import('@cindy/responses-chat-bridge')>('@cindy/responses-chat-bridge');
+    const native = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const upstreamBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const chatReply = [
+      { id: 'fixture-reply', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] },
+      { id: 'fixture-reply', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 2, completion_tokens: 1 } },
+    ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n';
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      upstreamBodies.push({ url: req.url ?? '', body });
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(chatReply);
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+    const runCase = async (providerId: string, threadId: string, requestPath?: string) => {
+      const provider = buildUserProvider({ id: providerId, name: providerId, runtimes: {
+        codex: {
+          wireProtocol: 'openai-chat',
+          baseUrl,
+          ...(requestPath ? { requestPath } : {}),
+          models: [{ id: 'gpt-6-luna', name: 'GPT-6 Luna', ...(requestPath ? { reasoning: true, reasoningEfforts: ['low', 'max'] as const } : {}) }],
+        },
+      } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+      if (requestPath) {
+        delete provider.models.codex![0]!.api;
+        provider.routing.codex!.requestPath = requestPath;
+      } else provider.models.codex![0]!.api = 'openai-completions';
+      setCustomProviders([provider]);
+      setCustomProviderKeyReader(() => 'fixture-key');
+      setSessionProvider(threadId, provider.id);
+      host.registerComposed(threadId, threadId, '');
+      try {
+        const response = await fetch(`${host.getCodexProxyEndpoint()}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({
+            model: 'gpt-6-luna',
+            input: [{ role: 'user', content: 'Say hello.' }],
+            reasoning: { effort: 'max' },
+            tools: [{ type: 'function', name: 'lookup', parameters: { type: 'object', properties: {} } }],
+            stream: true,
+          }),
+        });
+        const text = await response.text();
+        expect(response.status, text).toBe(200);
+        expect(text).toContain('response.completed');
+      } finally {
+        host.unregister(threadId);
+        clearSessionProvider(threadId);
+      }
+    };
+    try {
+      host.setCodexProxyAuthInjection('env-key');
+      mockState.createAnthropicCompatProxy.mockImplementationOnce(proxy.createAnthropicCompatProxy);
+      vi.mocked(createResponsesChatHandler).mockImplementation(chat.createResponsesChatHandler);
+      vi.mocked(createPiProviderFetch).mockImplementation(native.createPiProviderFetch);
+      vi.mocked(handlePiProviderRequest).mockImplementation(native.handlePiProviderRequest);
+      await host.ensureCodexProxyReady();
+      await runCase('luna-native', 'luna-native-thread');
+      await runCase('luna-custom-path', 'luna-custom-path-thread', '/custom/chat/completions');
+      expect(upstreamBodies).toHaveLength(2);
+      expect(upstreamBodies[0]!.url).toBe('/v1/chat/completions');
+      expect(upstreamBodies[0]!.body.reasoning_effort).toBe('none');
+      expect(upstreamBodies[1]!.url).toBe('/v1/custom/chat/completions');
+      expect(upstreamBodies[1]!.body.reasoning_effort).toBe('none');
+    } finally {
+      vi.mocked(createResponsesChatHandler).mockReset();
+      vi.mocked(createPiProviderFetch).mockReset();
+      vi.mocked(handlePiProviderRequest).mockReset();
+      setCustomProviders([]);
+      setCustomProviderKeyReader(() => null);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
+
   it('observes non-streaming provider service_tier from upstream responses', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
@@ -12000,6 +12086,92 @@ describe('Codex gateway rejection observer', () => {
     if (expected === undefined) expect(mockState.reportCindyGatewayKeyRejected).not.toHaveBeenCalled();
     else expect(mockState.reportCindyGatewayKeyRejected).toHaveBeenCalledExactlyOnceWith(expected);
   });
+});
+
+it('omits unaddressable function outputs only on the XD Kimi Flash Responses route', async () => {
+  const host = await freshCodexProxyHost(true);
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const { setCustomProviderKeyReader } = await import('../provider-route.js');
+  const { setCustomProviders, setXdGatewayModels } = await import('../active-catalog.js');
+  const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+  const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const model = 'moonshotai/kimi-k3.2-flash';
+  const other = 'gpt-5.6-sol';
+  const call = { type: 'function_call', name: 'lookup', call_id: 'call_inventory', arguments: '{}' };
+  const result = { type: 'function_call_output', call_id: call.call_id, output: 'in stock' };
+  const standalone = { type: 'function_call_output', call_id: 'call_previous', output: 'preserve' };
+  const user = { role: 'user', content: 'Continue' };
+  const context = { type: 'function_call_output', output: 'saved context' };
+  const history = [context, call, result, { ...context, call_id: '  ' }, { ...context, call_id: null }, standalone, user];
+  const received: Array<{ path: string | undefined; model: string; input: unknown[] }> = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    received.push({ path: req.url, model: body.model, input: body.input });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  mockState.gatewayBaseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  host.setCodexProxyAuthInjection('env-key');
+  host.setCodexProxyGatewayKeyReader(() => 'fixture-key');
+  setXdGatewayModels([{ id: model, agents: ['codex'] }, { id: other, agents: ['codex'] }]);
+  const custom = buildUserProvider({
+    id: 'cprov-kimi-history', name: 'Independent',
+    runtimes: { codex: {
+      baseUrl: mockState.gatewayBaseUrl + '/independent/v1',
+      wireProtocol: 'openai-responses', models: [{ id: model, name: model }],
+    } },
+  });
+  setCustomProviders([custom]);
+  setCustomProviderKeyReader(() => 'fixture-key');
+  host.registerComposed('session-kimi-custom', 'thread-kimi-custom', 'fixture');
+  setSessionProvider('session-kimi-custom', custom.id);
+  host.registerComposed('session-kimi-history', 'thread-kimi-history', 'fixture');
+  setSessionProvider('session-kimi-history', 'xd');
+  mockState.createAnthropicCompatProxy.mockImplementationOnce(options => real.createAnthropicCompatProxy({
+    ...options, resolveOutboundProxy: () => null,
+  }));
+  try {
+    await host.ensureCodexProxyReady();
+    const send = async (target: string, path: string, input: unknown[], thread = 'thread-kimi-history') => {
+      const response = await fetch(`${host.getCodexProxyEndpoint()}${path}`, {
+        method: 'POST',
+        headers: { 'thread-id': thread, 'content-type': 'application/json', authorization: 'Bearer fixture-key' },
+        body: JSON.stringify({ model: target, input }),
+      });
+      await response.text();
+      expect(response.status).toBe(200);
+    };
+    await send(other, '/responses', history);
+    await send(model, '/responses', history);
+    await send(model, '/responses/compact', history);
+    await send(model, '/responses', [call, result, user]);
+    await send(model, '/responses', history, 'thread-kimi-custom');
+    expect(received).toEqual([
+      { path: '/v1/responses', model: other, input: history },
+      { path: '/v1/responses', model, input: [call, result, standalone, user] },
+      { path: '/v1/responses/compact', model, input: [call, result, standalone, user] },
+      { path: '/v1/responses', model, input: [call, result, user] },
+      { path: '/independent/v1/responses', model, input: history },
+    ]);
+  } finally {
+    await host.disposeCodexProxy();
+    clearSessionProvider('session-kimi-history');
+    host.unregister('session-kimi-history');
+    host.unregister('session-kimi-custom');
+    clearSessionProvider('session-kimi-custom');
+    setCustomProviderKeyReader(() => null);
+    setCustomProviders([]);
+    host.clearCodexProxyAuthInjection();
+    host.setCodexProxyGatewayKeyReader(() => null);
+    setXdGatewayModels([]);
+    mockState.gatewayBaseUrl = '';
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
 });
 
 it('downgrades only tool images on XD text-only Responses routes', async () => {

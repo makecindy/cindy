@@ -51,6 +51,7 @@ const h = vi.hoisted(() => ({
   appStateListeners: new Set<(state: string) => void>(),
   screenReader: false,
   reduceMotion: true,
+  holdAnimationStart: false,
   screenReaderListeners: new Set<(enabled: boolean) => void>(),
   closeSettings: null as null | (() => void),
   row: null as any,
@@ -435,17 +436,24 @@ vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'bare' }, Ex
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
   return {
-    default: { View: ({ children }: any) => el('div', null, children) },
+    default: { View: ({ children, style }: any) => {
+      if (!h.holdAnimationStart) return el('div', null, children);
+      const layers = [style].flat();
+      return el('div', {
+        'data-origin': layers.findLast(layer => layer?.transformOrigin)?.transformOrigin,
+        'data-transform': JSON.stringify(layers.findLast(layer => layer?.transform)?.transform),
+      }, children);
+    } },
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedRef: () => useRef(null),
     useDerivedValue: (calculate: () => unknown) => ({ get value() { return calculate(); } }),
     useAnimatedStyle: (calculate: () => any) => new Proxy({}, { get: (_target, key) => calculate()[key] }),
     useAnimatedReaction: () => {}, measure: () => null,
     withSpring: (value: unknown) => value,
-    withTiming: (value: unknown) => value,
+    withTiming: (value: unknown) => h.holdAnimationStart ? 0 : value,
     withSequence: (...values: unknown[]) => values.at(-1),
     Easing: { out: (fn: any) => fn, in: (fn: any) => fn, cubic: (t: number) => t },
-    interpolate: (value: number) => value,
+    interpolate: (value: number, input: number[], output: number[]) => output[input.indexOf(value)] ?? value,
     Extrapolation: { CLAMP: 'clamp' },
     runOnUI: (fn: any) => fn, runOnJS: (fn: any) => fn,
   };
@@ -1328,6 +1336,54 @@ describe('group timeline', () => {
     } finally {
       h.window = originalWindow;
     }
+  });
+
+  it.each([
+    { direct: true, own: false, width: 390, height: 844, inset: 0, above: false },
+    { direct: true, own: true, width: 1194, height: 834, inset: 0, above: true },
+    { direct: false, own: false, width: 1194, height: 834, inset: 0, above: true },
+    { direct: false, own: true, width: 844, height: 390, inset: 47, above: false },
+  ])('opens the long-press menu from the facing bubble edge (direct=$direct, own=$own, width=$width)', async ({ direct, own, width, height, inset, above }) => {
+    const originalWindow = h.window;
+    onTestFinished(() => { h.window = originalWindow; h.holdAnimationStart = false; });
+    const geometry = { width, height, insets: { top: 24, bottom: 20, left: inset, right: inset },
+      regularWidth: width >= 600, regularHeight: height >= 600, barEdge: 'none' as const, regions: [], reservedRegionsSupported: false };
+    const pane = sessionPaneLayout(geometry).detail;
+    const id = '11111111-1111-4111-8111-111111111111';
+    h.window = { ...h.window, width, height };
+    h.insets = geometry.insets;
+    h.reduceMotion = false;
+    h.chat.server = true;
+    h.chat.state = { kind: 'ready', group: group({ serverBacked: true, openPlan: null, conversationKind: direct ? 'direct' : 'group',
+      messages: [message(id, 1, { authorKind: 'user', isSelf: own, content: 'Short message' })] }) };
+    await act(async () => root.render(
+      <GeometryContext.Provider value={geometry}>
+        <PaneViewportProvider value={{ ...pane, height }}>
+          <BotGroupChatScreen deviceId="" deviceName="" groupId="g1" />
+        </PaneViewportProvider>
+      </GeometryContext.Provider>,
+    ));
+    const y = above ? height - 100 : 100;
+    const left = own ? spacing.lg : 54;
+    const anchor = byId('botGroup.message.press.' + id)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(pane.x + left, y, pane.width - left - spacing.lg, 44);
+    h.holdAnimationStart = true;
+    await openTopicMenu(id);
+    const menu = byId('botGroup.thread.context.' + id)!;
+    const panel = menu.parentElement!;
+    const placement = panel.parentElement!.style;
+    expect(placement.paddingLeft).toBe(`${pane.x + left}px`);
+    expect(placement.paddingRight).toBe(`${width - pane.x - pane.width + spacing.lg}px`);
+    expect(!!byId('botGroup.messageMenu.quickReactions')).toBe(!direct);
+    const rows = menu.querySelectorAll('[data-testid*=".action."]').length;
+    const top = parseFloat(placement.paddingTop);
+    const facingEdge = above ? top + rows * 44 + (direct ? 0 : 56) : top;
+    const [{ translateY }, { scale }] = JSON.parse(panel.dataset.transform!);
+    expect(facingEdge + translateY).toBe(above ? y : y + 44);
+    expect(scale).toBeLessThan(1);
+    expect(panel.dataset.origin).toBe(`${own ? 'right' : 'left'} ${above ? 'bottom' : 'top'}`);
+    await click('botGroup.thread.context.' + id + '.action.quote');
+    expect(byId('botGroup.quote')?.textContent).toContain('Short message');
   });
 
   it('aligns a left-aligned long-press menu with the measured message anchor inside the chat pane', async () => {
@@ -3661,6 +3717,43 @@ describe('group settings', () => {
     expect(byId(option)?.getAttribute('data-state')).toBe('on');
     await click(option);
     expect(h.chat.act).toHaveBeenCalledTimes(1);
+  });
+
+  it('explains the guest task messaging restriction before granting tools from chat', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'chat', accessRevision: 1 };
+    h.chat.server = true;
+    const manage = vi.fn(async () => ({ effects: [] }));
+    h.management = { group: data, editable: false, ready: true, loading: false, reason: 'permission', act: manage, refresh: vi.fn() };
+    await openSettings(data);
+    await click('botGroup.settings.teammate.abu');
+    h.confirm.mockResolvedValueOnce(false);
+    await click('botGroup.settings.access.tools');
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining(restriction) }));
+    expect(manage).not.toHaveBeenCalled();
+    expect(i18n.t('groupChat.mask.access.toolsHint', { lng: 'en' })).toContain(restriction);
+  });
+
+  it('explains the guest task messaging restriction in the member list and tools editor', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, supportsOwnBotRemoval: true, revision: 5 });
+    data.members[0] = { ...data.members[0], actorId: 'human', actorKind: 'human', isSelf: true, isOwned: true, role: 'member' };
+    data.members[1] = { ...data.members[1], actorId: 'bot', actorKind: 'bot', isOwned: true, guestAccess: 'tools', accessRevision: 1 };
+    data.members[2] = { ...data.members[2], actorId: 'foreign', actorKind: 'bot', isOwned: false, guestAccess: 'tools' };
+    await openSettings(data);
+    const restriction = 'When other members ask, the buddy cannot send messages to other sessions';
+    await click('botGroup.settings.tab.members');
+    for (const id of ['abu', 'xiaoman']) {
+      const row = byId(`botGroup.settings.member.${id}`)!;
+      expect(row.textContent).toContain(restriction);
+      expect(row.getAttribute('aria-description')).toContain(restriction);
+    }
+    await click('botGroup.settings.tab.settings');
+    await click('botGroup.settings.teammate.abu');
+    expect(byId('botGroup.settings.access')?.textContent).toContain(restriction);
   });
 
   it.each([true, false])('withdraws own companions from their settings page (direct=%s)', async direct => {
@@ -6413,6 +6506,19 @@ describe('mobile group threads', () => {
     expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 400, animated: false });
   });
 
+  it('locates an earlier send in the main group from a blocked thread without sending anything', async () => {
+    h.chat.server = true;
+    h.chat.pendingAction = vi.fn(async () => {});
+    h.chat.pending = [{ item: { clientId: 'reply' }, createdAt: 20, state: 'queued',
+      chat: { after: 1, input: { text: 'Later', threadRootId: rootId, mentions: { all: false, botIds: [] } } } }];
+    h.chat.pendingBlocker = { clientId: 'first' };
+    await render(threadGroup(), 'ready', rootId, '');
+    expect(byId('botGroup.pending.reply')!.textContent).toContain('message.queue.waitingForPrevious');
+    await click('botGroup.pending.locate.reply');
+    expect(h.replace).toHaveBeenCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', messageId: 'local:first' } });
+    expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  });
+
   it('keeps failed second stages attached to their replies and retries only the selected stage', async () => {
     h.chat.server = true; h.chat.pendingAction = vi.fn(async () => {});
     h.chat.pending = [{ item: { clientId: 'both-failed', text: 'Already replied' }, chat: { messageId: 'reply', input: { threadRootId: rootId }, shareToMain: { state: 'failed' } } }];
@@ -7133,6 +7239,50 @@ it.each([20, 40])('interleaves concurrent work and keeps another requester read-
   expect((timelineAt > 30 ? later.compareDocumentPosition(work[1]!) : work[1]!.compareDocumentPosition(later)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(work[0]!.querySelector('[data-testid="botGroup.work.stop"]')).not.toBeNull();
   expect(work[1]!.querySelector('[data-testid="botGroup.work.stop"]')).toBeNull();
+});
+
+it('distinguishes a lost receipt from a refusal and locates the send that blocks later messages', async () => {
+  h.chat.server = true;
+  h.chat.pendingAction = vi.fn(async () => {});
+  const first = { item: { clientId: 'first' }, createdAt: 10, state: 'failed', enqueueStarted: true,
+    chat: { after: 1, input: { text: 'Earlier', mentions: { all: false, botIds: [] } } } };
+  const next = { ...first, item: { clientId: 'next' }, state: 'queued', enqueueStarted: false };
+  h.chat.pending = [first, next];
+  h.chat.pendingBlocker = { clientId: 'first' };
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  const status = () => byId('botGroup.pending.first')!.textContent;
+  expect(status()).toContain('message.queue.deliveryUnconfirmed');
+  expect(status()).not.toContain('message.queue.notSent');
+  expect(status()).not.toContain('message.queue.cancelSend');
+  expect(status()).toContain('message.queue.retry');
+  expect(byId('botGroup.pending.next')!.textContent).toContain('message.queue.waitingForPrevious');
+  await click('botGroup.pending.locate.next');
+  expect(h.scrollToItem).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ value: expect.objectContaining({ id: 'local:first' }) }) }));
+  expect(h.chat.pendingAction).not.toHaveBeenCalled();
+  await act(async () => byId('botGroup.pending.first')!.querySelector('button')!.click());
+  expect(h.chat.pendingAction).toHaveBeenCalledWith('first', 'retry');
+  h.chat.pending = [{ ...first, enqueueStarted: false }, next];
+  await render(data, 'ready', undefined, '');
+  expect(status()).toContain('message.queue.notSent');
+  expect(status()).toContain('message.queue.cancelSend');
+});
+
+it('links a waiting send to the original topic without rendering its private pending text', async () => {
+  h.chat.server = true;
+  h.retainListCells = true;
+  h.chat.pending = [{ item: { clientId: 'next' }, createdAt: 20, state: 'queued',
+    chat: { after: 1, input: { text: 'Later', mentions: { all: false, botIds: [] } } } }];
+  h.chat.pendingBlocker = { clientId: 'first', threadRootId: 'topic' };
+  const data = group({ serverBacked: true, messages: [] });
+  await render(data, 'ready', undefined, '');
+  expect(byId('botGroup.pending.first')).toBeNull();
+  await click('botGroup.pending.locate.next');
+  expect(h.push).toHaveBeenCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'topic', messageId: 'local:first' } });
+  h.chat.pendingBlocker = undefined;
+  await render(data, 'ready', undefined, '');
+  expect(byId('botGroup.pending.locate.next')).toBeNull();
+  expect(byId('botGroup.pending.next')!.textContent).toContain('message.queue.queued');
 });
 
 it('anchors receipt-backed work before the next pending send', async () => {
@@ -7885,6 +8035,264 @@ describe('main group timeline unread divider', () => {
     expect(loadForward).not.toHaveBeenCalled();
     expect(byId('botGroup.row.msg1200')).not.toBeNull();
 
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it('stays on latest after reconnecting when a verified caught-up group queued a send offline', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, online: false, canQueue: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    h.chat.online = true;
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg2200')).not.toBeNull();
+  });
+
+  it('stays on latest for the immediate historyRevision refresh after sending in a caught-up main group', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1200')).not.toBeNull();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(1201, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+    expect(byId('botGroup.row.msg1300')).not.toBeNull();
+  });
+
+  it('opens the unread window again when a sent message is followed by a long-background historyRevision rebuild', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    await act(async () => {
+      h.appState = 'background';
+      h.appStateListeners.forEach(listener => listener('background'));
+    });
+    await act(async () => {
+      h.appState = 'active';
+      h.appStateListeners.forEach(listener => listener('active'));
+    });
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it.each([
+    ['goes to the background', 'background'],
+    ['loses focus', 'blur'],
+    ['is covered by the session drawer', 'drawer'],
+    ['goes offline', 'offline'],
+  ] as const)('opens the unread window when a pending send resolves after the app %s', async (_, interruption) => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    let finish = () => {};
+    const actSpy = vi.fn(() => new Promise(resolve => { finish = () => resolve({ effects: [] }); }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    if (interruption === 'background') {
+      await act(async () => {
+        h.appState = 'background';
+        h.appStateListeners.forEach(listener => listener('background'));
+      });
+    } else if (interruption === 'offline') {
+      Object.assign(h.chat, { online: false, verified: false });
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else if (interruption === 'blur') {
+      h.focused = false;
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+    }
+    await act(async () => { finish(); });
+    if (interruption === 'background') {
+      await act(async () => {
+        h.appState = 'active';
+        h.appStateListeners.forEach(listener => listener('active'));
+      });
+    } else if (interruption === 'offline') {
+      Object.assign(h.chat, { online: true, verified: true });
+    } else if (interruption === 'blur') {
+      h.focused = true;
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+    }
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it.each([
+    ['session drawer covers the chat', 'drawer'],
+    ['session drawer covers the chat on the same render as the rebuild', 'drawer-same-render'],
+    ['group settings sheet covers the chat', 'settings'],
+  ] as const)('opens the unread window when the %s after sending', async (_, coverMode) => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    if (coverMode === 'drawer') {
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+      await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    } else if (coverMode === 'drawer-same-render') {
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+    } else {
+      await click('botGroup.settingsButton');
+      await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    }
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it('opens the unread window when the session drawer covers and uncovers the chat while a send is still pending', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    let finish = () => {};
+    const actSpy = vi.fn(() => new Promise(resolve => { finish = () => resolve({ effects: [] }); }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', true);
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '', 'g1', false);
+    await act(async () => { finish(); });
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it('opens the unread window when a foreground disconnect and reconnect rebuild the history after sending', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    Object.assign(h.chat, { online: false, verified: false });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    Object.assign(h.chat, { online: true, verified: true });
+    await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('1200');
+    expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();
+  });
+
+  it('opens the unread window when a historyRevision rebuild follows the reader scrolling away from the bottom after sending', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn().mockResolvedValue({ messages: rows(1201, 50), plans: [], next: '1250' });
+    const threadMeta = { shares: {}, readSeq: '1200' };
+    const actSpy = vi.fn(async () => ({ effects: [] }));
+    Object.assign(h.chat, { server: true, verified: true, act: actSpy, loadReadingPage: loadForward, threadMeta });
+    await render(group({ serverBacked: true, historyRevision: 'rev-1', messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    expect(loadForward).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.row.onFocus();
+      h.row.onChangeText('sent message');
+      h.row.onSelectionChange({ nativeEvent: { selection: { start: 12, end: 12 } } });
+    });
+    await click('botGroup.composer.send');
+    expect(actSpy).toHaveBeenCalledWith('send', expect.objectContaining({ text: 'sent message' }));
+
+    await act(async () => h.scroll.onScrollBeginDrag());
+    await act(async () => h.scroll.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 0 },
+        contentSize: { height: 2000 },
+        layoutMeasurement: { height: 500 },
+      },
+    }));
     await render(group({ serverBacked: true, historyRevision: 'rev-2', messages: rows(2101, 100), hasMoreBefore: true }), 'ready', undefined, '');
     expect(loadForward).toHaveBeenCalledWith('1200');
     expect(inReadingTimeline('botGroup.row.msg1201')).not.toBeNull();

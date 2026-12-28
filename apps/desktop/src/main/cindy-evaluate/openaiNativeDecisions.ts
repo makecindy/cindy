@@ -4,7 +4,7 @@ import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { getChatgptBridgeAuthForDispatch } from '../maker-host/anthropic-responses-bridge-host.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
-import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
+import { acquireSubscriptionAccount, readLegacySubscriptionBelowReserve } from '../subscription-accounts/runtime.js';
 import { MAX_BYTES, prepareState, responseJson, type EvaluationContext } from './decisionInput.js';
 import { OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_EXECUTION, OPENAI_DECISION_MODEL } from './decisionModelExecution.js';
 import { readDecisionQuestions } from './decisionQuestions.js';
@@ -46,7 +46,7 @@ export async function runOpenAiNativeDecisions(options: {
   questions: Record<string, unknown>;
   state: unknown;
   context: EvaluationContext;
-  remote?: { ownComputer: boolean };
+  remote?: { ownComputer: boolean; reservePercent?: number };
   onUsage?(usage: NativeDecisionUsage): void | Promise<void>;
 }): Promise<EvaluationFailure | { ok: true; answers: Record<string, unknown>; usage: NativeDecisionUsage | null }> {
   const { model, context } = options;
@@ -86,9 +86,18 @@ export async function runOpenAiNativeDecisions(options: {
       credentialStillCurrent = () => JSON.stringify(readApiKeyHeaders(model)) === JSON.stringify(headers);
     } else {
       lease = await acquireSubscriptionAccount(model.provider_id, OPENAI_DECISION_MODEL, [], false, {
-        resuming: false, ...(options.remote ? { remote: true, ownComputer: options.remote.ownComputer } : {}),
+        resuming: false,
+        ...(options.remote ? {
+          remote: true,
+          ownComputer: options.remote.ownComputer,
+          ...(options.remote.reservePercent ? { reservePercent: options.remote.reservePercent } : {}),
+        } : {}),
       });
       if (mode === 'subscription_pool' && !lease) return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 订阅池没有可用账号');
+      if (!lease && options.remote?.reservePercent
+        && await readLegacySubscriptionBelowReserve('openai', OPENAI_DECISION_MODEL, options.remote.reservePercent) === true) {
+        return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的剩余配额已达保留阈值');
+      }
       assertCurrent();
       lease?.assertDispatchable();
       lease?.running(true);
@@ -130,6 +139,9 @@ export async function runOpenAiNativeDecisions(options: {
   } catch (error) {
     if (submitted) return unknownOutcome();
     if (isMemberBudgetPaused(error)) return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的模型额度已达上限');
+    if (error instanceof Error && error.message.includes('[MODEL_SELECTION_UNAVAILABLE]') && error.message.includes('belowReserve')) {
+      return evaluationFailure('UPSTREAM_UNAVAILABLE', '该共享供应商的剩余配额已达保留阈值');
+    }
     if (error instanceof EvaluationError) return evaluationFailure(error.code, error.message);
     return evaluationFailure('CONNECTION_UNAVAILABLE', 'OpenAI 决策请求未发出，请检查连接或登录状态');
   } finally {

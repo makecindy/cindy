@@ -426,11 +426,12 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       };
       if (scan.cursor === null) scan.terminalError = page?.terminal?.status === 'error';
       for (const item of Array.isArray(page?.items) ? page.items : []) {
-        if ((item.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) continue;
+        const meta = item.agentMeta as { parentUuid?: unknown; autoResume?: unknown; delivery?: unknown } | null;
+        if (meta?.parentUuid) continue;
         if (item.role === 'assistant' && typeof item.id === 'string' && !scan.reply) {
           scan.reply = { id: item.id, text: textOf(item.content).slice(-MAX_REPORT_CHARS) };
         } else if (item.role === 'user') {
-          if ((item.agentMeta as { autoResume?: unknown } | null)?.autoResume === true) continue;
+          if (meta?.autoResume === true) continue;
           if (typeof item.clientId === 'string' && inputs.has(item.clientId)) {
             return {
               id: scan.reply?.id ?? null,
@@ -442,6 +443,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
                 : {}),
             };
           }
+          if (meta?.delivery === 'steer') continue;
           scan.newerInput = true;
           scan.reply = null;
         }

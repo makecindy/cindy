@@ -21,6 +21,8 @@ import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { useSlowDeviceIds } from '@/device-link/useSlowDeviceIds';
+import { withSlowConnectionStatus } from '@/session/deviceManagementSections';
 import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { clearMobileWolTimeout } from '@/device-link/wolStore';
@@ -101,14 +103,16 @@ function DeviceManagementContent() {
   const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { getDeviceConnections, getPresenceAvailability } = useDeviceLinkActions();
+  const { getDeviceConnections, getPresenceAvailability, isDeviceConnectionSlow } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const guardedPush = useGuardedPush();
-  const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
+  const listedIds = useMemo(() => manager.devices.map(device => device.deviceId), [manager.devices]);
+  const slowIds = useSlowDeviceIds(listedIds, isDeviceConnectionSlow);
+  const rows = withSlowConnectionStatus(toDeviceListItems(manager.devices, Date.now(), revoked), slowIds, t('deviceLink.slow.title'));
   const onlineIds = useStableValue(
     rows.filter(row => row.device.online).map(row => row.device.deviceId),
     (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
