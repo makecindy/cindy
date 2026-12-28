@@ -9,6 +9,7 @@ import {
 } from '../atlassianAccountsMigration.js';
 import type { GhostOauthVault } from '../ghostOauthAccounts.js';
 
+const unrecorded = () => ({ isHandled: () => false, markHandled: () => true });
 const available = <T>(value: T) => ({ status: 'available' as const, value });
 const missing = { status: 'missing' as const };
 const retryableFailure = { status: 'retryable-failure' as const };
@@ -35,6 +36,7 @@ function makeDeps(overrides?: Partial<AtlassianAccountsMigrationDeps>): Atlassia
     readLegacyRefreshToken: () => available('rt-legacy'),
     readLegacyConnection: () => available({ email: 'dev@example.com' }),
     vault: memoryVault(),
+    record: unrecorded(),
     ...overrides,
   };
 }

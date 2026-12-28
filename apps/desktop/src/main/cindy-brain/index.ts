@@ -1040,6 +1040,7 @@ import {
   readCustomProviderKey,
   readGhostSecretTail,
   removeGhostSecret,
+  legacyPluginAccountRecord,
   migrateGhostSecrets,
   removeGhostSecrets,
   listGhostAccountReferenceKeys,
@@ -10382,6 +10383,7 @@ export function registerGhostIpc(
       try {
         const legacyDir = path.join(app.getPath('userData'), 'safe-storage');
         const migration = migrateAtlassianAccountsWithResult({
+          record: legacyPluginAccountRecord(XD_ATLASSIAN_GHOST_ID),
           readLegacyRefreshToken: () =>
             readLegacyEncryptedSecret(path.join(legacyDir, LEGACY_JIRA_RT_FILE)),
           readLegacyConnection: () =>
@@ -10417,6 +10419,7 @@ export function registerGhostIpc(
       try {
         const legacyDir = path.join(app.getPath('userData'), 'safe-storage');
         const migration = migrateGithubAccountsWithResult({
+          record: legacyPluginAccountRecord(CINDY_GITHUB_GHOST_ID),
           readLegacyToken: () =>
             readLegacyEncryptedSecret(path.join(legacyDir, LEGACY_GITHUB_TOKEN_FILE)),
           readLegacyConnection: () =>
@@ -10451,6 +10454,9 @@ export function registerGhostIpc(
       try {
         const legacyDir = path.join(app.getPath('userData'), 'safe-storage');
         const migration = migrateGitlabAccountsWithResult({
+          record: legacyPluginAccountRecord(CINDY_GITLAB_GHOST_ID),
+          connectionListSaved: () =>
+            readGhostSecret(CINDY_GITLAB_GHOST_ID, `${CINDY_GITLAB_CONNECTION_KEY}-connections`) !== null,
           readLegacyToken: () =>
             readLegacyEncryptedSecret(path.join(legacyDir, LEGACY_GITLAB_TOKEN_FILE)),
           legacyTokenExists: () => {
