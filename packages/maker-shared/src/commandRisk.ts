@@ -47,6 +47,8 @@ interface ShellFrame {
   groupOut?: ShellCommand;
   braceOutputs: ShellCommand[];
   lastGroupOut?: ShellCommand;
+  subStart?: number;
+  cmdStart: number;
 }
 
 interface Heredoc {
@@ -64,6 +66,7 @@ interface ShellScript {
   grouped: boolean;
   complete: boolean;
   fallbackText: string;
+  fallbackSnippets: string[];
   uncertainEscape: boolean;
   uncertainExpansions: number[];
 }
@@ -231,11 +234,13 @@ function parseShellScript(text: string, literal = false): ShellScript {
     feeds?: ShellCommand,
     groupOut?: ShellCommand,
     incoming?: ShellCommand,
+    subStart?: number,
   ): ShellFrame => ({
     close, atCommandStart: true, canAssign: true, inDeclaration: false, afterFor: false, afterTime: false,
     caseDepth: 0, patternDepth: 0, condDepth: 0, arrayDepth: 0, arithDepth: 0,
     literal: false, doubleQuoted: false, word: null,
     command: incoming ?? shellCommand([], piped, feeds), lastWords: [], groupOut, braceOutputs: [],
+    subStart, cmdStart: commands.length,
   });
   const frames = [{ ...openFrame(null), literal, doubleQuoted: literal }];
   let frame = frames[0]!;
@@ -244,6 +249,8 @@ function parseShellScript(text: string, literal = false): ShellScript {
   let quotesClose = true;
   let uncertainEscape = false;
   const uncertainExpansions: number[] = [];
+  const fallbackSnippets: string[] = [];
+  let subDepth = 0;
   let index = 0;
 
   const wordEnds: number[] = [];
@@ -328,8 +335,9 @@ function parseShellScript(text: string, literal = false): ShellScript {
       uncertainExpansions.push(position);
     }
   };
-  const enter = (close: ')' | '`', piped = false, feeds?: ShellCommand, groupOut?: ShellCommand, incoming?: ShellCommand) => {
-    frame = openFrame(close, piped, feeds, groupOut, incoming);
+  const enter = (close: ')' | '`', piped = false, feeds?: ShellCommand, groupOut?: ShellCommand, incoming?: ShellCommand, subStart?: number) => {
+    if (subStart !== undefined) subDepth += 1;
+    frame = openFrame(close, piped, feeds, groupOut, incoming, subStart);
     frames.push(frame);
   };
   const enterArith = (arithStart: number, arithPlaceholder: string, feeds?: ShellCommand) => {
@@ -338,6 +346,17 @@ function parseShellScript(text: string, literal = false): ShellScript {
   };
   const leave = (discardArith = false) => {
     const closed = frames.pop()!;
+    if (closed.subStart !== undefined) {
+      subDepth -= 1;
+      if (subDepth === 0 && index > closed.subStart) {
+        for (let i = closed.cmdStart; i < commands.length; i += 1) {
+          if (hasUnresolvedExecutable(commands[i]!)) {
+            fallbackSnippets.push(text.slice(closed.subStart, index - 1));
+            break;
+          }
+        }
+      }
+    }
     if (!discardArith && closed.arithCommands) appendCommands(closed.arithCommands);
     frame = frames[frames.length - 1]!;
     if (!discardArith && !closed.literal) {
@@ -410,7 +429,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if ((char === '<' || char === '>') && text[index + 1] === '(') {
       frame.word = '$';
       index += 2;
-      enter(')', false, frame.command);
+      enter(')', false, frame.command, undefined, undefined, index);
       return;
     }
     if (char === '(') frame.condDepth += 1;
@@ -445,7 +464,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     if ((char === '<' || char === '>') && text[index + 1] === '(') {
       frame.word = '$';
       index += 2;
-      enter(')', false, frame.command);
+      enter(')', false, frame.command, undefined, undefined, index);
       return;
     }
     frame.word = /\s/.test(char) ? null : char;
@@ -541,7 +560,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
         index += substitutes ? 2 : 1;
         if (substitutes) {
           if (!matchAt(/echo[ \t]+[\w./-][\w./ -]*\)/y, text, index)) noteExpansion(index - 2);
-          enter(')', false, frame.command);
+          enter(')', false, frame.command, undefined, undefined, index);
         }
       }
     } else if (char === '`') {
@@ -552,7 +571,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
       } else {
         noteExpansion(index - 1);
         append('$');
-        enter('`', false, frame.command);
+        enter('`', false, frame.command, undefined, undefined, index);
       }
     } else if (char === '"' && !frame.literal) {
       append('');
@@ -641,7 +660,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
       } else if (text[index + 1] === '(') {
         append('$');
         index += 2;
-        enter(')', false, frame.command);
+        enter(')', false, frame.command, undefined, undefined, index);
       } else {
         readRedirection();
       }
@@ -706,7 +725,7 @@ function parseShellScript(text: string, literal = false): ShellScript {
     parts.push(text.slice(cursor));
     fallbackText = parts.join('');
   }
-  return { commands, heredocs, grouped, complete, fallbackText, uncertainEscape, uncertainExpansions };
+  return { commands, heredocs, grouped, complete, fallbackText, fallbackSnippets, uncertainEscape, uncertainExpansions };
 }
 
 function splitAtSeparators(text: string, splitLines: boolean): ShellCommand[] {
@@ -1051,7 +1070,8 @@ function hasHighRiskCommand(commands: readonly ShellCommand[], context: ScanCont
     const name = commandName(head);
     const fetchedHere = isFetchCommand(name, args);
     if (fetchedHere && savesFetchOutput(name, args, command.mayStoreOutput)) savedFetch = true;
-    const passesFetch = receivedFetch || fetchedHere || (savedFetch && command.pipesTo !== undefined && name !== 'echo' && name !== 'printf');
+    const passesFetch = (viaPipe && !discardsStdin(command)) || viaArg || fetchedHere
+      || (savedFetch && command.pipesTo !== undefined && name !== 'echo' && name !== 'printf');
     if (passesFetch) {
       if (command.pipesTo) pipedFetch.add(command.pipesTo);
       if (command.feeds) argFetch.add(command.feeds);
@@ -1247,20 +1267,113 @@ function printedPayloads({ words }: ShellCommand): string[] {
   return [];
 }
 
+function hasUnresolvedExecutable(command: ShellCommand): boolean {
+  const [head, ...args] = withoutPrefixes(command.words);
+  if (head === undefined) return false;
+  if (EXPANSION.test(head)) return true;
+  const name = commandName(head);
+  if (name === 'eval' || name === 'source' || name === '.' || WINDOWS_SHELL.test(name)) {
+    return args.some((word) => EXPANSION.test(word));
+  }
+  if (!POSIX_SHELL.test(name) || onlyChecksSyntax(command)) return false;
+  const scriptIndex = posixScriptIndex(args);
+  return scriptIndex >= 0 && EXPANSION.test(args[scriptIndex]!);
+}
+
+function discardsStdin(command: ShellCommand): boolean {
+  const stripped = withoutPrefixes(command.words);
+  const [head] = stripped;
+  if (head === undefined || EXPANSION.test(head)) return false;
+  if (command.words.slice(0, command.words.length - stripped.length).some((word) => commandName(word) === 'xargs')) return false;
+  return STDIN_IGNORING_COMMAND.test(commandName(head)) || ignoresStdin(command);
+}
+
+type FdReaderRule =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'stdin' }
+  | { kind: 'exact'; fd: number }
+  | { kind: 'dynamic' };
+
+function scriptIgnoresAllFds(text: string): boolean {
+  const script = parseShellScript(text);
+  if (!script.complete || script.uncertainEscape || script.uncertainExpansions.length || script.heredocs.length) return false;
+  return script.commands.every((command) => {
+    const [head] = withoutPrefixes(command.words);
+    return head !== undefined && !EXPANSION.test(head) && STDIN_IGNORING_COMMAND.test(commandName(head));
+  });
+}
+
+function classifyFdReader(command: ShellCommand): { rule: FdReaderRule; safeNonZero: boolean } {
+  const stripped = withoutPrefixes(command.words);
+  const [head, ...args] = stripped;
+  if (head === undefined) return { rule: { kind: 'none' }, safeNonZero: false };
+  const name = commandName(head);
+  const isShell = POSIX_SHELL.test(name) || name === 'source' || name === '.' || name === 'eval';
+  const syntaxOnly = onlyChecksSyntax(command);
+  const safeNonZero = syntaxOnly || (isShell && !command.mayStoreOutput);
+  const viaXargs = command.words.slice(0, command.words.length - stripped.length).some((word) => commandName(word) === 'xargs');
+  if (viaXargs && isShell) return { rule: { kind: 'stdin' }, safeNonZero };
+  if (name === 'eval') {
+    const body = args[0] === '--' ? args.slice(1) : args;
+    if (body.some((word) => EXPANSION.test(word))) return { rule: { kind: 'all' }, safeNonZero };
+    return { rule: scriptIgnoresAllFds(body.join(' ')) ? { kind: 'none' } : { kind: 'dynamic' }, safeNonZero };
+  }
+  if (name === 'source' || name === '.') {
+    const file = args[args[0] === '--' ? 1 : 0];
+    if (file === undefined) return { rule: { kind: 'none' }, safeNonZero };
+    if (EXPANSION.test(file)) return { rule: { kind: 'all' }, safeNonZero };
+    if (file === '-' || file === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+    const match = FD_PATH.exec(file);
+    return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+  }
+  if (!POSIX_SHELL.test(name) || syntaxOnly) return { rule: { kind: 'none' }, safeNonZero };
+  const scriptIndex = posixScriptIndex(args);
+  if (scriptIndex >= 0) {
+    const script = args[scriptIndex]!;
+    if (EXPANSION.test(script) || mayUseArguments(args, scriptIndex)) return { rule: { kind: 'all' }, safeNonZero };
+    return { rule: scriptIgnoresAllFds(script) ? { kind: 'none' } : { kind: 'dynamic' }, safeNonZero };
+  }
+  let readsStdin = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index]!;
+    if (word === '-' || word === '--') {
+      const next = args[index + 1];
+      if (next === undefined) return { rule: { kind: 'stdin' }, safeNonZero };
+      if (EXPANSION.test(next)) return { rule: { kind: 'all' }, safeNonZero };
+      if (readsStdin || next === '-' || next === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+      const match = FD_PATH.exec(next);
+      return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+    }
+    if (!/^[-+]/.test(word)) {
+      if (EXPANSION.test(word)) return { rule: { kind: 'all' }, safeNonZero };
+      if (readsStdin || word === '-' || word === '/dev/stdin') return { rule: { kind: 'stdin' }, safeNonZero };
+      const match = FD_PATH.exec(word);
+      return { rule: match ? { kind: 'exact', fd: Number.parseInt(match[1]!, 10) } : { kind: 'none' }, safeNonZero };
+    }
+    if (/^--(?:rcfile|init-file)$/.test(word)) {
+      index += 1;
+      continue;
+    }
+    if (/^-[A-Za-z]+$/.test(word) && word.includes('s')) readsStdin = true;
+    if (/^[-+][A-Za-z]*[oO]$/.test(word)) index += 1;
+  }
+  return { rule: { kind: 'stdin' }, safeNonZero };
+}
+
 function hasHighRiskFedOutput(commands: readonly ShellCommand[], depth: number): boolean {
   const executesPipe = new Set<ShellCommand>();
   const executesArg = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
     const { pipesTo, feeds } = command;
-    const viaPipe = runsFdAsCode(command, 0) || runsRemoteShell(command)
-      || (pipesTo !== undefined && executesPipe.has(pipesTo))
+    const outputExecutes = (pipesTo !== undefined && executesPipe.has(pipesTo))
       || (feeds !== undefined && executesArg.has(feeds));
+    const viaPipe = runsFdAsCode(command, 0) || runsRemoteShell(command)
+      || (outputExecutes && !discardsStdin(command));
     if (viaPipe) executesPipe.add(command);
-    if (consumesArgAsCode(command) || (pipesTo !== undefined && executesPipe.has(pipesTo)) || (feeds !== undefined && executesArg.has(feeds))) {
-      executesArg.add(command);
-    }
-    if ((pipesTo !== undefined && executesPipe.has(pipesTo)) || (feeds !== undefined && executesArg.has(feeds))) {
+    if (consumesArgAsCode(command) || outputExecutes) executesArg.add(command);
+    if (outputExecutes) {
       if (printedPayloads(command).some((payload) => isHighRiskScript(payload, { depth: depth + 1, outputShown: false }))) {
         return true;
       }
@@ -1302,18 +1415,41 @@ function runsHeredocInput({ commands, heredocs, complete }: ShellScript, outputS
   const startsShell = commands.some(runsShell) && !(outputShown && commands.every(onlyWritesFiles));
   const showsText = new Set<ShellCommand>();
   const reachesRemoteShell = new Set<ShellCommand>();
+  const stdinDiscarded = new Set<ShellCommand>();
   for (let i = commands.length - 1; i >= 0; i -= 1) {
     const command = commands[i]!;
     const { pipesTo, feeds } = command;
-    if (runsRemoteShell(command) || (pipesTo && reachesRemoteShell.has(pipesTo))) reachesRemoteShell.add(command);
-    const outputSafe = pipesTo ? showsText.has(pipesTo) : (outputShown && (!feeds || showsText.has(feeds)));
+    const discards = complete && discardsStdin(command) && !command.mayStoreOutput;
+    if (discards) stdinDiscarded.add(command);
+    if (runsRemoteShell(command) || (!discards && pipesTo && reachesRemoteShell.has(pipesTo))) reachesRemoteShell.add(command);
+    const outputSafe = pipesTo ? (showsText.has(pipesTo) || stdinDiscarded.has(pipesTo)) : (outputShown && (!feeds || showsText.has(feeds)));
     if (complete && (onlyChecksSyntax(command) || ignoresStdin(command))) showsText.add(command);
     else if (outputSafe && (!command.words.length ? !command.mayStoreOutput : (printsOnly(command) || submitsText(command)))) showsText.add(command);
   }
+  const fdCache = new Map<ShellCommand, { rule: FdReaderRule; safeNonZero: boolean; dynamic?: Map<number | null, boolean> }>();
+  const runsNonZeroFd = (reader: ShellCommand, fd: number | null): { runs: boolean; safeNonZero: boolean } => {
+    let entry = fdCache.get(reader);
+    if (!entry) {
+      entry = classifyFdReader(reader);
+      fdCache.set(reader, entry);
+    }
+    const { rule, safeNonZero } = entry;
+    if (rule.kind === 'none') return { runs: false, safeNonZero };
+    if (rule.kind === 'all') return { runs: true, safeNonZero };
+    if (rule.kind === 'stdin') return { runs: fd === null, safeNonZero };
+    if (rule.kind === 'exact') return { runs: fd === null || fd === rule.fd, safeNonZero };
+    entry.dynamic ??= new Map();
+    const cached = entry.dynamic.get(fd);
+    if (cached !== undefined) return { runs: cached, safeNonZero };
+    const runs = runsFdAsCode(reader, fd);
+    entry.dynamic.set(fd, runs);
+    return { runs, safeNonZero };
+  };
   return ({ reader, fd }) => {
     if (fd !== 0) {
-      if (runsFdAsCode(reader, fd)) return true;
-      if (complete && (onlyChecksSyntax(reader) || (runsShell(reader) && !reader.mayStoreOutput))) return false;
+      const { runs, safeNonZero } = runsNonZeroFd(reader, fd);
+      if (runs) return true;
+      if (complete && safeNonZero) return false;
       return startsShell && !showsText.has(reader);
     }
     return reachesRemoteShell.has(reader) || (startsShell && !showsText.has(reader));
@@ -1354,6 +1490,7 @@ function isHighRiskScript(text: string, { depth, outputShown }: ScanContext, lit
   if (hasLegacyRisk(text, script.uncertainExpansions)) return true;
   if (!literal && !complete && isHighRiskIgnoringQuotes(text, true, depth)) return true;
   if (depth === 0 && isHighRiskIgnoringQuotes(script.fallbackText, false, depth)) return true;
+  if (script.fallbackSnippets.some((snippet) => isHighRiskIgnoringQuotes(snippet, true, depth + 1))) return true;
   const runsAsInput = runsHeredocInput(script, showsOutput);
   return heredocs.some((heredoc) => isHighRiskHeredoc(heredoc, runsAsInput(heredoc), depth));
 }

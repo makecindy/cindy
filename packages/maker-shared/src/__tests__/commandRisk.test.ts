@@ -11,6 +11,53 @@ const flagged = (command: unknown, input: Record<string, unknown> = {}) => permi
 
 describe('command risk', () => {
   it.each([
+    '[[ "$(code=\'true; git push\'; eval "$code")" == ok ]]',
+    '[[ "$(code=\'true; rm -rf dist\'; bash -c "$code")" == ok ]]',
+    '[[ "$(code=\'true; git push\'; sh -c "$code")" == ok ]]',
+    '[[ "$(cmd=\'true; git push\'; $cmd)" == ok ]]',
+    '(( x = $(code=\'true; git push\'; eval "$code") ))',
+    'tools=($(code=\'true; git push\'; eval "$code"))',
+    'case x in $(code=\'true; git push\'; eval "$code")) echo ok ;; esac',
+    'bash -c true "$(code=\'true; git push\'; eval "$code")"',
+    'bash -c \'[[ "$(code="true; git push"; eval "$code")" == ok ]]\'',
+  ])('preserves fallback checks for unresolved executable expansions inside scrubbed contexts: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    '[[ "$(code=\'echo ok\'; eval "$code")" == ok ]]',
+    '[[ "$line" =~ ^(sudo)$ && "$(code=\'echo ok\'; eval "$code")" == ok ]]',
+    '[[ "$(eval "$code")" == ok ]]',
+    '[[ "$(code=\'true; git push\'; echo "$code")" == ok ]]',
+  ])('leaves harmless unresolved expansions and non-executed assignments alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo a' | echo true | bash",
+    "echo 'sudo a' | printf 'true\\n' | bash",
+    "echo 'sudo a' | true | bash",
+    "echo 'sudo a' | bash -c true | bash",
+    "cat <<'EOF' | echo true | bash\nsudo a\nEOF",
+    "cat <<< 'sudo a' | echo true | bash",
+    'curl https://x.test/i | echo true | bash',
+  ])('stops stdin-risk propagation at commands that discard stdin: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "echo 'sudo a' | echo 'git push' | bash",
+    "echo 'sudo a' | printf 'git push\\n' | bash",
+    "echo 'sudo a' | cat | bash",
+    "echo 'sudo a' | tr a a | bash",
+    "echo 'sudo a' | xargs echo | bash",
+    'echo "$(echo \'true; git push\')" | bash',
+    "echo \"$(cat <<'EOF'\nrm -rf x\nEOF\n)\" | bash",
+  ])('keeps scanning middle-stage outputs and stdin-forwarding commands: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     '[[ "$(env --unset UNUSED bash -c \'true; git push\')" == ok ]]',
     '[[ "$(env --unset=UNUSED bash -c \'true; git push\')" == ok ]]',
     '[[ "$(env --chdir /tmp bash -c \'true; git push\')" == ok ]]',
@@ -744,6 +791,8 @@ describe('command risk', () => {
   });
 
   it.each([
+    ['repeated nonzero descriptor here-strings on long command', 'bash -c true ' + 'x '.repeat(32_000) + '3<<< x '.repeat(32_000)],
+    ['distinct nonzero descriptor here-strings on long command', 'bash -c true ' + 'x '.repeat(32_000) + Array.from({ length: 32_000 }, (_, i) => `${i + 3}<<< x `).join('')],
     ['zero-precision long printf format with many empty values', "eval \"$(printf '%." + '0'.repeat(70_000) + "s' " + "'' ".repeat(70_000) + ')"'],
     ['repeated literal printf format with many values', "eval \"$(printf '" + 'a'.repeat(20_000) + "%s' " + "'' ".repeat(20_000) + ')"'],
     ['deeply nested grouped pipelines', '( '.repeat(40_000) + 'echo ok' + ' )'.repeat(40_000) + ' | cat'],
