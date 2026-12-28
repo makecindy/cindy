@@ -29733,6 +29733,7 @@
   "crashDiagnosis": {
     "title": "Cindy terakhir keluar secara tak terduga",
     "description": "Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim. Keluar paksa atau listrik mati juga bisa menyebabkan keluar tak terduga.",
+    "windowsHangHint": "Jika Peraga Peristiwa Windows mencatat AppHang untuk Cindy pada saat aplikasi keluar, berarti aplikasi saat itu tidak merespons.",
     "windowProcessKilled": {
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."

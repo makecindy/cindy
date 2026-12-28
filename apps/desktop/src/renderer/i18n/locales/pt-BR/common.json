@@ -30192,6 +30192,7 @@
   "crashDiagnosis": {
     "title": "O Cindy encerrou inesperadamente",
     "description": "Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar. Um encerramento forçado ou uma queda de energia também pode ser a causa.",
+    "windowsHangHint": "Se o Visualizador de Eventos do Windows mostrar um evento AppHang do Cindy no horário do encerramento, o aplicativo havia parado de responder.",
     "windowProcessKilled": {
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
