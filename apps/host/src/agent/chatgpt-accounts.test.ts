@@ -45,6 +45,8 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../../../desktop/src/main/usage/accountUsageStorage.ts';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.ts';
 import { SUBSCRIPTION_ACCOUNTS_CHANGED } from '../../../desktop/src/shared/subscriptionAccounts.ts';
+import { invalidateHostCodexLogin } from './codex-invalidation.js';
+import { currentCodexCredentialGeneration } from '../../../desktop/src/main/maker-host/codexCredentialRead.js';
 
 const OWNER = 'owner-host-chatgpt-accounts';
 const MODEL = 'gpt-5.4';
@@ -1233,6 +1235,58 @@ for (const [name, prepare] of Object.entries(LOGIN_PLACES)) {
 
     assert.deepEqual(f.savedLogins(), before);
     assert.equal(isNativeProviderAuthBound('openai'), false);
+  });
+}
+
+for (const place of ['the main account Cindy keeps', 'the main account kept in the Codex app'] as const) {
+  test(`${place} keeps asking for a sign-in until a new one finishes and OpenAI accepts it, whatever happens to the other sign-ins`, unix, async t => {
+    const f = await fixture(t);
+    const accountId = await LOGIN_PLACES[place](f);
+    const codexHome = path.join(f.profile, 'codex-home');
+    const mainLogin = () => f.graph.maker.getAgentAuthState('codex', { providerId: 'openai', credentialMode: 'oauth-bearer' });
+    const asksFor = async () => { const state = await mainLogin(); return state.recoveryRequiredReason ?? state.errorReason ?? null; };
+    const usage = (answer: Promise<string> = Promise.resolve('accepted')) => f.graph.verifyCodexRecoveryWithAccountRpc(() => answer);
+    const signIn = (id: string) => f.config.subscriptionAccounts.change({ action: 'login', providerId: 'openai', accountId: id, loginKey: 'one' });
+    const cancelled = async (id: string) => {
+      f.waitForLogin();
+      const refused = assert.rejects(signIn(id), { message: 'login_cancelled' });
+      await f.loginStarted();
+      await usage();
+      await f.config.subscriptionAccounts.change({ action: 'cancel', providerId: 'openai', loginKey: 'one' });
+      await refused;
+      f.personSignsIn();
+    };
+    assert.equal(await asksFor(), null);
+    assert.equal(await invalidateHostCodexLogin({ codexHome, systemAuthPath: path.join(f.home, '.codex', 'auth.json'), reason: 'token_revoked',
+      isCodexAccountProvider: () => false, credentialGeneration: JSON.stringify(currentCodexCredentialGeneration(path.join(codexHome, 'auth.json'))) }), 'invalidated');
+    const before = f.savedLogins();
+
+    f.nextLogin({}, 2);
+    await cancelled(accountId);
+    assert.deepEqual([await asksFor(), f.savedLogins()], ['token_revoked', before]);
+    f.nextLogin({}, 2, SECOND);
+    await signIn(SECOND);
+    await usage();
+    assert.equal(await asksFor(), 'token_revoked');
+
+    f.nextLogin({}, 2);
+    await signIn(accountId);
+    assert.deepEqual([(await mainLogin()).authenticated, await asksFor()], [true, 'token_revoked']);
+    const { promise: slow, resolve: answer } = Promise.withResolvers<string>();
+    const stale = usage(slow);
+    const renewed = f.nextLogin({}, 3);
+    await signIn(accountId);
+    answer('accepted');
+    await stale;
+    assert.equal(await asksFor(), 'token_revoked', 'an answer for the previous login says nothing about the new one');
+    await usage();
+    assert.equal(await asksFor(), null);
+
+    await cancelled(accountId);
+    await cancelled(SECOND);
+    assert.equal(await asksFor(), null);
+    await f.runTask('main-task', 'openai');
+    assert.equal(f.calls('launch').at(-1)!.token, renewed);
   });
 }
 
