@@ -88,6 +88,12 @@ export function isInside(child: string, parent: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
+function samePhysicalPath(left: string, right: string): boolean {
+  const resolvedLeft = realPathOrAncestor(left);
+  const resolvedRight = realPathOrAncestor(right);
+  return isInside(resolvedLeft, resolvedRight) && isInside(resolvedRight, resolvedLeft);
+}
+
 function stripAliasPrefix(input: string, from: string): string | null {
   const normalizedInput = input.replace(/\\/g, '/');
   const normalizedFrom = from.replace(/\\/g, '/').replace(/\/+$/, '');
@@ -1878,10 +1884,12 @@ export class ExecutorWorkspace {
     if (local !== null) {
       return path.resolve(this.mapAlias(baseDir), local);
     }
-    if (expanded !== trimmed) {
+    if (path.isAbsolute(expanded) && !this.isInsideVirtualRoot(normalized)) {
       const projected = this.toAgentPath(normalized);
-      const canonical = this.localPathFromAgent(projected);
-      if (canonical !== null) return path.resolve(this.mapAlias(baseDir), canonical);
+      const canonical = projected === normalized ? null : this.localPathFromAgent(projected);
+      if (canonical !== null && samePhysicalPath(expanded, canonical)) {
+        return path.resolve(this.mapAlias(baseDir), canonical);
+      }
     }
     if (/%[0-9A-Fa-f]{2}/.test(expanded)) {
       const decodedRaw = decodePercentSequences(expanded);

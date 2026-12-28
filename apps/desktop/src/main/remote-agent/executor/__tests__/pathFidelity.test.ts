@@ -77,6 +77,62 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it('normalizes literal absolute home aliases before tracking reads', async () => {
+    const home = path.join(root, 'actual-home');
+    const homeLink = path.join(root, 'home-link');
+    const workingDir = path.join(home, 'project');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.symlinkSync(home, homeLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const shared = path.join(home, 'shared.txt');
+    fs.writeFileSync(shared, 'before');
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    const { workspace, executor } = setup(workingDir);
+    const shortHome = `${VIRTUAL_ROOT}/home`;
+    workspace.addAliases([{ from: shortHome, to: home }, { from: shortHome, to: homeLink }]);
+    try {
+      const read = await executor.callTool('Read', { file_path: path.join(homeLink, 'shared.txt') });
+      expect(read.isError).toBeFalsy();
+      const edit = await executor.callTool('Edit', {
+        file_path: `${shortHome}/shared.txt`,
+        old_string: 'before',
+        new_string: 'after',
+      });
+      expect(edit.isError).toBeFalsy();
+      expect(fs.readFileSync(shared, 'utf8')).toBe('after');
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
+  it('does not retarget project paths through personal skill overlays', async () => {
+    const home = path.join(root, 'home');
+    const workingDir = path.join(home, 'project');
+    const personalSkill = path.join(home, '.claude', 'skills', 'foo');
+    fs.mkdirSync(workingDir, { recursive: true });
+    fs.mkdirSync(personalSkill, { recursive: true });
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const { workspace, executor } = setup(workingDir);
+    workspace.addAliases([
+      { from: `${VIRTUAL_ROOT}/home`, to: home },
+      { from: `${SHADOW}/.claude/skills/foo`, to: personalSkill },
+    ]);
+    try {
+      const projectTarget = path.join(workingDir, '.claude', 'skills', 'foo', 'new.txt');
+      expect(workspace.resolve('~/project/.claude/skills/foo/new.txt')).toBe(projectTarget);
+      const write = await executor.callTool('Write', {
+        file_path: '~/project/.claude/skills/foo/new.txt',
+        content: 'project skill file',
+      });
+      expect(write.isError).toBeFalsy();
+      expect(fs.readFileSync(projectTarget, 'utf8')).toBe('project skill file');
+      expect(fs.existsSync(path.join(personalSkill, 'new.txt'))).toBe(false);
+    } finally {
+      homeSpy.mockRestore();
+      await executor.close();
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('rejects unmapped Windows absolute paths without writing into the project', async () => {
     const { workingDir, executor } = setup();
     const mappedWorkspace = new ExecutorWorkspace({
