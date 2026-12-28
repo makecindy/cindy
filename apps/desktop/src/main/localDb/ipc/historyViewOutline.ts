@@ -14,6 +14,14 @@ export function historyOutlineContent(): SQL<string> {
     THEN json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}))
     ELSE json_object('ghost_id', json_extract(${body}, ${`${path}.ghost_id`}),
       'namespace', json_extract(${body}, ${`${path}.namespace`})) END`;
+  const receipt = sql`CASE WHEN json_type(${body}, '$') = 'array' THEN json_extract(${body}, '$[0].text') ELSE json_extract(${body}, '$') END`;
+  const delivered = sql`(${contains('worker_id')} OR ${contains('wake_kind')} OR ${contains('results')})
+    AND CASE WHEN json_valid(${receipt}) THEN json_extract(${receipt}, '$.ok') IS 1
+      AND json_extract(${receipt}, '$.reply_access_prompt') IS NOT 1
+      AND NOT EXISTS (SELECT 1 FROM json_each(${receipt}, '$.results') WHERE CASE WHEN type = 'object'
+        THEN json_extract(value, '$.ok') IS 0 OR (json_type(value, '$.status') = 'text' AND json_extract(value, '$.status') <> 'created')
+        ELSE 0 END)
+      ELSE 0 END`;
   return sql<string>`CASE
     WHEN ${messages.role} NOT IN ('thinking', 'tool_use', 'tool_result', 'assistant') THEN ${body}
     WHEN NOT json_valid(${body}) THEN CASE
@@ -76,7 +84,7 @@ export function historyOutlineContent(): SQL<string> {
             OR lower(json_extract(json_extract(${body}, '$'), '$.status')) IN ('error', 'failed', 'failure')
           ELSE 0 END THEN 1
         ELSE 0 END
-        THEN '<tool_use_error>' ELSE '' END)
+        THEN '<tool_use_error>' WHEN ${delivered} THEN '{"ok":true}' ELSE '' END)
     WHEN ${messages.role} = 'assistant'
       AND length(CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.parentUuid') END) > 0 THEN json_quote('')
     ELSE ${body} END`;

@@ -3,6 +3,7 @@ import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from '../historyViewOutline';
 import { historyViewLeaves, projectHistoryView, historyWorkSummaries, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
+import { dispatchNeedsAttention } from '@cindy/maker-shared/task-dispatch-outcome';
 import { withToolProcessMedia } from '@cindy/maker-shared/tool-process-media';
 
 function outline(role: string, content: unknown, agentMeta: unknown = null, raw = false) {
@@ -54,6 +55,21 @@ describe('SQLite history outline', () => {
       source(3, 'tool_result', outline('tool_result', 'timed out')), { ...source(4, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }], false, true)
       .flatMap(item => item.type === 'messages' ? item.messages.map(message => message.id) : []);
     expect(ordinary).not.toContain('3');
+  });
+  it.each([
+    ['an interrupted worker', { ok: true, worker_id: 'w', stop_outcome: 'stopped' }, true],
+    ['a batch that was created', { ok: true, results: [{ status: 'created' }, { status: 'created' }] }, true],
+    ['a batch with a failed part', { ok: true, results: [{ status: 'created' }, { status: 'failed' }] }, false],
+    ['a batch with a refused part', { ok: true, results: [{ ok: false }] }, false],
+    ['a send that still needs access', { ok: true, worker_id: 'w', reply_access_prompt: true }, false],
+    ['a refusal', { ok: false, worker_id: 'w' }, false],
+    ['plain result values', { ok: true, results: ['one', 2, null] }, true],
+  ])('says whether %s was delivered, without its details', (_name, result, delivered) => {
+    const text = JSON.stringify(result);
+    for (const content of [outline('tool_result', text, null, true), outline('tool_result', text), outline('tool_result', [{ type: 'text', text }])]) {
+      expect(dispatchNeedsAttention(content)).toBe(!delivered);
+      expect(String(content).length).toBeLessThan(20);
+    }
   });
   it.each(['mcp:cindy:ghost_call', 'mcp__cindy_ghosts__ghost_call', 'cindy_mcp_call_tool'])(
     'keeps only the plugin target of %s, preserving missing versus null namespace', (toolName) => {

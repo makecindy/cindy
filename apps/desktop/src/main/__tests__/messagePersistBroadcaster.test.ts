@@ -4593,7 +4593,7 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
   });
 
   it('触发消息已不在时静默标记不广播也不报错', async () => {
-    vi.mocked(patchMessageAgentMetaWithResult).mockResolvedValueOnce(false);
+    vi.mocked(patchMessageAgentMetaWithResult).mockResolvedValueOnce(null);
     await expect(markTurnTriggersSilenced(SESSION, ['gone'])).resolves.toBeUndefined();
     expect(broadcastMessageAgentMetaUpdate).not.toHaveBeenCalled();
   });
