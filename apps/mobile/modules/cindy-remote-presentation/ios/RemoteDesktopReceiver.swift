@@ -478,10 +478,13 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
               if let bytes = delta(sample.bytes, previous.bytes) { data["bytesPerSecond"] = bytes / elapsed }
               if elapsed <= 5 && sample.unambiguous && previous.unambiguous {
                 if let frames = delta(sample.frames, previous.frames) { data["decodedFps"] = frames / elapsed }
-                let lossElapsed = (sample.time - previous.lossBaseTime) / 1_000_000
-                if lossElapsed > 0 && lossElapsed <= 5,
-                   let received = delta(sample.received, previous.lossBaseReceived),
-                   let lost = delta(sample.lost, previous.lossBaseLost),
+                let carriedElapsed = (sample.time - previous.lossBaseTime) / 1_000_000
+                let useCarried = carriedElapsed > 0 && carriedElapsed <= 5
+                let baseReceived = useCarried ? previous.lossBaseReceived : previous.received
+                let baseLost = useCarried ? previous.lossBaseLost : previous.lost
+                let baseTime = useCarried ? previous.lossBaseTime : previous.time
+                if let received = delta(sample.received, baseReceived),
+                   let lost = delta(sample.lost, baseLost),
                    received + lost > 0 {
                   let total = received + lost
                   if lost == 0 {
@@ -490,9 +493,9 @@ final class RemoteDesktopReceiver: NSObject, RTCPeerConnectionDelegate, RTCDataC
                     data["packetLossPercent"] = lost * 100 / total
                   } else {
                     var carried = sample
-                    carried.lossBaseReceived = previous.lossBaseReceived
-                    carried.lossBaseLost = previous.lossBaseLost
-                    carried.lossBaseTime = previous.lossBaseTime
+                    carried.lossBaseReceived = baseReceived
+                    carried.lossBaseLost = baseLost
+                    carried.lossBaseTime = baseTime
                     self.statsSample = carried
                   }
                 }

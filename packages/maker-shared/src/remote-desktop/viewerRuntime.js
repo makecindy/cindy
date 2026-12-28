@@ -108,15 +108,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           if (elapsed <= 5000 && sample.unambiguous && previous.unambiguous) {
             const frames = delta("frames");
             if (frames !== null) decodedFps = frames * 1000 / elapsed;
-            const base = previous.lossBase ?? {
+            const fallbackBase = {
               received: previous.received,
               lost: previous.lost,
               time: previous.time,
             };
-            const lossElapsed = sample.time - base.time;
+            const carriedBase = previous.lossBase;
+            const carriedElapsed = carriedBase ? sample.time - carriedBase.time : 0;
+            const base =
+              carriedBase && carriedElapsed > 0 && carriedElapsed <= 5000
+                ? carriedBase
+                : fallbackBase;
             if (
-              lossElapsed > 0 &&
-              lossElapsed <= 5000 &&
               sample.received !== null &&
               sample.lost !== null &&
               base.received !== null &&
