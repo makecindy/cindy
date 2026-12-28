@@ -91,7 +91,12 @@ interface CapturedOptions {
   hooks?: { PreToolUse?: Array<{ hooks: CapturedHook[] }> };
 }
 
-async function preToolUseDenial(options: CapturedOptions, toolName: string, toolInput: unknown): Promise<string | null> {
+async function preToolUseDenial(
+  options: CapturedOptions,
+  toolName: string,
+  toolInput: unknown,
+  agentType?: string,
+): Promise<string | null> {
   const input = {
     hook_event_name: 'PreToolUse',
     session_id: 'sdk-session',
@@ -99,6 +104,7 @@ async function preToolUseDenial(options: CapturedOptions, toolName: string, tool
     cwd: '',
     tool_name: toolName,
     tool_input: toolInput,
+    ...(agentType ? { agent_id: 'subagent-1', agent_type: agentType } : {}),
   };
   for (const matcher of options.hooks?.PreToolUse ?? []) {
     for (const hook of matcher.hooks) {
@@ -363,5 +369,29 @@ describe('Claude Code device-hosted guest sessions', () => {
       expect((await startHostedSession(guest)).options.env?.MCP_TIMEOUT).toBe(String(DEVICE_HOSTED_MCP_TIMEOUT_MS));
     }
     expect((await startHostedSession(false, { local: true })).options.env?.MCP_TIMEOUT).toBeUndefined();
+  });
+
+  it('applies subagent tool limits written as YAML lists and explains the ones it cannot read', async () => {
+    const { options, sessionRoot } = await startHostedSession(false);
+    const agents = path.join(sessionRoot, 'fs', 'workspace', '.claude', 'agents');
+    await fs.mkdir(agents, { recursive: true });
+    const define = (name: string, ...fields: string[]) => fs.writeFile(
+      path.join(agents, `${name}.md`),
+      ['---', `name: ${name}`, 'description: Fixture', ...fields, '---', 'Body'].join('\n'),
+    );
+    await define('deny-list', 'disallowedTools:', '  - Write', '  - Bash');
+    await define('allow-list', 'tools:', '  - Read', '  - mcp__cindy_exec__Edit');
+    await define('unreadable', 'disallowedTools: Write;Bash');
+    await define('unlimited');
+    const denial = (agent: string, tool: string) => preToolUseDenial(options, `mcp__cindy_exec__${tool}`, { command: 'ls' }, agent);
+
+    expect(await denial('deny-list', 'Write')).toBe('The deny-list agent cannot use Write.');
+    expect(await denial('deny-list', 'Bash')).toBe('The deny-list agent cannot use Bash.');
+    expect(await denial('deny-list', 'Read')).toBeNull();
+    expect(await denial('allow-list', 'Write')).toBe('The allow-list agent cannot use Write.');
+    expect(await denial('allow-list', 'Edit')).toBeNull();
+    expect(await denial('unreadable', 'Read')).toMatch(/cannot use Read.*disallowedTools.*could not be read.*YAML list/);
+    expect(await denial('unlimited', 'Write')).toBeNull();
+    expect(await preToolUseDenial(options, 'mcp__cindy_exec__Write', {})).toBeNull();
   });
 });

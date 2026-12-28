@@ -57,7 +57,15 @@ export function createHostCompanionImportPorts(sources: HostCompanionImportSourc
   };
   const bots = () => viaChat(assertCurrent => {
     const bot = sources.importedImBot(assertCurrent);
-    return { ...bot, find: (...args: Parameters<typeof bot.find>) => viaChat(() => bot.find(...args)) };
+    const find: ImportedImBotPorts['find'] = (...args) => viaChat(() => bot.find(...args));
+    const whileOpen = async <T>({ channel }: Parameters<ImportedImBotPorts['add']>[0], run: () => Promise<T>) => {
+      try { return await run(); } catch (error) { find(channel, ''); throw error; }
+    };
+    return {
+      find,
+      assertAddable: input => whileOpen(input, () => bot.assertAddable(input)),
+      add: (input, options) => whileOpen(input, () => bot.add(input, options)),
+    } satisfies ImportedImBotPorts;
   });
   return {
     readCronDatabase: input => readOpenClawCronDatabase(input, hostRuntimeLayout().openclawCronWorker),

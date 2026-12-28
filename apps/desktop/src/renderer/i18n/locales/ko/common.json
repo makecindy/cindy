@@ -10541,6 +10541,8 @@
         "manageAction": "관리",
         "manageAria": "{{name}} 관리",
         "oauthAuthorizationExpired": "인증 만료 · 다시 연결 필요",
+        "oauthReconnectSuggested": "계정을 다시 연결해야 할 수 있습니다",
+        "oauthReconnectSuggestedInSource": "계정을 다시 연결해야 할 수 있습니다. ‘{{name}}’에서 진행하세요",
         "installAria": "{{name}} 설치"
       },
       "market": {
@@ -14773,6 +14775,12 @@
       "terminateConfirmDescription": "이 Agent 프로세스를 강제 종료합니다. 이 프로세스를 사용하는 모든 작업이 중단되며, 영향을 받은 작업에서 메시지를 보내면 필요할 때 Agent를 다시 시작할 수 있습니다.",
       "terminated": "{{name}} 프로세스를 종료했습니다",
       "terminateFailed": "프로세스를 종료하지 못했습니다. 이미 종료되었을 수 있습니다. 목록은 다음 샘플링 때 자동으로 업데이트됩니다.",
+      "running": "실행 중",
+      "idle": "유휴",
+      "shared": "공유 서비스",
+      "openSession": "작업 열기",
+      "unavailable": "작업을 열 수 없습니다",
+      "trend": "최근 5분 최고치",
       "sessionDetail": "작업: {{title}}"
     }
   },
@@ -16164,7 +16172,7 @@
           "member": "구성원",
           "guest": "게스트",
           "companionOf": "{{name}}의 동반자",
-          "toolsHint": "멤버는 동반자의 기존 도구와 개인 정보를 사용할 수 있으며 결과는 모두에게 공개됩니다. 기존 승인 규칙은 유지됩니다. 권한 취소 시 진행 중인 요청은 중단되지만 완료된 작업은 되돌릴 수 없습니다.",
+          "toolsHint": "멤버는 동반자의 기존 도구와 개인 정보를 사용할 수 있으며 결과는 모두에게 공개됩니다. 기존 승인 규칙은 유지됩니다. 권한 취소 시 진행 중인 요청은 중단되지만 완료된 작업은 되돌릴 수 없습니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
           "ownerOnly": "동반자 소유자만 이 권한을 변경할 수 있습니다.",
           "authorizeTitle": "이 그룹에서 {{name}}의 도구와 정보를 사용하도록 허용할까요?",
           "makeAdmin": "관리자로 지정",
@@ -16275,12 +16283,12 @@
           "accessChatTitle": "그룹 대화만",
           "accessChatHint": "그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
           "accessToolsTitle": "도구와 정보도 사용",
-          "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
           "ownedMemberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
-          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
           "memberAccessNoneHint": "이 그룹에서는 소유자만 응답을 요청할 수 있어요.",
           "memberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 소유자의 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
-          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요.",
+          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
           "accessMenu": "이 그룹 권한",
           "botControls": {
@@ -16342,23 +16350,23 @@
               "chatTitle": "대화만 허용",
               "chatHint": "도구나 파일 접근 없이 동반자 성격·규칙·그룹 지침만으로 답변합니다.",
               "readOnlyTitle": "연결된 프로젝트 읽기 전용",
-              "readOnlyHint": "연결된 프로젝트 파일과 문서를 읽기 전용으로 검색합니다. 쓰기·수정 명령 및 개인 도구는 차단됩니다.",
+              "readOnlyHint": "연결된 프로젝트 파일과 문서를 읽기 전용으로 검색합니다. 쓰기·수정 명령 및 개인 도구는 차단됩니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
               "readOnlyNoProjectHint": "사용 가능한 연결 프로젝트가 없습니다. 위에서 프로젝트를 선택하거나 동반자에 연결하세요.",
               "autoTitle": "자동 승인 한도",
-              "autoHint": "자동 승인 범위 내에서 {{name}}의 도구를 사용할 수 있습니다.",
+              "autoHint": "자동 승인 범위 내에서 {{name}}의 도구를 사용할 수 있습니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
               "sameAsOwnerTitle": "나와 동일한 권한",
-              "sameAsOwnerHint": "허용된 그룹 멤버의 요청을 {{name}} 자체 권한으로 실행합니다.",
+              "sameAsOwnerHint": "허용된 그룹 멤버의 요청을 {{name}} 자체 권한으로 실행합니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요.",
               "sameAsOwnerWarning": "주의: 허용된 그룹 멤버가 {{name}}을 통해 이 컴퓨터에서 파일을 읽고 쓰거나 명령을 실행할 수 있습니다."
             },
             "permissionConfirm": {
               "confirm": "확인",
               "auto": {
                 "title": "그룹 멤버에게 {{name}} 도구 사용을 허용할까요?",
-                "description": "그룹 멤버가 자동 승인 한도 내에서 {{name}}의 도구를 사용할 수 있으며 결과는 그룹에 공개됩니다."
+                "description": "그룹 멤버가 자동 승인 한도 내에서 {{name}}의 도구를 사용할 수 있으며 결과는 그룹에 공개됩니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요."
               },
               "same-as-owner": {
                 "title": "그룹 멤버에게 나와 같은 권한을 줄까요?",
-                "description": "허용된 멤버의 요청이 {{name}}의 전체 권한으로 이 컴퓨터에서 실행됩니다."
+                "description": "허용된 멤버의 요청이 {{name}}의 전체 권한으로 이 컴퓨터에서 실행됩니다. 도구 사용을 허용해도 다른 멤버의 요청으로는 다른 작업에 메시지를 보낼 수 없어요."
               }
             },
             "idleLimit": {
@@ -19508,7 +19516,6 @@
       "steerNotSent": "전송되지 않았습니다. 지금은 끼어들기를 사용할 수 없습니다. 초안은 유지됩니다.",
       "credentialSwitchApplied": "모델 제공자 전환이 적용되었습니다.",
       "credentialSwitchFailed": "모델 제공자 전환에 실패했습니다. 모델을 다시 선택해 주세요.",
-      "sharedAntigravityMemoryHint": "공유된 Antigravity는 이 컴퓨터의 프로젝트 메모리에 자동으로 접근하지 않습니다. 사용하려면 Cindy 메모리를 지원하는 로컬 모델로 전환하세요.",
       "credentialSwitchKeptSettings": "전환이 완료되지 않았습니다. 작업에는 이전 설정이 계속 적용됩니다.",
       "modelSwitchContextGuard": {
         "warnToast": "이 대화는 이미 {{used}}를 사용 중입니다. 바꾸면 새 모델 용량({{total}})의 약 {{pct}}%가 됩니다",
@@ -23592,6 +23599,17 @@
     "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
     "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
     "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "runNotification": {
+      "failed": "{{channel}} 알림을 보내지 못했습니다. {{reason}}",
+      "unknown": "{{channel}} 알림 도착 여부를 알 수 없습니다. {{channel}}에서 확인하세요.",
+      "feishu": "Feishu",
+      "wecom": "WeCom 그룹",
+      "NO_OWNER": "봇의 수신자가 아직 없습니다. 먼저 Feishu에서 봇에게 메시지를 보내세요.",
+      "CONNECTION": "봇이 연결되어 있지 않습니다.",
+      "OFF": "그룹 알림이 꺼져 있거나 그룹 봇 URL이 설정되지 않았습니다.",
+      "FAILED": "전송 중 오류가 발생했습니다.",
+      "code": "요청이 거부되었습니다 ({{code}})."
+    },
     "feishuDelivery": {
       "SILENT": "무음 실행으로 전송하지 않았습니다.",
       "boundConversation": "{{name}}에 연결된 Feishu 대화",
@@ -24020,7 +24038,6 @@
         "silentRunTooltip": "조용히 실행하면 성공한 결과는 기본적으로 알림을 보내지 않으며 Feishu, WeCom, 그룹에도 자동으로 전송되지 않습니다. 작업 프롬프트에서 특정 조건에 알림을 요청한 경우, AI가 알림을 요청할 수 있습니다. 실패는 계속 알림 설정에 따라 알리지만, 같은 오류는 복구되기 전까지 다시 알리지 않을 수 있습니다.",
         "finishSendToFeishu": "완료 시 Feishu Bot에 전송",
         "finishSendToWecomGroup": "완료 시 WeCom 그룹으로 전송",
-        "hostChatNotifyPaused": "Cindy 백그라운드 서비스는 아직 Feishu와 WeCom 메시지를 보내지 않습니다. 자동화는 예정대로 실행됩니다",
         "configWecomGroup": "WeCom 그룹 알림 설정",
         "configFeishu": "Feishu Bot 설정",
         "finishSendToGroup": "그룹으로 전송",
@@ -24580,6 +24597,7 @@
       "urlUnavailable": "수신 주소를 지금 사용할 수 없습니다.",
       "unsupportedFormat": "이 버전에서는 이 보내는 곳의 형식을 지원하지 않습니다.",
       "quotaNotifyTitle": "Webhook 수신 횟수를 모두 사용했습니다",
+      "skippedBacklog": "업그레이드가 끝나기 전에 도착한 이벤트라서 실행하지 않았습니다.",
       "quotaExhausted": "오늘의 Webhook 수신 횟수 {{limit}}회를 모두 사용했습니다. {{time}}에 다시 시작됩니다. 그때까지 외부 이벤트로 작업이 실행되지 않습니다. 예약 실행과 모델 사용량에는 영향이 없습니다.",
       "signedOut": "Cindy 계정에 로그인하면 수신이 다시 시작됩니다. 설정은 유지됩니다.",
       "serviceUnavailable": "이 환경에서는 Webhook 수신을 사용할 수 없습니다.",
@@ -24955,6 +24973,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "{{appName}} 팀에 문제나 제안을 피드백합니다. {{appName}}가 내용을 정리한 뒤 확인을 거쳐 GitHub issue로 제출합니다.\n\n사용법: /issue [간단한 설명]",
       "instruction": "{{appName}}에 피드백을 제출하고 싶습니다. 명확한 GitHub issue로 정리하도록 도와주세요: 버그인지 제안인지 파악하고, 실제로 부족한 것만 질문하세요. 고정 설문은 쓰지 마세요. 일반적인 제안에 버그 체크리스트를 들이대지 말고, 실행 환경과 무관하면 Harness, 모델, 추론 강도는 묻지 마세요. 사용자가 제공한 인용문과 예시는 기본적으로 요약하거나 일반화하고 개인, 대화 또는 업무 맥락을 식별할 수 있는 정보를 그대로 복사하지 마세요. 이 채팅의 이미지는 GitHub에 업로드되지 않으니 「스크린샷을 첨부함」이라고 쓰지 말고, 화면에 보이는 내용을 글로 설명해 주세요. 사용자가 동의한 경우에만 민감 정보를 제거한 진단 요약을 포함해 주세요. 비밀번호, 토큰, 이메일 주소, 개인 경로, 관련 없는 파일 내용은 포함하지 마세요. 기능 제안이라면 눈에 보이는 사용 장면과 요청을 쓰고, 요청하지 않는 한 저장소 경로, 구현안, 인수 조건은 쓰지 마세요. 정보가 충분해지면 cindy_helper의 call_tool로 submit_github_issue 도구를 호출해 제출해 주세요(category=feedback, 먼저 list_tools로 매개변수를 확인할 수 있습니다. 제출 전에 확인 카드가 표시됩니다). GitHub 플러그인이나 계정 설정은 필요하지 않습니다. 기본적으로 Cindy 공식 봇이 제출하며, 사용 가능한 GitHub 계정이 있을 때만 확인 카드에 추가 제출 계정으로 표시됩니다. 생성 후 issue 번호와 링크를 알려 주고, Cindy가 오픈 소스이며 소스에서 재현·수정·테스트·기능 개발을 함께 진행할 수 있다고 안내해 주세요. 제출에 실패하면 이유를 그대로 알려주세요.{{details}}",
       "detailsPrefix": "\n초기 설명: {{details}}"
     },
@@ -25331,6 +25350,8 @@
       "usageDiagnosisAgentDescription": "새 작업을 만들고 통계와 대화 인덱스를 입력창에 채웁니다. 자동으로 보내지는 않습니다.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "플러그인 엔진",
       "usageDiagnosisCancel": "취소",
       "usageCurrentCount": "현재 버전 30일",
       "usageTotalCount": "최근 30일",
@@ -25976,7 +25997,6 @@
       "schedulePluginEngineUnsupported": "이 기기는 아직 플러그인 엔진으로 자동화를 실행할 수 없습니다",
       "scheduleScriptCapabilityUnsupported": "이 기기는 아직 작업을 시작하거나 설정을 읽는 자동화 스크립트를 실행할 수 없습니다",
       "schedulePluginAccountUnsupported": "이 기기는 아직 이 플러그인의 자동화를 실행할 수 없습니다",
-      "scheduleEventTriggerUnsupported": "이 기기는 아직 Webhook이나 PR 변경으로 자동화를 시작할 수 없습니다",
       "scheduleLegacyRoutineUnsupported": "이 기기는 아직 이전 버전의 동반자 루틴을 실행할 수 없습니다",
       "schedulePluginNotReady": "이 자동화의 사전 검사를 맡은 플러그인이 준비되지 않아 이번에는 실행되지 않았습니다",
       "hostProfileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",

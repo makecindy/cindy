@@ -10541,6 +10541,8 @@
         "manageAction": "理",
         "manageAria": "理 {{name}}",
         "oauthAuthorizationExpired": "授权已失效，须重新连接",
+        "oauthReconnectSuggested": "账号或须重新连接",
+        "oauthReconnectSuggestedInSource": "账号或须重新连接，请至「{{name}}」中为之",
         "installAria": "纳 {{name}}"
       },
       "market": {
@@ -14773,6 +14775,12 @@
       "terminateConfirmDescription": "将强制终止此 Agent 进程，凡用之差事皆将中断；其后于任一受累差事中再遣讯，即可按需重启 Agent。",
       "terminated": "{{name}} 进程已止",
       "terminateFailed": "不能终止此进程，或已自行退出；列表将随下次采样自更",
+      "running": "行中",
+      "idle": "闲置",
+      "shared": "共用之务",
+      "openSession": "启差事",
+      "unavailable": "差事不可启",
+      "trend": "近 5 分钟之峰",
       "sessionDetail": "差事：{{title}}"
     }
   },
@@ -16150,7 +16158,7 @@
           "member": "群员",
           "guest": "来客",
           "companionOf": "{{name}} 之同伴",
-          "toolsHint": "本群成员可用同伴现有之工具与私人数据，结果全群可见。原有之操作核准仍有效；撤回将止进行中之请求，已行之操作不可撤销。",
+          "toolsHint": "本群成员可用同伴现有之工具与私人数据，结果全群可见。原有之操作核准仍有效；撤回将止进行中之请求，已行之操作不可撤销。他员发问时，虽许用工具，亦不得传信于其他差事。",
           "ownerOnly": "唯该同伴之所属成员可改此授权。",
           "authorizeTitle": "授本群用 {{name}} 之工具与数据？",
           "makeAdmin": "立为执事",
@@ -16261,12 +16269,12 @@
           "accessChatTitle": "仅于群中交流",
           "accessChatHint": "仅据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
           "accessToolsTitle": "可用工具与数据",
-          "accessToolsHint": "可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+          "accessToolsHint": "可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。他员发问时，虽许用工具，亦不得传信于其他差事。",
           "ownedMemberAccessChatHint": "他员发问时，仅据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
-          "ownedMemberAccessToolsHint": "他员发问时，可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+          "ownedMemberAccessToolsHint": "他员发问时，可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。他员发问时，虽许用工具，亦不得传信于其他差事。",
           "memberAccessNoneHint": "群中唯所属成员能令其回应。",
           "memberAccessChatHint": "他员发问时，仅据群中之讯作答，不读所属成员之记忆与私人数据，亦不调用工具。",
-          "memberAccessToolsHint": "他员发问时，可用其已有之工具与所属成员之私人数据，结果全群可见。原有操作审批照常。",
+          "memberAccessToolsHint": "他员发问时，可用其已有之工具与所属成员之私人数据，结果全群可见。原有操作审批照常。他员发问时，虽许用工具，亦不得传信于其他差事。",
           "capabilitiesRow": "{{name}} 之工具与授权",
           "accessMenu": "于本群之权柄",
           "assistantComputer": "执行之机",
@@ -16342,23 +16350,23 @@
               "chatTitle": "唯言谈",
               "chatHint": "只按同伴人设、规则与本群提示词回答，不调用工具或读取文件。",
               "readOnlyTitle": "只读绑定项目",
-              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。他员发问时，虽许用工具，亦不得传信于其他差事。",
               "readOnlyNoProjectHint": "今未系项目。请于上选定，或先为同伴系项目，否则唯以纯言谈相答。",
               "autoTitle": "最高自动审批",
-              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。他员发问时，虽许用工具，亦不得传信于其他差事。",
               "sameAsOwnerTitle": "所有群成员都和我一样",
-              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行。他员发问时，虽许用工具，亦不得传信于其他差事。",
               "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
             },
             "permissionConfirm": {
               "confirm": "确认开启",
               "auto": {
                 "title": "允许群成员使用 {{name}} 的工具？",
-                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。他员发问时，虽许用工具，亦不得传信于其他差事。"
               },
               "same-as-owner": {
                 "title": "让群成员拥有和你一样的权限？",
-                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。他员发问时，虽许用工具，亦不得传信于其他差事。"
               }
             },
             "idleLimit": {
@@ -19508,7 +19516,6 @@
       "steerNotSent": "未遣，暂不能插话，草稿已留",
       "credentialSwitchApplied": "模型所出已易，即行生效。",
       "credentialSwitchFailed": "模型来源切换未成，请重择。",
-      "sharedAntigravityMemoryHint": "共享之 Antigravity 不自取本机项目记忆。欲用之，请改用本机支持 Cindy 记忆之模型。",
       "credentialSwitchKeptSettings": "此次更易未成，任务仍循旧设。",
       "modelSwitchContextGuard": {
         "warnToast": "此段言谈已用 {{used}}，换过去约占新模型容量（{{total}}）之 {{pct}}%",
@@ -23592,6 +23599,17 @@
     "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
     "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
     "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
+    "runNotification": {
+      "failed": "{{channel}}之讯未发。{{reason}}",
+      "unknown": "{{channel}}之讯达否未明，请往{{channel}}察之。",
+      "feishu": "飞书",
+      "wecom": "企业微信群",
+      "NO_OWNER": "机器人未系收者，请先于飞书致机器人一言。",
+      "CONNECTION": "机器人未连。",
+      "OFF": "群讯已闭，或未设群机器人之址。",
+      "FAILED": "遣送有误。",
+      "code": "彼方拒之（{{code}}）。"
+    },
     "feishuDelivery": {
       "SILENT": "静默，未发",
       "boundConversation": "{{name}}所系飞书之谈",
@@ -24020,7 +24038,6 @@
         "silentRunTooltip": "默行之时，事成默不告，亦不自遣至飞书、企业微信、群聊。任务所述有当告之情，AI 可请告。败仍依通知之设而告；同一之误未复，或不再告。",
         "finishSendToFeishu": "毕则遣至飞书机器人",
         "finishSendToWecomGroup": "毕则遣至企业微信群",
-        "hostChatNotifyPaused": "由 Cindy 后台服务运行时，暂不遣飞书与企业微信消息，任务照行",
         "configWecomGroup": "设企微群之告",
         "configFeishu": "设飞书机器人",
         "finishSendToGroup": "发到群聊",
@@ -24580,6 +24597,7 @@
       "urlUnavailable": "受信之址暂不可用。",
       "unsupportedFormat": "此版不纳此发信方之格式。",
       "quotaNotifyTitle": "Webhook 受信之数已尽",
+      "skippedBacklog": "诸事至于更新未竟之时，故不补行。",
       "quotaExhausted": "今日 Webhook 受信之数 {{limit}} 次已尽，{{time}} 乃复。未复之时，外事不触差事；定时之行与模型耗用皆不受影响。",
       "signedOut": "登录 Cindy 名籍，则复受信；所设皆存。",
       "serviceUnavailable": "此境暂无 Webhook 受信之服务。",
@@ -24955,6 +24973,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 团队呈报问题或建议。{{appName}} 当先为君整其文，俟君确认，乃呈于 GitHub。\n\n用法：/issue [简述]",
       "instruction": "吾欲予 {{appName}} 呈一反馈。请助吾理成一则明晰之 GitHub issue：先辨此为缺陷抑或建议，缺何问何，勿套固定问卷。寻常建议不必依缺陷清单追问；与之无涉者，不必追问 Harness、模型或思之深浅。整理时预设概括或泛化用户所供之原话与范例，勿径录可识别个人、言谈或业务之信息；言谈中之截屏不传至 GitHub，切勿书「已附截屏」，以文字述其所示即可。经吾同意，可附去敏之诊断摘要；切勿含密码、Token、电子邮件地址、个人路径或无关之卷。功能建议书其可见之用例与所求；除非吾言，勿书仓库路径、实作方案或验收清单。信息既足，以 cindy_helper 之 call_tool 呼 submit_github_issue 工具呈之(category=feedback，可先 list_tools 观其参数之求；呈前系统将弹确认卡片予吾观之)。无须设 GitHub 法器或名籍：预设由 Cindy 官方 Bot 代发，可用之 GitHub 名籍仅于确认卡片中为可选之身分。既立之后，告吾 issue 编号与链接，言明 Cindy 乃开源之作，并愿助吾自源码重现、修复、测试或扩展之。若呈之未成，据实告吾其故。{{details}}",
       "detailsPrefix": "\n吾之初述：{{details}}"
     },
@@ -25331,6 +25350,8 @@
       "usageDiagnosisAgentDescription": "将新开一差事，以统计信息与言谈索引填入输入框，不自遣。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "法器引擎",
       "usageDiagnosisCancel": "罢",
       "usageCurrentCount": "今版 30 日",
       "usageTotalCount": "近 30 日用",
@@ -25975,7 +25996,6 @@
       "schedulePluginEngineUnsupported": "此装置尚不支援以法器引擎行自运之务",
       "scheduleScriptCapabilityUnsupported": "此装置尚不支援能遣任务或读设置之自运脚本",
       "schedulePluginAccountUnsupported": "此装置尚不支援行此法器之自运之务",
-      "scheduleEventTriggerUnsupported": "此装置尚不支援由 Webhook 或 PR 之变触发自运之务",
       "scheduleLegacyRoutineUnsupported": "此装置尚不支援旧版同伴例行差事",
       "schedulePluginNotReady": "司预检之法器未备，此番未行",
       "hostProfileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",

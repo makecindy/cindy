@@ -55,20 +55,47 @@ test('an installed Host ships the program that reads OpenClaw automations', { ti
     [hostRuntimeLayout().openclawCronWorker]);
 });
 
-test('a chat bot is left to be connected later when chat connections close before it is looked up', async () => {
-  const { im } = createHostCompanionImportPorts({
+const chatBot = { format: 'telegram', value: { token: '123456:fixture-telegram-token-000000000', ownerUserId: '424242' } };
+function chatImport(connections: { open: boolean }, failing: 'find' | 'assertAddable' | 'add', failure: () => Error) {
+  const reach = (step: string) => {
+    if (step === failing) throw failure();
+    if (!connections.open) throw new Error('IM_RETIRED');
+  };
+  return createHostCompanionImportPorts({
     importedImBot: () => ({
-      find() { throw new Error('IM_RETIRED'); },
-      assertAddable: () => assert.fail('nothing to check without chat connections'),
-      add: () => assert.fail('nothing to connect without chat connections'),
+      find() { reach('find'); return null; },
+      async assertAddable() { await null; reach('assertAddable'); },
+      async add() { await null; reach('add'); },
     }),
   } as unknown as HostCompanionImportSources, {
     environment: {} as CompanionImportPorts['environment'],
     captureOwner: () => ({ client: {} as never, assertCurrent() {} }),
-    readBot: () => assert.fail('looking up a chat bot needs no companion'),
+    readBot: () => assert.fail('connecting a chat bot needs no companion'),
+  }).im;
+}
+const check = async (im: ReturnType<typeof chatImport>) => {
+  const target = await im.target('fixture-companion', chatBot);
+  return typeof target === 'string' ? target : target.preflight();
+};
+const connect = async (im: ReturnType<typeof chatImport>) => im.connect('fixture-companion', chatBot);
+
+for (const [moment, step, run] of [
+  ['before it is looked up', 'find', connect],
+  ['while it is being checked', 'assertAddable', check],
+  ['while it is connecting', 'add', connect],
+] as const) {
+  test(`a chat bot is left to be connected later when chat connections close ${moment}`, async () => {
+    const connections = { open: true };
+    const im = chatImport(connections, step, () => { connections.open = false; return new Error('IM_RETIRED'); });
+    await assert.rejects(run(im), { code: 'IMPORT_IM_UNAVAILABLE' });
   });
-  await assert.rejects(async () => im.connect('fixture-companion', { format: 'telegram',
-    value: { token: '123456:fixture-telegram-token-000000000', ownerUserId: '424242' } }), { code: 'IMPORT_IM_UNAVAILABLE' });
+}
+
+test('a chat bot that is refused while chat connections are open says why', async () => {
+  const open = { open: true };
+  assert.equal(await check(chatImport(open, 'assertAddable', () => new Error('TOKEN_IN_USE: another companion'))), 'IMPORT_IM_BOT_IN_USE');
+  assert.equal(await connect(chatImport(open, 'add', () => new Error('CONNECT_FAILED: conflict'))), 'IMPORT_IM_BOT_GATEWAY_RUNNING');
+  assert.equal(await connect(chatImport(open, 'add', () => new Error('offline'))), 'IMPORT_IM_BOT_CONNECT_FAILED');
 });
 
 test('only the desktop may send a large pasted export or portrait', () => {
