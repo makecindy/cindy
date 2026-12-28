@@ -74,7 +74,7 @@ function fixture(t: TestContext) {
   const state = { dropPolicy: false };
   const opens: Record<string, unknown>[] = [];
   const starts: { required: boolean; fastAllowed: boolean }[] = [];
-  const remote = createRemoteAgentHost({
+  const remote = createRemoteAgentHost({ checkHostedReserve: async () => 'ok' as const, 
     isAgentAvailable: () => true,
     async startHosted(input) {
       const required = input.requireGroupFastPolicy === true;

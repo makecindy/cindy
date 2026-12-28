@@ -146,6 +146,16 @@ describe('buildHelpPrompt', () => {
     expect(prompt).not.toContain('receive the result in a new message when the task finishes');
   });
 
+  it('explains silent run delivery and failure behavior consistently with the automation form', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'scheduler');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain("don't notify or auto-post to Feishu, WeCom, or groups by default");
+    expect(prompt).toContain('failures still follow your notification settings');
+    expect(prompt).toContain('the same error may not notify again until it recovers');
+    expect(prompt).not.toContain('failures still notify');
+  });
+
   it.each(['claude-code', 'codex'] as const)(
     'packs cross-device automation preparation and manual assistance into the automation topic for %s',
     (agentKind) => {

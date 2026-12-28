@@ -121,6 +121,15 @@ describe('session context read projection', () => {
     expect(read({ ...shared, remoteHostId: 'ssh' }).contextWindow).toBe(272_000);
   });
 
+  it('does not fill a remote-computer route from the local namesake when rereading a session', () => {
+    const remote = { ...session, agentDeviceId: 'device-b', contextWindow: 0 };
+    const read = (row: typeof remote & { contextWindowRuntime?: number; remoteHostId?: string }) =>
+      projectSessionContextWindow(row, route => resolveSessionContextWindow(catalog, route));
+    expect(read(remote)).toEqual(remote);
+    expect(read({ ...remote, contextWindow: 400_000, contextWindowRuntime: 400_000 }).contextWindow).toBe(400_000);
+    expect(read({ ...remote, remoteHostId: 'ssh' }).contextWindow).toBe(272_000);
+  });
+
   it('uses the actual provider, preserving explicit long-window overrides', () => {
     const routes = {
       providers: [provider('openai'), provider('custom', { ...model, contextWindow: 872_000 })],

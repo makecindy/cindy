@@ -29,12 +29,13 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
 import { invokeRemoteResourceAction, type HostedRemoteCollectionItem, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useStableValue } from '@/utils/useStableValue';
-import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useTheme, type ThemeColors } from '@/theme';
+import { useReadingThemedStyles, type ReadingLayout } from '@/theme/useReadingStyles';
 import { useWallpaper } from '@/theme/wallpaper';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
@@ -71,6 +72,8 @@ import {
   type TeammatePinState,
 } from './teammateNavigation';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
+import { companionThreadRoute } from './companionThreadRoute';
+import { remoteSessionStore } from './remoteSessionStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
 import {
@@ -146,12 +149,12 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const activeSelection = useHighlightedHomeSelection();
-  const styles = useThemedStyles(makeStyles);
-  const list = useThemedStyles(homeListStyles);
+  const styles = useReadingThemedStyles(makeStyles);
+  const list = useReadingThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
   const push = hostPush ?? guardedPush;
   const navigation = useTeammateNavigation(push);
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const focused = useIsFocused() && active;
   const { roster, groups } = shared;
   const cloud = useCloudCompanionHome(focused && visible);
@@ -317,12 +320,13 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       }, i18n.language) as { pinnedAt?: unknown } | undefined;
       if (!mountedRef.current || ownerRef.current !== capturedOwner) return;
       succeeded = true;
+      const confirmedRevision = itemsRef.current.find(row => row.key === rowKey)?.item.revision ?? baseRevision;
       const serverPinnedAt = typeof result?.pinnedAt === 'number' && Number.isFinite(result.pinnedAt) && result.pinnedAt > 0
         ? result.pinnedAt : nextPinnedAt;
       setOptimisticPins((previous) => {
         if (!previous.has(rowKey)) return previous;
         const next = new Map(previous);
-        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision, confirmed: true });
+        next.set(rowKey, { pinned: nextPinned, pinnedAt: nextPinned ? serverPinnedAt : 0, baseRevision: confirmedRevision, confirmed: true });
         return next;
       });
     } catch {
@@ -442,6 +446,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     teammateKeyForRow: scopedTeammateKeyForRow,
     expandedTasksByKey: nestedExpandOverrides,
     onToggleTeammateTasks: toggleTeammateTasks,
+    threads: {
+      active: active && visible,
+      refreshKey,
+      onOpen(row, session, thread) {
+        if (swipeRegistry?.closeOpenRow()) return;
+        const { deviceId, deviceName } = row.host;
+        Keyboard.dismiss();
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+        push(companionThreadRoute(deviceId, deviceName, row.item.ref.id, thread.sessionId, thread.rootSessionId, thread.rootClientId));
+      },
+    },
     onOpenTask,
   });
   const stored = local?.owner === owner ? local.collapsed : navigation.teammatesCollapsed;
@@ -1004,7 +1019,7 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const userId = user?.id ?? '';
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
@@ -1042,7 +1057,7 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
   const { colors, mode } = useTheme();
   const wallpaper = useWallpaper();
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
-  const styles = useThemedStyles(makeStyles);
+  const styles = useReadingThemedStyles(makeStyles);
   const { user } = useAuth();
   const identityFor = useBotGroupIdentities(entry.row.host.deviceId);
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
@@ -1087,7 +1102,7 @@ function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteRes
     host.deviceId === b[index].deviceId && host.deviceName === b[index].deviceName);
 }
 
-const makeStyles = (colors: ThemeColors) => StyleSheet.create({
+const makeStyles = (colors: ThemeColors, reading: ReadingLayout) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center' },
   headerToggle: { flex: 1, backgroundColor: 'transparent' },
   headerToggleCompact: { paddingRight: spacing.xs },
@@ -1105,7 +1120,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   cellAvatar: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
   cellName: { width: STRIP_CELL_WIDTH, color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium, textAlign: 'center' },
-  unreadCountPill: { minWidth: 20, height: 20, paddingHorizontal: 6, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
+  unreadCountPill: { minWidth: reading.scale(20), height: reading.scale(20), paddingHorizontal: 6, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
     backgroundColor: colors.surfaceChip },
   unreadCountPillText: { color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.micro,
     fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },

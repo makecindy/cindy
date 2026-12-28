@@ -125,17 +125,25 @@ function wrapCmdLineForPlatform(cmdLine: string): string {
   return cmdLine;
 }
 
-function decodeOutputBuffer(buf: Buffer): string {
-  if (process.platform !== 'win32') {
-    return buf.toString('utf8');
+export function decodeOutputBuffer(
+  buf: Buffer,
+  truncated = false,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== 'win32') {
+    if (!truncated) return buf.toString('utf8');
+    return new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(buf, { stream: true });
   }
+  const options = truncated ? { stream: true } : undefined;
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf, options);
   } catch {
     try {
-      return new TextDecoder('gb18030', { fatal: false }).decode(buf);
+      return new TextDecoder('gb18030', { fatal: false }).decode(buf, options);
     } catch {
-      return buf.toString('utf8');
+      return truncated
+        ? new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(buf, { stream: true })
+        : buf.toString('utf8');
     }
   }
 }
@@ -163,8 +171,8 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
       clearTimeout(timeoutHandle);
       clearTimeout(graceHandle);
       const elapsedMs = Date.now() - startedAt;
-      const stdoutText = decodeOutputBuffer(Buffer.concat(stdoutChunks));
-      const stderrText = decodeOutputBuffer(Buffer.concat(stderrChunks));
+      const stdoutText = decodeOutputBuffer(Buffer.concat(stdoutChunks), stdoutTruncated);
+      const stderrText = decodeOutputBuffer(Buffer.concat(stderrChunks), stderrTruncated);
       resolve({
         cmdLine,
         cwd,
@@ -190,6 +198,7 @@ export async function runShellCommand(opts: RunCmdOptions): Promise<CmdExecution
         cwd,
         shell: true,
         windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
         env: {
           ...process.env,
           PYTHONUTF8: process.env.PYTHONUTF8 ?? '1',

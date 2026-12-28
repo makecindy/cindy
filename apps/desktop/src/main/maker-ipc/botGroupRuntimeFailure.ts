@@ -3,13 +3,15 @@ import {
   isBotGroupInTaskClientId,
   isBotGroupRuntimeFailureCode,
   isBotPlanWorkDirUnavailableText,
+  type BotGroupCapabilityNoticeCode,
   type BotGroupFailureDiagnosticStage,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
 } from '../../shared/botGroupChat.js';
-import { isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isAcpToolFreeTurnUnsupportedError, isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -21,6 +23,26 @@ import type { BotGroupChatService } from './botGroupChatService.js';
 import { ACP_IMAGE_PROMPT_TOO_LARGE, parseOverloadError, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 
 export { BOT_GROUP_RUNTIME_FAILURE_PREFIX, botGroupRuntimeFailureDetail, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
+
+const READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE = /\bREAD_ONLY_ENGINE_UNSUPPORTED\b|Read-only project access is not supported by plugin engines|Read-only project access requires a supported local engine|Read-only project access requires a local Codex runtime/;
+
+export function isReadOnlyEngineUnsupportedError(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? error as {
+    code?: unknown; errorCode?: unknown; reason?: unknown; message?: unknown; sdkError?: unknown;
+    error?: { code?: unknown; message?: unknown };
+  } : null;
+  const values = [
+    data?.code,
+    data?.errorCode,
+    data?.reason,
+    data?.sdkError,
+    data?.message,
+    data?.error?.code,
+    data?.error?.message,
+    error instanceof Error ? error.message : error,
+  ];
+  return values.some((value) => typeof value === 'string' && READ_ONLY_ENGINE_UNSUPPORTED_TEXT_RE.test(value));
+}
 
 export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailureCode {
   if (isImageInputUnsupportedError(error)) return 'IMAGE_INPUT_UNSUPPORTED';
@@ -58,6 +80,10 @@ export function botGroupRuntimeFailureCode(error: unknown): BotGroupRuntimeFailu
     : extractNonSecretErrorSignals(text).errorStatus
       ?? (explicitStatus ? Number(explicitStatus[1]) : undefined);
   if (data?.modelAccessDenied === true || /\b(?:NO_MODEL|MODEL_NOT_FOUND|MODEL_UNAVAILABLE|NO_AVAILABLE_MODEL|BOT_MODEL_REQUIRED|MODEL_REQUIRED|user_model_access_denied)\b/i.test(text)) return 'MODEL_UNAVAILABLE';
+  const message = typeof data?.message === 'string'
+    ? data.message
+    : error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (isAcpSourceUnavailableError(message, data?.reason)) return 'RUNTIME_ERROR';
   if (status === 401 || status === 403 || /\b(?:AUTH_REQUIRED|INVALID_TOKEN|TOKEN_EXPIRED|UNAUTHORIZED|invalid_api_key|authentication_error|authentication_failed|provider_auth_or_access)\b/i.test(text)) return 'AUTH_REQUIRED';
   if (data?.reason === UPSTREAM_OVERLOAD_REASON
     || parseOverloadError(text, status, typeof data?.codexErrorInfo === 'string' ? data.codexErrorInfo : undefined)) return 'UPSTREAM_OVERLOADED';
@@ -145,6 +171,8 @@ export async function settleUndispatchedBotGroupTurn(
   error: unknown,
 ): Promise<boolean> {
   if (disposition !== 'failed' || !service) return false;
+  const capabilityNotice: BotGroupCapabilityNoticeCode | undefined = isAcpToolFreeTurnUnsupportedError(error)
+    ? 'CHAT_ONLY_ENGINE_UNSUPPORTED' : undefined;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId: clientId,
@@ -155,6 +183,8 @@ export async function settleUndispatchedBotGroupTurn(
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
     workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
+    readOnlyEngineUnsupported: isReadOnlyEngineUnsupportedError(error),
+    ...(capabilityNotice ? { capabilityNotice } : {}),
   });
 }
 

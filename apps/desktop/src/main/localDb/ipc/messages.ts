@@ -347,11 +347,8 @@ export function registerMessageIpc(
           and(
             eq(messages.sessionId, sid),
             isNull(messages.rewindAt),
+            sql`(${messages.createdAt}, ${messageRowid}) < (${anchor.createdAt}, ${anchorRowid})`,
             ...visibleConds,
-            or(
-              lt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), lt(messageRowid, anchorRowid)),
-            ),
           ),
         )
         .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -367,11 +364,8 @@ export function registerMessageIpc(
           and(
             eq(messages.sessionId, sid),
             isNull(messages.rewindAt),
+            sql`(${messages.createdAt}, ${messageRowid}) > (${anchor.createdAt}, ${anchorRowid})`,
             ...visibleConds,
-            or(
-              gt(messages.createdAt, anchor.createdAt),
-              and(eq(messages.createdAt, anchor.createdAt), gt(messageRowid, anchorRowid)),
-            ),
           ),
         )
         .orderBy(asc(messages.createdAt), asc(messageRowid))
@@ -692,11 +686,19 @@ export async function getMessageDeletionTarget(
   );
   const visibleUser = and(
     eq(messages.sessionId, sessionId),
-    eq(messages.role, 'user'),
-    isNull(messages.rewindAt),
     afterClear,
+    or(
+      and(eq(messages.role, 'user'), isNull(messages.rewindAt)),
+      and(
+        eq(messages.role, 'message_tombstone'),
+        sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.deleteEvidence') END = 1`,
+        sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.head') END = 1`,
+      ),
+    ),
   );
   type UserBoundaryRow = {
+    id: string;
+    role: string;
     createdAt: number;
     rowid: number;
     agentMeta: string | null;
@@ -709,6 +711,8 @@ export async function getMessageDeletionTarget(
     while (cursor) {
       const candidates = await db
         .select({
+          id: messages.id,
+          role: messages.role,
           createdAt: messages.createdAt,
           rowid: messageRowid,
           agentMeta: messages.agentMeta,
@@ -722,7 +726,9 @@ export async function getMessageDeletionTarget(
         )
         .limit(MESSAGE_DELETION_USER_BOUNDARY_PAGE_SIZE);
       const boundary = candidates.find(
-        (candidate) => !isHiddenContinuationUserMessage(candidate.agentMeta, candidate.content),
+        (candidate) => candidate.role === 'message_tombstone'
+          ? isDeletedUserHeadTombstone(candidate.id, candidate.agentMeta)
+          : !isHiddenContinuationUserMessage(candidate.agentMeta, candidate.content),
       );
       if (boundary) return boundary;
       const last = candidates.at(-1);
@@ -1185,13 +1191,28 @@ export async function createMessage(
   invalidateSessionGetFlight(sessionId);
   let writeResult: Awaited<ReturnType<typeof writeMessageRow>>;
   try {
-    writeResult = await writeMessageRow(dbClient, sessionId, body, opts);
+    writeResult = await writeMessageRow(dbClient, sessionId, body, {
+      ...opts,
+      onLateCommit: async (row) => {
+        if (!isCurrentDbClient(dbClient) || !isOwnerBroadcastScopeCurrent(ownerScope)) return;
+        invalidateSessionGetFlight(sessionId);
+        await finishCreatedMessage(dbClient, sessionId, body, row, ownerScope, opts);
+      },
+    });
   } finally {
     invalidateSessionGetFlight(sessionId);
   }
   const { row, created } = writeResult;
   if (!created) return messageToCamel(row);
   return finishCreatedMessage(dbClient, sessionId, body, row, ownerScope, opts);
+}
+
+function isCurrentDbClient(dbClient: DbClient): boolean {
+  try {
+    return getDbClient() === dbClient;
+  } catch {
+    return false;
+  }
 }
 
 async function finishCreatedMessage(
@@ -1201,13 +1222,14 @@ async function finishCreatedMessage(
 ): Promise<Message> {
   const [restoredRow] = await restoreTaskImageRows(dbClient, [row]);
   const msg = messageToCamel(restoredRow);
+  if (!isCurrentDbClient(dbClient)) return msg;
   const commitMediaRefs = async (): Promise<void> => {
     try {
       await commitMessageMediaRefs({
         sessionId,
         role: body.role,
         content: row.content,
-      });
+      }, dbClient.drizzle);
     } catch (err) {
       log.warn('message media ref commit failed', {
         sessionId,
@@ -1228,6 +1250,7 @@ async function finishCreatedMessage(
     broadcastMessageRow(sessionId, msg, ownerScope);
     await publishMessagePreview(undefined, sessionId, restoredRow, messageEditEffects(ownerScope).preview, opts?.shouldBroadcast);
   }
+  if (!isCurrentDbClient(dbClient)) return msg;
   void onChatMessageCreatedForEmbedding(msg).catch(() => {
   });
   trackMessagePrRefs(dbClient, msg);
@@ -1344,6 +1367,23 @@ function readMessageText(content: string): string {
 
 function isHiddenContinuationUserMessage(agentMeta: string | null, content: string): boolean {
   return isAutoResumeUserMessage(agentMeta) || isSyntheticTriggerText(readMessageText(content));
+}
+
+function isDeletedUserHeadTombstone(id: string, agentMeta: string | null): boolean {
+  if (!agentMeta) return false;
+  let meta: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(agentMeta);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    meta = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  return meta.deleteEvidence === 1
+    && meta.messageId === id
+    && meta.head === true
+    && meta.round === id
+    && (meta.tool === null || (typeof meta.tool === 'string' && /^[a-f0-9]{64}$/.test(meta.tool)));
 }
 
 

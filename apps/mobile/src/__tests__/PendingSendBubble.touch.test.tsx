@@ -9,6 +9,7 @@ import { MessageBodyText } from '@/session/ShareMessageCheckbox';
 import { buildQueueRowPresentation, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { buildPendingSendItems, type MobilePendingSendItem } from '@/session/pendingSendItems';
 import { hasActiveOutboxHandoff, buildOutboxItem, outboxDisplayItem, outboxItemWithEnqueueFailure } from '@/session/sessionOutbox';
+import { describeOutboxEnqueueRefusal } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { collectMobileMessageGalleryImages, lightboxImagesForPayload } from '@/session/messageGallery';
 import { useWaitingComputerRecovery } from '@/session/useWaitingComputerRecovery';
@@ -16,13 +17,14 @@ import type { DeviceView } from '@cindy/device-link';
 import { usePendingOutboxActions, usePendingSendActions } from '@/session/usePendingSendActions';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import { createDurableOutboxDelivery } from '@/session/durableOutboxDelivery';
 import { DeviceLinkError } from '@cindy/device-link';
 import type { QueuedRemoteMessage } from '@/session/types';
 import type { TFunction } from 'i18next';
 
 const outbox = vi.hoisted(() => ({
-  records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
+  held: new Set<string>(), records: [] as DurableOutboxRecord[], update: vi.fn().mockResolvedValue(undefined),
   discardUnconfirmed: vi.fn(), alert: vi.fn(),
 }));
 vi.mock('react-native-reanimated', async () => ({
@@ -31,7 +33,11 @@ vi.mock('react-native-reanimated', async () => ({
 
 vi.mock('@/session/mobileDurableOutbox', () => ({
   getCurrentMobileOutboxRecords: () => outbox.records,
-  isDurableOutboxCreationHeld: () => false,
+  isDurableOutboxCreationHeld: (id: string) => outbox.held.has(id),
+  holdDurableOutboxCreation: (id: string) => {
+    outbox.held.add(id);
+    return () => outbox.held.delete(id);
+  },
   mobileDurableOutbox: { update: outbox.update, discardUnconfirmed: outbox.discardUnconfirmed },
 }));
 
@@ -67,7 +73,7 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, CircleAlert: () => null, ArrowUp: () => null, ArrowDown: () => null,
   ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
   RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
@@ -393,7 +399,9 @@ it('lets a real body link consume the pending tap before the frame commits', () 
 
 it.each([
   'recheck', 'retry-missing', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
-  'delete-unconfirmed', 'delete-during-receipt', 'delete-during-history',
+  'delete-task-during-follow-up', 'delete-task-during-upload', 'delete-task-during-refinement',
+  'delete-during-upload', 'delete-during-refinement',
+  'delete-unconfirmed', 'delete-during-enqueue', 'delete-during-refusal', 'delete-during-receipt', 'delete-during-history',
 ] as const)(
   'acts on the original message on %s', async (action) => {
   const previousLanguage = i18n.language;
@@ -416,13 +424,34 @@ it.each([
   const first = pending('a', 'original message', 1);
   const next = pending('b', 'later message', 2);
   const delivered = action === 'delete-during-history';
-  const racing = action === 'delete-during-receipt' || delivered;
+  const refusal = action === 'delete-during-refusal';
+  const starting = action === 'delete-during-enqueue' || refusal;
+  const creating = action.startsWith('delete-task-');
+  if (creating) first.creation = {
+    deviceName: 'Computer', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+    draft: {
+      agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'gpt-5',
+      providerId: null, effort: '', permissionMode: 'ask', fastMode: false, firstMessage: first.item.text,
+    },
+  };
+  const followUp = action === 'delete-task-during-follow-up';
+  const uploading = action.endsWith('-upload');
+  const refining = action.endsWith('-refinement');
+  if (uploading) {
+    first.uploads = [{ slot: 0, fileName: 'photo.png', name: 'photo.png', kind: 'image', size: 123 }];
+    first.item.attachmentSlots = [null];
+  }
+  if (refining) trackLateVoiceRefinement(first.item, {
+    submittedText: first.item.text, refinedText: Promise.resolve('polished message'),
+  });
+  const racing = creating || uploading || refining || starting || action === 'delete-during-receipt' || delivered;
   const v1 = racing || action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
-  await ledger.add({ ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
+  await ledger.add(creating || starting || uploading || refining ? first : { ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
     ...(action === 'delete-unconfirmed' || action === 'retry-missing' ? { historyConfirmation: 'unconfirmed' } : {}),
     retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
   if (racing) {
     await ledger.add({ ...next, state: 'failed', item: { ...next.item, sessionId: 'other' } });
+    if (followUp) await ledger.add(pending('c', 'follow-up', 3));
     await ledger.activate('');
     await ledger.activate('test');
   } else await ledger.add(next);
@@ -437,13 +466,21 @@ it.each([
   const legacyHistory = vi.fn<(r: DurableOutboxRecord) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const enqueue = vi.fn(async (_r: DurableOutboxRecord) => projection);
+  if (refusal) enqueue.mockRejectedValueOnce(new Error('session is not active'));
+  const createSessionAndEnqueue = vi.fn(async () => ({
+    kind: 'accepted' as const, projection: { ...projection, inputDeliveryVersion: 1 as const, accepted: true },
+  }));
   const cancel = vi.fn(async () => racing);
   const delivery = createDurableOutboxDelivery({
-    store: ledger, isCurrent: () => true, canRun: () => true, session: async () => null,
-    projection: async () => racing ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
-    enqueue, history, legacyHistory,
+    store: ledger, isCurrent: () => true, canRun: r => !outbox.held.has(r.item.sessionId), session: async () => null,
+    projection: async r => racing && r.enqueueStarted ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
+    createSessionAndEnqueue, enqueue, history, legacyHistory, isEnqueueRefusal: error => describeOutboxEnqueueRefusal(error) !== undefined,
     prepare: async (r) => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
-    upload: async () => { throw new Error('unexpected upload'); }, cancel,
+    upload: async () => {
+      if (!uploading) throw new Error('unexpected upload');
+      return { id: 'file-1', name: 'photo.png', path: 'oss-ref', ext: 'png', size: 123,
+        category: 'image' as const, mimeType: 'image/png' };
+    }, cancel,
     bindProjection: () => () => {}, cleanup: async () => {}, discardUploads: () => {},
     retryable: () => false, describe: String, confirmationMessage: 'check receipt', clearedMessage: 'task cleared',
   });
@@ -484,22 +521,35 @@ it.each([
       expect(active()).toBe(true);
       act(() => messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
       const [title, , buttons] = outbox.alert.mock.calls[0]!;
-      expect(title).toBe('删除这条消息？');
+      expect(title).toBe(creating ? '删除任务？' : '删除这条消息？');
       const other = ledger.getSnapshot()[1];
       onPersist = record => {
-        if (delivered ? record.cleanupOutcome !== 'accepted' : record.state !== 'host-owned') return;
+        const expectedState = refusal ? 'failed' : starting ? 'sending' : 'host-owned';
+        if (uploading ? !record.item.attachmentSlots[0] : refining ? record.item.text !== 'polished message'
+          : delivered ? record.cleanupOutcome !== 'accepted' : record.state !== expectedState) return;
         onPersist = undefined;
         buttons[1].onPress();
       };
-      await act(async () => delivery.run());
+      if (followUp) {
+        const later = ledger.getSnapshot()[2]!;
+        onPersist = record => {
+          if (!record.cancelRequested) return;
+          onPersist = undefined;
+          void ledger.update(later, { item: { ...later.item, text: 'updated follow-up' } });
+        };
+        await act(async () => buttons[1].onPress());
+        expect(ledger.getSnapshot()[2]?.cleanupOutcome).toBe('cancelled');
+      } else await act(async () => delivery.run());
       expect(onPersist).toBeUndefined();
       if (!delivered) {
         expect(ledger.getSnapshot()[0]?.cancelRequested).toBe(true);
         await act(async () => delivery.run());
       }
       expect(active()).toBe(false);
-      expect(cancel).toHaveBeenCalledTimes(delivered ? 0 : 1);
-      expect(enqueue).not.toHaveBeenCalled();
+      expect(outbox.held.has(task)).toBe(false);
+      expect(cancel).toHaveBeenCalledTimes(creating || delivered || refusal || uploading || refining ? 0 : 1);
+      expect(createSessionAndEnqueue).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledTimes(starting ? 1 : 0);
       expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
       await act(async () => { await ledger.activate(''); await ledger.activate('test'); });
       expect(ledger.getSnapshot()).toEqual([other]);
@@ -597,7 +647,9 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
       outbox.records = [latest];
       await act(async () => buttons[1].onPress());
       if (next === 'confirming') {
-        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, { state: 'confirming', cancelRequested: true });
+        expect(outbox.update).toHaveBeenCalledExactlyOnceWith(latest, {
+          state: 'confirming', cancelRequested: true, suspended: false, error: undefined,
+        });
         expect(outbox.alert).toHaveBeenCalledOnce();
       } else {
         expect(outbox.update).not.toHaveBeenCalled();
@@ -616,6 +668,36 @@ it.each(['confirming', 'unconfirmed', 'requested'] as const)(
     }
   },
 );
+
+it('clears suspension when deleting a sent outbox record', async () => {
+  const sent: DurableOutboxRecord = {
+    version: 1, accountId: 'test', deviceId: 'pc', createdAt: 1, state: 'confirming',
+    enqueueStarted: true, suspended: true, uploads: [],
+    item: buildOutboxItem({ clientId: 'a', sessionId: 'task', text: 'sent message',
+      readyAttachments: [], claimedUploads: [], permissionModeAtSend: 'plan' }),
+  };
+  outbox.records = [sent];
+  let hooks!: ReturnType<typeof usePendingOutboxActions>;
+  function Harness() {
+    hooks = usePendingOutboxActions({
+      deviceId: 'pc', deviceName: 'Computer', sessionId: 'task', router: { push: vi.fn() },
+      outboxSessionAliveRef: { current: 'task' }, setError: vi.fn(),
+      setQueueSelectedClientId: vi.fn(), t: ((key: string) => key) as TFunction,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Harness />));
+    act(() => hooks.removeOutboxItem('a'));
+    const [, , buttons] = outbox.alert.mock.calls[0]!;
+    await act(async () => buttons[1].onPress());
+    expect(outbox.update).toHaveBeenCalledExactlyOnceWith(sent, {
+      cancelRequested: true, state: 'confirming', suspended: false, error: undefined,
+    });
+  } finally {
+    outbox.records = [];
+  }
+});
 
 it('keeps pending actions stable and routes bubble actions to the current task', async () => {
   outbox.records = ['task-a', 'task-b'].map((sessionId): DurableOutboxRecord => ({
@@ -759,6 +841,40 @@ it('keeps cancellation available when a queued message has a stranded edit lock'
   expect(steer).not.toHaveBeenCalled();
 });
 
+it('labels a workdir-blocked queue head as not sent instead of queued', () => {
+  const queued = {
+    clientId: 'a', text: 'hello', persistedContent: 'hello', model: 'm', effort: '', permissionMode: 'ask',
+    workingDir: '/tmp', createOpts: { agentKind: 'codex', workingDir: '/tmp' },
+    chatMessage: {
+      clientId: 'a', role: 'user' as const, content: 'hello', isStreaming: false,
+      createdAt: '2026-07-30T00:00:00.000Z',
+    },
+  } as unknown as QueuedRemoteMessage;
+  const projection = {
+    ...EMPTY_INPUT_PROJECTION,
+    sessionId: 's-a',
+    pendingQueue: [queued],
+    error: 'WORKDIR_MISSING: working directory is missing for session s-a',
+    errorRetryText: 'hello',
+    recovery: { kind: 'queue-head', clientId: 'a', workdirFailureId: 'f1' },
+  };
+  const presentation = buildQueueRowPresentation({
+    item: queued, originalIndex: 0, queueLength: 1, projection,
+  });
+  const [pending] = buildPendingSendItems({
+    queue: [queued], settling: [], outbox: [], editingClientId: null,
+    hiddenClientIds: new Set(), sendingClientIds: new Set(), steeringClientIds: new Set(),
+    presentationByClientId: new Map([['a', { actions: presentation.actions, hint: presentation.hint }]]),
+    projection,
+  });
+  expect(pending.workdirMissing).toBe(true);
+  show(pending);
+  const trigger = handlers.get('pendingSend.queueStatus.a');
+  expect(trigger?.accessibilityLabel).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).toContain('message.queue.workdirMissingStatus');
+  expect(host.textContent).not.toContain('message.queue.queued');
+});
+
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');
@@ -891,6 +1007,21 @@ it('forwards a short body as non-long text through the real bubble plain path', 
     onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
   expect(renderText).toHaveBeenCalledExactlyOnceWith('hello', 0, false);
   expect(host.querySelector('[data-long-message="true"]')).toBeNull();
+});
+
+it('forwards a long queued task letter body as long text when expanded', async () => {
+  const text = '排队长正文'.repeat(700);
+  const renderText = vi.fn((body: string, _index: number, longMessage: boolean) =>
+    <span data-long-message={String(longMessage)}>{body}</span>);
+  const actions: PendingSendBubbleActions = { selectedClientId: null, onSelect: select, onRemove: remove,
+    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox };
+  await act(async () => root.render(<PendingSendBubble item={{ ...item, text }} actions={actions} taskLetter={LETTER}
+    onOpenImage={openImage} renderImage={() => null} renderFile={() => null} renderText={renderText} />));
+  expect(renderText).not.toHaveBeenCalled();
+  const pill = host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+  await act(async () => pill!.click());
+  expect(host.querySelector('[data-testid="pendingSend.letterBody.a"]')).not.toBeNull();
+  expect(renderText).toHaveBeenCalledWith(text, 0, true);
 });
 
 it('keeps the row action object across callback rebuilds and calls the latest callbacks', () => {

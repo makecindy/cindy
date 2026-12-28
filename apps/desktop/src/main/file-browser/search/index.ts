@@ -4,6 +4,7 @@ import { RipgrepSearcher, type SearchEvent } from '@cindy/file-browser-core';
 
 import { createLogger } from '../../logger.js';
 import { getRipgrepBinaryPath } from '../../maker-host/runtime-configs.js';
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
 import { getRemoteFileBrowser } from '../remote-deps.js';
 
 const log = createLogger('file-browser/search');
@@ -74,6 +75,7 @@ function getOrCreate(wc: WebContents): PerWindow {
 
 export function registerSearchIpc(): void {
   ipcMain.handle(SEARCH_INVOKE.START, async (event, args: StartArgs) => {
+    assertTrustedAppRendererEvent(event);
     if (!args || typeof args.query !== 'string' || args.query.length === 0) {
       return { ok: false as const, message: 'empty query' };
     }
@@ -152,6 +154,7 @@ export function registerSearchIpc(): void {
   });
 
   ipcMain.handle(SEARCH_INVOKE.CANCEL, async (event, args: CancelArgs) => {
+    assertTrustedAppRendererEvent(event);
     if (!args?.searchId) return { ok: true as const };
     if (args.remoteHostId) {
       try {

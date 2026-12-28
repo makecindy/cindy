@@ -473,6 +473,70 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     });
   });
 
+  it('derives routing models from supported models for legacy Antigravity windows with empty model lists', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-hydrogen';
+    const opus = 'claude-opus-4-6-thinking';
+    state.pluginPool = [{
+      usage: { updatedAt: now, windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [] },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080, models: [] },
+      ] },
+      routing: {
+        admissible: true,
+        supportedModels: [gemini, opus, 'private-model'],
+        coolingScopes: { 'model:gemini-4-hydrogen': now + 60_000 },
+      },
+    }];
+    const quota = await readProviderShareQuota('acp-plugin:_ns__local__cindy-antigravity-acp:agy');
+    expect(quota.accounts[0]?.routing).toEqual({
+      models: [gemini, opus],
+      coolingScopes: { 'model:gemini-4-hydrogen': now + 60_000 },
+    });
+  });
+
+  it('does not treat unscoped empty Antigravity model lists as account-wide routing', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-hydrogen';
+    state.pluginPool = [{
+      usage: { updatedAt: now, windows: [
+        { label: 'Unused · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [] },
+      ] },
+      routing: {
+        admissible: true,
+        supportedModels: [gemini, 'private-model'],
+        coolingScopes: { 'model:private-model': now + 60_000 },
+      },
+    }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.routing).toEqual({ models: [], coolingScopes: {} });
+    expect(JSON.stringify(quota)).not.toContain('private-model');
+  });
+
+  it('ignores sanitized empty model windows when an Antigravity account has resolved model scopes', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-neon';
+    const opus = 'claude-opus-4-6-thinking';
+    state.pluginPool = [{
+      usage: { updatedAt: now, windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080, models: [gemini] },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080, models: [' '] },
+      ] },
+      routing: {
+        admissible: true,
+        supportedModels: [gemini, opus, 'private-model'],
+        coolingScopes: {
+          'model:claude-opus-4-6-thinking': now + 60_000,
+          'model:private-model': now + 60_000,
+        },
+      },
+    }];
+    const quota = await readProviderShareQuota('acp-plugin:_ns__local__cindy-antigravity-acp:agy');
+    expect(quota.accounts[0]?.windows.map(window => window.models)).toEqual([[gemini], []]);
+    expect(quota.accounts[0]?.routing).toEqual({ models: [gemini], coolingScopes: {} });
+    expect(JSON.stringify(quota)).not.toContain('private-model');
+  });
+
   it('projects Antigravity multi-window and pooled plugin engine quotas within the v1 insights contract', async () => {
     const now = Date.now();
     state.pluginPool = [

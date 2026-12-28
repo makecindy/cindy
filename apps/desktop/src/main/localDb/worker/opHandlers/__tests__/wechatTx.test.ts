@@ -100,6 +100,33 @@ describe('WeChat reliable worker transactions', () => {
     expect(runTx(db, 'wechatCommitTerminal', terminal)).toEqual({ committed: true, alreadyCommitted: true });
     expect(count(db, 'wechat_outbox')).toBe(1);
   });
+  it('leases messages received together in the order they were sent', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    const batch = (cursor: string, receivedAt: number, items: Array<[id: string, seq: number, text?: string]>) =>
+      commitBatch(db, {
+        expectedCursor: cursor,
+        nextCursor: `${cursor}+`,
+        messages: items.map(([id, platformSeq, text = id]) => ({
+          ...message(id, `platform-${id}`, 'session-1'),
+          platformSeq,
+          receivedAt,
+          payloadJson: JSON.stringify({ text }),
+        })),
+      });
+    batch('', 100, [['c', 501], ['b', 502], ['a', 503], ['0-stop', 504, '/stop']]);
+    batch('+', 101, [['later', 1]]);
+
+    const order: string[] = [];
+    for (let now = 200; now < 210; now += 1) {
+      const task = lease(db, 'epoch-1', now) as { id: string } | null;
+      if (!task) break;
+      order.push(task.id);
+      db.prepare("UPDATE wechat_inbox SET status = 'completed' WHERE id = ?").run(task.id);
+    }
+    expect(order).toEqual(['0-stop', 'c', 'b', 'a', 'later']);
+  });
+
   it('uses binding epoch and cursor CAS to reject stale callbacks', () => {
     const db = createDb();
 

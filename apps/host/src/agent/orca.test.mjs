@@ -29,6 +29,8 @@ import { createOrcaMcpServer } from '@cindy/mcps';
 
 import { commitVolatileAppSession, getActiveAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
+import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
+import { writeModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { createOrcaSavedTeamsJsonService } from '../../../desktop/src/main/maker-ipc/orcaSavedTeamsJsonCore.ts';
 import { MAKER_PUSH, MAKER_INVOKE } from '../../../desktop/src/main/maker-ipc/channels.ts';
@@ -697,6 +699,136 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       const denied = await runtime.mcp.listTaskModels({ ...options, callerSessionId });
       assert.equal(denied.errorCode, 'PERMISSION_DENIED');
     }
+  });
+  await t.test('listAvailableModels and remote readModels wait for expired dynamic plugin models', async t => {
+    await insert('plugin-catalog-lead', { source: 'desktop' });
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'orca-catalog-acp', name: 'Catalog ACP', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['acp.js'] },
+      harnesses: [{
+        id: 'engine',
+        name: 'Catalog Engine',
+        protocol: 'acp',
+        entry: 'acp.js',
+        accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+      }],
+    });
+    assert.equal(parsed.ok, true);
+    const ghost = {
+      manifest: parsed.manifest, dir: profile, enabled: true,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' },
+      approvedHarnesses: ['engine'], approvedNode: true,
+    };
+    const providerId = `acp-plugin:${installedGhostStoragePart(ghost)}:engine`;
+    let ghosts = [ghost];
+    configurePluginHarnessRegistry({
+      listGhosts: () => ghosts, isAvailable: () => true, uiLocale: () => 'en',
+      readAvailability: () => ({ harnesses: [{
+        id: 'engine', available: true, modes: ['auto'],
+        models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'] }],
+        accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+      }] }),
+      spawn: async () => { throw new Error('Catalog fixture does not spawn'); },
+    });
+    reconcilePluginHarnesses(ghosts);
+    let refreshed = false;
+    let pendingRefresh = null;
+    let refreshRequested = null;
+    const disposeEngines = registerPluginEnginesIpc({
+      handle: () => {},
+      assertTrusted: () => {},
+      broadcast: () => {},
+      accountProviders: {
+        list: () => [],
+        models: (_id, pending) => {
+          if (refreshed) {
+            return [
+              { id: 'fixed', displayName: 'Fixed', efforts: ['low'] },
+              { id: 'extra', displayName: 'Extra', efforts: ['high'] },
+            ];
+          }
+          if (pending && pendingRefresh) {
+            refreshRequested?.resolve();
+            pending.push(pendingRefresh.promise);
+          }
+          return [];
+        },
+        onChange: () => () => {},
+      },
+    });
+    t.after(() => {
+      pendingRefresh?.resolve();
+      writeModelGroupsConfig({ routes: [] });
+      disposeEngines();
+      ghosts = [];
+      reconcilePluginHarnesses(ghosts);
+    });
+    writeModelGroupsConfig({
+      routes: [{
+        id: 'extra-route',
+        name: 'Extra Route',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'acp', providerId, model: 'extra' }],
+      }],
+    });
+    const nextTick = () => new Promise(resolve => setImmediate(resolve));
+
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const mcpQuery = runtime.mcp.deps.listAvailableModels({ agent: 'acp', callerSessionId: 'plugin-catalog-lead' });
+    let mcpSettled = false;
+    mcpQuery.then(() => { mcpSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(mcpSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const mcpResult = await mcpQuery;
+    assert.equal(mcpResult.ok, true);
+    assert.deepEqual(
+      mcpResult.pluginEngines.find(entry => entry.providerId === providerId)?.models.map(m => m.id),
+      ['default', 'fixed', 'extra'],
+    );
+    assert.equal(mcpResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
+
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const codexQuery = runtime.mcp.deps.listAvailableModels({ agent: 'codex', callerSessionId: 'plugin-catalog-lead' });
+    let codexSettled = false;
+    codexQuery.then(() => { codexSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(codexSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const codexResult = await codexQuery;
+    assert.equal(codexResult.ok, true);
+    assert.equal(codexResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
+
+    const handoff = createHostSessionHandoff({
+      input: runtime.input, worktree: createHostWorktreeLifecycle(profile), isSelfDeviceId: () => false,
+      readProviders: async () => [provider], agents: () => ['codex'], hasCindyAiApiKey: () => true,
+      assertProviderExecutionSupported() {}, broadcastCreated() {},
+    });
+    pendingRefresh = Promise.withResolvers();
+    refreshRequested = Promise.withResolvers();
+    refreshed = false;
+    const remoteQuery = handoff.readModels({ agent: 'acp', agentDeviceId: null });
+    let remoteSettled = false;
+    remoteQuery.then(() => { remoteSettled = true; });
+    await refreshRequested.promise;
+    await nextTick();
+    assert.equal(remoteSettled, false);
+    refreshed = true;
+    pendingRefresh.resolve();
+    const remoteResult = await remoteQuery;
+    assert.deepEqual(
+      remoteResult.pluginEngines.find(entry => entry.providerId === providerId)?.models.map(m => m.id),
+      ['default', 'fixed', 'extra'],
+    );
+    assert.equal(remoteResult.customRoutes.find(route => route.id === 'extra-route')?.available, true);
   });
   await t.test('delayed Orca and MCP completions keep the producing account and database', async t => {
     await insert('member-test-lead');
@@ -1409,11 +1541,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       runtime.publish({ type: 'interaction_dismissed', sessionId, requestId });
       for (const name of ['worker_status', 'read_worker']) {
         const cleared = await read(name);
-        assert.equal(cleared.waiting_for_user, false);
+        assert.ok(!cleared.waiting_for_user);
         assert.equal(cleared.interaction_kind, null);
       }
       const cleared = (await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {})).workers.find(w => w.worker_id === first.workerId);
-      assert.equal(cleared.waiting_for_user, false);
+      assert.ok(!cleared.waiting_for_user);
       assert.equal(cleared.interaction_kind, null);
     }
     assert.deepEqual(await runtime.orca.getSessionQueueSnapshot(sessionId), queueBefore);

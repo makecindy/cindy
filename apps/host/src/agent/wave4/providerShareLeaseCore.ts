@@ -229,6 +229,7 @@ export function createShareLeaseCore(scope: ShareLeaseScope, live: () => ShareLe
       const approved = availability ?? await scope.check(subject, generation, {
         linkedShareAgentNet: request.linkedShareAgentNet, signal: guard.signal,
       });
+      const approvedWall = clock.wall(), approvedMono = clock.mono();
       ensure(approved.active && approved.ownerDeviceId === ownerDeviceId && approved.generation === generation &&
         Number.isSafeInteger(approved.expiresAt));
       const beforeWrite = () => {
@@ -251,7 +252,7 @@ export function createShareLeaseCore(scope: ShareLeaseScope, live: () => ShareLe
       scope.origin(peer, sessionId, ownerDeviceId, beforeWrite);
       beforeWrite();
       const wall = clock.wall();
-      const duration = Math.min(1_800_000, approved.expiresAt - wall);
+      const duration = Math.min(1_800_000, approved.expiresAt - wall, approved.expiresAt - approvedWall - (clock.mono() - approvedMono));
       ensure(duration > 0);
       if (previous) {
         const old = previous.standby;
