@@ -287,6 +287,8 @@ export interface PiExtraSpawnConfigContext {
   workingDir: string;
   memoryScopeKey?: string;
   memoryEnabled?: boolean;
+  memoryProjectOnly?: boolean;
+  isMemoryAccessAllowed?: () => boolean;
   botMcpPolicy?: BotRuntimeMcpPolicy;
   vendorOptions?: Record<string, unknown>;
   mcpCallerKind?: 'root' | 'descendant' | 'unknown';
