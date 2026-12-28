@@ -11,6 +11,7 @@ import { writeTestCindyPackage } from '../../../../../desktop/src/main/cindy-bra
 import { GhostCardActionDispatcher } from '../../../../../desktop/src/main/cindy-brain/cardActionDispatch.js';
 import { CardActionPendingTracker } from '../../../../../desktop/src/main/cindy-brain/cardActionPending.js';
 import { getGhostCard, upsertGhostCard } from '../../../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { GHOST_SESSION_ACTIVITY_TTL_MS } from '../../../../../desktop/src/main/cindy-brain/ghostSessionActivity.js';
 import { configureGhostSnapshotProcess } from '../../../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../../../desktop/src/main/localDb/client/current.js';
@@ -130,7 +131,7 @@ function connect(runtime: Awaited<ReturnType<typeof createHostPluginRuntime>>) {
       sendToGhost(key, event) { assert.ok(ports.send(key, ports.generation(key)!, event)); },
     });
     return {
-      ports, retired, pending, dispatch: () => dispatcher.dispatch(call, 'go'),
+      ports, retired, pending, dispatch: (fields?: Record<string, string>) => dispatcher.dispatch(call, 'go', undefined, undefined, fields),
       acknowledge(key: string, generation: object, payload: unknown) {
         assert.equal(generation, ports.generation(key));
         return pending.acknowledge(key, payload);
@@ -205,6 +206,48 @@ test('a card that says it is still working keeps its task busy until it finishes
   assert.deepEqual(busy(), [false, false]);
 
   await startWorking();
+  await runtime.builtinChanges.stop(id);
+  assert.deepEqual(busy(), [false, false]);
+});
+
+test('submitting a form on a card that is still working leaves it busy until the card finishes', async t => {
+  const { runtime, id, pages, sent, pushes } = await fixture(t);
+  const { receiver: { dispatch, pending } } = connect(runtime);
+  const busy = () => [runtime.anySessionBusy(), runtime.isPluginBusy(id)];
+  const report = async (state?: 'working' | 'done') => {
+    assert.deepEqual(await pages.at(-1)!.send({ ...update(call), ...(state ? { state } : {}) }), { ok: true });
+  };
+  const submit = async () => {
+    assert.deepEqual(await dispatch({ note: 'hi' }), { ok: true });
+    assert.deepEqual(busy(), [true, true]);
+    assert.deepEqual(await pages.at(-1)!.send(ack(sent.at(-1)!.clickId)), { ok: true });
+    assert.deepEqual(pending.snapshot(), {});
+  };
+  await submit();
+  assert.deepEqual(busy(), [false, false], 'a card that never said it was working is idle once the click is answered');
+
+  pushes.length = 0;
+  await report('working');
+  await submit();
+  assert.deepEqual(busy(), [true, true]);
+  await submit();
+  assert.deepEqual(busy(), [true, true]);
+  await report('done');
+  assert.deepEqual(busy(), [false, false]);
+  assert.deepEqual(pushes.filter(p => p.channel === 'ghosts:session-activity').map(p => (p.payload as { busy: boolean }).busy), [true, false]);
+  await submit();
+  assert.deepEqual(busy(), [false, false]);
+
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  await report('working');
+  await submit();
+  t.mock.timers.tick(GHOST_SESSION_ACTIVITY_TTL_MS);
+  assert.deepEqual(busy(), [false, false], 'a card that goes quiet stops counting');
+  await submit();
+  assert.deepEqual(busy(), [false, false]);
+
+  await report('working');
+  await submit();
   await runtime.builtinChanges.stop(id);
   assert.deepEqual(busy(), [false, false]);
 });
