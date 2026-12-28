@@ -91,9 +91,13 @@ function harness() {
     ReturnType<typeof vi.fn>;
   const openExternal = vi.fn(async () => undefined);
   const requirePersonalAccount = vi.fn();
+  const readOwner = vi.fn<Parameters<typeof createBillingHandlers>[0]['readOwner']>(
+    () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+  );
   const handlers = createBillingHandlers({
     getMainWindow: () => mainWindow,
     requirePersonalAccount,
+    readOwner,
     getBaseUrl: () => 'https://model-access.example',
     fetch,
     openExternal,
@@ -110,6 +114,7 @@ function harness() {
     mainFrame,
     mainWebContents,
     openExternal,
+    readOwner,
     requirePersonalAccount,
   };
 }
@@ -637,6 +642,40 @@ describe('billing IPC', () => {
     expect(openExternal).toHaveBeenCalledWith(url);
   });
 
+  it.each([
+    ['the account is switched', { dataOwnerId: 'other', ownerGeneration: 2 }],
+    ['the same account signs in again', { dataOwnerId: 'owner', ownerGeneration: 3 }],
+    ['the account signs out', { dataOwnerId: null, ownerGeneration: 2 }],
+    ['an account transition is still pending', null],
+  ])('does not open the requested portal when %s in flight', async (_transition, nextOwner) => {
+    const { call, fetch, openExternal, readOwner } = harness();
+    let respond!: (session: { url: string }) => void;
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { respond = resolve; }));
+
+    const pending = call(BILLING_INVOKE.OPEN_SUBSCRIPTION_PORTAL);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    readOwner.mockReturnValue(nextOwner);
+    respond({ url: 'https://billing.stripe.com/p/session/session_fixture' });
+
+    await expect(pending).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
+  it('does not open the portal when the account loses billing access in flight', async () => {
+    const { call, fetch, openExternal, requirePersonalAccount } = harness();
+    fetch.mockImplementationOnce(async () => {
+      requirePersonalAccount.mockImplementation(() => {
+        throw Object.assign(new Error('Billing requires a personal account.'), { code: 'PERMISSION_DENIED' });
+      });
+      return { url: 'https://billing.stripe.com/p/session/session_fixture' };
+    });
+
+    await expect(call(BILLING_INVOKE.OPEN_SUBSCRIPTION_PORTAL)).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+    expect(openExternal).not.toHaveBeenCalled();
+  });
+
   it('releases a stalled Stripe portal browser launch', async () => {
     vi.useFakeTimers();
     try {
@@ -968,6 +1007,7 @@ describe('gift card purchase IPC', () => {
     const reveal = (shareBaseUrl: string) => createBillingHandlers({
       getMainWindow: () => ({ isDestroyed: () => false, webContents: sender }) as never,
       requirePersonalAccount: () => undefined,
+      readOwner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
       getBaseUrl: () => 'https://model-access.example',
       getShareBaseUrl: () => shareBaseUrl,
       fetch,
@@ -1000,6 +1040,7 @@ describe('gift card purchase IPC', () => {
     const handlers = createBillingHandlers({
       getMainWindow: () => ({ isDestroyed: () => false, webContents: sender }) as never,
       requirePersonalAccount: () => undefined,
+      readOwner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
       getBaseUrl: () => 'https://model-access.example',
       fetch,
     });

@@ -48,11 +48,11 @@ async function setup(kind: 'hermes' | 'openclaw', config: Record<string, unknown
   if (options.parked) await fs.writeFile(path.join(state, 'gateway.parked'), '');
   const key = options.profile ? `${options.profile}:telegram` : 'telegram';
   await fs.writeFile(path.join(host, 'gateway_state.json'), JSON.stringify({ pid: process.pid, platforms: { [key]: { state: options.live ? 'connected' : 'disconnected', writer_pid: process.pid } } }));
+  await fs.writeFile(path.join(bin, `${kind}.cjs`), FAKE);
   if (process.platform === 'win32') {
-    await fs.writeFile(path.join(bin, `${kind}.cjs`), FAKE);
     await fs.writeFile(path.join(bin, `${kind}.cmd`), `@echo off\r\n"${process.execPath}" "%~dp0${kind}.cjs" %*\r\n`);
   } else {
-    await fs.writeFile(path.join(bin, kind), `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+    await fs.writeFile(path.join(bin, kind), `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$0.cjs" "$@"\n`, { mode: 0o700 });
   }
   const readers = { home: root, env: { ...(process.platform === 'win32' ? process.env : {}), PATH: path.join(root, 'empty-path') }, readCronDatabase: async () => [] };
   const source = (await discoverImportSources(readers)).find(item => item.agentId === (options.profile ?? (kind === 'hermes' ? 'default' : 'main')))!;

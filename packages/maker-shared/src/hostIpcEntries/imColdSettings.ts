@@ -110,6 +110,13 @@ const existingTasks = list(object({
   followsDefault: flag,
 }));
 
+const projectUses = list(object({
+  workspace: string,
+  'channel': string,
+  scope: { type: 'string', enum: ['default', 'dm', 'chat'] },
+  name: nullable,
+}));
+
 const lanesPayload = object({
   connectionId: string,
   lanes: list(object({
@@ -202,7 +209,7 @@ export const IM_COLD_SETTINGS_IPC = [
     ...read,
     channel: 'maker:im-existing-tasks:list',
     params: [],
-    result: object({ tasks: existingTasks }),
+    result: object({ tasks: existingTasks, projectUses: optional(projectUses) }),
   },
   {
     ...write,
