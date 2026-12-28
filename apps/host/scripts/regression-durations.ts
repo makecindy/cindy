@@ -137,15 +137,17 @@ function shardsOf(run: CiRun) {
 
 function build(ciPaths: string[], out: string) {
   const runs = ciPaths.map(path => JSON.parse(readFileSync(path, 'utf8')) as CiRun);
+  const current = testFiles();
   const samples = new Map(hostPlatforms.map(platform => [platform, new Map<string, number[]>()]));
   for (const job of runs.flatMap(run => run.jobs)) {
     const perFile = samples.get(platformOf(job.os))!;
-    for (const [file, ms] of Object.entries(job.fileMs ?? {})) perFile.set(file, [...perFile.get(file) ?? [], ms]);
+    for (const [file, ms] of Object.entries(job.fileMs ?? {})) {
+      if (current.includes(file) && Number.isSafeInteger(ms)) perFile.set(file, [...perFile.get(file) ?? [], ms]);
+    }
   }
   const without = hostPlatforms.filter(platform => samples.get(platform)!.size === 0);
-  if (without.length > 0) throw new Error(`no "${shardFileTimeMarker.trim()}" lines for ${without.join(', ')}; pass runs that log them on every platform`);
+  if (without.length > 0) throw new Error(`no "${shardFileTimeMarker.trim()}" lines of current test files for ${without.join(', ')}; pass runs that log them on every platform`);
   const measured = new Map(hostPlatforms.map(platform => [platform, new Map([...samples.get(platform)!].map(([file, values]) => [file, median(values)]))]));
-  const current = testFiles();
   const timed = current.filter(file => hostPlatforms.some(platform => measured.get(platform)!.has(file)));
   const rows = timed.map(file => [file, ...hostPlatforms.map(platform => Math.max(1, Math.round(weightOf(measured.get(platform)!)(file))))].join('\t'));
   const header = [

@@ -326,6 +326,7 @@ test('duration refresh reads CI logs with GitHub CLIs that do and do not know --
       '2026-12-20T03:00:04.0000000Z Host shard file ms: src/b c.test.ts\\t250',
       '2026-12-20T03:00:04.0000000Z Host shard file ms: src/untimed.test.ts',
       '2026-12-20T03:00:04.0000000Z Host shard file ms: src/untimed.test.ts\\tsoon',
+      '2026-12-20T03:00:04.0000000Z Host shard file ms: src/a.test.mjs\\t' + '9'.repeat(310),
     ].join('\\n'));
   `);
   const script = durationsScript;
@@ -367,6 +368,7 @@ test('duration refresh writes the per-file median of the times CI logged and nam
   const result = build(runs);
   assert.equal(result.status, 0, result.stderr);
   const lines = readFileSync(out, 'utf8').trim().split('\n');
+  assert.match(lines[0], /^# Columns: test file, then its wall time in ms, process startup included, on the ubuntu, macos, windows CI runners/);
   assert.match(lines[1], /in client-ci runs 1 \(abc123\), 2 \(abc123\), 3 \(abc123\)/);
   assert.deepEqual(lines.filter(line => !line.startsWith('#')), [
     'src/a.test.mjs\t1100\t2200\t4000',
@@ -377,7 +379,15 @@ test('duration refresh writes the per-file median of the times CI logged and nam
   assert.match(result.stdout, /^macos: 2\/4 files timed; without a time: src\/c\.test\.mjs, src\/n\.test\.mjs$/m);
   const untimed = build([record('4', [job('ubuntu', 1, 1), job('macos', 1, 1), { os: 'windows', shard: 1, count: 1, batchMs: [1] }])]);
   assert.notEqual(untimed.status, 0);
-  assert.match(untimed.stderr, /no "Host shard file ms:" lines for windows/);
+  assert.match(untimed.stderr, /no "Host shard file ms:" lines of current test files for windows/);
+  const written = readFileSync(out, 'utf8');
+  const stale = ms => ({ os: 'windows', shard: 1, count: 1, batchMs: [1], fileMs: ms });
+  for (const fileMs of [{ 'src/gone.test.mjs': 952 }, { 'src/a.test.mjs': null }]) {
+    const unusable = build([record('5', [job('ubuntu', 1, 1), job('macos', 1, 1), stale(fileMs)])]);
+    assert.notEqual(unusable.status, 0);
+    assert.match(unusable.stderr, /current test files for windows/);
+  }
+  assert.equal(readFileSync(out, 'utf8'), written);
 });
 
 test('CI logs each Host test file\'s time once, startup included, and never changes the result', t => {
@@ -392,7 +402,7 @@ test('CI logs each Host test file\'s time once, startup included, and never chan
   writeFileSync(join(cwd, 'src/killed.test.mjs'), "process.kill(process.pid, 'SIGKILL');");
   const temp = join(cwd, 'runner-temp');
   mkdirSync(temp);
-  const { RUNNER_TEMP: _, ...local } = env;
+  const { RUNNER_TEMP: _temp, GITHUB_ACTIONS: _ci, ...local } = env;
   const run = (files, extra) => {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', runner, '--test-files-env', 'FILES'],
       { cwd, encoding: 'utf8', env: { ...local, ...extra, FILES: JSON.stringify(files) } });
@@ -403,15 +413,16 @@ test('CI logs each Host test file\'s time once, startup included, and never chan
   const quiet = run(passing, {});
   assert.equal(quiet.status, 0, quiet.stdout);
   assert.doesNotMatch(quiet.stdout, /file ms|file times/);
-  const timed = run(passing, { RUNNER_TEMP: temp });
+  assert.doesNotMatch(run(passing, { RUNNER_TEMP: temp }).stdout, /file ms|file times/);
+  const timed = run(passing, { GITHUB_ACTIONS: 'true', RUNNER_TEMP: temp });
   assert.equal(timed.status, 0, timed.stdout);
   assert.deepEqual(timed.names, passing);
   assert.ok(timed.ms.every(ms => ms >= 300 && ms < 60_000), timed.ms.join(', '));
   assert.ok(timed.ms[0] >= 600, timed.ms.join(', '));
-  const failing = run([...passing, 'src/killed.test.mjs'], { RUNNER_TEMP: temp });
+  const failing = run([...passing, 'src/killed.test.mjs'], { GITHUB_ACTIONS: 'true', RUNNER_TEMP: temp });
   assert.equal(failing.status, 1, failing.stdout);
   assert.deepEqual(failing.names, passing);
-  const unwritable = run(passing, { RUNNER_TEMP: join(cwd, 'missing') });
+  const unwritable = run(passing, { GITHUB_ACTIONS: 'true', RUNNER_TEMP: join(cwd, 'missing') });
   assert.equal(unwritable.status, 0, unwritable.stdout);
   assert.deepEqual(unwritable.names, []);
 });

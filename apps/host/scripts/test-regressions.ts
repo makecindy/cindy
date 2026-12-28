@@ -68,7 +68,7 @@ const warning = setTimeout(() => {
   }
 }, 12 * 60_000).unref();
 
-const times = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, `host-shard-times-${process.pid}.tsv`);
+const times = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, `host-shard-times-${process.pid}.tsv`);
 for (const batch of batches) {
   const child = spawn(process.execPath, [
     '--import', './src/loaders/test-region.mjs',

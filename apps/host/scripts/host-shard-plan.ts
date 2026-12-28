@@ -21,7 +21,8 @@ export function readFileTimes(lines: string[]) {
   const times = new Map<string, number>();
   for (const line of lines) {
     const match = /^([^\t]+)\t(\d+)$/.exec(line);
-    if (match) times.set(match[1], Math.max(times.get(match[1]) ?? 0, Number(match[2])));
+    const ms = Number(match?.[2]);
+    if (match && Number.isSafeInteger(ms)) times.set(match[1], Math.max(times.get(match[1]) ?? 0, ms));
   }
   return times;
 }
