@@ -1,4 +1,4 @@
-import { makerApiForSticky } from '@/lib/makerTransport';
+import { makerApiForDevice, makerApiForSticky } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -68,6 +68,10 @@ export interface SideChatTabPlacement {
 const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
+
+function makerApiForSideChatOrigin(deviceId: string | null) {
+  return deviceId ? makerApiForDevice(deviceId) : window.electronAPI.maker;
+}
 
 function resolveLocalParentSession(sessionId: string, deviceId: string | null): Session | null {
   if (deviceId) {
@@ -209,7 +213,7 @@ export function retryPendingSideChatCreation(parentSessionId: string, tabId: str
   markPendingSideChatRetrying(tabId);
   const creationPromise = pending.childSession
     ? Promise.resolve(pending.childSession)
-    : makerApiForSticky(parentSessionId).createSideChat(parentSessionId);
+    : makerApiForSideChatOrigin(pending.deviceId).createSideChat(parentSessionId);
   settlePendingSideChatCreation(parentSessionId, tabId, pending.draftKey, pending.deviceId, owner, creationPromise);
   return true;
 }
@@ -477,7 +481,7 @@ export async function openSideChatTab(
       });
     }
     if (options.quote) appendQuoteToDraft(draftKey, { text: options.quote });
-    creationPromise = makerApiForSticky(sessionId).createSideChat(sessionId);
+    creationPromise = makerApiForSideChatOrigin(deviceId).createSideChat(sessionId);
     void creationPromise.catch(() => undefined);
     const registerForTab = (tabId: string) => {
       registeredTabId = tabId;

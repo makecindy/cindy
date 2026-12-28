@@ -14,7 +14,7 @@ import {
 } from '../../globalTabs';
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(), list: vi.fn(), pin: vi.fn(), merge: vi.fn(), add: vi.fn(), patchTab: vi.fn(), getWindow: vi.fn(),
+  create: vi.fn(), createRemote: vi.fn(), list: vi.fn(), pin: vi.fn(), merge: vi.fn(), add: vi.fn(), patchTab: vi.fn(), getWindow: vi.fn(),
   status: vi.fn(), save: vi.fn(), quote: vi.fn(), discard: vi.fn(), reveal: vi.fn(),
   close: vi.fn(), activate: vi.fn(), cache: vi.fn(), clear: vi.fn(), patch: vi.fn(), info: vi.fn(), error: vi.fn(),
   readBatch: vi.fn(), getDraft: vi.fn(), flushDraft: vi.fn(), draftHasContent: vi.fn(),
@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/makerTransport', () => ({
   makerApiForSticky: () => ({ createSideChat: mocks.untrackedCreate ?? mocks.create, listSideChats: mocks.list }),
+  makerApiForDevice: () => ({ createSideChat: mocks.createRemote, listSideChats: mocks.list }),
 }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
@@ -90,6 +91,7 @@ describe('side chat task entry', () => {
     mocks.activeTabId = null;
     mocks.tabs = [];
     mocks.create.mockResolvedValue({ id: 'child' });
+    mocks.createRemote.mockResolvedValue({ id: 'child' });
     mocks.list.mockResolvedValue([{ id: 'child' }]);
     mocks.readBatch.mockImplementation(async (ids: string[]) => ids.map(sessionId => ({ sessionId, errorCode: 'NOT_FOUND' })));
     mocks.getWindow.mockResolvedValue({ detached: false });
@@ -103,6 +105,7 @@ describe('side chat task entry', () => {
     };
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
       rightSidebarWindow: { getState: mocks.getWindow },
+      maker: { createSideChat: (...args: [string]) => (mocks.untrackedCreate ?? mocks.create)(...args) },
       localDb: { sessionsPush: { onCreated: subscribe(mocks.created), onPatched: subscribe(mocks.patched) } },
       deviceLink: { onRemotePush: subscribe(mocks.remote) },
     } });
@@ -141,9 +144,9 @@ describe('side chat task entry', () => {
   it('pins and caches the remote child before binding its tab while keeping the quote draft', async () => {
     mocks.device = 'execution-host';
     const child = { id: 'child', source: 'side-chat', model: 'test-model', workingDir: '/work' };
-    mocks.create.mockResolvedValue(child);
+    mocks.createRemote.mockResolvedValue(child);
     expect(await openSideChatTab('parent', { quote: 'selected answer' })).toBe(true);
-    expect(mocks.create).toHaveBeenCalledWith('parent');
+    expect(mocks.createRemote).toHaveBeenCalledWith('parent');
     const draftKey = getPendingSideChat('tab-0')!.draftKey;
     expect(mocks.quote).toHaveBeenCalledWith(draftKey, { text: 'selected answer' });
     await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
@@ -1014,5 +1017,24 @@ describe('side chat task entry', () => {
       expect.any(Object),
     );
     expect(mocks.reveal).toHaveBeenCalledWith('open', { sessionId: 'remote-parent', userInitiated: true });
+    expect(mocks.createRemote).toHaveBeenCalledWith('remote-parent');
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('creates and retries on the explicitly selected local origin when a remote task has the same ID', async () => {
+    mocks.device = 'dev-remote';
+    let failLocalCreation!: (error: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failLocalCreation = reject; }));
+
+    expect(await openSideChatTab('same-id', { deviceId: null, prompt: 'keep for retry' })).toBe(true);
+    mocks.draftHasContent.mockReturnValue(true);
+    expect(mocks.create).toHaveBeenCalledWith('same-id');
+    expect(mocks.createRemote).not.toHaveBeenCalled();
+    failLocalCreation(new Error('[NO_PRIOR_ASSISTANT] wait'));
+
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed', deviceId: null }));
+    expect(retryPendingSideChatCreation('same-id', 'tab-0')).toBe(true);
+    await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+    expect(mocks.createRemote).not.toHaveBeenCalled();
   });
 });
