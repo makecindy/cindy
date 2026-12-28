@@ -115,6 +115,9 @@ export class ManagerServer {
     if (this.started) return;
     if (!isWindowsNamedPipe(this.socketPath)) {
       await fs.mkdir(path.dirname(this.socketPath), { recursive: true });
+      if (await isUnixSocketListening(this.socketPath)) {
+        throw new Error(`cc-mgr socket already in use: ${this.socketPath}`);
+      }
       await fs.rm(this.socketPath, { force: true });
     }
     await new Promise<void>((resolve, reject) => {
@@ -318,4 +321,20 @@ function isValidErrorCode(code: string): code is RpcErrorCode {
 
 function isWindowsNamedPipe(p: string): boolean {
   return /^\\\\[.?]\\pipe\\/.test(p);
+}
+
+async function isUnixSocketListening(socketPath: string): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (listening: boolean): void => {
+      if (settled) return;
+      settled = true;
+      probe.destroy();
+      resolve(listening);
+    };
+    const probe = net.createConnection(socketPath);
+    probe.setTimeout(500, () => finish(false));
+    probe.once('connect', () => finish(true));
+    probe.once('error', () => finish(false));
+  });
 }

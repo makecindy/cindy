@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -99,4 +100,85 @@ describe('ManagerServer Phase 1 skeleton', () => {
     const result = await ctx!.client.request<{ echoed: unknown }>('echo/test', { hello: 'world' });
     expect(result.echoed).toEqual({ hello: 'world' });
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses to unlink or replace an actively listening unix socket',
+    async () => {
+      const competing = new ManagerServer({
+        socketPath: ctx!.socketPath,
+        managerVersion: 'competing-0.0.0',
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        },
+      });
+      await expect(competing.start()).rejects.toThrow(/already in use/i);
+
+      const probeSocket = net.connect(ctx!.socketPath);
+      await new Promise<void>((resolve, reject) => {
+        probeSocket.once('connect', () => resolve());
+        probeSocket.once('error', reject);
+      });
+      const probeClient = new RpcClient(probeSocket);
+      try {
+        const res = await probeClient.hello();
+        expect(res.managerVersion).toBe('test-0.0.0');
+      } finally {
+        probeClient.dispose();
+        probeSocket.destroy();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'replaces a stale unix socket left by a killed process',
+    async () => {
+      const staleSocketPath = makeIpcPath();
+      const child = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const net = require('node:net'); const s = net.createServer(); s.listen(process.argv[1], () => process.stdout.write('READY\\n'));`,
+          staleSocketPath,
+        ],
+        { stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.once('data', () => resolve());
+        child.once('error', reject);
+        child.once('exit', () => reject(new Error('helper exited before listening')));
+      });
+      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      child.kill('SIGKILL');
+      await exited;
+
+      const recovered = new ManagerServer({
+        socketPath: staleSocketPath,
+        managerVersion: 'recovered-0.0.0',
+        logger: {
+          debug: () => undefined,
+          info: () => undefined,
+          warn: () => undefined,
+          error: () => undefined,
+        },
+      });
+      await recovered.start();
+      const probeSocket = net.connect(staleSocketPath);
+      await new Promise<void>((resolve, reject) => {
+        probeSocket.once('connect', () => resolve());
+        probeSocket.once('error', reject);
+      });
+      const probeClient = new RpcClient(probeSocket);
+      try {
+        const res = await probeClient.hello();
+        expect(res.managerVersion).toBe('recovered-0.0.0');
+      } finally {
+        probeClient.dispose();
+        probeSocket.destroy();
+        await recovered.stop();
+      }
+    },
+  );
 });
