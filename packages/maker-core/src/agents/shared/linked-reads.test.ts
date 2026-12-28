@@ -98,6 +98,10 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
     link('../../keys/service.pem', work, 'credential.txt');
     link('credential.txt', work, 'chain.txt');
     link('../../documents/diary.txt', work, 'memo.txt');
+    link('../../documents/diary.txt', work, 'a b');
+    link('../../documents/diary.txt', work, 'a\nb');
+    link('../../documents/diary.txt', work, 'c d');
+    link('../../documents/diary.txt', work, 'e\nf');
     link('../../documents', work, 'docs');
     link('../../documents', work, 'my docs');
     link('../../missing/file.txt', work, 'dangling.txt');
@@ -138,6 +142,13 @@ describe.skipIf(!canLink)('findLinkedReads — 本机解析', () => {
       expect(read(name), name).toEqual([]);
       expect(command(`cat ${name}`), name).toEqual([]);
     }
+  });
+
+  it('保留解码后文件名中的真实换行', () => {
+    expect(command("cat $'a\\nb'", { root: work })).toEqual([outside]);
+    expect(command("cat $'a\\x20b'", { root: work })).toEqual([]);
+    expect(command("cat $'c\\nd'", { root: work })).toEqual([]);
+    expect(command("cat $'e\\nf'", { root: work })).toEqual([outside]);
   });
 
   it('项目目录本身经过链接时，两种写法都算项目内', () => {

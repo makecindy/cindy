@@ -1871,6 +1871,12 @@ function onlyPrintsOrReads(command: string): boolean {
   });
 }
 
+const SHELL_READING_NEWLINE = '\u0000';
+
+function restoreShellReadingNewlines(value: string): string {
+  return value.replaceAll(SHELL_READING_NEWLINE, '\n');
+}
+
 function readNestedShellText(command: string): string {
   const source = normalizeDollarQuotes(command);
   const spans = /\\[\s\S]|\$\$|\$?'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?/g;
@@ -1895,7 +1901,7 @@ function shellQuoteReadings(command: string, budget: ExpansionBudget, opts?: She
   const decoded = decodeShellQuotes(command);
   if (decoded !== command && onlyPrintsOrReads(command)) {
     readings.delete(decoded);
-    readings.add(decodeShellQuotes(command, ' '));
+    readings.add(decodeShellQuotes(command, SHELL_READING_NEWLINE));
   } else if (decoded.includes('\\')) {
     readings.delete(decoded);
     readings.add(readNestedShellText(decoded));
@@ -4970,7 +4976,7 @@ function shellReadingReadsDotenv(
       : false;
     const fileReadRequiresConsent = opts.fileReadRequiresConsent
       ? (operand: string) => opts.fileReadRequiresConsent!({
-        operand,
+        operand: restoreShellReadingNewlines(operand),
         cwd: depth === 0 ? segmentCwds[segmentIndex] : undefined,
         priorSegmentsMayMutate: priorFileMutation,
       }) : undefined;
