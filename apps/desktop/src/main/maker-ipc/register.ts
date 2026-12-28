@@ -1189,6 +1189,7 @@ import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js'
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
 import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
 import { collectPendingAsyncQuestions, registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
+import { setRestoredQuestionsNotifier } from '../agent-island/restoredQuestionEvents.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -1251,6 +1252,7 @@ import {
   resetTurnPersistState,
   saveTurnStartedAtForDeferred,
   type DeferredTurnErrorRow,
+  pendingAsyncQuestionPersistId,
 } from '../messagePersistBroadcaster.desktop.js';
 import { ensureCcManagerInstalledOrInstall } from '../remote-ssh/cc-manager-install.js';
 import {
@@ -3650,6 +3652,11 @@ function holdStartupImageCheck(sessionId: string): (() => void) | undefined {
   return activeStartupAutoResumeRunner?.holdWorkerForImageCheck(sessionId);
 }
 
+function restoredQuestionProjection(sessionId: string): { restoredQuestionClientIds: string[]; restoredQuestionBatch?: string } {
+  const restored = getAgentIslandService()?.listRestoredQuestions(sessionId);
+  return { restoredQuestionClientIds: restored?.cards.map((card) => card.clientId) ?? [], ...(restored ? { restoredQuestionBatch: restored.batch } : {}) };
+}
+
 function trackRestoredQuestionInput(sessionId: string, clientId: string): void {
   try { getAgentIslandService()?.noteUserInput(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
 }
@@ -5572,6 +5579,7 @@ let piIdleReleaseWatcher: PiIdleReleaseWatcher | null = null;
 let claudeIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
 let codexIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
 let pluginEngineIdleReleaseWatcher: ReturnType<typeof createClaudeIdleReleaseWatcher> | null = null;
+let agentPrewarmerHolder: ReturnType<typeof createAgentPrewarmer> | null = null;
 
 export function tryGetOrcaCollabService(): OrcaCollabService | null {
   return orcaCollabServiceHolder;
@@ -5602,6 +5610,7 @@ function createBridgeWorkerLabel(task: string): string {
 }
 
 export function stopOrcaIdleWatcher(): void {
+  agentPrewarmerHolder?.reset();
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = null;
   codexIdleReleaseWatcher?.stop();
@@ -5611,6 +5620,10 @@ export function stopOrcaIdleWatcher(): void {
   configureTaskArchiveRuntime(null);
   idleReleaseWatcher?.stop();
   idleReleaseWatcher = null;
+}
+
+export function resetAgentPrewarmerForOwnerBoundary(): void {
+  agentPrewarmerHolder?.reset();
 }
 
 export function stopPiIdleReleaseWatcher(): void {
@@ -5803,6 +5816,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
         ...(preview?.teammateBotId ? { teammateBotId: preview.teammateBotId } : {}),
         ...(preview?.teammateAvatar ? { teammateAvatar: preview.teammateAvatar } : {}),
         ...(preview?.linkToTeammate === false ? { linkToTeammate: false } : {}),
+        ...(preview?.threadRoot ? { threadRoot: preview.threadRoot } : {}),
       });
     } catch (err) {
       log.warn('[input-handoff] owner push failed (non-fatal)', err);
@@ -8245,7 +8259,8 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
     void settleClosedBotGroupTurn(botGroupChatServiceHolder, session.id, groupInputId,
       context.preserveAutoResumeIntent || rehydrateCloseSuppression.isSuppressed(session.id) ||
       isRuntimeRefresh ||
-      hasPendingProviderGroupContinuation(session.id)).catch(() =>
+      hasPendingProviderGroupContinuation(session.id),
+      agentInputCoordinatorHolder?.getActiveInputClientIds(session.id)).catch(() =>
       log.warn('Bot group closed lane settlement failed', { sessionId: session.id }));
     runSessionCloseCleanup(context.preserveAutoResumeIntent, {
       cleanupInteractions: () => cleanupPendingInteractionsForSession(session.id, 'session_closed'),
@@ -8305,6 +8320,7 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
 });
 
 export function releaseSessionBindingsForOwnerBoundary(): void {
+  agentPrewarmerHolder?.reset();
   sessionBindings.releaseForOwnerBoundary();
   clearAutoResumeTurnEndHolds();
   clearSilentContinuationMarkers();
@@ -8479,6 +8495,7 @@ const interruptProductTurn = createProductTurnFailureFinalizer({
 });
 
 function cleanupClosedSessionRuntime(session: WiredSession): void {
+  agentPrewarmerHolder?.forget(session.id);
   pendingCredentialSwitchHolder?.onSessionClosed(session.id);
   deferredCodexRestartHolder?.onSessionSettled();
   gatewayCodexRestartHolder?.onSessionSettled();
@@ -22164,7 +22181,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   registerAwaitingQuestionSource(() => collectPendingAsyncQuestions(maker.listActiveSessions(), (agentKind) => {
     const base = agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
     return base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0;
-  }));
+  }, pendingAsyncQuestionPersistId));
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({
     listSessions: () => maker.listActiveSessions(),
@@ -25272,6 +25289,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const agentPrewarmer = createAgentPrewarmer({
     start: (sessionId, createOpts) => withSendToSessionLock(sessionId, async () => {
+      if (isAppSessionBoundaryPending()) return false;
+      const ownerScope = captureDataOwnerBroadcastScope();
       if (hasLocalAgentVisibleRuntime(sessionId)) return false;
       if (maker.getSession(sessionId)) return false;
       if (agentSwitchPending.get(sessionId) || cindyMakeManager.isTaskPreparing(sessionId)) return false;
@@ -25288,14 +25307,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .from(sessions)
         .where(eq(sessions.id, sessionId))
         .limit(1);
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return false;
       if (!isAgentPrewarmEligible(row)) return false;
       const co = buildCreateOptsWithStderr({ ...(createOpts as CreateOpts), id: sessionId });
       await reconcileCreateOptsAgainstDb(sessionId, co);
+      if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return false;
       if (co.remoteHostId || co.agentDeviceId) return false;
       return prewarmSessionRuntime(sessionId, co);
     }),
-    isLive: (sessionId) => maker.getSession(sessionId) !== undefined,
+    isLive: (sessionId) => !isAppSessionBoundaryPending() && maker.getSession(sessionId) !== undefined,
     closeIfUnused: (sessionId, stillUnused) => withSendToSessionLock(sessionId, async () => {
+      if (isAppSessionBoundaryPending()) return;
       if (!stillUnused()) return;
       if (agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId)) return;
       const live = maker.getSession(sessionId);
@@ -25310,6 +25332,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
     log,
   });
+  agentPrewarmerHolder = agentPrewarmer;
 
   const botFallbackInputs = new WeakSet<object>();
   const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
@@ -27219,7 +27242,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         finishSchedulerNetworkRecoveryWait(projection.sessionId, quotaClaim.networkRecoveryToken);
       }
       reconcileHeldTurnEndForAutoResume(projection.sessionId);
-      broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, projection);
+      broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, { ...projection, ...restoredQuestionProjection(projection.sessionId) });
       notifyBackgroundWakeMaybeIdle(projection.sessionId);
       if (!isGoalInputBlocked(projection.sessionId)) notifyGoalIdleAfterTurnSettled(projection.sessionId);
     },
@@ -27324,6 +27347,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
+  const claimRestoredQuestionFollowUp = (sessionId: string, clientId: unknown, opts?: unknown) => {
+    if (typeof clientId === 'string') {
+      getAgentIslandService()?.claimRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other),
+        (opts as { restoredQuestion?: unknown } | undefined)?.restoredQuestion === true);
+    }
+  };
+  const releaseRestoredQuestionFollowUp = (sessionId: string, clientId: unknown) => {
+    if (typeof clientId === 'string') getAgentIslandService()?.releaseRestoredQuestionFollowUp(sessionId, clientId);
+  };
+  const settleRestoredQuestionFollowUp = (sessionId: string, clientId: unknown) => {
+    if (typeof clientId === 'string') {
+      getAgentIslandService()?.settleRestoredQuestionFollowUp(sessionId, clientId, (other) => inputCoordinator.hasKnownClientId(sessionId, other));
+    }
+  };
+  setRestoredQuestionsNotifier((sessionId) => {
+    broadcastToAllWindows(MAKER_PUSH.INPUT_PROJECTION, { ...inputCoordinator.getProjection(sessionId), ...restoredQuestionProjection(sessionId) });
+  });
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId, noteUserAnswer: trackRestoredQuestionInput,
   });
@@ -27931,14 +27971,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         })
       : undefined;
     assertRemoteInputClearNotInFlight(sid, remote);
+    const summaryOnly = !deliveryClientIds && options && typeof options === 'object'
+      && !Array.isArray(options) && (options as { summary?: unknown }).summary === true;
+    if (!summaryOnly) {
+      await getAgentIslandService()?.refreshRestoredQuestions(sid).catch((error: unknown) => {
+        log.warn('restored question refresh failed', { error: String(error) });
+      });
+    }
     const projection = inputCoordinator.getProjection(sid);
-    if (!deliveryClientIds && options && typeof options === 'object'
-      && !Array.isArray(options) && (options as { summary?: unknown }).summary === true) {
+    if (summaryOnly) {
       return { queuedCount: projection.pendingQueue.length, queuePaused: inputCoordinator.isQueuePaused(sid) };
     }
     return {
       ...projection,
       inputDeliveryVersion: 1,
+      ...restoredQuestionProjection(sid),
       ...(deliveryClientIds ? { deliveryReceipts, dispatchedInput: inputCoordinator.getDispatchedInput(sid, deliveryClientIds) } : {}),
     };
   });
@@ -28037,6 +28084,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await assertLocalCodexImageInput(sid, parsed.createOpts);
           assertCurrentInputGeneration();
         }
+        if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId, opts);
         if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
       } finally {
         release?.();
@@ -28052,7 +28100,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : deviceLinkInvoke
             ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId }
             : { reportMissingSource: true },
-      );
+      ).catch((error: unknown) => {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
+        throw error;
+      });
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
         parsed.clientId,
@@ -28267,12 +28318,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return deviceLinkInvoke ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
       } catch (err) {
         if (!acceptedByCoordinator) {
+          releaseRestoredQuestionFollowUp(sid, parsed.clientId);
           await materialized.cleanupBeforeAcceptance?.();
           if (attachmentOwnerId) {
             await discardSpecificQueuedAttachmentOwnership(sid, parsed.clientId, attachmentOwnerId);
           }
         } else markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         throw err;
+      } finally {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
       }
     },
   );
@@ -28388,6 +28442,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await assertLocalCodexImageInput(sid, parsed.createOpts);
           assertCurrentInputGeneration();
         }
+        if (userInput) claimRestoredQuestionFollowUp(sid, parsed.clientId, opts);
         if (userInput) noteStartupUserInput(sid, parsed.text, parsed.clientId);
       } finally {
         release?.();
@@ -28404,7 +28459,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             sid,
             parsed,
             deviceLinkInvoke ? { peerDeviceId: getDeviceLinkInvokeContext()?.controllerDeviceId } : { reportMissingSource: true },
-          );
+          ).catch((error: unknown) => {
+            settleRestoredQuestionFollowUp(sid, parsed.clientId);
+            throw error;
+          });
       const attachmentOwnerId = steeringStoredQueueItem
         ? null
         : registerQueuedAttachmentOwnership(
@@ -28522,6 +28580,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (acceptedByCoordinator || coordinatorRetainsClientId(parsed.clientId)) {
           markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         } else {
+          releaseRestoredQuestionFollowUp(sid, parsed.clientId);
           if (attachmentOwnerId) {
             queuedAttachmentOwnership.restoreCurrentOwner(
               sid,
@@ -28535,6 +28594,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
         }
         throw err;
+      } finally {
+        settleRestoredQuestionFollowUp(sid, parsed.clientId);
       }
     },
   );
@@ -29199,7 +29260,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (row.activityPhase !== 'needs-interaction') continue;
         const current = sessionsList[index];
-        if (!current || current.activityPhase === 'needs-interaction') continue;
+        if (!current || !activityService?.showsRestoredAwaiting(row.sessionId, current.activityPhase)) continue;
         const { activityCompletionToken: _completionToken, ...existing } = current;
         sessionsList[index] = { ...existing, activityPhase: 'needs-interaction', activityAttention: true };
       }

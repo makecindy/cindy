@@ -711,7 +711,7 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       if (reservePercent > 0 && (usage?.limited || (usage?.minWindowLeft != null && usage.minWindowLeft <= reservePercent))) {
         return { reason: 'below-reserve' };
       }
-      const cooling = router.coolingUntil(providerId, memberKey, model) !== null || usage?.limited === true;
+      const cooling = router.coolingUntil(providerId, memberKey, model, state) !== null || usage?.limited === true;
       if (state.state === 'ok' && !cooling) return false;
       return { reason: cooling ? 'cooling' : state.state };
     },

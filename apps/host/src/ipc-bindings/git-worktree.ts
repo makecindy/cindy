@@ -3,6 +3,8 @@ import { readCandidateWorktreeSize } from '../../../desktop/src/main/worktree/id
 import { admitWorktreeViewPaths, CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
 import { checkoutAdvice, detectCwdReply } from '../../../desktop/src/main/worktree/checkoutAdviceCore.js';
+import { UNMERGED_REQUEST_BUDGET_MS } from '../../../desktop/src/main/worktree/sessionUnmergedCore.js';
+import type { WorktreeUnmergedStatusItem, WorktreeUnmergedStatusRequest, WorktreeUnmergedStatusResponse } from '../../../desktop/src/shared/worktreeUnmerged.js';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HostIpcBinding, HostIpcHandlerContext, HostIpcResultFields, ResultFields } from './index.js';
@@ -273,6 +275,10 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   },
   'worktree:current-size:v1': {
     result: { bytes: 'required', measuredAt: 'required' },
+  },
+  'worktree:unmerged-status:v1': {
+    result: { items: 'required' } satisfies ResultFields<WorktreeUnmergedStatusResponse>,
+    'result.items[]': { sessionId: 'required', state: 'required' } satisfies ResultFields<WorktreeUnmergedStatusItem>,
   },
   'worktree:refresh-base': {
     'result|0': {
@@ -976,6 +982,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const scope = await readOwnerWorktreeScope(admission.client, signal);
       return withWorktreeProbeEntry('current-size', () =>
         deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner, client: admission.client }, signal,
+          () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
+    }),
+    'worktree:unmerged-status:v1': (args, ctx) => read(ctx, async admission => {
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(UNMERGED_REQUEST_BUDGET_MS)]);
+      const scope = await readOwnerWorktreeScope(admission.client, signal);
+      return withWorktreeProbeEntry('unmerged-status', () =>
+        deps.getWorktree().browse.unmergedStatus(args[0] as WorktreeUnmergedStatusRequest,
+          { scope, owner: admission.owner, client: admission.client }, signal,
           () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
     'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),

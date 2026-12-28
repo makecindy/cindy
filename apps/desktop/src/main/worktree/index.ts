@@ -1,4 +1,5 @@
 import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { readSessionUnmergedStatus, UNMERGED_REQUEST_BUDGET_MS } from './sessionUnmergedCore.js';
 import { checkoutAdvice, detectCwdReply } from './checkoutAdviceCore.js';
 import { GitExecError } from './gitExec.js';
 import { resolveRepositoryTrust } from './repositoryTrustCore.js';
@@ -50,6 +51,7 @@ import { captureLocalSshDocument, generateDocumentWorktreeName } from '../remote
 import { createLogger } from '../logger';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate';
 import { WORKTREE_PROVISIONING_CHANNELS } from '../../shared/worktreeProvisioning';
+import { isWorktreeUnmergedStatusRequest } from '../../shared/worktreeUnmerged';
 
 const log = createLogger('worktree');
 
@@ -266,6 +268,21 @@ export function registerWorktreeIpc(
       () => worktreeStore.readWorktreesForRead(getUserDataDir()),
       () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
         && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration));
+  });
+
+  ipcMain.handle('worktree:unmerged-status:v1', (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Worktree merge status is local only');
+    assertTrustedAppRendererEvent(event);
+    if (!isWorktreeUnmergedStatusRequest(input)) throwIpcError('INVALID_PARAMS', 'Invalid worktree merge status request');
+    const owner = getCurrentDbClientSnapshot();
+    const stamp = getActiveDataOwnerPushStamp();
+    return withWorktreeProbeEntry('unmerged-status', () => readSessionUnmergedStatus(
+      owner, input, AbortSignal.timeout(UNMERGED_REQUEST_BUDGET_MS), {
+        readRegistry: () => worktreeStore.readWorktreesForRead(getUserDataDir()),
+        isCurrent: () => !isAppSessionBoundaryPending() && stamp.dataOwnerId === owner?.userId
+          && stamp.ownerGeneration === getActiveDataOwnerPushStamp().ownerGeneration,
+      },
+    ));
   });
 
   ipcMain.handle('worktree:cleanup-idle', (event, input: unknown) => {
