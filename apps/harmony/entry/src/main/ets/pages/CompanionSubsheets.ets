@@ -2,6 +2,7 @@ import { ChoiceRow, IconAction, OptionRow, PillAction } from './Controls';
 import { CompanionAvatar } from './CompanionAvatar';
 import {
   CompanionFieldOption,
+  CompanionActionConfirmation,
   CompanionActionSnapshot,
   CompanionMemoryEditSnapshot,
   CompanionFormField,
@@ -159,9 +160,9 @@ export struct CompanionProfileSheet {
     const detail = this.memoryDetail;
     const title = this.draftMemTitle.trim();
     const body = this.draftMemBody.trim();
-    const confirmation = detail.editConfirmationTitle || detail.editConfirmationBody || detail.editConfirmationLabel
+    const confirmation: CompanionActionConfirmation | null = detail.editConfirmationTitle || detail.editConfirmationBody || detail.editConfirmationLabel
       ? { title: detail.editConfirmationTitle, body: detail.editConfirmationBody, confirmLabel: detail.editConfirmationLabel } : null;
-    const decision = companionActionDecision({ confirmation }, this.confirmationOpen, confirmed);
+    const decision = companionActionDecision(confirmation, this.confirmationOpen, confirmed);
     if (decision === 'ignore') return;
     if (decision === 'confirm') {
       this.pendingMemoryEdit = { resourceId: detail.resourceId, revision: detail.revision, title, body };
@@ -276,14 +277,15 @@ export struct CompanionProfileSheet {
       else payload[f.id] = this.textValues[f.id] || '';
     }
     if (!isCompanionActionReady(act.fields, payload)) return;
-    const decision = companionActionDecision(act, this.confirmationOpen, confirmed);
+    const confirmation = act.confirmation;
+    const decision = companionActionDecision(confirmation, this.confirmationOpen, confirmed);
     if (decision === 'ignore') return;
     if (decision === 'confirm') {
+      if (!confirmation) return;
       const snapshotPayload: Record<string, string | boolean> = {};
       for (const key of Object.keys(payload)) snapshotPayload[key] = payload[key];
       this.pendingForm = { panelId: this.activePanel.id, actionId: act.id, host: this.buddy.host, botId: this.buddy.id, revision: this.profile?.revision || '', payload: snapshotPayload };
       this.confirmationOpen = true;
-      const confirmation = act.confirmation;
       this.getUIContext().showAlertDialog({
         title: confirmation.title || act.label,
         message: confirmation.body || act.label,

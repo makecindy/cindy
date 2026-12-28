@@ -46,7 +46,7 @@ export interface CompanionMemoryEditSnapshot {
 
 export declare function isCompanionActionReady(fields: CompanionFormField[], values: Record<string, string | boolean>): boolean;
 export declare function companionActionConfirmation(action: { label?: string; confirmation?: Partial<CompanionActionConfirmation> | null }): CompanionActionConfirmation;
-export declare function companionActionDecision(action: { confirmation: CompanionActionConfirmation | null }, confirmationOpen: boolean, confirmed?: boolean): 'confirm' | 'ignore' | 'execute';
+export declare function companionActionDecision(confirmation: CompanionActionConfirmation | null, confirmationOpen: boolean, confirmed?: boolean): 'confirm' | 'ignore' | 'execute';
 export declare function companionActionSnapshotMatches(expected: CompanionActionSnapshot, current: CompanionActionSnapshot): boolean;
 
 export interface CompanionListEntry {

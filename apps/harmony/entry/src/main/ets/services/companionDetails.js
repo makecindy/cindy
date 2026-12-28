@@ -57,8 +57,8 @@ export function companionActionConfirmation(action) {
   };
 }
 
-export function companionActionDecision(action, confirmationOpen, confirmed = false) {
-  if (action?.confirmation && !confirmed) return confirmationOpen ? 'ignore' : 'confirm';
+export function companionActionDecision(confirmation, confirmationOpen, confirmed = false) {
+  if (confirmation && !confirmed) return confirmationOpen ? 'ignore' : 'confirm';
   return 'execute';
 }
 

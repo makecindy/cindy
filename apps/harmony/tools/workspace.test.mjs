@@ -62,14 +62,21 @@ test('companion profile actions reject blank required fields and provide confirm
   assert.deepEqual(companionActionConfirmation({ label: '删除伙伴', confirmation: { body: '确认删除吗？' } }), {
     title: '删除伙伴', body: '确认删除吗？', confirmLabel: '删除伙伴',
   });
-  const action = { confirmation: { title: '确认', body: '说明', confirmLabel: '继续' } };
-  assert.equal(companionActionDecision(action, false, false), 'confirm');
-  assert.equal(companionActionDecision(action, true, false), 'ignore');
-  assert.equal(companionActionDecision({ confirmation: null }, false, false), 'execute');
+  const confirmation = { title: '确认', body: '说明', confirmLabel: '继续' };
+  assert.equal(companionActionDecision(confirmation, false, false), 'confirm');
+  assert.equal(companionActionDecision(confirmation, true, false), 'ignore');
+  assert.equal(companionActionDecision(confirmation, true, true), 'execute');
+  assert.equal(companionActionDecision(confirmation, false, true), 'execute');
+  assert.equal(companionActionDecision(null, false, false), 'execute');
   const snapshot = { panelId: 'delete', actionId: 'delete', host: 'mac', botId: 'bot', revision: 'r1', payload: { name: 'Ada' } };
   assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot }), true);
+  for (const key of ['panelId', 'actionId', 'host', 'botId']) {
+    assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, [key]: 'changed' }), false, key);
+  }
   assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, revision: 'r2' }), false);
   assert.equal(companionActionSnapshotMatches(snapshot, { ...snapshot, payload: { name: 'Grace' } }), false);
+  assert.equal(companionActionDecision(confirmation, true, false), 'ignore');
+  assert.equal(companionActionDecision(confirmation, false, false), 'confirm');
 });
 test('Harmony hidden directory retains its rows until return and never retains a switched account', async t => {
   globalThis.harmonyPorts = {};
