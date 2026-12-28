@@ -5677,7 +5677,7 @@ describe('Bot adapters in the shared event pipeline', () => {
     await microtasks();
     expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
       activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
-      failureDiagnostic: expect.objectContaining({ stage: 'runtime' }),
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary: stopReason }),
     }));
     await h.dispose();
   });
