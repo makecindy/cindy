@@ -2630,6 +2630,123 @@ test('a failed pending-attachment persist cleans the card and keeps earlier auto
   assert.equal(f.current().attachments.some((file) => file.filename === 'first.txt'), true);
 });
 
+test('an attachment pick cleans the card when the post-render record read fails', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let failRecordRead = false;
+  const f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: (card) => {
+      if (failRecordRead && card.type === 'mail-draft-records' && card.op === 'read') {
+        failRecordRead = false;
+        throw new Error('record read unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-read-fails',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  failRecordRead = true;
+  heldRender.shift()();
+  await pending;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-read-fails')?.status, 'rejected');
+  assert.equal(f.cardValues().bodyHtml.includes('cid-b'), false);
+  await f.advance(2000);
+  assert.equal(f.writes.length, 0);
+});
+
+test('an attachment pick reconciles a save that starts during failed pending storage', async () => {
+  let armRender = false;
+  let holdRender = false;
+  const renderHeld = Promise.withResolvers();
+  const heldRender = [];
+  let queueGetOnRecordRead = false;
+  let getting;
+  let holdPendingMutation = false;
+  const pendingMutationEntered = Promise.withResolvers();
+  const releasePendingMutation = Promise.withResolvers();
+  let f;
+  f = fixture({
+    richText: true,
+    selectAccount: async () => {
+      if (armRender) {
+        armRender = false;
+        holdRender = true;
+      }
+      return null;
+    },
+    appContext: async () => {
+      if (!holdRender) return;
+      holdRender = false;
+      renderHeld.resolve();
+      await new Promise((resolve) => heldRender.push(resolve));
+    },
+    sendCard: async (card) => {
+      if (queueGetOnRecordRead && card.type === 'mail-draft-records' && card.op === 'read') {
+        queueGetOnRecordRead = false;
+        getting = f.tool('get');
+      }
+      if (card.type === 'mail-draft-records' && card.op === 'mutate' &&
+          JSON.stringify(card.upsert).includes('pendingAttachments')) {
+        if (holdPendingMutation) {
+          holdPendingMutation = false;
+          pendingMutationEntered.resolve();
+          await releasePendingMutation.promise;
+        }
+        throw new Error('record storage unavailable');
+      }
+    },
+  });
+  await f.present();
+  const key = f.cards.at(-1).draft.key;
+  armRender = true;
+  const pending = f.hostMessage({
+    type: 'event',
+    name: 'card-action',
+    actionId: 'mail:image:' + key,
+    callId: 'card-call',
+    clickId: 'attach-save-race',
+    formValues: f.cardValues(),
+    mailAttachment: { filename: 'b.png', bytes: 6, contentId: 'cid-b' },
+  });
+  await renderHeld.promise;
+  queueGetOnRecordRead = true;
+  holdPendingMutation = true;
+  heldRender.shift()();
+  await pendingMutationEntered.promise;
+  releasePendingMutation.resolve();
+  await pending;
+  await getting;
+  assert.equal(f.receipts.find((item) => item.clickId === 'attach-save-race')?.status, 'accepted');
+  assert.equal(f.current().attachments.filter((file) => file.filename === 'b.png').length, 1);
+  assert.equal(f.writes.filter((write) => write.send).length, 0);
+});
+
 test('a rejected attachment admission fails a waiting send', async () => {
   const selectStarted = Promise.withResolvers();
   const releaseSelect = Promise.withResolvers();
