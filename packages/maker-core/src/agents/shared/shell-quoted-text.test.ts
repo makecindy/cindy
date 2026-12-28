@@ -10,6 +10,7 @@ import {
   isReadOnlyShellInspectionCommand,
   shellCommandReadsCredentials,
 } from './auto-review.js';
+import { alternateDollarQuoteReadings } from './shell-input-redirections.js';
 
 const S = String.raw;
 const roots = ['/work/project'];
@@ -49,10 +50,39 @@ describe('shell quoted text', () => {
     expect(deleteReason(command)).toBe('home-dir');
   });
 
+  it.each([
+    'echo a\\ #; ',
+    'echo a\\\t#; ',
+    'echo a\\\n#; ',
+    'echo a\\ \\\n#; ',
+    'echo a\\;#; ',
+    'echo a\\\\\\ #; ',
+    'echo a\r#; ',
+    "echo 'a '#; ",
+  ])('reads quoted text after a hash inside a word in %j', (prefix) => {
+    expect(alternateDollarQuoteReadings(`${prefix}cat $'.env'`)).toContain(`${prefix}cat '.env'`);
+  });
+
+  it.each([
+    '# ',
+    'ls # ',
+    'ls;# ',
+    'ls\t# ',
+    '(ls) # ',
+    'ls a\\\\ # ',
+    'ls \\\n# ',
+  ])('skips the comment in %j', (prefix) => {
+    expect(alternateDollarQuoteReadings(`${prefix}it's $'a'\ncat $'.env'`)).toContain(`${prefix}it's $'a'\ncat '.env'`);
+  });
+
   const nestedShell: readonly ((next: string) => string)[] = [
     (next) => S`sh -c "echo \\'; ${next} #'"`,
     (next) => S`sh -c "echo \\\"; ${next} #\""`,
     (next) => S`sh -c "sh -c \"echo \\\\'; ${next} #'\""`,
+    (next) => S`env FOO=1 bash --norc -ec "echo \\'; ${next} #'"`,
+    (next) => S`find . -maxdepth 0 -exec sh -c "echo \\'; ${next} #'" \;`,
+    (next) => S`grep "\\.ssh" sample; sh -c "echo \\'; ${next} #'"`,
+    (next) => S`echo 'sh -c "echo \\'; sh -c "echo \\'; ${next} #'"`,
     (next) => S`sh -c $'echo \\\'; ${next} #\''`,
   ];
 
@@ -108,6 +138,15 @@ describe('shell quoted text', () => {
     S`grep -n "sh -c \"x\"" a.txt`,
     S`cat task.sh | grep "\$HOME"`,
     S`ls "it's \"here\""`,
+    S`grep "\\.ssh" notes.txt`,
+    S`grep "bash \"\\.env\"" notes.txt`,
+    S`grep bash -c "a\"b" notes.txt`,
+    S`grep -E "(zsh|bash)\\.env" notes.txt`,
+    S`rg "\\.ssh" docs`,
+    S`rg -n "\\.sh$" scripts`,
+    S`rg "sh -c \"cat \\.env\"" docs`,
+    S`rg "git \"push\" \\+main" build.sh`,
+    S`cat notes.txt | grep "\\.bashrc"`,
   ])('does not add a confirmation for %s', (command) => {
     expect(classifyShellCommand(command, roots)).toBe('auto-approve');
     expect(deleteReason(command)).toBeUndefined();

@@ -63,32 +63,23 @@ export function undecodedShellText(): string {
   return '$CINDY_UNDECODED_TEXT';
 }
 
-function decodeShellQuotes(command: string): string {
+export function decodeShellQuotes(command: string): string {
   const escapes = new Map([
     ['n', '\n'], ['t', '\t'], ['r', '\r'], ['a', '\x07'], ['b', '\b'], ['e', '\x1b'], ['E', '\x1b'], ['f', '\f'],
     ['v', '\v'], ['\\', '\\'], ["'", "'"], ['x27', "'"], ['"', '"'], ['?', '?'],
   ]);
   const wrap = (text: string, quote: string): string => quote + text + quote;
-  const mentionsShell = /sh/i.test(command.replace(/['"\\]/g, ''));
-  const spans = /\\[\s\S]|\$\$|'[^']*'?|(\$?)"((?:[^"\\]|\\[\s\S])*)"?|\$'((?:[^'\\]|\\[\s\S])*)'?|(?<![^\s;|&(])#[^\n]*/g;
-  return command.replace(spans, (span, dollar?: string, double?: string, ansi?: string) => {
-    if (ansi !== undefined) {
-      let readable = true;
-      const text = ansi.replace(/\\(x27|[\s\S])/g, (_escape, name: string) => {
-        const value = escapes.get(name);
-        readable &&= value !== undefined;
-        return value ?? '';
-      });
-      if (!readable) return wrap(undecodedShellText(), '"');
-      return text.split("'").map((part) => wrap(part, "'")).join(wrap("'", '"'));
-    }
-    if (double === undefined) return span;
-    const text = span.slice(dollar?.length ?? 0);
-    if (!mentionsShell) return text;
-    return text.replace(/\\([\s\S])/g, (escape, char: string) => {
-      if (char === '\n') return '';
-      return char === '$' || char === '"' || char === '\\' || char.charCodeAt(0) === 96 ? wrap(wrap(char, "'"), '"') : escape;
+  const spans = /\\[\s\S]|\$\$|'[^']*'?|\$?"(?:[^"\\]|\\[\s\S])*"?|\$'((?:[^'\\]|\\[\s\S])*)'?|(?<=(?:^|(?<!\\)(?:\\\\)*[ \t\n;&|(])(?:\\\n)*)#[^\n]*/g;
+  return command.replace(spans, (span, ansi?: string) => {
+    if (ansi === undefined) return span.startsWith('$"') ? span.slice(1) : span;
+    let readable = true;
+    const text = ansi.replace(/\\(x27|[\s\S])/g, (_escape, name: string) => {
+      const value = escapes.get(name);
+      readable &&= value !== undefined;
+      return value ?? '';
     });
+    if (!readable) return wrap(undecodedShellText(), '"');
+    return text.split("'").map((part) => wrap(part, "'")).join(wrap("'", '"'));
   });
 }
 

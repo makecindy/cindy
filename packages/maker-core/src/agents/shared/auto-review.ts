@@ -6,6 +6,7 @@ import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 import { gitWriteNeedsConsent, repositoryRunningPrograms } from './git-execution-guard.js';
 import {
   alternateDollarQuoteReadings,
+  decodeShellQuotes,
   dollarQuoteEnd,
   normalizeDollarQuotes,
   type ShellQuoteOptions,
@@ -1797,9 +1798,43 @@ function interpreterInlineCodePayload(tokens: string[]): string | null {
 
 const MAX_EXEC_REVIEW_DEPTH = 6;
 
+function runsNestedShell(tokens: readonly string[]): boolean {
+  const program = executableName(tokens[0] ?? '');
+  if (SAFE_READONLY_BINS.has(program) && program !== 'find') return false;
+  return tokens.some((_token, index) => shellCommandPayload(tokens.slice(index)) !== null);
+}
+
+function readNestedShellText(command: string): string {
+  const source = normalizeDollarQuotes(command);
+  const spans = /\\[\s\S]|\$\$|\$?'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?/g;
+  let out = '';
+  let cursor = 0;
+  for (const { text } of splitExecutableSegments(source)) {
+    const start = source.indexOf(text, cursor);
+    out += source.slice(cursor, start) + (runsNestedShell(tokenize(text))
+      ? text.replace(spans, (span) => (span.startsWith('"')
+        ? span.replace(/\\(?:\n|([$`"\\]))/g, (_escape, char?: string) => (char ? `"'${char}'"` : ''))
+        : span))
+      : text);
+    cursor = start + text.length;
+  }
+  return out + source.slice(cursor);
+}
+
+function shellQuoteReadings(command: string, opts?: ShellQuoteOptions): string[] {
+  const readings = new Set(alternateDollarQuoteReadings(command, opts));
+  const decoded = decodeShellQuotes(command);
+  if (decoded.includes('\\')) {
+    readings.delete(decoded);
+    readings.add(readNestedShellText(decoded));
+  }
+  readings.delete(command);
+  return [...readings];
+}
+
 function commandRunsRemoteFetch(command: string, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  if (alternateDollarQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
+  if (shellQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
     const tokens = unwrapWrappers(tokenize(text));
     const bin = executableName(tokens[0] ?? '');
@@ -1949,7 +1984,7 @@ function powerShellNeedsConsent(tokens: string[]): boolean {
 }
 
 function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
-  if (alternateDollarQuoteReadings(command)
+  if (shellQuoteReadings(command)
     .some((reading) => highImpactExecutionNeedsConsent(reading, depth))) return true;
   let pipeCarriesRemoteContent = false;
   for (const { text, fromPipe, separatorAfter } of splitExecutableSegments(command)) {
@@ -2743,7 +2778,7 @@ function scopedDestructionReadingNeedsConsent(
   scanPowerShellDotNet = true,
 ): boolean {
   const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
-  if (alternateDollarQuoteReadings(command, { powerShellQuotes }).some((reading) =>
+  if (shellQuoteReadings(command, { powerShellQuotes }).some((reading) =>
     scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
   const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   if (blocks.payloads.length > 0 || blocks.unbalanced) {
@@ -4807,7 +4842,7 @@ function shellReadingReadsDotenv(
   depth = 0,
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  if (alternateDollarQuoteReadings(command)
+  if (shellQuoteReadings(command)
     .some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
@@ -5064,7 +5099,7 @@ export function shellCommandReadsCredentials(
   if (typeof command !== 'string' || command.trim().length === 0) return false;
   if (command.length > 256 * 1024) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
-  return [command, ...alternateDollarQuoteReadings(command)].some((reading) => {
+  return [command, ...shellQuoteReadings(command)].some((reading) => {
     const variants = deterministicScanVariants(opts.credentialTextTransform?.(reading) ?? reading);
     return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);
   });
@@ -5244,7 +5279,7 @@ function isReadOnlyShellReading(
   if (typeof command !== 'string') return false;
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
-  if (alternateDollarQuoteReadings(command)
+  if (shellQuoteReadings(command)
     .some((reading) => hasUndecodedText(reading)
       || !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
@@ -5365,7 +5400,7 @@ function classifyShellReading(
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
-  const alternateVerdicts = alternateDollarQuoteReadings(command)
+  const alternateVerdicts = shellQuoteReadings(command)
     .map((reading) => classifyShellCommand(reading, workspaceRoots, opts));
   if (alternateVerdicts.includes('prompt-each-time')) return 'prompt-each-time';
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return 'prompt-each-time';
@@ -6351,7 +6386,7 @@ function scanCatastrophicDeleteReading(
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
   const powerShellQuotes = opts.platform === 'win32';
-  for (const reading of alternateDollarQuoteReadings(command, { powerShellQuotes })) {
+  for (const reading of shellQuoteReadings(command, { powerShellQuotes })) {
     const hit = scanCatastrophicDeleteCommand(reading, workspaceRoots, opts, depth);
     if (hit) return hit;
   }
