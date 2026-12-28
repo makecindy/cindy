@@ -14,7 +14,7 @@
   - 分机签名：签名机不启动 App。`release:sign` 之后把产物目录拷到能启动它的 Mac，执行 `pnpm --dir apps/desktop release:verify-startup --build-info <文件>`，通过后才有可发布文件。
   - 上传灰度前执行 `pnpm --dir apps/desktop release:verify-startup --build-info <文件> --check`：不启动 App，只核对已通过检查、文件没被替换过，不满足就以非零退出。
   - macOS：需要已登录的桌面会话。Apple 芯片机器打 x64 要装 Rosetta（`softwareupdate --install-rosetta --agree-to-license`）；Intel 机器启动不了 arm64 包，要分机检查。
-  - Linux：不需要桌面，自动使用虚拟显示和独立 D-Bus 会话，`sudo apt-get install -y xvfb xauth dbus dpkg coreutils`。单次启动最多 2 分钟，整个检查最多 5 分半，到点强制结束整组进程，不会卡住打包机。系统禁止普通用户使用 user namespace 时（Ubuntu 24.04 默认如此），只在检查时关闭 Chromium 沙箱。
-  - Windows：在能运行桌面程序的会话里打包；检查用与安装包同一份内容的热更 ZIP，不在打包机上运行安装程序。
+  - Linux：不需要桌面，自动使用虚拟显示和独立 D-Bus 会话，`sudo apt-get install -y xvfb xauth dbus dpkg coreutils`。单次启动最多 2 分钟，整个检查最多 5 分半，到点强制结束整组进程，不会卡住打包机。用 root 打包，或系统禁止普通用户使用 user namespace（Ubuntu 24.04 默认如此）时，只在检查时关闭 Chromium 沙箱。
+  - Windows：在能运行桌面程序的会话里打包；检查用与安装包同一份内容的热更 ZIP，不在打包机上运行安装程序，也不改文件关联和右键菜单。「应用数据」文件夹被系统策略重定向到固定位置的机器不能做这项检查，打包前会报错。
   - 内置 Host 的包（`--managed-host`）：第二次启动会把数据交给后台 Host 并由它重新打开 App，检查还不支持。产物会保留，但一直标为未通过，不能发布。
 - 不要用 `--no-sandbox` 绕过 Linux Electron SUID sandbox；Mobile 编译需 Rust >= 1.88。

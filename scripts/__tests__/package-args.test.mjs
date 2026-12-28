@@ -506,12 +506,13 @@ test('正式版本不能跳过启动检查,报错写明怎么改;本地无版本
 });
 
 test('只有真正能启动目标包的机器才算数,不能启动时说明换什么机器或装什么', () => {
-  const host = (platform, arch, extra = {}) => ({ platform, arch, rosetta: false, missingTools: [], ...extra });
+  const host = (platform, arch, extra = {}) => ({ platform, arch, rosetta: false, missingTools: [], fixedAppData: false, ...extra });
   const support = (target, on) => startupHostSupport({ platform: target.split('-')[0], arch: target.split('-')[1] }, on);
   for (const key of ['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64', 'linux-x64', 'linux-arm64']) {
     assert.deepEqual(support(key, host(...key.split('-'))), { ok: true, translated: false }, key);
   }
   assert.deepEqual(support('darwin-x64', host('darwin', 'arm64', { rosetta: true })), { ok: true, translated: true });
+  assert.match(support('win32-x64', host('win32', 'x64', { fixedAppData: true })).reason, /重定向.*真实的 Cindy 数据/);
   assert.match(support('darwin-x64', host('darwin', 'arm64')).reason, /install-rosetta.*Intel Mac/);
   assert.match(support('darwin-arm64', host('darwin', 'x64', { rosetta: true })).reason, /换到 arm64 机器/);
   assert.match(support('linux-x64', host('linux', 'x64', { missingTools: ['xvfb-run'] })).reason, /缺少 xvfb-run.*apt-get install -y xvfb/);

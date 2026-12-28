@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import path from 'node:path';
 import { startupHostSupport } from './package-lib.mjs';
 
@@ -16,12 +17,19 @@ function missingLinuxTools() {
     .filter((tool) => !succeeds('sh', ['-c', `command -v ${tool}`]));
 }
 
+export function windowsAppDataIsFixed(home = path.join(os.tmpdir(), 'cindy-startup-home'), inherited = process.env) {
+  const env = { ...inherited, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming') };
+  const command = "if ([Environment]::GetFolderPath('ApplicationData', 'DoNotVerify') -eq $env:APPDATA) { exit 0 } exit 1";
+  return spawnSync('powershell', ['-NoProfile', '-Command', command], { env, stdio: 'ignore', windowsHide: true }).status !== 0;
+}
+
 export function startupSupport(target) {
   return startupHostSupport(target, {
     platform: process.platform,
     arch: physicalArch(),
     rosetta: process.platform === 'darwin' && target.arch === 'x64' && succeeds('arch', ['-x86_64', '/usr/bin/true']),
     missingTools: missingLinuxTools(),
+    fixedAppData: process.platform === 'win32' && windowsAppDataIsFixed(),
   });
 }
 
@@ -38,7 +46,9 @@ export function startupEnv(isolated, { home, platform = process.platform, disabl
   return env;
 }
 
-export function linuxStartupCommand(command, seconds, sandbox = succeeds('unshare', ['--user', '--map-root-user', 'true'])) {
+const chromiumSandboxWorks = () => process.getuid?.() !== 0 && succeeds('unshare', ['--user', '--map-root-user', 'true']);
+
+export function linuxStartupCommand(command, seconds, sandbox = chromiumSandboxWorks()) {
   return [
     'timeout', '--signal=KILL', String(seconds),
     'dbus-run-session', '--', 'xvfb-run', '-a', '--server-args=-screen 0 1440x900x24',

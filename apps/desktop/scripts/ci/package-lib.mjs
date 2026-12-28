@@ -61,7 +61,7 @@ export const MANAGED_HOST_UNVERIFIED = [
 /**
  * 判断这台机器能否真正启动目标包。hostArch 必须是物理架构(Rosetta 下 process.arch 会是 x64)。
  * @param {{ platform: string, arch: string }} target
- * @param {{ platform: string, arch: string, rosetta: boolean, missingTools: string[] }} host
+ * @param {{ platform: string, arch: string, rosetta: boolean, missingTools: string[], fixedAppData: boolean }} host
  * @returns {{ ok: true, translated: boolean } | { ok: false, reason: string }}
  */
 export function startupHostSupport(target, host) {
@@ -71,6 +71,9 @@ export function startupHostSupport(target, host) {
   }
   if (host.missingTools.length) {
     return { ok: false, reason: `启动检查缺少 ${host.missingTools.join('、')}。请先执行:sudo apt-get install -y ${LINUX_STARTUP_PACKAGES}` };
+  }
+  if (host.fixedAppData) {
+    return { ok: false, reason: '这台 Windows 把「应用数据」文件夹重定向到了固定位置,启动检查会碰到真实的 Cindy 数据。请换一台没有重定向的机器打包。' };
   }
   if (target.arch === host.arch) return { ok: true, translated: false };
   if (target.platform === 'darwin' && target.arch === 'x64') {
