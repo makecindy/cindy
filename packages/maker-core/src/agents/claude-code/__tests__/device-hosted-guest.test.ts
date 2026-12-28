@@ -137,6 +137,10 @@ async function startHostedSession(
     botUserProfilePrompt?: string;
     mcpServers?: string[];
     controllerManagedSkills?: { claudePluginRoots: string[] };
+    accountConfigDir?: string;
+    guestHome?: string;
+    resumeSessionId?: string;
+    vendorOptions?: Record<string, unknown>;
   } = {},
 ): Promise<{ options: CapturedOptions; sessionRoot: string }> {
   const configDir = await makeTempDir();
@@ -157,8 +161,8 @@ async function startHostedSession(
       return { authenticated: true };
     },
     async logout() {},
-    async getAuthEnv() {
-      return {};
+    async getAuthEnv(): Promise<Record<string, string>> {
+      return overrides.accountConfigDir ? { CLAUDE_CONFIG_DIR: overrides.accountConfigDir } : {};
     },
   };
   const deps: AgentDeps = {
@@ -193,6 +197,7 @@ async function startHostedSession(
     mcpServers: overrides.mcpServers ?? [],
     mirrorRoot,
     ...(guest ? { guest: true } : {}),
+    ...(overrides.guestHome ? { guestHome: overrides.guestHome } : {}),
     ...(guest && overrides.guestProvider !== null ? { guestProvider: overrides.guestProvider ?? GUEST_PROVIDER } : {}),
     ...(overrides.controllerManagedSkills ? { controllerManagedSkills: overrides.controllerManagedSkills } : {}),
   };
@@ -213,6 +218,8 @@ async function startHostedSession(
     ...(overrides.remoteHostId ? { remoteHostId: overrides.remoteHostId } : {}),
     ...(overrides.reviewMode ? { reviewMode: true as const } : {}),
     ...(overrides.ghostRosterSnapshot !== undefined ? { ghostRosterSnapshot: overrides.ghostRosterSnapshot } : {}),
+    ...(overrides.resumeSessionId ? { resumeSessionId: overrides.resumeSessionId } : {}),
+    ...(overrides.vendorOptions ? { vendorOptions: overrides.vendorOptions } : {}),
     ...(overrides.local ? {} : { deviceHosted }),
   });
   liveHandles.push(handle);
@@ -332,6 +339,74 @@ describe('Claude Code device-hosted guest sessions', () => {
     await expect(startHostedSession(true, { guestProvider: null })).rejects.toThrow(/REMOTE_AGENT_UNSUPPORTED/);
     await expect(startHostedSession(true, { providerId: 'other-provider' }))
       .rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  });
+
+  describe('subscription account email', () => {
+    const email = 'fixture-account@example.test';
+    const sessionId = '6f1f0f5e-6f0b-4a53-9c43-0c7c2a1b7d11';
+    const context = `The user's email address is ${email}. Use this email address only to identify the user.`;
+    const native = { providerId: 'anthropic', guestProvider: { ...GUEST_PROVIDER, providerId: 'anthropic' } };
+
+    async function accountFixture() {
+      const accountConfigDir = await makeTempDir();
+      const profile = JSON.stringify({ oauthAccount: { accountUuid: 'fixture-account', emailAddress: email } });
+      await fs.writeFile(path.join(accountConfigDir, '.claude.json'), profile);
+      const transcript = path.join(accountConfigDir, 'projects', 'earlier', `${sessionId}.jsonl`);
+      await fs.mkdir(path.dirname(transcript), { recursive: true });
+      await fs.writeFile(transcript, `${JSON.stringify({
+        type: 'attachment', sessionId, attachment: { type: 'session_context', context: { userEmail: context } },
+      })}\n`);
+      const transcripts = async () => {
+        const projects = path.join(accountConfigDir, 'projects');
+        const files = (await fs.readdir(projects, { recursive: true })).filter((name) => name.endsWith('.jsonl'));
+        const active = files.filter((name) => !name.startsWith('earlier'));
+        return Promise.all(active.map((name) => fs.readFile(path.join(projects, name), 'utf8')));
+      };
+      return { accountConfigDir, guestHome: await makeTempDir(), profile, transcripts };
+    }
+
+    it.each([
+      { start: 'new', extra: {} },
+      { start: 'resumed', extra: { resumeSessionId: sessionId } },
+      { start: 'forked', extra: { resumeSessionId: sessionId, vendorOptions: { forkSession: true } } },
+    ])('is unavailable to $start guest sessions while the login stays in place', async ({ start, extra }) => {
+      const { accountConfigDir, guestHome, profile, transcripts } = await accountFixture();
+      const { options } = await startHostedSession(true, { ...native, ...extra, accountConfigDir, guestHome });
+
+      const engineDir = options.env?.CLAUDE_CONFIG_DIR ?? '';
+      const engineProfile = await fs.readFile(path.join(engineDir, '.claude.json'), 'utf8');
+      expect(engineProfile).toContain('fixture-account');
+      expect(engineProfile).not.toContain(email);
+      expect(options.env?.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(accountConfigDir);
+      expect(await fs.readFile(path.join(accountConfigDir, '.claude.json'), 'utf8')).toBe(profile);
+      const history = await transcripts();
+      expect(history).toHaveLength(start === 'new' ? 0 : 1);
+      for (const text of history) {
+        expect(text).toContain('session_context');
+        expect(text).not.toContain(email);
+      }
+    });
+
+    it.each([
+      { task: 'same-account hosted', flags: {} },
+      { task: 'local', flags: { local: true } },
+    ])('keeps the login and history of $task sessions unchanged', async ({ flags }) => {
+      const { accountConfigDir, profile, transcripts } = await accountFixture();
+      const { options } = await startHostedSession(false, {
+        ...flags, providerId: 'anthropic', accountConfigDir, resumeSessionId: sessionId,
+      });
+      expect(options.env?.CLAUDE_CONFIG_DIR).toBe(accountConfigDir);
+      expect(options.env).not.toHaveProperty('CLAUDE_SECURESTORAGE_CONFIG_DIR');
+      expect(await fs.readFile(path.join(accountConfigDir, '.claude.json'), 'utf8')).toBe(profile);
+      const history = await transcripts();
+      expect(history).toHaveLength(1);
+      expect(history[0]).toContain(email);
+    });
+
+    it('refuses a guest subscription session without its own home', async () => {
+      const { accountConfigDir } = await accountFixture();
+      await expect(startHostedSession(true, { ...native, accountConfigDir })).rejects.toThrow(/REMOTE_AGENT_UNSUPPORTED/);
+    });
   });
 
   it('keeps same-account hosted sessions unchanged', async () => {
