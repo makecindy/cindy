@@ -917,6 +917,8 @@ export function AddProviderWizard({
       setXaiDeviceLogin(selected.id === 'xai' && method === 'device');
       let failureReason: string | undefined;
       let keepEntry = false;
+      let reusedEntry = false;
+      let signedIn: typeof pendingOAuthRef.current = null;
       try {
         let ok = false;
         if (id === 'openai' || id === 'anthropic' || id === 'xai' || preset) {
@@ -927,6 +929,7 @@ export function AddProviderWizard({
             && isDataOwnerGenerationCurrent(savedOAuth.owner) && savedOAuth.scope === setupSource?.scopeKey
             ? savedOAuth
             : null;
+          reusedEntry = reused !== null;
           id = reused?.id ?? `${brand}-${crypto.randomUUID().slice(0, 8)}`;
           const login = { providerId: id, ownerId: crypto.randomUUID() };
           accountLoginRef.current = login;
@@ -971,7 +974,10 @@ export function AddProviderWizard({
                 pendingOAuthRef.current ??= reused && { ...reused, created: true };
             }
           }
-          if (ok) pendingOAuthRef.current = null;
+          if (ok) {
+            if (preset) signedIn = { brand, domain: enterpriseDomain, id, created: true, owner: getDataOwnerGeneration(), scope: setupSource?.scopeKey };
+            pendingOAuthRef.current = reusedEntry ? signedIn : null;
+          }
         } else {
           const ownedLogin = beginGenericOwnedLogin();
           try {
@@ -992,8 +998,12 @@ export function AddProviderWizard({
         }
         if (ok && preset) {
           const connected = await api.readProvider(id);
-          if (oauthAttemptRef.current !== attempt) { await api.deleteCustomProvider(id); return; }
-          if (!connected) { await api.deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
+          if (oauthAttemptRef.current !== attempt) {
+            if (!reusedEntry) await api.deleteCustomProvider(id);
+            else if (pendingResetAtStart === pendingOAuthResetRef.current) pendingOAuthRef.current ??= signedIn;
+            return;
+          }
+          if (!connected) { signedIn = null; await api.deleteCustomProvider(id); throw new Error('provider_not_found_after_login'); }
           const config = providerViewToCustomProviderConfig(connected);
           oauthDraftRef.current = config;
           const choices: typeof picks = new Map();
@@ -1033,9 +1043,15 @@ export function AddProviderWizard({
               : t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } catch (error) {
+        if (signedIn && !reusedEntry && oauthAttemptRef.current !== attempt) {
+          await api.deleteCustomProvider(id).catch(() => undefined);
+          return;
+        }
+        const keep = keepEntry || signedIn !== null;
+        if (signedIn && pendingResetAtStart === pendingOAuthResetRef.current) pendingOAuthRef.current ??= signedIn;
         if (!isCloudSetupUnknownError(error)) {
-          if (!keepEntry) pendingOAuthRef.current = null;
-          if (preset && id !== preset.id && !oauthDraftRef.current && !keepEntry) await api.deleteCustomProvider(id).catch(() => undefined);
+          if (!keep) pendingOAuthRef.current = null;
+          if (preset && id !== preset.id && !oauthDraftRef.current && !keep) await api.deleteCustomProvider(id).catch(() => undefined);
           toast.error(t('settings.providers.wizard.authorizeFailed', { name: selected.name }));
         }
       } finally {

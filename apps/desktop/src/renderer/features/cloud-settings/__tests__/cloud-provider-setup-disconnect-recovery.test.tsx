@@ -1468,4 +1468,157 @@ describe('326 UI callers: SETUP_UNKNOWN copy suppression and same-modal ID reuse
     expect((updateCustomProvider.mock.calls[0] as unknown as [{ id: string }])[0].id).toBe(createdId);
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   });
+
+  async function startPresetOAuth(overrides: Partial<ProviderSetupSource>) {
+    const preset = (BUNDLED_CATALOG.presets ?? []).find((p) => p.id === 'openrouter')!;
+    const createCustomProvider = vi.fn(async (_config: { id: string }) => ({ ok: true }));
+    const deleteCustomProvider = vi.fn(async (_id: string) => undefined);
+    const source = baseSetupSource({
+      listProviderPresets: vi.fn(async () => ({ presets: [preset], modelRegistry: [] })) as never,
+      createCustomProvider: createCustomProvider as never,
+      deleteCustomProvider,
+      ...overrides,
+    });
+    render(
+      <ProviderSetupSourceContext.Provider value={source}>
+        <AddProviderWizard providers={[]} entry={{ kind: 'preset', presetId: 'openrouter' }}
+          onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />
+      </ProviderSetupSourceContext.Provider>,
+    );
+    const authorize = async () => {
+      const button = await screen.findByRole('button', { name: 'settings.providers.button.authorize' });
+      await act(async () => { fireEvent.click(button); });
+    };
+    await authorize();
+    return { createCustomProvider, deleteCustomProvider, authorize };
+  }
+  const connectedView = (id: string) => ({ id, connected: true } as unknown as ProviderView);
+
+  it.each([
+    { name: 'a reused entry and a failed read', reused: true, error: 'read failed', toasts: 1 },
+    { name: 'a new entry and a failed read', reused: false, error: 'read failed', toasts: 1 },
+    { name: 'a reused entry and an unknown read', reused: true, error: 'SETUP_UNKNOWN', toasts: 0 },
+    { name: 'a new entry and an unknown read', reused: false, error: 'SETUP_UNKNOWN', toasts: 0 },
+  ])('AddProviderWizard preset OAuth: keeps the signed-in connection and reuses it after $name', async ({ reused, error, toasts }) => {
+    const providerOAuthLogin = vi.fn(async (_id: string) => ({ ok: true }));
+    if (reused) providerOAuthLogin.mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+    const readProvider = vi.fn(async (id: string) => connectedView(id));
+    readProvider.mockRejectedValueOnce(new Error(error));
+    const { createCustomProvider, deleteCustomProvider, authorize } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never, readProvider,
+    });
+    if (reused) await authorize();
+    await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+    expect(toastCalls.error).toHaveBeenCalledTimes(toasts);
+
+    providerOAuthLogin.mockResolvedValueOnce({ ok: false });
+    await authorize();
+    const attempts = reused ? 3 : 2;
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(attempts));
+    expect(new Set(providerOAuthLogin.mock.calls.map(([id]) => id)).size).toBe(1);
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'keeps a reused', reused: true },
+    { name: 'removes a new', reused: false },
+  ])('AddProviderWizard preset OAuth: cancelling while the connection is read back $name one', async ({ reused }) => {
+    const providerOAuthLogin = vi.fn(async (_id: string) => ({ ok: true }));
+    if (reused) providerOAuthLogin.mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+    let finishRead!: () => void;
+    const gate = new Promise<void>((resolve) => { finishRead = resolve; });
+    const readProvider = vi.fn(async (id: string) => { await gate; return connectedView(id); });
+    const { createCustomProvider, deleteCustomProvider, authorize } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never, readProvider,
+    });
+    if (reused) await authorize();
+    await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+    });
+    await act(async () => { finishRead(); });
+
+    if (!reused) {
+      await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(providerOAuthLogin.mock.calls[0]![0]));
+      return;
+    }
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+    providerOAuthLogin.mockResolvedValueOnce({ ok: false });
+    await authorize();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+    expect(new Set(providerOAuthLogin.mock.calls.map(([id]) => id)).size).toBe(1);
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['read failed', 'SETUP_UNKNOWN'])(
+    'AddProviderWizard preset OAuth: removes a cancelled new connection when the late read ends with %s', async (error) => {
+      let failRead!: () => void;
+      const gate = new Promise<never>((_resolve, reject) => { failRead = () => reject(new Error(error)); });
+      const readProvider = vi.fn(async (_id: string): Promise<ProviderView> => gate);
+      const { deleteCustomProvider } = await startPresetOAuth({ readProvider });
+      await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+      });
+      await act(async () => { failRead(); });
+      await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledWith(readProvider.mock.calls[0]![0]));
+    });
+
+  it.each(['read failed', 'SETUP_UNKNOWN'])(
+    'AddProviderWizard preset OAuth: keeps a cancelled reused connection when the late read ends with %s', async (error) => {
+      const providerOAuthLogin = vi.fn(async (_id: string) => ({ ok: true }));
+      providerOAuthLogin.mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+      let failRead!: () => void;
+      const gate = new Promise<never>((_resolve, reject) => { failRead = () => reject(new Error(error)); });
+      const readProvider = vi.fn(async (_id: string): Promise<ProviderView> => gate);
+      const { deleteCustomProvider, authorize } = await startPresetOAuth({
+        providerOAuthLogin: providerOAuthLogin as never, readProvider,
+      });
+      await authorize();
+      await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+      });
+      await act(async () => { failRead(); });
+      expect(deleteCustomProvider).not.toHaveBeenCalled();
+    });
+
+  it('AddProviderWizard preset OAuth: retries the removal of a cancelled new connection once', async () => {
+    let finishRead!: () => void;
+    const gate = new Promise<void>((resolve) => { finishRead = resolve; });
+    const readProvider = vi.fn(async (id: string) => { await gate; return connectedView(id); });
+    const { deleteCustomProvider } = await startPresetOAuth({ readProvider });
+    deleteCustomProvider.mockRejectedValueOnce(new Error('delete failed'));
+    await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+    });
+    await act(async () => { finishRead(); });
+    await waitFor(() => expect(deleteCustomProvider).toHaveBeenCalledTimes(2));
+  });
+
+  it('AddProviderWizard preset OAuth: retrying before the cancelled read returns does not add a second connection', async () => {
+    const providerOAuthLogin = vi.fn(async (_id: string) => ({ ok: true }));
+    providerOAuthLogin.mockRejectedValueOnce(new Error('SETUP_UNKNOWN'));
+    let finishRead!: () => void;
+    const gate = new Promise<void>((resolve) => { finishRead = resolve; });
+    const readProvider = vi.fn(async (id: string) => { await gate; return connectedView(id); });
+    const { createCustomProvider, deleteCustomProvider, authorize } = await startPresetOAuth({
+      providerOAuthLogin: providerOAuthLogin as never, readProvider,
+    });
+    await authorize();
+    await waitFor(() => expect(readProvider).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /settings\.providers\.button\.cancel/ }));
+    });
+    providerOAuthLogin.mockResolvedValueOnce({ ok: false });
+    await authorize();
+    await waitFor(() => expect(providerOAuthLogin).toHaveBeenCalledTimes(3));
+    await act(async () => { finishRead(); });
+    expect(createCustomProvider).toHaveBeenCalledTimes(1);
+    expect(new Set(providerOAuthLogin.mock.calls.map(([id]) => id)).size).toBe(1);
+    expect(deleteCustomProvider).not.toHaveBeenCalled();
+  });
 });
