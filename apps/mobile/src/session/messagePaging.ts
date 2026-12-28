@@ -422,8 +422,15 @@ export function compareCreatedAt(a: string, b: string): number {
 }
 
 export function messagesAreOrdered(list: readonly RemoteMessage[]): boolean {
-  for (let index = 1; index < list.length; index += 1) {
-    if (compareMessageOrder(list[index - 1]!, list[index]!) > 0) return false;
+  let sameTimeRowid: number | undefined;
+  for (let index = 0; index < list.length; index += 1) {
+    const row = list[index]!;
+    const byTime = index === 0 ? 0 : compareCreatedAt(list[index - 1]!.createdAt, row.createdAt);
+    if (byTime > 0) return false;
+    if (byTime < 0) sameTimeRowid = undefined;
+    if (typeof row.rowid !== 'number' || !Number.isFinite(row.rowid)) continue;
+    if (sameTimeRowid !== undefined && row.rowid < sameTimeRowid) return false;
+    sameTimeRowid = row.rowid;
   }
   return true;
 }
@@ -433,15 +440,22 @@ export function orderMessages(list: readonly RemoteMessage[]): RemoteMessage[] {
   return messagesAreOrdered(copy) ? copy : copy.sort(compareMessageOrder);
 }
 
-export function replacementKeepsMessageOrder(
-  list: readonly RemoteMessage[],
+export function messageFitsOrderedList(
+  orderedList: readonly RemoteMessage[],
   index: number,
-  replacement: RemoteMessage,
+  message: RemoteMessage,
 ): boolean {
-  const before = list[index - 1];
-  const after = list[index + 1];
-  return (!before || compareMessageOrder(before, replacement) <= 0)
-    && (!after || compareMessageOrder(replacement, after) <= 0);
+  for (let before = index - 1; before >= 0; before -= 1) {
+    const order = compareMessageOrder(orderedList[before]!, message);
+    if (order > 0) return false;
+    if (order < 0) break;
+  }
+  for (let after = index + 1; after < orderedList.length; after += 1) {
+    const order = compareMessageOrder(message, orderedList[after]!);
+    if (order > 0) return false;
+    if (order < 0) break;
+  }
+  return true;
 }
 
 export function compareMessageOrder(a: RemoteMessage, b: RemoteMessage): number {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { compareCreatedAt, orderMessages } from '../session/messagePaging';
+import { compareCreatedAt, compareMessageOrder, messageFitsOrderedList, messagesAreOrdered, orderMessages } from '../session/messagePaging';
 import { appendWithSettledToolInputs, projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { remoteSessionStore } from '../session/remoteSessionStore';
 import type { RemoteMessage } from '../session/types';
@@ -112,6 +112,39 @@ describe('new rows in a conversation that stays open', () => {
     });
   });
 
+  describe('when a row without a rowid sits between same-time rows with conflicting rowids', () => {
+    beforeEach(() => {
+      remoteSessionStore.enterSessionMessageDetail(SESSION);
+      remoteSessionStore.setMessages(SESSION, [
+        ...[0, 1, 2].map((index) => row(`old-${index}`, 'user', index, { rowid: index + 1 })),
+        row('answer', 'assistant', 10, { rowid: 5 }),
+        row('live', 'assistant', 10),
+      ]);
+      created(row('answer', 'assistant', 10, { rowid: 5, content: 'updated' }));
+      created(row('question', 'user', 10, { rowid: 4 }));
+    });
+
+    const sortsWholeListFor = (message: RemoteMessage) => {
+      const sort = vi.spyOn(Array.prototype, 'sort');
+      try {
+        created(message);
+        return sort.mock.contexts.some((list) => (list as unknown[]).length === 7
+          && (list as RemoteMessage[]).some((item) => item.id === 'question'));
+      } finally {
+        sort.mockRestore();
+      }
+    };
+
+    it('sorts the whole list when a tool row arrives', () => {
+      expect(sortsWholeListFor(toolUse('use', 12, 'tool'))).toBe(true);
+    });
+
+    it('sorts the whole list when a reply is updated in place', () => {
+      created(row('reply', 'assistant', 11, { rowid: 6 }));
+      expect(sortsWholeListFor(row('reply', 'assistant', 11, { rowid: 6, content: 'updated' }))).toBe(true);
+    });
+  });
+
   it.each(['use-first', 'result-first'] as const)('still shortens a large settled tool input (%s)', (arrival) => {
     remoteSessionStore.enterSessionMessageDetail(SESSION);
     remoteSessionStore.setMessages(SESSION, history(10));
@@ -127,6 +160,24 @@ describe('message ordering helpers', () => {
     const times = [at(0), at(0.001), at(59.999), at(3600), at(86_400), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00+08:00', ''];
     for (const left of times) for (const right of times) {
       expect(Math.sign(compareCreatedAt(left, right))).toBe(Math.sign(left.localeCompare(right)));
+    }
+  });
+
+  it('treats a list as ordered only when no pair of rows is reversed', () => {
+    const variants = [0, 1].flatMap((second) => [undefined, 1, 2].map((rowid) => ({ second, rowid })));
+    const lists = [0, 1, 2, 3].reduce<Array<typeof variants>>(
+      (built) => [...built, ...built.filter((list) => list.length === built.at(-1)!.length)
+        .flatMap((list) => variants.map((variant) => [...list, variant]))], [[]]);
+    const noPairReversed = (list: readonly RemoteMessage[]) => list.every((left, index) =>
+      list.slice(index + 1).every((right) => compareMessageOrder(left, right) <= 0));
+    for (const list of lists) {
+      const rows = list.map(({ second, rowid }, index) => row(`${index}`, 'assistant', second, { rowid }));
+      expect(messagesAreOrdered(rows)).toBe(noPairReversed(rows));
+      rows.forEach((message, index) => {
+        const others = rows.filter((item) => item !== message);
+        if (!noPairReversed(others)) return;
+        expect(messageFitsOrderedList(rows, index, message)).toBe(noPairReversed(rows));
+      });
     }
   });
 
