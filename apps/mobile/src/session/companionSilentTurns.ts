@@ -73,11 +73,12 @@ function describeUserRow(message: NormalizedRemoteMessage, topics: SilentTurnTop
     && !message.sourcePlugin && !message.hookSource && !carriesFiles(message);
   const topicSessionId = visibleTopic(message, topics);
   const batchHead = source.agentMeta?.queuedBatchHeadClientId;
-  const quiet = internal && !isProblemReport(source.agentMeta?.origin) && !topicSessionId;
+  const quiet = internal && !isProblemReport(source.agentMeta?.origin) && !topicSessionId
+    && !message.hasOpenQuestion;
   if (isSteerUserRow(source)) return quiet ? STEP : VISIBLE;
   if (!internal) {
     return isWrittenByUser(message)
-      ? { kind: 'prompt', turnId: source.clientId, silenced: source.agentMeta?.turnSilenced === true, ...(topicSessionId ? { topicSessionId } : {}),
+      ? { kind: 'prompt', turnId: source.clientId, silenced: source.agentMeta?.turnSilenced === true && !message.hasOpenQuestion, ...(topicSessionId ? { topicSessionId } : {}),
           ...(typeof batchHead === 'string' ? { batchId: batchHead } : {}) }
       : BOUNDARY;
   }

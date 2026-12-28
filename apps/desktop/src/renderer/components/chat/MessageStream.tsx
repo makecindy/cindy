@@ -314,7 +314,7 @@ import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { createSilentTurnGate, NO_SILENT_TURN_TOPICS, reuseSilentTurnTopics, SILENT_TURNS_KEY_PREFIX } from '@cindy/maker-shared/silent-turn-fold';
 import { useBotDmThreads } from '@/features/bots/botDmThreadsContext';
-import { projectSilentTurns, silentTurnIsOpened, silentTurnTimeGroups, unfoldSilentTurns } from '@/features/bots/silentTurnPresentation';
+import { projectSilentTurns, rowsWithOpenQuestion, silentTurnIsOpened, silentTurnTimeGroups, unfoldSilentTurns } from '@/features/bots/silentTurnPresentation';
 import { subscribeExpandedBlocks } from '@/hooks/useExpandedBlockMemory';
 import { SilentTurnsBlock } from './SilentTurnsBlock';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
@@ -3807,9 +3807,10 @@ export function MessageStream({
   const silentTurnTopics = reuseSilentTurnTopics(silentTurnTopicsRef.current,
     dmThreads && dmThreads.rootSessionId === sessionId ? dmThreads.threads : undefined);
   silentTurnTopicsRef.current = silentTurnTopics;
+  const openQuestions = useMemo(() => rowsWithOpenQuestion(metadataMessages), [metadataMessages]);
   const silentTurnProjection = useMemo(
-    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics) : null),
-    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics, silentTurnRelease],
+    () => (silentTurnsFold ? projectSilentTurns(unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics, openQuestions) : null),
+    [silentTurnsFold, unfoldedRenderItems, hiddenTurnStarts, silentTurnGate, silentTurnTopics, openQuestions, silentTurnRelease],
   );
   const allRenderItems = silentTurnProjection?.items ?? unfoldedRenderItems;
   const progressIds = useMemo(

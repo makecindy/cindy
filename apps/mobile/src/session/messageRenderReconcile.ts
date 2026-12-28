@@ -231,6 +231,7 @@ function normalizedMessageEqual(
     && deepValueEqual(previous.orcaDispatchEvidence, next.orcaDispatchEvidence)
     && previous.isTurnFinalAssistant === next.isTurnFinalAssistant
     && previous.isSyntheticTrigger === next.isSyntheticTrigger
+    && previous.hasOpenQuestion === next.hasOpenQuestion
     && botStartedTasksEqual(previous.botStartedTasks, next.botStartedTasks)
     && remoteMessageEqual(previous.source, next.source);
 }

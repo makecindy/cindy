@@ -49,11 +49,12 @@ function silentTurn(id: string, text?: string): RemoteMessage[] {
 }
 
 function project(messages: RemoteMessage[], options: { gate?: ReturnType<typeof createSilentTurnGate>; streaming?: boolean;
-  topics?: Record<string, string> } = {}) {
+  topics?: Record<string, string>; pendingQuestionIds?: ReadonlySet<string> } = {}) {
   const topics = new Map(Object.entries(options.topics ?? {}).map(([id, sessionId]) => [id, { sessionId }]));
   const hidden = new Set<string>();
   const items = companionProcessItems(
-    buildMobileMessageRenderItems(messages, { isSessionStreaming: options.streaming === true, retainSyntheticTriggers: true, keepHiddenTurnBoundaries: true }),
+    buildMobileMessageRenderItems(messages, { isSessionStreaming: options.streaming === true, retainSyntheticTriggers: true, keepHiddenTurnBoundaries: true,
+      pendingQuestionIds: options.pendingQuestionIds }),
     options.streaming === true, first => hidden.add(first.key));
   return { unfolded: items, ...projectCompanionSilentTurns(items, options.gate ?? createSilentTurnGate(), hidden, topics) };
 }
@@ -250,6 +251,16 @@ describe('a turn the user started and the companion answered in a topic', () => 
 });
 
 describe('what a silenced background turn never hides', () => {
+  it.each([['not listed yet', undefined], ['still waiting', new Set(['r'])], ['known to be over', new Set<string>()]])(
+    'keeps a turn open around its unanswered question when the question is %s', (_state, pendingQuestionIds) => {
+      const messages = [letter('one'),
+        row('q', 'ask_user', { requestId: 'r', delivery: 'async', status: 'pending', questions: [{ question: 'Continue?' }] }),
+        reply('one-reply'), ...silentTurn('two')];
+      const { items } = project(messages, { pendingQuestionIds });
+      expect(folds(items).map(item => item.turns.map(turn => turn.turnId))).toEqual([['two']]);
+      expect(items[0]).toMatchObject({ type: 'message', message: { source: { clientId: 'one' } } });
+    });
+
   it('keeps topic entries and shows a turn that started a new task', () => {
     expect(names(project([letter('l'), row(ANCHOR, 'assistant', 'Demo notes', { turnCompleted: true }), ...sentTo('topic')], { topics: { [ANCHOR]: 'topic' } }).items))
       .toEqual(['silent_turns', ANCHOR]);

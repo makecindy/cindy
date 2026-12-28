@@ -85,6 +85,17 @@ describe('silenced background turns in the companion main chat', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(['pending', 'expired'] as const)('keeps a turn open around its unanswered %s question', (askUserStatus) => {
+    const [letter, reply] = turn('one');
+    const question: ChatMessage = { clientId: 'q', role: 'ask_user', content: '', askUserRequestId: 'r', askUserStatus,
+      askUserQuestions: [{ question: 'Continue?' }] as never, createdAt: '2026-12-01T09:00:30.000Z' };
+    render(stream([...ask, letter!, question, reply!, ...turn('two')], { pendingAskUserRequestIds: new Set(['r']) }));
+    expect(bars().map(bar => bar.textContent)).toEqual([expect.stringContaining('chat.silentTurns.title:1')]);
+    expect(row('one-letter')).toBeTruthy();
+    expect(row('one-reply')).toBeTruthy();
+    expect(row('two-letter')).toBeNull();
+  });
+
   it('shows one row for neighbouring turns and opens every original row in place', async () => {
     render(stream([...ask, ...turn('one'), ...turn('two')]));
     expect(bars().map(bar => bar.textContent)).toEqual([expect.stringContaining('chat.silentTurns.title:2')]);

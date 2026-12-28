@@ -125,15 +125,31 @@ export interface SilentTurnProjection {
   heldTurns: SilentTurnsRenderItem['turns'];
 }
 
+export function rowsWithOpenQuestion(messages: readonly ChatMessage[]): ReadonlySet<string> {
+  const asked = new Set<string>();
+  let latest: string | undefined;
+  for (const message of messages) {
+    if (message.role === 'user') latest = message.clientId;
+    else if (message.role === 'ask_user' && message.askUserStatus !== 'answered' && latest) asked.add(latest);
+  }
+  return asked;
+}
+
 export function projectSilentTurns(
   items: RenderItem[],
   hiddenTurnStarts: ReadonlySet<string>,
   gate: SilentTurnGate,
   topics: SilentTurnTopics = NO_SILENT_TURN_TOPICS,
+  openQuestions: ReadonlySet<string> = new Set(),
 ): SilentTurnProjection {
+  const describe = (item: RenderItem): SilentTurnRow => {
+    const row = describeSilentTurnRow(item, topics);
+    if (item.type !== 'message' || !openQuestions.has(item.message.clientId)) return row;
+    return row.kind === 'trigger' || row.kind === 'prompt' ? { ...row, silenced: false } : row.kind === 'process' ? VISIBLE : row;
+  };
   const held = new Set<string>();
   const folded = foldSilentTurns<RenderItem>(items, {
-    describe: item => describeSilentTurnRow(item, topics),
+    describe,
     withoutTasks,
     startsHiddenTurn: item => hiddenTurnStarts.has(item.key),
     keepOpen: turnId => {
@@ -148,7 +164,7 @@ export function projectSilentTurns(
   const heldTurns: SilentTurnsRenderItem['turns'] = [];
   let open: SilentTurnsRenderItem['turns'][number] | null = null;
   for (const item of folded) {
-    const row = describeSilentTurnRow(item, topics);
+    const row = describe(item);
     if ((row.kind === 'trigger' || row.kind === 'prompt') && !foldedIds.has(row.turnId)) {
       shownTurnIds.push(row.turnId);
       open = held.has(row.turnId) ? { turnId: row.turnId, items: [] } : null;
