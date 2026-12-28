@@ -2869,12 +2869,19 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     ['g/oc_demo', 'ou_alex', 'off'],
     ['g/oc_demo', 'ou_ben', 'lower'],
     ['g/oc_demo', 'ou_ben', 'stale'],
+    ['g/oc_demo', 'ou_ben', 'downgraded-at-acceptance'],
   ])('dispatches the actual Feishu group policy for %s %s (%s)', async (lane, respondent, scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     const runtime = { mode: scenario === 'lower' ? 'ask' : 'bypassPermissions', generation: 1 };
-    Object.defineProperty(h.session, 'stablePermissionModeState', { get: () => runtime });
+    Object.defineProperty(h.session, 'stablePermissionModeState', { get: () => ({ ...runtime }) });
     h.session.getTurnGeneration = () => 1;
     mocks.getMaker.mockReturnValue(createMakerHarness(h.session));
+    if (scenario === 'downgraded-at-acceptance') {
+      mocks.persistUserMessage.mockImplementationOnce(async () => {
+        runtime.mode = 'auto';
+        runtime.generation++;
+      });
+    }
     const current = vi.fn(() => scenario !== 'off');
     const stop = vi.fn();
     const watch = vi.fn((_revoke: () => void) => stop);
@@ -2899,7 +2906,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       });
       const options = h.send.mock.calls[0]?.[1];
       expect(options).toBeDefined();
-      if (scenario === 'stale') {
+      if (scenario === 'stale' || scenario === 'downgraded-at-acceptance') {
         expect(result.kind).toBe('rejected');
         expect(stop).toHaveBeenCalledOnce();
         return;

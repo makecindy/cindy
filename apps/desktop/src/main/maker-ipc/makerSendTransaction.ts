@@ -2602,7 +2602,12 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
-          ...(beforeProviderStart ? { beforeProviderStart } : {}),
+          beforeProviderStart: beforeProviderStart && questionOptions.beforeProviderStart
+            ? async () => {
+                await beforeProviderStart();
+                await questionOptions.beforeProviderStart?.();
+              }
+            : beforeProviderStart ?? questionOptions.beforeProviderStart,
           ...(assertAppCurrent || deps.assertQuotaContinuation
             ? {
                 resolveAutoReviewUserIntent: async () => {
@@ -2812,6 +2817,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 directPreDispatchHookStarted = true;
               } : undefined,
           onDispatching: () => {
+            questionOptions.onDispatching?.();
             assertRetryCurrent();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();

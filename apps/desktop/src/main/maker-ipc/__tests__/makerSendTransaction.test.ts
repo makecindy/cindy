@@ -106,7 +106,7 @@ import {
 } from '../autoReviewUserIntent.js';
 import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
 import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
-import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
+import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, guestImQuestionOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import * as sendToSessionLock from '../sendToSessionLock.js';
@@ -857,14 +857,14 @@ it('keeps the Telegram answer destination across successive question turns', asy
   expect(activate.mock.calls).toEqual([[session], [session]]);
 });
 
-it('relays a late Feishu answer through the Desktop input queue and send transaction', async ({ onTestFinished }) => {
+function createLateAnswerHarness(overrides: Partial<MakerSendTransactionDeps> = {}) {
   const listeners = new Set<(e: AgentEvent) => void>();
-  const { session, deps } = createDeps();
+  const { session, deps } = createDeps(overrides);
   Object.assign(session, { getTurnGeneration: () => 2, getCurrentTurnOrigin: () => null,
     onStatusChange: () => () => {}, onEvent(fn: (e: AgentEvent) => void) {
       listeners.add(fn); return () => listeners.delete(fn);
     } });
-  onTestFinished(imPorts.bindImRuntimePorts({ maker: () => ({ getSession: () => session }) } as never));
+  const unbind = imPorts.bindImRuntimePorts({ maker: () => ({ getSession: () => session }) } as never);
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
@@ -884,6 +884,12 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
       createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir },
     }),
   });
+  return { session, listeners, accepted, dispatch, unbind };
+}
+
+it('relays a late Feishu answer through the Desktop input queue and send transaction', async ({ onTestFinished }) => {
+  const { session, listeners, accepted, dispatch, unbind } = createLateAnswerHarness();
+  onTestFinished(unbind);
   const sent = vi.fn(async (_text: string, _key?: string) => {});
   const origin = channelQuestionAnswerOrigin({ kind: 'user' }, (instance, key) =>
     observeOfficialFeishuReply(session.id, text => sent(text, key))(instance));
@@ -894,6 +900,54 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   }
   await vi.waitFor(() => expect(sent).toHaveBeenCalledExactlyOnceWith('follow-up', accepted.mock.calls[0][1].clientId));
 });
+
+it.for(['unchanged', 'preparation', 'acceptance', 'blocked'])(
+  'rechecks Feishu member access for a queued async answer during %s', async (phase, { onTestFinished }) => {
+    const release = vi.fn();
+    const provider = vi.fn();
+    let mode = 'bypassPermissions';
+    const prepare = vi.fn(async () => {
+      await Promise.resolve();
+      if (phase === 'blocked') throw new Error('transaction blocked');
+      if (phase === 'preparation') mode = 'auto';
+    });
+    const { session, accepted, dispatch, unbind, listeners } = createLateAnswerHarness({ beforeProviderStart: prepare });
+    onTestFinished(unbind);
+    const memberAccess = {
+      reserve: vi.fn(() => release),
+      assertCurrent: vi.fn(() => {
+        if (mode !== 'bypassPermissions') throw new Error('permissions changed');
+      }),
+    };
+    const origin = guestImQuestionOrigin({ session: session as Session, memberAccess });
+    const acceptedBySession = vi.fn();
+    vi.mocked(session.send).mockImplementation(async (_message, options) => {
+      await options?.afterTurnReserved?.();
+      await options?.beforeProviderStart?.();
+      acceptedBySession();
+      await options?.onAccepted?.();
+      if (phase === 'acceptance') mode = 'auto';
+      options?.onDispatching?.();
+      provider();
+      return { accepted: true };
+    });
+    await dispatch(session as Session, 'Answer', new AbortController().signal, 'q', '> Q? Answer', origin);
+    if (phase === 'unchanged') {
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+      expect(provider).toHaveBeenCalledOnce();
+      expect(memberAccess.assertCurrent).toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+      expect(provider).not.toHaveBeenCalled();
+      expect(acceptedBySession).toHaveBeenCalledTimes(phase === 'acceptance' ? 1 : 0);
+      expect(accepted).toHaveBeenCalledTimes(phase === 'acceptance' ? 1 : 0);
+      expect(listeners.size).toBe(0);
+    }
+    expect(memberAccess.reserve).toHaveBeenCalledOnce();
+    expect(prepare).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(['done', 'rejected', 'thrown', 'user-change', 'feishu-card'])('reapplies guest policy and cleans up on %s', async (outcome) => {
   const { deps, session } = createDeps();

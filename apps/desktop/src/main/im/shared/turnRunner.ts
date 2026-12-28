@@ -2638,6 +2638,7 @@ export function createTurnRunner(
           memberAccess?.assertCurrent();
         },
         onDispatching: () => {
+          memberAccess?.assertCurrent();
           if (item.claim) item.checkNew?.();
           if (item.claim?.phase !== 'dispatched' && !transitionClaim(item, 'dispatched')) throw new Error('SESSION_CLOSED');
           acceptedAt = Date.now();
@@ -5829,6 +5830,7 @@ export function createTurnRunner(
           await prepare();
           memberAccess?.assertCurrent();
         },
+        onDispatching: memberAccess?.assertCurrent,
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
           const replyTargetClientId = item.prePersistedUserMessage?.clientId;

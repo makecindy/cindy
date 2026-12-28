@@ -143,7 +143,10 @@ export async function withImTurnPermissions<Result extends SessionSendResult>(
   try {
     const result = await send({
       ...('memberAccess' in permissions
-        ? { beforeProviderStart: async () => permissions.memberAccess.assertCurrent() }
+        ? {
+            beforeProviderStart: () => permissions.memberAccess.assertCurrent(),
+            onDispatching: () => permissions.memberAccess.assertCurrent(),
+          }
         : { turnPermissionPolicy: permissions.policy }),
       afterTurnReserved: async () => {
         const generation = permissions.session.getTurnGeneration();
