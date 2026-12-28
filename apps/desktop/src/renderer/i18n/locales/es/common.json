@@ -27293,7 +27293,8 @@
       "starting": "Empezando…",
       "cancel": "Cancelar",
       "failed": "No se pudo crear el objetivo",
-      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento."
+      "busy": "Ya hay otra creación en curso. Inténtalo de nuevo en un momento.",
+      "attachmentsNotIncluded": "Los archivos adjuntos, las imágenes y los comentarios de la página del cuadro de entrada no se incluyen en el objetivo y permanecerán en el cuadro de entrada."
     },
     "usageLimitedUntil": "se reanuda {{time}}",
     "capacityRetryAt": "Se reintentará a las {{time}}",

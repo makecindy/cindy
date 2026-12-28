@@ -26955,7 +26955,8 @@
       "starting": "Starting…",
       "cancel": "Cancel",
       "failed": "Failed to create goal",
-      "busy": "Another goal is already being created. Try again in a moment."
+      "busy": "Another goal is already being created. Try again in a moment.",
+      "attachmentsNotIncluded": "Attachments, images, and page comments in the input box are not included in the goal and will stay in the input box."
     },
     "usageLimitedUntil": "resumes {{time}}",
     "capacityRetryAt": "Retrying at {{time}}",

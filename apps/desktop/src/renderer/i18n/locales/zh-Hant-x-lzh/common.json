@@ -26773,7 +26773,8 @@
       "starting": "方立…",
       "cancel": "罷",
       "failed": "立新目標未成",
-      "busy": "已有一事方立，請稍候再試"
+      "busy": "已有一事方立，請稍候再試",
+      "attachmentsNotIncluded": "輸入框中所附文件、圖像與網頁批註不隨目標而去，立成後仍留於框中。"
     },
     "usageLimitedUntil": "{{time}} 復",
     "capacityRetryAt": "{{time}} 再試",

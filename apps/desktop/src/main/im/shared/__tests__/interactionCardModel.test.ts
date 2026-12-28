@@ -570,7 +570,7 @@ describe('跨实现一致性 — IM cardBuilders vs hook composeInteractionCard'
       composeInteractionModel(PLAN_LONG).buildDefaultDecision('hook_interaction_timeout'),
     );
     const hookAsk = composeInteractionCard(ASK_NO_OPTIONS)!;
-    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {} });
+    expect(hookAsk.defaultDecision).toEqual({ kind: 'ask_user_question', answers: {}, dismissed: true });
   });
 
   it('授权卡收口(buildResolvedPermissionCard): 保留原始正文, 去按钮, 追加决策结果', () => {
