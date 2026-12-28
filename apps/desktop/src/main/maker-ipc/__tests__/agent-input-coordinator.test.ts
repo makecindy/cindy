@@ -179,6 +179,7 @@ import {
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
 import { createMakerSteerTransaction } from '../makerSteerTransaction.js';
+import { STEER_HANDOFF_PHASE } from '../steerDeliveryCore.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 
 
@@ -14053,11 +14054,15 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
   }
   const queuedIds = (h: ReturnType<typeof createHarness>) =>
     h.coordinator.getProjection(sid).pendingQueue.map((item) => item.clientId);
+  const steeredContents = (h: ReturnType<typeof createHarness>) =>
+    h.steerToAgent.mock.calls.map(([, message]) => typeof message === 'string' ? message : message.content);
 
   it.each(['initial', 'mutation', 'provider', 'allowed'])('checks queued plugin authority at %s', async phase => {
     const clientId = 'plugin-target:queued';
     let revoked = phase === 'initial';
-    const validate = vi.fn(async () => { if (revoked) throw new Error('PERMISSION_DENIED'); });
+    const validate = vi.fn(async () => {
+      if (revoked) throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' });
+    });
     const { h } = await waitingHarness({
       supportsSameTurnSteer: () => true,
       assertQueuedPluginTargetDelivery: validate,
@@ -14083,6 +14088,48 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['initial', 'transaction', 'handoff', 'unavailable'])('retains a plugin row when verification fails at %s', async phase => {
+    const clientId = 'plugin-target:recoverable';
+    let busy = phase === 'initial';
+    const validate = vi.fn(async (_id: string, _clientId: string) => {
+      if (phase === 'unavailable') throw new Error('Plugin delivery unavailable');
+      if (!busy) return;
+      busy = false;
+      throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    });
+    const { h } = await waitingHarness({
+      supportsSameTurnSteer: () => true,
+      assertQueuedPluginTargetDelivery: validate,
+    });
+    const delivered = vi.fn();
+    h.steerToAgent.mockImplementation(async (_id, _message, opts) => {
+      const tracker = opts![STEER_HANDOFF_PHASE]!;
+      tracker.transactionEntered = true;
+      tracker.engineHandoffEntered = phase === 'handoff';
+      busy = phase !== 'initial' && h.steerToAgent.mock.calls.length === 1;
+      await opts?.beforeProviderStart?.();
+      delivered();
+    });
+    h.coordinator.enqueue(sid, makeItem(clientId, 'verify plugin'));
+    await flush();
+    h.coordinator.wakeSession(sid, 'ready');
+    await flush();
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    expect(h.onRejectedUserTurn).not.toHaveBeenCalled();
+    expect(validate.mock.calls.every(args => args[1] === clientId)).toBe(true);
+    if (phase === 'unavailable' || phase === 'handoff') {
+      expect(queuedIds(h)).toEqual([clientId]);
+      expect(delivered).not.toHaveBeenCalled();
+      expect(h.steerToAgent).toHaveBeenCalledTimes(phase === 'handoff' ? 1 : 0);
+      if (phase === 'handoff') expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+      else expect(validate).toHaveBeenCalledTimes(3);
+    } else {
+      expect(queuedIds(h)).toEqual([]);
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(h.steerToAgent).toHaveBeenCalledTimes(phase === 'initial' ? 1 : 2);
+    }
+  });
+
   it('steers eligible arrivals in order across retained inputs without manual intervention', async () => {
     const { h } = await waitingHarness({ supportsSameTurnSteer: () => true });
     for (const item of [
@@ -14096,7 +14143,7 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
     ]) h.coordinator.enqueue(sid, item);
     h.coordinator.hold(sid, 'held');
     await vi.waitFor(() => expect(queuedIds(h)).toEqual(['keep', 'held', 'quiet']));
-    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['worker', 'plugin', 'task', 'user']);
+    expect(steeredContents(h)).toEqual(['worker', 'plugin', 'task', 'user']);
     expect(queuedIds(h)).toEqual(['keep', 'held', 'quiet']);
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
   });
@@ -14127,7 +14174,7 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
     h.coordinator.wakeSession(sid, 'switch-cleared');
     h.coordinator.enqueue(sid, makeItem('second', 'second'));
     await vi.waitFor(() => expect(h.steerToAgent).toHaveBeenCalledTimes(2));
-    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['first', 'second']);
+    expect(steeredContents(h)).toEqual(['first', 'second']);
     expect(queuedIds(h)).toEqual([]);
     expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
@@ -14182,7 +14229,7 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
     switching = false;
     h.coordinator.wakeSession(sid, 'ready');
     await flush();
-    expect(h.steerToAgent.mock.calls.map(call => call[1].content)).toEqual(['live']);
+    expect(steeredContents(h)).toEqual(['live']);
     expect(queuedIds(h)).toEqual([]);
   });
 

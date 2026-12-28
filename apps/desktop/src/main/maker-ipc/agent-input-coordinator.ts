@@ -3931,12 +3931,17 @@ export class AgentInputCoordinator {
       opts?.beforeMutation,
       hasTaskActionAuthorization() ? assertTaskActionCurrent : undefined,
     );
+    let pluginCheckUnavailable = false;
     const pluginGuard = storedItem?.clientId.startsWith('plugin-target:') ? async () => {
       try {
         if (!this.deps.assertQueuedPluginTargetDelivery) throw new Error('Plugin delivery unavailable');
         await this.deps.assertQueuedPluginTargetDelivery(sessionId, storedItem.clientId);
       } catch (error) {
-        revokedQueuedSteerCode = 'PLUGIN_TARGET_AUTHORIZATION_EXPIRED';
+        if (isIpcError(error) && error.code === 'PERMISSION_DENIED') {
+          revokedQueuedSteerCode = 'PLUGIN_TARGET_AUTHORIZATION_EXPIRED';
+        } else {
+          pluginCheckUnavailable = true;
+        }
         throw error;
       }
     } : undefined;
@@ -4148,16 +4153,29 @@ export class AgentInputCoordinator {
         throw err;
       }
 
+      const preEngineHandoff = !observation.attempted
+        || (handoffPhase.transactionEntered && !handoffPhase.engineHandoffEntered);
       const queuedSteerRevocation = revokedQueuedSteerCode ?? taskActionRevocationCode(err);
       const ownedQueuedRow = markerStillPresent && steersStoredQueueItem
         ? latest.pendingQueue.find((row) => row.clientId === item.clientId)
         : undefined;
-      if (queuedSteerRevocation && ownedQueuedRow && ownedQueuedRow.text === item.text) {
+      if ((queuedSteerRevocation || pluginCheckUnavailable) && ownedQueuedRow && ownedQueuedRow.text === item.text) {
         if (markerStillPresent) this.clearDirectSteeringItem(latest, item.clientId);
         if (latest.activeTurn && latest.activeTurn === steerOwnerTurn
           && latest.activeTurn.latestSteeringClientId === item.clientId) {
           if (priorSteeringClientId === undefined) delete latest.activeTurn.latestSteeringClientId;
           else latest.activeTurn.latestSteeringClientId = priorSteeringClientId;
+        }
+        if (pluginCheckUnavailable && !queuedSteerRevocation) {
+          if (preEngineHandoff) {
+            observation.blockedBeforeHandoff = true;
+            observation.failureReason = 'INPUT_BOUNDARY_BUSY';
+          } else {
+            observation.failureReason = 'STEER_UNCERTAIN';
+            this.retainUnconfirmedSteer(latest, ownedQueuedRow);
+          }
+          this.emit(sessionId);
+          return finishSteerRequest(false);
         }
         latest.pendingQueue = latest.pendingQueue.filter((row) => row.clientId !== item.clientId);
         this.removePendingCompactWaitClientId(latest, item.clientId);
@@ -4175,8 +4193,6 @@ export class AgentInputCoordinator {
         return finishSteerRequest(false);
       }
 
-      const preEngineHandoff = !observation.attempted
-        || (handoffPhase.transactionEntered && !handoffPhase.engineHandoffEntered);
       const peerFailureClass = isOrcaPeerDeliveryItem(item)
         ? classifySteerFailure(err, { preEngineHandoff })
         : null;
