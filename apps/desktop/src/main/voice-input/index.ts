@@ -2786,16 +2786,16 @@ export function registerVoiceInputIpc(): void {
         authErrorReason: readiness.auth === 'codex' ? readiness.authErrorReason : undefined,
       };
     }
-    const modeAfterProviderResolutionDuringProviders = resolveOfflineVoiceInputMode();
-    if (modeAfterProviderResolutionDuringProviders === 'blocked') {
+    const modeAfterReadiness = resolveOfflineVoiceInputMode();
+    if (modeAfterReadiness === 'blocked') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_start');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
     }
     const useCindyVoiceService = !isVoiceInputByokMode();
-    const offlineMode = initialOfflineMode === 'always' || modeAfterProviderResolution === 'always'
+    const offlineMode = initialOfflineMode === 'always' || modeAfterReadiness === 'always'
       ? 'always'
-      : modeAfterProviderResolution;
+      : modeAfterReadiness;
     const alwaysLocal = offlineMode === 'always';
     const shouldRefine = payload?.refinementEnabled !== false && !(alwaysLocal && useCindyVoiceService);
     const [
@@ -2815,13 +2815,13 @@ export function registerVoiceInputIpc(): void {
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return invalidStart;
     }
-    const modeAfterProviderResolution = resolveOfflineVoiceInputMode();
-    if (modeAfterProviderResolution === 'blocked') {
+    const modeAfterProviders = resolveOfflineVoiceInputMode();
+    if (modeAfterProviders === 'blocked') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE };
     }
-    if (modeAfterProviderResolutionDuringProviders === 'always' && offlineMode !== 'always') {
+    if (modeAfterProviders === 'always' && offlineMode !== 'always') {
       discardManagedVoiceInputPressPrewarm('offline_asr_mode_changed_during_provider_resolution');
       unregisterActiveInlineVoiceInputWebContents(event.sender.id);
       return { ok: false, error: 'Voice input mode changed while starting.' };
