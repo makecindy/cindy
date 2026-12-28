@@ -142,6 +142,7 @@ describe('installed skill migration receipts', () => {
     };
     const scan = async () => [skill];
     const lookup = setupSkillLookup(scan, getSkillInstallLockOwner);
+    const source = { enabled: true };
     const installSkill = vi.fn<SetupMigrationServiceDeps['apply']['installSkill']>();
     const write = vi.fn((enabled: boolean) => { skill.cindyEnabled = enabled; });
     const changed = vi.fn(() => { expect(getSkillInstallLockOwner(skill.name)).toBeNull(); });
@@ -163,6 +164,8 @@ describe('installed skill migration receipts', () => {
       });
       const { service, setOwner } = harness({
         executionRoot: () => root, localSkills: setupLocalSkillState(scan),
+        invokeRemote: async (_deviceId, request) => request.action === 'caps' ? { setupSnapshot: 1 }
+          : snapshot({ skills: [{ name: 'deploy', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: source.enabled }] }),
         readState: () => state.read(),
         updateState: (edit, assertWritable, publishLocked) => state.updateAtomic(
           ({ value }) => edit(value), { preserveDefaults: true, assertWritable, publishLocked },
@@ -183,7 +186,7 @@ describe('installed skill migration receipts', () => {
         )).results,
       };
     }
-    return { open, skill, entry, installSkill, write, changed };
+    return { open, skill, entry, source, installSkill, write, changed };
   }
 
   it('retries a refused lock only with a fresh plan and reads back the single change after restart', async () => {
@@ -236,6 +239,39 @@ describe('installed skill migration receipts', () => {
     }
     expect(write.mock.calls).toEqual([[true]]);
     expect(installSkill).not.toHaveBeenCalled();
+  });
+
+  it('syncs the source switch again after the first migration settled', async () => {
+    const { open, skill, source, installSkill, write, changed } = installedSkill();
+    const first = open();
+    expect(await first.apply((await first.preview()).planId)).toEqual([{ key, outcome: 'done' }]);
+    expect(skill.cindyEnabled).toBe(true);
+    source.enabled = false;
+    const second = open();
+    const plan = await second.preview();
+    expect(plan.skills[0]).toMatchObject({ state: 'ready', enabledOnSource: false });
+    expect(await second.apply(plan.planId)).toEqual([{ key, outcome: 'done' }]);
+    expect(skill.cindyEnabled).toBe(false);
+    source.enabled = true;
+    const third = open();
+    expect(await third.apply((await third.preview()).planId)).toEqual([{ key, outcome: 'done' }]);
+    expect(skill.cindyEnabled).toBe(true);
+    expect(write.mock.calls).toEqual([[true], [false], [true]]);
+    expect(changed).toHaveBeenCalledTimes(3);
+    expect(installSkill).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unconfirmed switch write blocking the next sync', async () => {
+    const { open, skill, source, write, changed } = installedSkill();
+    changed.mockImplementationOnce(() => { throw Object.assign(new Error('Lost reply'), { code: 'SKILL_BUSY' }); });
+    const first = open();
+    expect(await first.apply((await first.preview()).planId)).toEqual([{ key, outcome: 'failed', code: 'SKILL_BUSY' }]);
+    expect(skill.cindyEnabled).toBe(true);
+    source.enabled = false;
+    const second = open();
+    expect(await second.apply((await second.preview()).planId)).toEqual([{ key, outcome: 'failed', code: 'PRECONDITION_FAILED' }]);
+    expect(write.mock.calls).toEqual([[true]]);
+    expect(skill.cindyEnabled).toBe(true);
   });
 });
 

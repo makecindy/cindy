@@ -22,19 +22,20 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     matches: SetupReadBack, finish?: () => Promise<void> | undefined) {
     targets.set(key, target);
     targets.set('disable:' + key, target);
-    if (!execution?.pending(key) || handled.has(key)) return;
+    if (!execution?.pending(key) || handled.has(key)) return 'handled';
     handled.add(key);
     keys.delete(key);
-    let confirmed = false;
+    let confirmed: boolean | 'superseded' = false;
     try {
       confirmed = await execution.reconcile(key, target, matches);
     } catch {
       await execution.check();
     }
-    if (!input.keys.has(key)) return;
+    if (!input.keys.has(key)) return 'handled';
+    if (confirmed === 'superseded') return 'superseded';
     if (confirmed && resumedSettings.has(key)) {
       keys.add(key);
-      return;
+      return 'handled';
     }
     const completing = confirmed ? finish?.() : undefined;
     if (completing) {
@@ -44,10 +45,11 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       } catch (error) {
         results.push({ key, outcome: 'failed', code: codeOf(error) });
       }
-      return;
+      return 'handled';
     }
     results.push(confirmed ? { key, outcome: 'skipped' }
       : { key, outcome: 'failed', code: 'PRECONDITION_FAILED' });
+    return 'handled';
   }
 
   for (const item of plan.skills) {
@@ -69,11 +71,12 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
     }
     let disable: string | null = null;
     const finishDisable = !item.enabledOnSource && input.keys.has(item.key) && execution.importedAwaitingDisable(item.key);
-    await reconcile(item.key, target, async () => {
+    const outcome = await reconcile(item.key, target, async (_recorded, superseded) => {
       const skill = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
       const unversionedLocal = item.catalogScope === null && item.version === null;
       if (!skill || skill.catalogScope !== item.catalogScope || !(skill.version === item.version || unversionedLocal)) return false;
       if (skill.enabled === item.enabledOnSource) return true;
+      if (superseded) return 'superseded';
       if (!finishDisable) return false;
       disable = skill.absolutePath;
       return true;
@@ -83,6 +86,10 @@ export async function reconcileSetupSelection(input: SetupApplyInput, deps: Setu
       return execution.effect('disable:' + item.key,
         writer => deps.setSkillEnabled(absolutePath, false, writer), target);
     });
+    if (outcome === 'superseded') {
+      if (item.state === 'ready') keys.add(item.key);
+      else results.push({ key: item.key, outcome: 'skipped' });
+    }
   }
   for (const item of plan.plugins) {
     if (!keys.has(item.key) && item.state !== 'present') continue;

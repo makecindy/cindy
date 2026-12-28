@@ -2827,8 +2827,17 @@ test('setup preview reads only matching Host switches and refreshes after a togg
   assert.equal(isCindySkillEnabled(installedPath), false);
   assert.match(f.body('notes'), /Keep this copy/);
   f.restart();
-  assert.deepEqual(states(await (await f.window(2)).plan()), [['skill:notes', 'present'], ['skill:missing', 'ready']]);
+  const restarted = await f.window(2);
+  assert.deepEqual(states(await restarted.plan()), [['skill:notes', 'present'], ['skill:missing', 'ready']]);
   assert.deepEqual(f.effects.targetSkills, [false, null]);
+  assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopScans], [0, 0, 0]);
+  f.session.value = snapshot({ skills: [{ ...marketNotes, enabled: true }, { ...marketNotes, name: 'missing' }] });
+  const toggled = await restarted.plan();
+  assert.deepEqual(states(toggled), [['skill:notes', 'ready'], ['skill:missing', 'ready']]);
+  const repeated = await restarted.apply({ planId: toggled.planId, keys: ['skill:notes'], approvedPluginKeys: [] });
+  assert.deepEqual(repeated.results, [{ key: 'skill:notes', outcome: 'done' }]);
+  assert.equal(isCindySkillEnabled(installedPath), true);
+  assert.match(f.body('notes'), /Keep this copy/);
   assert.deepEqual([f.effects.downloads, f.effects.desktopInstalls, f.effects.desktopScans], [0, 0, 0]);
 });
 
