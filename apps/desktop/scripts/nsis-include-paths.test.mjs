@@ -25,7 +25,7 @@ describe('Windows NSIS include paths', () => {
       '!include "${BUILD_RESOURCES_DIR}\\installer-directory-messages.nsh"',
     );
     expect(hostStop).toContain(
-      '!include "${BUILD_RESOURCES_DIR}\\installer-host-stop-messages.nsh"',
+      '!include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\\installer-host-stop-messages.nsh"',
     );
     expect(hostStop).toContain('!macro cindyHostStopFunctions UN');
   });

@@ -6,6 +6,7 @@ on:
       - 'apps/desktop/resources/*.nsh'
       - 'apps/desktop/scripts/check-windows-installer.mjs'
       - 'apps/desktop/scripts/fixtures/installer-directory-check.nsi'
+      - 'apps/desktop/scripts/fixtures/installer-host-stop-check.nsi'
       - '.github/workflows/windows-installer-check.yml'
 
 permissions:

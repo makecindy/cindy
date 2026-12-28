@@ -1,6 +1,6 @@
 !include LogicLib.nsh
 !include UAC.nsh
-!include "${BUILD_RESOURCES_DIR}\installer-host-stop-messages.nsh"
+!include /CHARSET=UTF8 "${BUILD_RESOURCES_DIR}\installer-host-stop-messages.nsh"
 
 Var cindyHostDir
 Var cindyHostExit
@@ -134,7 +134,6 @@ FunctionEnd
 Function ${UN}CindyStopHostAtDir
   StrCpy $cindyHostHandled 0
   ${IfThen} $cindyHostDir == "" ${|} Return ${|}
-  IfFileExists "$cindyHostDir\resources\cindy-host\bin\host.mjs" 0 host_clean
   Call ${UN}CindyProbeHostExe
   ${IfThen} $cindyHostProbeErr == 0 ${|} Goto host_clean ${|}
   ${If} $cindyHostIntent == "uninstall"
@@ -142,6 +141,10 @@ Function ${UN}CindyStopHostAtDir
   ${AndIfNot} ${UAC_IsAdmin}
     Return
   ${EndIf}
+  IfFileExists "$cindyHostDir\resources\cindy-host\bin\host.mjs" host_script_present 0
+    StrCpy $cindyHostExit "missing_script"
+    Goto abort_reboot
+  host_script_present:
   ${If} $cindyHostIntent == "upgrade"
   ${AndIf} ${Silent}
     nsProcess::_FindProcess "${APP_EXECUTABLE_FILENAME}"
@@ -242,6 +245,7 @@ Function ${UN}CindyStopHostAtDir
 FunctionEnd
 !ifndef BUILD_UNINSTALLER
 Function CindyHandleUninstallResultAndRecheck
+  StrCpy $R2 0
   IfErrors uninst_launch_failed uninst_check_code
   uninst_launch_failed:
     DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
@@ -253,18 +257,21 @@ Function CindyHandleUninstallResultAndRecheck
       SetErrorLevel 2
       Quit
     ${EndIf}
+    StrCpy $R2 1
   uninst_recheck_host:
-    IfFileExists "$INSTDIR\resources\cindy-host\bin\host.mjs" 0 uninst_recheck_done
     StrCpy $cindyHostDir "$INSTDIR"
     Call CindyProbeHostExe
     ${If} $cindyHostProbeErr != 0
       StrCpy $cindyHostExit "reopened"
-      !insertmacro cindyHostMessage cindyHostRestartRequired
+      ${If} $R2 == 1
+        !insertmacro cindyHostMessage cindyHostRestartReinstall
+      ${Else}
+        !insertmacro cindyHostMessage cindyHostRestartRequired
+      ${EndIf}
       MessageBox MB_OK|MB_ICONSTOP "$cindyHostMessage$\n($cindyHostExit / $cindyHostProbeErr)" /SD IDOK
       SetErrorLevel 1602
       Quit
     ${EndIf}
-  uninst_recheck_done:
 FunctionEnd
 !endif
 !macroend

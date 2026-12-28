@@ -82,10 +82,13 @@ describe('Windows NSIS installer and uninstaller safe Host stop', () => {
       'Function CindyHandleUninstallResultAndRecheck',
       'FunctionEnd',
     );
+    expect(recheckFn).toContain('StrCpy $R2 0');
     expect(recheckFn).toContain('IfErrors uninst_launch_failed uninst_check_code');
     expect(recheckFn).toContain('MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"');
-    expect(recheckFn).toContain('IfFileExists "$INSTDIR\\resources\\cindy-host\\bin\\host.mjs"');
+    expect(recheckFn).toContain('StrCpy $R2 1');
+    expect(recheckFn).not.toContain('host.mjs');
     expect(recheckFn).toContain('Call CindyProbeHostExe');
+    expect(recheckFn).toContain('!insertmacro cindyHostMessage cindyHostRestartReinstall');
     expect(recheckFn).toContain('!insertmacro cindyHostMessage cindyHostRestartRequired');
     expect(recheckFn).toContain('SetErrorLevel 1602');
     expect(hostStopNsh).not.toContain('.updating');
@@ -122,7 +125,13 @@ describe('Windows NSIS installer and uninstaller safe Host stop', () => {
   });
 
   it('matches D5 replacement-stop CLI contract, exit codes, bounded env scrubbing, timeouts, and never kills Host', () => {
-    expect(hostStopNsh).toContain('IfFileExists "$cindyHostDir\\resources\\cindy-host\\bin\\host.mjs" 0 host_clean');
+    const stopFn = sliceBetween(hostStopNsh, 'Function ${UN}CindyStopHostAtDir', 'FunctionEnd');
+    expect(stopFn.indexOf('Call ${UN}CindyProbeHostExe')).toBeLessThan(
+      stopFn.indexOf('IfFileExists "$cindyHostDir\\resources\\cindy-host\\bin\\host.mjs"'),
+    );
+    expect(stopFn).toContain('IfFileExists "$cindyHostDir\\resources\\cindy-host\\bin\\host.mjs" host_script_present 0');
+    expect(stopFn).toContain('StrCpy $cindyHostExit "missing_script"');
+    expect(stopFn).not.toContain('IfFileExists "$cindyHostDir\\resources\\cindy-host\\bin\\host.mjs" 0 host_clean');
     expect(hostStopNsh).toContain(
       '\'"$R7\\resources\\cindy-host\\bin\\node.exe" "$R7\\resources\\cindy-host\\bin\\host.mjs" stop $R8\'',
     );
@@ -190,8 +199,10 @@ describe('Windows NSIS installer and uninstaller safe Host stop', () => {
       'cindyHostOtherUser',
       'cindyHostNotStarted',
       'cindyHostRestartRequired',
+      'cindyHostRestartReinstall',
     ]) {
-      expect(stopFn).toContain(`!insertmacro cindyHostMessage ${key}`);
+      const targetSource = key === 'cindyHostRestartReinstall' ? hostStopNsh : stopFn;
+      expect(targetSource).toContain(`!insertmacro cindyHostMessage ${key}`);
       for (const locale of ['en', 'zh_CN', 'zh_TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt_PT', 'pt_BR', 'id']) {
         expect(hostStopMessagesNsh).toContain(`!define ${key}_${locale} `);
       }
@@ -206,6 +217,18 @@ describe('Windows NSIS installer and uninstaller safe Host stop', () => {
     );
     expect(hostStopMessagesNsh).toMatch(
       /cindyHostRestartRequired_zh_CN[^\n]*未修改任何安装文件[^\n]*重启电脑/,
+    );
+    expect(hostStopMessagesNsh).toMatch(
+      /cindyHostRestartReinstall_en[^\n]*previous version may already have been removed[^\n]*run the installer again/,
+    );
+    expect(hostStopMessagesNsh).not.toMatch(
+      /cindyHostRestartReinstall_en[^\n]*No installation files were changed/,
+    );
+    expect(hostStopMessagesNsh).toMatch(
+      /cindyHostRestartReinstall_zh_CN[^\n]*旧版本可能已被移除[^\n]*重新运行安装程序/,
+    );
+    expect(hostStopMessagesNsh).not.toMatch(
+      /cindyHostRestartReinstall_zh_CN[^\n]*未修改任何安装文件/,
     );
 
     const bannerShowMatches = [...stopFn.matchAll(/Banner::show \/NOUNLOAD/g)];
