@@ -100,7 +100,7 @@ export interface ProviderGroupRouter {
   running(providerId: string, memberKey: string): number;
   pickProgress?(providerId: string): { lastPicked: string | null; roundPicks?: number; weightCounters?: ReadonlyMap<string, number> };
   markCooling(providerId: string, memberKey: string, until: number, model?: string): void;
-  coolingUntil(providerId: string, memberKey: string, model?: string): number | null;
+  coolingUntil(providerId: string, memberKey: string, model?: string, resolved?: ResolvedProviderGroupMember): number | null;
   markTried(sessionId: string, memberKey: string): ReadonlySet<string>;
   triedThisTurn(sessionId: string): ReadonlySet<string>;
   releaseReservation?(sessionId: string): void;
@@ -160,6 +160,13 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
   const poolReads = new Map<string, { cooling: Record<string, number>; apply: boolean; result: Promise<boolean | null> }>();
   const previewSchedules = new Map<string, { at: number; summary: SubscriptionPoolScheduling }>();
 
+  function shareRecovered(resolved: ResolvedProviderGroupMember, model: string, remembered: Record<string, number>, scope: string) {
+    const now = deps.now();
+    return resolved.member.kind === 'share' && resolved.state === 'ok' && !resolved.pending
+      && !resolved.providerContinuity?.stale && remembered[scope] > now
+      && sharedClaudeQuotaConfirmsReplacement(resolved.shareQuota, model, now, remembered[scope], coolingReportedAt.get(remembered) ?? now);
+  }
+
   async function recoverPoolCooling(providerId: string, resolved: ResolvedProviderGroupMember, model: string, remote: boolean,
     ownComputer: boolean, preview = false): Promise<Record<string, number> | null> {
     const member = resolved.member;
@@ -177,8 +184,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       }
     };
     if (member.kind === 'share') {
-      const reportedAt = coolingReportedAt.get(remembered) ?? deps.now();
-      if (!sharedClaudeQuotaConfirmsReplacement(resolved.shareQuota, model, deps.now(), remembered[scope], reportedAt)) return null;
+      if (!shareRecovered(resolved, model, remembered, scope)) return null;
       if (!preview) clear();
       return remembered;
     }
@@ -230,6 +236,13 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
     }
     const until = Math.max(scopes[''] ?? 0, modelRecovered ? 0 : scopes[groupCoolingScope(providerId, model)] ?? 0);
     return until || null;
+  }
+
+  function memberCoolingUntil(providerId: string, memberKey: string, model?: string, resolved?: ResolvedProviderGroupMember) {
+    const remembered = cooling.get(coolKey(providerId, memberKey));
+    const recovered = !!(model && remembered && resolved?.member.key === memberKey
+      && shareRecovered(resolved, model, remembered, groupCoolingScope(providerId, model)));
+    return coolingUntil(providerId, memberKey, model, recovered);
   }
 
   function running(providerId: string, memberKey: string): number {
@@ -578,7 +591,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
       persistCooling();
     },
 
-    coolingUntil,
+    coolingUntil: memberCoolingUntil,
 
     markTried(sessionId, memberKey) {
       const keys = currentTried(sessionId) ?? new Set<string>();
@@ -628,7 +641,7 @@ export function createProviderGroupRouter(deps: ProviderGroupRouterDeps): Provid
           ? (r.member.kind === 'local' || r.state === 'ok' ? await readSupport(r.member) : 'unknown' as const)
           : undefined;
         const quota = usageState(r, model, deps.now(), viewOptions?.agentKind);
-        const remembered = coolingUntil(providerId, r.member.key, model);
+        const remembered = memberCoolingUntil(providerId, r.member.key, model, r);
         const until = quota.limited && quota.resetAtMs === null ? null
           : remembered === null ? quota.resetAtMs
           : quota.resetAtMs === null ? remembered : Math.max(remembered, quota.resetAtMs);
