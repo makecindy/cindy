@@ -177,7 +177,7 @@ export class RsbWebviewBackend implements BrowserBackend {
   private readonly tabControlLeases = new Map<string, AutomationControlLease>();
   private readonly activeCallsBySession = new Map<string, number>();
   private readonly sessionClearGeneration = new Map<string, number>();
-  private readonly recipeControlActiveByScope = new Map<string, () => boolean>();
+  private pendingRecipeControlActive: (() => boolean) | null = null;
   private readonly requestSessionStamp = new WeakMap<
     BackendRequest,
     { sessionId: string; generation: number }
@@ -350,33 +350,32 @@ export class RsbWebviewBackend implements BrowserBackend {
         const scope = JSON.stringify([this.resolveSessionId(request) ?? '', request.profile ?? '', targetId]);
         return this.withControlledTabPin(request, targetId, async (_retainTabPin, isControlActive) => {
           if (command.method !== 'Cindy.begin') {
-            const prevCheck = this.recipeControlActiveByScope.get(scope);
-            this.recipeControlActiveByScope.set(scope, isControlActive);
+            this.pendingRecipeControlActive = isControlActive;
+            let callPromise: Promise<unknown>;
             try {
-              return actionOk(
-                request.action,
-                await this.recipeSessions.call(scope, command.sessionId ?? '', command.method, command.params),
+              callPromise = this.recipeSessions.call(
+                scope,
+                command.sessionId ?? '',
+                command.method,
+                command.params,
               );
             } finally {
-              if (prevCheck) this.recipeControlActiveByScope.set(scope, prevCheck);
-              else this.recipeControlActiveByScope.delete(scope);
+              this.pendingRecipeControlActive = null;
             }
+            return actionOk(request.action, await callPromise);
           }
           await this.network.observe(resolved.wc);
           const debuggerTransport = resolved.wc.debugger;
           let recipeMousePressedAction: 'click' | 'drag' | null = null;
-          const isRecipeControlActive = (): boolean => {
-            const check = this.recipeControlActiveByScope.get(scope);
-            return check ? check() : true;
-          };
-          const clearRecipePressedCursor = (): void => {
+          const clearRecipePressedCursor = (isActiveCheck: () => boolean): void => {
             if (recipeMousePressedAction === null) return;
             recipeMousePressedAction = null;
-            if (!isRecipeControlActive()) return;
+            if (!isActiveCheck()) return;
             this.opts.registry.clearAutomationCursor?.(targetId);
           };
           const sessionId = this.recipeSessions.begin(scope, {
             send: async (method, params) => {
+              const isCallControlActive = this.pendingRecipeControlActive ?? (() => false);
               this.assertActive();
               let emittedPressed = false;
               try {
@@ -395,7 +394,7 @@ export class RsbWebviewBackend implements BrowserBackend {
                     if (
                       typeof mouseX === 'number'
                       && typeof mouseY === 'number'
-                      && isRecipeControlActive()
+                      && isCallControlActive()
                     ) {
                       const isPressedMove =
                         mouseType === 'mouseMoved'
@@ -437,7 +436,7 @@ export class RsbWebviewBackend implements BrowserBackend {
                   emittedPressed
                   || (method === 'Input.dispatchMouseEvent' && recipeMousePressedAction !== null)
                 ) {
-                  clearRecipePressedCursor();
+                  clearRecipePressedCursor(isCallControlActive);
                 }
                 throw err;
               }
@@ -453,7 +452,10 @@ export class RsbWebviewBackend implements BrowserBackend {
               return () => { resolved.wc.removeListener('destroyed', listener); debuggerTransport.removeListener('detach', listener); };
             },
             dispose: () => {
-              clearRecipePressedCursor();
+              const activeCheck =
+                this.pendingRecipeControlActive
+                ?? (() => this.tabControlLeases.has(targetId));
+              clearRecipePressedCursor(activeCheck);
             },
           });
           return actionOk(request.action, { sessionId });
@@ -1687,7 +1689,7 @@ export class RsbWebviewBackend implements BrowserBackend {
     }
     this.inFlightControlByTab.clear();
     this.sessionClearGeneration.clear();
-    this.recipeControlActiveByScope.clear();
+    this.pendingRecipeControlActive = null;
     const leases = [...this.tabControlLeases.values()];
     this.tabControlLeases.clear();
     for (const release of leases) {

@@ -3972,4 +3972,96 @@ describe('RsbWebviewBackend — automation visual feedback lifecycle', () => {
 
     await backend.dispose();
   });
+
+  it('binds recipe feedback guards to each in-flight command when overlapping commands finish out of order', async () => {
+    let markDocStarted!: () => void;
+    const docStarted = new Promise<void>((resolve) => { markDocStarted = resolve; });
+    let markViewportStarted!: () => void;
+    const viewportStarted = new Promise<void>((resolve) => { markViewportStarted = resolve; });
+    let resolveViewport!: (value: { cssVisualViewport: { clientWidth: number; clientHeight: number } }) => void;
+    let resolveDoc!: (value: { root: { nodeId: number } }) => void;
+
+    const wc = withDestroyedLifecycle(fakeWc({ url: 'https://recipe-overlap.test' }));
+    Object.assign(wc, { id: 308 });
+    (wc as unknown as { debugger: { sendCommand: ReturnType<typeof vi.fn> } }).debugger.sendCommand = vi.fn(
+      async (method: string) => {
+        if (method === 'DOM.getDocument') {
+          markDocStarted();
+          return new Promise((resolve) => { resolveDoc = resolve; });
+        }
+        if (method === 'Page.getLayoutMetrics') {
+          markViewportStarted();
+          return new Promise((resolve) => { resolveViewport = resolve; });
+        }
+        return {};
+      },
+    );
+
+    const realRegistry = new TabRegistry({
+      lookupWebContents: (id) => (id === 308 ? (wc as unknown as WebContents) : null),
+      logger: logger(),
+    });
+    realRegistry.report({ sessionId: 's1', tabId: 't-overlap', webContentsId: 308 });
+
+    const events: Array<{ kind: string; tabId: string; cursor?: Record<string, unknown> }> = [];
+    realRegistry.onAutomationFeedback((event) => {
+      events.push(event as { kind: string; tabId: string; cursor?: Record<string, unknown> });
+    });
+
+    const backend = new RsbWebviewBackend({
+      registry: realRegistry,
+      getActiveSessionId: () => 's1',
+      bridge: { getHostWebContents: () => null, logger: logger() },
+      controlIdleMs: 5_000,
+      logger: logger(),
+    });
+
+    const beginRes = await backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: { method: 'Cindy.begin' },
+    } as never);
+    expect(beginRes.ok).toBe(true);
+    const recipeSessionId = (beginRes.data as { sessionId: string }).sessionId;
+
+    const pendingDoc = backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: { sessionId: recipeSessionId, method: 'DOM.getDocument' },
+    } as never);
+    const pendingPress = backend.call({
+      action: 'recipeCommand',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+      recipeCommand: {
+        sessionId: recipeSessionId,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mousePressed', x: 75, y: 85, button: 'left', clickCount: 1 },
+      },
+    } as never);
+    await Promise.all([docStarted, viewportStarted]);
+
+    resolveDoc({ root: { nodeId: 1 } });
+    expect((await pendingDoc).ok).toBe(true);
+
+    backend.clearSessionMarks('s1');
+    expect(realRegistry.isAutomationControlled('t-overlap')).toBe(false);
+
+    const newTurnShot = await backend.call({
+      action: 'screenshot',
+      __mcpSessionId: 's1',
+      targetId: 't-overlap',
+    } as never);
+    expect(newTurnShot.ok).toBe(true);
+
+    events.length = 0;
+    resolveViewport({ cssVisualViewport: { clientWidth: 800, clientHeight: 600 } });
+    expect((await pendingPress).ok).toBe(true);
+
+    expect(events.filter((event) => event.kind === 'cursor')).toEqual([]);
+
+    await backend.dispose();
+  });
 });
