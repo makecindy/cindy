@@ -17,6 +17,15 @@ it('resolves an implicit local source for the effective model and projects only 
   expect(deps.read).toHaveBeenCalledWith('canonical');
 });
 
+it('returns an explicit ACP engine without resolving a builtin provider', async () => {
+  const deps = setup({ agentKind: 'acp', providerId: 'plugin-engine' });
+  await expect(readCompanionModel('ada', vi.fn(), deps)).resolves.toMatchObject({
+    agentKind: 'acp', providerId: 'plugin-engine', model: 'demo',
+  });
+  expect(deps.resolve).not.toHaveBeenCalled();
+  expect(deps.localIdentity).toHaveBeenCalledTimes(2);
+});
+
 it('keeps an explicit profile without resolving defaults', async () => {
   const deps = setup({ providerId: 'selected', agentDeviceId: 'other', effort: 'high', fastMode: 'ultrafast' });
   expect(await readCompanionModel('ada', vi.fn(), deps)).toMatchObject({

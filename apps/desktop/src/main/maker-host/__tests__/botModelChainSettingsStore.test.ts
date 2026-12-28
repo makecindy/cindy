@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { readCompanionModel } from '../../maker-ipc/pluginCompanionModel';
 import syncFs from 'node:fs';
 import * as locks from '../../device-link/crossProcessLock';
 import os from 'node:os';
@@ -58,6 +59,29 @@ afterEach(async () => {
 });
 
 describe('bot model chain settings store', () => {
+  it('preserves uncached malformed settings during a companion model read until an explicit save', async () => {
+    const rootPath = await testRoot();
+    const file = path.join(rootPath, 'bot-model-chain-settings.json');
+    const bytes = Buffer.from('{"modelChain":[{"model":"unfinished"');
+    await fs.writeFile(file, bytes);
+    const localIdentity = vi.fn(async () => ({ id: 'canonical' }));
+    const resolve = vi.fn();
+    const profile = { agentKind: 'codex', model: 'demo', providerId: 'selected', fastMode: false };
+    const result = await readCompanionModel('ada', vi.fn(), {
+      localIdentity, resolve,
+      read: async () => {
+        await readEffectiveBotModelChain({ modelChainOverride: null }, { rootPath });
+        return profile;
+      },
+    });
+    expect(result).toMatchObject(profile);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(localIdentity).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(file)).toEqual(bytes);
+    await writeBotModelChainSettings([{ harness: 'pi', model: 'saved' }], { rootPath });
+    expect(JSON.parse(await fs.readFile(file, 'utf8')).modelChain).toMatchObject([{ harness: 'pi', model: 'saved' }]);
+  });
+
   it('keeps teammate defaults independent of new-task selections, including after reset', async () => {
     const rootPath = await testRoot();
     const providers = [{

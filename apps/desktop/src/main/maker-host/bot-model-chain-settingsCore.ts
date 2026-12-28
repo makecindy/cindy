@@ -109,6 +109,7 @@ export function createBotModelChainStore(ports: {
         normalize,
         log,
         label: 'bot-model-chain',
+        preserveUnreadableFile: 'until-write',
         scopeKey: rootPath
           ? () => `root:${rootPath}`
           : activeOwnerScopeKey,
