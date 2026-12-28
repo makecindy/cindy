@@ -349,6 +349,7 @@ interface MarkdownRendererProps {
   onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
   readableBareLinks?: boolean;
   emitSourceLines?: boolean;
+  sourceLineAnchor?: number;
   remoteMediaOrigin?: RemoteMediaOrigin;
   enableDocumentGallery?: boolean;
   insideCarousel?: boolean;
@@ -1677,11 +1678,21 @@ function splitLeadingFence(chunk: { start: number; content: string }) {
 const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
   content,
   emitSourceLines,
+  sourceLineAnchor,
 }: {
   content: string;
   emitSourceLines?: boolean;
+  sourceLineAnchor?: number;
 }) {
-  const chunks = useMemo(() => splitPlainTextChunks(content), [content]);
+  const chunks = useMemo(
+    () =>
+      splitPlainTextChunks(
+        content,
+        undefined,
+        emitSourceLines ? sourceLineAnchor : undefined,
+      ),
+    [content, emitSourceLines, sourceLineAnchor],
+  );
   return (
     <div data-markdown-plain-fallback="true" className="msg-markdown select-text">
       {chunks.map((chunk) => (
@@ -1701,7 +1712,13 @@ const PlainTextMarkdownFallback = memo(function PlainTextMarkdownFallback({
 const MarkdownRendererBase = memo(function MarkdownRendererBase(props: MarkdownRendererProps) {
   const degraded = useMemo(() => shouldDegradeMarkdownToPlainText(props.content), [props.content]);
   if (degraded) {
-    return <PlainTextMarkdownFallback content={props.content} emitSourceLines={props.emitSourceLines} />;
+    return (
+      <PlainTextMarkdownFallback
+        content={props.content}
+        emitSourceLines={props.emitSourceLines}
+        sourceLineAnchor={props.sourceLineAnchor}
+      />
+    );
   }
   return <MarkdownRendererFull {...props} />;
 });
@@ -2308,7 +2325,13 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     [source, props.renderRichAnswers, degradedPlainText],
   );
   if (degradedPlainText) {
-    return <PlainTextMarkdownFallback content={source} emitSourceLines={props.emitSourceLines} />;
+    return (
+      <PlainTextMarkdownFallback
+        content={source}
+        emitSourceLines={props.emitSourceLines}
+        sourceLineAnchor={props.sourceLineAnchor}
+      />
+    );
   }
   if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;

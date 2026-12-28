@@ -37,12 +37,29 @@ describe('markdownGuard', () => {
     expect(shouldDegradeMarkdownToPlainText(makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1, '> - '))).toBe(true);
   });
 
-  it('ignores list-like lines inside fenced code blocks', () => {
+  it('ignores list-like lines inside fenced code blocks, including blockquoted fences', () => {
     const insideFence = '```txt\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 500) + '\n```';
     expect(shouldDegradeMarkdownToPlainText(insideFence)).toBe(false);
 
     const insideTildeFence = '~~~~\n' + makeList(LIST_ITEM_DEGRADE_THRESHOLD + 500) + '\n~~~~';
     expect(shouldDegradeMarkdownToPlainText(insideTildeFence)).toBe(false);
+
+    const blockquotedFence =
+      '> ```yaml\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '> - ') +
+      '\n> ```';
+    expect(shouldDegradeMarkdownToPlainText(blockquotedFence)).toBe(false);
+
+    const nestedBlockquotedFence =
+      '> > ~~~yaml\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 10, '> > - ') +
+      '\n> > ~~~';
+    expect(shouldDegradeMarkdownToPlainText(nestedBlockquotedFence)).toBe(false);
+
+    const exitedBlockquotedFenceThenRealList =
+      '> ```yaml\n> - inside code\n\n' +
+      makeList(LIST_ITEM_DEGRADE_THRESHOLD + 1);
+    expect(shouldDegradeMarkdownToPlainText(exitedBlockquotedFenceThenRealList)).toBe(true);
   });
 
   it('degrades pathological deeply nested blockquotes outside code fences', () => {
@@ -55,7 +72,7 @@ describe('markdownGuard', () => {
     expect(shouldDegradeMarkdownToPlainText(quotedInFence)).toBe(false);
   });
 
-  it('splits content into 200-line chunks with exact 1-based start lines', () => {
+  it('splits content into 200-line chunks with exact 1-based start lines and optional anchorLine', () => {
     const text = Array.from({ length: 405 }, (_, i) => `line ${i + 1}`).join('\n');
     const chunks = splitPlainTextChunks(text);
     expect(chunks).toHaveLength(3);
@@ -65,6 +82,26 @@ describe('markdownGuard', () => {
       1 + PLAIN_TEXT_FALLBACK_CHUNK_LINES * 2,
     ]);
     expect(chunks.map((c) => c.text).join('\n')).toBe(text);
+
+    const anchored = splitPlainTextChunks(text, PLAIN_TEXT_FALLBACK_CHUNK_LINES, 350);
+    expect(anchored.map((c) => c.startLine)).toEqual([1, 201, 350, 401]);
+    expect(anchored[2].text.startsWith('line 350\n')).toBe(true);
+    expect(anchored.map((c) => c.text).join('\n')).toBe(text);
+  });
+
+  it('exposes an exact data-source-line anchor for sourceLineAnchor inside fallback chunks', () => {
+    const oversized = makeList(LIST_ITEM_DEGRADE_THRESHOLD + 50);
+    const { container } = render(
+      <MarkdownRenderer
+        workingDir=""
+        content={oversized}
+        emitSourceLines
+        sourceLineAnchor={10_000}
+      />,
+    );
+    const anchor = container.querySelector('[data-source-line="10000"]');
+    expect(anchor).not.toBeNull();
+    expect(anchor!.textContent).toBe('- item 10000');
   });
 
   it('renders oversized list replies in MarkdownRenderer as safe chunked plain text without building list DOM', () => {
