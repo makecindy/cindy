@@ -1,14 +1,26 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Scheduler } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
-  construct: vi.fn(), start: vi.fn(async () => {}), stop: vi.fn(async () => {}), unwatch: vi.fn(),
+  construct: vi.fn(),
+  start: vi.fn(async () => {}),
+  stop: vi.fn(async () => {}),
+  checkConnectionHealth: vi.fn(),
+  unwatch: vi.fn(),
+  powerMonitor: null as EventEmitter | null,
 }));
-vi.mock('electron', () => ({ app: { isPackaged: true }, BrowserWindow: {}, Notification: {} }));
+vi.mock('electron', async () => {
+  const { EventEmitter: Emitter } = await import('node:events');
+  const powerMonitor = new Emitter();
+  mocks.powerMonitor = powerMonitor;
+  return { app: { isPackaged: true }, BrowserWindow: {}, Notification: {}, powerMonitor };
+});
 vi.mock('../index.js', () => ({ ScheduleWebhookHost: class {
   constructor(scheduler: unknown) { mocks.construct(scheduler); }
   start = mocks.start;
   stop = mocks.stop;
+  checkConnectionHealth = mocks.checkConnectionHealth;
   receiver = () => 'cloud';
 } }));
 vi.mock('../../../device-link/deviceName.js', () => ({ deviceName: () => 'fixture' }));
@@ -97,4 +109,13 @@ it('preserves the startup error if cleanup also fails', async () => {
   expect(scheduleWebhookReceiver()).toBe('unavailable');
   expect(mocks.unwatch).toHaveBeenCalledOnce();
   expect(warn).toHaveBeenCalledWith(expect.any(String), { error: String(stopError) });
+});
+
+it('checks webhook connection health on system resume and removes the listener on stop', async () => {
+  await startScheduleWebhooks({} as Scheduler, {});
+  mocks.powerMonitor?.emit('resume');
+  expect(mocks.checkConnectionHealth).toHaveBeenCalledOnce();
+  await stopScheduleWebhooks();
+  mocks.powerMonitor?.emit('resume');
+  expect(mocks.checkConnectionHealth).toHaveBeenCalledOnce();
 });

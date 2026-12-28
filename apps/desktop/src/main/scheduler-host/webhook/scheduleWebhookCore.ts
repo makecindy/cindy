@@ -330,6 +330,13 @@ export class ScheduleWebhookCore {
     });
   }
 
+  checkConnectionHealth(): void {
+    if (this.options.local || this.stopped || this.receiver() !== 'cloud') return;
+    runDetached(() => {
+      this.remote?.checkConnectionHealth();
+    });
+  }
+
   async githubStatus(): Promise<GithubAppStatus> {
     return runDetached(() => this.remote?.githubStatus() ?? Promise.resolve({ available: false }));
   }
