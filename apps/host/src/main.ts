@@ -45,7 +45,6 @@ import type { HostStartFailureReason } from '../../desktop/src/shared/hostStartF
 import { classifyHostStartFailure, HostAccountMismatchError, HostSignInRequiredError } from './start-failure.js';
 import { AuthRefreshBackoff } from '../../desktop/src/main/authRefreshBackoff.js';
 import { AUTH_ACCOUNT_VAULT_LOCK_FILE } from '../../desktop/src/main/authRefreshCommit.js';
-import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
 import { resolveSessionExecutionSelection } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
@@ -54,7 +53,7 @@ import { commitProvisionalSession, discardProvisionalSessionRow } from '../../de
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.js';
-import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
+import { workdirProbeHostClient } from '../../desktop/src/main/workdir-probe-host/index.js';
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveAccountUser as readHostAccountUser } from './auth/resolve-account-user.js';
 import { resolveSessionDevice } from './auth/device-identity.mjs';
@@ -128,7 +127,8 @@ import {
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck, createProviderGroupTaskCheck } from './agent/send-preflight.js';
-import { assertCreateRemoteTargetSupported, remoteTargetKindOf } from './agent/remoteTargetCore.js';
+import { assertCreateRemoteTargetSupported } from './agent/remoteTargetCore.js';
+import { createHostTaskCreate } from './agent/taskCreateCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -5093,39 +5093,11 @@ const serverDeps = {
     return { discarded, remaining: Boolean(await sessionStorage?.get(sessionId)) };
   }),
   commitProvisionalSession: commitClientProvisionalSession,
-  createSession: async (input: Record<string, unknown>, guard?: {
-    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
-  }) => {
-    guard?.assertCurrent();
-    assertCreateRemoteTargetSupported(input);
-    if (agentGraph && !remoteTargetKindOf(input) && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
-      && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
-    if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
-    const allowed: Record<string, true> = {
-      id: true, title: true, workingDir: true, model: true, effort: true, permissionMode: true,
-      fastMode: true, planModeEnabled: true, agentKind: true, providerId: true, provisional: true,
-      workspaceKind: true, projectDir: true, extraDirs: true, writableDirs: true, agentDeviceId: true,
-    };
-    if (Object.keys(input).some((key) => allowed[key] !== true)) throw new Error('unsupported session field');
-    if (typeof input.workingDir === 'string' && input.workingDir.trim()) {
-      if (!path.isAbsolute(input.workingDir) || !(await statWorkingDirectory(input.workingDir)).isDirectory()) {
-        throw new Error('working directory must exist and be absolute');
-      }
-    } else if (input.workspaceKind !== 'dialogue') {
-      throw new Error('choose a project directory or create a dialogue task');
-    }
-    guard?.assertCurrent();
-    const row = await createUserSession({ ...input, agentKind: input.agentKind === 'claude-code' ? 'cc' : input.agentKind }, {
-      senderId: 0, userDataDir: profileDir, assertCurrent: guard?.assertCurrent,
-      expectedWorkspaceKind: guard?.expectedWorkspaceKind, assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert,
-      notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated,
-    });
-    guard?.assertCurrent();
-    if (input.provisional !== true) {
-      eventHub.publish({ type: 'session_changed', action: 'create', session: row, sessionId: row.id });
-    }
-    return row;
-  },
+  createSession: createHostTaskCreate({
+    getAgentGraph: () => agentGraph, hasStorage: () => Boolean(sessionStorage), isOwnerReady: () => runtime.state === 'ready',
+    isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid, userDataDir: profileDir,
+    notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated, publish: event => { eventHub.publish(event); },
+  }),
   chat: createChatHandler({
     readSession: (id: string) => sessionStorage?.get(id),
     profileHold: inputQueue.profileHoldReason,
