@@ -301,6 +301,20 @@ describe('default macOS sampling failure', () => {
     }));
   });
 
+  it.each([
+    { used: 0.77, closes: [] },
+    { used: 0.78, closes: [300_000] },
+  ])('treats a heap at $used of its limit as pressure only once the last full collection is too old to trust', async ({ used, closes }) => {
+    vmStat = 'ample';
+    heap = used;
+    probe.retainedHeap.mockReturnValue(0.27 * heapLimit);
+    const f = fixture(unusedReader, 'codex', createIdleReleaseMemoryPressure());
+    await f.watcher.scanNow();
+    vi.setSystemTime(300_000);
+    await f.watcher.scanNow();
+    expect(f.closes).toEqual(closes);
+  });
+
   function idle(kind: 'codex' | 'acp' = 'codex', pressure = createIdleReleaseMemoryPressure(), count = 3) {
     const f = fixture(unusedReader, kind, pressure);
     for (let i = 1; i < count; i++) f.live.push({ ...f.session, id: `${kind}-${i}` });

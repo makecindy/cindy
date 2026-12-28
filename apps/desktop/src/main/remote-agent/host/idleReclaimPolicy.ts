@@ -192,12 +192,17 @@ export type V8PressureSnapshot = Pick<
   'v8HeapUsedBytes' | 'v8HeapRetainedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
 >;
 
-function v8PressureRatios(snapshot: V8PressureSnapshot) {
-  const heapRatio = snapshot.v8HeapUsedBytes !== undefined
-    && snapshot.v8HeapLimitBytes !== undefined
-    && snapshot.v8HeapLimitBytes > 0
-    ? Math.min(snapshot.v8HeapUsedBytes, snapshot.v8HeapRetainedBytes ?? Infinity) / snapshot.v8HeapLimitBytes
-    : undefined;
+function v8HeapRatio(snapshot: V8PressureSnapshot, enterRatio: number): number | undefined {
+  const { v8HeapUsedBytes, v8HeapRetainedBytes, v8HeapLimitBytes } = snapshot;
+  if (v8HeapUsedBytes === undefined || v8HeapLimitBytes === undefined || v8HeapLimitBytes <= 0) return undefined;
+  const usedRatio = v8HeapUsedBytes / v8HeapLimitBytes;
+  const usedRatioImplyingRetainedAtEnter = (1 + enterRatio) / 2;
+  if (v8HeapRetainedBytes === undefined || usedRatio >= usedRatioImplyingRetainedAtEnter) return usedRatio;
+  return Math.min(usedRatio, v8HeapRetainedBytes / v8HeapLimitBytes);
+}
+
+function v8PressureRatios(snapshot: V8PressureSnapshot, enterRatio: number) {
+  const heapRatio = v8HeapRatio(snapshot, enterRatio);
   const codeRatio = snapshot.v8CodeCommittedBytes !== undefined
     && snapshot.v8CodeLimitBytes !== undefined
     && snapshot.v8CodeLimitBytes > 0
@@ -206,8 +211,8 @@ function v8PressureRatios(snapshot: V8PressureSnapshot) {
   return { heapRatio, codeRatio };
 }
 
-function v8PressureRatio(snapshot: V8PressureSnapshot): number | undefined {
-  const { heapRatio, codeRatio } = v8PressureRatios(snapshot);
+function v8PressureRatio(snapshot: V8PressureSnapshot, enterRatio: number): number | undefined {
+  const { heapRatio, codeRatio } = v8PressureRatios(snapshot, enterRatio);
   if (heapRatio === undefined) return codeRatio;
   if (codeRatio === undefined) return heapRatio;
   return Math.max(heapRatio, codeRatio);
@@ -218,8 +223,8 @@ export function pressureLogFields(
   policy: Pick<IdleResidentReclaimPolicy, 'v8HeapDangerEnterRatio'>,
   systemSources: readonly string[] = [],
 ) {
-  const { heapRatio, codeRatio } = v8PressureRatios(snapshot);
   const enter = policy.v8HeapDangerEnterRatio;
+  const { heapRatio, codeRatio } = v8PressureRatios(snapshot, enter);
   const pressureSources = [...systemSources];
   if (enter > 0 && heapRatio !== undefined && heapRatio >= enter) pressureSources.push('v8-heap');
   if (enter > 0 && codeRatio !== undefined && codeRatio >= enter) pressureSources.push('v8-code');
@@ -240,7 +245,7 @@ export function evaluateV8HeapPressure(
 ): boolean {
   const enterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
   const exitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
-  const ratio = v8PressureRatio(snapshot);
+  const ratio = v8PressureRatio(snapshot, enterRatio);
   if (enterRatio <= 0 || ratio === undefined) return false;
   if (ratio >= enterRatio) return true;
   if (ratio <= exitRatio) return false;
@@ -292,7 +297,7 @@ export function evaluateMemoryPressure(
   const v8HeapActive = evaluateV8HeapPressure(snapshot, currentlyActive, policy);
   const v8EnterRatio = policy.v8HeapDangerEnterRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerEnterRatio;
   const v8ExitRatio = policy.v8HeapDangerExitRatio ?? DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.v8HeapDangerExitRatio;
-  const v8Ratio = v8PressureRatio(snapshot);
+  const v8Ratio = v8PressureRatio(snapshot, v8EnterRatio);
   const v8HeapEnabled = v8EnterRatio > 0 && v8Ratio !== undefined;
   const v8HeapRatio = v8Ratio ?? 0;
   const systemSources: string[] = [];
