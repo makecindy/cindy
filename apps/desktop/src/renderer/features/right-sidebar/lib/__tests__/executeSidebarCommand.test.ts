@@ -187,6 +187,19 @@ describe('executeSidebarCommand', () => {
     expect(addOrFocusSingletonTab).not.toHaveBeenCalled();
   });
 
+  it('keeps a pinned Review when a visible window receives the toggle shortcut', async () => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    const key = 'right-sidebar-pins-v1:s1';
+    localStorage.setItem(key, '["review-1"]');
+    try {
+      await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });
+      expect(closeTab).not.toHaveBeenCalled();
+      expect(addOrFocusSingletonTab).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('hides Review only after the detached host is already visible', async () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });

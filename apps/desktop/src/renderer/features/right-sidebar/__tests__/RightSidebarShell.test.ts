@@ -665,12 +665,12 @@ describe('RightSidebarShell empty state', () => {
     expect(getActiveGlobalTabId()).toBe(alpha.id);
   });
 
-  it('restores the previous global selection when the close rolls back', async () => {
+  it.each(['rollback', 'switch', 'success'])('keeps the global successor during a delayed close: %s', async outcome => {
     installedGhostsMock.list = [
       { manifest: { id: 'alpha', name: 'Alpha', panel: { html: 'a.html' } }, enabled: true },
     ];
     const plugin = addGlobalPluginTab('alpha')!;
-    const sessionId = 'global-close-rollback';
+    const sessionId = 'global-close-' + outcome;
     tabsIpc.list.mockResolvedValueOnce({
       tabs: [
         { id: 'files', kind: 'file-browser', state: null },
@@ -678,8 +678,14 @@ describe('RightSidebarShell empty state', () => {
       ],
       activeTabId: 'files',
     });
-    tabsIpc.close.mockRejectedValueOnce(new Error('close failed'));
+    let finish!: () => void;
+    tabsIpc.close.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ ok: true }) : reject(new Error('close failed'));
+    }));
+    let displayed: string | null = null;
     render(createElement(RightSidebarShell, {
+      subagentsAvailable: outcome !== 'switch',
+      onActiveTabChange: (id: string | null) => { displayed = id; },
       sessionId, workdir: '/tmp/repo', remoteHostId: null, deviceLinkDeviceId: null, isMac: true, unifiedTopbar: true,
     }));
     const strip = await screen.findByTestId('right-sidebar-tab-strip');
@@ -690,7 +696,26 @@ describe('RightSidebarShell empty state', () => {
       'browser', plugin.id, 'files',
     ]);
     fireEvent.click(strip.querySelector('[data-tab-pill="files"] [aria-label="rightSidebar.tabs.tabCloseAria"]')!);
-    await waitFor(() => expect(getBucket(sessionId).activeTabId).toBe('files'));
+    await waitFor(() => expect(tabsIpc.close).toHaveBeenCalledWith({ id: 'files' }));
+    expect(displayed).toBe(plugin.id);
+    expect(getBucket(sessionId).activeTabId).toBeNull();
+    expect(tabsIpc.setActive).not.toHaveBeenCalledWith({ sessionId, id: 'browser' });
+    if (outcome === 'switch') {
+      fireEvent.click(strip.querySelector('[data-tab-pill="browser"] button')!);
+      await waitFor(() => expect(displayed).toBe('browser'));
+    }
+    await act(async () => { finish(); });
+    if (outcome === 'success') {
+      expect(getActiveGlobalTabId()).toBe(plugin.id);
+      expect(displayed).toBe(plugin.id);
+      expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['browser']);
+      expect(tabsIpc.setActive).toHaveBeenLastCalledWith({ sessionId, id: null });
+      return;
+    }
+    const expected = outcome === 'switch' ? 'browser' : 'files';
+    expect(getBucket(sessionId).tabs.map(tab => tab.id)).toEqual(['files', 'browser']);
+    expect(getBucket(sessionId).activeTabId).toBe(expected);
+    expect(displayed).toBe(expected);
     expect(getActiveGlobalTabId()).toBeNull();
   });
 

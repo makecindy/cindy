@@ -1,3 +1,4 @@
+import { isTabPinned } from '@/features/right-sidebar/tabPins';
 import { closeSidebarTabShortcut } from '@/features/right-sidebar/closeSidebarTabShortcut';
 import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
@@ -2088,7 +2089,7 @@ function MainLayoutContent() {
               reviewTab != null &&
               bucket.activeTabId === reviewTab.id;
             if (reviewIsActive && reviewTab) {
-              await closeTab(sessionId, reviewTab.id);
+              if (!isTabPinned(sessionId, reviewTab.id)) await closeTab(sessionId, reviewTab.id);
               return;
             }
             requestRightSidebarVisibility('open', { sessionId });

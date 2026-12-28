@@ -11,6 +11,7 @@ import { addGlobalPluginTab, getActiveGlobalTabId, getGlobalTabs } from '@/featu
 import { getBucket, importTabSnapshot } from '@/features/right-sidebar/store';
 
 const sidebar = vi.hoisted(() => ({
+  review: undefined as (() => boolean) | undefined,
   close: undefined as (() => boolean) | undefined,
   selection: undefined as ((id: string | null) => void) | undefined,
   plugins: [] as string[],
@@ -190,6 +191,7 @@ vi.mock('@/hooks/useCCSessions', async importOriginal => ({
 vi.mock('@/hooks/useCloseWindowShortcut', () => ({ useCloseShortcutShellOwner: () => {} }));
 vi.mock('@/hooks/useAppShortcut', () => ({
   useAppShortcut: (id: string, callback: () => boolean) => {
+    if (id === 'toggle-review-tab') sidebar.review = callback;
     if (id === 'close-tab-or-window') sidebar.close = callback;
   },
   useAppShortcutDisplay: () => undefined,
@@ -326,6 +328,7 @@ function installElectronApi(platform: 'win32' | 'darwin', layout: Layout = creat
       }),
     },
     rightSidebarWindow: {
+      sendCommand: vi.fn(async () => 'attached'),
       getState: vi.fn(async () => ({ detached: false, lastOpen: false, open: false })),
       onStateChanged: vi.fn(noopUnsubscribe),
       onTabHandoff: vi.fn(noopUnsubscribe),
@@ -388,6 +391,25 @@ afterEach(() => {
   localStorage.clear();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it.each(['darwin', 'win32'] as const)('protects pinned Review on the toggle shortcut on %s', async platform => {
+  const sessionId = 'main-review';
+  const { trigger } = await mountDraftRoute({ platform, sessionId, deviceLinkDeviceId: 'remote-device-1' });
+  await act(async () => { fireEvent.click(trigger.querySelector('button')!); });
+  act(() => {
+    importTabSnapshot({
+      sessionId, persistable: false, activeTabId: 'review',
+      tabs: [{ id: 'review', kind: 'review', state: null }],
+    });
+  });
+  const key = 'right-sidebar-pins-v1:' + sessionId;
+  localStorage.setItem(key, '["review"]');
+  await act(async () => { expect(sidebar.review?.()).toBe(true); });
+  expect(getBucket(sessionId).activeTabId).toBe('review');
+  localStorage.removeItem(key);
+  await act(async () => { expect(sidebar.review?.()).toBe(true); });
+  await waitFor(() => expect(getBucket(sessionId).tabs).toEqual([]));
 });
 
 it('keeps the Mac main window open until Files, Beta and the displayed Alpha have closed', async () => {

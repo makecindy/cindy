@@ -4,6 +4,7 @@ import { openMailPreview, openMailCard } from './mailPreview';
 import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
+import { isTabPinned } from '../tabPins';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
 import {
   closeOrcaWorkersTabAfterTeamEnd,
@@ -119,7 +120,7 @@ export async function executeSidebarCommand(
     const reviewTab = bucket.tabs.find((tab) => tab.kind === 'review');
     const hostAlreadyVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
     if (reviewTab && bucket.activeTabId === reviewTab.id && hostAlreadyVisible) {
-      await closeTab(command.sessionId, reviewTab.id);
+      if (!isTabPinned(command.sessionId, reviewTab.id)) await closeTab(command.sessionId, reviewTab.id);
       return;
     }
     await addOrFocusSingletonTab(command.sessionId, 'review', null);
