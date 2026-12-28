@@ -657,24 +657,23 @@ export function formatAbnormalExitDiagnosis(
   const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
   const evidenceHint =
     platform === 'win32'
-      ? 'Check the crash dumps listed below, Windows WER (AppHang) records, and ' +
-        'Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
-        '(system commit/virtual memory exhaustion and top memory consumers); ' +
-        'align timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
-        'If no matching evidence is found, the exit cause remains unknown.'
-      : 'Check the crash dumps listed below and OS crash/system logs, ' +
-        'aligning timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
-        'If no matching evidence is found, the exit cause remains unknown.';
+      ? 'A matching Windows WER (AppHang) report confirms the app stopped responding'
+      : 'Check the crash dumps listed below and OS crash/system logs';
+  const memoryHint = platform === 'win32'
+    ? 'Check Event 2004 in Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector ' +
+      'and the crash dumps listed below (system commit/virtual memory exhaustion and top memory consumers). '
+    : '';
   return (
     `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${marker.pid} ` +
     `v=${marker.version} startedAt=${marker.startedAt} lastHeartbeatAt=${marker.heartbeatAt} ` +
     `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
     `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
-    `no graceful shutdown was recorded; ` +
-    `a heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill. ` +
+    `cause unknown. ${evidenceHint}; align timestamps against lastHeartbeatAt and freeze/disappearance time ` +
+    `rather than the restart time. ${memoryHint}` +
+    `A heartbeat gap alone cannot distinguish a main-process hang, native crash, or external kill. ` +
     `Check this PID's logs after lastHeartbeatAt for ` +
     `"failed to persist run marker" and compare nearby [memory-usage] eventLoopDelayP99Ms and eventLoopDelayMaxMs samples. ` +
-    evidenceHint +
+    `If no matching evidence is found, the exit cause remains unknown.` +
     (platform === 'linux'
       ? ' On reproduction, record the Electron main process waitpid status from its parent to distinguish an exit code ' +
         'from SIGKILL or a crash signal. During a freeze, attach GDB to the live main PID in a test environment ' +

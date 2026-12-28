@@ -83,6 +83,7 @@ it('explains an externally killed window process while keeping diagnosis and dis
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText(zhCN.crashDiagnosis.windowProcessKilled.title);
   expect(screen.getByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
   expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
   expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
@@ -99,6 +100,7 @@ it('explains a main renderer crash while keeping diagnosis and dismissal availab
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText('Cindy 上次的界面进程崩溃了');
   expect(screen.getByText('主窗口的界面进程崩溃，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
   expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
@@ -116,6 +118,7 @@ it('explains a renderer out-of-memory exit without assuming which window closed 
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await screen.findByText('Cindy 上次的界面进程内存不足了');
   expect(screen.getByText('界面进程因内存不足退出，导致 Cindy 关闭。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
   expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
   expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
@@ -150,6 +153,16 @@ it('keeps the generic unexpected exit copy for other exit reasons', async () => 
   expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeNull();
   expect(screen.getByRole('button', { name: '诊断问题' })).toBeTruthy();
   expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
+});
+
+it.each(['darwin', 'linux'] as const)('omits the Windows hang hint for a generic unexpected exit on %s', async (platform) => {
+  Object.assign(window.electronAPI, { platform });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.textContent).toContain(zhCN.crashDiagnosis.description);
+  expect(dialog.textContent).not.toContain(zhCN.crashDiagnosis.windowsHangHint);
 });
 
 it('leaves ordinary startup alone when there is no unexpected exit', async () => {
