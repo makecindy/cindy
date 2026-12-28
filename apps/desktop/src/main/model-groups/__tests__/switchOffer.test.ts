@@ -1678,6 +1678,7 @@ describe('model group session bindings', () => {
         providerId: input.providerId,
         model: input.model || 'default',
         effort: '',
+        fastMode: false,
         permissionMode: 'auto',
       }),
       pendingSwitches,

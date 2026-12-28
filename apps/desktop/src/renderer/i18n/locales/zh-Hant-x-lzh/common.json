@@ -15703,6 +15703,7 @@
         "failed": "未遣出",
         "edit": "修",
         "editBlocked": "輸入框中尚有內容，先遣出或清空，再修此訊",
+        "awaitingConfirmation": "尚未確知已達，勿重發。",
         "waitingForFailed": "前訊未能遣出，此訊方俟。"
       },
       "quote": {
@@ -16114,6 +16115,8 @@
         "readersFailed": "未能載入閱者",
         "readersHeading": "已閱",
         "readersOfTotal": "已閱 {{read}}/{{total}}",
+        "readersUnreadHeading": "未閱",
+        "readersRelevantNote": "僅示提及、與議及群司",
         "readerUnknown": "不明成員",
         "invite": "邀入群議",
         "groupCreated": "群議已立",
@@ -19851,7 +19854,8 @@
       "unavailable": "暫不可用",
       "engineMissing": "供此引擎之法器已停用或卸除",
       "worktreeUnsupported": "法器引擎尚不能於 worktree 中新建差事，請先取消勾選 worktree 再發",
-      "modelChangeFailed": "未能易模型"
+      "modelChangeFailed": "未能易模型",
+      "speedChangeFailed": "未能易速"
     },
     "workspaceCapsule": {
       "popoverTitle": "役務工坊",
@@ -20496,6 +20500,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "acpSpeedUnavailable": "法器引擎不能以所選之速行此模型。另擇其速，再試。",
       "targetModelWindowUnverified": "所易型號之視窗未能驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
       "remoteModelCatalogStale": "遠端模型目錄已舊。請復擇原型號，或俟目錄更新，再試遣之。",
       "remoteModelCatalogUnchecked": "遠端模型目錄未能查驗。請復擇原型號，或擇視窗已驗之型號，再試遣之。",
@@ -23349,6 +23354,7 @@
         "menuSave": "存之",
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已為外部所改，自動儲存已暫停。確認後可親手存之以覆蓋。",
+        "accessAcl": "無法保留原檔案的存取權限。請複製草稿，檢查檔案權限和 ACL 工具後重試。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
         "notUtf8": "檔案並非 UTF-8 編碼，保存將損壞原文，故未寫入。請只複製新增之文，再用支援原編碼的編輯器修改",
         "tableMenu": {
@@ -25064,6 +25070,7 @@
       "descriptionOutsideWorkdir": "下列路徑在今差事之工作目錄外。許之，今之工具可讀寫此處。",
       "descriptionOutsideRead": "下列路徑在今差事之工作目錄外。許之，今之工具可讀此處。",
       "descriptionOutsideWrite": "下列路徑在今差事之工作目錄外。許之，今之工具可寫此處。",
+      "sshLocalFiles": "此乃 SSH 差事。下列路徑在運行 Cindy 之機，不在遠端主機。",
       "dirMeta": "{{count}} 卷 · {{size}}",
       "directory": "目錄",
       "allowDirs": "併許此諸卷所在之目錄(本差事內同目錄之媒體卷不復詢問)",

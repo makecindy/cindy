@@ -467,9 +467,7 @@ export function acceptSessionRuntimeMutation(params: {
     (params.deferred && samePendingTarget ? previousPending?.thinking : undefined);
   const candidate: FallbackRouteProfile = params.profile;
   const { accountId: _accountId, ...rawProfile } = candidate;
-  const profile: SessionRuntimeControlProfile = rawProfile.agentKind === 'acp'
-    ? { ...rawProfile, fastMode: false }
-    : rawProfile;
+  const profile: SessionRuntimeControlProfile = rawProfile;
   const accepted: PendingSessionRuntimeMutation = {
     generation: state.generation,
     source: params.source,

@@ -67,6 +67,7 @@ interface HostCompanionLocalPorts {
   stopRetiredTask: Parameters<typeof createHostCompanionRemoval>[0]['stopTask'];
   withTaskInputSuspended: Parameters<typeof createHostCompanionRemoval>[0]['withTaskInputSuspended'];
   onRetiredTasksChanged: Parameters<typeof createHostCompanionRemoval>[0]['tasksChanged'];
+  cleanupIm?: Parameters<typeof createHostCompanionRemoval>[0]['cleanupIm'];
   memory(): ReturnType<typeof createHostMemoryManager> | null;
   remoteControlEnabled(): boolean;
   captureDelivery(botId: string): Promise<HostCompanionHome | null>;
@@ -289,6 +290,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     tasksChanged: ports.onRetiredTasksChanged,
     onProjectChanged: ports.onProjectAliasesChanged,
     closeMemory: directory => ports.memory()?.closeStoresUnder(directory),
+    ...(ports.cleanupIm ? { cleanupIm: ports.cleanupIm } : {}),
     imports: {
       prepare: botId => prepareCompanionImportDeletion(botId, code => ports.log.warn('imported automation could not be restored', { code })),
       finish: finishCompanionEnvironmentRemoval,

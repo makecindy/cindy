@@ -1102,6 +1102,33 @@ test('stopping a queued automation while it waits for the send lock leaves the m
   assert.deepEqual(h.maker.getSession(id).sent, ['scheduled input']);
 });
 
+test('a rewind stops the running turn, holds queued input while it works and leaves it paused', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness(); t.after(() => h.queue.dispose());
+  const id = 'rewound-task';
+  await h.queue.enqueue(id, { clientId: 'running', text: 'running' });
+  await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+  await h.queue.enqueue(id, { clientId: 'waiting', text: 'waiting' });
+  const session = h.maker.getSession(id);
+  const history = h.queue.historyExecutor();
+  await assert.rejects(history.withInputStopped(id, () => { throw new Error('caller retired'); }, async () => assert.fail()), /caller retired/);
+  assert.equal(session.isTurnRunning(), true);
+  const result = await history.withInputStopped(id, () => {}, async () => {
+    assert.deepEqual([session.isTurnRunning(), h.queue.isTurnRunning(id), h.queue.isRewindActive(id)], [false, false, true]);
+    await assert.rejects(history.withInputStopped(id, () => {}, async () => assert.fail()), { code: 'SESSION_RUNNING' });
+    await h.queue.resume(id);
+    await settle();
+    assert.deepEqual(session.sent, ['running']);
+    return 'rewound';
+  });
+  assert.equal(result, 'rewound');
+  const { queuePaused, pendingQueue } = h.queue.projection(id);
+  assert.deepEqual([h.queue.isRewindActive(id), queuePaused, pendingQueue.map(item => item.clientId)], [false, true, ['waiting']]);
+  assert.deepEqual(session.sent, ['running']);
+  await h.queue.resume(id);
+  await waitFor(() => session.sent.length === 2);
+});
+
 test('a cancelled scheduler acceptance rolls back before vendor dispatch', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
@@ -15980,7 +16007,8 @@ for (const timing of ['scheduled', 'in-flight']) {
     const timers = new Map();
     const resume = createStartupResumeCore({
       dispatcher, scope: () => 'test', db: () => unitDatabase, isHeld: () => false, holdGeneration: () => 0,
-      isEnabled: () => true, isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
+      isEnabled: () => true, hasUpdateResume: () => false, takeUpdateResume: () => false,
+      isDeclared: () => true, canStart: () => true, listCandidates: async () => [],
       listStartupCandidates: async group => group === 'ordinary'
         ? [id, other].map((sessionId, index) => ({ sessionId, interruptedAt: 10 - index, activity: null })) : [],
       readInterruption: async () => 10, publishPatch() {}, log() {},
