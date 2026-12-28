@@ -81,13 +81,18 @@ process.stdin.on('data', (chunk) => {
         title: 'cindy:permission',
         placeholder: JSON.stringify({ toolName: 'write', input: { path: 'a.txt', content: 'x'.repeat(40_000) } }),
       }) + '\\n');
-      if (${mixed}) setTimeout(() => {
+      if (${mixed}) {
         for (const title of ['cindy:tool-lifecycle', 'cindy:request-preferences']) {
           process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'input', id: title, title, placeholder: '{}' }) + '\\n');
         }
-      }, 250);
+      }
     }
-    if (command.type === 'extension_ui_response' && command.id.startsWith('cindy:') && command.value === '{}') replies.add(command.id);
+    if (command.type === 'extension_ui_response' && command.id.startsWith('cindy:') && command.value === '{}') {
+      replies.add(command.id);
+      if (replies.size === 2) {
+        process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: 'read' }) + '\\n');
+      }
+    }
     if (command.type === 'extension_ui_response' && command.id === 'approval-foreground') {
       if (${mixed} && replies.size !== 2) process.exit(14);
       if (command.value !== 'allow') process.exit(13);
@@ -228,27 +233,24 @@ describe('Cindy PI Subagent foreground durable path', () => {
       const gate = new Promise<void>(resolve => { release = resolve; });
       const input = vi.fn(async (title: string, body: string) => {
         if (title === '请描述需求' && 'answer' in testCase) return testCase.answer;
-        if (mixed && title === 'cindy:permission') {
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            await Promise.race([gate, new Promise(resolve => { timer = setTimeout(resolve, 2500); })]);
-          } finally {
-            clearTimeout(timer);
-          }
-        }
+        if (mixed && title === 'cindy:permission') await gate;
         if (title === 'cindy:tool-lifecycle' || title === 'cindy:request-preferences') {
           seen.add(title);
-          if (seen.size === 2) setTimeout(release, 300);
           return '{}';
         }
         return host(title, body);
       });
-      const progressFrames: Array<{ details?: { model?: unknown } }> = [];
+      type ProgressFrame = { details?: { model?: unknown; toolUses?: number } };
+      const progressFrames: ProgressFrame[] = [];
       const result = await registered.execute!(
         'tool-foreground',
         { agent: 'worker', task: 'write the fixture', model: 'claude-fable-5' },
         new AbortController().signal,
-        (frame) => { progressFrames.push(frame as { details?: { model?: unknown } }); },
+        (frame) => {
+          const progress = frame as ProgressFrame;
+          progressFrames.push(progress);
+          if (mixed && progress.details?.toolUses === 1) release();
+        },
         { ui: { input }, sessionManager: { getBranch: () => [] } },
       );
       if ('expected' in testCase) {
