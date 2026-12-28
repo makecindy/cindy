@@ -349,6 +349,14 @@ export function queuedMessageHasEncodedQuotes(
   }
 }
 
+export function queueEditMessageFileIds(
+  editing: { clientId: string; messageFileIds: ReadonlySet<string> },
+  projection: Pick<InputProjection, 'pendingQueue'>,
+): Set<string> {
+  const row = projection.pendingQueue.find((item) => item.clientId === editing.clientId);
+  return new Set([...editing.messageFileIds, ...(row?.files ?? []).map((file) => file.id)]);
+}
+
 export interface QueueEditTextState {
   visibleText: string;
   encodedText: string;
