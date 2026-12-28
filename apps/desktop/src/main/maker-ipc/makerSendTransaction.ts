@@ -88,7 +88,7 @@ import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
 import { isUndispatchedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
-import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
+import { effectiveRoutineLivePlanMode, routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   attachHandoffToUserMessage,
@@ -2271,7 +2271,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const scheduledOrigin = so.origin?.kind === 'scheduler' && !isIndependentSchedulerOrigin(so.origin) ? so.origin : undefined;
       const expectedScheduledModes = scheduledOrigin ? routinePermissionSnapshot(undefined, {
         permissionMode: plannedModes?.permissionMode ?? sess.stablePermissionModeState?.mode,
-        planModeEnabled: plannedModes?.planMode ?? sess.stablePlanModeState?.enabled,
+        planModeEnabled: plannedModes?.planMode ?? effectiveRoutineLivePlanMode(sess),
       }) : null;
       let latestScheduledModes: { permissionMode: unknown; planModeEnabled: unknown } | null = null;
       const assertScheduledModes = () => {

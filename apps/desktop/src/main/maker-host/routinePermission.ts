@@ -13,8 +13,25 @@ function permissionMode(mode: unknown): PermissionMode | null {
   return null;
 }
 
+type RoutineLiveSession = Partial<
+  Pick<Session, 'stablePermissionModeState' | 'stablePlanModeState' | 'getPlanMode' | 'isTurnRunning'>
+>;
+
+export function effectiveRoutineLivePlanMode(
+  live: RoutineLiveSession | undefined,
+): boolean | null {
+  if (!live) return null;
+  const plan = live.stablePlanModeState;
+  if (!plan) return null;
+  if (plan.enabled) return true;
+  if (typeof live.getPlanMode === 'function' && live.isTurnRunning?.() !== true) {
+    if (live.getPlanMode() === true) return true;
+  }
+  return false;
+}
+
 export function routinePermissionSnapshot(
-  live: Partial<Pick<Session, 'stablePermissionModeState' | 'stablePlanModeState'>> | undefined,
+  live: RoutineLiveSession | undefined,
   stored: { permissionMode: unknown; planModeEnabled: unknown } | null,
 ): { permissionMode: PermissionMode; planMode: boolean } | null {
   if (!stored || typeof stored.planModeEnabled !== 'boolean') return null;
@@ -23,8 +40,8 @@ export function routinePermissionSnapshot(
   if (live) {
     const stable = live.stablePermissionModeState;
     if (!stable || stable.mode !== mode) return null;
-    const plan = live.stablePlanModeState;
-    if (!plan || plan.enabled !== stored.planModeEnabled) return null;
+    const planEnabled = effectiveRoutineLivePlanMode(live);
+    if (planEnabled === null || planEnabled !== stored.planModeEnabled) return null;
   }
   return { permissionMode: mode, planMode: stored.planModeEnabled };
 }
@@ -51,12 +68,12 @@ export interface SettledRoutinePermissionMismatch {
 }
 
 export function settledRoutinePermissionMismatch(
-  live: Partial<Pick<Session, 'stablePermissionModeState' | 'stablePlanModeState'>>,
+  live: RoutineLiveSession,
   stored: { permissionMode: unknown; planModeEnabled: unknown } | null,
 ): SettledRoutinePermissionMismatch | null {
   const saved = routinePermissionSnapshot(undefined, stored);
   const runningMode = permissionMode(live.stablePermissionModeState?.mode);
-  const runningPlan = live.stablePlanModeState?.enabled;
+  const runningPlan = effectiveRoutineLivePlanMode(live);
   if (!saved || !runningMode || typeof runningPlan !== 'boolean') return null;
   if (runningMode === saved.permissionMode && runningPlan === saved.planMode) return null;
   return { saved, running: { permissionMode: runningMode, planMode: runningPlan } };

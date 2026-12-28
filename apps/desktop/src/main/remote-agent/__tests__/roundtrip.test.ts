@@ -8897,3 +8897,65 @@ it('drives remote ExecutorGate from executionPlanMode so Full Access writes succ
     host.dispose();
   }
 });
+
+it('keeps remote Full Access ExecutorGate active for an ACP supplier whose negotiated capabilities do not support Plan mode', async () => {
+  const events = queue();
+  const acpProviderId = 'acp-plugin:_root__cindy-acp-no-plan:agent';
+  const startedTunnels: Array<{ url: string; token: string }> = [];
+  const host = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
+    isAgentAvailable: () => true,
+    startHosted: async (input) => fakeHostedAgent(input),
+    pluginEngines: {
+      isOffered: (providerId: string) => providerId === acpProviderId,
+      start: async (input) => {
+        startedTunnels.push(input.tunnel);
+        await connectStartupTools(input.tunnel);
+        return {
+          ...fakeHostedAgent({ ...input, kind: 'pi' }),
+          agentKind: 'acp' as const,
+          negotiatedCapabilities: {
+            permissionModes: [{ id: 'bypassPermissions', displayName: 'Full Access' }],
+            planMode: { supported: false, reason: 'sdk-missing' },
+          } as unknown as AgentSessionHandle['negotiatedCapabilities'],
+          getPlanMode: () => null,
+          events: () => events,
+          async close() { events.end(); },
+        };
+      },
+    },
+    isControllerAuthorized: () => authorized,
+    captureOwner: () => 'owner',
+    isOwnerCurrent: () => true,
+    runsRoot: hostRoot,
+  });
+  let handle: AgentSessionHandle | undefined;
+  const confirmations: InteractionRequest[] = [];
+  try {
+    handle = await startRemoteAgentSession('acp', {
+      sessionId: 'remote-acp-unsupported-plan-gate',
+      workingDir: project,
+      model: 'default',
+      providerId: acpProviderId,
+      permissionMode: 'bypassPermissions',
+    }, makeDeps(host));
+    handle.setInteractionResolver(async (req) => {
+      confirmations.push(req);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+
+    const tunnel = startedTunnels[0];
+    expect(tunnel).toBeDefined();
+    const response = await fetch(`${tunnel.url}/exec/fs.write`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'acp-write.txt', data: Buffer.from('ok without plan').toString('base64') }),
+    });
+    expect(response.status).toBe(200);
+    expect(confirmations).toHaveLength(0);
+    expect(fs.readFileSync(path.join(project, 'acp-write.txt'), 'utf8')).toBe('ok without plan');
+  } finally {
+    await handle?.close();
+    host.dispose();
+  }
+});

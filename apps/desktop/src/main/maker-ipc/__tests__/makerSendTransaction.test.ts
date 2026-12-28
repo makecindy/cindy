@@ -16,6 +16,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { routinePermissionSnapshot, settledRoutinePermissionMismatch } from '../../maker-host/routinePermission.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
@@ -9053,6 +9054,41 @@ describe('session-agent-switch handoff injection', () => {
       expect(vendor).not.toHaveBeenCalled();
     },
   );
+
+  it('allows scheduled vendor dispatch on an idle Codex session with Plan armed while execution plan mode is false', async () => {
+    const { deps, session } = createDeps();
+    let turnRunning = false;
+    Object.assign(session, {
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+      getPlanMode: () => true,
+      isTurnRunning: () => turnRunning,
+    });
+    const stored = { permissionMode: 'ask', planModeEnabled: true };
+    expect(routinePermissionSnapshot(session, stored)).toEqual({ permissionMode: 'ask', planMode: true });
+    expect(settledRoutinePermissionMismatch(session, stored)).toBeNull();
+    expect(routinePermissionSnapshot(session, { permissionMode: 'ask', planModeEnabled: false })).toBeNull();
+
+    turnRunning = true;
+    expect(routinePermissionSnapshot(session, stored)).toBeNull();
+    turnRunning = false;
+
+    vi.mocked(deps.readScheduledPermissions!).mockResolvedValue(stored);
+    const vendor = vi.fn();
+    deps.readAutoReviewHistory = vi.fn(async () => []);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      await opts?.resolveAutoReviewUserIntent?.();
+      opts?.onDispatching?.();
+      vendor();
+      return { accepted: true };
+    });
+
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow up', undefined, {
+      origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'Follow up', runId: 'r' },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(vendor).toHaveBeenCalledOnce();
+  });
 
   it.each([false, true])('restores owner intent independently of a handoff (pending=%s)', async (handoff) => {
     const { deps, session } = createDeps({

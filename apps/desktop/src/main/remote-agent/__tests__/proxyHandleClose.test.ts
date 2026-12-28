@@ -957,6 +957,45 @@ describe('remote Plan execution state across proxyHandle and runHost', () => {
     }
   });
 
+  it('treats explicitly unsupported negotiated planMode capability as inactive for onExecutionPlanMode', async () => {
+    const observedExecutionPlanModes: Array<boolean | null> = [];
+    const client = new RemoteAgentRunClient('run-acp-no-plan', {
+      invoke: vi.fn(async () => ({})),
+      unregister: vi.fn(),
+    } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onClosed() {}, onRequest: async () => ({ type: 'callback' }), onWs() {},
+    }, randomUUID);
+    const controller = createRemoteAgentHandle({
+      client,
+      started: {
+        id: 'sdk-acp-no-plan',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        shadowDir: '',
+        methods: [],
+        state: {
+          planMode: null,
+          executionPlanMode: null,
+          negotiatedCapabilities: {
+            permissionModes: [{ id: 'bypassPermissions' }],
+            planMode: { supported: false, reason: 'sdk-missing' },
+          },
+        },
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      onExecutionPlanMode: (enabled) => { observedExecutionPlanModes.push(enabled); },
+      dispose: async () => undefined,
+    });
+    try {
+      expect(observedExecutionPlanModes).toEqual([false]);
+      expect(controller.handle.getExecutionPlanMode?.()).toBeNull();
+    } finally {
+      await controller.handle.close();
+    }
+  });
+
   it.each([
     { label: 'handle without getExecutionPlanMode mirrors getPlanMode into executionPlanMode',
       handle: { id: 'acp-1', model: 'm', getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),

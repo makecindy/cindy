@@ -374,6 +374,12 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   const projection = new RemoteEventProjection(deps.workspace);
   let state: Record<string, unknown> = { ...started.state };
   const hasPlanModeState = (): boolean => 'executionPlanMode' in state || 'planMode' in state;
+  const isPlanModeExplicitlyUnsupported = (): boolean => {
+    const caps = state.negotiatedCapabilities;
+    if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return false;
+    const planCap = (caps as { planMode?: { supported?: unknown } }).planMode;
+    return planCap?.supported === false;
+  };
   const readExecutionPlanMode = (): boolean | null => {
     if ('executionPlanMode' in state) {
       return typeof state.executionPlanMode === 'boolean' ? state.executionPlanMode : null;
@@ -382,8 +388,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   };
   let lastNotifiedExecutionPlanMode: boolean | null | undefined = undefined;
   const notifyExecutionPlanMode = (): void => {
-    if (!hasPlanModeState()) return;
-    const current = readExecutionPlanMode();
+    if (!hasPlanModeState() && !isPlanModeExplicitlyUnsupported()) return;
+    const current = isPlanModeExplicitlyUnsupported() ? false : readExecutionPlanMode();
     if (current === lastNotifiedExecutionPlanMode) return;
     lastNotifiedExecutionPlanMode = current;
     deps.onExecutionPlanMode?.(current);

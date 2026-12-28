@@ -3023,19 +3023,22 @@ function resolveActiveTurnPlanMode(
   excludeClientId?: string,
 ): boolean | undefined {
   const state = getOrCreateState(sessionId);
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    const candidate = state.messages[i];
+    if (candidate.role === 'plan_review' && candidate.planReviewStatus === 'approved') {
+      return false;
+    }
+    if (candidate.role !== 'user' || candidate.clientId === excludeClientId) continue;
+    const mode = resolveMessageRetryPlanMode(sessionId, candidate, state.inputRecovery);
+    if (typeof mode === 'boolean') return mode;
+    break;
+  }
   if (
     state.inputRecovery?.kind === 'active-turn' &&
     state.inputRecovery.item.clientId !== excludeClientId &&
     typeof state.inputRecovery.item.createOpts?.planMode === 'boolean'
   ) {
     return state.inputRecovery.item.createOpts.planMode;
-  }
-  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-    const candidate = state.messages[i];
-    if (candidate.role !== 'user' || candidate.clientId === excludeClientId) continue;
-    const mode = resolveMessageRetryPlanMode(sessionId, candidate, state.inputRecovery);
-    if (typeof mode === 'boolean') return mode;
-    break;
   }
   return undefined;
 }

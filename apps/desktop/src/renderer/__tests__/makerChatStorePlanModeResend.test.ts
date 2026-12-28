@@ -1022,4 +1022,104 @@ describe('makerChatStore plan mode preservation across failures and resends', ()
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.createOpts.planMode).toBe(false);
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue[0]?.chatMessage.retryPlanMode).toBe(false);
   });
+
+  it('records normal mode for an accepted same-turn steer after plan_review approval in an SSH Claude Plan turn', async () => {
+    vi.useFakeTimers();
+    mocks.sessionGet.mockResolvedValue({
+      agentKind: 'cc',
+      remoteHostId: 'ssh-host-1',
+      sdkSessionId: null,
+      fastMode: false,
+      planModeEnabled: false,
+      contextTokens: 0,
+      contextWindow: 0,
+      totalCostUsd: 0,
+      workingDir: WD,
+      model: MODEL,
+      effort: EFFORT,
+      permissionMode: PERM,
+    });
+    makerChatStore.setSessionRuntime(SESSION_ID, {
+      agentKind: 'claude-code',
+      remoteHostId: 'ssh-host-1',
+      planModeEnabled: true,
+    });
+
+    await makerChatStore.sendMessage(SESSION_ID, 'initial plan turn', MODEL, EFFORT, PERM, WD);
+    const initialQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    onDbMessageCreated?.({
+      sessionId: SESSION_ID,
+      message: {
+        id: 'db-initial-approve',
+        clientId: initialQueued.clientId,
+        sessionId: SESSION_ID,
+        role: 'user',
+        content: 'initial plan turn',
+        createdAt: initialQueued.chatMessage.createdAt ?? new Date().toISOString(),
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).planModeEnabled).toBe(false);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(true);
+
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'plan_review',
+        source: 'claude-code',
+        data: { requestId: 'pr-approve-1', plan: '1. edit target file', planFilePath: '/tmp/plan.md' },
+      },
+    });
+    makerChatStore.respondToPlanReview(SESSION_ID, 'pr-approve-1', true);
+    await flushMicrotasks();
+    expect(
+      makerChatStore
+        .getSnapshot(SESSION_ID)
+        .messages.find((m) => m.role === 'plan_review' && m.planReviewRequestId === 'pr-approve-1')
+        ?.planReviewStatus,
+    ).toBe('approved');
+
+    steerMock.mockImplementationOnce(async (_sid: string, steered: QueuedMessage) => {
+      onDbMessageCreated?.({
+        sessionId: SESSION_ID,
+        message: {
+          id: 'db-steer-after-approve',
+          clientId: steered.clientId,
+          sessionId: SESSION_ID,
+          role: 'user',
+          content: steered.text,
+          createdAt: steered.chatMessage.createdAt ?? new Date().toISOString(),
+        },
+      });
+      return true;
+    });
+
+    const steeredAccepted = await makerChatStore.steerMessage(
+      SESSION_ID,
+      'adjust during implementation',
+      MODEL,
+      EFFORT,
+      PERM,
+      WD,
+    );
+    expect(steeredAccepted).toBe(true);
+    expect(makerChatStore.getSnapshot(SESSION_ID).messages.at(-1)?.retryPlanMode).toBe(false);
+
+    enqueueMock.mockClear();
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'error',
+        source: 'claude-code',
+        data: { sdkError: 'authentication_failed', errorStatus: 401, message: '401 expired' },
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(1500);
+    await flushMicrotasks();
+
+    const retriedQueued = enqueueMock.mock.calls[0]?.[1] as QueuedMessage;
+    expect(retriedQueued.text).toBe('adjust during implementation');
+    expect(retriedQueued.createOpts.planMode).toBe(false);
+    expect(retriedQueued.createOpts.preservePlanMode).toBe(true);
+  });
 });
