@@ -61,6 +61,7 @@ type Runtime = Pick<
   | 'getHostToolGhost'
   | 'availableGhostsReadOnly'
   | 'isAvailableForSessionReadOnly'
+  | 'bindPanelActivity'
   | 'localUpdateSource'
 >;
 type Lease = DomainAdmissionLease & { assertDeliveryCurrent?(): void };
@@ -160,6 +161,8 @@ export function createWave4PluginPanels(ports: Wave4PluginPanelsPorts) {
       watched: new WeakSet(),
       nextOwnerId: 0,
     };
+    const { registry } = activePanelState;
+    runtime.bindPanelActivity(id => registry.hasActiveHolderForInstance(id));
     return activePanelState;
   }
 

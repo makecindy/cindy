@@ -11356,6 +11356,7 @@
         "heroUsage": "누적 사용 횟수",
         "heroWeeklyUsage": "최근 7일 호출 수",
         "heroWeeklyUsageExplanation": "지난 7일 동안 Cindy가 모든 버전에서 기록한 플러그인 기능 호출 수입니다. 자동 호출과 실패한 호출도 포함됩니다.",
+        "pendingUpdate": "새 버전 {{value}} 다운로드가 완료되었습니다. 작업이 중단되지 않도록 플러그인 사용이 끝나면 자동으로 업데이트됩니다.",
         "heroInstalledVersion": "설치된 버전",
         "heroListedVersion": "게시된 버전",
         "heroLatestUpdate": "최근 업데이트",
