@@ -803,7 +803,10 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     })).resolves.toBeUndefined();
     expect(mutatePiManagedPackage).not.toHaveBeenCalled();
     expect(write.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual(
-      expect.objectContaining({ type: 'steer', message: ` ${command}` }),
+      expect.objectContaining({
+        type: 'steer',
+        message: expect.stringMatching(new RegExp(`^ ${command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\n---\\n\\(Steer note:`)),
+      }),
     );
     await transport.writeLine(JSON.stringify({ type: 'fixture_finish' }));
     await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));

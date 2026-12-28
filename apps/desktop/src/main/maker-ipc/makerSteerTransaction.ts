@@ -80,7 +80,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       messageUuid?: string;
       userName?: string;
       toolsDisabled?: boolean;
-      literalText?: boolean;
+      literalText?: true;
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       fromMobileClient?: boolean;
@@ -164,7 +164,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (!sess.isTurnRunning()) {
       throwIpcError('NO_ACTIVE_TURN', `Session ${sessionId} has no active turn`);
     }
-    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const steerPromptNoteOpts = so.literalText === true ? { literalText: true } : undefined;
+    const steerReplyQuoteNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts)
       ? ((await readReplyQuoteNote(sessionId, so[REPLY_QUOTE_SOURCE_CONTENT]).catch(() => null)) ?? null)
       : null;
     const meta = await maker.getSessionMeta(sessionId).catch(() => null);
@@ -198,7 +199,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     const hasSteerSource = Boolean(
       so.sourceOrigin || so[FORWARDED_REQUEST_RECEIPT] || so.sourcePlugin || so.sharedTaskAuthor,
     );
-    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind) && hasSteerSource;
+    const shouldBuildSteerSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts) && hasSteerSource;
     const steerHintSession = sess as Session & {
       sendToSessionHint?: AgentSendToSessionHint;
       sendToSessionInitiatorId?: string;
@@ -234,7 +235,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       ? prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)
       : withSteerReplyQuoteNote;
     const steerDevice = readWireSourceDevice(so.sourceDevice);
-    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+    const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts);
     const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && isDeviceInputSource({ ...so, origin: so.sourceOrigin }) && !so[FORWARDED_REQUEST_RECEIPT]
       && !so[AUTO_REVIEW_DELEGATED_CONTINUATION] && (!so[MCP_APP_MESSAGE_GUARD] || so[DEVICE_INPUT_ORIGIN] !== undefined);
     const steerNote = steerAllowsEnvironmentNotes && deviceInput
@@ -277,7 +278,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     })
       ? inputHandoffSteerNote(sessionId, message)
       : null;
-    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind) ? pendingHandoffNote : null;
+    const steerHandoffNote = pendingHandoffNote && shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts) ? pendingHandoffNote : null;
     if (pendingHandoffNote && !steerHandoffNote) inputHandoffNoteDelivered(sessionId);
     if (steerHandoffNote) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerHandoffNote);
@@ -285,7 +286,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
     if (steerPlannedNotes['side-chat']) {
       steerPayload = prependNoteToWireUserMessage(steerPayload as HandoffWireMessage, steerPlannedNotes['side-chat']);
     }
-    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+    const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, steerPromptNoteOpts)
       ? await mcpAppModelContext(sessionId)
       : undefined;
     if (appContext?.text) {

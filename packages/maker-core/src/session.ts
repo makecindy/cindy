@@ -1115,7 +1115,8 @@ export class Session {
           });
           onProviderDispatch?.();
           const releaseNotice = this.orcaQuestionReleaseNoticePending
-            && !handleOpts.toolsDisabled && !isRuntimeSlashInput(msg.content, this.handle);
+            && !handleOpts.toolsDisabled
+            && (handleOpts.literalText === true || !isRuntimeSlashInput(msg.content, this.handle));
           const outbound: UserMessage = releaseNotice ? {
             ...msg,
             content: [
@@ -1297,7 +1298,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      const payload = withSteerContextNote(msg, this.handle);
+      const payload = withSteerContextNote(msg, this.handle, handleOpts.literalText === true);
       onProviderDispatch?.();
       await this.handle.steer(payload, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
@@ -3891,9 +3892,13 @@ function isRuntimeSlashInput(content: UserMessage['content'], handle: AgentSessi
   );
 }
 
-function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
+function withSteerContextNote(
+  message: UserMessage,
+  handle: AgentSessionHandle,
+  literalText = false,
+): UserMessage {
   const { content } = message;
-  if (isRuntimeSlashInput(content, handle)) return message;
+  if (!literalText && isRuntimeSlashInput(content, handle)) return message;
   if (typeof content === 'string' ? !content.trim()
     : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
 

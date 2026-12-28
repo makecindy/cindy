@@ -30,6 +30,8 @@ import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
 import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
+import { matchDbEngineKind, normalizeDbEngineKind } from '../../../../shared/agentKindConversion';
+import { PLUGIN_ENGINE_PROVIDER_PREFIX } from '../../../../shared/pluginEngines';
 import type { Session } from '@/lib/ccAgent.types';
 import { readSessionBatch } from '@/lib/sessionBatchRead';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -65,6 +67,21 @@ export interface SideChatTabPlacement {
 const log = createLogger('side-chat');
 const restoring = new Map<string, { revision: number; schedule: ReturnType<typeof createCoalescedRefresh<void>> }>();
 const deferredRestores = new Set<string>();
+
+function supportsAutoSubmitPromptForSession(
+  session: Pick<Session, 'agentKind' | 'providerId'> | null | undefined,
+  prompt: string | undefined,
+): boolean {
+  if (!prompt || !prompt.startsWith('/')) return true;
+  if (!session) return true;
+  if (session.providerId?.startsWith(PLUGIN_ENGINE_PROVIDER_PREFIX)) return false;
+  return matchDbEngineKind(normalizeDbEngineKind(session.agentKind), {
+    cc: () => true,
+    codex: () => true,
+    pi: () => true,
+    acp: () => false,
+  });
+}
 
 function resolveLocalParentSession(sessionId: string, deviceId: string | null): Session | null {
   if (deviceId) {
@@ -170,7 +187,9 @@ function settlePendingSideChatCreation(
         failPendingSideChat(tabId, message, child);
         toast.error(message);
       } else {
+        const pendingBeforeResolve = getPendingSideChat(tabId);
         const keepInitialSubmit = isSidebarSessionActive(sessionId)
+          && supportsAutoSubmitPromptForSession(child, pendingBeforeResolve?.initialSubmit?.text)
           && (isSideChatTabBodyMounted(tabId)
             || customPlacement
             || getGroupActiveTabId(getTabGroup(tabId), sessionId) === tabId);
@@ -528,7 +547,8 @@ export async function openSideChatTab(
         status: 'creating',
         childSession: null,
         hasTransferredAttachments,
-        initialSubmit: prompt && !options.quote && isSidebarSessionActive(sessionId) ? {
+        initialSubmit: prompt && !options.quote && isSidebarSessionActive(sessionId)
+          && supportsAutoSubmitPromptForSession(parentSession, prompt) ? {
           storageKey: draftKey,
           text: prompt,
           attachmentIds: options.attachments?.map(file => file.id) ?? [],

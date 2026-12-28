@@ -1295,6 +1295,19 @@ describe('Codex device-hosted guest sessions', () => {
     }
   });
 
+  it('skips leading slash Skill resolution when literalText is true', async () => {
+    const fixture = await startHosted({ guest: false });
+    const handle = await fixture.started;
+    try {
+      await handle.send({ type: 'user', content: '/private explain this skill' }, { literalText: true });
+      expect(threadParams(fixture.request, Method.TurnStart).input).toEqual([
+        { type: 'text', text: '/private explain this skill' },
+      ]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('drops the spawn model-override switch from a shared user\'s app-server configuration', () => {
     expect(withoutCodexSpawnModelOverrides([
       '-c', 'model_catalog_json="/tmp/catalog.json"',

@@ -255,7 +255,7 @@ type MakerSendOptions = {
   deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
-  literalText?: boolean;
+  literalText?: true;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
   readonly [AUTO_REVIEW_USER_INTENT]?: AutoReviewUserIntent;
   readonly [INHERITED_CAPABILITY_SELECTION]?: string;
@@ -1983,13 +1983,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await cleanupRejectedMaterialization();
         throw err;
       }
-      const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const soForReconcile = (outgoingSendOpts ?? {}) as MakerSendOptions;
+      const sendPromptNoteOpts = soForReconcile.literalText === true ? { literalText: true } : undefined;
+      const workdirRecoveryNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts)
         ? deps.peekWorkingDirectoryRecoveryNote?.(sessionId, sess.workDir) ?? null
         : null;
       const withRecoveryNote = workdirRecoveryNote
         ? prependNoteToWireUserMessage(normalized as HandoffWireMessage, workdirRecoveryNote)
         : normalized;
-      const fullPendingHandoff = !isPureControlSlashCommand(normalized as HandoffWireMessage)
+      const fullPendingHandoff = (soForReconcile.literalText === true || !isPureControlSlashCommand(normalized as HandoffWireMessage))
         ? (await deps.peekPendingHandoff?.(
             sessionId,
             requestedSendOpts.persistUserMessage?.handoffRetryClientId
@@ -2000,10 +2002,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? fullPendingHandoff.slice(0, -retryHandoff.full.length) + retryHandoff.forRetry
         : fullPendingHandoff;
       const attachedHandoff = pendingHandoff
-        ? attachHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff, sess.agentKind)
+        ? attachHandoffToUserMessage(withRecoveryNote as HandoffWireMessage, pendingHandoff, sess.agentKind, sendPromptNoteOpts)
         : { wire: withRecoveryNote as HandoffWireMessage, attached: false };
       const withHandoff = attachedHandoff.wire;
-      const soForReconcile = (outgoingSendOpts ?? {}) as MakerSendOptions;
       const reconcilePersistContent = soForReconcile.persistUserMessage?.content;
       const reconcilePersistText =
         reconcilePersistContent !== undefined
@@ -2038,7 +2039,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const startsWithSlashCommand =
         reconcileSlashRanges !== undefined
           ? reconcileSlashRanges.some((range) => (range as { start?: unknown } | null)?.start === 0)
-          : reconcilePersistText.startsWith('/');
+          : soForReconcile.literalText !== true && reconcilePersistText.startsWith('/');
       const isOrdinaryUserTurn =
         soForReconcile.origin === undefined &&
         soForReconcile.persistUserMessage?.autoResume !== true &&
@@ -2055,14 +2056,14 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         : withHandoff;
       const goalInactiveNote =
         (isOrdinaryUserTurn || soForReconcile.origin?.kind === 'scheduler') &&
-        shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+        shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts)
           ? ((await deps.peekGoalInactiveNote?.(sessionId).catch(() => null)) ?? null)
           : null;
       const withGoalInactiveNote = goalInactiveNote
         ? prependNoteToWireUserMessage(withPlanReconcile as HandoffWireMessage, goalInactiveNote)
         : withPlanReconcile;
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      const allowsMessageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const allowsMessageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts);
       const needsMessageSourceNote =
         allowsMessageSourceNote &&
         soForReconcile.persistUserMessage?.autoResume !== true &&
@@ -2114,7 +2115,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)
         : withReplyQuoteNote;
       const sourceDevice = readWireSourceDevice(so.sourceDevice);
-      const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const allowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts);
       const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && !so.origin && isDeviceInputSource(so.persistUserMessage)
         && !so.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] && !so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && !so[MCP_APP_MESSAGE_GUARD];
@@ -2181,7 +2182,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (inputHandoffOwnerNote) {
         outgoing = prependNoteToWireUserMessage(outgoing as HandoffWireMessage, inputHandoffOwnerNote);
       }
-      const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const appContext = shouldPrependMobileClientPromptNote(normalized, sess.agentKind, sendPromptNoteOpts)
         ? await deps.readMcpAppModelContext(sessionId)
         : undefined;
       if (appContext?.text) {

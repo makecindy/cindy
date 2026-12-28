@@ -1077,4 +1077,43 @@ describe('side chat task entry', () => {
     expect(getActiveGlobalTabId()).toBeNull();
     expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
   });
+
+  it('keeps slash-prefixed side-chat prompts in draft without auto-submitting on ACP plugin engines', async () => {
+    mocks.findSession.mockReturnValue({
+      id: 'parent',
+      userId: 'user-1',
+      title: 'Plugin task',
+      workingDir: '/repo',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:antigravity:agy',
+      effort: 'high',
+      permissionMode: 'default',
+      status: 'active',
+      sdkSessionId: null,
+      totalTokenUsage: 0,
+      totalCostUsd: 0,
+      contextTokens: 0,
+      contextWindow: 0,
+      fastMode: false,
+      clearedAt: null,
+      pinnedAt: null,
+      userSendAt: '2026-11-27T00:00:00.000Z',
+      agentKind: 'acp' as Session['agentKind'],
+      agentDeviceId: null,
+      workspaceKind: 'project',
+      source: 'desktop',
+      extraDirs: [],
+      writableDirs: [],
+      createdAt: '2026-11-27T00:00:00.000Z',
+      updatedAt: '2026-11-27T00:00:00.000Z',
+    });
+
+    expect(await openSideChatTab('parent', { prompt: '/compact explain this command' })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-0')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-0')?.initialSubmit).toBeUndefined();
+
+    expect(await openSideChatTab('parent', { prompt: 'Explain further' })).toBe(true);
+    await vi.waitFor(() => expect(getPendingSideChat('tab-1')?.status).toBe('ready'));
+    expect(getPendingSideChat('tab-1')?.initialSubmit?.text).toBe('Explain further');
+  });
 });

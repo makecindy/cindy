@@ -68,7 +68,9 @@ function singleTextContent(message: unknown): string | null {
 export function shouldPrependMobileClientPromptNote(
   message: unknown,
   agentKind: string,
+  options?: { literalText?: boolean },
 ): boolean {
+  if (options?.literalText === true) return true;
   const text = singleTextContent(message);
   if (agentKind === 'pi') {
     const content = message && typeof message === 'object'

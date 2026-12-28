@@ -348,4 +348,35 @@ describe('listHostedPluginEngineSkills', () => {
       await handle.close();
     }
   });
+
+  it('fails closed on leading slash literalText and allows plain literalText on ACP', async () => {
+    const shadow = await makeTempDir('cindy-acp-literal-');
+    const fake = createFakeTransport();
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => fake.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: shadow,
+      model: '',
+      providerId: 'acp-plugin:antigravity:agy',
+    });
+    try {
+      await expect(
+        handle.send({ type: 'user', content: '/compact explain this command' }, { literalText: true }),
+      ).rejects.toThrow('Plugin engines cannot guarantee literal delivery for slash-prefixed text.');
+      expect(fake.prompts).toHaveLength(0);
+
+      await handle.send({ type: 'user', content: 'Explain /compact' }, { literalText: true });
+      await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
+      const blocks = fake.prompts[0]!.params.prompt as Array<{ text: string }>;
+      expect(blocks.some((block) => block.text === 'Explain /compact')).toBe(true);
+    } finally {
+      await handle.close();
+    }
+  });
 });

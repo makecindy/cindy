@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_SOURCE_CONTENT,
   MAIN_OWNED_SEND_CONTEXT,
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
@@ -38,6 +39,7 @@ import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../.
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import { assertLiteralTextSupportedForEngine } from '../shared/literal-text.js';
 import { detectSupportedImageMime } from '../shared/image-compressor.js';
 import { getDefaultImageResizer } from '../shared/image-resizer.js';
 import { isManagedImageUrl } from '../shared/managed-image-reference.js';
@@ -1508,13 +1510,17 @@ export class AcpSession {
   async send(message: UserMessage, opts?: SendOptions): Promise<void> {
     if (this.ended || this.closing) throw new Error('ACP session is closed');
     this.assertOrcaTools();
+    const literalText = opts?.literalText === true;
+    if (literalText) {
+      assertLiteralTextSupportedForEngine('acp', message.content, opts?.[AUTO_REVIEW_SOURCE_CONTENT]);
+    }
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
     const accepted = this.sendChain.then(async () => {
       if (this.reviewMode) {
         await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
       }
-      const prompt = await this.toPrompt(message);
+      const prompt = await this.toPrompt(message, literalText);
       if (prompt.length === 0) throw new Error('Cannot send an empty message');
       if (this.ended || this.closing) throw new Error('ACP session is closed');
       if (generation !== this.stopGeneration) return;
@@ -1556,7 +1562,11 @@ export class AcpSession {
     if (this.reviewMode) {
       await assertReviewMessageContentPaths(message.content, this.cwd, this.reviewReadGrants);
     }
-    const prompt = await this.toPrompt(message);
+    const literalText = opts?.literalText === true;
+    if (literalText) {
+      assertLiteralTextSupportedForEngine('acp', message.content, opts?.[AUTO_REVIEW_SOURCE_CONTENT]);
+    }
+    const prompt = await this.toPrompt(message, literalText);
     if (prompt.length === 0) throw new Error('Cannot send an empty message');
     if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
     if (this.turn !== turn || turn.cancelTimer || turn.verification || this.waitingForInteractionAnswer > 0) {
@@ -4320,16 +4330,18 @@ export class AcpSession {
     }
   }
 
-  private async toPrompt(message: UserMessage): Promise<AcpContentBlock[]> {
+  private async toPrompt(message: UserMessage, literalText = false): Promise<AcpContentBlock[]> {
     if (typeof message.content === 'string') {
-      return message.content.length > 0 ? [{ type: 'text', text: await this.expandText(message.content) }] : [];
+      return message.content.length > 0
+        ? [{ type: 'text', text: literalText ? message.content : await this.expandText(message.content) }]
+        : [];
     }
     const blocks: AcpContentBlock[] = [];
     const opening = message.content.findIndex((block) => block.type === 'text');
     let remainingImageBytes = this.imagePromptByteLimit;
     for (const [index, block] of message.content.entries()) {
       const converted: AcpContentBlock = index === opening && block.type === 'text'
-        ? { type: 'text', text: await this.expandText(block.text) }
+        ? { type: 'text', text: literalText ? block.text : await this.expandText(block.text) }
         : await this.toContentBlock(block, remainingImageBytes);
       if (converted.type === 'image' && remainingImageBytes !== undefined) remainingImageBytes -= converted.data.length;
       blocks.push(converted);

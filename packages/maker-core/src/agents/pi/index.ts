@@ -3202,8 +3202,12 @@ export class PiAgent extends BaseAgent {
       directoryContextGeneration++;
       deliveredDirectoryFingerprint = undefined;
     };
-    const preparePromptDelivery = (text: string, manifest: PiRuntimeCapabilityManifest | undefined) => {
-      if (isExecutablePiSlashCommand(text, manifest)) return { text };
+    const preparePromptDelivery = (
+      text: string,
+      manifest: PiRuntimeCapabilityManifest | undefined,
+      literalText = false,
+    ) => {
+      if (!literalText && isExecutablePiSlashCommand(text, manifest)) return { text };
       const { fingerprint, declaration } = directorySnapshot;
       const generation = directoryContextGeneration;
       const fullAccess = permissionMode === 'bypassPermissions';
@@ -8159,7 +8163,7 @@ export class PiAgent extends BaseAgent {
                   success ? 'ok' : 'degraded',
                 );
               };
-              const delivery = preparePromptDelivery(text, manifest);
+              const delivery = preparePromptDelivery(text, manifest, literalText);
               command.message = runtimeControlledInput(escapeLeadingSlashCommand(delivery.text, manifest, literalText));
               const resp = await proc.request(command, {
                 timeoutMs: PI_PROMPT_ACCEPTANCE_TIMEOUT_MS,
@@ -8414,7 +8418,7 @@ export class PiAgent extends BaseAgent {
               }
             }
             if (!managedPackageRoute.accepted) rejectIfCancelled(sendOpts, 'steer');
-            const delivery = preparePromptDelivery(text, manifest);
+            const delivery = preparePromptDelivery(text, manifest, literalText);
             command.message = escapeLeadingSlashCommand(delivery.text, manifest, literalText);
             const response = await proc.request(command);
             if (response.success) delivery.accept?.();

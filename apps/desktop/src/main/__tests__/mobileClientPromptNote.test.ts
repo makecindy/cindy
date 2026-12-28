@@ -477,4 +477,11 @@ describe('stripMainOnlySendOpts(直连路径消毒)', () => {
     expect(stripMainOnlySendOpts(null)).toBeNull();
     expect(stripMainOnlySendOpts('x')).toBe('x');
   });
+
+  it('literalText 为 true 时允许为斜杠开头消息前拼说明与交接', () => {
+    expect(shouldPrependMobileClientPromptNote('/compact explain', 'claude-code')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/compact explain', 'claude-code', { literalText: true })).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/pi list', 'pi', { literalText: true })).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('/compact explain', 'acp', { literalText: true })).toBe(true);
+  });
 });

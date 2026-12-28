@@ -26,7 +26,8 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: sdkMock.query,
 }));
 
-import { ClaudeCodeAgent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { ClaudeCodeAgent, neutralizeLiteralSlashClaudeSdkContent, setClaudeRateLimitInfoListener, toClaudeSdkContent } from '../index.js';
+import { LITERAL_SLASH_TEXT_PREFIX } from '../../shared/literal-text.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
 
 const tempDirs: string[] = [];
@@ -365,6 +366,39 @@ describe('ClaudeCodeAgent plan mode', () => {
       '',
       'Call the Cindy Learn host exactly once.',
     ].join('\n'));
+    await handle.close();
+  });
+
+  it('neutralizes leading slash commands and ignores pinned skills when literalText is true', async () => {
+    const { handle, queryPrompt, workingDir } = await startPlanSession(false);
+    const skillFile = path.join(workingDir, 'system-skills', 'v10', 'learn', 'SKILL.md');
+    await fs.mkdir(path.dirname(skillFile), { recursive: true });
+    await fs.writeFile(skillFile, '---\nname: learn\n---\n\n# Learn');
+    const iterator = queryPrompt[Symbol.asyncIterator]();
+
+    const firstNext = iterator.next();
+    await handle.send(
+      { type: 'user', content: '/compact explain this command' },
+      { literalText: true, [PINNED_SKILL_INVOCATION]: { name: 'learn', path: skillFile } },
+    );
+    const firstInput = (await firstNext).value;
+    expect(firstInput?.message?.content).toBe(`${LITERAL_SLASH_TEXT_PREFIX}\n\n/compact explain this command`);
+
+    const secondNext = iterator.next();
+    await handle.send(
+      { type: 'user', content: 'Explain /compact without executing it' },
+      { literalText: true },
+    );
+    const secondInput = (await secondNext).value;
+    expect(secondInput?.message?.content).toBe('Explain /compact without executing it');
+
+    expect(neutralizeLiteralSlashClaudeSdkContent([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
+      { type: 'text', text: '/compact explain' },
+    ])).toEqual([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'abc' } },
+      { type: 'text', text: `${LITERAL_SLASH_TEXT_PREFIX}\n\n/compact explain` },
+    ]);
     await handle.close();
   });
 
