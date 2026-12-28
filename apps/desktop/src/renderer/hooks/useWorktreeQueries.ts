@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { createLogger } from '@/lib/logger';
-import { onRepositoryTrusted } from '@/lib/repositoryTrust';
+import { onRepositoryTrusted, repositoryTrustGeneration } from '@/lib/repositoryTrust';
 
 const log = createLogger('UseWorktreeQueries');
 const detectCwdCache = createOwnerScopedLruCache<string, DetectCwdResp>(128);
@@ -195,6 +195,7 @@ export function useDetectCwd(
       clearPendingRetry();
       const probeCacheKey = JSON.stringify([requestTarget.deviceLinkDeviceId, requestTarget.cwd]);
       const owner = getDataOwnerGeneration();
+      const trustGeneration = repositoryTrustGeneration();
       const warm = detectCwdCache.get(probeCacheKey, owner) ?? null;
       if (mountedRef.current) {
         setSnapshot({ target: requestTarget, data: warm, loading: warm === null, failed: false });
@@ -205,7 +206,9 @@ export function useDetectCwd(
             inFlightRef.current = null;
           }
           if (!isDataOwnerGenerationCurrent(owner)) return null;
-          detectCwdCache.set(probeCacheKey, data, owner);
+          if (requestTarget.deviceLinkDeviceId || trustGeneration === repositoryTrustGeneration()) {
+            detectCwdCache.set(probeCacheKey, data, owner);
+          }
           const active = targetRef.current;
           if (mountedRef.current && active && detectCwdTargetKey(active) === key) {
             setSnapshot({ target: active, data, loading: false, failed: false });
@@ -298,7 +301,7 @@ export function useDetectCwd(
   const retry = useCallback(() => {
     setRetryTick((current) => current + 1);
   }, []);
-  useEffect(() => onRepositoryTrusted(retry), [retry]);
+  useEffect(() => (deviceLinkDeviceId ? undefined : onRepositoryTrusted(retry)), [deviceLinkDeviceId, retry]);
 
   const resolve = useCallback((): Promise<DetectCwdResp | null> => {
     const active = targetRef.current;

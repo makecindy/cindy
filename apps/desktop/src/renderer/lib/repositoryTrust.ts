@@ -8,6 +8,7 @@ interface RepositoryTrustPrompt {
 const MAX_PROMPTS = 3;
 let activePrompt: RepositoryTrustPrompt | null = null;
 const trustedListeners = new Set<() => void>();
+let trustGeneration = 0;
 
 export function installRepositoryTrustPrompt(prompt: RepositoryTrustPrompt): () => void {
   activePrompt = prompt;
@@ -21,6 +22,10 @@ export function onRepositoryTrusted(listener: () => void): () => void {
   return () => {
     trustedListeners.delete(listener);
   };
+}
+
+export function repositoryTrustGeneration(): number {
+  return trustGeneration;
 }
 
 type ResolveRepositoryTrust = NonNullable<typeof window.electronAPI.worktreeRepositoryTrust>;
@@ -42,7 +47,9 @@ async function promptForTrust(resolve: ResolveRepositoryTrust, cwd: string, befo
       return;
     }
   }
-  if (reply?.status === 'trusted') for (const listener of [...trustedListeners]) listener();
+  if (reply?.status !== 'trusted') return;
+  trustGeneration += 1;
+  for (const listener of [...trustedListeners]) listener();
 }
 
 export function askRepositoryTrust(cwd: string, beforePrompt?: () => void): Promise<void> | undefined {

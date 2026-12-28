@@ -4,6 +4,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useTaskInfoWorktree } from '../sessionWorktreeInfo';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 const mocks = vi.hoisted(() => ({
   official: vi.fn(),
@@ -67,6 +68,24 @@ describe('opened worktree refresh', () => {
 
     expect(mocks.detect).toHaveBeenCalledTimes(2);
     expect(result.current).toBeNull();
+  });
+
+  it('checks again after a repository is trusted, and stops once the task is closed', async () => {
+    mocks.detect.mockResolvedValue({ isInsideWorktree: false });
+    const { result, unmount } = renderHook(() =>
+      useTaskInfoWorktree(session, true, { observeTelemetry: true }),
+    );
+    await act(async () => {});
+    expect(result.current).toBeNull();
+
+    mocks.detect.mockResolvedValue({ isInsideWorktree: true });
+    await act(() => trustRepository());
+    expect(result.current?.source).toBe('managed');
+
+    unmount();
+    const reads = mocks.detect.mock.calls.length;
+    await trustRepository();
+    expect(mocks.detect).toHaveBeenCalledTimes(reads);
   });
 
   it('keeps a live worktree on a failed focus probe and retries on the next focus', async () => {

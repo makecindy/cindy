@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PlainUnifiedDiff } from '@/features/right-sidebar/plugins/review/DiffViewer/PlainUnifiedDiff';
 import { toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { useRepositoryTrustGeneration } from '@/hooks/useRepositoryTrustGeneration';
 import type { FileDiff, ReviewFileDiffData } from '@/lib/gitReview.types';
 import { toWorkdirRel } from '../../../shared/workdirPath';
 
@@ -39,6 +40,7 @@ async function readChanges({ sessionId, workingDir, relPath }: DocumentGitTarget
 export default function DocumentGitChanges({ target }: { target: DocumentGitTarget }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<ChangeResult | null>(null);
+  const trustGeneration = useRepositoryTrustGeneration();
   useEffect(() => {
     let current = true;
     void readChanges(target).then(
@@ -46,7 +48,7 @@ export default function DocumentGitChanges({ target }: { target: DocumentGitTarg
       () => { if (current) setResult('error'); },
     );
     return () => { current = false; };
-  }, [target]);
+  }, [target, trustGeneration]);
 
   if (!Array.isArray(result) || !result.length) {
     return (

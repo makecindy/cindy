@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,6 +20,7 @@ import {
   useReviewFileDiffs,
   useReviewGitState,
 } from '../useReviewGitState';
+import { trustRepository } from '@/lib/__tests__/repositoryTrustFixture';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -290,6 +291,33 @@ describe('useReviewGitState cache continuity', () => {
       await pendingNew.promise;
     });
     await waitFor(() => expect(screen.getByTestId('worktree-state').textContent).toBe('new|idle'));
+  });
+
+  it('loads changes again after a repository is trusted and ignores the earlier read', async () => {
+    const early = deferred<ReviewData>();
+    const get = vi.fn().mockReturnValueOnce(early.promise)
+      .mockResolvedValue({ scope: { branch: 'main' } } as ReviewData);
+    (window as unknown as { electronAPI: unknown }).electronAPI = { gitReview: { get } };
+    render(createElement(WorktreeProbe, { sessionId: 'trusted-session', workdir: '/shared' }));
+    await act(() => trustRepository());
+    expect(screen.getByTestId('worktree-state').textContent).toBe('main|idle');
+    await act(async () => early.resolve({ scope: { branch: null } } as ReviewData));
+    expect(screen.getByTestId('worktree-state').textContent).toBe('main|idle');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits until a hidden review is shown before loading after trust', async () => {
+    const get = vi.fn().mockResolvedValue({ scope: { branch: 'main' } } as ReviewData);
+    (window as unknown as { electronAPI: unknown }).electronAPI = { gitReview: { get } };
+    const { rerender } = renderHook(({ enabled }) => useReviewGitState('hidden-trust', false, null, '/shared', enabled), {
+      initialProps: { enabled: true },
+    });
+    await waitFor(() => expect(get).toHaveBeenCalledOnce());
+    rerender({ enabled: false });
+    await act(() => trustRepository());
+    expect(get).toHaveBeenCalledOnce();
+    rerender({ enabled: true });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 
   it('keeps previous data while loading an uncached commit diff key', async () => {

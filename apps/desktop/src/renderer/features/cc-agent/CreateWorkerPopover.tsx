@@ -2,7 +2,7 @@ import { rememberWorkerSubmission, workerSubmittedTask } from './workerSubmissio
 import { readDraftWorkerProjectContext, type DraftWorkerLeadProject } from './draftWorkerProject';
 import {
   type ReadWorkerProjectBaseContext,
-  requireWorkerProjectContext,
+  shareWorkerProjectContext,
   useWorkerProjectSelection,
   workerProjectName,
 } from './WorkerProjectField';
@@ -490,30 +490,13 @@ function CreateWorkerPopoverForm({
   const draftLeadProject = teamEnable?.newTask?.leadProject;
   const editingTeamMember = !!teamMember;
   const inactiveTeamMember = teamMember?.inactive === true;
-  const readTeamBaseContext = useMemo(() => {
-    let request: Promise<WorkerProjectContext> | undefined;
-    let failed = false;
-    const read = () => {
-      request ??= Promise.resolve().then(() => {
-        if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
-        if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
-        if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
-        const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
-        return workflows.projectContext(leadSessionId);
-      }).then(requireWorkerProjectContext).catch((error: unknown) => {
-        failed = true;
-        throw error;
-      });
-      return request;
-    };
-    return Object.assign(read, {
-      reset: () => {
-        if (!failed) return;
-        request = undefined;
-        failed = false;
-      },
-    });
-  }, [draftLeadProject, leadDeviceId, leadSessionId, open, owner]);
+  const readTeamBaseContext = useMemo(() => shareWorkerProjectContext(async () => {
+    if (!isDataOwnerGenerationCurrent(owner)) throw new Error('Orca team owner changed');
+    if (draftLeadProject) return readDraftWorkerProjectContext(draftLeadProject);
+    if (!leadSessionId) throw new Error('Orca team Lead session is unavailable');
+    const workflows = leadDeviceId ? orcaWorkflowsForDevice(leadDeviceId) : window.electronAPI.localDb.orcaWorkflows;
+    return workflows.projectContext(leadSessionId);
+  }), [draftLeadProject, leadDeviceId, leadSessionId, open, owner]);
   const reportPreparation = useCallback((id: string, next: TeamMemberPreparation | null) => {
     setMemberPreparations(current => {
       const existing = current.get(id);

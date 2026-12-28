@@ -20,6 +20,7 @@ import {
 } from '@/features/cc-agent/remotePrecreatedWorktree';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { onRepositoryTrusted } from '@/lib/repositoryTrust';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useWorktreeStorageVisibility } from '@/hooks/useWorktreeStorageVisibility';
 import { readWorktreeOverview } from '@/lib/worktreeStorageReads';
@@ -162,7 +163,9 @@ export function WorktreeRecycleCard() {
     const viewId = crypto.randomUUID();
     viewRef.current = { id: viewId, project };
     void refreshGovernance();
+    const unsubscribeTrust = onRepositoryTrusted(() => void refreshGovernance());
     return () => {
+      unsubscribeTrust();
       viewRef.current = null;
       void readWorktreeOverview(false, true, viewId).catch(() => {});
     };
