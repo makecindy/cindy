@@ -7199,15 +7199,15 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         cancelIdleHostAutoCompact('host_auto_compact_aborted');
         const awaitingContinuationAtUserStop = activeContinuationClaim();
-        if (turnInFlight || awaitingContinuationAtUserStop?.state === 'awaiting') {
+        const foregroundWasInFlight = turnInFlight;
+        const stopsRunningTurn = foregroundWasInFlight || repeatsRejectedStop || awaitingContinuationAtUserStop?.state === 'awaiting';
+        if (stopsRunningTurn) {
           turnState.interruptRequested = true;
           turnState.interruptGeneration = turnState.generation;
         }
-        const foregroundWasInFlight = turnInFlight;
         const stop = turnStop?.generation === turnState.generation
           ? turnStop : { generation: turnState.generation, pending: 0, confirmed: 0, rejected: false, turnEnded: false };
         turnStop = stop;
-        const stopsRunningTurn = foregroundWasInFlight || repeatsRejectedStop || awaitingContinuationAtUserStop?.state === 'awaiting';
         if (stopsRunningTurn) stop.turnEnded = false;
         if (!sendInAcceptPhase) {
           clearPendingTools();

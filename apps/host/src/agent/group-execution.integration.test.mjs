@@ -574,7 +574,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       t.after(() => gate.resume.resolve());
       return gate;
     },
-    queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
+    emitted, queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     executionReady: () => bound.executionReady(), stopExecution: () => bound.stopExecution(),
     invalidateProfileGeneration() { profileGeneration++; },
     profileGenerationReads: () => profileGenerationReads,
@@ -1519,6 +1519,62 @@ for (const rejectedStop of [0, 1]) for (const rejectedFirst of [true, false]) {
     assert.deepEqual(['complete', 'cancel', 'fail'].map(action => f.requests.filter(req => req.body?.action === action).length), [0, 1, 0]);
   });
 }
+
+test('waits for the second stop before settling a turn whose first stop was rejected', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  const second = Promise.withResolvers();
+  let calls = 0;
+  session.isTurnRunning = () => calls === 0;
+  session.wasStopRejected = () => true;
+  session.abort = async () => { if (++calls === 2) await second.promise; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Finished reply', isFinal: true } });
+  await assert.rejects(f.queue().abortSession(session.id), /Stop request was rejected/);
+  const stopping = Promise.resolve(f.queue().stop(session.id)).then(() => {}, () => {});
+  await until(() => calls === 2, 'the second stop reaching the engine');
+  for (let i = 0; i < 4; i += 1) await f.advance();
+  assert.equal(execution.status, 'running');
+  second.resolve();
+  await stopping;
+  await f.advance();
+  assert.equal(execution.status, 'running');
+  session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'turn-1', status: 'completed' } } });
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(execution.status, 'succeeded');
+  assert.equal(f.requests.filter(req => req.body?.action === 'cancel').length, 0);
+});
+
+test('stays cancelled when another stop loses its authority after the first one succeeded', async t => {
+  const f = await fixture(t);
+  await f.send('Please draft this', [f.assistantId]);
+  await f.advance();
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group task');
+  const execution = [...f.executions.values()][0];
+  let running = true;
+  let late;
+  let succeeded = false;
+  let revoked = false;
+  session.isTurnRunning = () => running;
+  session.abort = async () => { running = false; };
+  session.emit({ type: 'text', source: 'claude-code', data: { text: 'Half a reply', isFinal: true } });
+  const push = f.emitted.push;
+  f.emitted.push = event => {
+    if (event.type === 'turn_stopped' && !succeeded) {
+      succeeded = true;
+      late = f.queue().abortSession(session.id, () => { if (revoked) throw new Error('revoked'); })
+        .then(() => 'stopped', error => error.message);
+    } else if (event.type === 'turn_stop_requested' && succeeded) revoked = true;
+    return push.call(f.emitted, event);
+  };
+  await f.queue().abortSession(session.id);
+  await until(() => !['queued', 'running'].includes(execution.status), 'the receipt');
+  assert.equal(await late, 'revoked');
+  assert.equal(execution.status, 'cancelled');
+  assert.equal(f.requests.filter(req => req.body?.action === 'complete').length, 0);
+});
 
 test('claims busy group Cindy requests across same-group thread and another group when /executions omits conversation_id', async t => {
   const f = await fixture(t, { extraRooms: 1 });

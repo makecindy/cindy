@@ -3820,6 +3820,26 @@ describe('completed Bash runtime retention', () => {
     } finally { stream.end(); await session.close(); }
   });
 
+  it.each(['aborted_streaming', undefined])('ends as interrupted when a Stop succeeds after a rejected one (%s)', async terminalReason => {
+    const { agent, handle, stream, fakeQuery } = await startSessionWithStream(undefined, { autoCollect: false });
+    const session = new Session({ id: 'rejected-then-stopped', agentKind: 'claude-code', workDir: 'synthetic-workspace',
+      handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+    const terminals: string[] = [];
+    session.onEvent(e => { if (e.type === 'done' || e.type === 'error') terminals.push(e.type); });
+    fakeQuery.interrupt.mockRejectedValueOnce(new Error('control rejected'));
+    try {
+      await session.send('first');
+      stream.emit(assistantText('half a reply'));
+      await new Promise(resolve => setImmediate(resolve));
+      await session.abort();
+      await session.abort();
+      stream.emit({ ...interruptedTurnResult(), is_error: true, ...(terminalReason && { terminal_reason: terminalReason }) } as never);
+      await waitFor(() => terminals.length > 0, 'the interrupted turn');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(terminals).toEqual(['done']);
+    } finally { stream.end(); await session.close(); }
+  });
+
   it.each([
     ['earlier Stop rejected first', 0, true],
     ['earlier Stop rejected last', 0, false],
