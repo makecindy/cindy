@@ -1,6 +1,7 @@
 import {
   CLIPBOARD_CHUNK_CHARS,
   CLIPBOARD_MAX_CHARS,
+  clipboardPlainText,
   parseClipboardContent,
   type RemoteClipboardContent,
 } from "./remoteClipboard.js";
@@ -38,7 +39,7 @@ function isNormalizedEcho(
   if (!keys.length) return false;
   for (const key of keys) {
     if (actual[key] === written[key]) continue;
-    if (key === "text" && !written.text && actual.text === written.url)
+    if (key === "text" && actual.text === clipboardPlainText(written))
       continue;
     if (
       key === "text" &&
@@ -101,8 +102,9 @@ export function clipboardWriteDigests(
   localDigest = digest(json),
 ) {
   const content = remotePlatform === "darwin" ? parseClipboardContent(json) : undefined;
-  const remoteDigest = content?.text && Object.keys(content).length > 1
-    ? digest(JSON.stringify({ text: content.text }))
+  const text = content && clipboardPlainText(content);
+  const remoteDigest = text && (!content.text || Object.keys(content).length > 1)
+    ? digest(JSON.stringify({ text }))
     : localDigest;
   return {
     localDigest,

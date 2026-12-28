@@ -196,6 +196,29 @@ describe("automatic clipboard synchronization", () => {
       ),
     ).toBe(false);
   });
+  it.each([1, CLIPBOARD_CHUNK_CHARS])(
+    "recognizes Mac plain-text echoes of URL-only writes with %i path characters",
+    async length => {
+      const h = harness();
+      const baseline: ClipboardSyncBaseline = { local: "", remote: "" };
+      const engine = new ClipboardSync({ ...h.deps, inline: true, remotePlatform: "darwin" }, baseline);
+      await engine.tick();
+      const url = "https://example.org/" + "a".repeat(length);
+      const original = JSON.stringify({ url });
+      const plain = JSON.stringify({ text: url });
+      h.local("2", original);
+      await engine.tick();
+      expect(baseline.localDigest).toBe(clipboardDigest(original));
+      expect(baseline.remoteDigest).toBe(clipboardDigest(plain));
+      h.remote("4", plain);
+      h.local("5", '{"text":"newer"}');
+      await engine.tick();
+      expect(h.write).not.toHaveBeenCalled();
+      expect(h.request).toHaveBeenCalledWith(expect.objectContaining({
+        action: "paste", data: '{"text":"newer"}', version: "4",
+      }));
+    },
+  );
   it.each([
     ["darwin", "plain", 0],
     ["darwin", "original", 0],

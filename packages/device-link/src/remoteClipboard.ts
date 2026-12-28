@@ -5,6 +5,10 @@ export interface RemoteClipboardContent {
   url?: string;
   png?: string;
 }
+export function clipboardPlainText(content: RemoteClipboardContent) {
+  return content.text || content.url;
+}
+
 export const CLIPBOARD_CHUNK_CHARS = 64 * 1024;
 export const CLIPBOARD_MAX_CHARS = 32 * 1024 * 1024;
 export type ClipboardContentRequest = {

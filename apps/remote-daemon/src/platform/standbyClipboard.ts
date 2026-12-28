@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import {
   CLIPBOARD_MAX_CHARS,
   REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS,
+  clipboardPlainText,
   parseClipboardContent,
   type DesktopInput,
   type RemoteClipboardContent,
@@ -280,6 +281,11 @@ export function createStandbyClipboard(
         if (action === 'paste' && !content) throw new Error('CLIPBOARD_EMPTY');
         if (content && Object.values(content).some((field) => field.includes('\0')))
           throw new Error('CLIPBOARD_UNSUPPORTED');
+        if (platform === 'darwin' && content) {
+          const text = clipboardPlainText(content);
+          if (!text) throw new Error('CLIPBOARD_UNSUPPORTED');
+          content = { text };
+        }
         return run(
           {
             textOnly: false,

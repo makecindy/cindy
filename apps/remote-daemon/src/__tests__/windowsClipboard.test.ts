@@ -72,16 +72,21 @@ describe('Mac standby clipboard', () => {
     expect(h.input).not.toHaveBeenCalled();
   });
 
-  it('syncs without keystrokes and pastes once after a verified manual write', async () => {
+  it.each([
+    [{ text: 'test 中文' }, 'test 中文'],
+    [{ url: 'https://example.org/path?a=1' }, 'https://example.org/path?a=1'],
+    [{ text: 'label', url: 'https://example.org/' }, 'label'],
+  ] as const)('syncs without keystrokes and pastes once after a verified manual write: %#', async (content, text) => {
     const h = await fixture(true, true, 'darwin');
     expect(h.caps).toMatchObject({ clipboardContent: true, clipboardText: true });
     expect(h.caps).toMatchObject({ clipboardSync: true, clipboardInline: true });
-    const data = JSON.stringify({ text: 'test 中文' });
+    const data = JSON.stringify(content);
     await expect(h.content('paste', { data, version: '41', sync: true })).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
     await h.sync();
     await expect(h.content('paste', { data, version: '41', sync: true })).resolves.toEqual({ version: '42' });
     expect(h.transfer).toHaveBeenCalledOnce();
-    expect(h.transfer.mock.calls[0][1]).toMatchObject({ version: '41', content: JSON.parse(data) });
+    expect(h.transfer.mock.calls[0][1].version).toBe('41');
+    expect(h.transfer.mock.calls[0][1].content).toEqual({ text });
     h.transfer.mockClear();
     expect(h.input).not.toHaveBeenCalled();
     const { id } = await h.content('begin', { length: data.length }) as { id: string };
@@ -94,7 +99,18 @@ describe('Mac standby clipboard', () => {
         { kind: 'key', code: 'MetaLeft', down: false }]],
     ]);
     expect(h.transfer).toHaveBeenCalledOnce();
-    expect(h.transfer.mock.calls[0][1].content).toEqual({ text: 'test 中文' });
+    expect(h.transfer.mock.calls[0][1].content).toEqual({ text });
+  });
+
+  it('does not send file links or non-text entries to the Mac text helper', async () => {
+    const h = await fixture(true, true, 'darwin');
+    await h.sync();
+    for (const content of [{ url: 'file:///fixture' }, { html: '<b>fixture</b>' }]) {
+      await expect(h.content('paste', { data: JSON.stringify(content), version: '41', sync: true }))
+        .rejects.toThrow('CLIPBOARD_UNSUPPORTED');
+    }
+    expect(h.transfer).not.toHaveBeenCalled();
+    expect(h.input).not.toHaveBeenCalled();
   });
 
   it('does not paste stale data or advertise a missing Mac helper', async () => {
