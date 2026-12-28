@@ -320,7 +320,11 @@ export function shadowAliases(
         to: target,
         ...(matchesWorkingDir ? { inbound: true as const } : {}),
       });
-      if (!matchesWorkingDir) {
+      if (matchesWorkingDir) {
+        if (path.resolve(target) !== path.resolve(workingDir)) {
+          for (const { dir, ...direction } of workspaces) aliases.push({ from: dir, to: target, ...direction });
+        }
+      } else {
         for (const key of targetKeys) dedicatedAncestorKeys.add(key);
       }
     }

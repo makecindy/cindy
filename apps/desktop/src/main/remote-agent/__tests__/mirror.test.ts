@@ -385,6 +385,26 @@ describe('shadowAliases', () => {
     expect(homeWorkspace.toAgentPath(skillPath)).toBe(path.posix.join(shadowDir, 'Library', 'Application Support', 'Cindy', 'skills', 'pr', 'SKILL.md'));
     expect(homeWorkspace.localPathFromAgent(expectedHomeSkill)).toBe(skillPath);
   });
+
+  it('projects symlink spellings of a workspace that equals tmpdir through the shadow directory', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const tmpLink = path.join(root, 'tmp-link');
+    fs.symlinkSync(root, tmpLink, 'dir');
+    write(path.join(root, 'probe.log'), 'probe');
+    const tmpdir = vi.spyOn(os, 'tmpdir').mockReturnValue(tmpLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: root });
+      workspace.setAliases(shadowAliases({ shadowDir, mirrorRoot, virtualWorkspace: true }, root, []));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const expected = path.posix.join(shadowDir, 'probe.log');
+      expect(workspace.toAgentPath(path.join(tmpLink, 'probe.log'))).toBe(expected);
+      expect(workspace.mapTextForAgent(`Read ${path.join(tmpLink, 'probe.log')}`)).toBe(`Read ${expected}`);
+    } finally {
+      tmpdir.mockRestore();
+    }
+  });
 });
 
 describe('collectAncestorInstructionFiles', () => {
