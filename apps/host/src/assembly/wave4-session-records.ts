@@ -1,7 +1,9 @@
 import type { ComposerDraftAttachment, ComposerDraftRecord, ComposerDraftListResult, ComposerDraftMutateResult } from '@cindy/device-link';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL } from '@cindy/device-link';
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
-import { SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView, type ImportScanResult } from '../../../desktop/src/shared/sessionImport.js';
+import {
+  SESSION_IMPORT_PROGRESS_CHANNEL, type ImportJobView, type ImportScanResult, type OriginalSessionList, type OriginalSessionOpening,
+} from '../../../desktop/src/shared/sessionImport.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -48,6 +50,19 @@ export const wave4SessionRecords = {
       'result.draft': draftFields, 'result.draft.attachments[]': attachmentFields, 'result.attachment': attachmentFields,
     },
     'local-db:session-import:relocate': { result: { ok: 'required' } },
+    'local-db:session-import:list-original': {
+      result: {
+        listable: 'required', canContinue: 'required', sessions: 'required', truncated: 'required', issue: 'required', detail: 'required',
+      } satisfies ResultFields<OriginalSessionList>,
+      'result.sessions[]': {
+        id: 'required', title: 'required', cwd: 'required', updatedAt: 'required', taskId: 'required', copied: 'required',
+      } satisfies ResultFields<OriginalSessionList['sessions'][number]>,
+    },
+    'local-db:session-import:open-original': {
+      result: {
+        taskId: 'required', history: 'required', issue: 'required', detail: 'required',
+      } satisfies ResultFields<OriginalSessionOpening>,
+    },
     'local-db:session-import:start': jobFields,
     'local-db:session-import:status': jobFields,
     'local-db:session-import:scan': {

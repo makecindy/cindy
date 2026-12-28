@@ -104,5 +104,40 @@ export interface ImportJobView {
   finishedAt: number | null;
 }
 
+export interface OriginalSession {
+  id: string;
+  title: string | null;
+  cwd: string;
+  updatedAt: number | null;
+  taskId: string | null;
+  copied: boolean;
+}
+
+export type OriginalSessionIssue =
+  | 'engine-unavailable'
+  | 'signed-out'
+  | 'timeout'
+  | 'not-listed'
+  | 'missing-dir'
+  | 'directory-unconfirmed'
+  | 'cannot-continue'
+  | 'failed';
+
+export interface OriginalSessionList {
+  listable: boolean;
+  canContinue: boolean;
+  sessions: OriginalSession[];
+  truncated: boolean;
+  issue: OriginalSessionIssue | null;
+  detail: string | null;
+}
+
+export interface OriginalSessionOpening {
+  taskId: string | null;
+  history: 'shown' | 'unavailable' | null;
+  issue: OriginalSessionIssue | null;
+  detail: string | null;
+}
+
 export const IMPORT_CONFIRM_COUNT = 50;
 export const IMPORT_CONFIRM_BYTES = 1024 * 1024 * 1024;
