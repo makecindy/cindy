@@ -304,6 +304,7 @@ describe('SearchResultTaskMenu', () => {
   });
 
   it('passes hydrated remote parent metadata to side chat for an uncached remote search hit', async () => {
+    const pinSpy = vi.spyOn(remoteProjectsStore, 'pinSessionOrigin');
     const item = makeResult({
       id: 'same-id',
       title: 'Deploy remote search task',
@@ -324,6 +325,7 @@ describe('SearchResultTaskMenu', () => {
     await waitFor(() => expect(mocks.deviceLinkInvoke).toHaveBeenCalledWith(
       'dev-remote', 'local-db:sessions:get', ['same-id'],
     ));
+    expect(pinSpy).not.toHaveBeenCalled();
     const sideChat = await screen.findByRole('menuitem', { name: 'sideChat' });
     await waitFor(() => expect(sideChat.getAttribute('data-disabled')).not.toBe('true'));
     fireEvent.click(sideChat);
@@ -522,9 +524,10 @@ describe('SearchResultTaskMenu', () => {
 
     const onlineRow = document.querySelector('[data-session-id="remote-online"]') as HTMLElement;
     fireEvent.contextMenu(onlineRow, { clientX: 40, clientY: 40 });
-    expect(pinSpy).toHaveBeenCalledWith('dev-online', 'remote-online');
+    expect(pinSpy).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'openInNewWindow' }));
     expect(mocks.openSessionInNewWindow).toHaveBeenCalledWith('remote-online', 'dev-online');
+    expect(pinSpy).not.toHaveBeenCalled();
 
     const offlineRow = document.querySelector('[data-session-id="remote-offline"]') as HTMLElement;
     fireEvent.contextMenu(offlineRow, { clientX: 40, clientY: 80 });
