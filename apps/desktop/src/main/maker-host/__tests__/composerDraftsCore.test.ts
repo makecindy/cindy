@@ -16,10 +16,7 @@ import {
   createComposerDraftStore,
   sanitizeDraftAttachmentSegment,
 } from '../composerDraftsCore.js';
-import {
-  cleanupDraftStagedFile,
-  stagePinnedDraftAttachmentFile,
-} from '../remoteOutboxStoreCore.js';
+import { cleanupDraftStagedFile } from '../remoteOutboxStoreCore.js';
 
 const BLOB_A = `cindy-media://blobs/${'a'.repeat(64)}.png`;
 const BLOB_B = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
@@ -2149,39 +2146,5 @@ describe('composerDraftsCore', () => {
       expectedOwnerDirectory: { dev: freshOwnerStat.dev, ino: freshOwnerStat.ino },
     });
     await expect(fs.access(stagedAtOwnerPath)).rejects.toThrow();
-  });
-
-  it('stages draft attachment through pinned directory and reclaims it if scope fails after copy', async () => {
-    const ownerDir = path.join(tmpDir, 'owner-a');
-    const sourceFile = path.join(tmpDir, 'source-doc.pdf');
-    await fs.writeFile(sourceFile, 'pinned-stage-content', 'utf8');
-
-    const staged = await stagePinnedDraftAttachmentFile({
-      sourceFile,
-      ownerDirectory: ownerDir,
-      profileRoot: tmpDir,
-      fileName: 'staged-ok.pdf',
-      assertScopeCurrent: () => undefined,
-    });
-    expect(await fs.readFile(staged, 'utf8')).toBe('pinned-stage-content');
-
-    let checks = 0;
-    await expect(
-      stagePinnedDraftAttachmentFile({
-        sourceFile,
-        ownerDirectory: ownerDir,
-        profileRoot: tmpDir,
-        fileName: 'staged-aborted.pdf',
-        assertScopeCurrent: () => {
-          checks += 1;
-          if (checks >= 4) {
-            throw new Error('scope invalidated after copy');
-          }
-        },
-      }),
-    ).rejects.toThrow(/scope invalidated after copy/);
-    await expect(
-      fs.access(path.join(ownerDir, 'chat-attachments', 'drafts', 'staged-aborted.pdf')),
-    ).rejects.toThrow();
   });
 });

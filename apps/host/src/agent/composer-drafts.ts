@@ -1,7 +1,4 @@
-import {
-  cleanupDraftStagedFile,
-  stagePinnedDraftAttachmentFile,
-} from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
+import { cleanupDraftStagedFile } from '../../../desktop/src/main/maker-host/remoteOutboxStoreCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -82,13 +79,7 @@ const store = createComposerDraftStore({
   hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
   isLocalStagedPathAllowed: (stagedPath) => path.isAbsolute(stagedPath),
-  materializeAttachment: async ({
-    attachment,
-    assertScopeCurrent,
-    ensureOwnerDirectory,
-    ownerDirectory,
-    profileRoot: capturedProfileRoot,
-  }) => {
+  materializeAttachment: async ({ attachment, assertScopeCurrent, ensureOwnerDirectory }) => {
     const downloader = attachmentDownloader;
     if (!downloader) {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Host remote attachment download is not configured');
@@ -98,8 +89,8 @@ const store = createComposerDraftStore({
       throwIpcError('INVALID_PARAMS', 'Invalid remote attachment reference');
     }
     assertScopeCurrent();
-    const capturedOwnerDir = ownerDirectory ?? path.dirname(ownerScopedPath('composer-drafts.json'));
-    const resolvedProfileRoot = capturedProfileRoot ?? profileRoot();
+    const capturedOwnerDir = path.dirname(ownerScopedPath('composer-drafts.json'));
+    const capturedDraftsDir = path.join(capturedOwnerDir, 'chat-attachments', 'drafts');
     const capturedDb = attachment.category === 'image' ? getDbClient().drizzle : undefined;
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-draft-attach-'));
     const safeName = sanitizeDraftAttachmentSegment(parsed.originalName ?? attachment.name);
@@ -130,13 +121,24 @@ const store = createComposerDraftStore({
         };
       }
       await ensureOwnerDirectory?.();
-      const destPath = await stagePinnedDraftAttachmentFile({
-        sourceFile: tmpFile,
-        ownerDirectory: capturedOwnerDir,
-        profileRoot: resolvedProfileRoot,
-        fileName: `${randomUUID()}-${safeName}`,
-        assertScopeCurrent,
-      });
+      await fs.mkdir(capturedDraftsDir, { recursive: true, mode: 0o700 });
+      assertScopeCurrent();
+      const destPath = path.join(capturedDraftsDir, `${randomUUID()}-${safeName}`);
+      let copied = false;
+      try {
+        await fs.copyFile(tmpFile, destPath);
+        copied = true;
+        assertScopeCurrent();
+      } catch (err) {
+        if (copied) {
+          try {
+            cleanupDraftStagedFile(destPath, capturedOwnerDir);
+          } catch {
+          }
+        }
+        throw err;
+      }
+      await fs.chmod(destPath, 0o600).catch(() => undefined);
       return {
         stagedPath: destPath,
         mimeType: parsed.mimeType ?? attachment.mimeType,

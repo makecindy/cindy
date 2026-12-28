@@ -42,8 +42,6 @@ export interface MaterializeDraftAttachmentParams {
   sourceDeviceId?: string;
   assertScopeCurrent: () => void;
   ensureOwnerDirectory?: () => Promise<void>;
-  ownerDirectory?: string;
-  profileRoot?: string;
 }
 
 export interface OwnerDirectoryIdentity {
@@ -902,7 +900,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     input: ComposerDraftAttachmentInput,
     context: ComposerDraftMutationContext,
     timestamp: number,
-    target: DraftScope,
     assertCapturedScopeCurrent: () => void,
     ensureOwnerDirectory: () => Promise<void>,
   ): Promise<ComposerDraftAttachment> {
@@ -924,8 +921,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         sourceDeviceId,
         assertScopeCurrent: assertCapturedScopeCurrent,
         ensureOwnerDirectory,
-        ownerDirectory: path.dirname(target.filePath),
-        profileRoot: target.profileRoot,
       });
       const mediaUrl = isValidComposerDraftBlobUrl(materialized.mediaUrl)
         ? materialized.mediaUrl
@@ -1030,7 +1025,6 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         parsed.attachment,
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
-        target,
         () => assertScopeCurrent(target),
         ensureOwnerDirectory,
       );

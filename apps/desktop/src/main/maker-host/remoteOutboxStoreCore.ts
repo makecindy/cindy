@@ -422,67 +422,6 @@ function readPinnedOutboxText(ownerPinPath: string): string | null {
   }
 }
 
-export async function stagePinnedDraftAttachmentFile(params: {
-  sourceFile: string;
-  ownerDirectory: string;
-  profileRoot: string;
-  fileName: string;
-  assertScopeCurrent: () => void;
-}): Promise<string> {
-  const resolvedOwner = path.resolve(params.ownerDirectory);
-  const resolvedProfileRoot = path.resolve(params.profileRoot);
-  const draftsDir = path.join(resolvedOwner, 'chat-attachments', 'drafts');
-  params.assertScopeCurrent();
-  const ownerPin = pinDirectory(resolvedProfileRoot, resolvedOwner);
-  let draftsPin: ReturnType<typeof pinDirectory> | null = null;
-  try {
-    params.assertScopeCurrent();
-    const chatAttachmentsPath = path.join(ownerPin.path, 'chat-attachments');
-    try {
-      await fsPromises.mkdir(chatAttachmentsPath, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    const chatAttachmentsStat = fs.lstatSync(chatAttachmentsPath, {
-      bigint: true,
-      throwIfNoEntry: false,
-    });
-    if (!chatAttachmentsStat || !chatAttachmentsStat.isDirectory() || !chatAttachmentsStat.ino) {
-      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
-    }
-    const draftsViaOwner = path.join(chatAttachmentsPath, 'drafts');
-    try {
-      await fsPromises.mkdir(draftsViaOwner, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    }
-    const draftsStat = fs.lstatSync(draftsViaOwner, { bigint: true, throwIfNoEntry: false });
-    if (!draftsStat || !draftsStat.isDirectory() || !draftsStat.ino) {
-      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
-    }
-    draftsPin = pinDirectory(resolvedProfileRoot, draftsDir);
-    if (!sameStatDeviceInode(draftsPin.stat, draftsStat)) {
-      throwIpcError('PRECONDITION_FAILED', 'Draft attachments directory changed');
-    }
-    params.assertScopeCurrent();
-    const pinnedDest = path.join(draftsPin.path, params.fileName);
-    let copied = false;
-    try {
-      await fsPromises.copyFile(params.sourceFile, pinnedDest, fs.constants.COPYFILE_EXCL);
-      copied = true;
-      params.assertScopeCurrent();
-    } catch (error) {
-      if (copied) await fsPromises.unlink(pinnedDest).catch(() => undefined);
-      throw error;
-    }
-    await fsPromises.chmod(pinnedDest, 0o600).catch(() => undefined);
-    return path.join(draftsDir, params.fileName);
-  } finally {
-    draftsPin?.close();
-    ownerPin.close();
-  }
-}
-
 export function cleanupDraftStagedFile(
   stagedPath: string | undefined,
   ownerDirectory: string,
