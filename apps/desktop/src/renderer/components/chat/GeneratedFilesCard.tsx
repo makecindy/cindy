@@ -18,7 +18,7 @@ import {
 } from '@/features/bots/botGeneratedArtifacts';
 import { cn } from '@/lib/utils';
 import type { DocumentArtifactMetadata, GeneratedFileRef } from '@/lib/generatedFiles';
-import { classifyMarkdownHref, isUnrequestedShareHref, toLocalFileUrl, unrequestedSharePath } from '@/lib/localPathResolver';
+import { classifyMarkdownHref, isUnrequestedShareFile, toLocalFileUrl, unrequestedSharePath } from '@/lib/localPathResolver';
 import { isRemoteFileOrigin, toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import {
   fetchChatFileWithToasts,
@@ -883,7 +883,7 @@ export const GeneratedFilesCard = memo(function GeneratedFilesCard({
       } else {
         const statResults = await Promise.all(
           toStat.map(async (file) => {
-            if (isUnrequestedShareHref(file.path, fileCtx.workingDir)) return { path: file.path, stat: null, ok: false };
+            if (isUnrequestedShareFile(file.path, fileCtx.workingDir)) return { path: file.path, stat: null, ok: false };
             try {
               const stat = await window.electronAPI.fsBrowse.statPath(file.path);
               return { path: file.path, stat, ok: isLocalGeneratedFileInTurn(file, stat, turnStartMs, turnEndMs) };

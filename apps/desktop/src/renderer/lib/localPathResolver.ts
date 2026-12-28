@@ -299,8 +299,13 @@ function onWindows(): boolean {
 
 export function isUnrequestedShareHref(href: string, workingDir: string): boolean {
   if (!onWindows()) return false;
-  return [resolveLocalPath(href, workingDir), safeDecodeURIComponent(href)]
+  const lookupPath = safeDecodeURIComponent(toMainLookupHref(href, workingDir));
+  return [resolveLocalPath(lookupPath, workingDir), lookupPath]
     .some((candidate) => isOutsideWorkingShare(candidate, workingDir));
+}
+
+export function isUnrequestedShareFile(filePath: string, workingDir: string): boolean {
+  return onWindows() && isOutsideWorkingShare(filePath.trim(), workingDir);
 }
 
 async function runBatchForDir(

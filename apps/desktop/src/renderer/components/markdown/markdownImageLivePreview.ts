@@ -23,7 +23,7 @@ import {
   unrequestedSharePath,
   withWorkingShareKey,
 } from '@/lib/localPathResolver';
-import { localMediaUrlOptions, localMediaUrlPaths } from '../../../shared/localMediaUrl';
+import { localMediaUrlOptions } from '../../../shared/localMediaUrl';
 import {
   isSshRewritableMediaUrl,
   rewriteToRemoteMediaOrigin,
@@ -305,10 +305,9 @@ function unloadedSharePath(
   baseDir: string,
   remoteOrigin: RemoteMediaOrigin | null,
 ): string | null {
-  const find = (value: string) => unrequestedSharePath(value, baseDir || '/', remoteOrigin ?? undefined);
-  const decodedPath = find(safeDecodePath(src));
-  if (!/^[a-z][a-z0-9+.-]+:/i.test(src)) return decodedPath ?? find(src);
-  return find(src) ?? (decodedPath && (localMediaUrlPaths(src)[0] ?? decodedPath));
+  const address = /^(?:file|https?|cindy-(?:remote-)?media|xdt-(?:file|image|audio|video)):\/\/|^data:/.test(src)
+    ? src : safeDecodePath(src);
+  return unrequestedSharePath(address, baseDir || '/', remoteOrigin ?? undefined);
 }
 
 function resolveUnloadedImage(

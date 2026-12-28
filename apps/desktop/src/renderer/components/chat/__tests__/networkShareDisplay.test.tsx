@@ -562,6 +562,115 @@ describe('messages that mention a Windows network share', () => {
   });
 });
 
+describe.each([
+  ['share%20data', 'share data'],
+  ['share%2Fdata', 'share/data'],
+  ['share%5Cdata', 'share\\data'],
+  ['share%25data', 'share%data'],
+  ['share%2520data', 'share%20data'],
+])('with the task on the share named %s', (share, decoded) => {
+  const workingDir = `//nas/${share}/task`;
+  const encoded = share.replaceAll('%', '%25');
+  const xdt = (path: string) => `xdt-file://local/?path=${encodeURIComponent(path)}`;
+
+  it('checks the files the task generated there and no others', async () => {
+    const api = install();
+    const file = (path: string) => ({ path, name: path.split('/').pop()!, source: 'command' as const });
+    render(
+      <ChatSessionFileProvider value={{ sessionId: 's1', workingDir, origin: LOCAL, localConfirmed: true }}>
+        <GeneratedFilesCard
+          files={[file(`//nas/${share}/a.pdf`), file(`//nas/${decoded}/b.pdf`), file(`//nas/${encoded}/c.pdf`), file(`  //nas/${decoded}/d.pdf`)]}
+          turnStartMs={1}
+          turnEndMs={20}
+          turnSealed
+        />
+      </ChatSessionFileProvider>,
+    );
+    await screen.findByText('a.pdf');
+    expect(api.fsBrowse.statPath.mock.calls).toEqual([[`//nas/${share}/a.pdf`]]);
+    expect(screen.queryByText('b.pdf')).toBeNull();
+  });
+
+  it('shows thumbnails only for delivered files there', () => {
+    install();
+    const file = (path: string) => ({ path, name: path.split('/').pop()!, source: 'tool' as const, delivered: true });
+    const { container } = render(
+      <ChatSessionFileProvider value={{ sessionId: 's1', workingDir, origin: LOCAL, localConfirmed: true }}>
+        <GeneratedFilesCard
+          files={[share, decoded, encoded].map((name) => file(`//nas/${name}/a.png`))}
+          turnStartMs={1}
+          turnEndMs={20}
+          turnSealed
+        />
+      </ChatSessionFileProvider>,
+    );
+    expect(loaded(container)).toEqual([keyedUrl(`//nas/${share}/a.png`)]);
+  });
+
+  it('checks message links by the path main reads', async () => {
+    const api = install();
+    const own = `//nas/${encoded}/a.txt`;
+    const others = [`//nas/${share}/a.txt`, `//nas/${encoded.replaceAll('%', '%25')}/a.txt`, `file://nas/${share}/a.txt`, `file://nas/${encoded}/a.txt`];
+    await Promise.all([own, ...others].map((href) => resolveLocalPathSmartCached(href, workingDir)));
+    expect(api.resolvePathBatch.mock.calls.flatMap(([{ hrefs }]) => hrefs)).toEqual([own]);
+  });
+
+  it('checks document images by the path they load', () => {
+    install();
+    const own = keyedUrl(`//nas/${share}/a.png`);
+    for (const src of [`//nas/${encoded}/a.png`, `file://nas/${encoded}/a.png`, xdt(`//nas/${share}/a.png`)]) {
+      expect(resolveImageSrcToUrl(src, workingDir)).toBe(own);
+    }
+    for (const src of [`//nas/${share}/a.png`, `file://nas/${share}/a.png`, xdt(`//nas/${decoded}/a.png`), xdt(`//nas/${encoded}/a.png`)]) {
+      expect(resolveImageSrcToUrl(src, workingDir)).toBeNull();
+    }
+  });
+
+  it('checks message images by the path they load', () => {
+    install();
+    const own = keyedUrl(`//nas/${share}/a.png`);
+    for (const src of [`//nas/${share}/a.png`, `file://nas/${encoded}/a.png`, xdt(`//nas/${share}/a.png`)]) {
+      expect(normalizeMarkdownImageSrc(src, workingDir, true)).toBe(own);
+    }
+    for (const src of [`//nas/${decoded}/a.png`, `//nas/${encoded}/a.png`, `file://nas/${share}/a.png`, xdt(`//nas/${decoded}/a.png`)]) {
+      expect(normalizeMarkdownImageSrc(src, workingDir, true)).toBeUndefined();
+    }
+  });
+
+  it('opens a document image from another share at the path it names', async () => {
+    install();
+    const dom = showDocument(`![a](<//nas/${encoded}/a.png>)`);
+    expect(loaded(dom)).toEqual([]);
+    fireEvent.click(screen.getByRole('button'));
+    expect((await screen.findByTestId('lightbox')).dataset.src).toBe(keyedUrl(`//nas/${share}/a.png`));
+  });
+});
+
+describe('share checks for paths that are decoded before they are read', () => {
+  it('never loads or asks about a share hidden by encoding', async () => {
+    const api = install();
+    const sources = [
+      '%2F%2Fnas/share/a.png', '%5C%5Cnas%5Cshare%5Ca.png', '/%2Fnas/share/a.png', '/%5Cnas/share/a.png',
+      '%5C%3F%3F%5CUNC%5Cnas%5Cshare%5Ca.png', 'file:///%2Fnas/share/a.png', 'file:%2F%2Fnas/share/a.png', 'file%3A//nas/share/a.png',
+    ];
+    for (const src of sources) {
+      expect(resolveImageSrcToUrl(src, 'C:\\docs')).toBeNull();
+      expect(resolveImageSrcToUrl(src, 'C:\\docs', { kind: 'device', deviceId: 'dev-1' })).toBeNull();
+    }
+    const links = sources.filter((src) => !/^file(?::%|%)/.test(src));
+    await Promise.all(links.map((href) => resolveLocalPathSmartCached(href, 'C:\\proj')));
+    expect(api.resolvePathBatch).not.toHaveBeenCalled();
+  });
+
+  it('does not ask about a relative link that leaves the share of the task', async () => {
+    const api = install();
+    for (const href of ['../../nas2/share/a.txt', '%2E%2E/%2E%2E/nas2/share/a.txt']) {
+      await resolveLocalPathSmartCached(href, '\\\\?\\UNC\\nas\\share');
+    }
+    expect(api.resolvePathBatch).not.toHaveBeenCalled();
+  });
+});
+
 describe('media addresses that carry display options', () => {
   const share = (path: string, rest = '') => `xdt-file://local/?path=${encodeURIComponent(path)}${rest}`;
   const key = `&${NETWORK_FILE_KEY_PARAM}=${KEY}`;

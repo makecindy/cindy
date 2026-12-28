@@ -133,6 +133,14 @@ describe('Windows network shares while a message is displayed', () => {
     expect(touched.length > 0).toBe(reads);
   });
 
+  it.each(['share%20data', 'share%2Fdata', 'share%5Cdata', 'share%25data'])('with the task on the share named %s, reads only links that decode to it', async (share) => {
+    const workingDir = `//nas/${share}/task`;
+    await resolveWorkspacePathBatch([`//nas/${share}/a.txt`, `//nas/${share.replace('%', '%2525')}/a.txt`], workingDir);
+    expect(touched).toEqual([]);
+    await resolveWorkspacePathBatch([`//nas/${share.replace('%', '%25')}/a.txt`], workingDir);
+    expect(touched).toEqual([`stat //nas/${share}/a.txt`]);
+  });
+
   it('still reads a share when the user opens the link', async () => {
     await resolveWorkspacePath('//nas/share/a.txt', 'C:\\proj');
     expect(touched).toEqual(['stat //nas/share/a.txt']);
