@@ -197,7 +197,9 @@ test('non-ENOENT errors (EACCES, EIO) and transient absences reset miss count an
   assert.equal(stopped, 1);
 });
 
-test('user-dir installation upgrade pruning old release does NOT stop Host, while full uninstall DOES stop and clean autostart', async (t) => {
+test('user-dir installation upgrade pruning old release does NOT stop Host, while full uninstall DOES stop and clean autostart', {
+  skip: process.platform === 'win32' ? 'recognizeLinuxUserInstallation requires POSIX uid and forward-slash symlinks' : false,
+}, async (t) => {
   const root = makeTempDir(t, 'linux-watch-user-');
   const home = path.join(root, 'home');
   const xdgConfig = path.join(home, '.config');
@@ -346,9 +348,11 @@ test('non-uninstall stop (e.g. SIGTERM) disposes watch and never removes autosta
     intervalMs: 60_000,
     requiredMisses: 3,
     fs: slowFs,
+    recognizeUser: () => ({ prefix: v1.prefix, current: 'releases/0.1.200-deadbeef', region: 'global' }),
     onUninstall: () => { stopped++; },
   });
   t.after(() => watcher.dispose());
+  assert.equal(watcher.target?.kind, 'user');
 
   fs.rmSync(v1.prefix, { recursive: true, force: true });
   const overlapping = await Promise.all([watcher.tick(), watcher.tick(), watcher.tick()]);
