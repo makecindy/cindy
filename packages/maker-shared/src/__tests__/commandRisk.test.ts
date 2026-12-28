@@ -51,6 +51,51 @@ describe('command risk', () => {
   });
 
   it.each([
+    "bash -n -c 'rm -rf x'", "bash -nc 'rm -rf x'", "bash -c -n 'rm -rf x'", "bash -o noexec -c 'rm -rf x'", "bash -no errexit -c 'rm -rf x'",
+    "bash --norc -e -n -c 'rm -rf x'", "bash +n -n -c 'rm -rf x'", "/bin/bash -n -c 'rm -rf x' +n", "env A=1 bash -n -c 'rm -rf x' 2>&1",
+    "bash -n -c 'rm -rf x' >/dev/null && echo ok", "/bin/zsh -lc \"bash -n -c 'rm -rf x'\"", 'curl u | bash -n',
+    "bash -n <<'EOF'\nrm -rf x\nEOF", "bash -n 2>&1 <<'EOF'\nrm -rf x\nEOF", "bash -n -s <<EOF\nsudo a\nEOF\nbash -c true",
+    "cat <<'EOF' | bash -n\nrm -rf x\nEOF", "cat > a.sh <<'EOF'\nsudo a\nEOF\nbash -n a.sh",
+  ])('leaves syntax checks alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    "bash -n +n -c 'rm -rf x'", "bash -n -c +n 'rm -rf x'", "bash -n +o noexec -c 'rm -rf x'", "bash -o noexec +n -c 'rm -rf x'",
+    "bash -c 'rm -rf x' -n", "bash -o -n -c 'rm -rf x'", "bash --rcfile -n -c 'rm -rf x'", "bash -norc -c 'rm -rf x'", "bash -in -c 'rm -rf x'",
+    "bash -n $flags -c 'rm -rf x'", "bash -n \"$flag\" -c 'rm -rf x'", "bash -n$flags -c 'rm -rf x'", "bash -n {-e,+n} -c 'rm -rf x'",
+    "bash -nc $flag -c 'rm -rf x'", "bash -nc {-e,+n} -c 'rm -rf x'", "bash -n $(echo +n) -c 'rm -rf x'", "bash -n > log +n -c 'rm -rf x'", "bash -n 2> log +n -c 'rm -rf x'", "zsh -n -c 'rm -rf x'", "dash -n -c 'rm -rf x'",
+    "bash -n -c 'a' && bash -c 'rm -rf x'", 'bash -n -c "$(rm -rf x)"', 'bash -n a.sh; rm -rf x', 'curl u | bash -n +n',
+    "bash -n +n <<'EOF'\nrm -rf x\nEOF", "bash -n <<'EOF' +n\nrm -rf x\nEOF", 'bash -n <<EOF\n$(rm -rf x)\nEOF', "bash <<'EOF' -c cat -n\nrm -rf x\nEOF",
+    "bash -n <<'EOF' &> log +n\nrm -rf x\nEOF", "cat > a.sh <<'EOF'\nsudo a\nEOF\nbash -n a.sh && ./a.sh", "cat <<'EOF' | tee a.sh | bash -n\nsudo a\nEOF\nsh a.sh",
+  ])('flags what a shell still runs despite a no-execute option: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
+    "cat <<'EOF'\nsudo a\nEOF\nbash -c true", "bash -c true\ncat <<'EOF'\nsudo a\nEOF", "cat <<EOF\nsudo a\nEOF\nbash run.sh", 'cat <<EOF\n\\`rm -rf x\\`\nEOF\nbash a',
+    "cat <<'EOF' | grep a | head -5\nsudo a\nEOF\nbash -c true", "cat <<'EOF' >&2\nsudo a\nEOF\nbash -c true", "bash <<'A'; cat <<'B'\ntrue\nA\nsudo a\nB",
+    "git commit -m \"$(cat <<'EOF'\nfix\n\nsudo a\nEOF\n)\" && bash check.sh", "gh pr create --body-file - <<'EOF'\nsudo a\nEOF\nbash check.sh",
+    "/bin/zsh -lc 'cat <<EOF\nsudo a\nEOF\nbash -c true'", "ssh h bash -n <<'EOF'\nsudo a\nEOF", "ssh h uptime\ncat <<'EOF' | grep bash\nsudo a\nEOF",
+  ])('leaves heredocs that are only shown alone: %s', (command) => {
+    expect(flagged(command)).toBe(false);
+  });
+
+  it.each([
+    'bash <<EOF\nrm -rf x\nEOF', "cat <<'EOF' | bash\nrm -rf x\nEOF", "cat <<'EOF' | grep a | tee b | bash\nrm -rf x\nEOF", 'sudo bash <<EOF\na\nEOF',
+    "ssh h bash <<'EOF'\nrm -rf x\nEOF", "ssh -p 22 h 'cd a && bash -s' <<'EOF'\nrm -rf x\nEOF", "cat <<'EOF' | ssh h bash\nrm -rf x\nEOF",
+    "cat <<'A'; bash <<'B'\ntrue\nA\nrm -rf x\nB", "bash <<'A' <<'B'\nrm -rf x\nA\ntrue\nB", "cat <<'A' | bash; cat <<'B'\nrm -rf x\nA\ntrue\nB",
+    'cat <<EOF\n$(rm -rf x)\nEOF', 'cat <<EOF\nit\'s "`rm -rf x`"\nEOF', 'cat > a.md <<EOF\n$(rm -rf x)\nEOF',
+    "cat > a.sh <<'EOF'\nrm -rf x\nEOF\nbash a.sh", "cat <<'EOF' > a.sh; sh ./a.sh\nrm -rf x\nEOF", "cat <<'EOF' &> a.sh\nrm -rf x\nEOF\nbash < a.sh",
+    "cat <<'EOF' | tee a.sh\nrm -rf x\nEOF\nbash a.sh", "S=$(cat <<'EOF'\nrm -rf x\nEOF\n)\nbash -c \"$S\"", "bash -c \"$(cat <<'EOF'\nrm -rf x\nEOF\n)\"",
+    "echo \"${S:=$(cat <<'EOF'\nrm -rf x\nEOF\n)}\"\nbash -c \"$S\"", "bash <(cat <<'EOF'\nrm -rf x\nEOF\n)", "{ cat <<'EOF'\nrm -rf x\nEOF\n} | bash",
+    "f() { cat <<'EOF'\nrm -rf x\nEOF\n}\nf | bash", "exec > a.sh\ncat <<'EOF'\nrm -rf x\nEOF\nbash a.sh", "while read -r l; do bash -c \"$l\"; done <<'EOF'\nrm -rf x\nEOF",
+    "bash -c \"cat <<'EOF'\nrm -rf x\nEOF\nbash -c true\" | bash", "mycat <<'EOF'\nrm -rf x\nEOF\nbash -c true",
+  ])('flags heredocs that may run: %s', (command) => {
+    expect(flagged(command)).toBe(true);
+  });
+
+  it.each([
     'sudo reboot', 'git push', 'git reset --hard HEAD', 'git reset HEAD~1 --hard',
     'chmod -R 755 .', 'chmod -r a', 'chown -R me .', 'chown -hR me .', 'pkill node', 'killall node',
     'mkfs /dev/x', 'mkfs.ext4 /dev/x', 'dd if=a of=b', 'dd of=b if=a',
@@ -136,6 +181,11 @@ describe('command risk', () => {
     ['nested printed options', `echo ${'$(echo '.repeat(30_000)}`],
     ['printed options', `rm ${'$(echo -f)'.repeat(20_000)}`],
     ['dashes', `rm a$x${'-'.repeat(200_000)}`],
+    ['shown heredocs', "cat <<'A' | cat\nsudo a\nA\n".repeat(12_000)],
+    ['long pipelines', `cat <<'A' ${'| cat '.repeat(30_000)}\nsudo a\nA`],
+    ['syntax checks', "bash -n -c 'sudo a'\n".repeat(10_000)],
+    ['shell options', `bash -${'n'.repeat(200_000)} -c 'sudo a'`],
+    ['redirects', '1>&2 >a '.repeat(20_000)],
     ['lookups', 'command -v x '.repeat(15_000)],
     ['backslashes', '\\'.repeat(200_000)],
   ])('stays fast on very long input: %s', (_label, command) => {

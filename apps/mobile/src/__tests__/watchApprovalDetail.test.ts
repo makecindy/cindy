@@ -44,7 +44,7 @@ it.each([
   }
 });
 
-it.each(['git status', 'rm -f dist.zip', 'echo "rm -rf"', 'command -v sudo', "/bin/zsh -lc 'git status'"])(
+it.each(['git status', 'rm -f dist.zip', 'echo "rm -rf"', 'command -v sudo', "bash -n -c 'rm -rf dist'", "cat <<'EOF'\nsudo a\nEOF\nbash -c true", "/bin/zsh -lc 'git status'"])(
   'does not mark an ordinary command as high-risk: %s', (command) => {
     expect(project('Bash', { command, cwd: '/repo' }).riskSummary).toBeUndefined();
     expect(project('terminal', { command }).riskSummary).toBeUndefined();
