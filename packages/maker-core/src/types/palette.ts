@@ -47,6 +47,7 @@ export interface AgentSkillCommand {
 export type UnifiedCommand = DesktopCommandMeta | AgentBuiltinCommand | AgentSkillCommand;
 
 export interface ListAgentSkillsOptions {
+  disabledSkillPaths?: readonly string[];
   workingDir?: string;
   remoteHostId?: string;
   forceReload?: boolean;

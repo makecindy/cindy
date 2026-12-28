@@ -5163,6 +5163,10 @@ const serverDeps = {
     return { success: true, commands: mergePiPackageCommands(kind, builtins, extra), runtimeStatus: manifest?.status ?? 'pending' };
   },
   agentSkills: createHostAgentSkillList({
+    listManagedSkills: () => {
+      if (!pluginGateway) throw new Error('Plugin service unavailable');
+      return pluginGateway.managedSkills();
+    },
     maker: () => agentGraph?.maker ?? null,
     hasAgent: kind => Boolean(agentGraph?.hasEngine(kind)),
     readStoredWorkDir: async (sessionId) => {

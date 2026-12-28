@@ -1,3 +1,4 @@
+import { ProjectCapabilities } from './ProjectCapabilities';
 import { FileInput, FolderMinus, Pin, PinOff } from 'lucide-react';
 import { extractIpcError } from '@/utils/ipcError';
 import {
@@ -111,9 +112,11 @@ export function ProjectSettingsDialog({
   navigate,
   onCreated,
   onImportStarted,
+  capabilityDirectory,
   projectGrantScope: initialProjectGrantScope,
 }: {
   project: ProjectNode;
+  capabilityDirectory?: string;
   projectGrantScope?: string;
   isPinned?: boolean;
   onTogglePin?: (project: ProjectNode, currentlyPinned: boolean) => void;
@@ -852,6 +855,9 @@ export function ProjectSettingsDialog({
                       }
                     />)}
                   </div>
+                  {!create && project.scope === 'local' && directory && !project.remoteHostId && !project.deviceLinkDeviceId && !key.startsWith('remote:') && (
+                    <ProjectCapabilities directory={capabilityDirectory || directory} />
+                  )}
                   {canEditMute && (
                     <div className="flex items-start justify-between gap-4 border-t border-[var(--border-default)] pt-5">
                       <div className="min-w-0 flex-1 space-y-1">

@@ -200,6 +200,8 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   };
   const selection = { absolutePath };
   const afterHold = fileTree(root);
+  assert.equal((await invoke('project-skills', [{ directory: project, view: 'settings' }])).status, 403);
+  assert.equal((await invoke('project-skills:set', [{ contextId: 'forged', id: 'fixture', disabled: true }])).status, 403);
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
   const scan = { projects: [{ projectRoot: project, hash: 'fixture' }, { projectRoot: root, hash: 'forged' }] };
   const listing = await call('scan', scan);

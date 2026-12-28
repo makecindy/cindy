@@ -1092,6 +1092,7 @@ import {
 import { startAccountIntegrationsAfterOwnerDbReady } from './accountIntegrationStartup';
 import { startVideoSettlementRecovery, stopVideoSettlementRecovery, reopenVideoSettlementForSession, gatewayVideoSettlementObserver } from './usage/gatewayVideoSettlementService.js';
 import { bindVideoSettlementObserver } from './usage/gatewayVideoSettlementObservation.js';
+import { rememberCapabilityPick } from './skillhub/projectCapabilitiesCore.js';
 import { registerSkillhubIpc } from './skillhub/registerIpc';
 import { listAllowedSkillhubProjectRoots } from './skillhub/allowedProjectRoots';
 import { createDesktopSkillhubMarketService } from './skillhub/marketService.desktop';
@@ -2559,6 +2560,13 @@ function installHostClientMode(): boolean {
           }) };
         });
       }
+      if (entry.channel === 'skillhub:project-skills' || entry.channel === 'ghosts:project-workdir-prefs') {
+        const pick = memberProjectPicks.get(document.signal);
+        const requested = (args[0] as { directory?: unknown } | undefined)?.directory;
+        const pickedProject = pick && requested === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
+          ? pick.root : undefined;
+        return ipcProxy.invoke(entry, args, { ...document, pickedProject });
+      }
       if (entry.channel === 'maker:review:start') {
         const peer = platformClient?.id;
         if (!peer) throw new Error('[PRECONDITION_FAILED] Review window unavailable');
@@ -2848,7 +2856,7 @@ function installHostClientMode(): boolean {
       }
       const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
         || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
-        || entry.channel === 'skillhub:install';
+        || entry.channel === 'skillhub:install' || entry.channel === 'skillhub:project-skills:set';
       if (!skillChannel) return ipcProxy.invoke(entry, args, document);
       const owner = projectWindowOwnerStamp();
       const notifySkillChange = () => forwardSkillhubRefresh(SKILLHUB_LOCAL_STATE_CHANGED, owner);
@@ -9137,8 +9145,9 @@ const registerIpcHandlers = () => {
   ipcMain.handle(
     'show-open-directory-dialog',
     async (event): Promise<{ canceled: boolean; path?: string }> => {
-      const origin = hostClientMode && event.senderFrame === event.sender.mainFrame && isTrustedAppRendererEvent(event)
-        ? capturePickerDocument?.(event.sender) : undefined;
+      const frame = event.senderFrame === event.sender.mainFrame && isTrustedAppRendererEvent(event) ? event.senderFrame : null;
+      const scope = activeOwnerScopeKey();
+      const origin = hostClientMode && frame ? capturePickerDocument?.(event.sender) : undefined;
       const owner = origin && projectWindowOwnerStamp();
       const targetWin = origin ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
       if (!targetWin) return { canceled: true };
@@ -9147,6 +9156,10 @@ const registerIpcHandlers = () => {
       });
       if (result.canceled || result.filePaths.length === 0) {
         return { canceled: true };
+      }
+      if (!hostClientMode && frame) {
+        const root = await captureProjectRoot(result.filePaths[0]!).catch(() => null);
+        if (root && !event.sender.isDestroyed() && event.sender.mainFrame === frame) rememberCapabilityPick(frame, scope, root);
       }
       if (origin && owner?.dataOwnerId) {
         const root = await captureProjectRoot(result.filePaths[0]!).catch(() => null);

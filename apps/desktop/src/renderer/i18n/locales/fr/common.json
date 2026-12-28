@@ -30565,6 +30565,26 @@
       "expiringTotalTokens": "{{percent}}% du total · ~{{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "Skills et plugins",
+    "skills": "Skills",
+    "plugins": "Plugins",
+    "exclusive": "Propres au projet",
+    "builtin": "Intégrée",
+    "on": "Actif",
+    "off": "Désactivé ici",
+    "follow": "Paramètres globaux",
+    "globalOff": "Activer globalement au préalable",
+    "loading": "Chargement…",
+    "unavailable": "Indisponible",
+    "selectMain": "Vérifiez les droits et sélectionnez d’abord le projet principal.",
+    "retry": "Réessayer",
+    "saveFailed": "Échec de l’enregistrement. Actualisez la liste et vérifiez les droits.",
+    "search": "Rechercher des skills et plugins",
+    "manage": "Gérer les skills et plugins du projet",
+    "hint": "Enregistrement immédiat. Les modifications des skills concernent les nouvelles tâches.",
+    "summary": "Désactivés {{skills}} skills · {{plugins}} plugins · {{exclusive}} propres au projet"
+  },
   "projectSettings": {
     "confirmImportTitle": "Télécharger ce dépôt sur cet ordinateur ?",
     "credentialNotice": "Pour un dépôt privé, Cindy peut utiliser le compte connecté sur cet ordinateur.",

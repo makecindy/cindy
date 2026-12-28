@@ -29959,6 +29959,26 @@
       "expiringTotalTokens": "占总量 {{percent}}% · 约 {{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "技能与插件",
+    "skills": "技能",
+    "plugins": "插件",
+    "exclusive": "项目独有",
+    "builtin": "内置",
+    "on": "已启用",
+    "off": "本项目停用",
+    "follow": "跟随全局",
+    "globalOff": "需先在全局启用",
+    "loading": "加载中…",
+    "unavailable": "暂不可用",
+    "selectMain": "请检查目录权限，先选择主项目再重试。",
+    "retry": "重试",
+    "saveFailed": "保存失败，请刷新列表并检查项目访问权限。",
+    "search": "搜索技能与插件",
+    "manage": "管理项目技能与插件",
+    "hint": "开关立即保存，技能变更对新任务生效。",
+    "summary": "停用技能 {{skills}}、插件 {{plugins}} · 独有技能 {{exclusive}}"
+  },
   "projectSettings": {
     "confirmImportTitle": "将这个仓库下载到本机？",
     "credentialNotice": "如果是私有仓库，Cindy 可能会使用本机已登录的账号。",

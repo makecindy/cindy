@@ -29961,6 +29961,26 @@
       "expiringTotalTokens": "佔總額 {{percent}}% · 約 {{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "技藝與法器",
+    "skills": "技藝",
+    "plugins": "法器",
+    "exclusive": "案專屬",
+    "builtin": "內建",
+    "on": "已啟用",
+    "off": "此案停用",
+    "follow": "跟隨全域",
+    "globalOff": "請先在全域啟用",
+    "loading": "載入中…",
+    "unavailable": "暫時無法使用",
+    "selectMain": "請檢查目錄權限，先選擇主案再重試。",
+    "retry": "重試",
+    "saveFailed": "儲存失敗，請重新整理清單並檢查案權限。",
+    "search": "搜尋技藝與法器",
+    "manage": "管理案技藝與法器",
+    "hint": "開關立即儲存，技藝變更套用至新差事。",
+    "summary": "停用 {{skills}} 個技藝、{{plugins}} 個法器 · 專屬 {{exclusive}} 個技藝"
+  },
   "projectSettings": {
     "confirmImportTitle": "欲下載此庫至本機乎？",
     "credentialNotice": "若為私庫，Cindy 或用本機已登入之帳號。",

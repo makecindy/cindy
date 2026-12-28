@@ -30171,6 +30171,26 @@
       "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "Skills und Plugins",
+    "skills": "Skills",
+    "plugins": "Plugins",
+    "exclusive": "Nur im Projekt",
+    "builtin": "Integriert",
+    "on": "Aktiv",
+    "off": "Hier deaktiviert",
+    "follow": "Globale Vorgaben",
+    "globalOff": "Zuerst global aktivieren",
+    "loading": "Laden…",
+    "unavailable": "Nicht verfügbar",
+    "selectMain": "Zugriff prüfen und zuerst das Hauptprojekt auswählen.",
+    "retry": "Erneut versuchen",
+    "saveFailed": "Speichern fehlgeschlagen. Liste aktualisieren und Zugriff prüfen.",
+    "search": "Skills und Plugins suchen",
+    "manage": "Projekt-Skills und Plugins verwalten",
+    "hint": "Änderungen werden sofort gespeichert. Geänderte Skills gelten für neue Aufgaben.",
+    "summary": "Deaktiviert {{skills}} Skills · {{plugins}} Plugins · {{exclusive}} projektspezifisch"
+  },
   "projectSettings": {
     "confirmImportTitle": "Dieses Repository auf diesen Computer herunterladen?",
     "credentialNotice": "Für private Repositorys kann Cindy das auf diesem Computer angemeldete Konto verwenden.",

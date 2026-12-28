@@ -150,7 +150,7 @@ export interface AcpAgentDeps extends AgentDeps {
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
   contextWatermarkStore?: AcpContextWatermarkStore;
-  listSessionSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
+  listSessionSkills?: (ctx: { workingDir?: string; disabledSkillPaths?: readonly string[] }) => Promise<readonly PluginEngineBriefingSkill[]>;
 }
 
 const NO_INIT = buildAcpCapabilities(
@@ -246,7 +246,7 @@ export class AcpAgent extends BaseAgent {
 
   override async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     if (opts.remoteHostId || !this.acpDeps.listSessionSkills) return { skills: [] };
-    return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir }));
+    return formatPluginEngineAgentSkills(await this.acpDeps.listSessionSkills({ workingDir: opts.workingDir, disabledSkillPaths: opts.disabledSkillPaths }));
   }
 
   async startSession(opts: StartSessionOptions): Promise<AgentSessionHandle> {
@@ -454,7 +454,9 @@ export class AcpAgent extends BaseAgent {
     };
     const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
     const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
-    const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger);
+    const disabledSkillPaths = skillsAllowed && !hosted && this.deps.getDisabledSkillPaths
+      ? Object.freeze([...await this.launchDisabledSkills(opts)]) : undefined;
+    const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger, disabledSkillPaths);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
       if (!capabilitiesAllowed) return null;
       return {
@@ -737,7 +739,7 @@ export class AcpAgent extends BaseAgent {
         this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
         session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
       }
-      return session;
+      return Object.assign(session, { disabledSkillPaths });
     } catch (error) {
       disposeBridge();
       const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
@@ -763,13 +765,14 @@ export class AcpAgent extends BaseAgent {
     workingDir: string,
     hosted: StartSessionOptions['deviceHosted'],
     logger: AgentDeps['logger'],
+    disabledSkillPaths?: readonly string[],
   ): Promise<readonly PluginEngineBriefingSkill[]> {
     try {
       return hosted
         ? await listHostedPluginEngineSkills(workingDir, {
             managedSkillDirs: hosted.controllerManagedSkills?.hostedManagedSkillDirs,
           })
-        : await this.acpDeps.listSessionSkills?.({ workingDir }) ?? [];
+        : await this.acpDeps.listSessionSkills?.({ workingDir, disabledSkillPaths }) ?? [];
     } catch (error) {
       logger.warn('acp: Skill list unavailable; starting without it', { message: error instanceof Error ? error.message : String(error) });
       return [];

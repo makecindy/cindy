@@ -1053,6 +1053,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         ...((entry.channel === 'maker:worker:project-context'
           || entry.channel === 'maker:worker:create'
           || entry.channel === 'maker:session:enable-orca'
+          || entry.channel === 'skillhub:project-skills' || entry.channel === 'ghosts:project-workdir-prefs'
           || entry.channel === 'create-project-from-task:create') && caller?.pickedProject
           ? { pickedProject: caller.pickedProject } : {}),
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },

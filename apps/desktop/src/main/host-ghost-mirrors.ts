@@ -4,7 +4,7 @@ import { isHostGhostMirrorPush, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp
 import type { HomePluginRecommendationsSnapshot } from '../shared/homePluginRecommendations.js';
 import type { RestorableBuiltinGhost } from './cindy-brain/builtinGhostProvisioner.js';
 import type { GhostUnreadEntry } from './cindy-brain/ghostUnreadStore.js';
-import { normalizeWorkdirKey } from './cindy-brain/ghostWorkdirPrefs.js';
+import { effectiveGhostIds, normalizeWorkdirKey } from './cindy-brain/ghostWorkdirPrefs.js';
 import type { PluginTaskConfig } from './cindy-brain/pluginTaskPrefsStore.js';
 import { claimProxiedEventChannels, type HostClient } from './host-delegation.js';
 
@@ -49,7 +49,7 @@ export const HOST_GHOST_MIRROR_REQUIREMENTS = {
   'ghosts:recent-usage': { hostReads: [], hostWriters: ['ghosts:mark-used'] },
   'ghosts:unread': { hostReads: [], hostWriters: [...GHOST_ROSTER_WRITERS, 'ghosts:clear-unread'] },
   'ghosts:builtin-status': { hostReads: [], hostWriters: GHOST_ROSTER_WRITERS },
-  'ghosts:workdir-prefs': { hostReads: [], hostWriters: ['ghosts:workdir-prefs:set'] },
+  'ghosts:workdir-prefs': { hostReads: [], hostWriters: ['ghosts:workdir-prefs:set', 'ghosts:project-workdir-prefs:set'] },
   'ghosts:errand-prefs': { hostReads: [], hostWriters: ['ghosts:errand-prefs:set'] },
 } as const satisfies Record<HostGhostMirrorChannel, HostGhostMirrorRequirement>;
 
@@ -300,7 +300,7 @@ export function registerHostGhostMirrors(input: {
     'ghosts:workdir-prefs': (event, workdir) => {
       const workdirKey = typeof workdir === 'string' ? normalizeWorkdirKey(workdir) : '';
       event.returnValue = {
-        disabled: cacheIsCurrent() && workdirKey ? [...(disabledByWorkdir[workdirKey] ?? [])] : [],
+        disabled: cacheIsCurrent() && workdirKey ? effectiveGhostIds(disabledByWorkdir, workdirKey) : [],
         workdirKey,
       };
     },

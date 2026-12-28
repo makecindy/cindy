@@ -29956,6 +29956,26 @@
       "expiringTotalTokens": "佔總量 {{percent}}% · 約 {{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "技能與插件",
+    "skills": "技能",
+    "plugins": "插件",
+    "exclusive": "專案專屬",
+    "builtin": "內建",
+    "on": "已啟用",
+    "off": "此專案停用",
+    "follow": "跟隨全域",
+    "globalOff": "請先在全域啟用",
+    "loading": "載入中…",
+    "unavailable": "暫時無法使用",
+    "selectMain": "請檢查目錄權限，先選擇主專案再重試。",
+    "retry": "重試",
+    "saveFailed": "儲存失敗，請重新整理清單並檢查專案權限。",
+    "search": "搜尋技能與插件",
+    "manage": "管理專案技能與插件",
+    "hint": "開關立即儲存，技能變更套用至新任務。",
+    "summary": "停用 {{skills}} 個技能、{{plugins}} 個插件 · 專屬 {{exclusive}} 個技能"
+  },
   "projectSettings": {
     "confirmImportTitle": "將這個儲存庫下載到本機？",
     "credentialNotice": "如果是私人儲存庫，Cindy 可能會使用本機已登入的帳號。",

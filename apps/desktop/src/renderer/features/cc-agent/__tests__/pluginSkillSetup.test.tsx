@@ -191,25 +191,58 @@ describe('usePluginSkillSetup', () => {
     expect(getPendingPluginSuggestion()).toBeNull();
   });
 
-  it('turns a disabled plugin on right here, also in this project', async () => {
+  it('opens the plugin page without changing either switch or the draft when globally disabled', async () => {
     installed.ghosts = [github(false)];
     disabledInWorkdir = ['cindy-github'];
-    const setWorkdirDisabled = vi.fn(async () => {
+    const setProjectPrefs = vi.fn();
+    const setWorkdirDisabled = vi.fn();
+    Object.assign(window.electronAPI.ghosts, {
+      projectPrefs: async () => ({ contextId: 'project', disabled: disabledInWorkdir }),
+      setProjectPrefs, setWorkdirDisabled,
+    });
+    saveDraft('s1', { text: plainTextToTiptapDoc('keep this draft'), attachments: [] });
+    renderAt('/cc-agent/s1');
+    await waitFor(() => expect(latest.setup?.entries[0].meta).toBe('commandPalette.pluginSkillSetup.enable'));
+    expect(latest.setup?.entries[0].replacesInstalled).toBe(true);
+    act(() => latest.setup!.onSelect('pr'));
+    await waitFor(() => expect(latest.path).toMatch(/^\/plugins\?ghost=cindy-github&recommendation=/));
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setProjectPrefs).not.toHaveBeenCalled();
+    expect(setWorkdirDisabled).not.toHaveBeenCalled();
+    expect(text(getDraft('s1')?.text)).toBe('keep this draft');
+    expect(disabledInWorkdir).toEqual(['cindy-github']);
+  });
+
+  it('restores only the selected project before inserting the command when enabled globally', async () => {
+    installed.ghosts = [github(true)];
+    disabledInWorkdir = ['cindy-github'];
+    const projectPrefs = vi.fn(async () => ({ contextId: 'project', disabled: disabledInWorkdir }));
+    let complete!: () => void;
+    const saved = new Promise<void>(resolve => { complete = resolve; });
+    const setProjectPrefs = vi.fn(async () => {
+      await saved;
       disabledInWorkdir = [];
       return { disabled: [] };
     });
-    Object.assign(window.electronAPI.ghosts, { setWorkdirDisabled });
-    setEnabled.mockImplementation(async () => {
-      installed.ghosts = [github(true)];
-      return { ok: true };
+    const setWorkdirDisabled = vi.fn();
+    Object.assign(window.electronAPI.ghosts, {
+      projectPrefs, setProjectPrefs, setWorkdirDisabled,
+      workdirPrefsSync: () => ({ disabled: [] }),
     });
     renderAt('/cc-agent/s1');
     await waitFor(() => expect(latest.setup?.entries[0].meta).toBe('commandPalette.pluginSkillSetup.enable'));
     expect(latest.setup?.entries[0].replacesInstalled).toBe(true);
     act(() => latest.setup!.onSelect('pr'));
+    await waitFor(() => expect(setProjectPrefs).toHaveBeenCalledExactlyOnceWith({
+      contextId: 'project', id: 'cindy-github', disabled: false,
+    }));
+    expect(projectPrefs).toHaveBeenCalledWith({ directory: '/repo', view: expect.any(String) });
+    expect(getDraft('s1')?.text).toBeUndefined();
+    await act(async () => complete());
     await waitFor(() => expect(text(getDraft('s1')?.text)).toBe('/pr '));
-    expect(setEnabled).toHaveBeenCalledExactlyOnceWith('cindy-github', true, 'approved:r');
-    expect(setWorkdirDisabled).toHaveBeenCalledExactlyOnceWith('/repo', 'cindy-github', false);
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(setWorkdirDisabled).not.toHaveBeenCalled();
+    expect(disabledInWorkdir).toEqual([]);
     expect(latest.path).toBe('/cc-agent/s1');
   });
 

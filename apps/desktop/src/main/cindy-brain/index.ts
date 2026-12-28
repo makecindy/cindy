@@ -1,3 +1,4 @@
+import { capabilityPick, createProjectPluginContexts } from '../skillhub/projectCapabilitiesCore.js';
 import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1102,7 +1103,7 @@ import {
   listDisabledGhostIdsForWorkdir,
   normalizeWorkdirKey,
   relocateGhostWorkdirPrefs,
-  setGhostDisabledForWorkdir,
+  updateGhostWorkdirPolicy,
 } from './ghostWorkdirPrefs.js';
 import {
   forgetGhostRecentUsage,
@@ -11360,6 +11361,31 @@ export function registerGhostIpc(
   });
   });
 
+  const projectContexts = createProjectPluginContexts();
+  function projectCaller(event: Electron.IpcMainInvokeEvent) {
+    const frame = event.senderFrame;
+    const scope = activeOwnerScopeKey();
+    if (!frame) throwIpcError('PERMISSION_DENIED', 'Missing document');
+    return { picked: capabilityPick(frame), document: JSON.stringify([event.sender.id, frame.processId, frame.routingId]), owner: getActiveDataOwnerPushStamp().dataOwnerId,
+      check() {
+        if (event.sender.isDestroyed() || event.sender.mainFrame !== frame || scope !== activeOwnerScopeKey()
+          || isAppSessionBoundaryPending()) throwIpcError('OWNER_CHANGED', 'Account changed');
+      } };
+  }
+  ipcMain.handle('ghosts:project-workdir-prefs', async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const { contextId, target } = await projectContexts.select(projectCaller(event), input);
+    target.check();
+    return { contextId, disabled: listDisabledGhostIdsForWorkdir(target) };
+  });
+  ipcMain.handle('ghosts:project-workdir-prefs:set', async (event, input) => {
+    assertTrustedAppRendererEvent(event);
+    const target = await projectContexts.resolve(projectCaller(event), input);
+    target.check();
+    const ghost = findGhostForInstanceId(input.id);
+    if (!ghost?.enabled || ghost.retirement) throwIpcError('PRECONDITION_FAILED', 'Plugin unavailable');
+    return { disabled: setGhostWorkdirDisabledAndNotify(target, installedGhostStoragePart(ghost), input.disabled) };
+  });
   ipcMain.on('ghosts:workdir-prefs', (event, workdir: unknown) => {
     event.returnValue = {
       disabled: typeof workdir === 'string' ? listDisabledGhostIdsForWorkdir(workdir) : [],
@@ -12427,17 +12453,15 @@ export function resolveGhostWebviewAttach(
   };
 }
 
-function setGhostWorkdirDisabledAndNotify(workdir: string, storedId: string, disabled: boolean): string[] {
-  const wasDisabled = isGhostDisabledForWorkdir(storedId, workdir);
-  const next = setGhostDisabledForWorkdir(workdir, storedId, disabled);
-  if (wasDisabled !== disabled) {
+function setGhostWorkdirDisabledAndNotify(workdir: import('./ghostWorkdirPrefs.js').GhostWorkdir, storedId: string, disabled: boolean): string[] {
+  const next = updateGhostWorkdirPolicy(workdir, storedId, disabled);
+  if (next.changes.length) {
+    invalidateAgentSkillListCache();
     getGhostSetupChangeBus().emit(storedId, { source: 'workdir_policy' });
-    broadcastGhostWindowPush('ghosts:workdir-prefs-changed', {
-      workdirKey: normalizeWorkdirKey(workdir), disabled: next,
-    });
+    for (const change of next.changes) broadcastGhostWindowPush('ghosts:workdir-prefs-changed', change);
     notifyMobilePluginsChanged();
   }
-  return next;
+  return next.disabled;
 }
 
 function broadcastGhostProvisioning(active: boolean): void {

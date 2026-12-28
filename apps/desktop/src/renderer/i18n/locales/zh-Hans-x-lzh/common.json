@@ -29961,6 +29961,26 @@
       "expiringTotalTokens": "占总额 {{percent}}% · 约 {{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "技艺与法器",
+    "skills": "技艺",
+    "plugins": "法器",
+    "exclusive": "案独有",
+    "builtin": "内置",
+    "on": "已启用",
+    "off": "本案停用",
+    "follow": "跟随全局",
+    "globalOff": "需先在全局启用",
+    "loading": "加载中…",
+    "unavailable": "暂不可用",
+    "selectMain": "请检查目录权限，先选择主案再重试。",
+    "retry": "重试",
+    "saveFailed": "保存失败，请刷新列表并检查案访问权限。",
+    "search": "搜索技艺与法器",
+    "manage": "管理案技艺与法器",
+    "hint": "开关立即保存，技艺变更对新差事生效。",
+    "summary": "停用 {{skills}} 个技艺、{{plugins}} 个法器 · 独有 {{exclusive}} 个技艺"
+  },
   "projectSettings": {
     "confirmImportTitle": "欲下载此库至本机乎？",
     "credentialNotice": "若为私库，Cindy 或用本机已登入之账号。",

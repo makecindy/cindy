@@ -4488,10 +4488,13 @@ export function ChatInput({
 
   useEffect(() => {
     if (deviceLinkDeviceId) return;
-    return window.electronAPI.skillhub?.onLocalStateChanged?.(() => {
+    const reload = () => {
       invalidateSlashCommandCache({ deviceId: null });
       void reloadSlashCommands({ forceReload: true });
-    });
+    };
+    const offSkills = window.electronAPI.skillhub?.onLocalStateChanged?.(reload);
+    const offPlugins = window.electronAPI.ghosts?.onWorkdirPrefsChanged?.(reload);
+    return () => { offSkills?.(); offPlugins?.(); };
   }, [deviceLinkDeviceId, reloadSlashCommands]);
 
   useEffect(() => {

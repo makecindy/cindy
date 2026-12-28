@@ -30,6 +30,7 @@ import { runHostRequest } from './agent/profile-hold.ts';
 
 function matchesPickedProjectPath(channel, args, pickedPath) {
   if (typeof pickedPath !== 'string' || !pickedPath) return false;
+  if (channel === 'skillhub:project-skills' || channel === 'ghosts:project-workdir-prefs') return pickedPath === args[0]?.directory;
   if (channel === 'maker:worker:project-context') return pickedPath === args[1];
   if (channel === 'maker:worker:create') {
     const opts = args[0] && typeof args[0] === 'object' ? args[0] : null;

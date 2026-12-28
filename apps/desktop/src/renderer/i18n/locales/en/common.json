@@ -30169,6 +30169,26 @@
       "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "Skills and plugins",
+    "skills": "Skills",
+    "plugins": "Plugins",
+    "exclusive": "Project only",
+    "builtin": "Built-in",
+    "on": "Enabled",
+    "off": "Disabled here",
+    "follow": "Global defaults",
+    "globalOff": "Enable globally first",
+    "loading": "Loading…",
+    "unavailable": "Unavailable",
+    "selectMain": "Check access and select the main project first.",
+    "retry": "Retry",
+    "saveFailed": "Could not save. Refresh the list and check project access.",
+    "search": "Search skills and plugins",
+    "manage": "Manage project skills and plugins",
+    "hint": "Changes save immediately. New sessions use the updated skills.",
+    "summary": "Disabled {{skills}} skills · {{plugins}} plugins · {{exclusive}} project only"
+  },
   "projectSettings": {
     "confirmImportTitle": "Download this repository to this computer?",
     "credentialNotice": "For a private repository, Cindy may use the account signed in on this computer.",

@@ -1704,6 +1704,9 @@ interface ElectronAPI {
     revealBackgroundTask: (id: string, taskId: string) => Promise<{ ok: true }>;
     /** 目录级禁用清单(插件页项目范围视图;sendSync 切换同帧渲染)。 */
     workdirPrefsSync: (workdir: string) => { disabled: string[]; workdirKey?: string };
+    projectPrefs: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSelection) =>
+      Promise<{ contextId: string; disabled: string[] }>;
+    setProjectPrefs: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSkillUpdate) => Promise<{ disabled: string[] }>;
     workdirPrefs: (workdir: string) => Promise<{ disabled: string[]; workdirKey?: string }>;
     onWorkdirPrefsChanged: (callback: (payload: { workdirKey: string; disabled: string[] }, ownerStamp?: unknown) => void) => () => void;
     /** Client mode: re-read `errandPrefsSync` once the mirror slice is authoritative. */
@@ -4199,6 +4202,9 @@ interface ElectronAPI {
       skillId?: string;
       enabled: boolean;
     }) => Promise<{ cindyEnabled: boolean }>;
+    projectSkills: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSelection) =>
+      Promise<import('../main/skillhub/projectCapabilitiesCore').ProjectSkillList>;
+    setProjectSkill: (input: import('../main/skillhub/projectCapabilitiesCore').ProjectSkillUpdate) => Promise<{ disabled: boolean }>;
     onLocalStateChanged: (callback: () => void) => () => void;
     scan: (params: { projects?: SkillhubProjectInput[] }) => Promise<{
       success: boolean;

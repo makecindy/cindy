@@ -288,6 +288,18 @@ export const GHOSTS_IPC: readonly HostIpcEntry[] = [
     result: { type: 'array', items: GHOST_PICKER_MODEL_SCHEMA },
   },
   {
+    channel: 'ghosts:project-workdir-prefs', nativeOnly: true, documentScope: 'lifetime', contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer',
+    params: [{ type: 'object', properties: { directory: { type: 'string', nonBlank: true, maxLength: 32768 },
+      view: { type: 'string', nonBlank: true, maxLength: 128 } } }],
+    result: { type: 'object', properties: { contextId: { type: 'string' }, disabled: { type: 'array', items: { type: 'string' } } } },
+  },
+  {
+    channel: 'ghosts:project-workdir-prefs:set', nativeOnly: true, documentScope: 'lifetime', contractVersion: 1, audience: ['local'], access: 'write', sender: 'trusted-app-renderer',
+    params: [{ type: 'object', properties: { contextId: { type: 'string', nonBlank: true, maxLength: 64 },
+      id: { type: 'string', nonBlank: true, maxLength: 256 }, disabled: { type: 'boolean' } } }],
+    result: { type: 'object', properties: { disabled: { type: 'array', items: { type: 'string' } } } },
+  },
+  {
     channel: 'ghosts:readme',
     contractVersion: 1,
     audience: ['local'],

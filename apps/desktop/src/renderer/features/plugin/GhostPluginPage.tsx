@@ -519,7 +519,11 @@ function LocalPluginCatalogSource({
       if (early.skillName && early.workingDir) {
         try {
           const dir = early.workingDir;
-          if (window.electronAPI.ghosts.workdirPrefsSync(dir).disabled.includes(ghostId)) {
+          const api = window.electronAPI.ghosts;
+          if (api.projectPrefs) {
+            const state = await api.projectPrefs({ directory: dir, view: crypto.randomUUID() });
+            if (state.disabled.includes(ghostId)) await api.setProjectPrefs({ contextId: state.contextId, id: ghostId, disabled: false });
+          } else if (api.workdirPrefsSync(dir).disabled.includes(ghostId)) {
             await window.electronAPI.ghosts.setWorkdirDisabled(dir, ghostId, false);
           }
         } catch {
@@ -769,10 +773,15 @@ function LocalPluginCatalogSource({
   const recentWorkdirs = usePluginRecentWorkdirs();
   const [scopeDir, setScopeDir] = useState<string | null>(null);
   const scopeDirRef = useRef<string | null>(scopeDir);
+  const projectRequest = useRef(0);
+  const [projectView] = useState(() => crypto.randomUUID());
+  const [projectReady, setProjectReady] = useState(false);
   const scopeKeyRef = useRef<string | undefined>(undefined);
   scopeDirRef.current = scopeDir;
   const [projectDisabled, setProjectDisabled] = useState<Set<string>>(() => new Set());
   const handlePickScope = useCallback((dir: string | null) => {
+    const request = ++projectRequest.current;
+    setProjectReady(false);
     setScopeDir(dir);
     scopeDirRef.current = dir;
     scopeKeyRef.current = undefined;
@@ -780,14 +789,25 @@ function LocalPluginCatalogSource({
       setProjectDisabled(new Set());
       return;
     }
+    if (window.electronAPI.ghosts.projectPrefs) {
+      void window.electronAPI.ghosts.projectPrefs({ directory: dir, view: projectView }).then(state => {
+        if (request !== projectRequest.current || scopeDirRef.current !== dir) return;
+        setProjectDisabled(new Set(state.disabled));
+        setProjectReady(true);
+      }).catch(() => {
+        if (request === projectRequest.current) toast.error(t('projectCapabilities.selectMain'));
+      });
+      return;
+    }
     try {
       const policy = window.electronAPI.ghosts.workdirPrefsSync(dir);
+      setProjectReady(true);
       scopeKeyRef.current = policy.workdirKey;
       setProjectDisabled(new Set(policy.disabled));
     } catch {
       setProjectDisabled(new Set());
     }
-  }, []);
+  }, [projectView, t]);
   useEffect(() => {
     if (!recommendation) return;
     const target = recommendation.suggestion.pluginId
@@ -797,8 +817,8 @@ function LocalPluginCatalogSource({
   }, [recommendation?.nonce, handlePickScope]);
   const effectiveEnabled = useCallback(
     (id: string, globallyEnabled: boolean) =>
-      scopeDir === null ? globallyEnabled : globallyEnabled && !projectDisabled.has(id),
-    [projectDisabled, scopeDir],
+      scopeDir === null ? globallyEnabled : projectReady && globallyEnabled && !projectDisabled.has(id),
+    [projectDisabled, scopeDir, projectReady],
   );
   useEffect(() => window.electronAPI.ghosts.onWorkdirPrefsChanged?.((policy, ownerStamp) => {
     if (!scopeDirRef.current || !isDataOwnerPushCurrent(ownerStamp)) return;
@@ -809,16 +829,9 @@ function LocalPluginCatalogSource({
     () =>
       window.electronAPI.ghosts.onChanged(() => {
         const dir = scopeDirRef.current;
-        if (dir) {
-          try {
-            const policy = window.electronAPI.ghosts.workdirPrefsSync(dir);
-            scopeKeyRef.current = policy.workdirKey;
-            setProjectDisabled(new Set(policy.disabled));
-          } catch {
-          }
-        }
+        if (dir) handlePickScope(dir);
       }),
-    [],
+    [handlePickScope],
   );
   useEffect(() => {
     legacyRecoveryStatusRequestRef.current += 1;
@@ -1147,7 +1160,11 @@ function LocalPluginCatalogSource({
       try {
         const dir = scopeDirRef.current;
         if (dir) {
-          const result = await window.electronAPI.ghosts.setWorkdirDisabled(dir, id, !enabled);
+          const api = window.electronAPI.ghosts;
+          const state = await api.projectPrefs?.({ directory: dir, view: projectView });
+          if (scopeDirRef.current !== dir) return;
+          const result = state ? await api.setProjectPrefs({ contextId: state.contextId, id, disabled: !enabled })
+            : await api.setWorkdirDisabled(dir, id, !enabled);
           if (scopeDirRef.current === dir) setProjectDisabled(new Set(result.disabled));
           toast.success(
             t(
@@ -1165,7 +1182,7 @@ function LocalPluginCatalogSource({
         toast.error(t(ghostInstallErrorKey(extractIpcError(error)?.code)));
       }
     },
-    [continueRecommendation, t],
+    [continueRecommendation, projectView, t],
   );
 
   const installMarketPackage = useCallback(

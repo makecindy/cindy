@@ -31,6 +31,46 @@ describe('relocateGhostWorkdirPrefs', () => {
     fs.rmSync(scope.dir, { recursive: true, force: true });
   });
 
+  it('rejects direct and named calls in a disabled worktree without changing unrelated availability', async () => {
+    const { createGhostVisibility } = await import('../ghostVisibility');
+    const visibility = createGhostVisibility(key => key);
+    const ghost: import('../../../shared/ghost').InstalledGhost = {
+      manifest: { id: 'helper', name: 'Helper', kind: 'chip', entry: 'main.js', schemaVersion: 2, version: '1.0.0' },
+      dir: '/plugins/helper', enabled: true,
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    };
+    const { isGhostDisabledForWorkdir } = await import('../ghostWorkdirPrefs');
+    const deps = { listGhosts: () => [ghost], isAvailableForActiveSession: () => true,
+      isDisabledForWorkdir: isGhostDisabledForWorkdir };
+    setGhostDisabledForWorkdir('/a', 'helper', true);
+    const w = '/a/.claude/worktrees/topic';
+    for (const target of ['/a', w, w + '/sub']) {
+      expect(visibility.classifyGhostVisibility('helper', target, deps)).toMatchObject({ errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
+      expect(visibility.classifyInstalledGhostVisibility(ghost, target, deps)).toMatchObject({ errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
+    }
+    for (const target of ['/b', null]) expect(visibility.classifyGhostVisibility('helper', target, deps).ok).toBe(true);
+    setGhostDisabledForWorkdir(w, 'helper', false);
+    expect(visibility.classifyInstalledGhostVisibility(ghost, '/a', deps).ok).toBe(true);
+  });
+
+  it('restores the current checkout and parent together without changing siblings', async () => {
+    const { updateGhostWorkdirPolicy, readAllDisabledGhostIdsByWorkdir } = await import('../ghostWorkdirPrefs');
+    const w = '/a/.worktrees/w';
+    const v = '/a/.worktrees/v';
+    fs.writeFileSync(path.join(scope.dir, 'ghost-workdir-prefs.json'), JSON.stringify({
+      disabledByWorkdir: { '/a': ['P', 'R'], [w]: ['P', 'Q'], [v]: ['P'] },
+    }));
+    expect(listDisabledGhostIdsForWorkdir(w + '/sub')).toEqual(['P', 'Q', 'R']);
+    expect(updateGhostWorkdirPolicy(w, 'P', false)).toEqual({
+      changes: [{ workdirKey: '/a', disabled: ['R'] }, { workdirKey: w, disabled: ['Q'] }],
+      disabled: ['Q', 'R'],
+    });
+    expect(readAllDisabledGhostIdsByWorkdir()[v]).toEqual(['P']);
+    expect(updateGhostWorkdirPolicy(w, 'Q', true).changes).toEqual([{ workdirKey: '/a', disabled: ['Q', 'R'] }]);
+    expect(listDisabledGhostIdsForWorkdir(v)).toEqual(['P', 'Q', 'R']);
+    expect(listDisabledGhostIdsForWorkdir('/b')).toEqual([]);
+  });
+
   it('moves disabled projects to the namespaced identity without disabling a new root plugin', async () => {
     setGhostDisabledForWorkdir('/project/a', 'helper', true);
     setGhostDisabledForWorkdir('/project/b', 'helper', true);

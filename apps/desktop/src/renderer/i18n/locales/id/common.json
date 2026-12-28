@@ -30084,6 +30084,26 @@
       "expiringTotalTokens": "{{percent}}% dari total · ~{{tokens}} token"
     }
   },
+  "projectCapabilities": {
+    "title": "Skill dan plugin",
+    "skills": "Skill",
+    "plugins": "Plugin",
+    "exclusive": "Khusus proyek",
+    "builtin": "Bawaan",
+    "on": "Aktif",
+    "off": "Nonaktif di sini",
+    "follow": "Ikuti pengaturan global",
+    "globalOff": "Aktifkan secara global dahulu",
+    "loading": "Memuat…",
+    "unavailable": "Tidak tersedia",
+    "selectMain": "Periksa izin dan pilih proyek utama terlebih dahulu.",
+    "retry": "Coba lagi",
+    "saveFailed": "Gagal menyimpan. Muat ulang daftar dan periksa izin.",
+    "search": "Cari Skill dan plugin",
+    "manage": "Kelola Skill dan plugin proyek",
+    "hint": "Perubahan langsung disimpan. Perubahan Skill berlaku pada tugas baru.",
+    "summary": "Nonaktif {{skills}} Skill · {{plugins}} plugin · {{exclusive}} khusus"
+  },
   "projectSettings": {
     "confirmImportTitle": "Unduh repositori ini ke komputer?",
     "credentialNotice": "Jika repositori privat, Cindy mungkin memakai akun yang sudah login di komputer ini.",

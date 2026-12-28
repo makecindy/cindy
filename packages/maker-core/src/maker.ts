@@ -1,3 +1,4 @@
+import { skillProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { withProjectCheckout } from './agents/shared/project-checkout.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import fs from 'node:fs';
@@ -106,7 +107,7 @@ export interface MakerDeps {
     deviceId: string;
     options: StartSessionOptions;
   }) => Promise<AgentSessionHandle>;
-  listFallbackPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
+  listFallbackPluginEngineSkills?: (ctx: { workingDir?: string; disabledSkillPaths?: readonly string[] }) => Promise<readonly PluginEngineBriefingSkill[]>;
   storage: SessionStorage;
   logger: Logger;
   lifecycleHooks?: SessionLifecycleHooks;
@@ -1712,10 +1713,11 @@ export class Maker {
   async listAgentSkills(
     agentKind: EngineKind,
     opts: ListAgentSkillsOptions & { sessionId?: string },
-    readDisabledSkillPaths?: () => Promise<readonly string[]>,
+    readDisabledSkillPaths?: (projectRoot?: string) => Promise<readonly string[]>,
   ): Promise<ListAgentSkillsResult> {
     const { sessionId, ...agentOpts } = opts;
     const sessionMeta = sessionId ? await this.storage.get(sessionId) : null;
+    if (sessionMeta?.workDir) agentOpts.workingDir = sessionMeta.workDir;
     const includeManagedPiPackages = agentKind === 'pi'
       && (!sessionId || (
         sessionMeta?.agentKind === 'pi'
@@ -1728,9 +1730,11 @@ export class Maker {
     const agent = fallbackPluginSkills ? undefined : this.requireAgent(agentKind);
     const session = sessionId ? this.getSession(sessionId) : undefined;
     const remoteHostId = agentOpts.remoteHostId ?? sessionMeta?.remoteHostId ?? undefined;
+    const snapshot = session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined;
+    const project = skillProjectDirectory({ ...sessionMeta, remoteHostId, workingDir: sessionMeta?.workDir ?? agentOpts.workingDir });
+    const current = !remoteHostId && snapshot === undefined ? await readDisabledSkillPaths?.(project) : undefined;
+    const policy = agentKind === 'acp' && (snapshot ?? current) ? { disabledSkillPaths: snapshot ?? current } : {};
     const filter = async (result: ListAgentSkillsResult) => {
-      const snapshot = session?.agentKind === agentKind ? session.getDisabledSkillPaths() : undefined;
-      const current = !remoteHostId && snapshot === undefined ? await readDisabledSkillPaths?.() : undefined;
       if (agent) return agent.filterActiveSkillCommands(result, remoteHostId, snapshot, current);
       const disabled = remoteHostId ? [] : snapshot ?? current ?? [];
       return disabled.length === 0
@@ -1738,10 +1742,10 @@ export class Maker {
         : { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
     };
     const raw = agent
-      ? await agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages })
+      ? await agent.listAgentSkills({ ...agentOpts, includeManagedPiPackages, ...policy })
       : remoteHostId
         ? { skills: [] }
-        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir }));
+        : formatPluginEngineAgentSkills(await fallbackPluginSkills!({ workingDir: agentOpts.workingDir, ...policy }));
     const result = await filter(raw);
     if (agentKind !== 'pi' || !sessionId) return result;
     if (

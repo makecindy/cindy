@@ -1,3 +1,5 @@
+import { prepareProjectCapabilities } from '../skillhub/projectCapabilitiesCore.js';
+import { projectSkillPaths } from './managedSkillsCore.js';
 import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
@@ -1410,7 +1412,7 @@ export function getMaker(): Maker {
           commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
       }),
     };
-    const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
+    const readRuntimeDisabledSkillPaths = async (root?: string, cwd?: string) => withHostSuppressedSkillPaths(await projectSkillPaths(root, cwd, listCindyManagedSkills));
     const desktopPluginEngineSkillLister = createPluginEngineSkillLister({
       listManagedSkills: listCindyManagedSkills,
       scanCustomizations: scanLocalCustomizations,
@@ -2530,6 +2532,7 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          await prepareProjectCapabilities(opts);
           await prepareClaudeWorkerProjectDirectories(sessionId, opts);
           if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
             pendingProjectSkillLinksTokens.set(
@@ -2687,6 +2690,7 @@ export function getMaker(): Maker {
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
       getGhostRosterPrompt: getEngineGhostRosterPrompt,
+      getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       listSessionSkills: desktopPluginEngineSkillLister,
     });
     botRuntimeResourcePreflight = async (opts) => {

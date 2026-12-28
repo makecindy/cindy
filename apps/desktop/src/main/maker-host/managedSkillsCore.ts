@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readDisabledSkillPathsForListing, skillActivationKey } from '../skillhub/activationPreferences.js';
+import { listDisabledGhostIdsForWorkdir, verifiedCheckoutFor } from '../cindy-brain/ghostWorkdirPrefs.js';
+import { readDisabledSkillPaths, readDisabledSkillPathsForListing, skillActivationKey } from '../skillhub/activationPreferences.js';
 import fs, { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
@@ -123,6 +124,22 @@ async function readManagedSkillCandidate(candidate: ManagedSkillCandidate): Prom
   }
 }
 
+export async function projectSkillPaths(root: string | undefined, workingDir: string | undefined,
+  listManaged: AgentDeps['getManagedSkills'], descriptors?: readonly BuiltInSkillDescriptor[]) {
+  const checkout = root && workingDir ? verifiedCheckoutFor(workingDir) : undefined;
+  if (checkout && root && root !== workingDir && path.relative(root, checkout.projectRoot) !== '') {
+    throw new Error('Project selection changed');
+  }
+  const paths = readDisabledSkillPaths(descriptors, checkout?.projectRoot ?? root);
+  if (!root || !listManaged) return paths;
+  const disabled = listDisabledGhostIdsForWorkdir(checkout ?? { projectRoot: root, workingDir: workingDir ?? root });
+  if (!disabled.length) return paths;
+  const prefixes = disabled.map(id => 'cindy-plugin-' + id + ':');
+  const managed = await listManaged();
+  return [...new Set([...paths, ...managed.flatMap(skill => skill.path &&
+    prefixes.some(prefix => skill.claudeCommandName?.startsWith(prefix)) ? [skillActivationKey(skill.path)] : [])])];
+}
+
 export function createManagedSkills(ports: ManagedSkillsPorts) {
   const instanceToken = {};
 
@@ -219,9 +236,9 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
   };
 
   async function markCindyOfficialSkills<T extends { path?: string }>(
-    skills: readonly T[], remoteHostId?: string,
+    skills: readonly T[], remoteHostId?: string, snapshot?: readonly string[],
   ): Promise<Array<T & { cindyOfficial: boolean; enabled?: boolean }>> {
-    return attestCindyOfficialSkillsAsync(skills, remoteHostId ? [] : await listCindyManagedSkills(), remoteHostId);
+    return attestCindyOfficialSkillsAsync(skills, remoteHostId ? [] : await listCindyManagedSkills(), remoteHostId, snapshot);
   }
 
   return { cindyManagedSkillRoots, listCindyManagedSkills, markCindyOfficialSkills };
@@ -230,7 +247,7 @@ export function createManagedSkills(ports: ManagedSkillsPorts) {
 export async function attestCindyOfficialSkillsAsync<T extends { path?: string }>(
   skills: readonly T[],
   managed: readonly { cindyOfficial?: boolean; path?: string }[],
-  remoteHostId?: string,
+  remoteHostId?: string, snapshot?: readonly string[],
 ): Promise<Array<T & { cindyOfficial: boolean; enabled?: boolean }>> {
   if (remoteHostId) {
     return skills.map((skill) => ({ ...skill, cindyOfficial: false }));
@@ -238,7 +255,7 @@ export async function attestCindyOfficialSkillsAsync<T extends { path?: string }
   const officialPaths = new Set(
     managed.filter((skill) => skill.cindyOfficial).map((skill) => skill.path),
   );
-  const disabled = new Set(readDisabledSkillPathsForListing());
+  const disabled = new Set(snapshot ?? readDisabledSkillPathsForListing());
   if (officialPaths.size === 0 && disabled.size === 0) {
     return skills.map((skill) => ({ ...skill, cindyOfficial: false }));
   }

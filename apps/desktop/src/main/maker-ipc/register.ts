@@ -60,6 +60,7 @@ import { accountProviderId, orderableProviderIds, readMergedProviderAccount, res
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import {
+  listCindyManagedSkills,
   markCindyOfficialSkills,
   readBuiltInSkillDescriptorsInRequestScope,
   runWithManagedSkillsRequestScope,
@@ -985,7 +986,8 @@ import {
   activeCindyBuiltInAgentSkillsAsync,
   builtInSkillDescriptors,
 } from '../maker-host/built-in-skills.js';
-import { isCindySkillEnabled, readDisabledSkillPaths, skillActivationKey } from '../skillhub/activationPreferences.js';
+import { projectSkillPaths } from '../maker-host/managedSkillsCore.js';
+import { isCindySkillEnabled, skillActivationKey } from '../skillhub/activationPreferences.js';
 import { withHostSuppressedSkillPaths } from '../maker-host/capability-routing.js';
 import { canGrantUnqualifiedClaudeLearnInvocation } from '../learn-host/invocationGrant.js';
 import { createCindyLearnInvocationCapture } from '../learn-host/captureInvocation.js';
@@ -10797,6 +10799,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           paletteRefreshId?: string;
         }) };
         const ownerScopeKey = JSON.stringify(captureDataOwnerBroadcastScope());
+        if (skillParams.sessionId) {
+          const metadata = await maker.getSessionMeta(skillParams.sessionId);
+          if (ownerScopeKey !== JSON.stringify(captureDataOwnerBroadcastScope())) throwIpcError('OWNER_CHANGED', 'Account changed');
+          if (metadata?.workDir) skillParams.workingDir = metadata.workDir;
+          if (metadata?.remoteHostId) skillParams.remoteHostId = metadata.remoteHostId;
+        }
         const palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(skillParams.forceReload);
         return await agentSkillListCache.getOrLoad(
           {
@@ -10857,22 +10865,24 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           skillParams.palettePreview = !isDeviceLinkInvoke() && isPalettePreviewRead(skillParams.forceReload);
           let descriptors: Awaited<ReturnType<typeof readBuiltInSkillDescriptorsInRequestScope>> | undefined;
           let disabled: ReadonlySet<string> | undefined;
-          const readActivation = async () => {
+          const session = skillParams.sessionId ? maker.getSession(skillParams.sessionId) : undefined;
+          const snapshot = session?.agentKind === kind ? session.getDisabledSkillPaths() : undefined;
+          const readActivation = async (root?: string) => {
             const nextDescriptors = await measureTraceOperation('maker:list-agent-skills:identity',
               () => readBuiltInSkillDescriptorsInRequestScope(app.getPath('userData'), app.getPath('appData')));
-            const userDisabledPaths = readDisabledSkillPaths(nextDescriptors);
-            const paths = kind === 'claude-code' || kind === 'codex'
+            const userDisabledPaths = snapshot ?? await projectSkillPaths(
+              isDeviceLinkInvoke() || (!skillParams.sessionId && isHomeWorkingDir) ? undefined : root,
+              session?.workDir ?? skillParams.workingDir, listCindyManagedSkills, nextDescriptors);
+            const paths = !snapshot && (kind === 'claude-code' || kind === 'codex')
               ? await withHostSuppressedSkillPaths(userDisabledPaths)
               : userDisabledPaths;
             descriptors = nextDescriptors;
             disabled = new Set(paths);
             return paths;
           };
-          const activationPromise = !skillParams.remoteHostId ? readActivation() : undefined;
-          activationPromise?.catch(() => undefined);
           const result = await measureTraceOperation('maker:list-agent-skills:scan',
-            () => maker.listAgentSkills(kind, skillParams, () => activationPromise ?? readActivation()));
-          if (!descriptors || !disabled) await (activationPromise ?? readActivation());
+            () => maker.listAgentSkills(kind, skillParams, readActivation));
+          if (!descriptors || !disabled) await readActivation();
           const activeSkills = await activeCindyBuiltInAgentSkillsAsync(
             result.skills,
             descriptors!,
@@ -10881,7 +10891,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return {
             success: true as const,
             ...result,
-            skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId),
+            skills: await markCindyOfficialSkills(activeSkills, skillParams.remoteHostId, snapshot),
+            ...(!isDeviceLinkInvoke() && !skillParams.remoteHostId && descriptors!.some(descriptor =>
+              descriptor.name === 'learn' && disabled!.has(skillActivationKey(descriptor.absolutePath)))
+              ? { learnDisabled: true } : {}),
           };
         }));
       } catch (err) {

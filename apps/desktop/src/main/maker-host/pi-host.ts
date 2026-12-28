@@ -1,3 +1,4 @@
+import { projectSkillPaths } from './managedSkillsCore.js';
 import { readMemorySettings } from './memory-settings-store.js';
 import { createPiAuthAdapter } from './pi-auth.js';
 import { piGoogleAiUltraAuthFile, resolvePiGoogleAiUltraAuth } from './pi-google-ai-ultra.desktop.js';
@@ -13,7 +14,6 @@ import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
 import { readCachedGenericOAuthAccessToken } from './generic-oauth.desktop.js';
 import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
-import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
 import { subscriptionAccountKind, subscriptionAccountState } from './subscription-account-auth.js';
 
 import os from 'node:os';
@@ -262,7 +262,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       ? undefined
       : ensureCliProxyBridge(resolveDesktopOutboundProxy),
     resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
-    getDisabledSkillPaths: readDisabledSkillPaths,
+    getDisabledSkillPaths: (root, cwd) => projectSkillPaths(root, cwd, listCindyManagedSkills),
     resolvePiNativeCompatStorePath: remoteHostId => remoteHostId
       ? '$HOME/.xdt-server/v1/pi-agent-home/pi-native-compat-overrides.json'
       : path.join(app.getPath('userData'), 'pi-native-compat-overrides.json'),

@@ -1,3 +1,4 @@
+import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
 import { useEffect, useState } from 'react';
 import type { InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
@@ -38,10 +39,16 @@ export function useWorkdirDisabledGhostIds(
     let current = true;
     let workdirKey: string | undefined;
     let revision = 0;
+    const view = crypto.randomUUID();
     const refresh = () => {
       const owner = getDataOwnerGeneration();
       const requested = ++revision;
-      void Promise.resolve().then(() => window.electronAPI.ghosts.workdirPrefs(workdir)).then((policy) => {
+      void Promise.resolve().then(async () => {
+        const api = window.electronAPI.ghosts;
+        if (!api.projectPrefs) return api.workdirPrefs(workdir);
+        const result = await api.projectPrefs({ directory: workdir, view });
+        return { disabled: result.disabled, workdirKey: undefined };
+      }).then((policy) => {
         if (!current || requested !== revision || !isDataOwnerGenerationCurrent(owner)) return;
         workdirKey = policy.workdirKey;
         setSnapshot({ workdir, ghosts, disabled: new Set(policy.disabled) });
@@ -52,6 +59,7 @@ export function useWorkdirDisabledGhostIds(
     const unsubscribe = window.electronAPI.ghosts.onWorkdirPrefsChanged?.((policy, ownerStamp) => {
       if (!current || !isDataOwnerPushCurrent(ownerStamp)) return;
       if (workdirKey === undefined) { refresh(); return; }
+      if (collapseWorktreeDirForGrouping(workdirKey) !== workdirKey) { refresh(); return; }
       if (workdirKey !== policy.workdirKey) return;
       revision++;
       setSnapshot({ workdir, ghosts, disabled: new Set(policy.disabled) });

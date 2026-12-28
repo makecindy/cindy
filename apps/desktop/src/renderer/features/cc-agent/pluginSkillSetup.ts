@@ -149,7 +149,8 @@ export function usePluginSkillSetup(params: {
         if (!stillCurrent()) return;
         const ghosts = window.electronAPI.ghosts.listSync().ghosts;
         const ghost = ghosts.find((g) => installedGhostStoragePart(g) === setup.ghostId);
-        if (pluginSkillSetupStates(ghosts, workingDir).every((x) => x.skillName !== skillName)) {
+        if ((!workingDir || !window.electronAPI.ghosts.projectPrefs)
+          && pluginSkillSetupStates(ghosts, workingDir).every((x) => x.skillName !== skillName)) {
           if (canFill?.() !== false) fillSlashSkillIntoDraft(draftKey, skillName);
           return;
         }

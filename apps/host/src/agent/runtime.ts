@@ -1,4 +1,6 @@
 import { withServicePath } from '../service-path.js';
+import { prepareProjectCapabilities } from '../../../desktop/src/main/skillhub/projectCapabilitiesCore.js';
+import { projectSkillPaths } from '../../../desktop/src/main/maker-host/managedSkillsCore.js';
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
@@ -87,7 +89,6 @@ import type { createHostSshCodex } from '../ssh/codex.js';
 import type { createHostCodexRuntime } from './codex-runtime.js';
 import type { createHostClaudeProxyRuntime } from './claude-proxy-runtime.js';
 import { createHostModelContext } from './model-context.js';
-import { readDisabledSkillPaths } from '../../../desktop/src/main/skillhub/activationPreferences.js';
 import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
@@ -584,6 +585,7 @@ export function createHostMakerLifecycleHooks(
           || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
+      await prepareProjectCapabilities(opts);
       await prepareClaudeWorkerProjectDirectories(id, opts);
       if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
         const local = !opts.remoteHostId && !opts.agentDeviceId;
@@ -743,7 +745,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         commandConcurrencyGate.releaseSession(queryScope.scopeId, reason, options),
     }),
   };
-  const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
+  const readRuntimeDisabledSkillPaths = async (root?: string, cwd?: string) => withHostSuppressedSkillPaths(await projectSkillPaths(root, cwd, options.getManagedSkills));
   const claudeAuth = createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
     options.isProfileHeld);
   const claudeAgent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
@@ -940,7 +942,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         resolvePiGatewayModelApi: resolvePiCindyGatewayModelApi,
         resolvePiGatewayModelSpec: resolvePiCindyGatewayModelSpec,
         ...piModelResolvers,
-        getDisabledSkillPaths: readDisabledSkillPaths,
+        getDisabledSkillPaths: (root, cwd) => projectSkillPaths(root, cwd, options.getManagedSkills),
         capabilityAdditions: availableModels('pi'),
         getManagedSkills: options.getManagedSkills,
         turnChangeCapture: { beforeKnownFileWrite: captureKnownFileBefore, noteOpaqueWrite: noteOpaqueTurnChange },
@@ -1075,6 +1077,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       noteOpaqueWrite: noteOpaqueTurnChange,
     },
     getGhostRosterPrompt: options.getGhostRosterPrompt,
+    getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     listSessionSkills: listPluginEngineSkills,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,

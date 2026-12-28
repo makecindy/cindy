@@ -51,7 +51,14 @@ function failure(error: unknown, market: boolean): PluginInPlaceResult {
 async function turnOnInProject(ghost: InstalledGhost, workingDir: string | null | undefined): Promise<boolean> {
   if (!workingDir) return false;
   const id = installedGhostStoragePart(ghost);
-  if (!window.electronAPI.ghosts.workdirPrefsSync(workingDir).disabled.includes(id)) return false;
+  const api = window.electronAPI.ghosts;
+  if (api.projectPrefs) {
+    const state = await api.projectPrefs({ directory: workingDir, view: crypto.randomUUID() });
+    if (!state.disabled.includes(id)) return false;
+    await api.setProjectPrefs({ contextId: state.contextId, id, disabled: false });
+    return true;
+  }
+  if (!api.workdirPrefsSync(workingDir).disabled.includes(id)) return false;
   await window.electronAPI.ghosts.setWorkdirDisabled(workingDir, id, false);
   return true;
 }
@@ -98,6 +105,7 @@ export async function makePluginUsableInPlace(target: PluginInPlaceTarget): Prom
     if (target.requireRemoteTaskView && ghost.manifest.taskView?.remote !== true)
       return { status: 'unavailable' };
     try {
+      if (!ghost.enabled && target.workingDir) return { status: 'page', route: installedRoute(ghost) };
       if (!ghost.enabled) {
         await window.electronAPI.ghosts.setEnabled(
           installedGhostStoragePart(ghost),

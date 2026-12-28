@@ -30565,6 +30565,26 @@
       "expiringTotalTokens": "{{percent}}% del total · ~{{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "Habilidades y complementos",
+    "skills": "Habilidades",
+    "plugins": "Complementos",
+    "exclusive": "Solo del proyecto",
+    "builtin": "Integrada",
+    "on": "Activo",
+    "off": "Desactivado aquí",
+    "follow": "Configuración global",
+    "globalOff": "Actívalo primero a nivel global",
+    "loading": "Cargando…",
+    "unavailable": "No disponible",
+    "selectMain": "Comprueba los permisos y selecciona primero el proyecto principal.",
+    "retry": "Reintentar",
+    "saveFailed": "No se pudo guardar. Actualiza la lista y comprueba los permisos.",
+    "search": "Buscar habilidades y complementos",
+    "manage": "Gestionar habilidades y complementos del proyecto",
+    "hint": "Los cambios se guardan al instante. Los de habilidades se aplican a tareas nuevas.",
+    "summary": "Desactivados {{skills}} habilidades · {{complementos}} complementos · {{exclusive}} exclusivos"
+  },
   "projectSettings": {
     "confirmImportTitle": "¿Descargar este repositorio en este equipo?",
     "credentialNotice": "Si el repositorio es privado, Cindy puede usar la cuenta con la que has iniciado sesión en este equipo.",

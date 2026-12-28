@@ -27,6 +27,32 @@ beforeAll(async () => {
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('Skill activation preferences', () => {
+  it('keeps project overrides isolated across global changes, rename and stale cleanup', async () => {
+    const prefs = await import('../activationPreferences');
+    const a = path.join(root, 'A');
+    const b = path.join(root, 'B');
+    const source = path.join(fs.realpathSync.native(root), 'global');
+    const renamed = source + '-new';
+    fs.mkdirSync(source);
+    const set = (dir: string, disabled: boolean) => prefs.setProjectSkillDisabled(dir, source, disabled, [], () => true);
+    await Promise.all([set(a, true), set(b, true)]);
+    expect(prefs.readDisabledSkillPaths([], a)).toContain(source);
+    expect(prefs.readDisabledSkillPaths([])).not.toContain(source);
+    await prefs.setCindySkillEnabled(source, false);
+    await prefs.setCindySkillEnabled(source, true);
+    const snapshot = prefs.snapshotSkillActivation(source)!;
+    await set(a, false);
+    await set(a, true);
+    await prefs.clearSkillActivationSnapshot(snapshot, () => true);
+    expect(prefs.readDisabledSkillPaths([], b)).not.toContain(source);
+    expect(prefs.readDisabledSkillPaths([], a)).toContain(source);
+    await prefs.renameSkillWithActivation(source, renamed, () => fs.renameSync(source, renamed), () => true);
+    expect(prefs.readDisabledSkillPaths([], a)).toContain(renamed);
+    expect(prefs.readDisabledSkillPaths([], a)).not.toContain(source);
+    await prefs.clearSkillActivationSnapshot(prefs.snapshotSkillActivation(renamed)!, () => true);
+    expect(prefs.snapshotSkillActivation(renamed)).toBeNull();
+  });
+
   it('uses a verified listing snapshot while still reading current activation preferences', async () => {
     const prefs = await import('../activationPreferences');
     const descriptors = (await import('../../maker-host/built-in-skills')).builtInSkillDescriptors(root, root);

@@ -3782,8 +3782,8 @@ export class PiAgent extends BaseAgent {
       } catch {
       }
 
-      disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-        ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+      const launchPaths = opts.remoteHostId || reviewMode || hostedGuest ? [] : await this.launchDisabledSkills(opts);
+      disabledSkillPaths = isolatedBotProfile(opts.botRuntimeProfile) ? [] : [...launchPaths];
       disabledSkillLaunch = snapshotDisabledSkillLaunch(disabledSkillPaths);
       disabledSkillSnapshot = disabledSkillLaunch.identities;
       loadProjectResourcesInPlace = !reviewMode && !isolatedBotProfile(opts.botRuntimeProfile) && !opts.remoteHostId && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly;
@@ -3887,7 +3887,7 @@ export class PiAgent extends BaseAgent {
 
       const managedSkillGrants = snapshotManagedSkillGrants(isolatedBotProfile(opts.botRuntimeProfile)?.skillPolicy);
       const managedSkills = opts.remoteHostId || reviewMode || hostedGuest || hosted?.controllerManagedSkills || opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? [] : await this.deps.getManagedSkills?.() ?? [];
-      const managedDisabledPaths = snapshotDisabledSkillLaunch(opts.remoteHostId || reviewMode || hostedGuest ? [] : await this.deps.getDisabledSkillPaths?.() ?? []);
+      const managedDisabledPaths = snapshotDisabledSkillLaunch(launchPaths);
       const managedSourceIdentities = new Set(managedSkills.flatMap((skill) =>
         skill.path ? [canonicalSkillPath(skill.path)] : []));
       const managedSourcePaths = new Set(managedSkills.flatMap((skill) => skill.path ? [path.resolve(skill.path)] : []));

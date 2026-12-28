@@ -24,7 +24,7 @@ function pluginEngineSkillPriority(skill: { managed?: boolean; scope?: 'user' | 
 }
 
 export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
-  return async ({ workingDir }: { workingDir?: string }): Promise<PluginEngineBriefingSkill[]> => {
+  return async ({ workingDir, disabledSkillPaths }: { workingDir?: string; disabledSkillPaths?: readonly string[] }): Promise<PluginEngineBriefingSkill[]> => {
     const [managed, scanned] = await Promise.all([
       ports.listManagedSkills(),
       ports.scanCustomizations('pi', { workingDirs: workingDir ? [workingDir] : [], kinds: ['skill'] }),
@@ -47,7 +47,7 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
         managed: true,
         ...(BUILT_IN_SKILL_NAMES.has(skill.name) ? { builtin: true } : {}),
       })), ...discovered],
-      await ports.readDisabledSkillPaths(),
+      disabledSkillPaths ?? await ports.readDisabledSkillPaths(),
     );
     const identities = await Promise.all(
       skills.map((skill) => {

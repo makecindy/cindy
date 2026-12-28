@@ -1,3 +1,4 @@
+import { ProjectCapabilities } from './sidebar/ProjectCapabilities';
 import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
@@ -10036,7 +10037,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     [fillComposerWithSuggestion, handleWtReturnToMain, t],
   );
   const installedGhosts = useInstalledGhosts(!isDeviceLinkDraft);
-  const suggestionDisabledIds = useWorkdirDisabledGhostIds(effectiveWorkingDir, installedGhosts, !isDeviceLinkDraft);
+  const capabilityDirectory = !isDeviceLinkDraft && !effectiveDeviceLinkDeviceId && !effectiveRemoteHostId && effectiveWorkingDir
+    ? (!wtUseMainOnce && draftLeadWorktreePath) || effectiveWorkingDir : undefined;
+  const suggestionDisabledIds = useWorkdirDisabledGhostIds(capabilityDirectory, installedGhosts, !!capabilityDirectory);
   const usableSuggestionGhosts = useMemo(
     () =>
       new Map(
@@ -10435,10 +10438,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     wtCreating || wtCheckoutBusy || sendInFlight || directoryRecoverySelecting
                   }
                 />
+                {capabilityDirectory && (
+                  <ProjectCapabilities directory={capabilityDirectory}
+                    manage={() => setProjectSettingsMode('edit')} />
+                )}
                 {projectSettingsMode && (
                   <ProjectSettingsDialog
                     key={`${effectiveDeviceLinkDeviceId}:${projectSettingsMode}:${effectiveWorkingDir}`}
                     create={projectSettingsMode === 'create'}
+                    capabilityDirectory={capabilityDirectory}
                     navigate={navigate}
                     project={{
                       projectKey: effectiveRemoteHostId

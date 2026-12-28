@@ -118,6 +118,33 @@ describe('ProjectSettingsDialog', () => {
     return view;
   }
 
+  it('saves only the chosen local override even if the profile dialog is dismissed', async () => {
+    const local = makeProject({ scope: 'local', projectKey: 'local:/a', workingDir: '/a', deviceLinkDeviceId: null });
+    let disabled = false;
+    const setProjectSkill = vi.fn(async (input: { disabled: boolean }) => { disabled = input.disabled; return { disabled }; });
+    const projectSkills = vi.fn(async () => ({ contextId: 'view', skills: [
+      { id: 's', name: 'Shared', source: 'codex', description: '', exclusive: false, globallyDisabled: false, disabled },
+      { id: 'g', name: 'Off globally', source: 'codex', description: '', exclusive: false, globallyDisabled: true, disabled: false },
+    ] }));
+    Object.assign(window.electronAPI, {
+      skillhub: { projectSkills, setProjectSkill },
+      ghosts: { listSync: () => ({ ghosts: [] }), projectPrefs: async () => ({ contextId: 'p', disabled: [] }) },
+    });
+    const close = vi.fn();
+    const view = await renderDialog(local, close);
+    const toggle = await view.findByRole('switch', { name: 'Shared' });
+    expect(view.getByRole('switch', { name: 'Off globally' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setProjectSkill).toHaveBeenCalledWith({ contextId: 'view', id: 's', disabled: true }));
+    await waitFor(() => expect(view.getByRole('switch', { name: 'Shared' }).getAttribute('aria-checked')).toBe('false'));
+    expect(updateLocalInfo).not.toHaveBeenCalled();
+    view.unmount();
+    expect(disabled).toBe(true);
+    projectSkills.mockClear();
+    await renderDialog(makeProject(), close);
+    expect(projectSkills).not.toHaveBeenCalled();
+  });
+
   const storageButton = { name: 'settings.tabs.storage · settings.about.storage.projectsRootTitle' };
 
   async function renderImport(target: 'local' | 'remote' | 'browser' = 'local') {

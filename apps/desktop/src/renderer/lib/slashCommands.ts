@@ -488,7 +488,7 @@ export function filterSlashCommands(
   return filtered.length > limit ? filtered.slice(0, limit) : filtered;
 }
 
-type SkillListResult = { success: boolean; skills?: unknown[]; learnRuntime?: true };
+type SkillListResult = { success: boolean; skills?: unknown[]; learnRuntime?: true; learnDisabled?: true };
 type CommandListResult = {
   success: boolean;
   reviewPending?: boolean;
@@ -784,7 +784,7 @@ export async function loadAllCommands(
   const hasAvailableLearnSkill = agentSkill.some((command) => (
     command.name.toLowerCase() === 'learn' && !isSlashCommandUnavailable(command)
   ));
-  const desktop = shouldLoadSkills && hasAvailableLearnSkill
+  const desktop = shouldLoadSkills && (hasAvailableLearnSkill || (!deviceId && skillRes.learnDisabled))
     ? rawDesktop.filter((command) => command.name !== 'learn')
     : rawDesktop;
   const agentBuiltin = (builtinRes.success && builtinRes.commands ? builtinRes.commands : []) as UnifiedCommand[];

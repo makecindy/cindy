@@ -29961,6 +29961,26 @@
       "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     }
   },
+  "projectCapabilities": {
+    "title": "スキルとプラグイン",
+    "skills": "スキル",
+    "plugins": "プラグイン",
+    "exclusive": "プロジェクト専用",
+    "builtin": "組み込み",
+    "on": "有効",
+    "off": "このプロジェクトで無効",
+    "follow": "全体設定に従う",
+    "globalOff": "先に全体設定で有効化",
+    "loading": "読み込み中…",
+    "unavailable": "利用不可",
+    "selectMain": "権限を確認し、先にメインプロジェクトを選択してください。",
+    "retry": "再試行",
+    "saveFailed": "保存できません。リストを更新し、アクセス権を確認してください。",
+    "search": "スキルとプラグインを検索",
+    "manage": "プロジェクトのスキルとプラグインを管理",
+    "hint": "設定は即時保存され、スキルの変更は新しいタスクに適用されます。",
+    "summary": "無効なスキル {{skills}} 件・プラグイン {{plugins}} 件・専用 {{exclusive}} 件"
+  },
   "projectSettings": {
     "confirmImportTitle": "このリポジトリをこのコンピューターにダウンロードしますか？",
     "credentialNotice": "非公開リポジトリの場合、Cindy はこのコンピューターでログイン中のアカウントを使用することがあります。",
