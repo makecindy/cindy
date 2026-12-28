@@ -464,4 +464,40 @@ describe('runShellCommand timeout process tree cleanup', () => {
       await expectProcessExited(groupLeaderPid);
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves default SIGINT and SIGQUIT dispositions and INT traps for POSIX commands',
+    async () => {
+      const sigintResult = await runShellCommand({
+        cmdLine: `kill -INT $$; echo survived-int`,
+        cwd: os.tmpdir(),
+        timeoutMs: 3_000,
+        killGraceMs: 300,
+      });
+      expect(sigintResult.timedOut).toBe(false);
+      expect(sigintResult.exitCode).not.toBe(0);
+      expect(sigintResult.stdout).not.toContain('survived-int');
+
+      const sigquitResult = await runShellCommand({
+        cmdLine: `kill -QUIT $$; echo survived-quit`,
+        cwd: os.tmpdir(),
+        timeoutMs: 3_000,
+        killGraceMs: 300,
+      });
+      expect(sigquitResult.timedOut).toBe(false);
+      expect(sigquitResult.exitCode).not.toBe(0);
+      expect(sigquitResult.stdout).not.toContain('survived-quit');
+
+      const trapResult = await runShellCommand({
+        cmdLine: `trap 'echo int-caught; exit 42' INT; kill -INT $$; echo missed-trap`,
+        cwd: os.tmpdir(),
+        timeoutMs: 3_000,
+        killGraceMs: 300,
+      });
+      expect(trapResult.timedOut).toBe(false);
+      expect(trapResult.exitCode).toBe(42);
+      expect(trapResult.stdout).toContain('int-caught');
+      expect(trapResult.stdout).not.toContain('missed-trap');
+    },
+  );
 });
