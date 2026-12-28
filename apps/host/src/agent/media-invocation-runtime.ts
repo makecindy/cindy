@@ -51,6 +51,7 @@ export interface HostMediaInvocationPorts {
   billingCurrency(): Promise<MoneyCurrency | null>;
   assertProfileWritable(): void;
   holdGeneration(): number;
+  enqueueSessionWrite<T>(sessionId: string, label: string, write: () => Promise<T> | T): Promise<T>;
 }
 
 export function captureHostMediaWriter(holdGeneration: () => number, assertWritable?: () => void): () => void {
@@ -70,20 +71,23 @@ export function captureHostMediaWriter(holdGeneration: () => number, assertWrita
 }
 
 function createHostByokMediaValue(ports: HostMediaInvocationPorts): MediaInvocationRuntime['byokMediaValue'] {
-  const value: ByokMediaValuePorts = {
-    enqueueDurableWrite: async (_label, write) => {
-      ports.assertProfileWritable();
-      return write();
+  const value = (taskId: string): ByokMediaValuePorts => ({
+    enqueueDurableWrite: (label, write) => {
+      const assertWriter = captureHostMediaWriter(() => ports.holdGeneration(), () => ports.assertProfileWritable());
+      return ports.enqueueSessionWrite(taskId, label, () => {
+        assertWriter();
+        return write();
+      });
     },
     captureMediaUserTurn: (db, sessionId) => captureMediaUserTurn(db, sessionId),
     broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
     priceQuote: (providerId, modelId) => getByokPricing()[providerId]?.[modelPricingKey(modelId)],
     providerName: providerId => getActiveCatalog().providers.find(provider => provider.id === providerId)?.name,
     refreshUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
-  };
+  });
   return {
-    captureTurn: (db, sessionId) => captureByokMediaValueTurnWith(value, db, sessionId),
-    record: input => recordByokMediaValueWith(value, input),
+    captureTurn: (db, sessionId) => captureByokMediaValueTurnWith(value(sessionId), db, sessionId),
+    record: input => recordByokMediaValueWith(value(input.target.sessionId), input),
   };
 }
 

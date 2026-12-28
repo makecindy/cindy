@@ -62,6 +62,7 @@ function wireAvatarGeneration(ports: AccountsCompanionsServices) {
     billingCurrency: () => media.billingCurrency(),
     assertProfileWritable: () => ports.assertHostIpcWritable(),
     holdGeneration: () => ports.inputQueue.profileHoldGeneration(),
+    enqueueSessionWrite: (sessionId, label, write) => ports.inputQueue.imBehindDurableWrites(sessionId, label, write),
   });
   return createHostBotCreationAvatarGenerator({
     callCindyMedia: imageMediaGate.bind(() => ports.assertHostIpcWritable()),

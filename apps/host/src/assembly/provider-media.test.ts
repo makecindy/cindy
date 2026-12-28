@@ -109,6 +109,7 @@ async function fixture(t: TestContext) {
     billingCurrency: async () => null,
     assertProfileWritable: () => {},
     holdGeneration: () => 0,
+    enqueueSessionWrite: async (_sessionId, _label, write) => write(),
   });
   const grok = {
     hasGrokOAuthLogin: () => { saved('xai', ''); return state.grok; }, getGrokAccessToken: () => state.grokToken(), getGrokOAuthCredentialGeneration: () => 1,
