@@ -11,7 +11,8 @@ import { createDisclosureController, commitRegisteredLevel, detachDisclosureScop
 import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import {
-  beginOnlineInboxWrite, getMobileOfflineInboxIntent, hydrateMobileOfflineInboxIntents, queueMobileOfflineInboxComplete,
+  beginOnlineInboxWrite, getMobileOfflineInboxIntent, hydrateMobileOfflineInboxIntents, isOfflineInboxTransientError,
+  queueMobileOfflineInboxComplete,
 } from '@/session/offlineInboxIntents';
 import type { RemoteSession } from '@/session/types';
 
@@ -71,7 +72,7 @@ function fixture() {
     getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     cacheConfirmedHomeSessionStatus: vi.fn(), isMobileAuthOwnerCurrent: () => true,
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false, pendingFields: () => [] },
-    pendingReminders: new Set(), remindersInFlight: () => [],
+    pendingReminders: new Set(), remindersInFlight: () => [], isOfflineInboxTransientError,
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isMissingRemoteSessionRow, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
     goBackToHome: vi.fn(), prepareSessionRemovalAdvance: undefined as undefined | ((target: unknown, options?: unknown) => { commit: () => boolean; cancel: () => void }),

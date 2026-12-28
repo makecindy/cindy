@@ -146,10 +146,14 @@ export async function hydrateMobileOfflineInboxIntents(userId: string): Promise<
   }
 }
 
-function sentReminders(key: string): string[] {
+function sentReminders(key: string, userId = activeUserId): string[] {
   const stored = intentsByKey.get(key)?.sentSnoozedUntil ?? removedSentReminders.get(key) ?? [];
-  const sending = [...sendingReminders].filter((entry) => entry.scope === `${activeUserId}\n${key}`);
+  const sending = [...sendingReminders].filter((entry) => entry.scope === `${userId}\n${key}`);
   return [...stored, ...sending.map((entry) => entry.until)];
+}
+
+export function captureSentReminders(userId: string, deviceId: string, sessionId: string): string[] {
+  return sentReminders(offlineInboxIntentKey(deviceId, sessionId), userId.trim());
 }
 
 function withSentReminders(intent: OfflineInboxIntent, sent: string[]): OfflineInboxIntent {
@@ -292,9 +296,11 @@ export async function queueMobileOfflineInboxSnooze(
   rawHostSession: OfflineInboxSessionSnapshot,
   snoozedUntil: string | null,
   alreadySent = false,
+  captured?: readonly string[],
 ): Promise<void> {
-  const sent = sentReminders(offlineInboxIntentKey(deviceId, sessionId));
+  const sent = captured ?? sentReminders(offlineInboxIntentKey(deviceId, sessionId));
   const unconfirmed = sent[sent.length - 1];
+  const ownSent = [...(captured ?? []), ...(alreadySent && snoozedUntil !== null ? [snoozedUntil] : [])];
   const intent = resolveOfflineSnoozeIntent(
     deviceId,
     sessionId,
@@ -308,7 +314,7 @@ export async function queueMobileOfflineInboxSnooze(
   await upsertMobileOfflineInboxIntent(userId, {
     ...intent,
     basedOnSnoozedAt: rawHostSession.snoozedAt ?? null,
-    ...(alreadySent && snoozedUntil !== null ? { sentSnoozedUntil: [snoozedUntil] } : {}),
+    ...(ownSent.length ? { sentSnoozedUntil: [...new Set(ownSent)] } : {}),
   });
 }
 
@@ -318,9 +324,14 @@ export async function queueMobileOfflineInboxComplete(
   sessionId: string,
   rawHostSession: OfflineInboxSessionSnapshot,
   options?: { expectedCompletionToken?: string },
+  captured?: readonly string[],
 ): Promise<void> {
   const intent = createOfflineCompleteIntent(deviceId, sessionId, rawHostSession, undefined, options);
-  await upsertMobileOfflineInboxIntent(userId, { ...intent, basedOnSnoozedAt: rawHostSession.snoozedAt ?? null });
+  await upsertMobileOfflineInboxIntent(userId, {
+    ...intent,
+    basedOnSnoozedAt: rawHostSession.snoozedAt ?? null,
+    ...(captured?.length ? { sentSnoozedUntil: [...captured] } : {}),
+  });
 }
 
 export type MobileAutomationCheckResult = 'active' | 'none' | 'transient' | 'unknown';

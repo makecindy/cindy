@@ -2785,7 +2785,7 @@ describe('online actions after an offline inbox decision', () => {
   describe('changes made offline while an online reminder is still waiting for a reply', () => {
     const id = 'task-awaiting-reply';
     const queuedHere = () => getMobileOfflineInboxIntent('host', id);
-    async function inFlight(change: 'cancel' | 'complete' | 'reschedule', { lostFirst = false, head = false, fromComputerPage = false } = {}) {
+    async function inFlight(change: 'cancel' | 'complete' | 'reschedule' | 'none', { lostFirst = false, head = false, fromComputerPage = false, heldChange = false, online = false } = {}) {
       const first = tomorrow();
       const later = new Date(Date.now() + 172_800_000).toISOString();
       const listed = { ...row, id, title: 'Task', pinnedAt: null, snoozedUntil: null, snoozedAt: null,
@@ -2795,7 +2795,10 @@ describe('online actions after an offline inbox decision', () => {
       let offline = false;
       let calls = 0;
       let answer!: () => void;
-      let lose!: () => void;
+      let deny!: () => void; let lose!: () => void;
+      let holding = false;
+      const held: (() => void)[] = [];
+      const animateListChange = (apply: () => void) => { if (holding) held.push(apply); else apply(); };
       const apply = (patch: Partial<RemoteSession>) => {
         host = patch.status
           ? { ...host, status: patch.status, snoozedUntil: null, snoozedAt: null }
@@ -2812,12 +2815,12 @@ describe('online actions after an offline inbox decision', () => {
         if (calls > (lostFirst ? 2 : 1)) return Promise.resolve(reply);
         return new Promise((resolve, reject) => {
           answer = () => resolve(reply);
-          lose = () => reject(timeout());
+          deny = () => reject(new Error('UNSUPPORTED_CAPABILITY')); lose = () => reject(timeout());
         });
       });
       await hydrateMobileOfflineInboxIntents(scope[0]);
       function Probe({ userId }: { userId?: string }) {
-        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId, inboxMode: true, isDeviceOffline: () => offline });
+        actions = useSessionListActions({ preferredRpcDeviceId: 'host', userId, inboxMode: true, isDeviceOffline: () => offline, animateListChange });
         return null;
       }
       const page = (userId?: string) => act(() => root.render(createElement(Probe, { key: userId ?? 'computer', userId })));
@@ -2834,11 +2837,18 @@ describe('online actions after an offline inbox decision', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(lostFirst ? 10_000 : 1_000); });
       expect(calls).toBe(lostFirst ? 2 : 1);
       if (fromComputerPage) page(scope[0]);
-      offline = true;
+      offline = !online;
+      holding = heldChange;
       const ahead = { ...listed, id: 'head' };
       if (head) await queueMobileOfflineInboxComplete(scope[0], scope[1], 'head', ahead);
       if (change === 'complete') await act(async () => { actions.sessionSwipeControls.onComplete?.(view()); });
-      else {
+      else if (change === 'reschedule' && heldChange) {
+        act(() => actions.showSessionOptions(view()));
+        act(() => actions.handleSessionSheetAction('snooze'));
+        act(() => actions.handleSessionSheetClosed());
+        act(() => actions.confirmSnooze(later));
+        await act(async () => actions.handleSnoozeClosed());
+      } else if (change !== 'none') {
         await act(async () => { actions.sessionSwipeControls.onSnooze?.(view()); });
         if (change === 'reschedule') await snooze(later);
       }
@@ -2858,14 +2868,21 @@ describe('online actions after an offline inbox decision', () => {
         patchMeta: sent, applyPatchedSession, markAutomationTaskRead: vi.fn(),
         notifyRejected: vi.fn(), notifySnoozeFailed: vi.fn(),
       });
-      const reply = async (how: 'late' | 'retry' = 'late') => {
-        await act(async () => { if (how === 'late') answer(); else lose(); });
+      const reply = async (how: 'late' | 'retry' | 'denied' = 'late') => {
+        await act(async () => { if (how === 'late') answer(); else if (how === 'denied') deny(); else lose(); });
         await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
         vi.useRealTimers();
         offline = false;
       };
       return {
         first, later, host: () => host, current, reads, sent, replay, reply, headDone,
+        wake: async () => { await act(async () => { actions.sessionSwipeControls.onSnooze?.(view()); }); },
+        goOffline: () => { offline = true; },
+        holdListChanges: () => { holding = true; },
+        releaseListChanges: async () => {
+          holding = false;
+          await act(async () => { held.splice(0).forEach(run => run()); });
+        },
         syncFromComputer: (patch: Partial<RemoteSession>, via: 'list' | 'push') => {
           host = { ...host, ...patch };
           if (via === 'list') remoteSessionStore.setDeviceSessions('host', 'Computer', [host]);
@@ -2907,6 +2924,114 @@ describe('online actions after an offline inbox decision', () => {
       await flow.settle(how);
       if (change === 'complete') expect(flow.host().status).toBe('archived');
       else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps another reminder set on the computer after the earlier reschedule was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      const other = new Date(Date.now() + 259_200_000).toISOString();
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(other);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(other);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the same reminder time set again on the computer after the earlier reschedule was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(flow.first);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(flow.first);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the same reminder time set on the computer after the earlier reschedule was rejected', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      flow.syncFromComputer({ snoozedUntil: null, snoozedAt: null }, 'list');
+      await flow.reply('denied');
+      flow.goOffline();
+      await flow.releaseListChanges();
+      flow.changeOnComputer(flow.first);
+      await flow.replay();
+      expect(flow.sent).not.toHaveBeenCalled();
+      expect(flow.host().snoozedUntil).toBe(flow.first);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the queued reschedule after the earlier one was rejected', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      flow.syncFromComputer({ snoozedUntil: null, snoozedAt: null }, 'list');
+      await flow.reply('denied');
+      flow.goOffline();
+      await flow.releaseListChanges();
+      await flow.replay();
+      expect(flow.sent).toHaveBeenCalledOnce();
+      expect(flow.host().snoozedUntil).toBe(flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the latest offline reschedule after the earlier one was accepted', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      const third = new Date(Date.now() + 345_600_000).toISOString();
+      await flow.reply();
+      flow.goOffline();
+      await flow.releaseListChanges();
+      act(() => actions.showSessionOptions(projectSessionWithOfflineInboxIntent(flow.current(), queuedHere())));
+      act(() => actions.handleSessionSheetAction('snooze'));
+      act(() => actions.handleSessionSheetClosed());
+      act(() => actions.confirmSnooze(third));
+      await act(async () => actions.handleSnoozeClosed());
+      expect(queuedHere()?.snoozedUntil).toBe(third);
+      await flow.replay();
+      expect(flow.host().snoozedUntil).toBe(third);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('applies the queued reschedule when the earlier accepted reply arrives after it was queued', async () => {
+      const flow = await inFlight('reschedule', { heldChange: true });
+      await flow.releaseListChanges();
+      await flow.reply();
+      await flow.replay();
+      expect(flow.sent).toHaveBeenCalledOnce();
+      expect(flow.host().snoozedUntil).toBe(flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+    it.each(['cancel', 'complete', 'reschedule'] as const)('keeps the queued %s when the reply lands before the list animation runs it', async change => {
+      const flow = await inFlight(change, { heldChange: true });
+      expect(queuedHere()).toBeUndefined();
+      await flow.reply();
+      await flow.releaseListChanges();
+      await flow.replay();
+      if (change === 'complete') expect(flow.host().status).toBe('archived');
+      else expect(flow.host().snoozedUntil).toBe(change === 'cancel' ? null : flow.later);
+      expect(queuedHere()).toBeUndefined();
+    });
+
+    it('keeps the cancel when the reply lands before the list shows it and that request never arrives', async () => {
+      const flow = await inFlight('none', { online: true });
+      mocks.invoke.mockImplementation((_device: string, channel: string) => channel === 'local-db:sessions:patch-meta'
+        ? Promise.reject(Object.assign(new Error('[INVOKE_TIMEOUT]'), { code: 'INVOKE_TIMEOUT' }))
+        : Promise.resolve(undefined));
+      flow.holdListChanges();
+      await flow.wake();
+      await flow.reply();
+      flow.goOffline();
+      vi.useFakeTimers();
+      await flow.releaseListChanges();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(queuedHere()?.snoozedUntil).toBeNull());
+      flow.syncFromComputer({}, 'list');
+      await flow.replay();
+      expect(flow.host().snoozedUntil).toBeNull();
       expect(queuedHere()).toBeUndefined();
     });
 

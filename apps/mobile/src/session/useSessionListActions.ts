@@ -25,6 +25,7 @@ import {
 import { notifyCacheWriteFailure } from '@/session/cacheWriteNotice';
 import {
   beginOnlineInboxWrite,
+  captureSentReminders,
   getMobileOfflineInboxIntent,
   isInboxActivityConflict,
   isOfflineInboxTransientError,
@@ -81,6 +82,8 @@ const pendingReminders = new Set<{
   sessionId: string;
   snoozedAt: string | null;
   snoozedUntil: string | null;
+  sentUntil?: string | null;
+  outcome?: 'confirmed' | 'denied';
   isLatest: () => boolean;
 }>();
 
@@ -287,17 +290,18 @@ export function useSessionListActions(options?: {
     });
     const unrecordedChange = sessionPendingWrites.pendingFields(session.id)
       .some(field => field === 'snoozedAt' || field === 'snoozedUntil');
+    const [sending] = remindersInFlight(session.id, rpcDeviceId);
     let reminder: Parameters<typeof pendingReminders.add>[0] | undefined;
     const applyOptimistic = () => {
       if (!write.isLatest()) return;
       const current = getSessionForWrite(session.id, devices);
       rollbackSession = current ?? session;
-      const [earlier] = remindersInFlight(session.id, rpcDeviceId);
+      const [earlier = sending] = remindersInFlight(session.id, rpcDeviceId);
       if (localPatch.snoozedAt !== undefined && (earlier || !unrecordedChange)) {
         const { snoozedAt, snoozedUntil } = earlier ?? rollbackSession;
         reminder = {
           owner: cacheOwner, deviceId: rpcDeviceId, sessionId: session.id,
-          snoozedAt: snoozedAt ?? null, snoozedUntil: snoozedUntil ?? null, isLatest: write.isLatest,
+          snoozedAt: snoozedAt ?? null, snoozedUntil: snoozedUntil ?? null, sentUntil: localPatch.snoozedUntil ?? null, isLatest: write.isLatest,
         };
         pendingReminders.add(reminder);
       }
@@ -375,7 +379,7 @@ export function useSessionListActions(options?: {
       if (updated ? localPatch.snoozedAt !== undefined : localPatch.snoozedAt) {
         const { snoozedAt = null, snoozedUntil = null } = updated ?? { ...localPatch, snoozedAt: new Date().toISOString() };
         for (const entry of remindersInFlight(session.id, rpcDeviceId)) {
-          if (updated || snoozedAt! > (entry.snoozedAt ?? '')) Object.assign(entry, { snoozedAt, snoozedUntil });
+          if (updated || snoozedAt! > (entry.snoozedAt ?? '')) Object.assign(entry, { snoozedAt, snoozedUntil, ...(updated ? { outcome: 'confirmed' as const } : {}) });
         }
       }
       inboxConfirmed = !!updated && deletionCurrent()
@@ -397,6 +401,7 @@ export function useSessionListActions(options?: {
         }
       }
     } catch (err) {
+      if (reminder && !isOfflineInboxTransientError(err)) reminder.outcome = 'denied';
       if (!deletionCurrent()) return false;
       const reseed = patch.status !== 'deleted' || !isRemoteSessionDeletionUnknown(err);
       if (!applied) {
@@ -481,7 +486,6 @@ export function useSessionListActions(options?: {
     if (!current && source && source !== devices.rpcDeviceId && kind !== 'undo-complete') return null;
     const rawHostSession = current ?? session;
     const pending = remindersInFlight(session.id, devices.rpcDeviceId).find(entry => entry.isLatest());
-    const baseline = pending ? { ...rawHostSession, snoozedAt: pending.snoozedAt } : rawHostSession;
     const activityAtComplete =
       kind === 'complete'
         ? remoteSessionStore.getSessionLiveActivity(session.id, devices.rpcDeviceId)
@@ -489,8 +493,13 @@ export function useSessionListActions(options?: {
     const expectedCompletionToken =
       activityAtComplete?.phase === 'completed' ? activityAtComplete.completionToken : undefined;
     const userId = userIdRef.current || getMobileAuthOwner().accountId;
+    const sent = captureSentReminders(userId, devices.rpcDeviceId, session.id);
     return new Promise<boolean>((resolve) => {
       const run = () => {
+        const baseline = pending ? { ...rawHostSession, snoozedAt: pending.snoozedAt } : rawHostSession;
+        const sentValues = pending?.outcome && pending.sentUntil != null
+          ? sent.filter((until, i, all) => pending.outcome === 'confirmed' ? until !== pending.sentUntil : until !== pending.sentUntil || all.indexOf(until) !== i)
+          : sent;
         const promise =
           kind === 'undo-complete'
             ? removeMobileOfflineInboxIntent(userId, devices.rpcDeviceId, session.id, { keepSent: true })
@@ -501,6 +510,7 @@ export function useSessionListActions(options?: {
                   session.id,
                   baseline,
                   expectedCompletionToken ? { expectedCompletionToken } : undefined,
+                  sentValues,
                 )
               : queueMobileOfflineInboxSnooze(
                   userId,
@@ -509,6 +519,7 @@ export function useSessionListActions(options?: {
                   baseline,
                   snoozedUntil ?? null,
                   alreadySent,
+                  sentValues,
                 );
         void promise.then(
           () => resolve(true),
