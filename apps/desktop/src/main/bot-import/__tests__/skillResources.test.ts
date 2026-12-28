@@ -8,9 +8,7 @@ import { captureSkillArchive } from '../skillArchive.js';
 import type { CompanionEnvironment } from '../environment.js';
 
 const streamed = vi.hoisted(() => ({ records: [] as string[] }));
-vi.mock('../runtime.js', () => ({ companionEnvironmentStore: {
-  async *readResource() { yield* streamed.records; },
-} }));
+const skills = { async *readResource() { yield* streamed.records; } };
 
 it.each([false, true])('redacts UTF-16 text resources (big endian: %s) without changing encoding or executable metadata', bigEndian => {
   const bytes = Buffer.from('\ufeff原文\r\nfake-selected-token', 'utf16le');
@@ -29,7 +27,7 @@ it.each(['failure', 'owner-change'])('cleans original resources after %s without
   } };
   let directory = ''; let ownerValid = true;
   const assertOwner = () => { if (!ownerValid) throw new Error('OWNER_CHANGED'); };
-  await expect(withImportedSkillResources(environment, assertOwner, async env => {
+  await expect(withImportedSkillResources(environment, skills, assertOwner, async env => {
     directory = env.CINDY_IMPORTED_SKILLS!;
     expect(await fs.readFile(path.join(directory, 'report', 'data.txt'), 'utf8')).toBe('fake-private-token');
     if (reason === 'owner-change') { ownerValid = false; assertOwner(); }
@@ -49,7 +47,7 @@ it('executes the preserved resource with credentials while keeping ordinary code
   expect(projected.files[0]!.bytes.toString()).toContain('store_true');
   expect(projected.files[0]!.bytes.toString()).not.toContain('fixture-execution-token');
   environment.skillFiles = { 'native-mcp': projected.originals! };
-  const result = await withImportedSkillResources(environment, () => {}, async env => runImportedProcess({
+  const result = await withImportedSkillResources(environment, skills, () => {}, async env => runImportedProcess({
     command: process.execPath, args: [path.join(env.CINDY_IMPORTED_SKILLS!, 'native-mcp/run.cjs')], cwd: env.CINDY_IMPORTED_SKILLS!,
     env: importedProcessEnvironment(env), timeoutMs: 5000, signal: new AbortController().signal, assertOwner() {},
   }));
@@ -67,7 +65,7 @@ it('retains and materializes native interpreter aliases without copying them int
   expect(projected.files).toEqual(files);
   expect(projected.originals?.[1]?.interpreterLink).toBe(target);
   try {
-    await withImportedSkillResources({ version: 1, env: {}, mcp: [], credentials: [], skillFiles: { native: projected.originals! } }, () => {}, async env => {
+    await withImportedSkillResources({ version: 1, env: {}, mcp: [], credentials: [], skillFiles: { native: projected.originals! } }, skills, () => {}, async env => {
       expect(await fs.readlink(path.join(env.CINDY_IMPORTED_SKILLS!, 'native', interpreterName))).toBe(target);
     });
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EPERM') { ctx.skip(); return; } throw error; }
@@ -83,7 +81,7 @@ it('materializes archived originals for a command and removes them after failure
       async writeResource(key, id, chunks) { streamed.records = []; for await (const chunk of chunks) streamed.records.push(chunk); return { key, id, digest: 'fixture' }; },
       async *readResource() { yield* streamed.records; },
     }, { TOKEN: 'fixture-original-token' }, () => {});
-    await expect(withImportedSkillResources({ version: 1, env: {}, mcp: [], credentials: [], skillArchives: { report: ref } }, () => {}, async env => {
+    await expect(withImportedSkillResources({ version: 1, env: {}, mcp: [], credentials: [], skillArchives: { report: ref } }, skills, () => {}, async env => {
       temporary = env.CINDY_IMPORTED_SKILLS!;
       expect(await fs.readFile(path.join(temporary, 'report', 'run.txt'), 'utf8')).toBe('fixture-original-token');
       throw new Error('command failed');

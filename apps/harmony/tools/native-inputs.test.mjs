@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { AbortController as BundledAbortController } from './abort-controller.mjs';
 
 test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
   const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
@@ -58,8 +59,9 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
     } }],
   });
   const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
-  const events = [];
+  const events = [], captured = [];
   const call = await callAudio({
+    onChunk: chunk => captured.push(chunk),
     sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
     onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
     onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
@@ -71,6 +73,20 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   const render = () => callbacks.get('writeData')(output.buffer);
 
   render();
+  await call.playCue('connected');
+  render();
+  assert.ok(output.some(v => v !== 0));
+  const speak = () => callbacks.get('readData')(samples.buffer);
+  speak();
+  await call.setCaptureMuted(true);
+  speak();
+  await call.setCaptureMuted(false);
+  for (let i = 0; i < 6; i++) render();
+  speak();
+  assert.deepEqual(captured.map(({ trace }) => [trace.chunkIndex, trace.durationMs]), [[0, 15], [1, 15]]);
+  assert.deepEqual(new Int16Array(captured[0].pcm16), samples);
+  assert.ok(output.every(v => v === 0));
+  assert.deepEqual(events, []);
   await call.enqueuePlayback('reply', encoded, 24000, true);
   assert.deepEqual(events, []);
   render();
@@ -98,6 +114,34 @@ test('report companion playback when AudioKit renders PCM, and retire its progre
   assert.deepEqual(await call.stopPlayback(), { itemId: 'interrupted', playedMs: 10 });
   render();
   assert.deepEqual(events.map(e => e.type), ['playing']);
+});
+
+test('the bundled AbortController cancels shared connection code the same way as the standard one', () => {
+  const observe = Controller => {
+    const controller = new Controller();
+    const { signal } = controller;
+    const calls = [];
+    const removed = () => calls.push('removed');
+    const repeated = () => calls.push('repeated');
+    signal.addEventListener('abort', event => calls.push([event.type, signal.aborted, signal.reason]), { once: true });
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', repeated);
+    signal.addEventListener('abort', removed);
+    signal.removeEventListener('abort', removed);
+    signal.throwIfAborted();
+    const before = [signal.aborted, signal.reason, calls.length];
+    controller.abort('timeout');
+    controller.abort('later');
+    signal.addEventListener('abort', () => calls.push('late'));
+    let thrown;
+    try { signal.throwIfAborted(); } catch (error) { thrown = error; }
+    const unspecified = new Controller();
+    unspecified.abort();
+    return { before, calls, thrown, reason: signal.reason, defaultName: unspecified.signal.reason.name };
+  };
+  const bundled = observe(BundledAbortController);
+  assert.deepEqual(bundled, observe(AbortController));
+  assert.deepEqual(bundled.calls, [['abort', true, 'timeout'], 'repeated']);
 });
 
 async function nativeInputs(name) {
@@ -183,6 +227,12 @@ test('register, rotate and unbind one device and import only granted share URIs'
     await restarted.native.disablePush('owner','access');
     assert.deepEqual(calls.slice(-2), [tasks,chat].map(url=>({url,method:'DELETE',body:{token:'one'}})));
     assert.equal(await restarted.native.restorePush('owner'), 'disabled');
+    ws.settings = { relays: { route: { name: 'Studio' } } };
+    assert.equal(await ws.native.enablePush(ws,'owner',true),'push_chat_only');
+    assert.deepEqual(calls.slice(-2).map(c => [c.url, c.method]), [[tasks, 'DELETE'], [chat, 'PUT']]);
+    ws.settings.relays.route = undefined;
+    launch({ uri: 'cindycn://relay/join?test' }, ability);
+    assert.deepEqual(events.pop(), { relayInvitation: 'cindycn://relay/join?test' });
     failures.add(chat);
     assert.equal(await ws.native.enablePush(ws,'owner',true),'push_task_only');
     failures.clear();
