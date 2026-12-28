@@ -1646,7 +1646,7 @@ export type SessionImportTransactionArgs =
         mode: 'native' | 'handoff';
         originalCwd: string | null;
         requestId: string | null;
-        takeOver?: boolean;
+        replaceInterrupted?: boolean;
       };
     }
   | {
@@ -1672,6 +1672,7 @@ export type SessionImportTransactionArgs =
       mode?: 'native' | 'handoff';
       issue: string | null;
       unhide: boolean;
+      sourceSessionId?: string;
       sessionPatch?: {
         sdkSessionId?: string | null;
         workingDir?: string;

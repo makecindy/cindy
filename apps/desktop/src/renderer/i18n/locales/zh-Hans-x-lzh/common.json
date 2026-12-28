@@ -4428,6 +4428,7 @@
           "missing-dir": "原卷匣已不存，此谈不可启。",
           "directory-unconfirmed": "原卷匣存否未明，请再试。",
           "cannot-continue": "此引擎不可续谈。",
+          "other-account": "此已属该引擎之他号，不可以默认之号启之。",
           "failed": "未能接于原谈，原谈未改。请再试。"
         },
         "marker": {

@@ -78,14 +78,15 @@ async function findEngine(ports: OriginalSessionsPorts, providerId: string) {
   return { ref, engine, maker, engines };
 }
 
+const boundAccount = (engine: PluginEngineView, id: string) => readPluginEngineBinding(engine.key, `native:${id}`)?.accountId;
+
 function runsOnDefaultAccount(providerId: string, id: string, engine: PluginEngineView): boolean {
   const ref = parsePluginEngineProviderId(providerId);
   if (ref?.engineKey !== engine.key) return false;
-  const accountId = readPluginEngineBinding(engine.key, `native:${id}`)?.accountId ?? (ref.suffix ? null : 'default');
-  return accountId === 'default';
+  return (boundAccount(engine, id) ?? (ref.suffix ? null : 'default')) === 'default';
 }
 
-async function readTaskLinks(request: ImportRequest, engine: PluginEngineView) {
+async function readTaskLinks(request: ImportRequest, engine: PluginEngineView, ids: ReadonlySet<string>) {
   const sources = SOURCE_ADAPTERS.filter(adapter => adapter.preferredPluginEngine?.(engine)).map(adapter => adapter.id);
   const [copied, bound] = await Promise.all([
     sources.length ? request.dbClient.query<{ id: string }>(`
@@ -101,7 +102,7 @@ async function readTaskLinks(request: ImportRequest, engine: PluginEngineView) {
     `, [PLUGIN_ENGINE_AGENT_KIND]),
   ]);
   return {
-    tasks: new Map(bound.filter(task => runsOnDefaultAccount(task.providerId, task.id, engine)).map(task => [task.id, task.taskId])),
+    tasks: new Map(bound.filter(task => ids.has(task.id) && runsOnDefaultAccount(task.providerId, task.id, engine)).map(task => [task.id, task.taskId])),
     copies: new Set(copied.map(copy => copy.id)),
   };
 }
@@ -118,7 +119,7 @@ export async function listOriginalSessions(
     const known = listedSessions(request, input.providerId);
     if (!input.cwd) known.clear();
     for (const session of result.sessions) known.set(session.sessionId, session);
-    const { tasks, copies } = await readTaskLinks(request, engine);
+    const { tasks, copies } = await readTaskLinks(request, engine, new Set(result.sessions.map(session => session.sessionId)));
     request.preSend();
     return {
       listable: result.supported,
@@ -159,12 +160,13 @@ function toRow(message: AcpHistoryMessage, index: number): NormalizedMessage {
 
 async function attach(ports: OriginalSessionsPorts, request: ImportRequest, providerId: string, id: string): Promise<OriginalSessionOpening> {
   const { ref, engine, engines, maker } = await findEngine(ports, providerId);
-  const { tasks } = await readTaskLinks(request, engine);
+  const { tasks } = await readTaskLinks(request, engine, new Set([id]));
   request.preSend();
   const existing = tasks.get(id);
   if (existing) return { taskId: existing, history: null, issue: null, detail: null };
   const session = listedSessions(request, providerId).get(id);
   if (!session) throw new OriginalSessionError('not-listed');
+  if ((boundAccount(engine, id) ?? 'default') !== 'default') throw new OriginalSessionError('other-account');
   const directory = path.isAbsolute(session.cwd) && await checkImportDirectory(session.cwd, new AbortController().signal);
   request.preSend();
   if (!directory) throw new OriginalSessionError(directory === null ? 'directory-unconfirmed' : 'missing-dir');
@@ -202,8 +204,8 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
         updatedAt,
       },
       record: {
-        source: providerId, sourceSessionId: id, fingerprint: null, version: null,
-        mode: 'native', originalCwd: session.cwd, requestId: null, takeOver: true,
+        source: providerId, sourceSessionId: `opening:${id}`, fingerprint: null, version: null,
+        mode: 'native', originalCwd: session.cwd, requestId: null, replaceInterrupted: true,
       },
     });
     const sink = createMessageSink({ sessionId: taskId, agentKind: route.agentKind, startAt, beforeWrite: request.preSend });
@@ -223,6 +225,7 @@ async function attach(ports: OriginalSessionsPorts, request: ImportRequest, prov
     });
     await runImportTx({
       action: 'commit', sessionId: taskId, now: Date.now(), status: 'ready', mode: 'native', issue: null, unhide: true,
+      sourceSessionId: id,
       sessionPatch: { sdkSessionId: id, onlyIfHidden: true },
     });
   } catch (error) {

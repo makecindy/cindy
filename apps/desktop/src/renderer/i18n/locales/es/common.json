@@ -4536,6 +4536,7 @@
           "missing-dir": "La carpeta original ya no existe, así que no se puede abrir esta conversación.",
           "directory-unconfirmed": "No se pudo confirmar si la carpeta original existe. Inténtalo de nuevo.",
           "cannot-continue": "Este motor no permite continuar sus conversaciones.",
+          "other-account": "Ya pertenece a otra cuenta de este motor, así que no se puede abrir con la cuenta predeterminada.",
           "failed": "No se pudo conectar con la conversación original. No se ha modificado. Inténtalo de nuevo."
         },
         "marker": {

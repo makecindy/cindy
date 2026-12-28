@@ -13,6 +13,8 @@ import { commitVolatileAppSession } from '../../appSessionState.js';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import * as schema from '../../localDb/schema.js';
+import { newPluginEngineAccountId } from '../../plugin-engine-accounts/paths.js';
+import { writePluginEngineBindings } from '../../plugin-engine-accounts/store.js';
 import { configureUserDataDir } from '../../userDataPath.js';
 import { listOriginalSessions, openOriginalSession } from '../originalSessionsCore.js';
 import { installImportRuntime } from '../sessionImportOwnership.js';
@@ -150,9 +152,30 @@ it('stops treating a task as the original once it moved on, and opens a new one 
   expect((await f.list()).sessions[0]).toMatchObject({ taskId: second });
 });
 
+it('keeps the record of the task that moved on when reopening fails, and replaces it only on success', async () => {
+  await f.list();
+  const first = (await f.open()).taskId!;
+  f.db.prepare("UPDATE sessions SET provider_id = 'acp-plugin:another:main', sdk_session_id = 'elsewhere' WHERE id = ?").run(first);
+  const records = () => f.db.prepare('SELECT session_id AS taskId, source_session_id AS id, status FROM session_imports').all();
+  f.db.exec("CREATE TRIGGER stop BEFORE INSERT ON messages WHEN NEW.content LIKE '%second answer%' BEGIN SELECT RAISE(ABORT, 'disk'); END");
+  expect(await f.open()).toMatchObject({ taskId: null, issue: 'failed' });
+  expect(records()).toContainEqual({ taskId: first, id: 'n1', status: 'ready' });
+  f.db.exec('DROP TRIGGER stop');
+  const second = (await f.open()).taskId!;
+  expect(records()).toEqual([{ taskId: second, id: 'n1', status: 'ready' }]);
+});
+
+it('does not open a session that belongs to another account of the engine', async () => {
+  await writePluginEngineBindings(engine.key, ['native:n1'], newPluginEngineAccountId());
+  await f.list();
+  expect(await f.open()).toEqual({ taskId: null, history: null, issue: 'other-account', detail: null });
+  expect(f.maker.attachPluginEngineSession).not.toHaveBeenCalled();
+  expect(f.count()).toBe(0);
+});
+
 it('recovers when the app quit half-way through reopening', async () => {
   f.db.exec(`INSERT INTO sessions(id, status, hidden_at) VALUES ('leftover', 'active', 1);
-    INSERT INTO session_imports(session_id, source, source_session_id, mode, status) VALUES ('leftover', '${providerId}', 'n1', 'native', 'importing')`);
+    INSERT INTO session_imports(session_id, source, source_session_id, mode, status) VALUES ('leftover', '${providerId}', 'opening:n1', 'native', 'importing')`);
   await f.list();
   expect(await f.open()).toMatchObject({ history: 'shown' });
   expect(f.task('leftover')).toBeUndefined();

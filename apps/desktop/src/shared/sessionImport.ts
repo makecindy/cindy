@@ -120,6 +120,7 @@ export type OriginalSessionIssue =
   | 'not-listed'
   | 'missing-dir'
   | 'directory-unconfirmed'
+  | 'other-account'
   | 'cannot-continue'
   | 'failed';
 

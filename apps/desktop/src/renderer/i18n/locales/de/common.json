@@ -4477,6 +4477,7 @@
           "missing-dir": "Der ursprüngliche Ordner fehlt, daher lässt sich diese Unterhaltung nicht öffnen.",
           "directory-unconfirmed": "Es ließ sich nicht prüfen, ob der ursprüngliche Ordner vorhanden ist. Versuche es erneut.",
           "cannot-continue": "Diese Engine bietet keine Möglichkeit, ihre Unterhaltungen fortzusetzen.",
+          "other-account": "Dies gehört bereits zu einem anderen Konto dieser Engine und lässt sich nicht mit dem Standardkonto öffnen.",
           "failed": "Die Verbindung zur Originalunterhaltung ist fehlgeschlagen. Sie wurde nicht verändert. Versuche es erneut."
         },
         "marker": {

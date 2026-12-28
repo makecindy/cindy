@@ -4536,6 +4536,7 @@
           "missing-dir": "A pasta original não existe mais, por isso esta conversa não pode ser aberta.",
           "directory-unconfirmed": "Não foi possível confirmar se a pasta original existe. Tente novamente.",
           "cannot-continue": "Este mecanismo não permite continuar suas conversas.",
+          "other-account": "Ela já pertence a outra conta deste mecanismo e não pode ser aberta com a conta padrão.",
           "failed": "Não foi possível conectar à conversa original. Ela não foi alterada. Tente novamente."
         },
         "marker": {

@@ -4474,6 +4474,7 @@
           "missing-dir": "Folder asli sudah tidak ada, jadi percakapan ini tidak bisa dibuka.",
           "directory-unconfirmed": "Tidak dapat memastikan folder asli masih ada. Coba lagi.",
           "cannot-continue": "Mesin ini tidak menyediakan cara untuk melanjutkan percakapan.",
+          "other-account": "Ini sudah milik akun lain di mesin ini, jadi tidak bisa dibuka dengan akun default.",
           "failed": "Tidak dapat terhubung ke percakapan asli. Percakapan itu tidak diubah. Coba lagi."
         },
         "marker": {

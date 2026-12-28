@@ -4536,6 +4536,7 @@
           "missing-dir": "Le dossier d’origine n’existe plus, cette conversation ne peut donc pas être ouverte.",
           "directory-unconfirmed": "Impossible de confirmer que le dossier d’origine existe. Réessayez.",
           "cannot-continue": "Ce moteur ne permet pas de poursuivre ses conversations.",
+          "other-account": "Elle appartient déjà à un autre compte de ce moteur et ne peut pas être ouverte avec le compte par défaut.",
           "failed": "Connexion à la conversation d’origine impossible. Elle n’a pas été modifiée. Réessayez."
         },
         "marker": {
