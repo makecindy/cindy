@@ -288,6 +288,7 @@ async function mountSyncedSession(
   sessionId: string,
   host: ReturnType<typeof createHostDraftBackend>,
   initialParams: RouteParams = {},
+  initialRemoteHistoryAvailable = true,
 ) {
   const deviceId = 'mac-host';
   const applyToInput = vi.fn();
@@ -389,7 +390,7 @@ async function mountSyncedSession(
     sessionId,
     deviceId,
     params: initialParams,
-    remoteHistoryAvailable: true,
+    remoteHistoryAvailable: initialRemoteHistoryAvailable,
     invoke: host.invoke,
     t: (key) => key,
   };
@@ -820,5 +821,52 @@ describe('session file send draft sync', () => {
 
     expect(host.drafts.get(sessionId)?.text).toBe('offline important draft');
     expect(reopened.inputText()).toBe('offline important draft');
+  });
+
+  it('does not re-mark observation during offline hydrateLocal when cached draft text was not restored before a second file send', async () => {
+    const sessionId = 'evicted-offline-two-step-file-send';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    host.seedDesktopDraft(sessionId, 'desktop important draft');
+
+    const visited = await mountSyncedSession(sessionId, host);
+    expect(visited.inputText()).toBe('desktop important draft');
+    await flushComposerDraftWrites(sessionId);
+    act(() => root?.unmount());
+    root = undefined;
+
+    for (let i = 0; i < 65; i += 1) {
+      const otherId = `evict-two-step-other-${i}`;
+      const otherDoc = textComposerDocument(`other draft ${i}`);
+      saveComposerDocumentDraft(otherId, otherDoc);
+      saveComposerDraft(otherId, `other draft ${i}`);
+      await flushComposerDraftWrites(otherId);
+    }
+    expect(readComposerDraftSync(sessionId)).toBeNull();
+    expect(readComposerDocumentDraftSync(sessionId)).toBeNull();
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+
+    host.calls.length = 0;
+    const firstMerged = mergePathIntoComposerDraft(sessionId, 'src/a.ts', 'file', deviceId);
+    expect(firstMerged).toBe('@src/a.ts ');
+
+    const offlineSession = await mountSyncedSession(
+      sessionId,
+      host,
+      { draft: firstMerged, focusComposerRequestKey: 'offline-first-file' },
+      false,
+    );
+    expect(offlineSession.inputText()).toBe('@src/a.ts ');
+
+    await offlineSession.sendFromFileBrowser('src/b.ts');
+    expect(offlineSession.inputText()).toBe('@src/a.ts @src/b.ts ');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('desktop important draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    await offlineSession.reconnect();
+
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('desktop important draft');
+    expect(offlineSession.inputText()).toBe('desktop important draft');
   });
 });

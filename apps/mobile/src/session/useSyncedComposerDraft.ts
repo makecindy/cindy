@@ -23,6 +23,7 @@ import { CONNECT_READY_TIMEOUT_MS } from '@/device-link/networkWaitBudgets';
 import {
   clearPendingRemoteDraftAttachmentRemoval,
   clearPendingRemoteDraftClear,
+  forgetObservedSyncedComposerDraft,
   markSyncedComposerDraftObserved,
   readSyncedComposerDraft,
   readSyncedComposerDraftSync,
@@ -841,7 +842,6 @@ export function useSyncedComposerDraft(
         return;
       }
       revisionRef.current = Math.max(revisionRef.current, record.revision);
-      markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
       const failedEdit = scope.failedEdit;
       const retiredFailedEdit = scope.latestRemote.record.revision === record.revision &&
         retireFailedDraftText(scope, scope.latestRemote, optionsRef.current.localDeviceId);
@@ -859,6 +859,9 @@ export function useSyncedComposerDraft(
           const hasUnsyncedLocalText = localPending !== null;
           if (hasUnsyncedLocalText) deferredRemoteTextRef.current = record;
           applyRemoteAttachments(record.attachments);
+          if (!record.text.trim() || currentText === record.text) {
+            markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+          }
           if (persist) {
             persistLocalSnapshot(
               targetDeviceId,
@@ -884,6 +887,7 @@ export function useSyncedComposerDraft(
           !(currentText.trim() === '' && record.text === '')) {
           optionsRef.current.onApplyRemoteText(record.text);
         }
+        markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
         if (persist) {
           persistLocalSnapshot(
             targetDeviceId,
@@ -1287,7 +1291,9 @@ export function useSyncedComposerDraft(
           return;
         }
         revisionRef.current = Math.max(revisionRef.current, res.revision);
-        markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+        if (optionsRef.current.getCurrentText() === (res.draft?.text ?? text)) {
+          markSyncedComposerDraftObserved(targetDeviceId, targetSessionKey, revisionRef.current);
+        }
         const confirmed = res.applied || (!res.draft && text.trim().length === 0);
         const canSettle = canConfirmDraftText(targetDeviceId, targetSessionKey, text);
         const sharedEntry = readSyncedComposerDraftSync(targetDeviceId, targetSessionKey);
@@ -1577,7 +1583,6 @@ export function useSyncedComposerDraft(
         if (!cached) return;
         revisionRef.current = Math.max(revisionRef.current, cached.revision);
         if (preserveDraft) return;
-        markSyncedComposerDraftObserved(deviceId, sessionKey, revisionRef.current);
         pendingRemovedIdsRef.current = new Set(cached.pendingRemovedAttachmentIds ?? []);
         const hasNewDraftContent =
           Boolean(cached.dirtyText) ||
@@ -1590,19 +1595,27 @@ export function useSyncedComposerDraft(
           if (optionsRef.current.getCurrentText() || optionsRef.current.getCurrentAttachments().length) {
             clearPresentation();
           }
+          markSyncedComposerDraftObserved(deviceId, sessionKey, revisionRef.current);
           return;
         }
         const currentText = optionsRef.current.getCurrentText();
+        let cachedTextRestored = !cached.text.trim() || currentText === cached.text;
         applyingRemoteRef.current = true;
         try {
           if (!currentText.trim() && cached.text.trim().length > 0) {
             optionsRef.current.onApplyRemoteText(cached.text);
+            cachedTextRestored = true;
           }
           if (cached.attachments.length > 0) {
             applyRemoteAttachments(cached.attachments);
           }
         } finally {
           applyingRemoteRef.current = false;
+        }
+        if (cachedTextRestored) {
+          markSyncedComposerDraftObserved(deviceId, sessionKey, revisionRef.current);
+        } else {
+          forgetObservedSyncedComposerDraft(deviceId, sessionKey);
         }
         if (cached.dirtyText) {
           restorePendingText(cached);
