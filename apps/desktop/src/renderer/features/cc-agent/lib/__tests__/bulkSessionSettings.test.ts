@@ -89,10 +89,16 @@ describe('sidebar session settings', () => {
     expect(api.setPermissionMode).toHaveBeenCalledTimes(1);
   });
   it('does not reuse a stale snapshot after a failed reload or account change', async () => {
+    const failures: unknown[] = [];
+    (window as typeof window & { __cindyRpcFailures?: unknown[] }).__cindyRpcFailures = failures;
     const plan = planSettings(session, { permission: 'auto' }, catalog, idle());
     const owner = getDataOwnerGeneration();
     api.get.mockRejectedValueOnce(new Error('unavailable'));
     expect(await refreshFailedSessions([plan], owner)).toBeNull();
+    expect(failures).toEqual([{
+      path: 'bulkSessionSettings.refreshFailedSessions',
+      error: { operation: 'refreshFailedSessions', stage: 'reload', code: 'REQUEST_FAILED' },
+    }]);
     setDataOwnerGeneration('other', 3);
     expect(await refreshFailedSessions([plan], owner)).toBeNull();
     expect(await applySettings(plan, idle, owner)).toBe('unavailable');

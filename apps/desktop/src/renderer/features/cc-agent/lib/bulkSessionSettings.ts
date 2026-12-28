@@ -65,7 +65,8 @@ export async function refreshFailedSessions(plans: readonly SettingsPlan[], owne
       const current = await readSession(session.id, { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
       if (current.id !== session.id || current.userId !== session.userId) return null;
       fresh.push(current);
-    } catch {
+    } catch (error) {
+      recordFailureDiagnostic('refreshFailedSessions', 'reload', error);
       return null;
     }
   }
@@ -105,7 +106,7 @@ function persistedBatchProfile(session: Session): BatchPermissionProfile {
   };
 }
 
-function recordPermissionFailure(stage: 'commit' | 'verification', error: unknown) {
+function recordFailureDiagnostic(operation: string, stage: 'commit' | 'verification' | 'reload', error: unknown) {
   const target = window as typeof window & {
     __cindyRpcFailures?: Array<{ path: string; error: unknown }>;
   };
@@ -113,10 +114,14 @@ function recordPermissionFailure(stage: 'commit' | 'verification', error: unknow
   const rawCode = (error as { code?: unknown } | null)?.code;
   const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]*$/.test(rawCode) ? rawCode : 'REQUEST_FAILED';
   failures.push({
-    path: 'bulkSessionSettings.setPermissionMode',
-    error: { operation: 'setPermissionMode', stage, code },
+    path: `bulkSessionSettings.${operation}`,
+    error: { operation, stage, code },
   });
   if (failures.length > 200) failures.shift();
+}
+
+function recordPermissionFailure(stage: 'commit' | 'verification', error: unknown) {
+  recordFailureDiagnostic('setPermissionMode', stage, error);
 }
 
 export async function applySettings(

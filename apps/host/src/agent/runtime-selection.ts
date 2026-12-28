@@ -260,6 +260,10 @@ export interface HostRuntimeSelectionDeps {
     sessionDbAgentKind(sessionId: string): 'cc' | 'codex' | 'pi' | null;
     recordRuntimeControlError(sessionId: string, data: { message: string; reason: string }): void;
     isTurnRunning(sessionId: string): boolean;
+    hasPendingQueuedWork?(sessionId: string): boolean;
+    hasQueuedItems?(sessionId: string): boolean;
+    isTurnSettling?(sessionId: string): boolean;
+    isTurnContinuationPending?(sessionId: string): boolean;
     canSettleTurnControls(): boolean;
     isHeldForDesktop(): boolean;
     profileRouteStartupSignal(): AbortSignal;
@@ -1686,7 +1690,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         const batchGuard = typeof params.sessionId === 'string' && params.batchExpected
           ? batchPermissionGuard(params.sessionId, params.batchExpected, {
               owner: getActiveDataOwnerPushStamp,
-              busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id) || !!pendingSwitches.get(id),
+              busy: id => isAppSessionBoundaryPending() || deps.inputQueue.isTurnRunning(id)
+                || deps.inputQueue.isTurnSettling?.(id) === true
+                || deps.inputQueue.isTurnContinuationPending?.(id) === true
+                || deps.inputQueue.hasPendingQueuedWork?.(id) === true
+                || deps.inputQueue.hasQueuedItems?.(id) === true
+                || maker().getSession(id)?.isTurnRunning() === true
+                || (maker().getSession(id)?.listBackgroundTasks().length ?? 0) > 0
+                || !!pendingSwitches.get(id),
             })
           : undefined;
         return performSessionAgentSwitch(agentSwitchDeps, {
