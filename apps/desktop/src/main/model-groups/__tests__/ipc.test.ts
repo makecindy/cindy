@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -215,4 +215,83 @@ it.each(['openai', 'anthropic', 'anthropic-0b90b56c'])('returns only authorized 
   expect(harness.readSharedRouteQuota).toHaveBeenCalledTimes(1);
   harness.readSharedRouteQuota.mockReturnValue({ ...insights, capabilities: { quota: false } });
   await expect(remote(request)).resolves.toEqual(result);
+});
+
+vi.mock('../../../renderer/features/model-groups/confirmSessionRoute', () => ({}));
+vi.mock('../../../renderer/features/model-groups/remoteModelGroups', () => ({}));
+vi.mock('../../../renderer/features/model-groups/modelGroupsTarget', () => ({}));
+vi.mock('@/components/new-chat/unifiedModelSelection', () => ({}));
+vi.mock('@/components/settings/deviceLabels', () => ({}));
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({}));
+vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({}));
+vi.mock('@/hooks/useControllableDevices', () => ({}));
+vi.mock('@/hooks/usePickerPluginEngines', () => ({}));
+vi.mock('@/lib/deviceName', () => ({}));
+vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
+vi.mock('@/lib/pluginEngineSelection', () => ({}));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  getDataOwnerGeneration: () => ({ dataOwnerId: 'account-a', generation: 1 }),
+  isDataOwnerGenerationCurrent: () => true,
+}));
+
+it.each(['stale', 'retry', 'oneWindow'])('keeps edits to distinct local routes (%s)', async mode => {
+  saveLocally({ routes: [ROUTE, { ...ROUTE, id: 'second', name: 'Second' }] });
+  notify.mockClear();
+  let sender = 1;
+  const invoke = async (key: string, raw?: unknown) =>
+    structuredClone(await harness.handles.get(key)!({ sender: { id: sender } }, structuredClone(raw)));
+  vi.stubGlobal('window', { electronAPI: { modelGroups: {
+    get: vi.fn(() => invoke(MODEL_GROUPS_IPC.GET)),
+    set: (raw: unknown) => invoke(MODEL_GROUPS_IPC.SET, raw),
+  } } });
+  try {
+    // reset-modules: start window A with a fresh routing cache and save queue for this owner.
+    vi.resetModules();
+    const first = await import('../../../renderer/features/model-groups/modelGroupsClient');
+    await first.refreshModelGroups();
+    // reset-modules: start window B with an independent cache while window A keeps its own revision.
+    vi.resetModules();
+    sender = 2;
+    const other = await import('../../../renderer/features/model-groups/modelGroupsClient');
+    expect(first).not.toBe(other);
+    await other.refreshModelGroups();
+    sender = 1;
+    await first.saveModelGroups(latest => ({ ...latest, routes: latest.routes.map(route =>
+      route.id === 'route' ? { ...route, name: 'A saved' } : route) }));
+    expect(readStoredName()).toBe('A saved');
+    const second = mode === 'oneWindow' ? first : other;
+    const edit = () => second.saveModelGroups(latest => ({ ...latest, routes: latest.routes.map(route =>
+      route.id === 'second' ? { ...route, name: 'B saved' } : route) }));
+    if (mode !== 'oneWindow') {
+      sender = 2;
+      const path = join(harness.directory, 'account-a', 'model-groups.json');
+      const before = readFileSync(path, 'utf8');
+      await expect(edit()).rejects.toThrow('[REVISION_CONFLICT]');
+      expect(readFileSync(path, 'utf8')).toBe(before);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(window.electronAPI.modelGroups.get).toHaveBeenCalledTimes(3);
+      if (mode === 'stale') return;
+    }
+    await edit();
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(window.electronAPI.modelGroups.get).toHaveBeenCalledTimes(mode === 'oneWindow' ? 2 : 3);
+    const stored = JSON.parse(readFileSync(join(harness.directory, 'account-a', 'model-groups.json'), 'utf8'));
+    expect(stored).not.toHaveProperty('localRevision');
+    expect(stored.routes[1].name).toBe('B saved');
+    expect(stored.routes[0].name).toBe('A saved');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('leaves a damaged local routing file untouched on save', async () => {
+  saveLocally(UPDATE);
+  notify.mockClear();
+  const path = join(harness.directory, 'account-a', 'model-groups.json');
+  writeFileSync(path, '{"routes": [');
+  const config = await harness.handles.get(MODEL_GROUPS_IPC.GET)!(EVENT, undefined);
+  expect(config).toMatchObject({ localRevision: null });
+  expect(() => saveLocally(config)).toThrow('[PRECONDITION_FAILED]');
+  expect(readFileSync(path, 'utf8')).toBe('{"routes": [');
+  expect(notify).not.toHaveBeenCalled();
 });

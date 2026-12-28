@@ -7,6 +7,7 @@ import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
+import { DraftFrameCard } from './DraftFrameCard';
 import { RichAnswer } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
@@ -41,7 +42,7 @@ import { normalizeDisplayMathFences } from './normalizeDisplayMath';
 import { normalizeMathDelimiters } from '@cindy/maker-shared/math-markdown';
 import remarkLocalPathLinks, { BARE_PATH_ATTR } from './remarkLocalPathLinks';
 import remarkHtmlImages from './remarkHtmlImages';
-import remarkBareSpaceLocalImages from './remarkBareSpaceLocalImages';
+import remarkBareSpaceLocalDestinations from './remarkBareSpaceLocalDestinations';
 import remarkPreserveRawLocalDestinations, {
   RAW_IMAGE_TARGET_PROP,
   RAW_LOCAL_IMAGE_SRC_PROP,
@@ -222,7 +223,7 @@ export const REMARK_PLUGINS: PluggableList = [
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
 ];
@@ -234,7 +235,7 @@ export const REMARK_PLUGINS_PRIVILEGED: PluggableList = [
   remarkStrictInlineMath,
   remarkTruncateCjkUrls,
   remarkHtmlImages,
-  remarkBareSpaceLocalImages,
+  remarkBareSpaceLocalDestinations,
   remarkSessionLinks,
   remarkLocalPathLinks,
   remarkPreserveRawLocalDestinations,
@@ -262,8 +263,9 @@ export function normalizeMarkdownRendererContent(
   const normalized = normalizeMathDelimiters(content, { preserveLineCount });
   return preserveLineCount ? normalized : normalizeDisplayMathFences(normalized);
 }
-export function readMessageBlocks(source: string, privileged: boolean): PluginMessageBlock[] {
-  const processor = unified().use(remarkParse).use(privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS);
+export function readMessageBlocks(source: string, privileged: boolean, messageSnapshot?: object): PluginMessageBlock[] {
+  const plugins = privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+  const processor = unified().use(remarkParse).use(messageSnapshot ? withMessageSnapshot(plugins, messageSnapshot) : plugins);
   const blocks: PluginMessageBlock[] = [];
   for (const part of splitRichAnswer(source)) {
     if (part.kind !== 'markdown') continue;
@@ -1351,7 +1353,10 @@ function MarkdownTargetLink({
   };
   const activate = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (target.kind === 'external') {
-      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t);
+      return activateMessageUrl(event, sidebarTargetSessionId, target.href, t, {
+        origin: fileCtx.origin,
+        sessionId: sessionId ?? fileCtx.sessionId,
+      });
     }
     event.preventDefault();
     return openInlineTarget(isSeparateLinkActivation(event) ? 'external' : undefined);
@@ -1475,6 +1480,8 @@ function MarkdownTargetLink({
   );
 }
 
+const InsideMarkdownLinkContext = createContext(false);
+
 function InlineCodeWithTarget({
   text,
   children,
@@ -1496,9 +1503,13 @@ function InlineCodeWithTarget({
   setModelLightboxPath: (absPath: string | null) => void;
   sessionId?: string;
 }) {
+  const insideLink = useContext(InsideMarkdownLinkContext);
   const fileCtx = useChatSessionFile();
   const sidebarTargetSessionId = useSidebarTargetSessionId(fileCtx.disableFileSidebar ? undefined : sessionId ?? fileCtx.sessionId);
-  const initialTarget = useMemo(() => classifyInlineCodeTarget(text), [text]);
+  const initialTarget = useMemo(
+    () => (insideLink ? null : classifyInlineCodeTarget(text)),
+    [insideLink, text],
+  );
   const target = useResolvedMarkdownTarget(
     initialTarget ?? { kind: 'plain-text', href: text, reason: 'not-a-target' },
     workingDir,
@@ -2053,23 +2064,25 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const bare = readableBareLinks && href ? readableBareLink(href, children) : null;
         return (
-          <MarkdownTargetLink
-            href={targetHref}
-            workingDir={workingDir}
-            isStreaming={isStreaming}
-            localFileRefs={localFileRefs}
-            setLightboxSrc={setLightboxSrc}
-            setTextLightboxFile={setTextLightboxFile}
-            setModelLightboxPath={setModelLightboxPath}
-            anchorProps={bare ? { ...safeProps, title: href } : safeProps}
-            githubChip={bare?.github}
-            allowPrivilegedLinks={allowPrivilegedLinks}
-            fromBarePath={fromBarePath}
-            remoteMediaOrigin={remoteMediaOrigin}
-            sessionId={currentSessionId}
-          >
-            {bare ? bare.label : children}
-          </MarkdownTargetLink>
+          <InsideMarkdownLinkContext.Provider value={true}>
+            <MarkdownTargetLink
+              href={targetHref}
+              workingDir={workingDir}
+              isStreaming={isStreaming}
+              localFileRefs={localFileRefs}
+              setLightboxSrc={setLightboxSrc}
+              setTextLightboxFile={setTextLightboxFile}
+              setModelLightboxPath={setModelLightboxPath}
+              anchorProps={bare ? { ...safeProps, title: href } : safeProps}
+              githubChip={bare?.github}
+              allowPrivilegedLinks={allowPrivilegedLinks}
+              fromBarePath={fromBarePath}
+              remoteMediaOrigin={remoteMediaOrigin}
+              sessionId={currentSessionId}
+            >
+              {bare ? bare.label : children}
+            </MarkdownTargetLink>
+          </InsideMarkdownLinkContext.Provider>
         );
       },
     }),
@@ -2230,9 +2243,13 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source}
+  if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
+  return <div className="rich-answer-body">{parts.map(part => part.kind === 'draft'
+    ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
+        <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
+      </DraftFrameCard>
+    : part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />

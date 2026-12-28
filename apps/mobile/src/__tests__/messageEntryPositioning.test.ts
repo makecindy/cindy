@@ -221,6 +221,7 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       nearBottomRef: nearBottom,
       previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureUnmeasuredRef: ref(new Set<string>()),
       disclosureViewportRef: ref(null),
     };
     const bindings = {

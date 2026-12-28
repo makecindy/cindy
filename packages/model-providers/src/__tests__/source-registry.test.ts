@@ -921,6 +921,17 @@ describe("loadCatalog", () => {
     ).toBe("NEWER-LKG-XAI");
   });
 
+  it("keeps the published catalog authoritative over the bundled projection", () => {
+    const publishedRegistry = {
+      ...BUNDLED_CATALOG.modelRegistry!,
+      updatedAt: "2026-12-24T06:59:00.000Z",
+      models: [],
+    };
+    const merged = mergeWithBundled({ ...MINIMAL, modelRegistry: publishedRegistry });
+
+    expect(merged.modelRegistry).toBe(publishedRegistry);
+  });
+
   it("rejects a remote registry that republishes the same updatedAt with different content (keeps LKG)", async () => {
     const url = "https://catalog.example.test/providers.json";
     const registry = JSON.parse(JSON.stringify(BUNDLED_CATALOG.modelRegistry));

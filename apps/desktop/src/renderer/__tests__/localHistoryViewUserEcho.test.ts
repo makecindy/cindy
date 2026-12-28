@@ -248,6 +248,102 @@ describe('local history during clear', () => {
   const clearedAt = '2026-09-28T00:00:01.000Z';
   const afterClear = (s: string) => dbMessage(s, 'new', 'After clear', '2026-09-28T00:00:01.001Z', 'user');
 
+  it.each(['timeout', 'reenter', 'slow'] as const)('recovers a local older read after %s without crossing the clear boundary', async outcome => {
+    const s = sid();
+    await openSession(s);
+    const read = vi.mocked(window.electronAPI.localDb.messages.historyView);
+    const latest = dbMessage(s, 'latest', 'Latest', '2026-09-28T00:00:02.000Z', 'user');
+    const tail = { version: 1 as const, items: projectHistoryView([latest], false), hasMore: true, nextCursor: latest.id };
+    const older = { ...tail, items: projectHistoryView([...rowsBySession.get(s)!, afterClear(s)], false), nextCursor: 'hidden' };
+    const stalled = Promise.withResolvers<typeof tail>();
+    const retry = Promise.withResolvers<typeof tail>();
+    try {
+      read.mockResolvedValue(tail);
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+      await flush();
+      vi.useFakeTimers();
+      const pages = read.mock.calls;
+      const olderCalls = () => pages.filter(call => call[1]?.before);
+      read.mockReturnValueOnce(stalled.promise);
+      const first = makerChatStore.loadOlderMessages(s).catch(error => String(error));
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(true);
+      if (outcome === 'slow') {
+        stalled.resolve(older);
+        expect(await first).toBe(true);
+        expect(olderCalls()).toHaveLength(1);
+      } else {
+        if (outcome === 'reenter') {
+          makerChatStore.leaveView(s);
+          makerChatStore.enterView(s);
+          makerChatStore.ensureInitialMessages(s);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(pages.at(-1)?.[1]?.before).toBeUndefined();
+          expect(await first).toBe(false);
+        } else {
+          await vi.advanceTimersByTimeAsync(80_000);
+          expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(false);
+          expect(await first).toContain('INVOKE_TIMEOUT');
+        }
+        expect(renderedClientIds(s)).toEqual(['latest']);
+        expect(makerChatStore.getSnapshot(s)).toMatchObject({ hasMoreMessages: true, oldestMessageId: latest.id });
+        expect(await makerChatStore.loadOlderMessages(s, true)).toBe(false);
+        expect(olderCalls()).toHaveLength(1);
+        read.mockReturnValueOnce(retry.promise);
+        const requests = Array.from({ length: 4 }, () => makerChatStore.loadOlderMessages(s));
+        expect(olderCalls().map(call => call[1]?.before)).toEqual([latest.id, latest.id]);
+        expect(olderCalls()[1][1]).toMatchObject({ retryPending: true });
+        retry.resolve(older);
+        expect(await Promise.all(requests)).toEqual([true, true, true, true]);
+        if (outcome === 'reenter') stalled.reject(new Error('late failure'));
+        else stalled.resolve({ ...tail, items: projectHistoryView([dbMessage(s, 'stale', 'Stale', '2026-09-28T00:00:01.500Z', 'user')], false) });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(getRemoteHistoryView(s)?.getSnapshot().error).toBeNull();
+      }
+      expect(renderedClientIds(s)).toEqual(['new', 'latest']);
+      expect(makerChatStore.getSnapshot(s)).toMatchObject({ isLoadingMore: false, hasMoreMessages: false });
+    } finally {
+      vi.useRealTimers();
+      makerChatStore.purgeSession(s);
+    }
+  });
+
+  it('isolates simultaneous local older reads with the same cursor when one view leaves', async () => {
+    const a = sid();
+    const b = sid();
+    const read = vi.mocked(window.electronAPI.localDb.messages.historyView);
+    const tail = (s: string) => ({
+      version: 1 as const, items: projectHistoryView([dbMessage(s, 'tail', 'Tail', '2026-09-28T00:00:02.000Z', 'user')], false),
+      hasMore: true, nextCursor: 'db-tail',
+    });
+    read.mockImplementation(async s => tail(s));
+    await openSession(a);
+    await openSession(b);
+    const abandoned = Promise.withResolvers<ReturnType<typeof tail>>();
+    const other = Promise.withResolvers<ReturnType<typeof tail>>();
+    try {
+      read.mockReturnValueOnce(abandoned.promise).mockReturnValueOnce(other.promise);
+      const first = makerChatStore.loadOlderMessages(a);
+      const second = makerChatStore.loadOlderMessages(b);
+      makerChatStore.leaveView(a);
+      await flush();
+      expect(makerChatStore.getSnapshot(a).isLoadingMore).toBe(false);
+      expect(makerChatStore.getSnapshot(b).isLoadingMore).toBe(true);
+      abandoned.resolve({ ...tail(a), items: projectHistoryView([afterClear(a)], false), nextCursor: 'stale' });
+      expect(await first).toBe(false);
+      expect(renderedClientIds(a)).toEqual(['tail']);
+      expect(renderedClientIds(b)).toEqual(['tail']);
+      other.resolve({ ...tail(b), items: projectHistoryView(rowsBySession.get(b)!, false), nextCursor: 'older' });
+      expect(await second).toBe(true);
+      expect(renderedClientIds(b)).toEqual(['old-user', 'old-answer', 'tail']);
+      expect(makerChatStore.getSnapshot(b).oldestMessageId).toBe('older');
+      expect(read.mock.calls.filter(call => call[1]?.before)).toHaveLength(2);
+    } finally {
+      makerChatStore.purgeSession(a);
+      makerChatStore.purgeSession(b);
+    }
+  });
+
   it('retries the failed older page with the same cursor and stops at the clear boundary', async () => {
     const s = sid();
     await openSession(s);

@@ -508,7 +508,9 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
   function refreshReceivedShares(reason: string): Promise<void> {
     const rt = runtime;
     if (!rt) return Promise.resolve();
-    if (rt.refreshing) return rt.refreshing;
+    if (rt.refreshing) {
+      return reason === 'approved' ? refreshReceivedSharesAfterCurrent(reason, rt) : rt.refreshing;
+    }
     const run = (async () => {
       try {
         while (current(rt)) {

@@ -22,6 +22,18 @@ function downloadLlamaCppAsset(...args: [Parameters<typeof transferAsset>[0], st
   return transferAsset(asset, file, source, signal, progress, resume, events, ports);
 }
 
+const metadataWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (original) => {
+  const logger = await original<typeof import('../../logger.js')>();
+  return {
+    ...logger,
+    createLogger: (scope: string) => ({
+      ...logger.createLogger(scope),
+      ...(scope === 'llamacpp-download' ? { warn: metadataWarn } : {}),
+    }),
+  };
+});
+
 const fsMocks = vi.hoisted(() => ({ stat: vi.fn() }));
 vi.mock('node:fs/promises', async (original) => ({
   ...(await original<typeof import('node:fs/promises')>()),
@@ -551,6 +563,94 @@ describe('managed llama.cpp downloads', () => {
     const result = await resolveRepository('owner/repo', new AbortController().signal, ports);
     expect(result.revision).toBe('b'.repeat(40));
     expect(result.files.map((f) => f.name)).toEqual(['a.gguf']);
+  });
+  it('logs only a throttled diagnostic for malformed repository JSON', async () => {
+    vi.useFakeTimers();
+    metadataWarn.mockClear();
+    try {
+      const fetchMock = vi.fn<typeof fetch>(async () => new Response('private response'));
+      const lookup = () => resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock });
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn).not.toHaveBeenCalled();
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn.mock.calls).toEqual([['HF_METADATA_INVALID_JSON']]);
+      vi.advanceTimersByTime(60_000);
+      await expect(lookup()).rejects.toThrow('MODEL_NOT_FOUND');
+      expect(metadataWarn).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('classifies repository metadata failures without exposing the raw transport error', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_NETWORK');
+    fetchMock.mockRejectedValueOnce(new DOMException('The operation timed out', 'TimeoutError'));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_TIMEOUT');
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('DOWNLOAD_FORBIDDEN');
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toThrow('MODEL_NOT_FOUND');
+  });
+  it('keeps caller cancellation as an abort instead of a network failure', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      controller.abort();
+      throw new DOMException('cancelled', 'AbortError');
+    });
+    await expect(
+      resolveRepository('owner/repo', controller.signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+  it('keeps caller admission failures from the repository fetch unchanged', async () => {
+    const refusal = Object.assign(new Error('[PRECONDITION_FAILED] Profile ownership changed'), {
+      code: 'PRECONDITION_FAILED',
+    });
+    const fetchMock = vi.fn<typeof fetch>().mockRejectedValueOnce(refusal);
+    await expect(
+      resolveRepository('owner/repo', new AbortController().signal, { ...ports, fetch: fetchMock }),
+    ).rejects.toBe(refusal);
+  });
+  it.each([
+    [401, 'DOWNLOAD_FORBIDDEN'],
+    [403, 'DOWNLOAD_FORBIDDEN'],
+    [404, 'DOWNLOAD_NOT_FOUND'],
+    [410, 'DOWNLOAD_NOT_FOUND'],
+    [400, 'DOWNLOAD_FAILED'],
+  ] as const)('classifies an immediate HTTP %s download response as %s', async (status, code) => {
+    const dir = await tempDir();
+    const dest = path.join(dir, 'model.gguf');
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status })));
+      await expect(
+        downloadLlamaCppAsset(asset, dest, 'hf', new AbortController().signal, () => {}),
+      ).rejects.toThrow(code);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('classifies an unreachable download host as a network failure', async () => {
+    const dir = await tempDir();
+    const dest = path.join(dir, 'model.gguf');
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
+      await expect(
+        downloadLlamaCppAsset(asset, dest, 'hf', new AbortController().signal, () => {}, false, noRetry),
+      ).rejects.toThrow('DOWNLOAD_NETWORK');
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
   it('only promotes verified bytes and keeps redirects on the allowed hosts', async () => {
     const dir = await tempDir();

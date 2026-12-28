@@ -51,6 +51,7 @@ const state = vi.hoisted(() => ({
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
   resolverCalls: [] as Array<{
     deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void; onBack: () => void;
+    sessionEntry?: string; taskListEntry?: string;
   }>,
 }));
 vi.mock('@/session/mobileDurableOutbox', () => ({
@@ -819,6 +820,7 @@ describe('side chat task lifecycle', () => {
     };
     act(() => root.render(<SessionTaskLayout>{() => null}</SessionTaskLayout>));
     expect(state.resolverCalls).toHaveLength(1);
+    expect(state.resolverCalls[0]!.sessionEntry).toBe(sessionEntry);
 
     act(() => state.resolverCalls[0]!.onBack());
 

@@ -229,6 +229,103 @@ describe('mobile cloudComputerEntry cache and hook', () => {
     expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(false);
   });
 
+  it('clears cached entry and persisted storage on definitive 403/404 responses while keeping it on 503', async () => {
+    const httpError = (status: number, code: string) =>
+      Object.assign(new Error(code), { name: 'ApiError', code, status });
+    const apiFetch = vi
+      .fn<CloudComputerApiFetch>()
+      .mockResolvedValueOnce(serverPayload())
+      .mockRejectedValueOnce(httpError(503, 'HTTP_503'))
+      .mockRejectedValueOnce(httpError(403, 'FORBIDDEN'))
+      .mockResolvedValueOnce(serverPayload({ computer: { status: 'linked' } }))
+      .mockRejectedValueOnce(httpError(404, 'NOT_FOUND'));
+
+    await prefetchCloudComputerEntry(apiFetch, ORG_USER_A);
+    expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(true);
+
+    function Probe() {
+      const entry = useCloudComputerEntry({ user: ORG_USER_A, apiFetch, active: false });
+      return createElement('div', { 'data-action': entry?.action ?? 'none' });
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(Probe));
+      });
+      expect(container.firstElementChild?.getAttribute('data-action')).toBe('addCloud');
+
+      await act(async () => {
+        expect(await prefetchCloudComputerEntry(apiFetch, ORG_USER_A)).toEqual({
+          url: CLOUD_URL,
+          action: 'addCloud',
+        });
+      });
+      expect(container.firstElementChild?.getAttribute('data-action')).toBe('addCloud');
+      expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(true);
+
+      await act(async () => {
+        expect(await prefetchCloudComputerEntry(apiFetch, ORG_USER_A)).toBeNull();
+      });
+      expect(container.firstElementChild?.getAttribute('data-action')).toBe('none');
+      expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(false);
+
+      await act(async () => {
+        expect(await prefetchCloudComputerEntry(apiFetch, ORG_USER_A)).toEqual({
+          url: CLOUD_URL,
+          action: 'manageCloud',
+        });
+      });
+      expect(container.firstElementChild?.getAttribute('data-action')).toBe('manageCloud');
+      expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(true);
+
+      await act(async () => {
+        expect(await prefetchCloudComputerEntry(apiFetch, ORG_USER_A)).toBeNull();
+      });
+      expect(container.firstElementChild?.getAttribute('data-action')).toBe('none');
+      expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('ignores a late 403/404 response after auth owner switch', async () => {
+    const staleReject = deferred<unknown>();
+    const apiFetch = vi
+      .fn<CloudComputerApiFetch>()
+      .mockReturnValueOnce(staleReject.promise)
+      .mockResolvedValueOnce(
+        serverPayload({
+          membershipId: ORG_USER_B.id,
+          organizationId: ORG_USER_B.orgId,
+          url: 'https://auth.example.test/console/orgs/org-b/personal/cloud',
+          computer: { status: 'linked' },
+        }),
+      );
+
+    const staleRequest = prefetchCloudComputerEntry(apiFetch, ORG_USER_A);
+
+    invalidateMobileAuthOwnerForSwitch();
+    setMobileAuthOwner('acct-b', 'global');
+    const bEntry = await prefetchCloudComputerEntry(apiFetch, ORG_USER_B);
+    expect(bEntry).toEqual({
+      url: 'https://auth.example.test/console/orgs/org-b/personal/cloud',
+      action: 'manageCloud',
+    });
+    expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(true);
+
+    staleReject.reject(Object.assign(new Error('FORBIDDEN'), { name: 'ApiError', status: 403 }));
+    expect(await staleRequest).toBeNull();
+
+    const readB = vi.fn<CloudComputerApiFetch>().mockRejectedValueOnce(new Error('offline'));
+    expect(await prefetchCloudComputerEntry(readB, ORG_USER_B)).toEqual({
+      url: 'https://auth.example.test/console/orgs/org-b/personal/cloud',
+      action: 'manageCloud',
+    });
+    expect(mocks.storage.has(cloudEntryTesting.storageKey)).toBe(true);
+  });
+
   it('hydrates persisted entry on cold start without overwriting a faster network response', async () => {
     const seedFetch = vi.fn<CloudComputerApiFetch>().mockResolvedValueOnce(serverPayload());
     await prefetchCloudComputerEntry(seedFetch, ORG_USER_A);

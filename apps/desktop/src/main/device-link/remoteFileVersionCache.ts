@@ -1,7 +1,7 @@
 import { remoteMediaTraffic } from './remoteMediaDrainCore.js';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
-import { validFileVersion, type DeviceFileResult } from '@cindy/device-link';
+import { originalFileCacheUrl, validFileVersion, type DeviceFileResult } from '@cindy/device-link';
 import { getActiveAppSession } from '../appSessionState';
 import { getDbClient } from '../localDb/client/current';
 import {
@@ -37,13 +37,13 @@ export function remoteFileVersionCache(
   if (!session.dataOwnerId || !isDataOwnerBroadcastScopeCurrent(owner)) return null;
   const { version, size, mimeType } = metadata;
   const source = createHash('sha256')
-    .update(JSON.stringify([session.mode, session.dataOwnerId, device, url]))
+    .update(JSON.stringify([session.mode, session.dataOwnerId, device, originalFileCacheUrl(url)]))
     .digest('hex');
   const retained = mimeType.startsWith('image/') && isImmutableRemoteMedia(url);
   const integration = retained ? REMOTE_MEDIA_INTEGRATION : INTEGRATION;
   const key = retained ? `${integration}:${source}` : `${integration}:${source}:${version}`;
   const assertRetained = retained ? captureRemoteMediaCacheValidity() : () => {};
-  const media = /^(image|audio|video|model)\//.test(mimeType);
+  const media = /^(image|audio|model)\//.test(mimeType);
   const db = media ? getDbClient().drizzle : undefined;
   const assertCurrent = () => {
     metadata.assertCacheCurrent?.();

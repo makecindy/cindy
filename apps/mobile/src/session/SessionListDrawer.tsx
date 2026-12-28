@@ -326,6 +326,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   const [openingSettled, setOpeningSettled] = useState(false);
   if (!mounted && openingSettled) setOpeningSettled(false);
   const openingAttemptRef = useRef(0);
+  const openingReadyRef = useRef(false);
   const settleOpening = useStableCallback((attempt: number) => {
     if (holdsOpening && attempt === openingAttemptRef.current) setOpeningSettled(true);
   });
@@ -342,9 +343,12 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   );
   useLayoutEffect(() => {
     openIntent.value = open;
-    if (!open || awaitsFloatingModal) return;
+    const openingReady = open && !awaitsFloatingModal;
+    const startsOpening = openingReady && !openingReadyRef.current;
+    openingReadyRef.current = openingReady;
+    if (!openingReady) return;
     const attempt = ++openingAttemptRef.current;
-    if (holdsOpening) setOpeningSettled(false);
+    if (holdsOpening && startsOpening) setOpeningSettled(false);
     runOnUI((animate: boolean) => {
       'worklet';
       if (!openIntent.value) return;

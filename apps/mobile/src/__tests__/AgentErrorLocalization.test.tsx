@@ -2,6 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, canOfferCodexHistoryRecovery, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { CODEX_MODEL_ACCESS_DENIED_MESSAGE } from '@cindy/maker-shared/model-access-error';
 import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,6 +59,26 @@ beforeEach(() => {
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+
+it('preserves explicit Codex model access denial in live and saved errors', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const message = CODEX_MODEL_ACCESS_DENIED_MESSAGE;
+  const expected = i18n.t('session.tail.modelAccessDenied');
+  const error = message + ' (HTTP 403)';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'model_unavailable' } as InputProjection}
+    readOnlyReason={null} onResume={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} />));
+  expect(host.textContent).toContain(expected);
+  expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
+  expect(localizeUnclassifiedAgentError(message)).toBe(expected);
+  expect(remoteActionErrorI18nKey(message)).toBe('session.tail.modelAccessDenied');
+  expect(describeRemoteError(error)).toBe(expected);
+  expect(humanizeRemoteError(message)).toBe(expected);
+  expect(humanizeOutboxFailureError(error)).toBe(expected);
+  expect(localizeUnclassifiedAgentError('[MODEL_SELECTION_UNAVAILABLE] HTTP 403: Forbidden'))
+    .toBe(i18n.t('session.remoteError.MODEL_SELECTION_UNAVAILABLE'));
+});
+
 const row = (text: string): RemoteMessage => ({ id: 'error', clientId: 'error', sessionId: 's', role: 'error', content: JSON.stringify({ message: text }), toolUseId: null, agentMeta: null, createdAt: '2026-09-23T04:13:00Z' });
 const clickText = (text: string) => {
   const button = [...host.querySelectorAll('button')].find(b => b.textContent === text);
@@ -106,6 +127,22 @@ it('keeps the scheduled retry visible, opens the picker without resending and di
   expect(button('cancelUsageLimitWaitButton')).toBeNull();
   await act(async () => button('retryButton')!.click());
   expect(retry).toHaveBeenCalledOnce();
+});
+
+it('recognizes wrapped and exhausted third-party quota errors and keeps the Gemini switch suggestion', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn();
+  const [historical] = normalizeRemoteMessages([row(error)]);
+  expect(historical.body).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  expect(localizeAgentError(undefined, null, 'Third party quota exhausted')).toBe(i18n.t('session.tail.thirdPartyUsageLimit'));
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorReason: 'acp-request-failed', errorRetryText: 'original', usageLimitWait: wait } as InputProjection}
+    onChangeModel={change} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  expect(host.textContent).toContain('Third-party model limit reached');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="queue.inline.waitDetails"]')!.click());
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
 });
 
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
@@ -865,7 +902,18 @@ describe('Pi catalog miss on a retryable user queue head', () => {
       onChangeModel={openPicker} onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()} {...opts} />));
   };
 
-  it.each([error, error + ' Choose a different model for this task.'])('opens the picker without retrying: %s', async message => {
+  it.each(['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'])('keeps Pi pool guidance outside queue recovery (%s)', code => {
+    const wrapped = error.replace('LAZY_CREATE_FAILED', code);
+    expect(localizeAgentError(undefined, null, wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+    expect(localizeUnclassifiedAgentError(wrapped)).toBe(i18n.t('chat.subscriptionAccountError.poolUnavailable'));
+  });
+
+  it.each([
+    error,
+    error + ' Choose a different model for this task.',
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED'),
+    error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') + ' Choose a different model for this task.',
+  ])('opens the picker without retrying: %s', async message => {
     retry.mockClear();
     openPicker.mockClear();
     await show({ error: message });
@@ -892,7 +940,8 @@ describe('Pi catalog miss on a retryable user queue head', () => {
   });
 
   it.each([
-    { error: 'Upstream said: ' + error }, { error: error + '\n' }, { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { error: 'Upstream said: ' + error }, { error: error + '\n' },
+    { error: 'Upstream said: ' + error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
     { recovery: null }, { recovery: { kind: 'active-turn', clientId: 'a' } },
     { pendingQueue: [{ clientId: 'a', held: true }] }, { pendingQueue: [{ clientId: 'x' }, { clientId: 'a' }] },
     { pendingQueue: [] }, { tailRecovery: null }, { tailRecovery: { id: 't', action: 'dismiss' } },
@@ -1156,8 +1205,9 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
 describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
   const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
-  const reasons = ['download_timeout', 'download_http_403', 'download_http_503', 'integrity_mismatch',
-    'peer_denied', 'peer_unavailable', 'local_storage_failed', 'source_unavailable'];
+  const reasons = ['download_timeout', 'download_empty', 'download_failed', 'download_http_403', 'download_http_503',
+    'integrity_mismatch', 'peer_denied', 'peer_cancelled', 'peer_unavailable', 'local_storage_failed',
+    'source_unavailable', 'media_backend_unavailable'];
   const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
 
   it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {

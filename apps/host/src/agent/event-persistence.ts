@@ -81,7 +81,7 @@ export function createHostEventPersistence(deps: {
         return;
       publish({ type: "message_deleted", ...payload });
     };
-  const core = createMessagePersistence({
+  const ports: MessagePersistencePorts = {
     broadcastTap,
     broadcastMessageRow,
     broadcastMessageDeleted,
@@ -98,6 +98,7 @@ export function createHostEventPersistence(deps: {
       content,
       answer,
       finalSnapshot,
+      unlessRewound,
     ) {
       const owner = deps.getOwner?.();
       const client = owner?.client ?? getDbClient();
@@ -129,6 +130,10 @@ export function createHostEventPersistence(deps: {
         clientId,
         content,
         answer,
+        finalSnapshot?.assertCommit,
+        undefined,
+        undefined,
+        unlessRewound,
       );
       const settleOriginal = async (original: typeof messages.$inferSelect) => {
         for (const hash of hostChatAttachments.collectCindyMediaHashes(original.content)) {
@@ -259,10 +264,12 @@ export function createHostEventPersistence(deps: {
       const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId, scope?.ownerStamp);
       publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });
     },
-  });
+  };
+  const core = createMessagePersistence(ports);
   const media = new Set<Promise<void>>();
   const persistence = {
     ...core,
+    updateMessageContent: ports.updateDbMessageContent,
     async patchReplyAgentMeta(
       sessionId: string,
       replyId: string,
