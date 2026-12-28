@@ -2064,7 +2064,7 @@ describe('composerDraftsCore', () => {
             throw new Error('forced publish failure after swap');
           });
         }
-        return fn();
+        return fn(() => undefined);
       },
       materializeAttachment: async () => {
         await fs.writeFile(stagedPath, 'original-owner-payload', 'utf8');
