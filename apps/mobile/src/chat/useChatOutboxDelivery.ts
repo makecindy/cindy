@@ -12,7 +12,7 @@ import {
   subscribeNativeBackgroundUploadComplete,
 } from '@/session/nativeBackgroundUpload';
 import { forgetRemoteResource } from '@/device-link/remoteResourceCache';
-import { createChatOutboxDelivery, hasUnsavedChatReceipt, suspendChatOutbox } from './chatOutbox';
+import { createChatOutboxDelivery, hasReleasedChatOutboxHead, hasUnsavedChatReceipt, suspendChatOutbox } from './chatOutbox';
 import { forgetChatMessages, subscribeChatInvalidation } from './chatMessageCache';
 import { useChatClient } from './useChatServer';
 
@@ -184,7 +184,7 @@ export function useChatOutboxDelivery(accountId: string) {
       for (const [item, row] of previous) {
         const old = before.get(item);
         if (row === old) continue;
-        if (old?.state === 'failed' && row.state === 'queued') {
+        if (old?.state === 'failed' && row.state === 'queued' && !hasReleasedChatOutboxHead(old)) {
           delivery.runner.clearBackoff(row.chat!.roomId);
         }
         if (!old || old.state === 'failed' && row.state === 'queued'

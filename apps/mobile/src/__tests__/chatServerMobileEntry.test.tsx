@@ -63,7 +63,7 @@ import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
-import { createDurableOutbox } from '@/session/durableOutbox';
+import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
 import { CHAT_BACKGROUND_SEND_BUDGET_MS, useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
@@ -2181,7 +2181,8 @@ it.each([false, true])('cancels a queued chat image during upload persistence wi
       uploads: [{ ...file, slot: 0, fileName: 'slot-0.jpg', kind: 'image' }],
     });
   });
-  expect(chat.pending?.[0]).toMatchObject({ state: 'queued', enqueueStarted: false });
+  expect(chat.pending?.[0]).toMatchObject({ state: 'queued', chat: { undelivered: true } });
+  expect(chat.pending?.[0]?.enqueueStarted).toBeUndefined();
   const { default: storage } = await import('@react-native-async-storage/async-storage');
   let cancellation: Promise<unknown> | undefined;
   vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
@@ -2303,6 +2304,309 @@ it('locates a blocked room across threads and drains in order only after the ori
   expect(posts.map(post => post.operationId)).toEqual(['first', 'first', 'independent', 'first', 'first', 'second', 'reply']);
   expect(chat.server && chat.pendingBlocker).toBeUndefined();
   expect(mobileDurableOutbox.getSnapshot().every(row => row.chat?.messageId)).toBe(true);
+});
+
+
+describe('retrying a refused group message after later messages moved on', () => {
+  const posts: string[] = [];
+  let answer: (clientId: string) => Promise<unknown> | unknown;
+  const refusal = (code = 'INVALID_INPUT', status = 422) => Object.assign(new Error('Refused by server'), { status, code });
+  const bodyOf = (clientId: string) => ({ text: clientId, clientId, mentions: { all: false, botIds: [] } });
+  const add = (clientId: string) => act(async () => { await chat.act('send', bodyOf(clientId)); });
+  const tap = (clientId: string, action: 'retry' | 'cancel') => act(async () => { await chat.pendingAction!(clientId, action); });
+  const order = () => mobileDurableOutbox.getSnapshot().map(row => row.item.clientId);
+  const reload = () => act(async () => {
+    const account = getMobileAuthOwner().accountKey;
+    await mobileDurableOutbox.activate(''); await mobileDurableOutbox.activate(account);
+  });
+  const deliverAll = () => act(async () => {
+    const client = createChatServerClient((path, method = 'GET', body) => h.auth.apiFetch(`/v1${path}`, { method, body, assertCurrent() {} }));
+    await createChatOutboxDelivery({ store: mobileDurableOutbox, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages }).send(false);
+  });
+  function MountedChat() { Probe(); useChatOutboxDelivery(getMobileAuthOwner().accountKey); return null; }
+  const savedIds = () => [...h.disk.entries()].filter(([key]) => key.startsWith('cindy.mobile.outbox.v1.'))
+    .map(([, value]) => JSON.parse(value).item.clientId as string).sort();
+  const cancelWhileRetryIsSaved = async (clientId: string) => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    let cancel: Promise<string> | undefined;
+    let saved: DurableOutboxRecord | undefined;
+    vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+      saved = JSON.parse(value);
+      cancel = chat.pendingAction!(clientId, 'cancel').then(() => 'ok', (error: Error) => error.message);
+      h.disk.set(key, value);
+    });
+    let cancelled: string | undefined;
+    await act(async () => {
+      await chat.pendingAction!(clientId, 'retry');
+      cancelled = await cancel;
+    });
+    return { cancelled, saved };
+  };
+
+  beforeEach(async () => {
+    posts.length = 0;
+    answer = () => ({ id: self });
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path, options) => {
+      if (path.includes('/conversation-list-state?') || path.includes('/actors')) return [];
+      if (path.endsWith('/messages') && options?.method === 'POST') {
+        posts.push(options.body.operationId);
+        return answer(options.body.operationId);
+      }
+      return original(path, options);
+    });
+    showChat = true;
+  });
+
+  it('sends the retried message after everything already waiting and keeps that order across a restart', async () => {
+    await render();
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return new Promise(() => {}); };
+    await add('refused');
+    await deliverAll();
+    await add('second'); await add('third');
+    const before = mobileDurableOutbox.getSnapshot()[0]!;
+    await tap('refused', 'retry');
+    expect(order()).toEqual(['second', 'third', 'refused']);
+    const after = mobileDurableOutbox.getSnapshot()[2]!;
+    expect(after).toMatchObject({ state: 'queued', item: before.item, createdAt: before.createdAt, chat: { input: before.chat!.input } });
+    await reload();
+    expect(order()).toEqual(['second', 'third', 'refused']);
+    answer = () => ({ id: self });
+    posts.length = 0;
+    await deliverAll();
+    expect(posts).toEqual(['second', 'third', 'refused']);
+  });
+
+  it('lets a message already being sent finish before the retried one', async () => {
+    let release!: () => void;
+    answer = clientId => {
+      if (clientId === 'refused' && posts.length === 1) throw refusal();
+      return clientId === 'second' ? new Promise(resolve => { release = () => resolve({ id: self }); }) : { id: self };
+    };
+    await render(MountedChat);
+    await add('refused'); await add('second'); await add('third');
+    await vi.waitFor(() => expect(posts).toEqual(['refused', 'second']));
+    await tap('refused', 'retry');
+    expect(posts).toEqual(['refused', 'second']);
+    await act(async () => { release(); });
+    await vi.waitFor(() => expect(posts).toEqual(['refused', 'second', 'third', 'refused']));
+  });
+
+  it('cancels only the refused message while the next one is being sent', async () => {
+    let release!: () => void;
+    answer = clientId => {
+      if (clientId === 'refused') throw refusal();
+      return new Promise(resolve => { release = () => resolve({ id: self }); });
+    };
+    await render(MountedChat);
+    await add('refused'); await add('second');
+    await vi.waitFor(() => expect(posts).toEqual(['refused', 'second']));
+    await tap('refused', 'cancel');
+    expect(order()).toEqual(['second']);
+    await act(async () => { release(); });
+    await reload();
+    expect(posts).toEqual(['refused', 'second']);
+    expect(order()).not.toContain('refused');
+  });
+
+  it('does not cut short the wait requested for the next message', async () => {
+    answer = clientId => {
+      if (clientId === 'refused') throw refusal();
+      throw Object.assign(new Error('Busy'), { status: 503, retryAt: Date.now() + 60_000 });
+    };
+    await render(MountedChat);
+    await add('refused'); await add('second');
+    await vi.waitFor(() => expect(posts).toEqual(['refused', 'second']));
+    await tap('refused', 'retry');
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
+    expect(posts).toEqual(['refused', 'second']);
+    expect(order()).toEqual(['second', 'refused']);
+  });
+
+  it('holds the queue again when the retried message is refused for a locked topic', async () => {
+    answer = clientId => { if (clientId === 'refused') throw refusal(posts.length === 1 ? 'INVALID_INPUT' : 'TOPIC_LOCKED', posts.length === 1 ? 422 : 409); return { id: self }; };
+    await render();
+    await add('refused'); await add('second');
+    await deliverAll();
+    await tap('refused', 'retry');
+    await add('third');
+    await deliverAll(); await deliverAll();
+    expect(posts).toEqual(['refused', 'second', 'refused']);
+  });
+
+  it('moves the refused message once when retry is tapped twice', async () => {
+    answer = clientId => { if (clientId === 'refused' && posts.length === 1) throw refusal(); return { id: self }; };
+    await render();
+    await add('refused');
+    await deliverAll();
+    await add('second');
+    await act(async () => {
+      const [first, second] = [chat.pendingAction!('refused', 'retry'), chat.pendingAction!('refused', 'retry')];
+      await expect(first).resolves.toBeUndefined();
+      await expect(second).rejects.toThrow('OUTBOX_STALE_WRITE');
+    });
+    expect(order()).toEqual(['second', 'refused']);
+    await deliverAll();
+    expect(posts).toEqual(['refused', 'second', 'refused']);
+  });
+
+  it.each([
+    ['', false],
+    [' and stays cancelled across a restart', true],
+  ])('removes the refused message with one cancel while its retry is being saved%s', async (_name, restart) => {
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return { id: self }; };
+    await render();
+    await add('refused');
+    await deliverAll();
+    await add('second');
+    const { cancelled, saved } = await cancelWhileRetryIsSaved('refused');
+    expect(saved).toMatchObject({ state: 'queued', localSeq: 3, enqueuedSeq: 1 });
+    expect(cancelled).toBe('ok');
+    expect(order()).toEqual(['second']);
+    expect(savedIds()).toEqual(['second']);
+    if (restart) await reload();
+    await deliverAll();
+    expect(posts).toEqual(['refused', 'second']);
+  });
+
+  it('sends nothing more when the refused message is cancelled while its retry is being saved on an open chat', async () => {
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return { id: self }; };
+    await render(MountedChat);
+    await add('refused');
+    await vi.waitFor(() => expect(chat.pending?.[0]?.state).toBe('failed'));
+    const { cancelled } = await cancelWhileRetryIsSaved('refused');
+    expect(cancelled).toBe('ok');
+    expect(savedIds()).toEqual([]);
+    await add('later');
+    await vi.waitFor(() => expect(posts).toContain('later'));
+    expect(posts).toEqual(['refused', 'later']);
+  });
+
+  it('refuses the cancel and keeps the message when removing it cannot be saved', async () => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return { id: self }; };
+    await render();
+    await add('refused');
+    await deliverAll();
+    await add('second');
+    vi.mocked(storage.removeItem).mockRejectedValueOnce(new Error('disk full'));
+    const { cancelled } = await cancelWhileRetryIsSaved('refused');
+    expect(cancelled).toBe('disk full');
+    expect(order()).toEqual(['second', 'refused']);
+    expect(savedIds()).toEqual(['refused', 'second']);
+    await tap('refused', 'cancel');
+    await reload();
+    expect(order()).toEqual(['second']);
+  });
+
+  it('does not bring a cancelled message back when retry is tapped just after cancel', async () => {
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return { id: self }; };
+    await render(MountedChat);
+    await add('refused');
+    await vi.waitFor(() => expect(chat.pending?.[0]?.state).toBe('failed'));
+    await act(async () => {
+      const [cancel, retry] = [chat.pendingAction!('refused', 'cancel'), chat.pendingAction!('refused', 'retry')];
+      await expect(cancel).resolves.toBeUndefined();
+      await expect(retry).rejects.toThrow('OUTBOX_STALE_WRITE');
+    });
+    expect(savedIds()).toEqual([]);
+    expect(posts).toEqual(['refused']);
+  });
+
+  it.each([
+    ['its send is being saved', (row: DurableOutboxRecord) => row.state === 'sending' && !row.enqueueStarted],
+    ['its receipt is being saved', (row: DurableOutboxRecord) => !!row.chat?.messageId],
+    ['its request is on the way', undefined],
+  ])('refuses a cancel from an outdated screen while %s', async (_name, matches) => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    answer = clientId => { if (clientId === 'refused' && posts.length === 1) throw refusal(); return { id: self }; };
+    await render();
+    await add('refused');
+    await deliverAll();
+    await tap('refused', 'retry');
+    const outdated = chat.pendingAction!;
+    let result: Promise<string> | undefined;
+    const cancel = () => { result = outdated('refused', 'cancel').then(() => 'ok', (error: Error) => error.message); };
+    if (matches) {
+      const write = vi.mocked(storage.setItem).getMockImplementation()!;
+      vi.mocked(storage.setItem).mockImplementation(async (key, value) => {
+        if (!result && matches(JSON.parse(value))) cancel();
+        await write(key, value);
+      });
+      onTestFinished(() => { vi.mocked(storage.setItem).mockImplementation(write); });
+    } else answer = async () => { cancel(); await result; return { id: self }; };
+    await deliverAll();
+    expect(await result).toBe('MESSAGE_ALREADY_SENDING');
+    expect(posts).toEqual(['refused', 'refused']);
+    expect(mobileDurableOutbox.getSnapshot()).toMatchObject([{ item: { clientId: 'refused' }, chat: { messageId: self } }]);
+  });
+
+  it('leaves the refused message and the saved order untouched when the retry cannot be saved', async () => {
+    const { default: storage } = await import('@react-native-async-storage/async-storage');
+    answer = clientId => { if (clientId === 'refused') throw refusal(); return { id: self }; };
+    await render();
+    await add('refused');
+    await deliverAll();
+    await add('second');
+    const before = structuredClone(mobileDurableOutbox.getSnapshot());
+    vi.mocked(storage.setItem).mockRejectedValueOnce(new Error('disk full'));
+    await act(async () => { await expect(chat.pendingAction!('refused', 'retry')).rejects.toThrow('disk full'); });
+    expect(mobileDurableOutbox.getSnapshot()).toEqual(before);
+    await reload();
+    expect(order()).toEqual(['refused', 'second']);
+    await deliverAll();
+    expect(posts).toEqual(['refused', 'second']);
+  });
+
+  it('holds the queue when the retried message loses its reply and is refused afterwards', async () => {
+    answer = clientId => {
+      if (clientId !== 'refused') return { id: self };
+      throw posts.filter(post => post === 'refused').length === 2 ? new TypeError('Network request failed') : refusal();
+    };
+    await render();
+    await add('refused'); await add('second');
+    await deliverAll();
+    await tap('refused', 'retry');
+    await add('third');
+    await deliverAll(); await deliverAll(); await deliverAll();
+    expect(posts).toEqual(['refused', 'second', 'refused', 'refused']);
+    expect(mobileDurableOutbox.getSnapshot().find(row => row.item.clientId === 'refused')).toMatchObject({ state: 'failed', enqueueStarted: true });
+  });
+
+  it('names the refused message as the blocker only while it still holds the queue', async () => {
+    let first = refusal();
+    answer = clientId => { throw clientId === 'refused' ? first : Object.assign(new Error('Busy'), { status: 503 }); };
+    await render();
+    await add('refused'); await add('second');
+    await deliverAll();
+    expect(posts).toEqual(['refused', 'second']);
+    expect(chat.server && chat.pendingBlocker).toBeUndefined();
+    first = refusal('OPERATION_CONFLICT', 409);
+    await act(async () => { for (const row of mobileDurableOutbox.getSnapshot()) await mobileDurableOutbox.remove(row); });
+    posts.length = 0;
+    await add('refused'); await add('second');
+    await deliverAll();
+    expect(chat.server && chat.pendingBlocker).toEqual({ clientId: 'refused', threadRootId: undefined });
+    first = refusal();
+    await reload();
+    await tap('refused', 'retry');
+    await deliverAll(); await deliverAll();
+    expect(posts).toEqual(['refused', 'refused']);
+    expect(chat.server && chat.pendingBlocker).toEqual({ clientId: 'refused', threadRootId: undefined });
+    await tap('refused', 'cancel');
+    await deliverAll();
+    expect(posts).toEqual(['refused', 'refused', 'second']);
+  });
+
+  it('keeps the original position when retrying a message that still blocks the queue', async () => {
+    answer = clientId => { if (clientId === 'refused') throw refusal('TOPIC_LOCKED', 409); return { id: self }; };
+    await render();
+    await add('refused'); await add('second');
+    await deliverAll();
+    await tap('refused', 'retry');
+    expect(order()).toEqual(['refused', 'second']);
+    expect(posts).toEqual(['refused']);
+  });
 });
 
 

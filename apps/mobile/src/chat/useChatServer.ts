@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, isChatSendCandidate, pendingChatProjection, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, isChatSendCandidate, pendingChatProjection, retryChatMessage, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -1404,9 +1404,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       if (cancelled.uploads.length > 0) {
         void removeOutboxFiles(cancelled).catch(() => undefined);
       }
-    } else if (row.state === 'failed' && !row.suspended) {
-      await mobileDurableOutbox.update(row, { state: 'queued', error: undefined });
-    }
+    } else await retryChatMessage(mobileDurableOutbox, row);
   }, [pending, valid]);
   const loadReadingPage = useCallback(async (cursor: string, direction: 'after' | 'before' = 'after') => {
     const entry = page.current;
