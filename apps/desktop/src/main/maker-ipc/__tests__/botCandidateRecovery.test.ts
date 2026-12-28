@@ -146,6 +146,13 @@ describe('Bot candidate recovery', () => {
         exhaustedReason: 'pi-gateway-drop',
       }, true, null, null],
       [undefined, { raw: '400 {"error":{"type":"invalid_request_error","httpStatusCode":529,"message":"Upstream request failed"}}', interrupted: true }, true, null, null],
+      ...[
+        { type: 'invalid_request_error', code: 500, message: 'Provider request failed' },
+        { error: { type: 'invalid_request_error', status: 500, message: 'Internal Server Error' } },
+        { error: { type: 'invalid_request_error', status: 500, message: 'Upstream request failed' } },
+        { error: { type: 'invalid_request_error', statusText: 'Internal Server Error', message: 'Upstream request failed' } },
+        { error: { type: 'invalid_request_error', cause: { status: 500 }, message: 'Upstream request failed' } },
+      ].map(body => [undefined, { raw: '400 ' + JSON.stringify(body), interrupted: false }, false, null, null] as const),
       [400, { raw: '400 {"error":{"type":"invalid_request_error","status":400,"statusText":"Bad Request","message":"Invalid field"}}', interrupted: false }, false, null, null],
       [400, { raw: '400: {"error":{"type":"invalid_request_error","status":503,"message":"Upstream request failed"}}', interrupted: false }, false, null, null],
       [undefined, {

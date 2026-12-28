@@ -834,9 +834,14 @@ describe('pi translator', () => {
     ...['insufficient_quota', 'rate_limit_exceeded', 'billing_error', 'credit_balance_exhausted'].map(code => ({
       type: 'invalid_request_error', message: JSON.stringify({ error: { code, message: 'Account unavailable' } }),
     })),
+    { type: 'invalid_request_error', status: 500, message: 'Internal Server Error' },
+    { type: 'invalid_request_error', statusCode: '500', message: 'Upstream request failed' },
+    { type: 'invalid_request_error', code: 500, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', statusText: 'Internal Server Error', message: 'Upstream request failed' },
     { type: 'invalid_request_error', status: 503, message: 'Upstream request failed' },
     { type: 'invalid_request_error', statusCode: 502, message: 'Upstream request failed' },
     { type: 'invalid_request_error', httpStatusCode: 529, message: 'Upstream request failed' },
+    { type: 'invalid_request_error', httpStatusCode: 408, message: 'Upstream request failed' },
   ])(
     'keeps non-request Pi 400 responses intact for recovery: %j', error => {
       const ctx = createPiTranslateContext(noopLogger);

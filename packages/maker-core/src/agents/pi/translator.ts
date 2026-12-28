@@ -879,6 +879,8 @@ function canShortenPiError(body: Record<string, unknown>, detail: string, modelU
 }
 
 const PI_ERROR_STATUS_KEYS = new Set(['status', 'statuscode', 'statustext', 'httpstatus', 'httpstatuscode']);
+const PI_RECOVERABLE_STATUS_TEXT = /^(?:401|402|408|429|5\d{2})(?:$|\s)/;
+const PI_SERVER_ERROR_TEXT = /\b(?:internal[\s_-]?server[\s_-]?error|upstream[\s_-]?server[\s_-]?error|server[\s_-]?error|request[\s_-]?timeout)\b/i;
 
 function piErrorStatusValues(record: Record<string, unknown> | undefined): unknown[] {
   if (!record) return [];
@@ -889,15 +891,22 @@ function piErrorStatusValues(record: Record<string, unknown> | undefined): unkno
 
 function hasPiRecoverySignal(body: Record<string, unknown>, depth = 0): boolean {
   const { error, details } = piErrorFields(body);
-  const fields = [
-    body.code, body.type, error?.code, error?.type, (error ?? body).error,
-    body.cause, error?.cause,
-    ...piErrorStatusValues(body), ...piErrorStatusValues(error), ...details,
+  const statusFields = [
+    body.code, error?.code,
+    ...piErrorStatusValues(body), ...piErrorStatusValues(error),
   ];
-  return fields.some(value => {
+  const fields = [
+    ...statusFields,
+    body.type, error?.type, (error ?? body).error,
+    body.cause, error?.cause,
+    ...details,
+  ];
+  return fields.some((value, index) => {
     const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
     if (text && !text.startsWith('{')) {
-      return matchesProviderRecoveryText(text) || isPiTransportError(text)
+      return (index < statusFields.length && PI_RECOVERABLE_STATUS_TEXT.test(text))
+        || PI_SERVER_ERROR_TEXT.test(text)
+        || matchesProviderRecoveryText(text) || isPiTransportError(text)
         || isTlsCertificateError(text) || parseOverloadError(text) !== null;
     }
     if (depth === PI_ERROR_MAX_DEPTH) return false;
