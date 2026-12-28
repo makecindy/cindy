@@ -10,11 +10,10 @@ import {
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { awaitActiveWorktreeBaseRefresh } from '../worktree/baseRefreshFence.js';
 
-type LiveSession = Pick<Session, 'agentKind' | 'resumeBackgroundTask' | 'stopBackgroundTask'> & {
-  readonly workDir?: string;
-  readonly remoteHostId?: string | null;
-  readonly agentDeviceId?: string | null;
-};
+type LiveSession = Pick<
+  Session,
+  'agentKind' | 'workDir' | 'remoteHostId' | 'agentDeviceId' | 'resumeBackgroundTask' | 'stopBackgroundTask'
+>;
 
 export interface PiSubagentControlPorts {
   getUserDataDir(): string;

@@ -648,7 +648,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     tasks: [{ childId: 'child-1', status: 'running' }] };
   const piSubagentControl = createHostPiSubagentControl({
     getUserDataDir: () => profile,
-    getLiveSession: () => ({ agentKind: 'pi',
+    getLiveSession: () => ({ agentKind: 'pi', workDir: profile, remoteHostId: null, agentDeviceId: null,
       resumeBackgroundTask: async (taskId, message, childId, assertWriteAuthority) => {
         if (holdDuringPiResume) held = projectHold;
         assertWriteAuthority?.();
