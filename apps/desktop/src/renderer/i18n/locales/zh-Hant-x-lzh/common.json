@@ -24973,6 +24973,7 @@
   },
   "issueAgent": {
     "command": {
+      "description": "向 {{appName}} 團隊呈報問題或建議。{{appName}} 當先為君整其文，俟君確認，乃呈於 GitHub。\n\n用法：/issue [簡述]",
       "instruction": "吾欲予 {{appName}} 呈一反饋。請助吾理成一則明晰之 GitHub issue：先辨此為缺陷抑或建議，缺何問何，勿套固定問卷。尋常建議不必依缺陷清單追問；與之無涉者，不必追問 Harness、模型或思之深淺。整理時預設概括或泛化使用者所供之原話與範例，勿徑錄可識別個人、言談或業務之資訊；言談中之截圖不傳至 GitHub，切勿書「已附截圖」，以文字述其所示即可。經吾同意，可附去敏之診斷摘要；切勿含密碼、Token、電子郵件位址、個人路徑或無關之卷。功能建議書其可見之用例與所求；除非吾言，勿書倉庫路徑、實作方案或驗收清單。資訊既足，以 cindy_helper 之 call_tool 呼 submit_github_issue 工具呈之(category=feedback，可先 list_tools 觀其引數之求；呈前系統將彈確認卡片予吾觀之)。無須設 GitHub 法器或名籍：預設由 Cindy 官方 Bot 代發，可用之 GitHub 名籍僅於確認卡片中為可選之身分。既立之後，告吾 issue 編號與連結，言明 Cindy 乃開源之作，並願助吾自源碼重現、修復、測試或擴展之。若呈之未成，據實告吾其故。{{details}}",
       "detailsPrefix": "\n吾之初述：{{details}}"
     },
