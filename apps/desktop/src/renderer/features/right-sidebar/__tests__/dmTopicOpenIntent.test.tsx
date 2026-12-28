@@ -78,6 +78,8 @@ function Url() {
   return <>
     <output aria-label="url">{location.search}</output>
     <Link to="?thread=history">Open history</Link>
+    <Link to="?thread=history&settings=1">Settings</Link>
+    <Link replace to="?thread=history">Close settings</Link>
   </>;
 }
 
@@ -93,12 +95,12 @@ async function openLink(rows = [topic('b', 'Topic B'), topic('c', 'Topic C')]) {
   await waitFor(() => expect(window.electronAPI.localDb.bots.get).toHaveBeenCalled());
 }
 
-async function finishLink() {
+async function finishLink(remainingSearch = '') {
   await act(async () => {
     detail.resolve({ id: 'bot', sessions: [{ id: 'history', title: 'History', role: 'thread', status: 'active',
       threadRoot: { rootSessionId: 'chat', rootClientId: 'root-history' } }] });
   });
-  await waitFor(() => expect(screen.getByLabelText('url').textContent).toBe(''));
+  await waitFor(() => expect(screen.getByLabelText('url').textContent).toBe(remainingSearch));
   await act(async () => {});
 }
 
@@ -171,6 +173,17 @@ describe('a topic link that resolves late', () => {
     expect(activeThread()).toBe(action === 'retry' ? 'history' : 'b');
     expect(threads()).toEqual(action === 'retry' ? ['b', 'c', 'history'] : ['b', 'c']);
     expect(window.electronAPI.localDb.bots.get).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['open', 'close', 'retry after closing'])('keeps settings navigation separate from a pending link: %s', async (action) => {
+    await openLink();
+    fireEvent.click(screen.getByText('Topic C'));
+    fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    if (action !== 'open') fireEvent.click(screen.getByRole('link', { name: 'Close settings' }));
+    if (action === 'retry after closing') fireEvent.click(screen.getByRole('link', { name: 'Open history' }));
+    await finishLink(action === 'open' ? '?settings=1' : '');
+    expect(activeThread()).toBe(action === 'retry after closing' ? 'history' : 'c');
+    expect(threads()).toEqual(action === 'retry after closing' ? ['b', 'c', 'history'] : ['b', 'c']);
   });
 
   it.each([['another topic', 'c', 'Topic C'], ['the topic already shown', 'b', 'Topic B']])(

@@ -120,7 +120,12 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   );
   const attempt = useRef(0);
   const handledLink = useRef<string | null>(null);
-  const linkIntent = useRef<{ key: string | null; isCurrent: () => boolean } | null>(null);
+  const linkIntent = useRef<{
+    threadId: string;
+    address: string;
+    navigationKey: string;
+    isCurrent: () => boolean;
+  } | null>(null);
   const showExisting = useCallback((origin: string, rootClientId: string, sessionId: string) => {
     setOpen({ rootSessionId: origin, rootClientId, state: { kind: 'ready', sessionId } });
     handledLink.current = sessionId;
@@ -175,8 +180,8 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   const location = useLocation();
   const jump = parseConversationSearchJump(location.state?.searchJump);
   const focusMessageId = jump && jump.sessionId === linked ? jump.messageClientId : undefined;
-  const pendingLinkKey = linked ? JSON.stringify([linked, focusMessageId, location.key]) : null;
-  const linkKey = focusMessageId ? pendingLinkKey : linked;
+  const linkKey = focusMessageId ? JSON.stringify([linked, focusMessageId, location.key]) : linked;
+  const address = location.pathname + location.search + location.hash;
   const needsDetail = historyAvailable && (indexOpen || Boolean(linked && !topicProjections.some(row => row.id === linked)));
   const [detail, setDetail] = useState<Pick<BotProfile, 'id' | 'sessions'> | null>();
   useEffect(() => {
@@ -199,16 +204,19 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
   useEffect(() => {
     if (!linked) { handledLink.current = null; linkIntent.current = null; return; }
     if (!enabled || handledLink.current === linkKey) return;
-    if (linkIntent.current?.key !== pendingLinkKey) {
-      linkIntent.current = { key: pendingLinkKey, isCurrent: beginDmThreadOpen(rootSessionId, linked) };
-    }
+    const previous = linkIntent.current;
+    const retry = previous?.navigationKey !== location.key && (previous?.address === address || Boolean(focusMessageId));
+    const isCurrent = !previous || previous.threadId !== linked || retry
+      ? beginDmThreadOpen(rootSessionId, linked)
+      : previous.isCurrent;
+    linkIntent.current = { threadId: linked, address, navigationKey: location.key, isCurrent };
     const projection = topicProjections.find(session => session.id === linked)
       ?? (historyAvailable ? detail?.sessions.find(session => session.id === linked && session.role === 'thread' && session.status === 'active' && !session.threadLinkArchived) : undefined);
     if (!projection?.threadRoot) return;
     const origin = projection.threadRoot.rootSessionId;
     if (focusMessageId && (projection.status !== 'active' || projection.threadLinkArchived || origin !== rootSessionId)) return;
     handledLink.current = linkKey;
-    if (!linkIntent.current.isCurrent()) {
+    if (!isCurrent()) {
       clearLink();
       return;
     }
@@ -230,7 +238,7 @@ export function BotDmThreadHost({ enabled, bot, rootSessionId, mentions, childre
       attempt.current += 1;
       showExisting(origin, projection.threadRoot.rootClientId, linked);
     }
-  }, [clearLink, enabled, historyAvailable, ensure, linked, linkKey, pendingLinkKey, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
+  }, [address, clearLink, enabled, historyAvailable, ensure, linked, linkKey, location.key, focusMessageId, openNativeThread, openSessionId, detail, rootSessionId, showExisting, topicProjections, useNativeSidebar]);
 
   const inlineOpenRootClientId = open?.rootSessionId === rootSessionId ? open.rootClientId : null;
   const value = useMemo<BotDmThreadsValue | null>(() => enabled ? {
