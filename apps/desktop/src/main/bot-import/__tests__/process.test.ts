@@ -366,3 +366,24 @@ it('preserves readable public identifiers while still masking real secrets under
     expect(redactEnvironmentValues(`bot=${secret}`, { FEISHU_BOT_NAME: secret })).toBe('bot=[FEISHU_BOT_NAME]');
   }
 });
+
+it('masks slash-prefixed base64 secrets and restricts path exemptions to explicit path settings', () => {
+  const slashSecrets = [
+    { name: 'CUSTOM_SETTING', value: '/aB3dF6gH9jK2/mN5pQ8rS1tU4/vW7xZ2yA6bC9d' },
+    { name: 'WORKSPACE_PATH', value: '/aB3dF6gH9jK2/mN5pQ8rS1tU4/vW7xZ2yA6bC9d' },
+    { name: 'CUSTOM_SETTING', value: '/aBcDeFgHiJkL/mNoPqRsTuVwX/yZaBcDeFgHiJ' },
+    { name: 'REPORT_FILE', value: '/missing/report.csv' },
+    { name: 'CUSTOM_SETTING', value: '/usr/local/bin' },
+  ];
+  for (const { name, value } of slashSecrets) {
+    const items = [{ view: { id: `slash-${name}`, name, category: 'connections' as const, selected: true }, env: { [name]: value } }];
+    for (const masks of [{ [name]: value }, previewImportRedactions(items), selectedImportRedactions(items)]) {
+      expect(redactEnvironmentValues(`out=${value}`, masks)).not.toContain(value);
+      const stream = createStreamingEnvironmentRedactor(masks);
+      expect(stream(`out=${value}`, true)).not.toContain(value);
+    }
+  }
+  const safePaths = { WORKSPACE_PATH: '/usr/local/bin', TERMINAL_CWD: '.', DATA_DIR: '/Users/My-Personal-Assistant/work' };
+  const text = '/usr/local/bin . /Users/My-Personal-Assistant/work';
+  expect(redactEnvironmentValues(text, safePaths)).toBe(text);
+});

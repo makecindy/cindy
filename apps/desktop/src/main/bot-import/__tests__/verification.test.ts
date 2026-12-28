@@ -457,3 +457,41 @@ it('keeps literals that are absent from all credential maps out of the command r
   for (const literal of ['private-executable', 'argument-only-secret', '/private-directory', 'stdin-only-secret']) expect(prompt).not.toContain(literal);
   expect(prompt).toContain('native-command');
 });
+
+it('keeps file and directory env dependencies required during automation verification', async () => {
+  server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ rows: [1] }));
+  });
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  for (const [depName, depValue] of [['REPORT_FILE', '/missing/report.csv'], ['DATA_DIR', '/missing/data']] as const) {
+    const env = { DATA_URL: `${origin}/data`, [depName]: depValue };
+    vi.mocked(companionEnvironmentStore.read).mockResolvedValue({ version: 1, env, mcp: [], credentials: [] });
+    const selected: ImportItem[] = [
+      { view: { id: 'data-url', name: 'DATA_URL', category: 'connections', selected: true }, env: { DATA_URL: env.DATA_URL } },
+      { view: { id: 'file-dep', name: depName, category: 'connections', selected: true }, env: { [depName]: depValue } },
+    ];
+    const source: ImportSource = { kind: 'openclaw', agentId: 'main', name: 'Fixture', root: '/fixture', workspace: '/fixture/workspace', configFile: '/fixture/openclaw.json' };
+    const [item] = resolveImportEnvironmentDependencies([normalizeAutomation(
+      source,
+      {
+        id: `file-dep-${depName}`,
+        name: 'Report',
+        payload: { kind: 'agentTurn', message: `Compare DATA_URL against ${depName}` },
+        schedule: { kind: 'every', everyMs: 60000 },
+      },
+      indexAutomationDependencies(selected),
+      'UTC',
+    )], selected);
+    const oneShot = vi.fn().mockResolvedValue(JSON.stringify({
+      reads: [{ kind: 'http', baseVariable: 'DATA_URL', path: '/data', pointer: '/rows', array: true }],
+    }));
+    vi.mocked(getMakerIfReady).mockReturnValue({ oneShot, getSession: vi.fn(), getSessionMeta: vi.fn().mockResolvedValue({ agentKind: 'pi', model: 'fixture-model' }) } as never);
+    vi.mocked(getBotRemoteResourceSource).mockResolvedValue({ canonicalSessionId: 'fixture-session' } as never);
+    const result = await verifyImportedAutomation('/fixture', 'bot', item!, () => {}, selected);
+    expect(result).toEqual({ verified: false, reason: 'AUTOMATION_READ_NOT_VERIFIED' });
+    const context = JSON.parse((oneShot.mock.calls[0]![1] as string).split('\n').at(-1)!);
+    expect(context.requiredVariables).toEqual(['DATA_URL', depName]);
+  }
+});

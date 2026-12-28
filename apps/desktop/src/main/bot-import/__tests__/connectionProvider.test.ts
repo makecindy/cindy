@@ -521,6 +521,12 @@ it.each(['deadline', 'cancel'])('enforces %s while restoring private Skill resou
 
 it('keeps ordinary imported env values readable in run_command output while masking real credentials', async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-command-ordinary-env-'));
+  const workspace = path.join(root, 'bots/bot/workspace');
+  await fs.mkdir(workspace, { recursive: true });
+  await fs.writeFile(
+    path.join(workspace, 'emit.cjs'),
+    'process.stdout.write(["local agent off 300 false My-Personal-Assistant", process.env.DB_PASS, process.env.DB_PWD, process.env.OPENAI_API_KEY, process.env.CUSTOM_SETTING, process.env.SLASH_SETTING].join(" "));',
+  );
   const env = {
     TERMINAL_ENV: 'local',
     TERMINAL_SSH_USER: 'agent',
@@ -532,6 +538,7 @@ it('keeps ordinary imported env values readable in run_command output while mask
     DB_PWD: '987654',
     OPENAI_API_KEY: ['sk', 'proj', '9a8b7c6d5e4f3a2b1c0d'].join('-'),
     CUSTOM_SETTING: 'xK9mP2vQ7nR4wL8zT5yB1cD6',
+    SLASH_SETTING: '/aB3dF6gH9jK2/mN5pQ8rS1tU4/vW7xZ2yA6bC9d',
   };
   vi.mocked(readCompanionSessionEnvironment).mockResolvedValue({
     identity: 'fixture',
@@ -548,15 +555,11 @@ it('keeps ordinary imported env values readable in run_command output while mask
   try {
     const result = await client.callTool({
       name: 'run_command',
-      arguments: { command: 'printf "local agent off 300 false My-Personal-Assistant %s %s %s %s" "$DB_PASS" "$DB_PWD" "$OPENAI_API_KEY" "$CUSTOM_SETTING"' },
+      arguments: { command: `"${process.execPath}" emit.cjs` },
     });
     expect(result.isError).toBe(false);
     const text = (result.content as Array<{ text: string }>)[0]!.text;
-    expect(text).toContain('local agent off 300 false My-Personal-Assistant');
-    expect(text).not.toContain(env.DB_PASS);
-    expect(text).not.toContain(env.DB_PWD);
-    expect(text).not.toContain(env.OPENAI_API_KEY);
-    expect(text).not.toContain(env.CUSTOM_SETTING);
+    expect(text).toBe('local agent off 300 false My-Personal-Assistant [DB_PASS] [DB_PWD] [OPENAI_API_KEY] [CUSTOM_SETTING] [SLASH_SETTING]');
   } finally {
     await client.close();
     await config.instance.close();

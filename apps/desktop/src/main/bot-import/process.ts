@@ -75,6 +75,8 @@ const CONNECTION_PASSWORD_PARAM = /(?:^|;)[ \t]*(?:Password|Pwd|SharedAccessKey|
 
 const CREDENTIAL_PATH_SEGMENT = /(?:secret|token|credential|password|passwd|private|id_rsa|id_ed25519|\.(?:pem|key|p12|pfx|jks|kdbx)$)/i;
 
+const PATH_SETTING_NAME = /(?:^|_)(?:PATH|DIR|HOME|ROOT|CWD|WORKDIR|WORKSPACE|SHELL|BIN|FOLDER|SOCKET)$/i;
+
 const ORDINARY_CONFIG_WORDS = new Set([
   'local', 'remote', 'agent', 'auto', 'manual', 'default', 'none', 'null',
   'strict', 'relaxed', 'normal', 'standard', 'minimal', 'full', 'compact', 'natural',
@@ -125,11 +127,32 @@ function isReadableIdentifier(value: string): boolean {
   );
 }
 
+function isReadablePathSegment(segment: string): boolean {
+  if (segment === '~' || segment === '.' || segment === '..') return true;
+  if (/^[A-Za-z]:$/.test(segment)) return true;
+  if (/^\.[A-Za-z0-9._-]{1,40}$/.test(segment)) return !/[A-Z]/.test(segment) || !/\d/.test(segment);
+  if (isReadableIdentifier(segment)) return true;
+  return /^(?:[A-Za-z][a-z0-9._ -]{0,39}|[A-Z0-9_-]{1,16}|[a-z0-9._ -]{1,40})$/.test(segment)
+    && !(segment.length >= 16 && /[a-zA-Z]/.test(segment) && /\d/.test(segment) && shannonEntropy(segment) >= 3.3);
+}
+
+function isOrdinarySystemPath(value: string): boolean {
+  if (value === '.' || value === '..' || value === '/') return true;
+  if (value.includes('//') || value.includes('://')) return false;
+  const unixPath = /^(?:\/|~\/|\.\.?\/)[A-Za-z0-9._/@ -]{1,240}$/.test(value);
+  const windowsPath = /^[A-Za-z]:[\\/][A-Za-z0-9._\\/@ -]{1,240}$/.test(value);
+  if (!unixPath && !windowsPath) return false;
+  const segments = value.split(/[\\/]/).filter(Boolean);
+  return segments.length > 0 && segments.every(segment =>
+    !CREDENTIAL_PATH_SEGMENT.test(segment) && !KNOWN_SECRET_VALUE.test(segment) && isReadablePathSegment(segment),
+  );
+}
+
 function isHighEntropySecret(value: string): boolean {
   if (value.length < 20 || value.length > 4096 || /\s/.test(value)) return false;
   if (/^[0-9a-f]{32,}$/i.test(value)) return shannonEntropy(value) >= 3.0;
   if (!/^[A-Za-z0-9._~+/=-]+$/.test(value)) return false;
-  if (/^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])/.test(value) && value.includes('/')) return false;
+  if (isOrdinarySystemPath(value)) return false;
   if (isReadableIdentifier(value)) return false;
   const hasLower = /[a-z]/.test(value);
   const hasUpper = /[A-Z]/.test(value);
@@ -151,26 +174,13 @@ function isSecretLikeValue(value: string): boolean {
     || isHighEntropySecret(trimmed);
 }
 
-function isOrdinarySystemPath(value: string): boolean {
-  if (value === '.' || value === '..' || value === '/') return true;
-  if (value.includes('//') || value.includes('://')) return false;
-  const unixPath = /^(?:\/|~\/|\.\.?\/)[A-Za-z0-9._/@ -]{1,240}$/.test(value);
-  const windowsPath = /^[A-Za-z]:[\\/][A-Za-z0-9._\\/@ -]{1,240}$/.test(value);
-  if (!unixPath && !windowsPath) return false;
-  const segments = value.split(/[\\/]/).filter(Boolean);
-  return segments.length > 0 && segments.every(segment => !CREDENTIAL_PATH_SEGMENT.test(segment) && !isSecretLikeValue(segment));
-}
-
 function isOrdinaryPublicValue(value: string): boolean {
   return /^(?:true|false|yes|no|on|off|0|1)$/i.test(value)
     || /^[+-]?\d{1,6}(?:\.\d{1,4})?$/.test(value)
-    || ORDINARY_CONFIG_WORDS.has(value.toLowerCase())
-    || isOrdinarySystemPath(value);
+    || ORDINARY_CONFIG_WORDS.has(value.toLowerCase());
 }
 
-export function isPublicImportSetting(name: string, value: string): boolean {
-  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
-  if (isOrdinaryPublicValue(value)) return true;
+function isNamedPublicImportSetting(name: string, value: string): boolean {
   return (/(?:^|_)(?:ENABLED|DISABLED|COUNT|RETRIES|RETRY|LIMIT|TIMEOUT|INTERVAL|SIZE|TEMPERATURE|TOP_P|HEADLESS|UNBUFFERED)(?:_|$)|^(?:MAX_|MIN_|PYTHONUNBUFFERED$)/i.test(name)
       && /^(?:true|false|[+-]?\d+(?:\.\d+)?)$/i.test(value))
     || (/(?:^|_)(?:FORCE|REQUIRE|OBSERVE|ALLOW|USE|ENABLE|DISABLE)_|(?:^|_)(?:DEBUG|VERBOSE|PROXIES|STEALTH|SEND_READ_RECEIPTS)$/i.test(name)
@@ -179,10 +189,6 @@ export function isPublicImportSetting(name: string, value: string): boolean {
     || /(?:^|_)(?:MODE|TRANSPORT)$/i.test(name) && /^(?:websocket|polling|long_polling|webhook|http|https|stdio|sse)$/i.test(value)
     || /(?:^|_)POLICY$/i.test(name) && /^(?:allowlist|denylist|open|closed|disabled)$/i.test(value)
     || /(?:^|_)BOT_NAME$/i.test(name)
-    || /(?:^|_)(?:USER|USERNAME|LOGIN|LOGNAME|OWNER|AUTHOR)$/i.test(name) && /^[a-z_][a-z0-9._-]{0,31}$/i.test(value)
-    || /(?:^|_)THEME$/i.test(name) && /^(?:light|dark|system)$/i.test(value)
-    || /(?:^|_)FORMAT$/i.test(name) && /^(?:json|yaml|toml|text|plain|markdown|html|xml|csv)$/i.test(value)
-    || /(?:^|_)(?:TZ|TIMEZONE|TIME_ZONE)$/i.test(name) && /^(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(value)
     || /^FEISHU_DOMAIN$/i.test(name) && /^(?:feishu|lark)$/i.test(value)
     || /^(LANG|LANGUAGE|LC_ALL|LC_CTYPE)$/i.test(name) && /^(?:C|POSIX|[a-z]{2,3}(?:[_-][a-z]{2})?)(?:\.UTF-?8)?$/i.test(value)
     || /^(?:[A-Z0-9]+_)*REGION$/i.test(name) && /^(?:[a-z]{2}|global|[a-z]{2}(?:-[a-z]+)+-\d)$/i.test(value)
@@ -190,6 +196,22 @@ export function isPublicImportSetting(name: string, value: string): boolean {
     || /(?:^|_)PORT$/i.test(name) && /^\d{1,5}$/.test(value) && Number(value) <= 65535
     || /^LOG_LEVEL$/i.test(name) && /^(?:trace|debug|info|warn|warning|error|fatal|silent)$/i.test(value)
     || /^NODE_ENV$/i.test(name) && /^(?:development|production|test)$/i.test(value);
+}
+
+export function isNonDataImportSetting(name: string, value: string): boolean {
+  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
+  return isNamedPublicImportSetting(name, value);
+}
+
+export function isPublicImportSetting(name: string, value: string): boolean {
+  if (CREDENTIAL_SETTING_NAME.test(name) || isSecretLikeValue(value)) return false;
+  if (isOrdinaryPublicValue(value)) return true;
+  return isNamedPublicImportSetting(name, value)
+    || PATH_SETTING_NAME.test(name) && isOrdinarySystemPath(value)
+    || /(?:^|_)(?:USER|USERNAME|LOGIN|LOGNAME|OWNER|AUTHOR)$/i.test(name) && /^[a-z_][a-z0-9._-]{0,31}$/i.test(value)
+    || /(?:^|_)THEME$/i.test(name) && /^(?:light|dark|system)$/i.test(value)
+    || /(?:^|_)FORMAT$/i.test(name) && /^(?:json|yaml|toml|text|plain|markdown|html|xml|csv)$/i.test(value)
+    || /(?:^|_)(?:TZ|TIMEZONE|TIME_ZONE)$/i.test(name) && /^(?:UTC|GMT|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(value);
 }
 
 export function environmentRedactions(env: Record<string, string>): Record<string, string> {
