@@ -341,6 +341,57 @@ describe('ChatGPT goal admission', () => {
     expect(h.send).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['agentDeviceId', 'remoteHostId'] as const)(
+    'resumes a remote custom Codex gateway goal on a zoned reset hint over %s',
+    async field => {
+      const now = Date.parse('2026-12-23T19:40:00Z');
+      vi.setSystemTime(now);
+      const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'model-a', name: 'Model A' }],
+      } } });
+      setCustomProviders([provider]);
+      host.row.providerId = provider.id;
+      host.row.model = 'model-a';
+      host.row[field] = 'other-computer';
+      const resetAt = Date.parse('2026-12-23T19:50:00Z');
+      const h = await start('codex', true);
+      h.finish({
+        codexErrorInfo: 'usageLimitExceeded', errorStatus: 429,
+        message: 'HTTP 429 usage_limit_reached: try again at 7:50 PM (UTC)',
+      });
+      await vi.advanceTimersByTimeAsync(resetAt - now - 1);
+      expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: resetAt });
+      expect(h.send).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.send).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(['agentDeviceId', 'remoteHostId'] as const)(
+    'does not trust an unzoned reset hint on a remote custom Codex gateway goal over %s',
+    async field => {
+      const now = Date.parse('2026-12-23T19:40:00Z');
+      vi.setSystemTime(now);
+      const provider = buildUserProvider({ id: 'gateway-a', name: 'Gateway A', runtimes: { codex: {
+        baseUrl: 'https://gateway.invalid/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'model-a', name: 'Model A' }],
+      } } });
+      setCustomProviders([provider]);
+      host.row.providerId = provider.id;
+      host.row.model = 'model-a';
+      host.row[field] = 'other-computer';
+      const h = await start('codex', true);
+      h.finish({
+        codexErrorInfo: 'usageLimitExceeded', errorStatus: 429,
+        message: 'HTTP 429 usage_limit_reached: try again at 7:50 PM',
+      });
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000);
+      expect(await h.controller.getStatus('s1')).toMatchObject({ status: 'usageLimited', usageResetAt: null });
+      expect(h.send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps a genuine rejection and its exhausted-window reset despite available credits', async () => {
     const h = await start();
     h.finish({ codexErrorInfo: 'usageLimitExceeded', message: 'Usage limit reached' });
