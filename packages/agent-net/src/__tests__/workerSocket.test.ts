@@ -9,6 +9,7 @@ import { AgentNetWorkerSocket, workerClient } from '../workerSocket.js';
 const fakeWorker = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
 parentPort.on('message', (m) => {
+  if (m.type === 'ws-event' && m.event === 'open') parentPort.postMessage({ type: 'relay-connected', id: m.id });
   if (m.type !== 'init') return;
   parentPort.postMessage({ type: 'ready' });
   parentPort.postMessage({ type: 'ws-open', id: 1, url: m.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
@@ -123,12 +124,45 @@ it('keeps an abrupt remote disconnect apart from drops this device started', asy
   await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 1006, localReason: null, serverReason: null }));
 });
 
+const redialWorker = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+let url;
+const open = id => parentPort.postMessage({ type: 'ws-open', id, url, headers: {} });
+parentPort.on('message', (m) => {
+  if (m.type === 'init') { url = m.client.base.replace(/^http/, 'ws') + '/ws'; parentPort.postMessage({ type: 'ready' }); open(1); }
+  if (m.type === 'ws-event' && m.id === 1 && m.event === 'open') parentPort.postMessage({ type: 'relay-connected', id: 1 });
+  if (m.type === 'ws-event' && m.id === 1 && m.event === 'close') open(2);
+  if (m.type === 'frame') parentPort.postMessage(JSON.parse(m.frame));
+});
+`));
+
+it('keeps the last drop when a redial is upgraded but never finishes its handshake', async () => {
+  const { server, socket, relay } = await openAgainstRelay({ autoPong: true, workerFile: redialWorker, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 } });
+  await vi.waitFor(() => expect(socket.relayEstablished()).toBe(true));
+  const redialed = once(relay, 'connection') as Promise<[WebSocket]>;
+  server.close(4409, 'replaced');
+  const [candidate] = await redialed;
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  expect(socket.relayEstablished()).toBe(false);
+  expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null });
+  const closed = once(candidate, 'close');
+  socket.send(JSON.stringify({ type: 'ws-close', id: 2 }));
+  await closed;
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(false));
+  expect(socket.lastRelayDrop()).toMatchObject({ closeCode: 4409, localReason: null });
+  socket.send(JSON.stringify({ type: 'relay-connected', id: 2 }));
+  await vi.waitFor(() => expect(socket.lastRelayDrop()).toMatchObject({ closeCode: null, localReason: 'local-restart' }));
+});
+
 it('keeps a drop that happened before the worker became ready', async () => {
   const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
 parentPort.on('message', message => {
   if (message.type === 'init') parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
-  if (message.type === 'ws-event' && message.event === 'open') parentPort.postMessage({ type: 'ws-send', id: 1, data: 'opened' });
+  if (message.type === 'ws-event' && message.event === 'open') {
+    parentPort.postMessage({ type: 'relay-connected', id: 1 });
+    parentPort.postMessage({ type: 'ws-send', id: 1, data: 'opened' });
+  }
   if (message.type === 'ws-event' && message.event === 'close') parentPort.postMessage({ type: 'ready' });
 });
 `));
@@ -369,6 +403,7 @@ it.each(['networkChanged', 'relayStalled'] as const)('probes a silent relay afte
 const datagramWorker = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
 parentPort.on('message', (m) => {
+  if (m.type === 'ws-event' && m.event === 'open') parentPort.postMessage({ type: 'relay-connected', id: m.id });
   if (m.type === 'init') {
     parentPort.postMessage({ type: 'ready' });
     parentPort.postMessage({ type: 'ws-open', id: 1, url: m.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
@@ -643,6 +678,7 @@ parentPort.on('message', (m) => {
     parentPort.postMessage({ type: 'ws-open', id: 1, url: 'ws://relay.invalid/ws', headers: {} });
     parentPort.postMessage({ type: 'ready' });
   }
+  if (m.type === 'ws-event' && m.event === 'open') parentPort.postMessage({ type: 'relay-connected', id: m.id });
   if (m.type === 'frame') parentPort.postMessage(JSON.parse(m.frame));
 });
 `));
@@ -660,7 +696,7 @@ parentPort.on('message', (m) => {
     uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
   });
   cleanup.push(() => socket.terminate());
-  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  await vi.waitFor(() => expect(socket.relayEstablished()).toBe(true));
   if (first === 'probe') {
     socket.networkChanged();
     await vi.waitFor(() => expect(uplink.terminate).toHaveBeenCalledTimes(1));

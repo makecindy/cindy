@@ -131,9 +131,9 @@ export function agentNetRelayConnected(): boolean | null {
   return current?.relayConnected ? current.relayConnected() : null;
 }
 export function agentNetUplink(): RelayLayer | null {
-  if (!current?.relayConnected) return null;
+  if (!current?.relayEstablished) return null;
   const drop = current.lastRelayDrop?.();
-  return { online: current.relayConnected(), drop: drop ? uplinkDrop(drop) : null };
+  return { online: current.relayEstablished(), drop: drop ? uplinkDrop(drop) : null };
 }
 export function onAgentNetRelayChange(listener: () => void): () => void {
   relayListeners.add(listener);

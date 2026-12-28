@@ -970,6 +970,20 @@ it('reconnects its relay after ending that relay connection itself over a frame 
   expect(toDevice[0].readyState).toBe(WebSocket.CLOSED);
   expect(warnings).toEqual(['agent-net relay connection was ended by this device (INVALID_CONTROL); reconnecting']);
 });
+it('keeps the takeover code of a real relay while the outer session stays online', async () => {
+  const f = await network(false, undefined, true); serve(f.host);
+  await f.controller.openLink('a-host', openPayload);
+  const uplink = f.sockets.find(s => s.deviceId === 'b-controller')! as AgentNetWorkerSocket;
+  await vi.waitFor(() => expect(uplink.relayEstablished()).toBe(true));
+  const replaced = once(uplink, 'relay-closed');
+  const second = await AgentNetWorkerSocket.open({ workerFile: new URL('../../dist/node-worker.mjs', import.meta.url), client: f.b,
+    userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false, bindAddress: '127.0.0.1', lanDiscovery: false });
+  cleanup.push(() => second.close());
+  expect((await replaced)[0]).toBe(4409);
+  const drop = uplink.lastRelayDrop();
+  expect([f.controller.getStatus(), uplink.relayEstablished()]).toEqual(['online', false]);
+  expect(drop).toMatchObject({ closeCode: 4409, localReason: null });
+});
 it('keeps a device id superseded for sharing a transport key known through the worker when it starts without a cache', async () => {
   const f = await network(false, undefined, true);
   const code = await f.a.request<{ joinCode: string }>('POST', '/join-codes');

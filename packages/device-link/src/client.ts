@@ -532,10 +532,6 @@ export type DeviceLinkDropCause =
   | 'network-moved'
   | 'remote-heartbeat-timeout'
   | 'congestion'
-  | 'too-many-connections'
-  | 'auth-failed'
-  | 'device-removed'
-  | 'version-mismatch'
   | 'socket-error'
   | 'closed-without-frame'
   | 'closed-by-remote';
@@ -577,8 +573,6 @@ export function classifyRemoteDrop(
   encrypted = false,
 ): DeviceLinkDropCause {
   if (code !== undefined && isReplacedByAnotherConnection(code, reason)) return 'replaced';
-  const issue = classifyConnectionIssue(code, reason, socketErrorMessage);
-  if (issue && issue !== 'unstable') return issue;
   if (code === RELAY_RESTART_CLOSE_CODE && reason === 'network moved') return 'network-moved';
   if (code === RELAY_RESTART_CLOSE_CODE && (reason === 'service restart' || reason === 'replica leaving')) return 'service-restart';
   if (code === 1001 && reason === 'heartbeat timeout') return 'remote-heartbeat-timeout';
@@ -933,6 +927,7 @@ export class DeviceLinkClient {
   private lastSocketErrorMessage: string | null = null;
   private connectionIssue: DeviceLinkConnectionIssue | null = null;
   private onlineSinceAt: number | null = null;
+  private onlineSinceMonotonic = 0;
   private lastDrop: (Omit<DeviceLinkDrop, 'agoMs'> & { at: number }) | null = null;
   private shortLivedStreak = 0;
   private serverCapabilities: readonly string[] = [];
@@ -1605,12 +1600,13 @@ export class DeviceLinkClient {
 
   private recordDrop(cause: DeviceLinkDropCause, closeCode: number | null): void {
     if (this.onlineSinceAt === null) return;
+    const at = this.monotonicNow();
     this.lastDrop = {
       cause,
       closeCode,
-      onlineForMs: Math.max(0, Date.now() - this.onlineSinceAt),
+      onlineForMs: Math.max(0, at - this.onlineSinceMonotonic),
       encrypted: this.opts.reliablePeerTransport?.() === true,
-      at: this.monotonicNow(),
+      at,
     };
   }
 
@@ -4246,7 +4242,10 @@ export class DeviceLinkClient {
           this.relayRestartRecovery = this.monotonicNow() + RELAY_RESTART_PACING_MS;
         }
         this.setStatus('online');
-        if (!wasOnline) this.onlineSinceAt = Date.now();
+        if (!wasOnline) {
+          this.onlineSinceAt = Date.now();
+          this.onlineSinceMonotonic = this.monotonicNow();
+        }
         this.armReconnectStableReset();
         this.armCongestionStableReset();
         this.startHeartbeat();

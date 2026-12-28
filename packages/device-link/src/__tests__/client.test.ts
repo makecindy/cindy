@@ -7682,7 +7682,7 @@ describe('DeviceLinkClient', () => {
     [1006, 'peer recovery', 'peer-recovery', true],
     [1006, 'peer recovery', 'closed-without-frame'],
     [1000, 'peer recovery', 'closed-by-remote', true],
-    [4400, 'protocol version mismatch', 'version-mismatch'],
+    [4400, 'protocol version mismatch', 'closed-by-remote'],
     [1011, 'private text', 'closed-by-remote'],
   ] as [number, string, string, boolean?][])('keeps the cause of an online connection drop: %s %s %s', async (code, reason, cause, encrypted = false) => {
     const h = makeHarness({ timing: { pingIntervalMs: 60_000 }, reliablePeerTransport: () => encrypted });
@@ -7699,6 +7699,26 @@ describe('DeviceLinkClient', () => {
       h.client.stop();
       expect(h.client.getLastDrop()).toBeNull();
     } finally { h.client.stop(); }
+  });
+
+  it('measures the online time of a drop without the wall clock, and leaves removal to the stopped state', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 600_000 } });
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(60_000);
+      vi.setSystemTime(Date.now() + 3_600_000);
+      h.current().emit('close', 1006, '');
+      expect(h.client.getLastDrop()).toMatchObject({ cause: 'closed-without-frame', onlineForMs: 60_000 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.current().ack();
+      const seen = h.client.invoke('dev-b', { channel: 'maker:send', args: ['fixture'] })
+        .catch(() => [h.client.getStatus(), h.client.getLastDrop()]);
+      h.current().emit('close', 4410, 'device removed');
+      expect(await seen).toEqual(['stopped', null]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
   it('separates local restarts, slow and lost heartbeats, and ignores attempts that never got online', async () => {

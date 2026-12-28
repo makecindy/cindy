@@ -225,7 +225,7 @@ import { createDesktopSshAccessController } from '../ssh-access/sshAccessControl
 import { createDesktopWebTunnelTarget } from '../loopback-tunnel/webTunnelTarget.desktop.js';
 import { broadcastSshAccessChanged, broadcastSshDeviceHostsChanged } from '../ssh-access/ipc.desktop.js';
 import type { SshAccessTarget } from '../ssh-access/sshAccessTargetCore.js';
-import { selectRelayDrop, type RelayDropObservation } from './relayDropObservation.js';
+import { observePrimaryRelay, type RelayDropObservation } from './relayDropObservation.js';
 import type { SshAccessController } from '../ssh-access/sshAccessController.js';
 import {
   clearControllerPlatforms,
@@ -1000,14 +1000,9 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
   });
 }
 
-export function observeRelayDrop(deviceId: string): RelayDropObservation {
+export function observeRelayDrop(deviceId: string): RelayDropObservation | null {
   if (isDelegatedToLiveDaemon()) return { state: 'delegated' };
-  const connection = client?.connectionFor(deviceId);
-  if (!connection) return { state: 'unavailable' };
-  const status = connection.getStatus();
-  if (status === 'stopped') return { state: 'stopped' };
-  return selectRelayDrop({ online: status === 'online', drop: connection.getLastDrop() },
-    primaryUsesEncryptedTransport && connection === client ? agentNetUplink() : null);
+  return observePrimaryRelay(client, deviceId, () => primaryUsesEncryptedTransport ? agentNetUplink() : null);
 }
 
 export function isPeerControlAvailable(deviceId: string): boolean {

@@ -61,7 +61,7 @@ function rawErrorText(error: unknown): string | undefined {
 export function createDeviceLinkIpcDiagnostics(
   emit: (event: string, fields: Record<string, unknown>, level?: DeviceLinkIpcDiagnosticsLevel) => void,
   onFailure: ((failure: DeviceLinkIpcFailure) => void) | null = recordStructuredSyncFailure,
-  observeRelay?: (deviceId: string) => RelayDropObservation,
+  observeRelay?: (deviceId: string) => RelayDropObservation | null,
 ) {
   const salt = randomBytes(32);
   const buckets = new Map<string, Bucket>();
@@ -69,6 +69,7 @@ export function createDeviceLinkIpcDiagnostics(
   let overflowCompleted = 0;
   let overflowFailures = 0;
   let startedAt = 0;
+  let relayObservationFailed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function safeEmit(
@@ -115,6 +116,7 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.clear();
     overflowCompleted = 0;
     overflowFailures = 0;
+    relayObservationFailed = false;
   }
 
   function record(
@@ -155,16 +157,18 @@ export function createDeviceLinkIpcDiagnostics(
     buckets.set(key, bucket);
     if (code !== 'OK') {
       safeEmit('transport first failure', { ...bucket });
-      const relay = code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED' ? relayObservation(deviceId) : undefined;
+      const relay = code === 'NOT_CONNECTED' || code === 'MAPPED_NOT_CONNECTED' ? relayObservation(deviceId) : null;
       notifyFailure({ operation, channel: safeChannel, ...(kind ? { kind } : {}), code, peer, rawError, ...(relay ? { relay } : {}) });
     }
   }
 
-  function relayObservation(deviceId: string): RelayDropObservation | undefined {
+  function relayObservation(deviceId: string): RelayDropObservation | null {
     try {
-      return observeRelay?.(deviceId);
+      return observeRelay?.(deviceId) ?? null;
     } catch {
-      return undefined;
+      if (!relayObservationFailed) safeEmit('relay observation failed', { stage: 'observe-relay-drop' });
+      relayObservationFailed = true;
+      return null;
     }
   }
 

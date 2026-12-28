@@ -314,7 +314,7 @@ export interface DeviceLinkIpcDeps {
     options?: OutboundSessionReferenceRewriteOptions,
   ): Promise<unknown[]>;
   getSelfDeviceId?(): string | null;
-  observeRelayDrop?(deviceId: string): RelayDropObservation;
+  observeRelayDrop?(deviceId: string): RelayDropObservation | null;
 }
 
 export function defaultDeps(): DeviceLinkIpcDeps {

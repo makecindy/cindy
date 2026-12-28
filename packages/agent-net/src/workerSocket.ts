@@ -30,6 +30,7 @@ export type AgentNetAppSocket = Pick<import('./socket.js').AgentNetSocket,
     refreshLocalCandidates?(): void;
     setStunServers?(servers: readonly string[]): void;
     relayConnected?(): boolean;
+    relayEstablished?(): boolean;
     lastRelayDrop?(): RelayDropped | null;
     closing?(): boolean;
     relayRttMs?(): number | null;
@@ -323,7 +324,12 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
   private readonly probing = new WeakSet<WebSocket>();
   private relayOpen = 0;
   relayConnected(): boolean { return this.relayOpen > 0; }
+  private readonly relayHandshakes = new WeakSet<WebSocket>();
+  relayEstablished(): boolean {
+    return [...this.network.values()].some(ws => ws.readyState === WebSocket.OPEN && this.relayHandshakes.has(ws));
+  }
   private relayDrop: Omit<RelayDropped, 'agoMs'> & { at: number } | null = null;
+  private unconfirmedRelayDrop: { id: number; drop: NonNullable<AgentNetWorkerSocket['relayDrop']> } | null = null;
   lastRelayDrop(): RelayDropped | null {
     if (!this.relayDrop) return null;
     const { at, ...drop } = this.relayDrop;
@@ -598,6 +604,13 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
       if (message.code) pending.reject(new Error(message.code)); else pending.resolve(); return;
     }
     if (message.type === 'closed') { this.dispose(message.code, false, message.reason === PEER_RECOVERY_CLOSE_REASON ? PEER_RECOVERY_CLOSE_REASON : ''); return; }
+    if (message.type === 'relay-connected') {
+      const ws = this.network.get(message.id);
+      if (ws) this.relayHandshakes.add(ws);
+      else if (this.unconfirmedRelayDrop?.id === message.id) this.relayDrop = this.unconfirmedRelayDrop!.drop;
+      this.unconfirmedRelayDrop = null;
+      return;
+    }
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
     if (message.type === 'relay-closed') {
       if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
@@ -736,14 +749,16 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
             this.options.onRelayClosed?.(code, category, undefined, grant);
             this.emit('relay-closed', code, category);
           }
-          if (opened && !this.closed && this.relayOpen === 0) {
+          if (opened && !this.closed && !this.relayEstablished()) {
             const localReason = this.relayLocalEnds.get(ws) ?? null;
             const at = performance.now();
-            this.relayDrop = {
+            const drop = {
               closeCode: localReason ? null : code, localReason,
               serverReason: localReason ? null : RELAY_SERVER_REASONS.find(known => known === reason.toString()) ?? null,
               onlineForMs: Math.round(at - openedAt), at,
             };
+            if (this.relayHandshakes.has(ws)) this.relayDrop = drop;
+            else this.unconfirmedRelayDrop = { id: message.id, drop };
           }
           relay('close', code);
         });

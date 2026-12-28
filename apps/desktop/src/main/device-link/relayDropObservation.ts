@@ -1,4 +1,4 @@
-import type { RelayDropped } from '@cindy/agent-net';
+import type { PeerLinks, RelayDropped } from '@cindy/agent-net';
 import { classifyRemoteDrop, type DeviceLinkDrop } from '@cindy/device-link';
 
 export interface RelayLayer {
@@ -38,4 +38,16 @@ export function selectRelayDrop(session: RelayLayer, uplink: RelayLayer | null):
   if (recentUplink && (!recentSession || recentUplink.agoMs < recentSession.agoMs)) return dropped('uplink', recentUplink);
   if (recentSession) return dropped('session', recentSession);
   return { state: uplink && !uplink.online ? 'never-online' : 'online' };
+}
+
+export function observePrimaryRelay(
+  primary: PeerLinks | null,
+  deviceId: string,
+  uplink: () => RelayLayer | null,
+): RelayDropObservation | null {
+  if (!primary) return { state: 'unavailable' };
+  if (primary.connectionFor(deviceId) !== primary) return null;
+  const status = primary.getStatus();
+  if (status === 'stopped') return { state: 'stopped' };
+  return selectRelayDrop({ online: status === 'online', drop: primary.getLastDrop() }, uplink());
 }
