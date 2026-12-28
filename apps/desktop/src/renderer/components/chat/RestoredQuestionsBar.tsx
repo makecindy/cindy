@@ -58,7 +58,7 @@ export function RestoredQuestionsBar({ sessionId, liveQuestionActive }: { sessio
   return (
     <div
       data-testid="restored-questions-bar"
-      className="mb-2 flex min-w-0 flex-col rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+      className="flex w-full min-w-0 flex-col rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
     >
       <div className="flex min-w-0 items-center gap-2 px-3 py-2">
         <button

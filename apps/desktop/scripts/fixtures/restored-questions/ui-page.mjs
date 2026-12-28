@@ -7,7 +7,7 @@ export default {
   real: 'RestoredQuestionsBar, AskUserQuestionBubble in restored mode, restoredQuestionCards loading and themes',
   notCovered: 'Main-process handoff, card verification, follow-up delivery and remote phones',
   cases: {
-    default: { about: 'Opens on the first of three questions from before restart, with paging and a waiting dot', data: { cards: 3 } },
+    default: { about: 'Opens on the first of three questions from before restart, with paging and a waiting dot, as wide as the composer', data: { cards: 3 } },
     collapsed: { about: 'The user collapsed the bar; it stays a single line above the composer', data: { cards: 3, collapse: true } },
     'answered-one': { about: 'After one card is answered the next one shows and the count drops to two', data: { cards: 2 } },
     closed: { about: 'After stopping the reminder the bar disappears and the composer stays', data: { cards: 0 } },
@@ -27,6 +27,10 @@ export default {
       return;
     }
     await bar.waitFor();
+    const barBox = await bar.boundingBox();
+    const composerBox = await page.getByTestId('fixture-composer').boundingBox();
+    assert.ok(Math.abs(barBox.x - composerBox.x) <= 1 && Math.abs(barBox.width - composerBox.width) <= 1,
+      `bar ${barBox.x}+${barBox.width} lines up with composer ${composerBox.x}+${composerBox.width}`);
     const count = ui.case === 'answered-one' ? 2 : 3;
     await page.getByText(await ui.t('chat.askUserQuestion.restoredTitle', { count }), { exact: true }).waitFor();
     await page.getByTestId('restored-questions-dot').waitFor();

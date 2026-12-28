@@ -32,8 +32,10 @@ void mountPage({
   },
   render: (ctx) => (
     <main className="mx-auto flex h-screen w-full max-w-[720px] min-w-0 flex-col justify-end p-4">
-      <RestoredQuestionsBar sessionId="fixture-session" liveQuestionActive={ctx.data.live === true} />
-      <div data-testid="fixture-composer" className="h-24 shrink-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]" />
+      <div className="relative mx-auto flex w-full min-h-0 flex-col items-center gap-2.5">
+        <RestoredQuestionsBar sessionId="fixture-session" liveQuestionActive={ctx.data.live === true} />
+        <div data-testid="fixture-composer" className="h-24 w-full shrink-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]" />
+      </div>
     </main>
   ),
 });
