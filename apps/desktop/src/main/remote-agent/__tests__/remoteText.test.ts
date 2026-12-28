@@ -19,6 +19,7 @@ const hosts: ReturnType<typeof createRemoteAgentHost>[] = [];
 
 function setup(generate: GenerateRemoteText, overrides: Partial<RemoteAgentHostDeps> = {}) {
   const host = createRemoteAgentHost({
+    checkHostedReserve: async () => 'ok' as const,
     isAgentAvailable: () => true, startHosted: async () => { throw new Error('unexpected'); },
     runsRoot: 'unused', captureOwner: () => 'current', isOwnerCurrent: () => true,
     isControllerAuthorized: () => true, controllerTrust: peer => peer === 'guest' ? 'guest' : 'owner',
@@ -108,6 +109,9 @@ it('wires Desktop hosting to the explicit local text entry', async () => {
 it('resolves the live Host generator and reads its exact result in chunks without a Desktop runtime', async () => {
   let generate: GenerateRemoteText | undefined;
   const builtin = createHostBuiltinRemoteHosting({
+    readInheritedReserve: () => 0,
+    readBoundSubscriptionBelowReserve: async () => undefined,
+    readBoundPluginEngineBelowReserve: async () => undefined,
     getMaker: () => null, getOneShot: () => generate && ({ requestExplicitUtilityText: generate }), piAgentHome: () => 'unused',
     isRemoteProviderInvocationAllowed: () => true, modelAccess: () => ({ allows: () => true, read: () => ({ models: null, providerModels: null }) }),
     readProviders: async () => [{
