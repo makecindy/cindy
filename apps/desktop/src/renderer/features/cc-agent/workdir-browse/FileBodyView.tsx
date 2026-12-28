@@ -512,7 +512,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           const message = res.message.includes('FILE_TARGET_CHANGED')
             ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
             : res.message.includes('FILE_NOT_UTF8')
-              ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : res.message;
+              ? t('ccAgent.workdirBrowse.fileBody.notUtf8')
+              : res.message.includes('FILE_ACCESS_ACL')
+                ? t('ccAgent.workdirBrowse.fileBody.accessAcl') : res.message;
           if (isCurrent()) setSaveError(message);
           toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
           return false;

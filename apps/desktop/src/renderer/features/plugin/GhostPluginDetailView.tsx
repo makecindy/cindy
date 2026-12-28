@@ -103,6 +103,7 @@ interface GhostPluginDetailViewProps {
   remoteConfiguration?: ReactNode;
   remote?: boolean;
   remoteFileUpdate?: boolean;
+  remoteAccountNotice?: string;
   ghost: InstalledGhost | null;
   onSettingsRevealed?: () => void;
   sharePluginId?: string;
@@ -151,6 +152,7 @@ const DETAIL_SURFACE_INTERACTIVE_CLASS =
 export function GhostPluginDetailView({
   remote = false,
   remoteFileUpdate = false,
+  remoteAccountNotice,
   remoteConfiguration,
   ghost,
   onSettingsRevealed,
@@ -528,6 +530,9 @@ export function GhostPluginDetailView({
               {reconnectSuggested ? <OauthReconnectSuggestedBadge suggestion={reconnectSuggested} /> : null}
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
+          ) : null}
+          {remote && enabled && remoteAccountNotice ? (
+            <div className="mt-3"><OauthWarningBadge>{remoteAccountNotice}</OauthWarningBadge></div>
           ) : null}
           </>}
           sections={<>

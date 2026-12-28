@@ -168,6 +168,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             model: sessions.model,
             providerId: sessions.providerId,
             effort: sessions.effort,
+            fastMode: sessions.fastMode,
           })
           .from(sessions)
           .where(and(eq(sessions.id, sessionId), eq(sessions.status, 'active'), eq(sessions.agentKind, 'acp')))
@@ -180,7 +181,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               model: pluginRow.model,
               providerId: pluginRow.providerId?.trim() || null,
               effort: pluginRow.effort,
-              fastMode: false,
+              fastMode: pluginRow.fastMode ?? false,
             },
             control: getSessionRuntimeControlSnapshot(sessionId),
           };

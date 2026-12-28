@@ -30,6 +30,7 @@ import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { Maker, PiAgent } from '@cindy/maker-core';
 import { scanPiCustomizations } from '@cindy/maker-core/customization-scanner';
 import type { AgentDeps, AgentKind, AuthAdapter, AuthAdapterOptions, AuthLoginOptions, AuthState, ClaudeCommandGateAdapter, EngineKind, MakerDeps, MakerMemoryManager } from '@cindy/maker-core';
+import { pluginEngineStartFastMode } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { installPluginEnginesCore } from '../../../desktop/src/main/maker-host/acpHostCore.js';
 import { getPluginHarnessRegistry } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { createPluginHarnessModelProxyOpener } from '../../../desktop/src/main/maker-host/pluginHarnessModelProxy.js';
@@ -92,6 +93,7 @@ import type { createHostCompanionStart } from './companion-start.js';
 import { createHostStartOptions } from './start-options.js';
 import type { createHostSessionReader } from './companion-assembly.js';
 import { consumeHostReviewerStart } from './create-runtime-session.js';
+import { readNativeRewindPoint } from './m10/nativeRewindPoint.js';
 import { assertHostTaskExecutionSupported, assertNoProviderGroupBinding, isDeviceAgentTask } from './send-preflight.js';
 import { createBashConcurrencyHooks, mergeClaudeHooks } from '../../../desktop/src/main/maker-host/claude-hooks/bash-concurrency-hook.js';
 import { createReadImageHook } from '../../../desktop/src/main/maker-host/claude-hooks/read-image-hook.js';
@@ -604,6 +606,11 @@ export function createHostMakerLifecycleHooks(
           warn: (message, fields) => LOGGER.warn(message, fields),
         });
       }
+      if (opts.agentKind === 'claude-code' && opts.resumeSessionId && !opts.remoteHostId && !opts.agentDeviceId) {
+        const uuid = readNativeRewindPoint(id, opts.resumeSessionId);
+        if (uuid) opts.vendorOptions = { ...opts.vendorOptions,
+          _cindyNativeRewindPoint: { sdkSessionId: opts.resumeSessionId, uuid } };
+      }
     },
     onBeforeStart: startOptions.onBeforeStart,
     onStartFailed: startOptions.onStartFailed,
@@ -1029,6 +1036,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexPath: codexBinaryPath,
     mcpProviders,
     prepareMcpBridge: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
+    ...(options.makerMemory ? { makerMemory: () => options.makerMemory } : {}),
+    ...(options.sharedModels.canInheritProjectMemory ? { canInheritProjectMemory: options.sharedModels.canInheritProjectMemory } : {}),
+    ...(options.sharedModels.credentialConsentSkipped ? { skipCredentialConsent: options.sharedModels.credentialConsentSkipped } : {}),
     managedSkills: options.getManagedSkills,
     disabledSkillPaths: readRuntimeDisabledSkillPaths,
     ghostRoster: options.getGhostRosterPrompt,
@@ -1096,6 +1106,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     getGhostRosterPrompt: options.getGhostRosterPrompt,
     observeEngineTurn: options.observeEngineTurn,
     listSessionSkills: listPluginEngineSkills,
+    resolveStartFastMode: pluginEngineStartFastMode,
     preparePiExtraSpawnConfig: options.mcpRuntime.piDeps.preparePiExtraSpawnConfig,
     reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
     getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
