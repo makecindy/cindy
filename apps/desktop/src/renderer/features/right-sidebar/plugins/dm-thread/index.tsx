@@ -5,6 +5,7 @@ import {
   type DmThreadTabState,
 } from '@/features/bots/botGroupSidebarSession';
 import { namedTopicTitle, useDmTopicTitle } from '@/features/bots/dmTopicTitle';
+import { supersedeDmThreadOpenFor } from '../../lib/dmThreadOpenIntent';
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin, TabPillRenderProps } from '../../types';
 
@@ -33,6 +34,7 @@ const dmThreadPlugin: TabKindPlugin<DmThreadTabState> = {
   defaultState: () => ({ botId: '', rootSessionId: '', rootClientId: '' }),
   hydrateState: hydrateDmThreadTabState,
   serializeState: hydrateDmThreadTabState,
+  onBeforeClose: (state) => supersedeDmThreadOpenFor(state.threadSessionId),
 };
 
 registerTabKind(dmThreadPlugin as unknown as TabKindPlugin, import.meta.hot);

@@ -4212,6 +4212,162 @@ describe('usage through the production event pipeline', () => {
     await h.dispose();
   });
 
+  it('preserves the turn-start model for Codex terminal error usage when the session model switches on error', async () => {
+    const h = harness(undefined, 'codex');
+    pricing(false);
+    let currentModel = 'model-a';
+    h.deps.readSessionModelForUsage.mockImplementation(async () => currentModel);
+    h.deps.settlePendingSessionRuntimeControlHolder.mockImplementation(() => {
+      currentModel = 'model-b';
+    });
+    h.emit(event('status', { isRunning: true }, { source: 'codex' }));
+    h.emit(event('error', {
+      message: 'stream failed',
+      isTerminal: true,
+      usage: {
+        segments: [{ id: 'codex:err-switch', inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0 }],
+      },
+    }, { source: 'codex' }));
+    await microtasks();
+    expect(h.deps.readSessionModelForUsage).toHaveBeenCalledTimes(1);
+    expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+      model: 'model-a#billing=api',
+      inputTokensDelta: 100,
+      outputTokensDelta: 20,
+      cacheReadTokensDelta: 10,
+    }));
+    await h.dispose();
+  });
+
+  it('preserves the turn-start model for Pi terminal error receipts when the session model switches on error', async () => {
+    const h = harness(undefined, 'pi');
+    pricing(false);
+    const writes = vi.fn(async () => ({ changed: true }));
+    effects.fn('getDbClient').mockReturnValue({ tx: writes, queryOne: async () => null });
+    effects.fn('consumeLastAssistantPersistId').mockReturnValue('assistant-pi-err');
+    let currentModel = 'model-a';
+    h.deps.readSessionModelForUsage.mockImplementation(async () => currentModel);
+    h.deps.settlePendingSessionRuntimeControlHolder.mockImplementation(() => {
+      currentModel = 'model-b';
+    });
+    h.emit(event('status', { isRunning: true }, { source: 'pi' }));
+    h.emit(event('error', {
+      message: 'quota exceeded',
+      isTerminal: true,
+      usage: {
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadTokens: 10,
+        cacheCreationTokens: 0,
+        settlementId: 'pi-err-switch',
+        receipts: [{ id: 'pi:err-switch-1', inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreateTokens: 0, recordedAt: Date.now() }],
+      },
+    }, { source: 'pi' }));
+    await flushSessionPiTurnUsage();
+    expect(h.deps.readSessionModelForUsage).toHaveBeenCalledTimes(1);
+    expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+      clientId: 'assistant-pi-err',
+      turnUsageDetails: expect.objectContaining({ model: 'model-a' }),
+    }));
+    await h.dispose();
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('preserves the turn-start model across paired %s error and done and refreshes on the next turn after an unpaired error', async (source) => {
+    const h = harness(undefined, source);
+    pricing(false);
+    let currentModel = 'model-a';
+    h.deps.readSessionModelForUsage.mockImplementation(async () => currentModel);
+    h.emit(event('status', { isRunning: true }, { source }));
+    currentModel = 'model-b';
+    effects.fn('consumeLastAssistantPersistId')
+      .mockReturnValueOnce('assistant-paired')
+      .mockReturnValueOnce(undefined);
+    h.emit(event('error', { message: 'provider failed', isTerminal: true }, { source }));
+    expect(h.deps.turnModelPromiseBySession.has('task')).toBe(true);
+    h.emit(event(
+      'done',
+      source === 'claude-code'
+        ? { total_cost_usd: 0, duration_ms: 20 }
+        : source === 'codex'
+          ? { usage: usage('codex') }
+          : { usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreationTokens: 0 } },
+      { source },
+    ));
+    await microtasks();
+    expect(h.deps.readSessionModelForUsage).toHaveBeenCalledTimes(1);
+    expect(h.deps.turnModelPromiseBySession.has('task')).toBe(false);
+    if (source === 'claude-code') {
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenCalledWith(expect.objectContaining({
+        clientId: 'assistant-paired',
+        turnUsageDetails: expect.objectContaining({ model: 'model-a' }),
+      }));
+    } else if (source === 'codex') {
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'model-a#billing=api',
+      }));
+    } else {
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'model-a',
+      }));
+    }
+
+    h.emit(event('status', { isRunning: true }, { source }));
+    expect(await h.deps.turnModelPromiseBySession.get('task')).toBe('model-b');
+    currentModel = 'model-c';
+    h.emit(event('error', { message: 'unpaired failure', isTerminal: true }, { source }));
+    h.emit(event('status', { isRunning: true }, { source, turnAttemptToken: 2 }));
+    expect(await h.deps.turnModelPromiseBySession.get('task')).toBe('model-c');
+    await h.dispose();
+  });
+
+  it('cancels pending Claude continuation wall-clock state on terminal error so a later turn starts a fresh clock and usage target', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const h = harness(undefined, 'claude-code');
+    pricing(false);
+    try {
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('assistant-turn-1');
+      h.emit(event('done', { result: 'partial' }, { source: 'claude-code', turnContinuationId: 0 }));
+      h.deps.productTurnWallClockTracker.preserveForContinuation('task');
+
+      vi.setSystemTime(5_000);
+      h.emit(event('error', { message: 'stream crashed', isTerminal: true }, { source: 'claude-code' }));
+
+      vi.setSystemTime(600_000);
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      vi.setSystemTime(602_000);
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('assistant-turn-2');
+      h.emit(event('done', { total_cost_usd: 0, duration_ms: 20 }, { source: 'claude-code' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects.fn('recordTurnUsageOnMessage')).toHaveBeenLastCalledWith({
+        sessionId: 'task',
+        clientId: 'assistant-turn-2',
+        turnUsageDetails: expect.objectContaining({ turnDurationMs: 2_000 }),
+      });
+
+      effects.fn('recordTurnUsageOnMessage').mockClear();
+      vi.setSystemTime(700_000);
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('assistant-stale');
+      h.emit(event('done', { result: 'partial-2' }, { source: 'claude-code', turnContinuationId: 1 }));
+      h.deps.productTurnWallClockTracker.preserveForContinuation('task');
+      vi.setSystemTime(705_000);
+      h.emit(event('error', { message: 'stream crashed again', isTerminal: true }, { source: 'claude-code' }));
+
+      vi.setSystemTime(800_000);
+      h.emit(event('status', { isRunning: true }, { source: 'claude-code' }));
+      vi.setSystemTime(803_000);
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce(undefined);
+      h.emit(event('done', { total_cost_usd: 0, duration_ms: 20 }, { source: 'claude-code' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await h.dispose();
+    }
+  });
+
   it.each([['openai-account', 'codex', 'chatgpt/gpt-5.6-luna'], ['claude-account', 'claude', 'claude-sonnet-4-6'], ['xai-account', 'xai', 'xai/grok-4.6']])('uses the %s Pi subscription price override', async (providerId, native, model) => {
     const h = harness();
     pricing(true);
@@ -5702,18 +5858,40 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
-  it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
+  it.each([
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_tokens' }, 'max_tokens'],
+    [{ type: 'acp/prompt_end', status: 'completed', stopReason: 'max_turn_requests' }, 'max_turn_requests'],
+    [{ type: 'acp/prompt_end', status: 'cancelled', stopReason: 'cancelled' }, 'Turn ended with status: cancelled'],
+    [{ raw: { status: 'interrupted' } }, 'Turn ended with status: interrupted'],
+    [{ cancelled: true }, 'Turn ended with status: cancelled'],
+    [{ status: 'failed' }, 'Turn ended with status: failed'],
+  ] as const)('keeps the group-lane failure status for %j separate from partial output', async (data, summary) => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
     (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
     h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
-    h.emit(event('done', {
-      type: 'acp/prompt_end', status: 'completed', stopReason, result: 'partial',
-    }));
+    h.emit(event('done', { ...data, result: 'partial' }));
     await microtasks();
-    expect(settleLaneTurn).toHaveBeenCalledWith(expect.objectContaining({
+    expect(settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       activeInputClientId: 'bot-group:g1:turn:bot-a', outcome: 'error', resultText: 'partial',
-      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary: stopReason }),
+      failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ stage: 'runtime', summary }),
+    }));
+    await h.dispose();
+  });
+
+  it('keeps the failure status while group recovery is pending', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async () => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue('bot-group:g1:turn:bot-a');
+    h.deps.agentInputCoordinatorHolder.isAutoResumePending.mockReturnValue(true);
+    h.emit(event('error', { isTerminal: true, status: 'interrupted' }));
+    await microtasks();
+    expect(settleLaneTurn).not.toHaveBeenCalled();
+    expect(h.deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal).toHaveBeenCalledWith('task', expect.objectContaining({
+      outcome: 'error', resultText: '', failureCode: 'RUNTIME_ERROR',
+      failureDiagnostic: expect.objectContaining({ summary: 'Turn ended with status: interrupted' }),
     }));
     await h.dispose();
   });
@@ -6959,6 +7137,150 @@ describe('auto-resume turn-ended marker hold', () => {
       h.emit(event('error', { message: 'hard failure', reason: 'sdk_crash' }));
       expect(effects.fn('turn-drain')).toHaveBeenCalledTimes(1);
       expect(effects.fn('hold-turn-end')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('captures active turn delivered inputs before prepareSessionEvent clears activeTurn on done, error, and stale late terminal events', async () => {
+    const h = harness(undefined, 'claude-code');
+    const sid = h.session.id;
+    let running = false;
+    let generation = 1;
+    let sentTurns = 0;
+    const runtimeIdentity = { id: sid, instanceId: h.session.instanceId };
+    const coordinator = new AgentInputCoordinator({
+      emitProjection: () => {},
+      getSdkSessionId: async () => `sdk-${sid}`,
+      getAgentKind: () => 'claude-code',
+      closeSessionForRebuild: async () => {},
+      isTurnRunning: () => running,
+      hasPendingInteraction: () => false,
+      getTurnGeneration: () => generation,
+      getTurnSessionIdentity: () => runtimeIdentity,
+      supportsSameTurnSteer: () => true,
+      isOrcaPeerCollabEnabled: () => true,
+      sendToAgent: async (_sessionId, _message, _createOpts, sendOpts) => {
+        sendOpts.onVendorTurnReserved?.(generation);
+        await sendOpts.persistUserMessage?.onPersisted?.();
+        running = true;
+        sentTurns += 1;
+        return { kind: 'session-dispatch', source: 'pipeline-test', dispatched: true };
+      },
+      steerToAgent: async () => {},
+      abortSession: async () => { running = false; },
+      createUserMessage: async (_sessionId, row) => ({ id: `msg-${row.clientId}` }) as never,
+      touchUserSend: async () => {},
+    });
+    const capturedCalls: Array<{
+      delivered: ReturnType<AgentInputCoordinator['getActiveTurnDeliveredInputs']> | undefined;
+      vendorTurnGeneration?: number;
+    }> = [];
+    Object.assign(h.dependencies, {
+      agentInputCoordinatorHolder: coordinator,
+      orcaTeamServiceForEvents: {
+        ...h.dependencies.orcaTeamServiceForEvents,
+        captureWorkerTerminalTurn: (_sessionId: string, opts?: {
+          deliveredTurn?: ReturnType<AgentInputCoordinator['getActiveTurnDeliveredInputs']>;
+          vendorTurnGeneration?: number;
+        }) => {
+          capturedCalls.push({
+            delivered: opts?.deliveredTurn,
+            vendorTurnGeneration: opts?.vendorTurnGeneration,
+          });
+          return {
+            sessionId: _sessionId,
+            manualInterrupt: null,
+            autoBridgeIdentity: null,
+            deliveredTurn: opts?.deliveredTurn ?? null,
+          };
+        },
+      },
+    });
+
+    const waitUntil = async (check: () => boolean) => {
+      for (let i = 0; i < 64 && !check(); i += 1) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (!check()) throw new Error('timed out waiting for coordinator turn');
+    };
+
+    try {
+      coordinator.enqueue(sid, {
+        clientId: 'peer-q1',
+        text: '[From Orca Peer PeerA (message_id: peer-q1)]\nquestion 1',
+        persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'question 1' }),
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp',
+        chatMessage: { clientId: 'peer-q1', role: 'user', content: 'question 1' },
+        createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+        origin: { kind: 'orca', senderLabel: 'PeerA', senderSessionId: 'peer-a', displayText: 'question 1' },
+        orcaPeerDelivery: { peerRole: 'peer', messageKind: 'request', expectsReply: true },
+      });
+      await waitUntil(() => sentTurns === 1);
+      await coordinator.steerControlInputWithOutcome(
+        sid,
+        {
+          item: {
+            clientId: 'user-steer-1',
+            text: 'user steer',
+            persistedContent: 'user steer',
+            model: 'claude-sonnet-4-6',
+            effort: 'medium',
+            permissionMode: 'default',
+            workingDir: '/tmp',
+            chatMessage: { clientId: 'user-steer-1', role: 'user', content: 'user steer' },
+            createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+          },
+        },
+        { session: runtimeIdentity, turnGeneration: 1 },
+      );
+
+      running = false;
+      h.emit({
+        ...event('done', { result: 'ok' }),
+        sessionTurnGeneration: 1,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(coordinator.getActiveTurnDeliveredInputs(sid)).toBeNull();
+      expect(capturedCalls[0]?.delivered?.inputs.map((i) => i.clientId)).toEqual(['peer-q1', 'user-steer-1']);
+      expect(capturedCalls[0]?.delivered?.provenanceComplete).toBe(true);
+
+      generation = 2;
+      coordinator.enqueue(sid, {
+        clientId: 'peer-q2',
+        text: '[From Orca Peer PeerA (message_id: peer-q2)]\nquestion 2',
+        persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'question 2' }),
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
+        permissionMode: 'default',
+        workingDir: '/tmp',
+        chatMessage: { clientId: 'peer-q2', role: 'user', content: 'question 2' },
+        createOpts: { agentKind: 'claude-code', model: 'claude-sonnet-4-6', workingDir: '/tmp', permissionMode: 'default', orcaRole: 'worker' },
+        origin: { kind: 'orca', senderLabel: 'PeerA', senderSessionId: 'peer-a', displayText: 'question 2' },
+        orcaPeerDelivery: { peerRole: 'peer', messageKind: 'request', expectsReply: true },
+      });
+      await waitUntil(() => sentTurns === 2);
+
+      h.emit({
+        ...event('done', { result: 'stale-turn-1' }),
+        sessionTurnGeneration: 1,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(capturedCalls[1]?.delivered).toBeNull();
+      expect(
+        coordinator.getActiveTurnDeliveredInputs(sid, { vendorTurnGeneration: 2 })?.inputs.map((i) => i.clientId),
+      ).toEqual(['peer-q2']);
+
+      running = false;
+      h.emit({
+        ...event('error', { message: 'fatal runtime crash', reason: 'sdk_crash' }),
+        sessionTurnGeneration: 2,
+        sessionInstanceId: h.session.instanceId,
+      });
+      expect(capturedCalls[2]?.delivered?.inputs.map((i) => i.clientId)).toEqual(['peer-q2']);
     } finally {
       await h.dispose();
     }
