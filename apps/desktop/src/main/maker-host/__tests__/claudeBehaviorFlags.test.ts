@@ -207,4 +207,70 @@ describe('claudeBehaviorFlagsForSpawn', () => {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it('keeps ENOENT silent and logs throttled controlled diagnostics for read/parse failures without leaking content', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-artifact-diag-'));
+    const warn = vi.fn();
+    const info = vi.fn();
+    let clock = 1_000;
+    const deps = { logger: { warn, info }, now: () => clock };
+    const readFileSpy = vi.spyOn(fs.promises, 'readFile');
+    try {
+      await expect(readUserArtifactOverride(undefined, home, deps)).resolves.toBeUndefined();
+      expect(warn).not.toHaveBeenCalled();
+
+      const settingsFile = path.join(home, '.claude', 'settings.json');
+      fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+      fs.writeFileSync(settingsFile, '{"env":{"ANTHROPIC_API_KEY":"sk-secret-token-xyz",');
+      await expect(readUserArtifactOverride(undefined, home, deps)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenLastCalledWith('readUserArtifactOverride fallback', {
+        operation: 'readUserArtifactOverride',
+        stage: 'parse',
+        code: 'PARSE_FAILED',
+        profile: 'default',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('sk-secret-token-xyz');
+
+      clock += 10_000;
+      await expect(readUserArtifactOverride(undefined, home, deps)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      clock += 60_000;
+      await expect(readUserArtifactOverride(undefined, home, deps)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(2);
+
+      fs.writeFileSync(settingsFile, JSON.stringify({ env: { CLAUDE_CODE_ARTIFACT: '1' } }));
+      await expect(readUserArtifactOverride(undefined, home, deps)).resolves.toBe('1');
+      expect(info).toHaveBeenCalledTimes(1);
+      expect(info).toHaveBeenLastCalledWith('readUserArtifactOverride recovered', {
+        operation: 'readUserArtifactOverride',
+        profile: 'default',
+      });
+
+      const customProfile = path.join(home, 'restricted-profile');
+      readFileSpy.mockRejectedValueOnce(
+        Object.assign(new Error('EACCES: permission denied, open /private/secret/settings.json'), { code: 'EACCES' }),
+      );
+      await expect(readUserArtifactOverride(customProfile, home, deps)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(3);
+      expect(warn).toHaveBeenLastCalledWith('readUserArtifactOverride fallback', {
+        operation: 'readUserArtifactOverride',
+        stage: 'read',
+        code: 'EACCES',
+        profile: 'custom',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('/private/secret/settings.json');
+
+      await expect(readUserArtifactOverride(customProfile, home, deps)).resolves.toBeUndefined();
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenLastCalledWith('readUserArtifactOverride recovered', {
+        operation: 'readUserArtifactOverride',
+        profile: 'custom',
+      });
+    } finally {
+      readFileSpy.mockRestore();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
