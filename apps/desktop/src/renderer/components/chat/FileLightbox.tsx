@@ -31,6 +31,7 @@ import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import { initialDownloadProgress } from '../../../shared/downloadProgress';
 import { rewriteToRemoteMediaOrigin } from '../../../shared/remoteMediaUrl';
 import { videoCoverUrl } from '../../../shared/videoCoverUrl';
+import { isRemoteFileOpenBlocked } from '../../../shared/remoteFileOpenSafety';
 import {
   isChatFileRevealCandidate,
   isSafetyDowngradedAttachment,
@@ -120,6 +121,7 @@ export function FileLightbox({
   const coverUrl = deviceUrl && hasVideoCover(toLocalFileUrl(filePath)) ? videoCoverUrl(deviceUrl) : undefined;
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
+  const canOpen = !downloadOnly && !(remote && [filePath, local ?? ''].some(isRemoteFileOpenBlocked));
   const revealPath = local === filePath && isChatFileRevealCandidate(ctx.origin, { name, path: filePath })
     ? filePath : null;
   const rereadLocal = useRef<(() => void) | null>(null);
@@ -321,7 +323,7 @@ export function FileLightbox({
                   <p className="text-12 text-[var(--text-tertiary)]">{formatBytes(content.stat.size)}</p>
                 </div>
               </div>
-              {local && !downloadOnly && (
+              {local && canOpen && (
                 <OpenInSystemActions key={filePath} absPath={local} fileName={filePath} primaryOnly onOpened={close} />
               )}
             </div>
@@ -376,7 +378,7 @@ export function FileLightbox({
             <>
               {!unrenderable && (
                 <DropdownMenuItem
-                  disabled={!local || downloadOnly}
+                  disabled={!local || !canOpen}
                   onClick={() => {
                     if (!local) return;
                     if (isCindyPackage) {
@@ -390,7 +392,7 @@ export function FileLightbox({
                   {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'attachmentPreview.open')}
                 </DropdownMenuItem>
               )}
-              {unrenderable && local && !downloadOnly && !isCindyPackage && canOpenSystemPreview() && (
+              {unrenderable && local && canOpen && !isCindyPackage && canOpenSystemPreview() && (
                 <DropdownMenuItem onClick={() => void openSystemPreview(local, t('ccAgent.common.openFailed'))}>
                   {t('ccAgent.workdirBrowse.systemPreview')}
                 </DropdownMenuItem>

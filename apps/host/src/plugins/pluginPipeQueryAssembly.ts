@@ -220,11 +220,11 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         : [];
       check();
       const running = canonicalSessionId !== null && deps.getSession(canonicalSessionId)?.isTurnRunning() === true;
-      const latest = await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running);
+      const latest = await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running, false, check);
       check();
       const reply = latest.role === 'assistant'
         ? latest
-        : await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running, true);
+        : await readBotDirectoryChatPreview(db, canonicalSessionId, sessionRow?.clearedAt ?? null, running, true, check);
       check();
       const needsAttention = profile.attentionAt !== null
         && BOT_FAILURE_REASONS.includes(profile.attentionReason as BotFailureReason)

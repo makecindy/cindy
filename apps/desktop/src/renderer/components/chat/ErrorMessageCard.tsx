@@ -42,7 +42,7 @@ import { isOverloadErrorMessage } from '@/utils/overloadError';
 import { providerLimitFromMessage, providerRateLimitText } from '@/utils/quotaError';
 import { isStreamInterruptedErrorMessage } from '@/utils/streamInterruptError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
-import { chatRemoteErrorGuidanceKey } from '../../lib/autoReviewUnavailableGuidance';
+import { chatRemoteErrorGuidanceKey, hasAutoReviewRecoveryActions } from '../../lib/autoReviewUnavailableGuidance';
 import { decodeRemoteErrorMessage, remoteErrorI18nKey } from '../../lib/makerChatStore';
 import { errorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal, requiresDifferentModel } from './errorReasonI18n';
 import { getToolLoopFailureDetails, getToolLoopI18nKey } from './toolLoopI18n';
@@ -340,7 +340,7 @@ export function ErrorMessageCard({
           {savedInterruptedReply ? <Play size={12} /> : <RotateCcw size={12} />}
           {t(savedInterruptedReply ? 'chat.interruptedBanner.continueAction' : 'chat.errorBanner.retry')}
         </Button>
-      ) : canConfigureAutoReview && parsedRemoteKey === 'chat.remoteError.AUTO_REVIEW_NO_AVAILABLE_MODEL'
+      ) : canConfigureAutoReview && kind === 'reply-error' && hasAutoReviewRecoveryActions(remoteKey)
         ? <AutoReviewRecoveryActions /> : undefined}
       onDiagnose={showRawToggle && onDiagnose ? () => onDiagnose({ message: text, details: message, reason }) : undefined}
       data-testid="error-message-card"
