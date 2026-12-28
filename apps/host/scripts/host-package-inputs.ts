@@ -6,10 +6,12 @@ export const HOST_PACKAGE_ENDPOINTS = ['config/endpoint.json', 'config/endpoint.
 export const HOST_PACKAGE_NODE_WORKERS = [
   ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
   ['apps/desktop/src/main/session-import/importDirectoryProcess.ts', 'session-import-probe.cjs'],
+  ['apps/desktop/src/main/cindy-media/svgPreviewProcess.ts', 'svg-preview.cjs'],
   ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],
   ['apps/host/src/agent/wave4/databaseSlimmingWorkerEntry.ts', 'db-slimming-worker.mjs'],
   ['apps/desktop/src/main/cindy-brain/ghostSnapshotWorkerProcess.ts', 'snapshot-worker.cjs'],
   ['apps/desktop/src/main/im/wechat/silkWorker.ts', 'silk-worker.mjs'],
+  ['apps/desktop/src/main/bot-import/openclawCronWorker.ts', 'openclaw-cron-worker.mjs'],
   ['apps/host/src/agent/pi-subagent-runner-process.cts', 'pi-subagent-runner.cjs'],
 ] as const;
 

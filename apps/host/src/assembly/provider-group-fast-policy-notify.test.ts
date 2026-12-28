@@ -282,7 +282,7 @@ function createJointFixture(t: TestContext, options?: {
   };
 }
 
-test('M4 fast policy notifier stays dormant: no production module imports it and cutover channels stay unregistered', () => {
+test('M4 fast policy notifier stays dormant: only the dormant session hooks import it and cutover channels stay unregistered', () => {
   const hostSrc = path.join(import.meta.dirname, '..');
   const importers = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
@@ -293,7 +293,7 @@ test('M4 fast policy notifier stays dormant: no production module imports it and
       const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
       return /fastPolicyNotifyCore|createFastPolicyChangeNotifier|provider-group-fast-policy-notify|createHostProviderGroupFastPolicyNotify/.test(text);
     });
-  assert.deepEqual(importers, []);
+  assert.deepEqual(importers, [path.join('assembly', 'provider-share-session-hooks.ts')]);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-group:command'), false);
   assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === 'provider-share:command'), false);
   assert.throws(

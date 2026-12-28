@@ -235,6 +235,12 @@ export default {
       data: { ...base, sidebar: false, readReceipts: true, readReceiptsMask: true,
         members: [['a', 'Aster'], ['g', 'Ada'], ['h', 'Kai'], ['c', 'Leo'], ['d', 'Mira'], ['e', 'Orin'], ['f', 'Quill']].map(([id, name]) => ({ botId: id, actorId: id, name })) },
     },
+    'read-receipts-mask-corner-row': {
+      about: 'Masked self message at a narrow pane width lands in corner-row: the hover toolbar anchors to the bubble, stays single-row and clear of the read receipt',
+      viewport: { width: 360, height: 760 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsMask: true, paneWidth: 302,
+        members: [['a', 'Aster'], ['g', 'Ada'], ['h', 'Kai'], ['c', 'Leo'], ['d', 'Mira'], ['e', 'Orin'], ['f', 'Quill']].map(([id, name]) => ({ botId: id, actorId: id, name })) },
+    },
     'read-receipts-teammates': {
       about: 'Bot group 消息已读 in a group of only teammates: a teammate reads a message when its computer takes the execution up, so the check turns double and the list names the teammates (no times)',
       viewport: { width: 900, height: 520 },
@@ -246,6 +252,24 @@ export default {
       viewport: { width: 700, height: 1200 },
       data: { ...base, sidebar: false, readReceipts: true, readReceiptsFill: true,
         members: [{ botId: 'g', actorId: 'g', name: 'Ada' }] },
+    },
+    'read-receipts-attachments': {
+      about: 'Bot group 消息已读 on image and file attachments: the check shares the last attachment row instead of reserving an extra blank line below',
+      viewport: { width: 900, height: 860 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: true,
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-files': {
+      about: 'Bot group 消息已读 on single/multi/pending file chips and image+file mixed attachments',
+      viewport: { width: 820, height: 960 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'files',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
+    },
+    'read-receipts-attachments-images': {
+      about: 'Bot group 消息已读 on wide text+image, portrait, long image, stacked images, unavailable image placeholder, and edited image messages',
+      viewport: { width: 820, height: 1080 },
+      data: { ...base, sidebar: false, readReceipts: true, readReceiptsAttachments: 'images',
+        members: [{ botId: 'g', actorId: 'g', name: 'Ada' }, { botId: 'h', actorId: 'h', name: 'Kai' }] },
     },
     'read-receipts-thread': {
       about: 'Bot group 消息已读 in the Thread panel: my replies end in a check inside the bubble, level with the last line',
@@ -313,8 +337,17 @@ export default {
       await newTopicButton.click();
       const titleInput = page.getByTestId('bot-group-topic-title-input');
       await titleInput.waitFor();
-      await titleInput.fill('新话题：弱网重试策略讨论');
       const bodyInput = page.getByRole('textbox').last();
+      await page.waitForFunction(el => el === document.activeElement, await bodyInput.elementHandle());
+      await titleInput.click();
+      const rockets = '🚀'.repeat(40);
+      await titleInput.fill(rockets);
+      await page.keyboard.insertText('新');
+      assert.equal(await titleInput.inputValue(), rockets + '新');
+      await page.keyboard.insertText('文'.repeat(40));
+      assert.equal(await titleInput.inputValue(), rockets + '新' + '文'.repeat(39));
+      await ui.capture('topic-title-limit');
+      await titleInput.fill('新话题：弱网重试策略讨论');
       await bodyInput.fill('建议把话题重发超时调整为指数退避。');
       await page.getByTestId('bot-group-topic-composer-close').click();
       await newTopicButton.click();
@@ -325,7 +358,7 @@ export default {
       await page.getByTestId('bot-group-timeline').getByText('新话题：弱网重试策略讨论').waitFor();
       await newTopicButton.waitFor();
       await page.getByTestId('bot-group-topic-reply-bar').first().click();
-      await page.getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
+      await page.getByRole('complementary').getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
       assert.equal(await page.getByRole('checkbox', { name: await ui.t('bots.groupChat.server.thread.alsoSend') }).count(), 0, 'alsoSend is hidden in topic mode');
       assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.postToMain') }).count(), 0, 'postToMain is hidden in topic mode');
       await ui.capture('topic-mode-thread');
@@ -1010,9 +1043,22 @@ export default {
           const range = document.createRange(); range.selectNodeContents(last);
           covers = [...range.getClientRects()].some(r => r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1);
         }
+        const mediaNodes = [...bubble.querySelectorAll('[data-testid=bot-group-message-attachments] img, [data-testid=bot-group-message-attachments] [role=status], [data-testid=bot-group-message-attachments] button')];
+        if (mediaNodes.some(node => {
+          const r = node.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+        })) covers = true;
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, height: Math.round(b.height) }];
       }));
       assert.ok(geometry.length >= 9 && geometry.every(item => item.button && item.size >= 24 && item.inside && !item.covers), `checks sit in the bubble corner: ${JSON.stringify(geometry)}`);
+      const fileRow = await page.evaluate(() => {
+        const bubble = document.querySelector('[data-bot-group-message-id="rr-file"] [data-testid=bot-group-self-bubble]');
+        const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+        const style = getComputedStyle(bubble);
+        const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+        return Math.round(bubble.getBoundingClientRect().bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+      });
+      assert.ok(fileRow <= 1, `file-only bubble stays single-row without an extra blank line: ${fileRow}`);
       const oneLine = await page.evaluate(() => {
         const bubble = document.querySelector('[data-bot-group-message-id="rr-short-read"] [data-testid=bot-group-self-bubble]');
         const text = bubble.querySelector('p');
@@ -1070,10 +1116,143 @@ export default {
       assert.ok(shared.length === 11 && shared.every(([tag, excluded]) => tag === 'SPAN' && excluded), `checks are not clickable while sharing: ${JSON.stringify(shared)}`);
       return;
     }
+    if (ui.case === 'read-receipts-mask-corner-row') {
+      const row = page.locator('[data-bot-group-message-id="mk-corner-row"]');
+      await row.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      await row.hover({ position: { x: 5, y: 5 } });
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-bot-group-message-id="mk-corner-row"] [data-bot-group-message-actions]');
+        return el && Number(getComputedStyle(el).opacity) > 0.9;
+      });
+      const geo = await row.evaluate(r => {
+        const layoutEl = r.querySelector('.chat-bubble-layout');
+        const layout = layoutEl.getBoundingClientRect();
+        const bubble = r.querySelector('[data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+        const barEl = r.querySelector('[data-bot-group-message-actions]');
+        const bar = barEl.getBoundingClientRect();
+        const mark = r.querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+        const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+        return {
+          mode: layoutEl.dataset.narrowToolbar ?? 'none',
+          layoutWidth: Math.round(layout.width),
+          barWidth: Math.round(bar.width),
+          barHeight: Math.round(bar.height),
+          insideLayoutX: bar.left >= layout.left - 1 && bar.right <= layout.right + 1,
+          insideRowY: bar.top >= bubble.top - 1 && bar.bottom <= bubble.bottom + 1,
+          onTop: Boolean(hit && barEl.contains(hit)),
+          barRightRelBubble: Math.round(bar.right - bubble.right),
+          overlapReceipt: !(bar.right <= mark.left || bar.left >= mark.right || bar.bottom <= mark.top || bar.top >= mark.bottom),
+        };
+      });
+      assert.equal(geo.mode, 'corner-row', `masked message at narrow width uses corner-row placement: ${JSON.stringify(geo)}`);
+      assert.ok(geo.barHeight <= 36, `corner-row toolbar stays single-row: ${JSON.stringify(geo)}`);
+      assert.ok(geo.insideLayoutX && geo.insideRowY, `corner-row toolbar stays inside the row: ${JSON.stringify(geo)}`);
+      assert.ok(geo.onTop, `corner-row toolbar paints on top: ${JSON.stringify(geo)}`);
+      assert.ok(geo.barRightRelBubble <= -34, `corner-row toolbar anchors to the bubble and leaves room for the read receipt: ${JSON.stringify(geo)}`);
+      assert.equal(geo.overlapReceipt, false, `corner-row toolbar avoids the read receipt: ${JSON.stringify(geo)}`);
+      await ui.capture('hover-corner-row');
+      for (const { id, actions } of [
+        { id: 'mk-corner-row', actions: ['Translate this message', 'Save message to notebook'] },
+        { id: 'mk-long', actions: ['Translate'] },
+      ]) {
+        const message = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await page.mouse.move(0, 0);
+        const toolbar = message.locator('[data-bot-group-message-actions]');
+        await toolbar.evaluate((bar, titles) => {
+          for (const title of titles) {
+            const button = document.createElement('button');
+            button.textContent = title;
+            button.style.whiteSpace = 'nowrap';
+            if (titles.length === 1) button.style.width = '100px';
+            bar.firstElementChild.append(button);
+          }
+        }, actions);
+        await message.hover({ position: { x: 5, y: 5 } });
+        assert.ok(await toolbar.evaluate(bar => {
+          const layout = bar.closest('.chat-bubble-layout').getBoundingClientRect();
+          const mark = bar.closest('.chat-bubble-layout').querySelector('[data-testid="read-receipt"]').getBoundingClientRect();
+          const rect = bar.getBoundingClientRect();
+          return rect.left >= layout.left - 1 && rect.right <= mark.left;
+        }), `Extra plugin actions must fit between the row edge and the receipt for ${id}`);
+        for (const button of await toolbar.locator('button:visible').all()) {
+          await button.click({ trial: true, timeout: 3000 });
+        }
+      }
+      return;
+    }
+    if (ui.case === 'read-receipts-attachments' || ui.case === 'read-receipts-attachments-files' || ui.case === 'read-receipts-attachments-images') {
+      const timeline = page.getByTestId('bot-group-timeline');
+      const ids = ui.case === 'read-receipts-attachments-files'
+        ? ['rra-file-only', 'rra-files-multi', 'rra-file-text', 'rra-file-pending', 'rra-img-then-file', 'rra-file-then-img']
+        : ui.case === 'read-receipts-attachments-images'
+          ? ['rra-image-text', 'rra-short-portrait', 'rra-long-image', 'rra-multi-image', 'rra-image-failed', 'rra-image-edited']
+          : ['rra-file-only', 'rra-file-text', 'rra-image-text', 'rra-image-only', 'rra-image-thread'];
+      const rows = [];
+      for (const id of ids) {
+        const slot = timeline.locator(`[data-render-item-key="${id}"]`);
+        await slot.scrollIntoViewIfNeeded();
+        const message = slot.locator(`[data-bot-group-message-id="${id}"]`);
+        await message.getByTestId('read-receipt').waitFor();
+        const imgs = message.locator('img');
+        const imgCount = await imgs.count();
+        for (let index = 0; index < imgCount; index += 1) await imgs.nth(index).waitFor({ state: 'visible' });
+        rows.push(await message.evaluate((row, targetId) => {
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const edited = Boolean(bubble.querySelector('[data-testid=bot-group-edited-mark]'));
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const style = getComputedStyle(body);
+          const bottomChrome = parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth);
+          const contentBottomGap = Math.round(b.bottom - attachments.getBoundingClientRect().bottom - bottomChrome);
+          const mediaNodes = [...attachments.querySelectorAll('img, button, [role=status]')];
+          const covers = mediaNodes.some(node => {
+            const r = node.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          const rowItems = [...attachments.querySelectorAll(':scope > div:last-child > :not([data-read-tail])')];
+          const lastItem = rowItems[rowItems.length - 1];
+          const lastRect = lastItem?.classList.contains('contents')
+            ? lastItem.querySelector('img, button, [role=status]')?.getBoundingClientRect()
+            : lastItem?.getBoundingClientRect();
+          const itemBottomGap = lastRect ? Math.round(attachments.getBoundingClientRect().bottom - lastRect.bottom) : 0;
+          return { id: targetId, edited, inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left, covers, contentBottomGap, itemBottomGap };
+        }, id));
+      }
+      assert.ok(rows.every(item => item.inside && !item.covers && (item.edited || (item.contentBottomGap <= 1 && item.itemBottomGap <= 2))),
+        `attachment read receipts sit inline without overlapping or adding a blank row: ${JSON.stringify(rows)}`);
+      await timeline.evaluate(el => { el.scrollTop = 0; });
+      await ui.capture('top');
+      await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await ui.capture('bottom');
+      if (ui.case === 'read-receipts-attachments') {
+        await page.setViewportSize({ width: 340, height: 860 });
+        await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+        const narrowCheck = await page.evaluate(() => ['rra-image-text', 'rra-image-only', 'rra-image-thread'].map(id => {
+          const row = document.querySelector(`[data-bot-group-message-id="${id}"]`);
+          const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
+          const body = bubble.querySelector('.bot-group-bubble-body') ?? bubble;
+          const attachments = bubble.querySelector('[data-testid=bot-group-message-attachments]');
+          const mark = row.querySelector('[data-testid=read-receipt]');
+          const m = mark.getBoundingClientRect(), b = body.getBoundingClientRect();
+          const covers = [...attachments.querySelectorAll('img')].some(img => {
+            const r = img.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.right > m.left + 1 && r.left < m.right - 1 && r.bottom > m.top + 1 && r.top < m.bottom - 1;
+          });
+          return { id, inside: m.right <= b.right && m.bottom <= b.bottom + 1, covers };
+        }));
+        assert.ok(narrowCheck.every(item => item.inside && !item.covers),
+          `narrow viewport wraps read tail below full-width image instead of overlapping: ${JSON.stringify(narrowCheck)}`);
+        await ui.capture('narrow-340');
+      }
+      return;
+    }
     if (ui.case === 'read-receipts-mask') {
       const marks = page.getByTestId('read-receipt');
-      assert.equal(await marks.count(), 4, 'mask messages are mine: every one has a check, like my own message');
-      assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-read'))), ['true', 'false', 'true', 'false']);
+      assert.equal(await marks.count(), 5, 'mask messages are mine: every one has a check, like my own message');
+      assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-read'))), ['true', 'false', 'true', 'false', 'true']);
       const geometry = await page.evaluate(() => [...document.querySelectorAll('[data-bot-group-message-id]')].flatMap(row => {
         const mark = row.querySelector('[data-testid=read-receipt]');
         const bubble = row.querySelector('[data-testid=bot-group-self-bubble]');
@@ -1083,8 +1262,8 @@ export default {
         return [{ id: row.getAttribute('data-bot-group-message-id'), button: mark.tagName === 'BUTTON', size: Math.round(m.width), inside: m.right <= b.right && m.bottom <= b.bottom + 1 && m.left >= b.left,
           mask: Boolean(a), apart: !a || a.left >= b.right - 1 || a.right <= b.left + 1 }];
       }));
-      assert.ok(geometry.length === 4 && geometry.every(item => item.button && item.size >= 24 && item.inside && item.apart), `checks sit in the bubble, apart from the mask avatar: ${JSON.stringify(geometry)}`);
-      assert.equal(geometry.filter(item => item.mask).length, 3, 'three of them carry the mask avatar, the last one is plain');
+      assert.ok(geometry.length === 5 && geometry.every(item => item.button && item.size >= 24 && item.inside && item.apart), `checks sit in the bubble, apart from the mask avatar: ${JSON.stringify(geometry)}`);
+      assert.equal(geometry.filter(item => item.mask).length, 4, 'four of them carry the mask avatar, one is plain');
       await ui.capture('checks');
       await page.locator('[data-bot-group-message-id="mk-long"]').getByTestId('read-receipt').click();
       const popover = page.getByRole('dialog');
@@ -1099,6 +1278,8 @@ export default {
       await page.getByRole('dialog').getByText(await ui.t('bots.groupChat.server.readersNone'), { exact: true }).waitFor();
       await ui.capture('no-readers');
       await page.keyboard.press('Escape');
+      await popover.waitFor({ state: 'detached' });
+      await page.mouse.move(0, 0);
       return;
     }
     if (ui.case === 'read-receipts-teammates') {
@@ -1410,14 +1591,24 @@ export default {
           const x = Math.round(previewBox.left + previewBox.width / 2);
           const y = Math.round(previewBox.top + previewBox.height / 2);
           const hitEl = document.elementFromPoint(x, y);
+          const topHitMisses = [];
+          for (let dy = 0; dy < previewBox.height; dy += 1) {
+            const sampleY = previewBox.top + dy + 0.5;
+            const el = document.elementFromPoint(x, sampleY);
+            if (!el || !preview.contains(el)) {
+              topHitMisses.push({ dy, tag: el ? el.tagName : null, className: el ? String(el.className) : null });
+            }
+          }
           return {
             inBubble: preview.getAttribute('data-thread-variant') === 'in-bubble',
             insideBubble: previewBox.left >= bubble.left && previewBox.right <= bubble.right && previewBox.bottom <= bubble.bottom,
             avatarAlignDiff: avatars && body ? Math.abs(avatars.left - body.left) : null,
             x,
             y,
+            topY: Math.round(previewBox.top + 2),
             hitInside: Boolean(hitEl && preview.contains(hitEl)),
             hitCursor: hitEl ? getComputedStyle(hitEl).cursor : null,
+            topHitMisses,
           };
         });
         assert.equal(selfHit.inBubble, true, 'self bubble attaches thread entry inside the bubble');
@@ -1425,10 +1616,11 @@ export default {
         assert.ok(selfHit.avatarAlignDiff !== null && selfHit.avatarAlignDiff <= 1.5, `self thread avatars align with body left edge (${selfHit.avatarAlignDiff}px)`);
         assert.equal(selfHit.hitInside, true, 'self coordinate hits the thread button');
         assert.equal(selfHit.hitCursor, 'pointer', 'self thread entry shows pointer cursor');
-        await page.mouse.move(selfHit.x, selfHit.y);
+        assert.deepEqual(selfHit.topHitMisses, [], `self thread entry receives pointer hits across its full height (misses: ${JSON.stringify(selfHit.topHitMisses)})`);
+        await page.mouse.move(selfHit.x, selfHit.topY);
         const selfHovered = await readState('q2', q2CountLabel);
-        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill');
-        await page.mouse.click(selfHit.x, selfHit.y);
+        assert.notEqual(selfHovered.bg, 'rgba(0, 0, 0, 0)', 'hovered self in-bubble entry shows subtle hover fill near top edge');
+        await page.mouse.click(selfHit.x, selfHit.topY);
         await page.locator('aside.thread-panel').waitFor();
         await page.keyboard.press('Escape');
         await page.locator('aside.thread-panel').waitFor({ state: 'hidden' });
@@ -1477,9 +1669,13 @@ export default {
           const bar = barEl.getBoundingClientRect();
           const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
           const react = r.querySelector('[data-message-reactions]')?.getBoundingClientRect() ?? null;
+          const receipt = r.querySelector('[data-testid="read-receipt"]')?.getBoundingClientRect() ?? null;
           const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
           const overlapReact = react
             ? !(bar.right <= react.left || bar.left >= react.right || bar.bottom <= react.top || bar.top >= react.bottom)
+            : false;
+          const overlapReceipt = receipt
+            ? !(bar.right <= receipt.left || bar.left >= receipt.right || bar.bottom <= receipt.top || bar.top >= receipt.bottom)
             : false;
           return {
             narrow: layout.width <= 480,
@@ -1494,6 +1690,7 @@ export default {
             barBottomRelBubble: Math.round(bar.bottom - b.bottom),
             barRightRelLayout: Math.round(bar.right - layout.right),
             overlapReact,
+            overlapReceipt,
           };
         }, id);
         assert.ok(geo.insideX, `${id} hover toolbar stays within timeline horizontally: ${JSON.stringify(geo)}`);
@@ -1539,11 +1736,25 @@ export default {
       if (gSelfReact.narrow) {
         assert.ok(gSelfReact.insideRowY, `nm6 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gSelfReact)}`);
         assert.equal(gSelfReact.overlapReact, false, `nm6 toolbar avoids corner reaction badge: ${JSON.stringify(gSelfReact)}`);
+        assert.equal(gSelfReact.overlapReceipt, false, `nm6 toolbar avoids the read receipt: ${JSON.stringify(gSelfReact)}`);
       }
 
       const gSelf = await inspectHover('nm7', 'hover-self');
       if (gSelf.narrow) {
         assert.ok(gSelf.insideRowY, `nm7 self toolbar stays inside its own bubble vertically: ${JSON.stringify(gSelf)}`);
+        assert.equal(gSelf.overlapReceipt, false, `nm7 toolbar avoids the read receipt: ${JSON.stringify(gSelf)}`);
+        const actions = page.locator('[data-bot-group-message-id="nm7"] [data-bot-group-message-actions] button:visible');
+        await actions.nth(1).focus();
+        await page.keyboard.press('Shift+Tab');
+        assert.ok(await actions.first().evaluate(button => {
+          if (!button.matches(':focus-visible')) return false;
+          const strip = button.parentElement;
+          if (getComputedStyle(strip).overflow === 'visible') return true;
+          const bounds = strip.getBoundingClientRect();
+          const rect = button.getBoundingClientRect();
+          return Math.min(rect.left - bounds.left, bounds.right - rect.right,
+            rect.top - bounds.top, bounds.bottom - rect.bottom) >= 2;
+        }), 'The first keyboard-focused action has room for its 2px focus ring');
       }
       return;
     }

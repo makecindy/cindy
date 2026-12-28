@@ -1,8 +1,8 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_QUERY_UNAVAILABLE_TEXT, isGithubProjectQuery, PROJECT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
-import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
+import { CINDY_PI_WINDOW_STATUS, estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import { getPiExtensionUiCapability } from './extension-ui-capabilities.js';
 import { createPiCacheInputTracker } from './cache-input.js';
@@ -98,6 +98,7 @@ import {
   PiManagedPackageMutationCancelledError,
   PiManagedPackageMutationFailedError,
   projectPiPackageCommandDiagnostic,
+  PiLocalSignInRequiredError,
   PiNativeProviderProxyNotReadyError,
   PiByomRouteAbsentError,
   TurnDispatchRejectedError,
@@ -139,6 +140,7 @@ import {
   projectPiRequestDiagnostics,
   CINDY_BRIDGE_EXTENSION_SOURCE } from './cindy-bridge-source.js';
 import { nativeProviderAdapterAliases } from './native-provider-adapter-source.js';
+import { parsePiPermissionPayload, PI_PERMISSION_UNREADABLE, PI_QUESTION_PREFLIGHT_TOOL_NAME, type PiPermissionPayload } from './permission-payload.js';
 import { PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS, PI_NATIVE_DEFAULT_RESERVE_TOKENS, parsePiNativeRuntimeSettings, resolvePiNativeCompaction, resolvePiNativeReserve, type PiNativeRuntimeSettings } from './native-runtime-settings.js';
 import {
   CINDY_SUBAGENT_ENV,
@@ -310,6 +312,7 @@ import {
   setPiTranslateModel,
   translatePiEvent,
   usageSnapshotOf,
+  piDoneUsageSnapshot,
   piSubagentUsage,
   piTurnUsageOf,
   type PiTranslateContext,
@@ -2546,6 +2549,7 @@ export class PiAgent extends BaseAgent {
     let nativeProviders: PiNativeProviderSpec[] = [];
     let nativeEnv: Record<string, string> = {};
     let nativeResolveFailed = false;
+    let selectedNativeAuthFiltered = false;
     if (resolvePiNativeProviders) {
       try {
         const resolved = await resolvePiNativeProviders({
@@ -2556,11 +2560,16 @@ export class PiAgent extends BaseAgent {
           runtimeBinaryPath: sessionRuntimeBinaryPath,
           resumeSessionId: opts.resumeSessionId,
         });
-        nativeProviders = (resolved?.providers ?? []).filter(provider =>
-          !provider.nativeAuth || (!remote && !hosted && !reviewMode));
+        nativeProviders = (resolved?.providers ?? []).filter(provider => {
+          if (!provider.nativeAuth || (!remote && !hosted)) return true;
+          if (opts.providerId && (provider.id === opts.providerId || provider.sourceProviderId === opts.providerId)) {
+            selectedNativeAuthFiltered = true;
+          }
+          return false;
+        });
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
-        if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
+        if (err instanceof PiNativeProviderProxyNotReadyError || err instanceof PiLocalSignInRequiredError) throw err;
         nativeResolveFailed = true;
         this.deps.logger.warn('pi resolvePiNativeProviders failed', {
           message: err instanceof Error ? err.message : String(err),
@@ -2581,13 +2590,14 @@ export class PiAgent extends BaseAgent {
       nativeProviderById.get(providerId)?.modelIdAliases?.[model] ?? model;
     const nativeModelFor = (provider: string, model: string) =>
       nativeProviderById.get(provider)?.models.find(candidate => candidate.id === resolveNativeModelId(provider, model));
+    const catalogMiss = (model: string) => new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
     const resolveProviderForModel = (model: string, providerId?: string | null): string => {
       if (providerId) {
         const native = nativeProviderForSource(providerId);
         const nativeModel = native ? resolveNativeModelId(native.id, model) : model;
         if (native) {
           if (!native.models.some((candidate) => candidate.id === nativeModel)) {
-            throw new Error(`Model '${model}' is unavailable in the current Pi catalog.`);
+            throw catalogMiss(model);
           }
           return native.id;
         }
@@ -2633,12 +2643,17 @@ export class PiAgent extends BaseAgent {
       return !native || !native.models.some((candidate) => candidate.id === nativeModel);
     };
     if (explicitByomUnresolvable(opts.providerId, opts.model, nativeResolveFailed)) {
+      const native = nativeProviderForSource(opts.providerId);
+      if (opts[NATIVE_SUBSCRIPTION_ACCOUNT] && native?.api === 'openai-codex-responses') {
+        throw catalogMiss(opts.model);
+      }
       const message = `pi: BYOM provider '${opts.providerId}' cannot serve model '${opts.model}'` +
         `${nativeResolveFailed
           ? ' (native provider resolution failed)'
           : ' (provider absent, or it no longer offers this model)'}; ` +
         'refusing to fall back to the Cindy gateway (would send prompts to the wrong endpoint).';
-      if (!nativeResolveFailed && resolvePiNativeProviders && !nativeProviderForSource(opts.providerId)) {
+      if (!nativeResolveFailed && resolvePiNativeProviders && !native) {
+        if (selectedNativeAuthFiltered) throw new PiLocalSignInRequiredError();
         throw new PiByomRouteAbsentError(opts.providerId, message);
       }
       throw new Error(message);
@@ -3982,6 +3997,7 @@ export class PiAgent extends BaseAgent {
       };
     }
     const ctx: PiTranslateContext = createPiTranslateContext(this.deps.logger, { model: initialWireModel });
+    ctx.preserveUnmeasuredContext = Boolean(opts.resumeSessionId);
     const oneShotTipState: OneShotState = { displayed: new Map(), pity: new Map() };
     piToolMarkupProjection(ctx).attachTerminalQueue(queue);
     const announcedPlanCalls = new Set<string>();
@@ -4607,49 +4623,21 @@ export class PiAgent extends BaseAgent {
       }
       let toolName = 'tool';
       let input: Record<string, unknown> = {};
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      const approvalPayload = approval.method === 'input'
-        ? approval.placeholder
-        : approval.message;
-      if (approval.title === 'cindy:permission' && approvalPayload) {
-        try {
-          const payload = JSON.parse(approvalPayload) as {
-            toolName?: unknown;
-            input?: unknown;
-            resolvedWritePath?: unknown;
-            resolvedWritableRoots?: unknown;
-            controlPlaneWrite?: unknown;
-          };
-          if (typeof payload.toolName === 'string' && payload.toolName) toolName = payload.toolName;
-          if (payload.input && typeof payload.input === 'object' && !Array.isArray(payload.input)) {
-            input = payload.input as Record<string, unknown>;
-          }
-          if (Object.hasOwn(payload, 'resolvedWritePath')) {
-            resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-              && payload.resolvedWritePath.length > 0
-              ? payload.resolvedWritePath
-              : null;
-          }
-          if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-            resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-              && payload.resolvedWritableRoots.length <= 64
-              && payload.resolvedWritableRoots.every(
-                (root) => typeof root === 'string' && root.length > 0,
-              )
-              ? payload.resolvedWritableRoots as string[]
-              : null;
-          }
-          controlPlaneWrite = payload.controlPlaneWrite === true;
-        } catch {
+      let evidence: Pick<PiPermissionPayload, 'resolvedCredentialPaths' | 'resolvedWritePath' | 'resolvedWritableRoots'> = {};
+      let requireUserDecision = false;
+      if (approval.title === 'cindy:permission') {
+        const payload = parsePiPermissionPayload(
+          approval.method === 'input' ? approval.placeholder : approval.message,
+        );
+        if (payload) {
+          toolName = payload.toolName;
+          input = payload.input;
+          evidence = payload;
+          requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+        } else if (!piSubagentApprovalDecisions.has(key)) {
+          this.deps.logger.warn('PI Subagent permission request unreadable; denying');
+          piSubagentApprovalDecisions.set(key, piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
         }
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
       }
       const requestId = `pi-subagent:${key}`;
       const turnPolicyForcePrompt = (() => {
@@ -4747,7 +4735,7 @@ export class PiAgent extends BaseAgent {
       };
       let cacheResolution = true;
       const resolveConfirmation = async (): Promise<PiPermissionResolution | null> => {
-        if (controlPlaneWrite) return requestUserDecision({ forcePrompt: true });
+        if (requireUserDecision) return requestUserDecision({ forcePrompt: true });
         if (adopted && permissionMode !== 'auto') return requestUserDecision({ forcePrompt: true });
         if (permissionMode === 'bypassPermissions') {
           return 'allow';
@@ -4794,6 +4782,7 @@ export class PiAgent extends BaseAgent {
             normalizePiToolForAutoReview({
               toolName,
               input,
+              resolvedCredentialPaths: evidence.resolvedCredentialPaths,
               workspaceRoots: [logicalWorkingDir],
               readRoots: [logicalWorkingDir, ...mutableExtraDirs, ...mutableWritableDirs],
               writableRoots: [logicalWorkingDir, ...mutableWritableDirs],
@@ -4801,8 +4790,8 @@ export class PiAgent extends BaseAgent {
             Boolean(opts.remoteHostId),
           );
           if (action.kind === 'file-write') {
-            action.resolvedPath = resolvedWritePath;
-            action.resolvedWritableRoots = resolvedWritableRoots;
+            action.resolvedPath = evidence.resolvedWritePath;
+            action.resolvedWritableRoots = evidence.resolvedWritableRoots;
           }
           const decision = await reviewAutoAction(turnPolicyForcePrompt || adopted
             ? toolAutoReviewAction(toolName, reviewInput,
@@ -5549,6 +5538,10 @@ export class PiAgent extends BaseAgent {
       );
       sessionTransport = transport;
       onRuntimeStartAttempted();
+      const outstandingToolUseIdsForTerminalError = (): string[] =>
+        ctx.isStreaming && ctx.pendingHostTurnStartToken === null
+          ? [...ctx.toolNamesByCallId.keys()]
+          : [];
       proc = new PiRpcProcess({
         transport,
         localExtensionDiagnostics: !remote,
@@ -5578,7 +5571,13 @@ export class PiAgent extends BaseAgent {
               context: { agentKind: 'pi', workingDir: opts.workingDir, vendorOptions: mutableVendorOptions,
                 sessionId: opts.sessionId, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
               memoryEnabled: sessionMemoryEnabled,
-            }).then(reply).catch(() => undefined);
+            }).then(result => {
+              if (!result && imQuery.snapshot && isGithubProjectQuery(input)) {
+                reply({ error: GITHUB_QUERY_UNAVAILABLE_TEXT });
+              } else {
+                reply(result);
+              }
+            }).catch(() => undefined);
             return;
           }
           if (event.type === 'extension_ui_request' && event.method === 'notify'
@@ -5715,6 +5714,10 @@ export class PiAgent extends BaseAgent {
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_QUESTION_SELECT_STATUS) {
               const id = event.statusText;
               nextSelectIsCindyQuestion = ctx.isStreaming && typeof id === 'string' && ctx.toolNamesByCallId.get(id) === 'ask_user_question';
+              return;
+            }
+            if (event.method === 'setStatus' && event.statusKey === CINDY_PI_WINDOW_STATUS) {
+              if (ctx.isStreaming && event.statusText === 'overflow') ctx.requestWindowExceeded = true;
               return;
             }
             if (event.method === 'setStatus' && event.statusKey === CINDY_PI_PLAN_CALL_STATUS) {
@@ -5959,6 +5962,7 @@ export class PiAgent extends BaseAgent {
         onDisconnect: (reason) => {
           rpcDisconnected = true;
           const pendingNewTurn = !ctx.isStreaming && ctx.pendingHostTurnStartToken !== null;
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           if (!closed && (pendingNewTurn || (ctx.isStreaming && !ctx.terminalAssistantErrorEmitted))) {
             const usage = pendingNewTurn ? undefined : piTurnUsageOf(ctx);
             pushPiTerminal(queue, ctx, isCurrentTurnHostAbortRequested(ctx, true) ? {
@@ -5969,6 +5973,7 @@ export class PiAgent extends BaseAgent {
                 message: `pi RPC disconnected (${reason}); tool outcome is unknown`,
                 reason: 'pi-rpc-disconnected', isTerminal: true,
                 usage,
+                ...(unconfirmedToolUseIds.length > 0 ? { unconfirmedToolUseIds } : {}),
               },
               source: 'pi',
             });
@@ -5986,9 +5991,7 @@ export class PiAgent extends BaseAgent {
         onExit: ({ code, signal, turnDiagnostic }) => {
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
-          const unconfirmedToolUseIds = !remote && ctx.isStreaming && ctx.pendingHostTurnStartToken === null
-            ? [...ctx.toolNamesByCallId.keys()]
-            : [];
+          const unconfirmedToolUseIds = outstandingToolUseIdsForTerminalError();
           piProcessExited = true;
           clearPiSubagentRefreshTimer();
           void deferProxyDisposalForDetachedRuns();
@@ -6115,6 +6118,15 @@ export class PiAgent extends BaseAgent {
       } catch {
         return null;
       }
+    };
+
+    const restoreContextTokensFromTree = async (): Promise<number> => {
+      try {
+        const response = await proc.request({ type: 'get_tree' });
+        if (response.success) return piContextTokensFromTree(response.data);
+      } catch { }
+      this.deps.logger.warn('pi context usage recovery failed', { diagnostic: 'PI_CONTEXT_TREE_UNAVAILABLE' });
+      return 0;
     };
 
     const readRetryHistory = async (compactHistory: boolean, entryId?: string) => {
@@ -6528,6 +6540,7 @@ export class PiAgent extends BaseAgent {
             throw new Error('Native Pi history is unavailable; refusing an empty replacement');
           }
           await opts.onInvalidResumeSession?.(opts.resumeSessionId).catch(() => undefined);
+          ctx.preserveUnmeasuredContext = false;
           this.deps.logger.warn('pi resume session file missing, starting fresh session', {
             resumeSessionId: opts.resumeSessionId,
           });
@@ -6547,6 +6560,7 @@ export class PiAgent extends BaseAgent {
                 `pi resume of ${opts.resumeSessionId} failed and CAS did not clear it (concurrent owner replaced it) — aborting fresh fallback to avoid overwriting the newer resume identity`,
               );
             }
+            ctx.preserveUnmeasuredContext = false;
             this.deps.logger.warn('pi resume failed, starting fresh session', {
               resumeSessionId: opts.resumeSessionId,
               error: switched.error,
@@ -6627,6 +6641,9 @@ export class PiAgent extends BaseAgent {
       };
       if (typeof stateData.model?.contextWindow === 'number' && stateData.model.contextWindow > 0) {
         ctx.contextWindow = stateData.model.contextWindow;
+      }
+      if (runtimeCaptureStage === 'switch_session') {
+        ctx.contextTokens = await restoreContextTokensFromTree();
       }
       if (
         (typeof stateData.sessionFile !== 'string' || stateData.sessionFile.length === 0) &&
@@ -8177,7 +8194,7 @@ export class PiAgent extends BaseAgent {
                     type: 'status',
                     data: {
                       status: 'Done',
-                      ...usageSnapshotOf(ctx),
+                      ...piDoneUsageSnapshot(ctx),
                       isRunning: false,
                     },
                     source: 'pi',
@@ -8193,6 +8210,12 @@ export class PiAgent extends BaseAgent {
               );
             }
             providerAccepted = true;
+            if (previousModelRequestControl && !activeModelRequestControl) {
+              deps.logger.info('model request plugin diagnostic', {
+                stage: 'send',
+                reason: 'request-control-not-attached',
+              });
+            }
             await reportAcceptedPiUserEntry(userEntriesBefore, sendOpts?.onTranscriptUserEntry);
             if (managedExtensionCommand && piAgentLifecycleSequence === lifecycleSequenceBeforePrompt) {
               try {
@@ -8236,7 +8259,7 @@ export class PiAgent extends BaseAgent {
                       type: 'status',
                       data: {
                         status: 'Done',
-                        ...usageSnapshotOf(ctx),
+                        ...piDoneUsageSnapshot(ctx),
                         isRunning: false,
                       },
                       source: 'pi',
@@ -8823,6 +8846,7 @@ export class PiAgent extends BaseAgent {
             ? contextUsage.contextWindow
             : ctx.contextWindow;
         ctx.contextTokens = contextTokens;
+        ctx.contextMeasured = true;
         ctx.contextWindow = contextWindow;
         return {
           tree,
@@ -8834,12 +8858,14 @@ export class PiAgent extends BaseAgent {
       },
 
       async getContextUsage() {
-        const stats = await proc.request({ type: 'get_session_stats' });
-        if (!stats.success) {
-          throw new Error(`pi get_session_stats failed: ${stats.error ?? 'unknown'}`);
+        const generation = ctx.turnGeneration;
+        const previousContextTokens = ctx.contextTokens;
+        const stats = await proc.request({ type: 'get_session_stats' }).catch(() => undefined);
+        if (!stats?.success) {
+          deps.logger.warn('pi context stats unavailable', { diagnostic: 'PI_CONTEXT_STATS_UNAVAILABLE' });
         }
         const contextUsage = (
-          stats.data as
+          (stats?.success ? stats.data : undefined) as
             | {
                 contextUsage?: {
                   tokens?: number | null;
@@ -8848,7 +8874,14 @@ export class PiAgent extends BaseAgent {
               }
             | undefined
         )?.contextUsage;
-        const totalTokens = typeof contextUsage?.tokens === 'number' && contextUsage.tokens >= 0 ? contextUsage.tokens : ctx.contextTokens;
+        const nativeTokens = contextUsage?.tokens;
+        const validNativeTokens = typeof nativeTokens === 'number' && Number.isFinite(nativeTokens) && nativeTokens >= 0;
+        const recoveredTokens = validNativeTokens
+          ? nativeTokens
+          : previousContextTokens > 0 ? previousContextTokens : await restoreContextTokensFromTree();
+        const totalTokens = generation === ctx.turnGeneration && previousContextTokens === ctx.contextTokens
+          ? recoveredTokens : ctx.contextTokens;
+        ctx.contextTokens = totalTokens;
         const nativeCapacity =
           typeof contextUsage?.contextWindow === 'number' && contextUsage.contextWindow > 0
             ? contextUsage.contextWindow
@@ -9074,7 +9107,11 @@ export class PiAgent extends BaseAgent {
         { includeFiles: false },
       ),
       opts.includeManagedPiPackages && this.deps.resolvePiManagedPackageResources
-        ? this.deps.resolvePiManagedPackageResources({ palettePreview: opts.palettePreview }).catch(() => undefined)
+        ? this.deps.resolvePiManagedPackageResources({
+            palettePreview: opts.palettePreview,
+            paletteRefreshId: opts.paletteRefreshId,
+            forceReload: opts.forceReload === true,
+          }).catch(() => undefined)
         : undefined,
       this.deps.getManagedSkills?.(),
     ]);
@@ -9565,50 +9602,15 @@ export class PiAgent extends BaseAgent {
         }
         proc.send({ type: 'extension_ui_response', id, confirmed: resolution === 'allow' });
       };
-      let toolName = 'tool';
-      let input: Record<string, unknown> = {};
-      let resolvedCredentialPaths: string[] | null | undefined;
-      let resolvedWritePath: string | null | undefined;
-      let resolvedWritableRoots: string[] | null | undefined;
-      let controlPlaneWrite = false;
-      try {
-        const rawPayload = method === 'input' ? event.placeholder : event.message;
-        const payload = JSON.parse(typeof rawPayload === 'string' ? rawPayload : '{}') as {
-          toolName?: unknown;
-          input?: unknown;
-          resolvedCredentialPaths?: unknown;
-          resolvedWritePath?: unknown;
-          resolvedWritableRoots?: unknown;
-          controlPlaneWrite?: unknown;
-        };
-        if (typeof payload.toolName === 'string' && payload.toolName.length > 0) toolName = payload.toolName;
-        if (payload.input && typeof payload.input === 'object') input = payload.input as Record<string, unknown>;
-        if (Object.hasOwn(payload, 'resolvedCredentialPaths')) {
-          resolvedCredentialPaths = Array.isArray(payload.resolvedCredentialPaths)
-            && payload.resolvedCredentialPaths.length <= 64
-            && payload.resolvedCredentialPaths.every((item) => typeof item === 'string' && item.length > 0)
-            ? payload.resolvedCredentialPaths as string[]
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritePath')) {
-          resolvedWritePath = typeof payload.resolvedWritePath === 'string'
-            && payload.resolvedWritePath.length > 0
-            ? payload.resolvedWritePath
-            : null;
-        }
-        if (Object.hasOwn(payload, 'resolvedWritableRoots')) {
-          resolvedWritableRoots = Array.isArray(payload.resolvedWritableRoots)
-            && payload.resolvedWritableRoots.length <= 64
-            && payload.resolvedWritableRoots.every(
-              (root) => typeof root === 'string' && root.length > 0,
-            )
-            ? payload.resolvedWritableRoots as string[]
-            : null;
-        }
-        controlPlaneWrite = payload.controlPlaneWrite === true;
-      } catch {
+      const payload = parsePiPermissionPayload(method === 'input' ? event.placeholder : event.message);
+      if (!payload) {
+        this.deps.logger.warn('pi permission request unreadable; denying');
+        sendPermissionResolution(piPermissionDenial('system-deny', PI_PERMISSION_UNREADABLE));
+        return;
       }
-      if (toolName === 'cindy:ask_user_question_preflight') {
+      const { toolName, input, resolvedCredentialPaths, resolvedWritePath, resolvedWritableRoots } = payload;
+      const requireUserDecision = payload.controlPlaneWrite === true || payload.inputIncomplete;
+      if (toolName === PI_QUESTION_PREFLIGHT_TOOL_NAME) {
         sendPermissionResolution(getPermissionCtx().isOrcaWorker?.()
           ? piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL) : 'allow');
         return;
@@ -9617,18 +9619,6 @@ export class PiAgent extends BaseAgent {
         || toolName === 'mcp__cindy_helper__manage_user_questions')) {
         sendPermissionResolution(piPermissionDenial('system-deny', ORCA_WORKER_USER_QUESTION_DENIAL));
         return;
-      }
-      if (
-        (toolName === 'read' || toolName === 'grep' || toolName === 'find' || toolName === 'ls' || toolName === 'bash' || toolName === 'powershell')
-        && resolvedCredentialPaths === undefined
-      ) {
-        resolvedCredentialPaths = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritePath === undefined) {
-        resolvedWritePath = null;
-      }
-      if ((toolName === 'write' || toolName === 'edit') && resolvedWritableRoots === undefined) {
-        resolvedWritableRoots = null;
       }
       const {
         resolver,
@@ -9755,7 +9745,7 @@ export class PiAgent extends BaseAgent {
           : 'allow';
       };
       void (async () => {
-        if (controlPlaneWrite) {
+        if (requireUserDecision) {
           sendPermissionResolution(await requestUserConfirmation({
             forcePrompt: true,
             requireExplicitDecision: true,

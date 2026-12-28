@@ -461,6 +461,32 @@ export function requiresAcpTransientRuntimeRebuild(
   ) !== undefined;
 }
 
+export function poisonedAcpCloseWarning(
+  stage: 'closeSessionIfCurrent' | 'closeSession',
+  error: unknown,
+): string {
+  let code = 'unknown';
+  if (error instanceof Error && error.message === 'ACP endpoint did not exit') {
+    code = 'endpoint_exit_timeout';
+  } else if (error && typeof error === 'object' && 'code' in error) {
+    if (error.code === 'ERR_IPC_CHANNEL_CLOSED') code = 'ipc_channel_closed';
+    if (error.code === 'EPIPE') code = 'broken_pipe';
+  }
+  return `Failed to retire poisoned Antigravity runtime after catalog error (stage=${stage} code=${code})`;
+}
+
+export function isPoisonedAcpRuntimeCatalogError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
+  return (
+    autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
+    acpTransientRebuildMaxAttempts(signals) !== undefined
+  );
+}
+
 export function isAcpTransientRetryableChannelError(
   errorData: unknown,
   errorReason?: string | null,

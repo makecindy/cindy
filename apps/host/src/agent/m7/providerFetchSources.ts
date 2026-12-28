@@ -6,10 +6,12 @@ import { runtimeCustomProviderId, storedCustomProviderId, type AgentKind } from 
 import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active-catalog.js';
 import { createGenericOAuthService, type GenericOAuthStorage } from '../../../../desktop/src/main/maker-host/generic-oauth.js';
 import { bindModelSourceSnapshot } from '../../../../desktop/src/main/maker-host/model-source-snapshots.js';
+import type { ProviderListing } from '../../../../desktop/src/main/maker-ipc/providerMutationCore.js';
+import { isCompleteModelListing } from '../../../../desktop/src/shared/customProviderUpdate.js';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../../../../desktop/src/main/maker-host/provider-route.js';
 import { createProviderDiagnostics } from '../../../../desktop/src/main/maker-host/providerDiagnosticsCore.js';
 import { createProviderModelFetch, type ProviderModelsFetchSpec } from '../../../../desktop/src/main/maker-host/providerModelFetchCore.js';
-import type { ProviderConnectionTestRequest } from '../../../../desktop/src/shared/providerConnectionTest.js';
+import { mergeStoredProbeHeaders, type ProviderConnectionTestRequest } from '../../../../desktop/src/shared/providerConnectionTest.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -35,11 +37,16 @@ function provider(id: string) {
   return getActiveCatalog().providers.find(p => p.id === runtimeCustomProviderId(id) && p.source === 'user');
 }
 
-function configuration(id: string) {
+function configurationSnapshot(id: string): string | null {
   const row = getCurrentDbClientSnapshot()?.client.withMemberDatabase?.(db =>
     db.prepare('SELECT rowid, * FROM custom_providers WHERE id = ?').get(storedCustomProviderId(id)));
-  if (!row || isProviderRouteMutationInProgress(id)) refused();
-  return JSON.stringify([row, getProviderRouteCredentialRevision(id)]);
+  return row ? JSON.stringify([row, getProviderRouteCredentialRevision(id)]) : null;
+}
+
+function configuration(id: string) {
+  const value = configurationSnapshot(id);
+  if (!value || isProviderRouteMutationInProgress(id)) refused();
+  return value;
 }
 
 function supportedApi(api: string | undefined) {
@@ -47,10 +54,24 @@ function supportedApi(api: string | undefined) {
     throwIpcError('UNSUPPORTED_CAPABILITY', 'This native SDK does not support the Host request transport');
 }
 
+const listingLifetimes = new WeakMap<object, Map<string, AbortController>>();
+
+function beginListing(id: string, agent: AgentKind) {
+  const db = getCurrentDbClientSnapshot();
+  if (!db) refused();
+  let listings = listingLifetimes.get(db);
+  if (!listings) listingLifetimes.set(db, listings = new Map());
+  const key = JSON.stringify([storedCustomProviderId(id), agent]);
+  listings.get(key)?.abort();
+  const controller = new AbortController();
+  listings.set(key, controller);
+  return controller.signal;
+}
+
 export function createProviderFetchSources(ports: Ports) {
   type Operation = { id?: string; controller: AbortController };
   const operations = new WeakMap<object, Map<string, Operation>>();
-  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void }>();
+  const receipts = new Map<string, { identity: object; id: string; agent: AgentKind; consumed: boolean; verify(): void; listing: ProviderListing }>();
 
   function capture(caller: HostIpcHandlerContext) {
     const document = ports.document(caller);
@@ -81,8 +102,9 @@ export function createProviderFetchSources(ports: Ports) {
     if (previous && slot === 'connection') throwIpcError('PRECONDITION_FAILED', 'Connection test already running');
     previous?.controller.abort();
     const op = { id, controller: new AbortController() };
-    const signature = savedId && configuration(savedId);
+    const signature = savedId ? configuration(savedId) : null;
     const verifyConfig = () => { if (savedId && signature !== configuration(savedId)) refused(); };
+    const configCurrentForSnapshot = () => !!savedId && signature !== null && configurationSnapshot(savedId) === signature;
     doc.slots.set(slot, op);
     const signal = AbortSignal.any([caller.signal, op.controller.signal]);
     const originals = new Map<string, string | null>();
@@ -120,7 +142,7 @@ export function createProviderFetchSources(ports: Ports) {
     const release = () => { if (doc.slots.get(slot) === op) doc.slots.delete(slot); };
     caller.onReplyFinished?.(release);
     const finish = () => { if (!caller.onReplyFinished) release(); };
-    return { doc, signal, admit, reply, verifyConfig, outbound, oauth, models, finish };
+    return { doc, signal, admit, reply, verifyConfig, configCurrentForSnapshot, outbound, oauth, models, finish };
   }
 
   return {
@@ -147,9 +169,10 @@ export function createProviderFetchSources(ports: Ports) {
           throwIpcError('INVALID_PARAMS', 'A saved OAuth provider is required');
         const headers = id ? { ...ports.readHeaders(id, input.agent), ...input.headers } : input.headers;
         const spec = route ? { ...input, baseUrl: route.upstream, modelsUrl: route.modelsUrl ?? null,
-          catalogPresetId: route.catalogPresetId, wireProtocol: route.wireProtocol ?? input.wireProtocol,
+          catalogPresetId: route.catalogPresetId, wireProtocol: input.wireProtocol ?? route.wireProtocol,
           apiKey: input.apiKey ?? (saved?.auth.method === 'apiKey' ? ports.readKey(id!, input.agent) : null),
           headers, redirect: 'error' as const } : input;
+        const superseded = id ? beginListing(id, input.agent) : undefined;
         const result = saved && id && saved.auth.method === 'oauth'
           ? await request.models.fetchSavedOAuthProviderModels(saved, input.agent, storedCustomProviderId(id),
             () => { request.reply(); return true; }, request.outbound, headers)
@@ -157,12 +180,18 @@ export function createProviderFetchSources(ports: Ports) {
         request.reply();
         if (!result.ok || !id) return result;
         const verify = () => { request.doc.original(); request.verifyConfig(); };
-        bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => { try { verify(); return true; } catch { return false; } });
+        bindModelSourceSnapshot(result.models, storedCustomProviderId(id), () => {
+          try {
+            request.doc.original();
+            return request.configCurrentForSnapshot();
+          } catch { return false; }
+        });
         const receipt = randomUUID();
         for (const [key, ticket] of receipts) {
           if (ticket.identity === request.doc.identity && ticket.id === id && ticket.agent === input.agent) receipts.delete(key);
         }
-        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify });
+        const listing = { complete: isCompleteModelListing(result), ids: new Set(result.models?.map(model => model.id)), superseded };
+        receipts.set(receipt, { identity: request.doc.identity, id, agent: input.agent, consumed: false, verify, listing });
         if (receipts.size > 64) receipts.delete(receipts.keys().next().value!);
         return { ...result, listingReceipt: receipt };
       } finally { request.finish(); }
@@ -170,10 +199,11 @@ export function createProviderFetchSources(ports: Ports) {
     consumeListingReceipt(caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) {
       const doc = capture(caller);
       const ticket = receipts.get(receipt);
-      if (!ticket || ticket.consumed || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
+      if (!ticket || ticket.consumed || ticket.listing.superseded?.aborted
+        || ticket.identity !== doc.identity || ticket.id !== id || ticket.agent !== agent) refused();
       ticket.verify();
       ticket.consumed = true;
-      return () => { ticket.consumed = false; };
+      return { listing: ticket.listing, restore: () => { ticket.consumed = false; } };
     },
     async testConnection(caller: HostIpcHandlerContext, input: ProviderConnectionTestRequest) {
       if (input.kind === 'cancel') {
@@ -181,7 +211,11 @@ export function createProviderFetchSources(ports: Ports) {
         if (previous?.id === input.requestId) previous.controller.abort();
         return { ok: false, latencyMs: 0, decision: 'cancelled' as const };
       }
-      const request = begin(caller, 'connection', input.requestId, input.kind === 'saved' ? input.providerId : undefined);
+      if (input.kind === 'adhoc' && input.savedProviderId !== undefined
+        && (typeof input.savedProviderId !== 'string' || !/^[a-z0-9_-]+$/.test(input.savedProviderId)))
+        throwIpcError('INVALID_PARAMS', 'Invalid saved provider id');
+      const savedId = input.kind === 'saved' ? input.providerId : input.savedProviderId;
+      const request = begin(caller, 'connection', input.requestId, savedId);
       try {
         const diagnostics = createProviderDiagnostics({
           outboundFetch: request.outbound, keyReader: (id, agent) => { request.admit(); return ports.readKey(id, agent); },
@@ -191,7 +225,26 @@ export function createProviderFetchSources(ports: Ports) {
           },
           assertProbeApi: supportedApi,
         });
-        const result = await diagnostics.testProviderConnection(input, request.outbound, request.signal);
+        let probeInput = input;
+        const saved = input.kind === 'adhoc' && input.savedProviderId ? provider(input.savedProviderId) : undefined;
+        const route = input.kind === 'adhoc' ? saved?.routing[input.spec.agent] : undefined;
+        if (input.kind === 'adhoc' && input.savedProviderId && input.spec.authMethod === 'apiKey'
+            && saved?.auth.method === 'apiKey' && route && !route.disabled
+            && route.upstream.trim() === input.spec.baseUrl.trim()
+            && (route.modelsUrl?.trim() || '') === (input.savedModelsUrl ?? '')) {
+          let storedHeaders: Record<string, string> | null = null;
+          try {
+            const snapshot = ports.readHeaders(input.savedProviderId, input.spec.agent);
+            storedHeaders = snapshot && typeof snapshot === 'object' ? snapshot : null;
+          } catch {
+            storedHeaders = null;
+          }
+          if (storedHeaders && Object.keys(storedHeaders).length > 0) {
+            const headers = mergeStoredProbeHeaders(storedHeaders, input.spec.headers);
+            probeInput = { ...input, spec: { ...input.spec, ...(headers ? { headers } : {}) } };
+          }
+        }
+        const result = await diagnostics.testProviderConnection(probeInput, request.outbound, request.signal);
         request.reply();
         return result;
       } finally { request.finish(); }

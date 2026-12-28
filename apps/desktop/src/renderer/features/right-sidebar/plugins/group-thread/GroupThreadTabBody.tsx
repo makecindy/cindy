@@ -245,16 +245,17 @@ export function GroupThreadTabBody({
   }, [ctx.sessionId, ctx.tabId]);
 
   const handleRevealShare = useTopicTimelineReveal(groupId, ctx.tabId);
-  const handleViewSession = useCallback((sessionId: string, deviceId?: string) => {
-    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, { type: 'session', sessionId, deviceId })
-      .catch(() => undefined);
+  const handleViewSession = useCallback((sessionId: string, deviceId?: string, messageClientId?: string) => {
+    void window.electronAPI?.sidebarTabWindow?.navigateGroupTopic?.(ctx.tabId, {
+      type: 'session', sessionId, deviceId, ...(messageClientId ? { messageClientId } : {}),
+    }).catch(() => undefined);
   }, [ctx.tabId]);
 
   const selfDeviceId = useCompanionCloud().selfDeviceId;
-  const handleViewEntry = useCallback((sessionId: string, deviceId: string) => {
+  const handleViewEntry = useCallback((sessionId: string, deviceId: string, messageClientId?: string) => {
     if (speakers.some((speaker) => speaker.sessionId === sessionId && !speaker.target && speaker.executor && !speaker.executor.here)) return;
     if (deviceId !== 'local' && !selfDeviceId) return;
-    handleViewSession(sessionId, deviceId === selfDeviceId ? 'local' : deviceId);
+    handleViewSession(sessionId, deviceId === selfDeviceId ? 'local' : deviceId, messageClientId);
   }, [handleViewSession, selfDeviceId, speakers]);
 
   const { confirm } = useConfirmDialog();
@@ -305,6 +306,30 @@ export function GroupThreadTabBody({
         void reload();
       } catch {
         if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.lockTopicFailed'));
+      }
+    },
+    [groupId, reload, t],
+  );
+
+  const handleRenameTopic = useCallback(
+    async (message: BotGroupMessageView, title: string): Promise<boolean> => {
+      if (!groupId) return false;
+      const owner = getDataOwnerGeneration();
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'renameTopic', messageId: message.id, title },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+          return false;
+        }
+        void reload();
+        return true;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+        return false;
       }
     },
     [groupId, reload, t],
@@ -384,6 +409,7 @@ export function GroupThreadTabBody({
           onRevealShare={handleRevealShare}
           onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
           onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
+          onRenameTopic={handleRenameTopic}
           onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
           onClose={handleClose}
           onRootResolved={handleRootResolved}

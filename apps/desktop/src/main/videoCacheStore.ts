@@ -29,6 +29,19 @@ export function resolveSafe(url: string): { absPath: string; mimeType: string } 
   return resolveReserved(url);
 }
 
+export async function openVideoFile(url: string) {
+  const { absPath, mimeType } = resolveSafe(url);
+  const file = await fsp.open(absPath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw Object.assign(new Error('Not a video file'), { code: 'ENOENT' });
+    return { file, totalSize: stat.size, mimeType };
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
 export async function readFile(url: string): Promise<{
   buffer: Buffer;
   mimeType: string;
