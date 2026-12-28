@@ -5,6 +5,7 @@ import {
   parseCustomProviderUpdateOptions,
   parseRuntimeKeys,
   type ProviderMutationCore,
+  type ProviderListing,
 } from '../../../desktop/src/main/maker-ipc/providerMutationCore.js';
 import { validateCustomProviderConfig } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
 import { subscriptionAccountKind } from '../../../desktop/src/main/maker-host/subscription-account-kind.js';
@@ -70,7 +71,8 @@ export function providerAdminFor(deps: Omit<ProviderCustomDeps, 'assertWritable'
 export function providerCustomIpcBindings(
   deps: ProviderCustomDeps,
   queues: ProviderSettingsQueues,
-  consumeListing: (caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) => () => void,
+  consumeListing: (caller: HostIpcHandlerContext, receipt: string, id: string, agent: AgentKind) =>
+    { listing: ProviderListing; restore(): void },
 ): Record<string, HostIpcBinding> {
   const { providerCustom } = deps;
   const admin = deps.admin ?? providerAdminFor(deps, queues);
@@ -160,9 +162,10 @@ export function providerCustomIpcBindings(
       const restore: Array<() => void> = [];
       for (const agent of Object.keys(options.listingReceipts) as AgentKind[]) {
         const receipt = options.listingReceipts[agent]!;
-        restore.push(consumeListing(ctx, receipt, runtimeCustomProviderId(id), agent));
+        const ticket = consumeListing(ctx, receipt, runtimeCustomProviderId(id), agent);
+        restore.push(ticket.restore);
         options.listingReceipts[agent] = core.issueListingReceipt(
-          id, agent, getProviderRouteCredentialRevision(id), core.modelSourceConfigGenerations.get(id),
+          id, agent, getProviderRouteCredentialRevision(id), core.modelSourceConfigGenerations.get(id), ticket.listing,
         );
       }
       const result = await core.updateCustomProvider(config, keys, options);

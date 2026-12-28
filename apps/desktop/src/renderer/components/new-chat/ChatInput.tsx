@@ -17,7 +17,6 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isAntigravityEngine, isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
@@ -35,7 +34,7 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
 import { ComposerFolderTransfers, useComposerFolderTransfers } from './ComposerFolderTransfers';
-import type { PendingFolder } from '@/hooks/useAttachments';
+import type { PendingFolder, UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { FullAccessConfirmContent } from './FullAccessConfirmContent';
 import { useEditor, EditorContent } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -502,6 +501,8 @@ import {
   type SessionFavoriteAnchor,
 } from '@/state/favoriteAnchorMemory';
 import {
+  clearSkipDraftMoveOnStorageKeyChange,
+  consumeSkipDraftMoveOnStorageKeyChange,
   getDraft,
   patchVendorPrefs,
   patchVendorPrefsFromTaskModelSwitch,
@@ -509,7 +510,6 @@ import {
   setEffortForModel,
   setFastModeForModel,
 } from '@/state/newMakerDraft';
-import { getMakerMemoryEnabled, subscribeMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import type { MessageDeliveryMode, QueuedMessage } from '@/lib/makerChatStore';
 import { relocatedDraftPrefSyncOptions, writeAgentDeviceModelPrefs } from './agentDeviceModelWriteBack';
 import {
@@ -658,11 +658,9 @@ interface ChatInputProps {
   allowBaselineRecovery?: boolean;
   allowManagedSourceSwitch?: boolean;
   silentSwitchTarget?: AgentKind;
-  sessionSource?: string | null;
   sessionOrcaRole?: string | null;
   readOnlySnapshot?: boolean;
   sessionOrcaRemoteWorker?: boolean;
-  workspaceKind?: 'project' | 'dialogue';
   initialWorkingDir?: string | null;
   remoteHostId?: string | null;
   sshCodexCatalogOverride?: SshCodexCatalog;
@@ -741,6 +739,7 @@ interface ChatInputProps {
     pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
+    captureFilePicker?: UseAttachmentsReturn['captureFilePicker'];
     addClipboardImage: (blob: Blob) => Promise<void>;
     rejections: { id: string; message: string }[];
     dismissRejection: (id: string) => void;
@@ -975,17 +974,6 @@ function resolveModelThinkingIntent(input: {
   return remembered ?? true;
 }
 
-function SharedAntigravityMemoryHint() {
-  const { t } = useTranslation();
-  const enabled = useSyncExternalStore(subscribeMakerMemoryEnabled, getMakerMemoryEnabled);
-  if (!enabled) return null;
-  return (
-    <p role="status" className="mt-1 px-2 text-12 text-[var(--text-secondary)]">
-      {t('newChat.chatInput.sharedAntigravityMemoryHint')}
-    </p>
-  );
-}
-
 export function ChatInput({
   sessionModelPickRef,
   modelPickerOnly = false,
@@ -1005,11 +993,9 @@ export function ChatInput({
   allowBaselineRecovery = false,
   allowManagedSourceSwitch = false,
   silentSwitchTarget,
-  sessionSource,
   sessionOrcaRole,
   readOnlySnapshot,
   sessionOrcaRemoteWorker,
-  workspaceKind,
   initialWorkingDir,
   remoteHostId,
   sshCodexCatalogOverride,
@@ -1466,6 +1452,7 @@ export function ChatInput({
     deviceLinkDeviceId,
   });
   const suggestionFileInputRef = useRef<HTMLInputElement>(null);
+  const pendingFilePicker = useRef<ReturnType<UseAttachmentsReturn['captureFilePicker']> | null>(null);
 
   const syntheticAtAnchorRef = useRef<number | null>(null);
   const syntheticAtRangeEndRef = useRef<number | null>(null);
@@ -1576,22 +1563,6 @@ export function ChatInput({
       effort: pluginEngineSwitchIntent.effort ?? null,
     };
   }, [pluginEngineSwitchIntent, agentDeviceId, pluginEngines, pluginEngineChoiceLabel, t]);
-  const sharedPluginActive = sessionId
-    ? pluginEngineShareCatalogSkipped
-    : isProviderShareAgentDeviceId(pluginEngines?.active?.deviceId);
-  const sharedPluginSelection = sharedPluginActive
-    && (!sessionSource || sessionSource === 'desktop')
-    && workspaceKind === 'project' && !buddy && deviceLinkDeviceId === null && !remoteHostId
-    ? (sessionId ? pluginEnginePending ?? pluginEngineSession : pluginEngines?.active)
-    : null;
-  const sharedPluginEngine = sharedPluginSelection && (
-    'engine' in sharedPluginSelection
-      ? sharedPluginSelection.engine
-      : findPluginEngineForDisplay(pluginEngines?.engines, sharedPluginSelection)
-  );
-  const showSharedAntigravityMemoryHint = sharedPluginEngine
-    ? isAntigravityEngine(sharedPluginEngine)
-    : isAntigravityProviderId(sharedPluginSelection?.providerId);
   const composerSelection = resolveComposerModelSelection({
     current: {
       agentKind: runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey) ?? 'claude-code',
@@ -3040,7 +3011,7 @@ export function ChatInput({
       }
       draftSaveSchedulerRef.current?.flush();
       const editorStorageKey = storageKeyForDraftRef.current;
-      if (!editorStorageKey) return;
+      if (!editorStorageKey || !hasHydratedRef.current) return;
       const existing = getComposerDraft(editorStorageKey);
       const hasText = !isEditorEmpty(editor);
       if (hasText || existing) {
@@ -3827,10 +3798,14 @@ export function ChatInput({
     const storageKeyFocusAnchor = document.activeElement;
     if (prevEditorKey === storageKey) {
       storageKeyTransitionRecoveryRef.current = null;
+      if (!hasHydratedRef.current && moveDraftOnStorageKeyChangeRef.current) {
+        clearSkipDraftMoveOnStorageKeyChange();
+      }
       if (storageKey !== undefined) {
         const draft = getComposerDraft(storageKey);
         const draftDocument = draft?.text && tiptapDocHasContent(draft.text) ? draft.text : null;
         if (draftDocument && composerDocIsEmpty(editor.state.doc)) {
+          if (editor.isDestroyed) return;
           isRestoringRef.current = true;
           try {
             editor.commands.setContent(normalizeRestoredComposerDraft(draftDocument));
@@ -3949,6 +3924,7 @@ export function ChatInput({
 
     const movedToNextDraft =
       moveDraftOnStorageKeyChangeRef.current &&
+      !consumeSkipDraftMoveOnStorageKeyChange() &&
       !pendingStopAndSend &&
       !voiceInputBusyRef.current &&
       prevEditorKey !== undefined &&
@@ -9692,9 +9668,6 @@ export function ChatInput({
                 }}
               />
             )}
-            {!hideRuntimeControls && showSharedAntigravityMemoryHint && (
-              <SharedAntigravityMemoryHint />
-            )}
             <div
               className={cn(
                 'mt-0.5 flex select-none items-center',
@@ -9728,10 +9701,13 @@ export function ChatInput({
                     multiple
                     disabled={composerMutationLocked}
                     className="hidden"
+                    onClick={() => { pendingFilePicker.current = attachmentState.captureFilePicker?.() ?? addFiles; }}
                     onChange={(event) => {
+                      const receive = pendingFilePicker.current ?? addFiles;
+                      pendingFilePicker.current = null;
                       const files = Array.from(event.currentTarget.files ?? []);
                       event.currentTarget.value = '';
-                      if (files.length > 0) void addFiles(files);
+                      if (files.length > 0) void receive(files);
                     }}
                   />
                 )}

@@ -90,12 +90,13 @@ declare module './family-ports.js' {
   interface HostFamilySources {
     readonly captureRegionalImChannel: (request: HostIpcHandlerContext, channel: Channel) => (args: readonly unknown[]) => Promise<unknown>;
     readonly imRegionalProduction?: HostImRegionalProductionLifecycle;
+    readonly publishWecomNotification: (markdown: string, check: () => void, beforeSend?: () => Promise<void>) => Promise<void>;
   }
 }
 
 export const wave4ImRegionalFamily = {
   family: 'wave4-im-regional',
-  ports: { captureRegionalImChannel: 'lazy', imRegionalProduction: 'lazy' },
+  ports: { captureRegionalImChannel: 'lazy', imRegionalProduction: 'lazy', publishWecomNotification: 'lazy' },
   nativeOwnerPushChannels: [
     'dingtalkBot:owner-change',
     'dingtalkBot:status-change',

@@ -154,6 +154,64 @@ describe('remote model settings', () => {
     expect(local).toHaveBeenLastCalledWith({ action: 'set-model-access', providerId: 'p', memberId: 'alice', models: null,
       memberBudget: { ...memberBudget, recommendedModel: 'large', rules: [{ ...memberBudget.rules[0], maxPercent: 25 }] } });
   });
+
+  it('shows share quota reserve controls when supported and saves preset, off, custom, and follow modes', async () => {
+    let currentReserve: number | null = null;
+    local.mockImplementation(async (cmd) => {
+      if (cmd.action === 'set-model-access' && 'shareReservePercent' in cmd) {
+        currentReserve = cmd.shareReservePercent;
+      }
+      return {
+        ...value(),
+        models: ['small'],
+        shareReserveSupported: true,
+        shareReservePercent: currentReserve,
+        inheritedReservePercent: 5,
+      };
+    });
+    render(<RemoteModelAccessSection providerId="anthropic" />);
+    const row = await screen.findByTestId('remote-share-reserve-row');
+    expect(row.textContent).toContain('providerShare.modelAccess.shareReserve.hintFollowActive 5');
+
+    fireEvent.click(within(row).getByRole('button', { name: '20%' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: 20,
+    }));
+
+    fireEvent.click(within(row).getByRole('button', { name: 'modelGroups.settings.reservePercent.presetOff' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: 0,
+    }));
+
+    fireEvent.click(within(row).getByRole('button', { name: 'providerShare.modelAccess.shareReserve.followRoutingValue 5' }));
+    await waitFor(() => expect(local).toHaveBeenLastCalledWith({
+      action: 'set-model-access',
+      providerId: 'anthropic',
+      models: ['small'],
+      shareReservePercent: null,
+    }));
+
+    const callsBeforeEscape = local.mock.calls.length;
+    const input = within(row).getByTestId('remote-share-reserve-input') as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.blur(input);
+    expect(input.value).toBe('5');
+    expect(local.mock.calls.length).toBe(callsBeforeEscape);
+  });
+
+  it('hides share quota reserve controls when host does not advertise shareReserveSupported', async () => {
+    render(<RemoteModelAccessSection providerId="anthropic" />);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'providerShare.modelAccess.choose' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByTestId('remote-share-reserve-row')).toBeNull();
+  });
 });
 
 describe('member budget percentage drafts', () => {

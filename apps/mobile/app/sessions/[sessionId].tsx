@@ -284,7 +284,7 @@ import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { focusRecoverySession } from '@/device-link/foregroundRecovery';
 import { sessionOpenFor } from '@/debug/sessionOpen';
 import { buildRemoteHistoryFreshnessKey, findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { HistoryViewHandoff, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { HistoryViewHandoff, earlierHistoryAfter, historyAfter, historyViewEndMs, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
   consumePendingSideChatMenuAction,
@@ -309,6 +309,7 @@ import { canSwitchSideChatInPlace, resolveSideChatEntry } from '@/session/sideCh
 import { useSideChatCount } from '@/session/useSideChatCount';
 import { SessionTaskLayout, type SessionTaskChrome } from '@/session/SessionTaskLayout';
 import { buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '@/session/mobileHistoryRender';
+import { useAskUserCardRecheck } from '@/session/askUserCardRecheck';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { insertMobileTurnChanges } from '@/session/mobileTurnChanges';
 import { useMobileTurnChanges } from '@/session/useMobileTurnChanges';
@@ -718,6 +719,8 @@ import {
   buildQueueRowPresentation,
   confirmedQueueClientIds,
   createQueueEditTextState,
+  queueEditConfirmedRemovals,
+  queueEditMessageFileIds,
   queuedMessageHasEncodedQuotes,
   queuedMessageReplyQuote,
   resolveQueueEditTextSubmission,
@@ -759,6 +762,7 @@ import {
   releaseQueueEditLockAfter,
   type QueueEditLockOwner,
 } from '@/session/queueEditLifecycle';
+import { createQueueEditDraftScope, type QueueEditDraftTarget } from '@/session/queueEditDraft';
 import { createRemoteQueueEditLock } from '@/session/remoteQueueEditLock';
 import { captureRemoteInputStop } from '@/session/remoteInputStop';
 import {
@@ -1172,9 +1176,14 @@ interface MessageEditingState {
 
 interface QueueEditingState {
   clientId: string;
+  draftTarget?: QueueEditDraftTarget;
+  resumed: boolean;
   stashedDraft: string;
   stashedDocument: ComposerDocument;
   stashedAttachments: RemoteSerializedAttachment[];
+  messageFileIds: ReadonlySet<string>;
+  removedMessageFiles: RemoteSerializedAttachment[];
+  stopTrackingMessageFiles: () => void;
   textState: QueueEditTextState;
 }
 
@@ -1427,6 +1436,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   > | null>(null);
   const messageScreenFocusedRef = useRef(false);
   const messageAppActiveRef = useRef(getEffectiveAppState() === 'active');
+  const [appStateActive, setAppStateActive] = useState(messageAppActiveRef.current);
   const isReadingPositionActive = useCallback(
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, []);
   const handledMessageReloadRevisionRef = useRef(0);
@@ -1435,6 +1445,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     useCallback(() => {
       const releaseRecoveryFocus = focusRecoverySession(deviceId, sessionId);
       messageScreenFocusedRef.current = true;
+      messageAppActiveRef.current = getEffectiveAppState() === 'active';
+      setAppStateActive(messageAppActiveRef.current);
       if (messageAppActiveRef.current) {
         messageAuthorityRef.current = remoteSessionStore.enterSessionMessageDetail(sessionId);
         setMessageReloadRevision((value) => value + 1);
@@ -1453,9 +1465,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }, [deviceId, notificationResponse, sessionId]),
   );
   useEffect(() => {
-    const subscription = subscribeAppForegroundState((nextState) => {
-      const active = nextState === 'active';
+    const updateActive = (active: boolean) => {
+      if (active === messageAppActiveRef.current) return;
       messageAppActiveRef.current = active;
+      setAppStateActive(active);
       if (!active) {
         sessionOpenFor(deviceId, sessionId)?.leave();
         findRemoteHistoryView(deviceId, sessionId)?.setActive(false);
@@ -1470,7 +1483,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       messageAuthorityRef.current = remoteSessionStore.enterSessionMessageDetail(sessionId);
       findRemoteHistoryView(deviceId, sessionId)?.setActive(true);
       setMessageReloadRevision((value) => value + 1);
-    });
+    };
+    const subscription = subscribeAppForegroundState(state => updateActive(state === 'active'));
+    updateActive(getEffectiveAppState() === 'active');
     return () => subscription.remove();
   }, [deviceId, sessionId]);
   const auth = useAuth();
@@ -1537,17 +1552,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const sideChatBoundary = mobileSessionHistoryBoundary(currentSession);
   const unfilteredHistoryView = useRemoteHistoryView(deviceId, sessionId, maker,
     () => messageScreenFocusedRef.current && messageAppActiveRef.current, remoteHistoryAvailable && !creationBlocksReads);
+  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
+  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const historyView = useMemo(() => ({ ...unfilteredHistoryView,
-    snapshot: historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
-  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary]);
+    snapshot: earlierHistoryAfter(historyAfter(unfilteredHistoryView.snapshot, sideChatBoundary)!,
+      clearedAtMs === null ? null : clearedAtMs + 1),
+  }), [unfilteredHistoryView.view, unfilteredHistoryView.snapshot, unfilteredHistoryView.cacheRestoring, sideChatBoundary, clearedAtMs]);
   useEffect(() => {
     if (messageScreenFocusedRef.current && messageAppActiveRef.current) historyView.view.setActive(true);
   }, [connectionEpoch, messageReloadRevision, historyView.view]);
   const routeFocusKey = routeFocusClientId
     ? `${sessionId}:${routeFocusClientId}:${routeFocusRequestKey ?? 'default'}`
     : null;
-  const currentClearedAt = Date.parse(currentSession?.clearedAt ?? '');
-  const clearedAtMs = Number.isFinite(currentClearedAt) ? currentClearedAt : null;
   const questionReading = useMobileQuestionReading({
     accountGeneration: auth.accountGeneration, deviceId, sessionId, tail: historyView.view,
     clearedAtMs, sideChatBoundary, remoteHistoryAvailable, routeFocusKey,
@@ -1898,10 +1914,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setComposerPreviewAttachmentId(null);
     setAttachmentError(null);
     composerAnnotationsRef.current?.forgetAllAttachments();
+    const messageFileIds = editing
+      ? queueEditMessageFileIds(editing, remoteSessionStore.getInputProjection(sessionId))
+      : null;
     for (const attachment of attachmentsById.values()) {
+      if (messageFileIds?.has(attachment.id)) continue;
       discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
     }
   };
+  useEffect(() => () => {
+    const activeEdit = queueEditingRef.current;
+    if (activeEdit?.draftTarget && !queueEditSaveInFlightRef.current && !sendInFlightRef.current
+      && attachmentsRef.current.length === 0 && !getPendingUploadCount()) {
+      activeEdit.draftTarget.suspend(composerDraftSource.getSnapshot().document);
+    }
+  }, [composerDraftSource]);
   useEffect(() => () => {
     discardAllPendingUploadsForScopeChange();
     discardSessionComposerAttachmentStateRef.current();
@@ -1998,7 +2025,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       current: projection.pendingQueue,
       previousSteeringClientIds: new Set(before.steeringQueueClientIds),
       currentSteeringClientIds: new Set(projection.steeringQueueClientIds),
-      hiddenClientIds: confirmedHistoryUserClientIds(historyView.view.getSnapshot(), remoteSessionStore.getMessages(sessionId)),
+      hiddenClientIds: confirmedHistoryUserClientIds(historyView.view.getSnapshot(), remoteSessionStore.getMessages(sessionId),
+        remoteSessionStore.getSessionDeviceId(sessionId) === deviceId ? { sessionId, clientIds: new Set([clientId]) } : undefined),
       locallyRemovedClientIds: new Set(),
     });
     if (completed.length > 0) {
@@ -2010,7 +2038,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     setSettlingQueueItems((current) => accepted ? mergeSettlingItems(current, completed)
       : current.filter((item) => item.clientId !== clientId));
-  }, [sessionId, setSettlingQueueItems, historyView.view]);
+  }, [sessionId, deviceId, setSettlingQueueItems, historyView.view]);
   const [settlingBaselineState, setSettlingBaseline] = useState<{
     sessionId: string;
     queue: readonly QueuedRemoteMessage[];
@@ -2726,19 +2754,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     deviceId, deviceName, sessionId, currentSession?.source, remoteSessionRunning,
   );
   const composerBackdropTop = sessionResourceCards.blocked ? 0 : composerInputTop;
-  const [appStateActive, setAppStateActive] = useState(getEffectiveAppState() === 'active');
   useSharedTaskAccess(deviceId, sessionId, appStateActive);
   const sharedTaskExit = useLeaveSharedTask({
     deviceId, enabled: settingsOpen && !isSharedTaskAccessRevoked,
     onLeft: () => { setSettingsOpen(false); router.replace('/devices'); },
     onError: (message) => { setSettingsOpen(false); setError(message); },
   });
-  useEffect(() => {
-    const subscription = subscribeAppForegroundState((nextState) => {
-      setAppStateActive(nextState === 'active');
-    });
-    return () => subscription.remove();
-  }, []);
   useFocusEffect(useCallback(() => {
     if (!appStateActive || !deviceId || !sessionId || !remoteHistoryAvailable) return;
     const owner = getMobileAuthOwner();
@@ -5073,7 +5094,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (!historyView.view.isActive() || !/UNSUPPORTED_CAPABILITY/.test(String(historyView.snapshot.error))) return;
     void requestSync({ reason: 'manual', replaceMessages: true });
   }, [historyView.snapshot.error, historyView.view, requestSync]);
-  useEffect(() => {
+  useEffect(function syncAfterSubscription() {
     if (!contentRecoveryKey || status !== 'online') return;
     if (contentSyncedKey === contentRecoveryKey) return;
     if (!messageScreenFocusedRef.current || !messageAppActiveRef.current) return;
@@ -5480,9 +5501,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   useFocusEffect(useCallback(() => invalidateHistoryRecoveryNavigation, [invalidateHistoryRecoveryNavigation]));
   const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;
-  const confirmationFallback = isHistoryViewUnavailable(historyView.snapshot.error) ? rawMessages : EMPTY_MESSAGES;
-  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(historyView.snapshot, confirmationFallback),
-    [historyView.snapshot, confirmationFallback]);
   const agedOutConfirmedOutboxClientIds = useMemo(() => {
     if (!historyView.snapshot.ready || taskOutboxRecords.length === 0) return EMPTY_CLIENT_IDS;
     const ids = new Set<string>();
@@ -5500,6 +5518,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     return ids.size > 0 ? ids : EMPTY_CLIENT_IDS;
   }, [historyView.snapshot, taskOutboxRecords]);
   const rawHistoryDeviceId = remoteSessionStore.getSessionDeviceId(sessionId);
+  const pendingHistoryScope = useMemo(() => {
+    if (rawHistoryDeviceId !== deviceId) return undefined;
+    const previous = settlingBaseline.queue === inputProjection.pendingQueue ? EMPTY_SETTLING_ITEMS : settlingBaseline.queue;
+    if (!previous.length && !settlingQueueItems.length && !optimisticUserState.items.length) return undefined;
+    const clientIds = new Set([
+      ...previous.map(item => item.clientId),
+      ...settlingQueueItems.map(item => item.clientId),
+      ...optimisticUserState.items.map(entry => entry.message.clientId),
+    ]);
+    return { sessionId, clientIds };
+  }, [rawHistoryDeviceId, deviceId, sessionId, settlingBaseline.queue, inputProjection.pendingQueue,
+    settlingQueueItems, optimisticUserState.items]);
+  const confirmationMessages = pendingHistoryScope || isHistoryViewUnavailable(historyView.snapshot.error)
+    ? rawMessages : EMPTY_MESSAGES;
+  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(
+    historyView.snapshot, confirmationMessages, pendingHistoryScope, agedOutConfirmedOutboxClientIds,
+  ), [historyView.snapshot, confirmationMessages, pendingHistoryScope, agedOutConfirmedOutboxClientIds]);
   const messageHandoffActive = useMemo(() => hasActiveOutboxHandoff(
     durableOutboxRecords,
     { deviceId, sessionId },
@@ -5790,6 +5825,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
     [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, renderHistorySnapshot, renderHistoryView, detachedReading, handoff.pending, handoff.tail, errorTailClientId, activeError, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
+  useAskUserCardRecheck({ sessionId, deviceId, rows: handoff.messages, pendingQuestionIds, available: remoteHistoryAvailable,
+    around: maker.aroundMessagesByClientId, merge: rows => remoteSessionStore.mergeMessages(sessionId, rows) });
   const renderItems = useMemo(() => {
     const visible = dropSyntheticTriggerItems(renderWindow.items);
     return optimisticClientIds.size === 0
@@ -7090,7 +7127,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const removeRemoteFileAttachment = useCallback((id: string) => {
     const removed = attachments.find((item) => item.id === id);
-    if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+    const editing = queueEditingRef.current;
+    if (removed && editing?.messageFileIds.has(id)) editing.removedMessageFiles.push(removed);
+    else if (removed) discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
     attachmentsRef.current = attachmentsRef.current.filter((item) => item.id !== id);
     setAttachments((current) => current.filter((item) => item.id !== id));
     setAttachmentPreviews((current) => {
@@ -8221,7 +8260,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             restoredDocument, composerDocumentProjectedText(restoredDocument).length,
           );
         }
-        applyComposerDocument(restoredDocument);
+        applyComposerDocument(restoredDocument, queueEditAtSendStart.resumed ? { persist: false } : undefined);
         if (voiceDictationAtSend) voiceDictationMarks.mark(voiceDictationScopeAtSend);
         return;
       }
@@ -8261,7 +8300,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     };
     if (!independent && text && !useDurableOutbox
       && composerDocumentsEqual(composerDocumentRef.current, documentBeforeSend)) {
-      applyComposerDocument(documentAfterOptimisticClear);
+      applyComposerDocument(documentAfterOptimisticClear, queueEditAtSendStart?.resumed ? { persist: false } : undefined);
       directDraftCleared = true;
     }
     const needsRemoteReferenceHydration = documentAtSend.nodes.some(
@@ -8657,17 +8696,33 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             restoreDraftAfterFailure();
           }
         };
+        const staleResumedEdit = () => {
+          if (!editingQueueItem.resumed) return false;
+          if (queueEditingRef.current !== editingQueueItem || !isMobileAuthOwnerCurrent(ownerAtSend)) return true;
+          const current = remoteSessionStore.getInputProjection(sessionId).pendingQueue
+            .find(entry => entry.clientId === editingQueueItem.clientId);
+          if (editingQueueItem.draftTarget?.matches(current)) return false;
+          cancelQueueEdit();
+          setError(t('session.screen.queueMessageGone'));
+          return true;
+        };
         const save = (async () => {
           await lockOwner.ready;
           lockReady = true;
           editSaved = await commitQueueEdit(lockOwner, async () => {
+            if (staleResumedEdit()) return false;
             try {
               const projectionEpochAtRequestStart =
                 remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
               const projection = await maker.input.updateContent(sessionId, editingQueueItem.clientId, updated);
+              editingQueueItem.messageFileIds = queueEditMessageFileIds(editingQueueItem, projection);
               rememberSentAttachmentPreviews(editingQueueItem.clientId, sendAttachments,
                 (attachment) => attachmentPreviews[attachment.id]);
               applyProjectionIfCurrent(projection, projectionEpochAtRequestStart);
+              const latest = remoteSessionStore.getInputProjection(sessionId);
+              for (const removed of queueEditConfirmedRemovals(editingQueueItem, projection, latest, sendAttachments)) {
+                discardMobileUploadedAttachment(removed, { getToken: () => auth.getAccessToken() });
+              }
             } catch (err) {
               if (
                 isChannelNotAllowedError(err)
@@ -8678,6 +8733,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 try {
                   const projectionEpochAtRequestStart =
                     remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
+                  if (staleResumedEdit()) return false;
                   const projection = await maker.input.updateText(
                     sessionId,
                     editingQueueItem.clientId,
@@ -9708,20 +9764,23 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     editing: QueueEditingState,
     attachmentsAtExit: readonly RemoteSerializedAttachment[],
   ) => {
+    editing.stopTrackingMessageFiles();
     const stashedIds = new Set(editing.stashedAttachments.map((item) => item.id));
-    const entryFileIds = new Set(
+    const queuedFileIds = new Set(
       (remoteSessionStore.getInputProjection(sessionId).pendingQueue
         .find((item) => item.clientId === editing.clientId)?.files ?? [])
         .map((item) => item.id),
     );
-    const discardedIds = new Set<string>();
+    const releasedIds = new Set<string>();
     for (const attachment of attachmentsAtExit) {
-      if (stashedIds.has(attachment.id) || entryFileIds.has(attachment.id)) continue;
-      discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
-      discardedIds.add(attachment.id);
+      if (stashedIds.has(attachment.id) || queuedFileIds.has(attachment.id)) continue;
+      if (!editing.messageFileIds.has(attachment.id)) {
+        discardMobileUploadedAttachment(attachment, { getToken: () => auth.getAccessToken() });
+      }
+      releasedIds.add(attachment.id);
     }
-    releaseUploadedSources([...discardedIds]);
-    return discardedIds;
+    releaseUploadedSources([...releasedIds]);
+    return releasedIds;
   }, [auth, sessionId, releaseUploadedSources]);
 
   const discardQueueEditTransientAttachments = useCallback((
@@ -9729,13 +9788,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     attachmentsAtExit: readonly RemoteSerializedAttachment[] = attachmentsRef.current,
   ) => {
     discardAllPendingUploads();
-    const discardedIds = discardQueueEditTransientAttachmentResources(editing, attachmentsAtExit);
-    if (discardedIds.size > 0) {
+    const releasedIds = discardQueueEditTransientAttachmentResources(editing, attachmentsAtExit);
+    if (releasedIds.size > 0) {
       setAttachmentPreviews((current) => Object.fromEntries(
-        Object.entries(current).filter(([attachmentId]) => !discardedIds.has(attachmentId)),
+        Object.entries(current).filter(([attachmentId]) => !releasedIds.has(attachmentId)),
       ));
       setMediaAssetAttachments((current) => Object.fromEntries(
-        Object.entries(current).filter(([, attachmentId]) => !discardedIds.has(attachmentId)),
+        Object.entries(current).filter(([, attachmentId]) => !releasedIds.has(attachmentId)),
       ));
     }
   }, [discardAllPendingUploads, discardQueueEditTransientAttachmentResources]);
@@ -9985,8 +10044,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
   }
 
-  const beginQueueEdit = useCallback((item: QueuedRemoteMessage) => {
-      if (queueAvailabilityReason || queueBusy) return;
+  const queueEditDraftScope = useMemo(() => Platform.OS === 'android' && deviceId && sessionId
+    && !outboxOwner.switching && !companionChat && !insideSideChat && !isScheduleDetail && !isSharedTaskPeer(deviceId)
+    ? createQueueEditDraftScope(outboxOwner, deviceId, sessionId) : null,
+  [companionChat, deviceId, insideSideChat, isScheduleDetail, outboxOwner, sessionId]);
+  const beginQueueEdit = useCallback((item: QueuedRemoteMessage, restored?: ComposerDocument) => {
+    if (queueAvailabilityReason || queueBusy) return;
     if (messageEditingRef.current) return;
     if (queueEditSaveInFlightRef.current) {
       setError(t('session.screen.savingPreviousQueueEdit'));
@@ -10003,26 +10066,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       discardQueueEditTransientAttachments(previous);
     }
     const textState = createQueueEditTextState(item);
-    const next: QueueEditingState = previous
-      ? {
-          clientId: item.clientId,
-          stashedDraft: previous.stashedDraft,
-          stashedDocument: previous.stashedDocument,
-          stashedAttachments: previous.stashedAttachments,
-          textState,
-        }
-      : {
-          clientId: item.clientId,
-          stashedDraft: draftRef.current,
-          stashedDocument: composerDocumentRef.current,
-          stashedAttachments: [...attachmentsRef.current],
-          textState,
-        };
+    const document = restored ?? textState.document;
+    const next: QueueEditingState = {
+      clientId: item.clientId,
+      stashedDraft: previous?.stashedDraft ?? draftRef.current,
+      stashedDocument: previous?.stashedDocument ?? composerDocumentRef.current,
+      stashedAttachments: previous?.stashedAttachments ?? [...attachmentsRef.current],
+      messageFileIds: new Set((item.files ?? []).map((file) => file.id)),
+      removedMessageFiles: [],
+      stopTrackingMessageFiles: () => undefined,
+      textState,
+      draftTarget: queueEditDraftScope?.begin(item, textState.document),
+      resumed: restored !== undefined,
+    };
+    next.stopTrackingMessageFiles = remoteSessionStore.subscribeInputProjection(sessionId, (projection) => {
+      next.messageFileIds = queueEditMessageFileIds(next, projection);
+    });
     queueEditingRef.current = next;
     voiceDictationMarks.clear(voiceDictationScope());
     setQueueEditing(next);
     setQueueSelectedClientId(null);
-    applyComposerDocument(textState.document, { persist: false });
+    applyComposerDocument(document, { persist: false });
     const files = item.files ? [...item.files] : [];
     attachmentsRef.current = files;
     setAttachments(files);
@@ -10032,9 +10096,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       item.clientId,
       makeQueueEditLockCallback(),
     );
-    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(textState.document);
+    composerInputRef.current?.applyDocumentAndSetSelectionToEnd(document);
   }, [applyComposerDocument, discardQueueEditTransientAttachments, pendingUploads.length,
-    queueAvailabilityReason, queueBusy, makeQueueEditLockCallback, t, voiceDictationMarks, voiceDictationScope]);
+    queueAvailabilityReason, queueBusy, queueEditDraftScope, makeQueueEditLockCallback, sessionId, t, voiceDictationMarks, voiceDictationScope]);
+
+  useEffect(() => {
+    if (!queueEditDraftScope || !liveScreensFocused || !composerDraftHydrated || !canUseComposer
+      || routeDraft || queueAvailabilityReason || queueBusy || sending || pendingUploads.length > 0
+      || queueEditingRef.current || messageEditingRef.current || queueEditSaveInFlightRef.current
+      || remoteSessionStore.getInputProjection(sessionId) !== inputProjection) return;
+    const saved = queueEditDraftScope.take(inputProjection, pendingSendItems);
+    if (saved) beginQueueEdit(saved.item, saved.document);
+  }, [beginQueueEdit, canUseComposer, composerDraftHydrated, inputProjection, liveScreensFocused,
+    pendingSendItems, pendingUploads.length, queueAvailabilityReason, queueBusy, queueEditDraftScope, routeDraft, sending, sessionId]);
 
   const reconnectWaitingComputer = useWaitingComputerRecovery(
     deviceId, waitingSend?.clientId, readDeviceList, recoverWaitingPeer,
@@ -10116,7 +10190,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   useEffect(() => {
     const editing = queueEditing;
     if (!editing) return;
-    if (!inputProjection.pendingQueue.some((item) => item.clientId === editing.clientId)) {
+    const item = inputProjection.pendingQueue.find(entry => entry.clientId === editing.clientId);
+    if (!item || (editing.resumed && !queueEditSaveInFlightRef.current && !editing.draftTarget?.matches(item))) {
       cancelQueueEdit();
     }
   }, [cancelQueueEdit, inputProjection.pendingQueue, queueEditing]);
@@ -15013,6 +15088,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     busyAction={messageActionBusy?.kind ?? null}
                     busyClientId={messageActionBusy?.clientId ?? null}
                     canLoadEarlier={canLoadEarlierReading}
+                    historyGapAvailable={remoteHistoryAvailable}
                     detachedReading={detachedReading}
                     detachedReadingPosition={questionReading.position}
                     onExitDetachedReading={returnToLiveHistory}
@@ -15176,6 +15252,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           modelSwitchedSinceRefusal={modelSwitchedSinceRefusal}
                           onRecoverHistory={canRecoverHistory ? () => void recoverReadableHistory() : undefined}
                           sessionSource={currentSession?.source}
+                          currentModel={currentSession?.model}
+                          pendingModel={agentSwitchIntent?.model}
                           providerId={currentSession?.providerId}
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}

@@ -2330,10 +2330,196 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await marked()).toEqual([]);
   });
 
+  it.each(['claude-code', 'codex', 'pi'] as const)('keeps only the display status after an OpenRouter image timeout for %s', async agent => {
+    mountDb();
+    const id = 'openrouter';
+    const baseUrl = 'https://openrouter.ai/api/v1';
+    const harness = new IpcHarness();
+    let partial = false;
+    let ids = ['current', 'gone', 'back'];
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null }),
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: spec => fetchProviderModels(spec, async url => {
+        const modality = new URL(String(url)).searchParams.get('output_modalities');
+        if (partial && modality === 'image') throw new DOMException('Timed out', 'TimeoutError');
+        return Response.json({ data: modality ? [] : ids.map(id => ({ id })) });
+      }),
+    }));
+    const config: CustomProviderConfig = { id, name: id, runtimes: { [agent]: {
+      baseUrl, ...(agent === 'pi' && { wireProtocol: 'openai-chat' }),
+      models: ids.map(id => ({ id, name: id, discoveredMetadata: {} })),
+    } } };
+    await createCustomProvider(config);
+    const read = async () => (await getCustomProvider(id))!;
+    const missing = async () => buildUserProvider(await read()).models[agent]!
+      .filter(model => model.userModelConfig?.missingUpstream).map(model => model.id);
+    const refresh = async () => {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', apiKey: 'key', savedProviderId: id,
+      }) as { complete: boolean; models: DiscoveredModel[]; listingReceipt: string };
+      expect(result.complete).toBe(!partial);
+      const next = await read();
+      const runtime = next.runtimes[agent]!;
+      runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) => ({
+        ...model, listedUpstream: true as const,
+        ...(result.complete && !result.models.some(row => row.id === model.id) && { missingUpstream: true as const }),
+      }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, next, {}, { listingReceipts: { [agent]: result.listingReceipt } });
+    };
+    await refresh();
+    ids = ['current'];
+    await refresh();
+    expect(await missing()).toEqual(['gone', 'back']);
+    const stale = await read();
+    partial = true;
+    ids.push('back');
+    await refresh();
+    await refresh();
+    expect(await missing()).toEqual(['gone']);
+    const remove = () => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, {
+      removeWithdrawnModels: [{ agent, modelId: 'gone' }],
+    });
+    expect(await remove()).toMatchObject({ withdrawnRemoved: [] });
+    expect(await missing()).toEqual(['gone']);
+    partial = false;
+    await refresh();
+    expect(await remove()).toMatchObject({ withdrawnRemoved: [{ agent, modelId: 'gone' }] });
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('retains Flash status without allowing removal after a probe timeout for %s', async agent => {
+    mountDb();
+    const harness = new IpcHarness();
+    const id = 'glm-test';
+    const flash = 'glm-realtime-flash';
+    const baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
+    const catalogPresetId = 'zhipu-glm-cn';
+    let access: 'available' | 'unavailable' | 'unknown' = 'available';
+    registerProviderHandlers(harness, makeDeps({
+      readSavedProviderRoute: () => ({ baseUrl, modelsUrl: null, catalogPresetId }),
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: spec => fetchProviderModels({ ...spec, probeGlmFlash: async () => access },
+        async () => Response.json({ data: [{ id: 'glm-5' }] })),
+    }));
+    await createCustomProvider({ id, name: 'GLM', runtimes: { [agent]: {
+      baseUrl, catalogPresetId, ...(agent === 'pi' && { wireProtocol: 'openai-chat' }), models: [],
+    } } });
+    const refresh = async () => {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl, authMethod: 'apiKey', apiKey: 'key', savedProviderId: id,
+      }) as Awaited<ReturnType<typeof fetchProviderModels>>;
+      expect(result.complete).toBe(true);
+      const config = (await getCustomProvider(id))!;
+      const runtime = config.runtimes[agent]!;
+      runtime.models = mergeDiscoveredRuntimeModels(runtime.models, result.models!).map(({ missingUpstream: _old, ...model }) => ({
+        ...model, listedUpstream: true as const,
+        ...(model.id === flash && result.glmFlashProbe === 'unavailable' && { missingUpstream: true as const }),
+      }));
+      await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { [agent]: result.listingReceipt } });
+      return (await getCustomProvider(id))!.runtimes[agent]!.models.filter(model => model.missingUpstream).map(model => model.id);
+    };
+    expect(await refresh()).toEqual([]);
+    access = 'unavailable';
+    expect(await refresh()).toEqual([flash]);
+    const stale = await getCustomProvider(id);
+    access = 'unknown';
+    expect(await refresh()).toEqual([flash]);
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, stale, {}, {
+      removeWithdrawnModels: [{ agent, modelId: flash }],
+    })).toMatchObject({ withdrawnRemoved: [] });
+    access = 'available';
+    expect(await refresh()).toEqual([]);
+  });
+
+  it('allows separate removals from the same complete listing until a partial refresh', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    runtime.models = ['gone', 'gone2', 'gone3'].map(id => ({ id, name: id, listedUpstream: true, missingUpstream: true }));
+    await createCustomProvider(config);
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as Promise<{ listingReceipt: string }>;
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: (await fetch()).listingReceipt } });
+    const remove = (modelId: string) => harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      removeWithdrawnModels: [{ agent: 'codex', modelId }],
+    });
+    for (const modelId of ['gone', 'gone2']) {
+      expect(await remove(modelId)).toMatchObject({ withdrawnRemoved: [{ agent: 'codex', modelId }] });
+    }
+    complete = false;
+    await fetch();
+    expect(await remove('gone3')).toMatchObject({ withdrawnRemoved: [] });
+    expect((await getCustomProvider(config.id))!.runtimes.codex!.models.map(model => model.id)).toEqual(['gone3']);
+  });
+
+  it.each(['endpoint', 'headers', 'key'] as const)('keeps a partial refresh display marker only until the %s changes', async change => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    runtime.models[0] = { ...runtime.models[0]!, listedUpstream: true, missingUpstream: true };
+    config.runtimes.pi = { ...structuredClone(runtime), wireProtocol: 'openai-chat' };
+    await createCustomProvider(config);
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: () => 'key',
+      fetchModels: async spec => ({ ok: true, complete: spec.agent === 'codex', models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const listingReceipts: Partial<Record<AgentKind, string>> = {};
+    for (const agent of ['pi', 'codex'] as const) {
+      const result = await harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+        agent, baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+      }) as { listingReceipt: string };
+      listingReceipts[agent] = result.listingReceipt;
+    }
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts });
+    const removeWithdrawnModels = ['pi', 'codex'].map(agent => ({ agent, modelId: runtime.models[0]!.id }));
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { removeWithdrawnModels }))
+      .toMatchObject({ withdrawnRemoved: [] });
+    const status = async () => (await getCustomProvider(config.id))!.runtimes.codex!.models[0]?.missingUpstream;
+    expect(await status()).toBe(true);
+    if (change === 'endpoint') runtime.baseUrl = 'https://other.example/v1';
+    if (change === 'headers') runtime.headers = { 'X-Project': 'another' };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, change === 'key' ? { codex: 'new-key' } : {});
+    expect(await status()).toBeUndefined();
+  });
+
+  it('cannot renew a withdrawal with an older listing after a newer partial response', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    const config = structuredClone(validConfig);
+    const runtime = config.runtimes.codex!;
+    const model = runtime.models[0]!;
+    model.listedUpstream = model.missingUpstream = true;
+    await createCustomProvider(config);
+    let complete = true;
+    registerProviderHandlers(harness, makeDeps({
+      fetchModels: async () => ({ ok: true, complete, models: [{ id: 'other', name: 'Other' }] }),
+    }));
+    const fetch = () => harness.invoke(MAKER_INVOKE.PROVIDER_MODELS_FETCH, {
+      agent: 'codex', baseUrl: runtime.baseUrl, authMethod: 'apiKey', savedProviderId: config.id,
+    }) as Promise<{ listingReceipt: string }>;
+    const older = await fetch();
+    complete = false;
+    await fetch();
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, { listingReceipts: { codex: older.listingReceipt } });
+    expect(await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, config, {}, {
+      removeWithdrawnModels: [{ agent: 'codex', modelId: model.id }],
+    })).toMatchObject({ withdrawnRemoved: [] });
+  });
+
   it('applies confirmed withdrawals to the latest saved connection only', async () => {
     mountDb();
     const harness = new IpcHarness();
-    registerProviderHandlers(harness, makeDeps({ readCustomProviderKeyForMutation: vi.fn(() => 'key') }));
+    registerProviderHandlers(harness, makeDeps({
+      readCustomProviderKeyForMutation: vi.fn(() => 'key'),
+      fetchModels: async () => ({ ok: true, complete: true, models: [{ id: 'old', name: 'old' }] }),
+    }));
     const row = (id: string, listed = true, missing = false) => ({ id, name: id, discoveredMetadata: {},
       ...(listed ? { listedUpstream: true as const } : {}), ...(missing ? { missingUpstream: true as const } : {}) });
     const base = (models: ReturnType<typeof row>[]): CustomProviderConfig => ({ id: 'withdraw-gw', name: 'Gateway',
@@ -7519,6 +7705,17 @@ describe('Agent API connection configuration', () => {
     expect(refreshed.find(model => model.id === 'hy4-flash-free')?.reasoningOffEffort).toBeUndefined();
     expect(refreshed.find(model => model.id === 'hungerg-free')?.supportsReasoning).toBeUndefined();
 
+  });
+
+  it('clears the missing status only for models rediscovered by a partial settings refresh', async () => {
+    setup({ fetchModels: async () => ({ ok: true, complete: false, models: [{ id: 'back', name: 'Back' }] }) });
+    const providerId = 'gateway';
+    await createCustomProvider({ id: providerId, name: 'Gateway', runtimes: { pi: { ...runtime,
+      models: ['back', 'gone'].map(id => ({ id, name: id, discoveredMetadata: {}, listedUpstream: true, missingUpstream: true })),
+    } } });
+    await manageAppModels({ operation: 'connection', change: { action: 'refreshModels', providerId, agent: 'pi' } }, async () => {});
+    const models = (await getCustomProvider(providerId))!.runtimes.pi!.models;
+    expect(models.filter(model => model.missingUpstream).map(model => model.id)).toEqual(['gone']);
   });
 
   it('keeps an explicit name over discovery metadata, including after another refresh', async () => {

@@ -1133,11 +1133,32 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(screen.queryByRole('switch', { name: 'Custom model' })).toBeNull();
   });
 
+  it('does not offer cleanup for a complete chat list when the Flash probe times out', async () => {
+    const config = withdrawnConfig();
+    const runtime = config.runtimes.codex!;
+    runtime.baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
+    runtime.catalogPresetId = 'zhipu-glm-cn';
+    runtime.models.push({ id: 'glm-realtime-flash', name: 'Flash', listedUpstream: true, missingUpstream: true });
+    selectSpeechProvider(config);
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
+      ok: true, complete: true, models: current, glmFlashProbe: 'unknown' as const, listingReceipt: 'partial',
+    }));
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(vi.mocked(updateCustomProvider).mock.calls[0][2]?.listingReceipts).toEqual({ codex: 'partial' });
+  });
+
   it.each(['unavailable', 'unknown'] as const)('handles %s Flash access independently of a failed chat refresh', async access => {
     const chat = { id: 'glm-5', name: 'My chat', defaultEnabled: false };
     selectSpeechProvider({
       id: 'glm', name: 'GLM', runtimes: { codex: { baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-        catalogPresetId: 'zhipu-glm-cn', models: [chat, { id: 'glm-realtime-flash', name: 'My Flash', nameExplicit: true,
+        catalogPresetId: 'zhipu-glm-cn', models: [chat,
+          { id: 'gone', name: 'Gone', listedUpstream: true, missingUpstream: true },
+          { id: 'gone2', name: 'Gone 2', listedUpstream: true, missingUpstream: true },
+          { id: 'glm-realtime-flash', name: 'My Flash', nameExplicit: true,
           discoveredMetadata: { mode: 'realtime', modalities: { input: ['audio'], output: ['audio'] } } }] } },
     });
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
@@ -1157,6 +1178,8 @@ describe('ProvidersSection — 双栏管理', () => {
       const flash = models.find(m => m.id === 'glm-realtime-flash');
       expect(flash).toMatchObject({ name: 'My Flash', discoveredMetadata: { mode: 'realtime' } });
       expect(flash!.discoveredMetadata).not.toHaveProperty('modalities');
+      expect(models.filter(model => model.missingUpstream).map(model => model.id)).toEqual(['gone', 'gone2']);
+      expect(toast.info).not.toHaveBeenCalled();
     }
   });
 

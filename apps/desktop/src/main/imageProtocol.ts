@@ -1,5 +1,6 @@
 import { protocol, type CustomScheme } from 'electron';
 import * as imageCacheStore from './imageCacheStore.desktop';
+import { mediaResponseBody } from './cindy-media/rangeResponse';
 
 import { createLogger } from './logger';
 
@@ -23,11 +24,7 @@ export function registerImageProtocolHandler(): void {
   protocol.handle(SCHEME, async (request) => {
     try {
       const { buffer, mimeType } = await imageCacheStore.readFile(request.url);
-      const body = buffer.buffer.slice(
-        buffer.byteOffset,
-        buffer.byteOffset + buffer.byteLength,
-      ) as ArrayBuffer;
-      return new Response(body, {
+      return new Response(mediaResponseBody(buffer), {
         status: 200,
         headers: {
           'Content-Type': mimeType,
