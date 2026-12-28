@@ -201,6 +201,29 @@ it('retains a paused checkpoint on revocation during settling and lets the origi
   expect(f.deleted).toEqual([]);
 });
 
+it('keeps both default-tag aliases busy after the pull stops until cancellation cleans its checkpoint', async () => {
+  await using f = await fixture();
+  const { pending } = await f.start();
+  const settling = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.state.settle = () => { settling.resolve(); return release.promise; };
+  const cancel = f.call('abort', 'cancel', 'fixture');
+  try {
+    await Promise.race([cancel, settling.promise]);
+    expect(await pending).toMatchObject({ stopped: 'cancel' });
+    expect(await f.store.read(name)).not.toBeNull();
+    for (const alias of [name, 'fixture']) {
+      await expect(f.call('pull', alias)).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    }
+  } finally {
+    release.resolve();
+    await cancel;
+  }
+  expect(await f.store.read(name)).toBeNull();
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  await f.pause('fixture');
+});
+
 it('does not consume a replacement checkpoint or allow a second discard to race it', async () => {
   await using f = await fixture();
   await f.pause();
@@ -509,4 +532,44 @@ it('keeps the checkpoint when the daemon has not settled and rechecks replacemen
   await f.call('discard-paused', name);
   expect(await readFile(f.partial, 'utf8')).toBe('replacement');
   expect(f.deleted).toEqual([]);
+});
+
+it('reclaims the partial of a download interrupted by an account switch when the original account discards it', async () => {
+  await using f = await fixture();
+  const { pending } = await f.start();
+  await vi.waitFor(async () => expect((await f.store.read(name))?.digests).toEqual([digest]), { timeout: 3000 });
+  const finish = beginAppSessionBoundary();
+  f.change();
+  finish();
+  expect(await pending).toBeInstanceOf(Error);
+  f.state.owner = { dataOwnerId: 'first', generation: 3 };
+  await f.call('discard-paused', name);
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await f.store.read(name)).toBeNull();
+});
+
+it('keeps the previous partial ownership on the resumed attempt checkpoint so a later account switch can still discard it', async () => {
+  await using f = await fixture();
+  await f.pause();
+  const saved = await f.store.read(name);
+  expect(saved?.digests).toEqual([digest]);
+  expect(saved?.identity?.partials?.length).toBe(1);
+  const gate = Promise.withResolvers<void>();
+  f.state.onPull = () => gate.promise;
+  const pending = f.call('pull', name).catch(e => e);
+  await vi.waitFor(async () => {
+    const current = await f.store.read(name);
+    expect(current).not.toBeNull();
+    expect(current?.identity?.attempt).not.toBe(saved?.identity?.attempt);
+  }, { timeout: 3000 });
+  expect(await f.store.read(name)).toMatchObject({ digests: [digest] });
+  const finish = beginAppSessionBoundary();
+  f.change();
+  finish();
+  gate.resolve();
+  expect(await pending).toBeInstanceOf(Error);
+  f.state.owner = { dataOwnerId: 'first', generation: 3 };
+  await f.call('discard-paused', name);
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await f.store.read(name)).toBeNull();
 });

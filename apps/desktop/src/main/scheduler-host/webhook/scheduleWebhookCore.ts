@@ -93,6 +93,7 @@ const isPluginSource = (schedule: Schedule | null | undefined): boolean =>
 export interface ScheduleWebhookHostOptions {
   local?: boolean;
   remote?: Omit<ScheduleWebhookRemoteDeps, 'onBatch' | 'onChanged'> & { isSignedIn(): boolean };
+  skipBacklog?(scheduleId: string): Promise<void>;
   onStatusChanged?(): void;
   onQuotaExhausted?(quota: RemoteWebhookQuota): void;
 }
@@ -117,7 +118,7 @@ function loadState(file: string): ScheduleWebhookQueueState {
   const raw = readAtomicFileSync(file);
   if (raw === null) return { endpoints: {} };
   const parsed = JSON.parse(raw) as Partial<ScheduleWebhookQueueState>;
-  return { port: parsed.port, endpoints: parsed.endpoints ?? {} };
+  return { port: parsed.port, openedAt: parsed.openedAt, endpoints: parsed.endpoints ?? {} };
 }
 
 function remoteIdentityStore(file: string, assertCurrent?: () => void): NonNullable<ScheduleWebhookRemoteDeps['identityStore']> {
@@ -195,6 +196,12 @@ export class ScheduleWebhookCore {
       save: async (state) => writeAtomically(stateFile, JSON.stringify(state), platform.assertCurrent),
       getSchedule: (id) => scheduler.get(id),
       isBusy: (id) => scheduler.getInflightCount(id) > 0,
+      runStarted: async (id, runId) => {
+        const run = await scheduler.findRun(id, runId);
+        if (!run) return false;
+        return !!run.sessionId || (run.status !== 'running' && run.status !== 'interrupted')
+          || (await scheduler.get(id))?.executionMode === 'script';
+      },
       fire: (id, webhook, onRunCreated) => runDetached(async () => {
         if (this.remote && !this.options.local && !isPluginSource(await scheduler.get(id))) {
           await this.remote.refresh({ passive: true });
@@ -205,6 +212,7 @@ export class ScheduleWebhookCore {
         platform.assertCurrent?.();
         return scheduler.dispatchEvent(id, { kind: 'webhook', webhook, onRunCreated });
       }),
+      ...(options.skipBacklog ? { skipBacklog: (id: string) => runDetached(() => options.skipBacklog!(id)) } : {}),
       onMaxRunsReached: (id, { maxRuns, dispatched }) => runDetached(async () => {
         if (this.stopped) return;
         await this.refreshing;
@@ -258,7 +266,8 @@ export class ScheduleWebhookCore {
         return;
       }
       this.port = this.queue.port;
-      this.releasePluginEvents = setPluginEventSink((plugin, event) => this.acceptPluginEvent(plugin, event));
+      this.releasePluginEvents = setPluginEventSink((plugin, event, assertBeforeAccept) =>
+        this.acceptPluginEvent(plugin, event, assertBeforeAccept));
       this.scheduler.on('changed', this.onChanged);
       await this.refresh();
       if (!this.stopped && this.remote && !this.options.local) {
@@ -590,17 +599,23 @@ export class ScheduleWebhookCore {
     }
   }
 
-  async acceptPluginEvent(plugin: string, published: PluginPublishedEvent): Promise<PluginEventPublishResult> {
+  async acceptPluginEvent(
+    plugin: string,
+    published: PluginPublishedEvent,
+    assertBeforeAccept?: () => void,
+  ): Promise<PluginEventPublishResult> {
     return runDetached(async () => {
       if (this.stopped) throw new Error('schedule webhook host is stopped');
       let accepted = 0;
       let matched = 0;
       let duplicates = 0;
-      for (const schedule of await this.scheduler.list({ status: 'active' })) {
+      const schedules = await this.scheduler.list({ status: 'active' });
+      assertBeforeAccept?.();
+      for (const schedule of schedules) {
         if (this.stopped) throw new Error('schedule webhook host is stopped');
         const trigger = schedule.webhookTrigger;
         if (trigger?.source?.preset !== 'plugin' || !trigger.source.sources.some((item) => item.plugin === plugin)) continue;
-        const result = await this.queue.acceptPlugin(schedule.id, plugin, published, trigger.endpointId);
+        const result = await this.queue.acceptPlugin(schedule.id, plugin, published, trigger.endpointId, assertBeforeAccept);
         if (result === 'filtered') continue;
         matched += 1;
         if (result === 'queued') accepted += 1;

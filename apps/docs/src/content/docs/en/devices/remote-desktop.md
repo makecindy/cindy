@@ -4,6 +4,9 @@ description: "Control another computer from a phone or desktop, or start a task 
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/renderer/components/settings/useRemoteDesktopSetting.ts"
+  - "apps/remote-daemon/src/service/platformService.ts"
+  - "apps/remote-daemon/native-windows/menu.rs"
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
@@ -26,6 +29,9 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/device-link/keepAwakePowerMonitor.ts"
+  - "apps/desktop/src/main/device-link/power-blocker.ts"
+  - "apps/desktop/src/renderer/components/settings/AwayFromComputerSection.tsx"
   - "apps/remote-daemon/src/platform/windowsPrivacy.ts"
   - "apps/desktop/native/remote-desktop/windows-input/src/standby.rs"
   - "apps/desktop/src/main/remote-desktop/desktopFilesTransportCore.ts"
@@ -38,6 +44,9 @@ sources:
   - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
+  - "apps/desktop/src/renderer/components/chat/taskWebLink.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webGateway.ts"
+  - "apps/desktop/src/main/loopback-tunnel/webTunnelTarget.ts"
   - "docs/faq.md"
 verified: 2026-12-20
 verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
@@ -46,6 +55,8 @@ verifiedRevision: bdc2c163a44e17992dbf82c976bbd92883800808
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
 
 ## Open Remote Desktop from a phone or computer
+
+First check which devices on your account can control this computer. With device control and Remote Desktop enabled, a background service can wait for connections after you quit Cindy. Windows registers a scheduled task that starts the service when the current user signs in. Screen sharing begins only when a Remote Desktop session starts.
 
 1. [Connect your phone](/docs/en/devices/mobile/) or sign in to the same account on both computers. On the computer you want to control, enable **Allow same-account devices to control this machine** under **Settings → Remote Connection**. Check that you can open a task on the target computer.
 2. On the computer you want to control, open **Settings → Remote Connection** and turn on **Allow remote desktop**. On macOS, follow the prompts to allow screen recording and keyboard and mouse control.
@@ -65,15 +76,23 @@ If dragging has no effect, click **Copy app path** in the guide and use **+** be
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
-When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, disconnects due to inactivity, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. Select **Reconnect** (or **Take over connection** when another device is connected) right in the viewer window to connect again without closing it.
+
+**Disconnect** ends the current session. Authorized devices can still reconnect. To stop standby and end the current session, turn off **Allow remote desktop** under **Settings → Remote Connection** on the host. After you quit Cindy on Windows, look for Cindy Remote Desktop in the system tray. If present, its menu shows **Waiting for a connection**, **Online**, **Screen being viewed** or **Being controlled** and offers **Turn Off Remote Desktop**.
+
+If [the device is online but tasks fail to load](/docs/en/troubleshooting/overview/#device-online-but-tasks-fail-to-load), check the main app and the latest task read. The standby service can handle Remote Desktop connections independently.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
 
+When you connect from another computer, clipboard sync is on by default. If the host doesn’t support automatic sync, look for **Clipboard** in the toolbar to copy or paste manually. If the host doesn’t support manual transfers either, open **Security** in the toolbar. A message under **Clipboard sync** explains that the setting is unavailable.
+
 ## Choose whether to enable lock screen control on Windows
+
+If the viewer says it can’t control the Windows PC right now, try reconnecting first. This message can also appear when Cindy can’t tell whether the PC is locked. If the PC is locked, unlock it locally or check the lock screen control permission.
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
-If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
 
 ## Transfer files between computers
 
@@ -98,6 +117,14 @@ If tapping a menu item doesn’t open its submenu, go to **Controls → Input mo
 ## If Windows asks for network access after an update
 
 Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+
+## Keep the computer awake while you are away
+
+On the computer you want to access, open **Settings → General → When You're Away**. On a Mac or Windows PC where Cindy detects a battery, choose the plugged-in sleep behavior and set **Keep awake on battery power** separately. Cindy applies the matching setting when the power source changes. Computers without a detected battery use the single sleep setting.
+
+When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
+
+On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, **Solid black** shows only a black screen, and **Custom image** shows the local picture you choose full screen on every display. You can preview, change, or clear the custom image; clearing restores the default screen, and a missing or damaged image also falls back to it.
 
 ## When a Windows PC cannot confirm the privacy screen
 
@@ -128,3 +155,13 @@ Open **Display & Sound** on a computer or **Controls → Display** on a phone:
 4. Describe what to verify. Try “Report the computer name and checked-out commit first. Build the extension, install it and check that the popup opens. List the results, any errors and the output path.” Open the same task on the Mac to read the reply. The path points to a file or folder on Windows.
 
 For Cindy to click or type on Windows, turn on **Computer automation** under **Settings → Automation** on that computer. Follow the driver installation prompts and keep the target window visible. You can also leave automation off, run command-line tests first and use Remote Desktop to check the interface yourself.
+
+## Open a local web page from another computer
+
+When Cindy starts a web service on another computer, its reply includes an address such as `http://localhost:3000`. Open the task on the computer in front of you and click the link. The page opens there, and Remote Desktop can stay off.
+
+1. Sign in to the same account on both computers and update both to a version of Cindy that supports this. On the computer running the web service, enable **Allow same-account devices to control this machine**.
+2. Wait for the reply to finish, then click a link that starts with `http://localhost` or `http://127.0.0.1`. A notice names the computer whose page is opening.
+3. If you see **This page is closed**, go back to the task and click the link again. The connection ends when the task is closed, the device disconnects, remote control is turned off or the page has been idle for 30 minutes.
+
+Each click opens only that address. If the page also relies on another local port, that part may not load. Addresses starting with `https://localhost`, phones and tasks running on an SSH host are not supported yet.

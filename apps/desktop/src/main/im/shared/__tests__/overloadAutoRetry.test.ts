@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
@@ -238,9 +239,12 @@ describe('overloadAutoRetry decision matrix', () => {
     });
 
     it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
-      const network = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const unreachable = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const transient = { reason: 'acp-request-failed', message: 'Network error: upstream connection reset (ECONNRESET)' };
       const invalid = { ...fields, message: 'invalid argument' };
-      expect(decideChannelFallbackRecovery({ ...recovery, errorData: network, modelGroupAutoSwitch: true }))
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: unreachable, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'switch-model-group', accountUnavailable: true, cause: 'unavailable' });
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: transient, modelGroupAutoSwitch: true }))
         .toMatchObject({ action: 'retry-same-source' });
       expect(isChannelFallbackCandidateError(invalid)).toBe(false);
     });
@@ -426,7 +430,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       forceContinuation: false,
     });
 
-    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost', 'remote_agent_restarted']) {
       const decision = decideChannelFallbackRecovery({
         errorData: { reason, message: 'stalled after accept' },
         sameSourceAttempt: 0,
@@ -439,6 +443,21 @@ describe('createChannelModelGroupOverloadFallback', () => {
       if (decision.action !== 'stop') {
         expect(decision.forceContinuation).toBe(true);
       }
+    }
+
+    for (const [reason, modelGroupAutoSwitch] of [
+      [REMOTE_RUN_MANUAL_RECOVERY_REASON, true],
+      [REMOTE_RUN_ENDED_REASON, true],
+      ['remote_agent_restarted', false],
+    ] as const) {
+      expect(decideChannelFallbackRecovery({
+        errorData: { reason, message: '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended.' },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch,
+      })).toEqual({ action: 'stop' });
     }
 
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
@@ -617,7 +636,16 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
-  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+  it('stops gateway budget exhaustion even with model and account failover enabled', () => {
+    const errorData = { errorStatus: 429, sdkError: 'rate_limit', message: '{"error":{"type":"budget_exceeded","code":"429"}}' };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true, botFallback: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a legacy request budget signal', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
     expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);

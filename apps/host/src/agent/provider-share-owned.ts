@@ -3,7 +3,9 @@ import type { ProviderShareListing, ProviderShareOwned } from '@cindy/device-lin
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { ProviderShareListContinuity, onProviderShareAuthorityObservation }
   from '../../../desktop/src/main/device-link/providerShareListContinuity.js';
+import type { ProviderShareMemberCommit } from '../../../desktop/src/main/device-link/providerShareListAuthority.js';
 import {
+  applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
   ownedSharePollDelay, revokeChangedShareMembers,
   checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares,
   type OwnedShareGuestAccessCheck, type OwnedShareMemberRef, type OwnedShareSnapshotPorts, type OwnedShareSnapshotState,
@@ -35,8 +37,22 @@ interface Snapshot extends OwnedShareSnapshotState {
   lifetime: number;
   hold: number;
   stopped: boolean;
+  hotUntil: number;
   refreshing: Promise<void> | null;
+  reading: number;
+  applied: number;
+  lastRead: number;
   stopAuthority(): void;
+}
+
+export const HOST_OWNED_SHARE_READ_NOTES = {
+  finished: '读取序号只记在本次读取确实把一份完整名单应用到快照上的时候：失败、中途因快照短暂失效提前返回、名单不完整（缺授权、有不可用或沿用旧行的分享）、或者读取所属的快照代次已经退役，都不记。合并进已在进行的读取时，拿到的是那次读取开始时的序号。',
+} as const;
+
+let readSequence = 0;
+
+export function providerShareOwnedReadSequence(): number {
+  return readSequence;
 }
 
 export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
@@ -53,14 +69,19 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     && deps.ownerLifetime() === rt.lifetime && deps.profileHoldGeneration() === rt.hold;
   function schedule(rt: Snapshot, reset: boolean) {
     if (!deps.lifecycle || !current(rt)) return;
-    const pending = rt.shares.some(share => share.requests.length > 0);
-    const idle = rt.fetchedAt > 0 && rt.complete && !rt.shares.length && !rt.retryAfterMs;
-    deps.lifecycle.schedule(idle ? undefined : ownedSharePollDelay(rt, pending), reset);
+    const hot = Date.now() < rt.hotUntil || rt.shares.some(share => share.requests.length > 0);
+    const idle = !hot && rt.fetchedAt > 0 && rt.complete && !rt.shares.length && !rt.retryAfterMs;
+    deps.lifecycle.schedule(idle ? undefined : ownedSharePollDelay(rt, hot), reset);
   }
+  const readLists = new WeakMap<readonly ProviderShareOwned[], boolean>();
   const ports: OwnedShareSnapshotPorts<Snapshot> = {
-    prepareSnapshot: deps.lifecycle?.events.prepareSnapshot,
+    async prepareSnapshot(next, evidence) {
+      readLists.set(next, evidence.complete);
+      return deps.lifecycle ? deps.lifecycle.events.prepareSnapshot(next, evidence) : false;
+    },
     current, ownerScopeKey: deps.ownerScopeKey, selfDeviceId: deps.selfDeviceId, listOwned: deps.listOwned,
     apply(rt, next, prepared) {
+      if (rt.reading && readLists.get(next) === true && rt.complete) rt.applied = rt.reading;
       const previous = rt.shares;
       if (rt.fetchedAt === 0 || JSON.stringify(rt.shares) !== JSON.stringify(next)) revision++;
       rt.shares = next;
@@ -102,7 +123,7 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
         if (current(rt)) withdrawOwnedShares(ports, rt, new Set([...rt.unavailable, ...rt.continuity.unavailable()]));
       }),
       scope: deps.shareOwnerKey(), lifetime: deps.ownerLifetime(), hold: deps.profileHoldGeneration(),
-      stopped: false, refreshing: null, stopAuthority: () => {},
+      stopped: false, hotUntil: 0, refreshing: null, reading: 0, applied: 0, lastRead: 0, stopAuthority: () => {},
     };
     snapshot = rt;
     rt.stopAuthority = onProviderShareAuthorityObservation(event => observeOwnedShareAuthority(ports, rt, event));
@@ -121,10 +142,16 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
     refresh(reason = 'host-read'): Promise<void> {
       const rt = open();
       if (!rt) return Promise.resolve();
-      rt.refreshing ??= readOwnedShares(ports, rt, reason).finally(() => {
-        rt.refreshing = null;
-        schedule(rt, true);
-      });
+      if (!rt.refreshing) {
+        const sequence = ++readSequence;
+        rt.reading = sequence;
+        rt.refreshing = readOwnedShares(ports, rt, reason).then(() => {
+          if (rt.applied === sequence) rt.lastRead = sequence;
+        }).finally(() => {
+          rt.refreshing = null;
+          schedule(rt, true);
+        });
+      }
       return rt.refreshing;
     },
     loaded(): readonly ProviderShareOwned[] | null {
@@ -148,9 +175,28 @@ export function createHostOwnedShareSnapshot(deps: HostOwnedSharesDeps) {
       return checkOwnedShareGuestAccess(ports, rt, controller);
     },
     revision: () => revision,
+    lastReadFinished: () => live()?.lastRead ?? 0,
     onChanged(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    markActive(durationMs = OWNED_SHARE_HOT_AFTER_LINK_MS) {
+      const rt = live();
+      if (!rt) return;
+      rt.hotUntil = Math.max(rt.hotUntil, Date.now() + durationMs);
+      schedule(rt, false);
+    },
+    applyLinkRevocation(linkId: string) {
+      const rt = live();
+      if (rt) applyOwnedShareLinkRevocation(ports, rt, linkId);
+    },
+    applyRequestDecision(requestId: string) {
+      const rt = live();
+      if (rt) applyOwnedShareRequestDecision(ports, rt, requestId);
+    },
+    applyMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit) {
+      const rt = live();
+      if (rt) applyOwnedShareMemberChange(ports, rt, memberId, status, proof);
     },
     stop: () => retire(snapshot),
   };

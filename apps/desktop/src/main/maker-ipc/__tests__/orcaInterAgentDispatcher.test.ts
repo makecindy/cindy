@@ -31,6 +31,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { hasSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock.js';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
@@ -228,6 +229,41 @@ describe('sender-chosen steering into an active turn', () => {
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
   const assignment = { ...report, source: 'lead' as const, senderLabel: 'Lead' };
+
+  it.each([report, assignment])('rejects manual Pi compact waiting behind a $source dispatch before agent_start', async input => {
+    const sid = input.targetSessionId;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const prepare = vi.fn(async () => { await gate; return false; });
+    let close!: () => void;
+    const closed = new Promise<void>(resolve => { close = resolve; });
+    const compactSession = vi.fn(async () => ({}));
+    const handle = {
+      id: 'native-thread', agentKind: 'pi', model: 'm',
+      send: vi.fn(async () => {}), isTurnRunning: () => false, compactSession,
+      async *events() { await closed; },
+      async close() { close(); }, async abort() {}, setInteractionResolver() {},
+    } as unknown as AgentSessionHandle;
+    const session = new Session({
+      id: sid, agentKind: 'pi', workDir: '/fixture', handle,
+      capabilities: { manualCompact: { supported: true } } as never,
+      logger: { ...mocks.logger, trace() {}, fatal() {}, child: () => mocks.logger } as unknown as Logger,
+      turnStallMs: 0,
+    });
+    onTestFinished(async () => { release(); await session.close(); });
+    const h = createHarness({
+      getLiveSession: () => session, withSendToSessionLock, hasSendToSessionLock,
+      prepareUnhealthySession: prepare,
+    });
+    const dispatch = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    expect(session.isTurnRunning()).toBe(false);
+    const compact = withSendToSessionLock(sid, () => session.compactSession());
+    release();
+    await expect(dispatch).resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    await expect(compact).rejects.toMatchObject({ code: 'SESSION_RUNNING' });
+    expect(compactSession).not.toHaveBeenCalled();
+  });
 
   it.each(['idle', 'replacement', 'closed', 'pending'] as const)('prepares the idle Worker route before dispatch (%s)', async mode => {
     const replacement = createLiveSession(async (_message, opts) => {
@@ -2143,11 +2179,15 @@ it('passes the dispatcher Agent receipt through the host worker adapter', async 
   }));
   const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', compiled)(dispatched);
+  const cancelWaitingWorker = vi.fn();
+  const dispatchWorkerMessage = new Function(
+    'dispatchOrEnqueueOrcaInterAgentMessage', 'activeStartupAutoResumeRunner', compiled,
+  )(dispatched, { cancelWaitingWorker });
   await expect(dispatchWorkerMessage({
     targetSessionId: 'worker-session', message: 'Continue', workerId: 'worker-1',
     dispatchMeta: { source: 'orca', context: 'switched-agent-receipt' },
   })).resolves.toMatchObject({ ok: true, agentKind: 'pi' });
+  expect(cancelWaitingWorker).toHaveBeenCalledExactlyOnceWith('worker-session');
 });
 
 it.each(directSwitchCases)('applies a deferred Agent switch before direct $name', async ({ source, from, to }) => {
@@ -2418,6 +2458,32 @@ describe('Orca reports in general next-turn batching', () => {
     expect(h.snapshots.some(items => items.map(item => item.clientId).join(',') === 'r1,r2,r3')).toBe(true);
     expect(h.discarded).not.toHaveBeenCalled();
   });
+
+  it.each(['sleeping', 'asleep after preparation', 'awake', 'manual'] as const)(
+    'uses the existing queue for remote automatic reports only when held: %s', async mode => {
+      let held = mode === 'sleeping' || mode === 'manual';
+      const h = createHarness({
+        getSessionRowSnapshot: async () => ({ title: 'Remote', status: 'active', userSendAt: null, agentDeviceId: 'share:provider' }),
+        shouldDeferRemoteAutoBridge: route => held && route.agentDeviceId === 'share:provider',
+        prepareUnhealthySession: async () => {
+          if (mode === 'asleep after preparation') held = true;
+          return false;
+        },
+      });
+      const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: 'target-session', rawContent: 'done', source: 'worker', senderLabel: 'Worker', workerId: 'worker-1',
+        ...(mode === 'manual' ? {} : { autoBridge: true as const }),
+        meta: { source: 'orca', context: 'automatic-report' },
+      });
+      const queued = mode === 'sleeping' || mode === 'asleep after preparation';
+      expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'dispatched' });
+      expect(h.queuedItems).toHaveLength(queued ? 1 : 0);
+      expect(h.order.includes('send-called')).toBe(!queued);
+      if (queued) expect(h.queuedItems[0]).toMatchObject({
+        origin: { kind: 'orca', autoBridge: true }, createOpts: { agentDeviceId: 'share:provider' },
+      });
+    },
+  );
 
   it('stamps only host auto-bridge reports on queued and direct paths', async () => {
     const params = { targetSessionId: 'target-session', rawContent: 'done', source: 'worker' as const, senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'auto-bridge-mark' } };

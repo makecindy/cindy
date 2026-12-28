@@ -127,7 +127,7 @@ describe('ModelPriceOverrideDialog', () => {
       name: 'settings.providers.models.priceOverride.save',
     });
     await waitFor(() => expect(save.hasAttribute('disabled')).toBe(false));
-    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('1');
+    expect(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.value).toBe('1');
 
     rerender(
       <ModelPriceOverrideDialog
@@ -140,7 +140,7 @@ describe('ModelPriceOverrideDialog', () => {
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(save.hasAttribute('disabled')).toBe(true));
-    expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe('');
+    expect(document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')?.value).toBe('');
 
     fireEvent.click(save);
     expect(setModelPriceOverride).not.toHaveBeenCalled();
@@ -160,7 +160,7 @@ describe('ModelPriceOverrideDialog', () => {
 
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
     const controls = [screen.getByRole('combobox', { name: 'settings.providers.models.priceOverride.currency' }),
-      ...Array.from(document.querySelectorAll('input[type="number"]'))];
+      ...Array.from(document.querySelectorAll('input[inputmode="decimal"]'))];
     expect(controls).toHaveLength(5);
     for (const control of controls) {
       expect(control.classList.contains('rounded-full')).toBe(true);
@@ -568,6 +568,144 @@ describe('ModelPriceOverrideDialog', () => {
     await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
     expect(priceInput(result).value).toBe('');
     expect(priceInput(result).disabled).toBe(true);
+  });
+
+  it('shows time-of-use controls only when timeOfUseSchedule is supported and saves custom peak/off-peak rates', async () => {
+    const deepseekView: ModelPriceOverrideView = {
+      ...priceView('deepseek-v4-pro'),
+      target: { providerId: 'deepseek', agent: 'codex', modelId: 'deepseek-v4-pro' },
+      allowedCurrencies: ['USD', 'CNY'],
+      timeOfUseSchedule: 'deepseek-official',
+    };
+    const savedView: ModelPriceOverrideView = {
+      ...deepseekView,
+      effective: {
+        ...deepseekView.effective!,
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5 },
+        },
+      },
+    };
+    getModelPriceOverride.mockResolvedValueOnce(deepseekView);
+    setModelPriceOverride.mockResolvedValueOnce(savedView);
+    const onOpenChange = vi.fn();
+    render(
+      <ModelPriceOverrideDialog
+        provider={{ ...provider, id: 'deepseek', name: 'DeepSeek' }}
+        row={row('deepseek-v4-pro')}
+        open
+        onOpenChange={onOpenChange}
+      />,
+    );
+    const toggle = await screen.findByRole('switch', {
+      name: 'settings.providers.models.priceOverride.timeOfUse',
+    });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.getByText('settings.providers.models.priceOverride.deepseekScheduleNote'),
+    ).toBeTruthy();
+
+    const peakInput = screen.getByLabelText(
+      'settings.providers.models.priceOverride.peakRates · settings.providers.models.priceOverride.input',
+    ) as HTMLInputElement;
+    const peakOutput = screen.getByLabelText(
+      'settings.providers.models.priceOverride.peakRates · settings.providers.models.priceOverride.output',
+    ) as HTMLInputElement;
+    const offPeakInput = screen.getByLabelText(
+      'settings.providers.models.priceOverride.offPeakRates · settings.providers.models.priceOverride.input',
+    ) as HTMLInputElement;
+    const offPeakOutput = screen.getByLabelText(
+      'settings.providers.models.priceOverride.offPeakRates · settings.providers.models.priceOverride.output',
+    ) as HTMLInputElement;
+    expect(offPeakInput.value).toBe('0.5');
+    expect(offPeakOutput.value).toBe('2');
+
+    fireEvent.change(peakInput, { target: { value: '3' } });
+    fireEvent.change(peakOutput, { target: { value: '9' } });
+    fireEvent.change(offPeakInput, { target: { value: '1.2' } });
+    fireEvent.change(offPeakOutput, { target: { value: '4.5' } });
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.providers.models.priceOverride.save' }),
+    );
+    await waitFor(() => expect(setModelPriceOverride).toHaveBeenCalledOnce());
+    expect(setModelPriceOverride).toHaveBeenCalledWith(deepseekView.target, {
+      currency: 'USD',
+      inputPerMtok: 3,
+      outputPerMtok: 9,
+      cacheReadPerMtok: null,
+      cacheCreatePerMtok: null,
+      timeOfUse: {
+        schedule: 'deepseek-official',
+        offPeak: {
+          inputPerMtok: 1.2,
+          outputPerMtok: 4.5,
+          cacheReadPerMtok: null,
+          cacheCreatePerMtok: null,
+        },
+      },
+    });
+  });
+
+  it('hides time-of-use controls for non-DeepSeek providers', async () => {
+    getModelPriceOverride.mockResolvedValueOnce(priceView('model-a'));
+    render(
+      <ModelPriceOverrideDialog
+        provider={provider}
+        row={row('model-a')}
+        open
+        presentation="inline"
+        onOpenChange={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(getModelPriceOverride).toHaveBeenCalledOnce());
+    expect(
+      screen.queryByRole('switch', { name: 'settings.providers.models.priceOverride.timeOfUse' }),
+    ).toBeNull();
+  });
+
+  it('disables the inline time-of-use switch while a save is in flight', async () => {
+    const deepseekView = {
+      ...priceView('deepseek-chat'),
+      target: { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-chat' },
+      timeOfUseSchedule: 'deepseek-official' as const,
+    };
+    let resolveSave!: (value: typeof deepseekView) => void;
+    getModelPriceOverride.mockResolvedValueOnce(deepseekView);
+    setModelPriceOverride.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSave = resolve; }),
+    );
+    render(
+      <ModelPriceOverrideDialog
+        provider={{ ...provider, id: 'deepseek', name: 'DeepSeek' }}
+        row={row('deepseek-chat')}
+        open
+        presentation="inline"
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const toggle = (await screen.findByRole('switch', {
+      name: 'settings.providers.models.priceOverride.timeOfUse',
+    })) as HTMLButtonElement;
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.disabled).toBe(true));
+    expect(setModelPriceOverride).toHaveBeenCalledOnce();
+    resolveSave({
+      ...deepseekView,
+      effective: {
+        ...deepseekView.effective!,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1, outputPerMtok: 5 },
+        },
+      },
+    });
+    await waitFor(() => expect(toggle.disabled).toBe(false));
   });
 
 });

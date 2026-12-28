@@ -15,7 +15,7 @@ function companionRowKind(item: MobileMessageRenderItem) {
     if (item.message.kind === 'assistant' && !item.message.systemCardType) return 'reply';
     return 'boundary';
   }
-  return item.type === 'pending_send' || item.type === 'fork_origin' ? 'boundary' : 'artifact';
+  return item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap' ? 'boundary' : 'artifact';
 }
 
 export function companionTurnContinuations(items: readonly MobileMessageRenderItem[]): ReadonlySet<string> {
@@ -202,9 +202,10 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   const grouped = groupTeammateProcess(visible, {
     children: item => item.type === 'work_group' ? item.children : undefined,
-    isProgress: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
-      && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
-        || (liveItems.has(item))),
+    isProgress: item => item.type === 'agent_task'
+      || (item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType
+        && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
+          || (liveItems.has(item)))),
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemStart,
     end: item => itemEnd(item, itemStart(item)),
@@ -272,7 +273,7 @@ function isVisibleCompanionReply(
 }
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
-  if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
+  if (item.type === 'pending_send' || item.type === 'fork_origin' || item.type === 'history_gap') return true;
   return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
     && !isSteerUserRow(item.message.source);
 }

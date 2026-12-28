@@ -151,7 +151,11 @@ describe('Desktop database startup with workspace moves', () => {
     configureUserDataDir(profile);
     configureMigrationRuntime({ drizzleDir: path.join(root, 'missing-migrations'), isPackaged: false });
     await expect(ensureReady(user)).resolves.toMatchObject({ ready: false, error: { code: 'MIGRATE_FAILED' } });
-    await expect(workspaceMoveStatus(ownerScopedPath(profile, user), bot)).rejects.toThrow();
+    const configuredOwner = ownerScopedPath(profile, user);
+    await expect(workspaceMoveStatus(configuredOwner, bot)).resolves.toMatchObject({
+      phase: 'none',
+      source: path.join(configuredOwner, 'bots', bot, 'workspace'),
+    });
   });
 
   it('reads the same migration from settings before, during and after startup through a relocated profile', async () => {

@@ -151,6 +151,7 @@ test('distinguishes same-name invoke, one-way event, and synchronous mirror regi
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
   assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
   assert.equal(owner({ channel: 'worktree:open-multibox-ui', file: main('worktree/index.ts') }), 'B');
+  assert.equal(owner({ channel: 'companion-import:open-grok-bot', file: main('bot-import/registration.ts') }), 'C:window');
   assert.equal(owner({ channel: 'ai-virtual-display:status', file: main('ai-virtual-display/index.ts') }), 'B');
   assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
   assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
@@ -221,9 +222,11 @@ test('local window and device settings keep their real owner', () => {
   }
   const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
   assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
-  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+  for (const neighbor of ['setup-migration:preview', 'setup-migration:reload-resume-x']) {
     assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
   }
+  const apply = classify({ channel: 'setup-migration:apply', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([apply.category, apply.sub, isWindowClass(apply), isHostWork(apply)], ['C', 'two-phase', true, false]);
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -235,9 +238,10 @@ test('completed companion, review and draft device invokes require a bound provi
   const companion = ['caps', 'targets', 'hand-over', 'flush'].map(name => `maker:companion-cloud:${name}`);
   const draft = 'maker:composer-draft:get';
   const review = 'git-review:remote-op';
+  const files = 'file-browser:remote-op';
   const live = 'maker:companion-live:read';
-  const rows = [live, ...companion, draft, review].map(channel => {
-    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : 'maker-ipc/register.ts') };
+  const rows = [live, ...companion, draft, review, files].map(channel => {
+    const registration = { channel, kind: 'invoke', file: main(channel === review ? 'git-review/device-op.ts' : channel === files ? 'file-browser/device-op.ts' : 'maker-ipc/register.ts') };
     const classification = classify(registration, contract);
     assert.equal(classification.sub, 'device-link', channel);
     assert.equal(isDebt(classification), false);
@@ -268,6 +272,14 @@ test('completed companion, review and draft device invokes require a bound provi
     ['agent/deviceReviewTransportCore.ts', 'receipt.valid()', 'true', [review]],
     ['agent/deviceReviewTransportCore.ts', '{ isAuthorized, revokedPayload: denied }', 'guard', [review]],
     ['assembly/git-review-commands-stage5.ts', 'isGitReviewReadOp(args?.op)', 'true', [review]],
+    ['device-link.ts', 'deviceFiles.transport(client)', 'client', [files]],
+    ['device-link.ts', 'assertWritable: refuseWhileHeld', 'assertWritable() {}', [files]],
+    ['device-link.ts', 'deviceFiles.dispose()', 'noop()', [files]],
+    ['assembly/wiring/worktrees.ts', 'wireDeviceFileSource(ports)', 'wireDeviceFileSource(other)', [files]],
+    ['assembly/device-file-browser.ts', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, files.invoke)', 'registry.register(FILE_BROWSER_REMOTE_OP_CHANNEL, other)', [files]],
+    ['assembly/device-file-browser.ts', 'setTopicsReleasedListener(files.released)', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'arrival.assertWritable()', 'noop()', [files]],
+    ['agent/deviceFileBrowserCore.ts', 'await assertReachable(ports.profileDir, arrival.ownerId, workdir', 'await noop(ports.profileDir, arrival.ownerId, workdir', [files]],
     ['agent/composer-drafts.ts', 'store.get(sessionKey, true)', 'store.get(sessionKey)', [draft]],
     ['device-link.ts', 'getHostComposerDraft(sessionKey)', 'getHostComposerDraft(undefined)', [draft]],
   ]) {
@@ -471,14 +483,15 @@ test('counts exactly the plugin sync mirrors whose Host reads and writers are al
   const { values, unresolved } = hostGhostMirrorChannels(program.getSourceFile(mirrorsFile), checker, contract);
   assert.deepEqual(unresolved, []);
   assert.deepEqual(values.sort(), [
-    'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage', 'sync:ghosts:recommendations', 'sync:ghosts:workdir-prefs',
+    'sync:ghosts:builtin-status', 'sync:ghosts:errand-prefs', 'sync:ghosts:recent-usage',
+    'sync:ghosts:recommendations', 'sync:ghosts:unread', 'sync:ghosts:workdir-prefs',
   ]);
   for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) {
-    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'S:mirror');
+    assert.equal(owner({ channel, sync: true, file: main('cindy-brain/index.ts') }, new Set([...contract, ...values])), 'contract');
   }
 });
 
-test('the generated contract counts the Host-served plugin mirrors and leaves the roster-gated ones out', () => {
+test('the generated contract counts all Host-served plugin mirrors once roster writers are registered', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const mainDir = path.join(root, 'apps/desktop/src/main');
@@ -491,10 +504,12 @@ test('the generated contract counts the Host-served plugin mirrors and leaves th
   const program = ts.createProgram(files, { noResolve: true, lib: ['lib.es2022.d.ts'], types: [], target: ts.ScriptTarget.ESNext });
   const checker = program.getTypeChecker();
   const contract = readContract(program, checker, createConstResolver(checker).constValues);
-  for (const channel of ['ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:workdir-prefs', 'ghosts:errand-prefs']) {
+  for (const channel of [
+    'ghosts:recommendations', 'ghosts:recent-usage', 'ghosts:unread',
+    'ghosts:builtin-status', 'ghosts:workdir-prefs', 'ghosts:errand-prefs',
+  ]) {
     assert.ok(contract.has(`sync:${channel}`), channel);
   }
-  for (const channel of ['ghosts:unread', 'ghosts:builtin-status']) assert.ok(!contract.has(`sync:${channel}`), channel);
 });
 
 test('a mirror counts only when every required channel is in the contract, and an unreadable requirement fails generation', () => {

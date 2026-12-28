@@ -23,7 +23,18 @@ vi.mock('@/theme', () => ({
 vi.mock('@/components/AppText', () => ({ Text: ({ children, numberOfLines, ...props }: any) => <span {...props}>{children}</span> }));
 vi.mock('react-native', () => ({
   ActivityIndicator: () => <span>loading</span>,
-  Pressable: ({ children, onPress, testID, disabled }: any) => <button data-testid={testID} disabled={disabled} onClick={onPress}>{children}</button>,
+  Pressable: ({ accessibilityLabel, accessibilityRole, children, onPress, style, testID, disabled }: any) => (
+    <button
+      aria-label={accessibilityLabel}
+      data-pressed-bg={[typeof style === 'function' ? style({ pressed: true }) : style].flat().find((entry: any) => entry?.backgroundColor)?.backgroundColor}
+      data-testid={testID}
+      disabled={disabled}
+      onClick={onPress}
+      role={accessibilityRole}
+    >
+      {children}
+    </button>
+  ),
   ScrollView: ({ children }: any) => <div>{children}</div>,
   StyleSheet: { create: (value: any) => value, hairlineWidth: 1 },
   View: ({ children }: any) => <div>{children}</div>,
@@ -164,4 +175,20 @@ it('offers retry and discards a late response after switching devices', async ()
   await act(async () => resolve([{ ...art, manifest: { id: 'old', name: 'Old Host', command: 'old' } }]));
   expect(host.textContent).toContain('Art');
   expect(host.textContent).not.toContain('Old Host');
+});
+
+it('announces the reload row as a named button with pressed feedback and lists again on press', async () => {
+  state.openLink.mockRejectedValueOnce(new Error('DEVICE_OFFLINE'));
+  await renderPalette();
+  const retry = host.querySelector('[data-testid="plugins.retry"]') as HTMLButtonElement;
+  expect(host.textContent).toContain('pluginsReload');
+  expect.soft(retry.getAttribute('role')).toBe('button');
+  expect.soft(retry.getAttribute('aria-label')).toBe('session.common.pluginsReload');
+  expect.soft(retry.dataset.pressedBg).toBe('#eee');
+  expect(state.openLink).toHaveBeenCalledTimes(1);
+  expect(state.maker.listComposerPlugins).not.toHaveBeenCalled();
+  await act(async () => retry.click());
+  expect(state.openLink).toHaveBeenCalledTimes(2);
+  expect(state.maker.listComposerPlugins).toHaveBeenCalledExactlyOnceWith('/project');
+  expect(host.textContent).toContain('Art');
 });

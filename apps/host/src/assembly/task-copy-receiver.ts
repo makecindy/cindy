@@ -5,6 +5,7 @@ import type { TaskMigrationInboundHandler } from '../device-link/taskCopyTranspo
 
 export interface TaskCopyReceiverLink {
   getSelfDeviceId(): string | null | undefined;
+  trackTaskMigrationActivity?(admit: boolean): () => void;
 }
 
 interface Receiver {
@@ -56,7 +57,7 @@ export function captureTaskCopyReceiver(link: TaskCopyReceiverLink): TaskMigrati
 
 export function attachTaskCopyReceiver(input: {
   owner: string; profile: string; signal: AbortSignal;
-  source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskLink' | 'taskArrival'>;
+  source: Pick<BatchTwoPorts, 'device' | 'captureDeviceAuthority' | 'taskLink' | 'taskArrival' | 'taskBindings'>;
   verify(): void; captureWritable(): () => void; track(job: Promise<unknown>): void;
 }) {
   const { source } = input;
@@ -67,6 +68,7 @@ export function attachTaskCopyReceiver(input: {
       input.verify();
       const job = requestDeviceSettlement(raw, admission, {
         profile: input.profile, owner: input.owner, source, verify: input.verify, writable: input.captureWritable(),
+        admit: write => source.taskLink?.()?.trackTaskMigrationActivity?.(write),
       });
       input.track(job);
       return job;

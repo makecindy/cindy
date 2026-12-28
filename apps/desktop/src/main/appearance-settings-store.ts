@@ -6,6 +6,7 @@ import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { isHostClientMode } from './host-client-mode.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { readCustomWallpaperUrl, customWallpaperStore, configureAppearanceWallpaperReferences } from './custom-wallpaper-settings.js';
+import { portableAppearanceOptions } from './appearance/portableAppearanceCore.js';
 import { AppearanceService } from './appearance/service.js';
 import { resolveThemeAppearance, readThemeFont } from './appearance/themes.js';
 import { isPluginFontResource } from '../shared/pluginAppearance.js';
@@ -115,16 +116,7 @@ export const __testing = {
   settingsFilePath,
 };
 
-const portableAppearance = portableOverrideSettings(store, {
-  omitKeys: ['customWallpaperUrl', 'customWallpaperFallbackUrl', 'uiFontResource', 'codeFontResource', 'bodyFontResource', 'terminalFontResource'],
-  optionalKeys: ['wallpaperBlur', 'wallpaperVisibility', 'desktopVisibility'],
-  filter: (values) => {
-    if (values.wallpaperId !== 'custom') return values;
-    const rest = { ...values };
-    delete rest.wallpaperId;
-    return rest;
-  },
-});
+const portableAppearance = portableOverrideSettings(store, portableAppearanceOptions);
 
 export const appearancePortableSettings = {
   ...portableAppearance,

@@ -13,6 +13,8 @@ export default {
     'byok-droid-not-signed-in': { about: 'BYOK model with a built-in engine: Droid sign-in guidance in the configuration flyout' },
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
     'antigravity-quota': { about: 'Antigravity engine shows one calm rail quota bar (no red dot), single focused pool in header, calm neutral exhausted sub-lines on limited rows, and single-pool tooltip alongside a single-group plugin engine' },
+    'shared-quota': { about: 'An exhausted account cap limits a model with remaining five-hour quota' },
+    'scoped-quota': { about: 'The task picker follows the selected model when two different windows share a group name' },
     'draft-selected': { about: 'An engine model is the draft choice: its row carries the selected fill, no built-in model row is selected' },
     'effort-config': { about: 'A plugin engine model with reasoning levels: level at the row end and its configuration flyout with the level slider' },
     'agent-modes': { about: 'Permission menu of an engine whose agent publishes its own modes: the agent modes in its order, then Full access', viewport: { width: 560, height: 640 } },
@@ -160,6 +162,45 @@ export default {
       await row.locator('[data-plugin-engine-effort="xhigh"]').waitFor();
       if (await page.locator('[data-model-quick-config] [role="slider"]').count() !== 0) throw new Error('the panel footer has no slider');
       await ui.capture('level-raised');
+      return;
+    }
+    if (ui.case === 'scoped-quota') {
+      const trigger = page.locator('[data-plugin-engine-trigger]').locator('xpath=..');
+      const header = page.locator('[data-plugin-engine-quota]');
+      const weekly = await ui.t('quotaCard.weeklyLabel');
+      const short = await ui.t('quotaCard.fiveHourLabel');
+      const checkQuota = async (name, expected, excluded) => {
+        await trigger.click();
+        await header.click();
+        const details = page.getByRole('tooltip').filter({ hasText: expected });
+        await details.waitFor();
+        if (ui.role !== 'before' && (await details.textContent()).includes(excluded))
+          throw new Error(`Unexpected ${excluded} window for ${name}`);
+        await ui.capture(name);
+      };
+      await checkQuota('gemini', weekly, short);
+      await page.getByRole('option').getByText('Claude Sonnet 5.5', { exact: true }).click();
+      await header.waitFor({ state: 'hidden' });
+      await checkQuota('claude', short, weekly);
+      await page.getByRole('option').getByText('Gemini 4 Neon', { exact: true }).click();
+      await header.waitFor({ state: 'hidden' });
+      await checkQuota('gemini-again', weekly, short);
+      return;
+    }
+    if (ui.case === 'shared-quota') {
+      await page.getByRole('button', { name: 'Antigravity', exact: true }).click();
+      const header = page.locator('[data-plugin-engine-quota-group="label:gemini models"]');
+      const model = page.getByRole('option', { name: /Gemini 4 Neon/ });
+      await header.waitFor();
+      if (ui.role !== 'before') {
+        const weekly = await ui.t('quotaCard.weeklyLabel');
+        await header.locator('[data-quota-warning]').filter({ hasText: weekly }).waitFor();
+        await model.locator('[data-plugin-model-exhausted]').filter({ hasText: weekly }).waitFor();
+      }
+      await ui.capture('shared-weekly-limit');
+      await header.click();
+      await page.getByRole('tooltip').filter({ hasText: '90%' }).waitFor();
+      await ui.capture('gemini-details');
       return;
     }
     if (ui.case === 'antigravity-quota') {

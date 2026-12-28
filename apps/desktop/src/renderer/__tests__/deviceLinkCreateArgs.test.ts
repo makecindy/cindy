@@ -199,8 +199,16 @@ describe('buildDeviceLinkCreateArgs', () => {
       expect(buildDeviceLinkCreateArgs(noDir).workspaceKind).toBe('dialogue');
     });
 
-    it('workingDir 两端去空白后透传(避免被控端 guard 因首尾空格判成不同目录)', () => {
-      expect(buildDeviceLinkCreateArgs({ ...noDir, workingDir: '  /host/proj  ' }).workingDir).toBe('/host/proj');
+    it('workingDir 末尾带空格时原样传到创建参数（仅用去空白判断是否为空）', () => {
+      const args = buildDeviceLinkCreateArgs({ ...noDir, workingDir: '/host/proj ' });
+      expect(args.workspaceKind).toBe('project');
+      expect(args.workingDir).toBe('/host/proj ');
+    });
+
+    it('workingDir 全是空格时仍按没有目录处理（workspaceKind 为 dialogue 且不带 workingDir）', () => {
+      const args = buildDeviceLinkCreateArgs({ ...noDir, workingDir: '    ' });
+      expect(args.workspaceKind).toBe('dialogue');
+      expect('workingDir' in args).toBe(false);
     });
 
     it('dialogue 也照样透传 extraDirs / providerId(对话同样可带引用目录与指定来源)', () => {

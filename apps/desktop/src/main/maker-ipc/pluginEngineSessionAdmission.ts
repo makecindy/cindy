@@ -22,6 +22,7 @@ import {
   pluginEngineKeyFromProviderId,
   supportsPluginEngineHostModel,
   supportsPluginEngineHostProvider,
+  xaiSubscriptionModelAliases,
   type PluginEngineEffort,
   type PluginEngineModel,
   type PluginEnginePermissionModeId,
@@ -45,15 +46,8 @@ function assertHostRoutedModelEnabled(
   if (isProviderDisabled(hostModelAccess, hostProviderId)) {
     throw new SessionModelUnavailableError('所选模型供应商已在「设置 → 模型供应商」中停用。启用后才能用它运行任务。');
   }
-  const modelIds = [modelId];
-  if (modelId.startsWith('xai/') && modelId.length > 'xai/'.length) {
-    modelIds.push(modelId.slice('xai/'.length));
-  } else if (
-    !modelId.includes('/')
-    && (hostProviderId === 'xai' || hostProviderId.startsWith('xai-') || hostProviderId.startsWith('xai~'))
-  ) {
-    modelIds.push(`xai/${modelId}`);
-  }
+  const modelIds = isXaiSubscriptionProviderId(hostProviderId)
+    ? xaiSubscriptionModelAliases(modelId, hostProviderId) : [modelId];
   for (const mid of modelIds) {
     if (isModelDisabled(hostModelAccess, hostProviderId, mid)) {
       throw new SessionModelUnavailableError('所选模型已在「设置 → 模型供应商」中关闭。请重新选择模型。');
@@ -64,7 +58,7 @@ function assertHostRoutedModelEnabled(
 export function admitPluginEngineSession(
   body: SessionOpenBody,
   harnesses: readonly PluginHarness[],
-  modelsOf: (harness: PluginHarness) => readonly PluginEngineModel[],
+  modelsOf: (harness: PluginHarness, key: string) => readonly PluginEngineModel[],
   settingsOf?: (provider: Pick<PluginHarness, 'key'>) => {
     suspended?: boolean;
     disabledModels?: readonly string[];
@@ -89,12 +83,13 @@ export function admitPluginEngineSession(
     throw new SessionModelUnavailableError('提供这个引擎的插件已停用或卸载。请在新建任务时重新选择模型。');
   }
   const settings = settingsOf?.({ key });
+  const models = modelsOf(harness, key);
   const pureHostRouted = isPureHostRoutedPluginEngine({
     hostModelRouting: harness.hostModelRouting,
     boundByokModels: harness.boundByokModels,
     hostModelRoutingDeclared: harness.hostModelRoutingDeclared,
     standaloneProvider: harness.standaloneProvider,
-    models: modelsOf(harness),
+    models,
     accounts: harness.accounts,
   });
   if (!pureHostRouted && settings?.suspended) {
@@ -122,7 +117,7 @@ export function admitPluginEngineSession(
   const model = typeof body.model === 'string' && body.model.trim() ? body.model : PLUGIN_ENGINE_DEFAULT_MODEL;
   if (isPluginEngineModelDisabled(model, settings?.disabledModels)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(harness.name));
   const requested = body.effort;
-  const offered = modelsOf(harness).find((item) => item.id === model)?.efforts ?? [];
+  const offered = models.find((item) => item.id === model)?.efforts ?? [];
   const saved = settings?.modelEfforts?.[model];
   const effort = isPluginEngineEffort(requested) && offered.includes(requested) ? requested
     : saved && offered.includes(saved) ? saved : '';
@@ -206,6 +201,7 @@ export function admitPluginEngineSwitchTarget(
   target: { providerId: string | null | undefined; model: string; effort?: unknown; permissionMode?: string | null },
   engines: readonly PluginEngineView[],
   hostModelAccess?: ModelDisableOverrides,
+  localBoundSettingsOf?: (provider: Pick<PluginHarness, 'key'>) => { disabledModels?: readonly string[] },
 ): PluginEngineSwitchTarget {
   const key = pluginEngineKeyFromProviderId(target.providerId);
   if (!key) throw new Error('缺少插件引擎标识。请重新选择插件引擎。');
@@ -243,6 +239,13 @@ export function admitPluginEngineSwitchTarget(
   if (engine.disabledModels?.some((item) => item.id === model)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(engine.name));
   if (engine.defaultModelAllowed === false
     && (model === PLUGIN_ENGINE_DEFAULT_MODEL || !engine.models.some((item) => item.id === model))) {
+    if (localBoundSettingsOf && model !== PLUGIN_ENGINE_DEFAULT_MODEL && !engine.models.length && !engine.disabledModels?.length) {
+      const disabled = localBoundSettingsOf({ key }).disabledModels;
+      if (disabled?.includes(model)) throw new SessionModelUnavailableError(pluginEngineModelOffMessage(engine.name));
+      if (disabled?.length) {
+        throwIpcError('MODEL_CATALOG_UNCONFIRMED', 'The model list could not be confirmed. The saved model selection has been kept.');
+      }
+    }
     throw new SessionModelUnavailableError(`${engine.name} 当前没有开放这个模型。请重新选择模型。`);
   }
   const offered = engine.models.find((item) => item.id === model)?.efforts ?? [];

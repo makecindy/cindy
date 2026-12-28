@@ -92,6 +92,25 @@ describe('MacModifierShortcutListener start race', () => {
     expect(result).toMatchObject({ ok: false });
   });
 
+  it('announces release of a registered hotkey when its helper exits after stop', async () => {
+    const onReleased = vi.fn();
+    const listener = new MacModifierShortcutListener({
+      registeredHotKey: true, onTrigger: vi.fn(), onRegisteredHotKeyReleased: onReleased,
+    });
+    const starting = listener.setShortcut({
+      code: 'KeyU', key: 'u', modifiers: { ctrl: true, alt: true, shift: false, meta: false, fn: false },
+    });
+    await flush();
+    mocks.pendingCompilations[0]();
+    await flush();
+    mocks.stdoutDataHandlers[0]('{"type":"ready"}\n');
+    await expect(starting).resolves.toMatchObject({ ok: true });
+    listener.stop();
+    expect(onReleased).not.toHaveBeenCalled();
+    mocks.spawnedChildren[0].get('exit')?.(null, 'SIGTERM');
+    expect(onReleased).toHaveBeenCalledOnce();
+  });
+
   it('only spawns for the latest start when two starts overlap', async () => {
     const listener = new MacModifierShortcutListener({ onTrigger: vi.fn() });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -264,6 +283,41 @@ describe('MacModifierShortcutListener start race', () => {
     mocks.spawnedChildren[0].get('exit')?.(1, null);
     expect(onTrigger.mock.calls.map(([phase]) => phase)).toEqual(['start', 'end']);
     listener.stop();
+  });
+
+  it('registers Option+Space without monitoring and handles repeat, tap and hold releases', async () => {
+    const onTrigger = vi.fn();
+    const listener = new MacModifierShortcutListener({ registeredHotKey: true, onTrigger });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const starting = listener.setShortcut({
+        code: 'Space', key: ' ',
+        modifiers: { meta: false, ctrl: false, alt: true, shift: false, fn: false },
+      });
+      await flush();
+      mocks.pendingCompilations[0]();
+      await flush();
+      expect(mocks.spawn).toHaveBeenCalledWith(expect.any(String), ['--hotkey', '49', '2048'], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const emit = (payload: object) => mocks.stdoutDataHandlers[0](JSON.stringify(payload) + '\n');
+      emit({ type: 'ready' });
+      await expect(starting).resolves.toEqual({ ok: true });
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false, cancelled: true });
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(450);
+      emit({ type: 'hotkey', down: true });
+      emit({ type: 'hotkey', down: false });
+      emit({ type: 'hotkey', down: true });
+      vi.advanceTimersByTime(500);
+      emit({ type: 'hotkey', down: false, cancelled: true });
+      emit({ type: 'hotkey', down: false });
+      expect(onTrigger.mock.calls.flat()).toEqual(['start', 'tap', 'start', 'end', 'start', 'end', 'start', 'end']);
+    } finally {
+      listener.stop();
+      vi.useRealTimers();
+    }
   });
 
   it('ends a held function key once and replaces the helper on a system release', async () => {

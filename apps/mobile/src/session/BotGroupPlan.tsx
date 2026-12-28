@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { Animated as RNAnimated, Easing, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { useEffect, useRef, useState } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Circle, CircleAlert, CircleCheck, CircleDashed, CircleMinus, FileText, ListChecks, Minus, Sparkles } from 'lucide-react-native';
 import { botGroupPlanStepState, botGroupQueueWindow, canSkipBotGroupPlanStep } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +9,10 @@ import type { BotGroupMemberView, BotGroupPlanStepView, BotGroupPlanView } from 
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { motionDuration, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
+import { LoopMotion } from '@/components/LoopMotion';
+import { RUNNING_BREATH_CYCLE_MS, RUNNING_BREATH_TRACKS } from '@/components/loopMotionTracks';
+import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
+import { MessageListItemViewableContext } from './messageListVisibility';
 import { CompanionFadeIn } from './CompanionEntering';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import {
@@ -53,16 +56,10 @@ function stepState(plan: BotGroupPlanView, step: BotGroupPlanStepView) {
 
 function RunningDot() {
   const styles = useThemedStyles(makeStyles);
-  const animate = useReduceMotionEnabled() === false;
-  const opacity = useRef(new RNAnimated.Value(1)).current;
-  useEffect(() => {
-    if (!animate) { opacity.setValue(1); return; }
-    const step = (toValue: number) => RNAnimated.timing(opacity, { toValue, duration: 750, easing: Easing.inOut(Easing.ease), useNativeDriver: true });
-    const loop = RNAnimated.loop(RNAnimated.sequence([step(0.3), step(1)]));
-    loop.start();
-    return () => loop.stop();
-  }, [animate, opacity]);
-  return <RNAnimated.View style={[styles.runningDot, { opacity }]} testID="botGroup.plan.running" />;
+  const viewable = useContext(MessageListItemViewableContext) !== false;
+  const animate = useLoopingAnimation(viewable);
+  return <LoopMotion duration={RUNNING_BREATH_CYCLE_MS} playing={animate} style={styles.runningDot}
+    testID="botGroup.plan.running" tracks={RUNNING_BREATH_TRACKS} />;
 }
 
 function StepStatusMark({ plan, step }: { plan: BotGroupPlanView; step: BotGroupPlanStepView }) {

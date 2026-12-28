@@ -11,7 +11,7 @@ const options = {
   presets: BUNDLED_CATALOG.presets,
   modelRegistry: BUNDLED_CATALOG.modelRegistry,
 };
-function connection(): CustomProviderConfig {
+function connection(modelId = "kimi-for-coding"): CustomProviderConfig {
   const preset = options.presets!.find((p) => p.id === "moonshot-kimi-code")!;
   return {
     id: "kimi-test",
@@ -19,9 +19,7 @@ function connection(): CustomProviderConfig {
     runtimes: Object.fromEntries(
       agents.map((agent) => {
         const runtime = preset.runtimes[agent]!;
-        const selected = runtime.models.find(
-          (m) => m.id === "kimi-for-coding",
-        )!;
+        const selected = runtime.models.find((m) => m.id === modelId)!;
         return [
           agent,
           { ...runtime, catalogPresetId: preset.id, models: [{ ...selected }] },
@@ -35,7 +33,7 @@ describe("Kimi K2.8 connection defaults", () => {
   it.each(["current", "id-only"] as const)(
     "Kimi K2.8 %s connections retain official efforts and unknown prices in every engine",
     (version) => {
-      const config = connection();
+      const config = connection("kimi-for-coding");
       if (version === "id-only")
         for (const agent of agents) {
           config.runtimes[agent]!.models = [
@@ -78,6 +76,68 @@ describe("Kimi K2.8 connection defaults", () => {
         efforts: ["low", "high", "max"],
         defaultEffort: "max",
       });
+    },
+  );
+});
+
+describe("Kimi K3.2 Flash connection defaults", () => {
+  it.each(["current", "id-only"] as const)(
+    "Kimi K3.2 Flash %s connections expose official efforts, context, interfaces, and unknown prices in every engine",
+    (version) => {
+      const config = connection("k3.2-flash");
+      if (version === "id-only")
+        for (const agent of agents) {
+          config.runtimes[agent]!.models = [
+            { id: "k3.2-flash", name: "Kimi K3.2 Flash" },
+          ];
+        }
+      for (const id of ["k3.2-flash", "kimi-k3.2-flash", "moonshotai/kimi-k3.2-flash"]) {
+        expect(
+          resolveBaseModelReferencePrice(options.modelRegistry!, id),
+        ).toBeUndefined();
+      }
+      const provider = buildUserProvider(config, options);
+      const expectedApis = {
+        "claude-code": "anthropic-messages",
+        codex: "openai-responses",
+        pi: "anthropic-messages",
+      } as const;
+      for (const agent of agents) {
+        const model = provider.models[agent]![0];
+        expect(model, agent).toMatchObject({
+          id: "k3.2-flash",
+          name: "Kimi K3.2 Flash",
+          api: expectedApis[agent],
+          contextWindow: 1_048_576,
+          maxOutput: 1_048_576,
+          supportsImageInput: true,
+          modalities: {
+            input: agent === "codex" ? ["text", "image"] : ["text", "image", "video"],
+            output: ["text"],
+          },
+          efforts: ["low", "high", "max"],
+          defaultEffort: "high",
+        });
+        expect(model, agent).not.toHaveProperty("effortsUnknown");
+        expect(model.cost, agent).toBeUndefined();
+        expect(model, agent).not.toHaveProperty("referencePrices");
+        expect(model.availableInterfaces?.map((item) => item.profileId), agent).toEqual(
+          expect.arrayContaining([
+            "moonshot-kimi-code-anthropic-messages",
+            "moonshot-kimi-code-openai-completions",
+            "moonshot-kimi-code-openai-responses",
+          ]),
+        );
+      }
+
+      const control = buildUserProvider(connection("k3.1-pro"), options);
+      for (const agent of agents) {
+        expect(control.models[agent]![0], agent).toMatchObject({
+          id: "k3.1-pro",
+          efforts: ["low", "high", "max"],
+          defaultEffort: "max",
+        });
+      }
     },
   );
 });

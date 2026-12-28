@@ -474,6 +474,86 @@ describe('model selector display identity during switches', () => {
     expect(trigger().title).not.toContain(props.modelId);
   });
 
+  it('falls back to the pending member route only while all its sources are off', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high', fastMode: false };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={currentSelection} modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false], 'chat'));
+    expectPreview('Writing');
+  });
+
+  it('falls back to the parent route name for a pending ACP member without an enabled source', () => {
+    providersRef.providers = [provider];
+    const selection = { type: 'route' as const, id: 'writing-model' };
+    const pluginEngineSession = {
+      providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+      modelId: 'plugin-model', onSelectModel: vi.fn(),
+    };
+    const preview = (sources: boolean[], purpose: 'task-config' | 'chat' = 'task-config') => (
+      <ModelSelector {...props} remoteAgent={undefined} purpose={purpose} triggerVariant="field" engineIconOnly
+        currentSelection={undefined} pluginEngineSession={pluginEngineSession}
+        modelGroups={{
+          config: { routes: [{ id: selection.id, name: 'GPT-5.4', strategy: 'order',
+            parent: { id: 'pool', name: 'Writing', model: 'gpt-5.4' },
+            candidates: sources.map((enabled, index) => ({ agentKind: 'codex', providerId: 'demo-' + index, model: 'gpt-5.4', off: !enabled })),
+          }] },
+          active: selection,
+          managedMeta: { selection, routeName: 'Writing', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+          onSelect: vi.fn(), onPickMerged: vi.fn(),
+        }} />
+    );
+    const expectPreview = (name: string) => {
+      const button = trigger();
+      expect(button.textContent).toContain(name);
+      for (const attribute of ['title', 'aria-label']) {
+        expect(button.getAttribute(attribute)).toContain('Test Plugin Engine');
+        expect(button.getAttribute(attribute)).toContain('→ ' + name);
+        expect(button.querySelector('[role="img"]')?.getAttribute(attribute)).toBe(name);
+        if (name === 'Writing') expect(button.getAttribute(attribute)).not.toContain('GPT-5.4');
+      }
+    };
+    const view = render(preview([false, true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([false, false]));
+    expectPreview('Writing');
+    view.rerender(preview([]));
+    expectPreview('Writing');
+    view.rerender(preview([true]));
+    expectPreview('GPT-5.4');
+    view.rerender(preview([], 'chat'));
+    expectPreview('Writing');
+  });
+
   it('shows the accepted route before sending, then restores current or settled model identity', () => {
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
       { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
@@ -1102,6 +1182,25 @@ describe('ModelSelector provider groups', () => {
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
   });
 
+  it('emits a reselect of the highlighted model only when reselectEmitsChange is enabled', async () => {
+    const onProviderChange = vi.fn();
+    const first = renderSelector({ onProviderChange, reselectEmitsChange: true });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(onProviderChange).toHaveBeenCalledWith('anthropic', 'claude-opus-4-8', 'high');
+    first.unmount();
+
+    const ignored = vi.fn();
+    renderSelector({ onProviderChange: ignored });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(ignored).not.toHaveBeenCalled();
+  });
+
   it('returns the target provider effort for the same model id', async () => {
     const modelId = 'shared-model';
     const anthropicModel = {
@@ -1145,6 +1244,30 @@ describe('ModelSelector provider groups', () => {
     } finally {
       providersRef.providers = providersRef.DEFAULT_PROVIDERS;
     }
+  });
+
+  it('selects the explicit custom source when an organization model has the same ID', async () => {
+    const modelId = 'byok-acme/astra';
+    const model = { id: modelId, name: 'Astra', contextWindow: 200_000, efforts: ['high'], defaultEffort: 'high' };
+    const connection = { agents: ['claude-code'], routing: { 'claude-code': {} }, connected: true, models: { 'claude-code': [model] } };
+    providersRef.providers = [
+      { ...connection, id: 'custom-acme', name: 'Private connection', source: 'user', auth: { method: 'api-key' } },
+      { ...connection, id: 'byok-acme', name: 'Organization connection', source: 'organization', auth: { method: 'managed' } },
+    ];
+    const onUnifiedSelect = vi.fn();
+    renderSelector({ unifiedPanel: true, modelId, currentProviderId: 'byok-acme', onUnifiedSelect });
+    await openDropdown();
+
+    const popover = screen.getByTestId('model-options-popover');
+    const customSource = popover.querySelector('[data-rail-item="provider:custom-acme"]')!;
+    fireEvent.click(customSource);
+    const customModel = await within(popover).findByRole('option', { name: /Astra/ });
+    expect(customModel.querySelector('[data-byok-group-quota]')).toBeNull();
+    fireEvent.click(customModel);
+    expect(onUnifiedSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      providerId: 'custom-acme',
+      modelId,
+    }));
   });
 
   it('does not render group headings in flat mode (no onProviderChange)', async () => {
@@ -1251,6 +1374,105 @@ describe('ModelSelector composer pill 引擎小标', () => {
     expect(within(row!).queryByText(model)).toBeNull();
     expect(brandMark(row!)).not.toBeNull();
     expect(providers.find((provider) => provider.id === first)?.models.codex[0].name).toBe(model);
+  });
+
+  it.each([
+    {
+      providerId: 'openai',
+      parentId: 'auto:openai',
+      parentName: 'OpenAI',
+      parentModel: 'gpt-6.3-astra',
+      wireModel: 'chatgpt/gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      sources: ['openai', 'byok'],
+    },
+    {
+      providerId: 'xai',
+      parentId: 'auto:xai',
+      parentName: 'xAI',
+      parentModel: 'grok-4',
+      wireModel: 'xai/grok-4',
+      displayName: 'Grok 4',
+      sources: ['xai', 'byok'],
+    },
+  ])('shows the smart routing source count for bridge-prefixed route model $wireModel', async ({
+    providerId,
+    parentId,
+    parentName,
+    parentModel,
+    wireModel,
+    displayName,
+    sources,
+  }) => {
+    const providers = [
+      {
+        id: providerId,
+        name: `${parentName} subscription`,
+        source: 'builtin' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'oauth' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: wireModel, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+      {
+        id: 'byok',
+        name: 'BYOK fixture',
+        source: 'user' as const,
+        agents: ['claude-code' as const],
+        connected: true,
+        auth: { method: 'api-key' as const },
+        routing: { 'claude-code': {} },
+        models: {
+          'claude-code': [
+            { id: `byok/${parentModel}`, name: displayName, contextWindow: 200000, efforts: ['high'], defaultEffort: 'high' },
+          ],
+        },
+      },
+    ];
+    providersRef.providers = providers;
+    const parent = { id: parentId, name: parentName, model: parentModel };
+    const selection = { type: 'route', id: `src:${parentModel}` } as const;
+    const config: ModelGroupsConfig = {
+      sourceRoutes: [
+        {
+          id: parent.id,
+          name: parent.name,
+          strategy: 'order',
+          auto: true,
+          sources: sources.map((id) => ({ providerId: id })),
+        },
+      ],
+      routes: [
+        {
+          id: selection.id,
+          name: displayName,
+          strategy: 'order',
+          parent,
+          candidates: [
+            { agentKind: 'cc', providerId, model: wireModel },
+            { agentKind: 'cc', providerId: 'byok', model: `byok/${parentModel}` },
+          ],
+        },
+      ],
+    };
+    renderSelector({
+      modelId: wireModel,
+      vendorKey: 'cc',
+      currentProviderId: providerId,
+      unifiedPanel: true,
+      onUnifiedSelect: vi.fn(),
+      modelGroups: { config, active: selection, onSelect: vi.fn(), onPickMerged: vi.fn() },
+    });
+    await openDropdown();
+    const row = screen.getAllByRole('option').find((item) =>
+      item.getAttribute('data-unified-anchor')?.includes(`sroute:${parentId}`));
+    expect(row).toBeDefined();
+    expect(within(row!).getByText(`智能路由 · ${sources.length} 个来源`)).toBeTruthy();
   });
 
   it.each([

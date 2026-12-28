@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import type { ProviderShareReceived } from '@cindy/device-link';
 import { ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
 import { DEVICE_LINK_SETTINGS_FILE } from '../../../../desktop/src/main/device-link/newProfileDefaults.js';
+import { getRemoteControlAccountForSession, isPublishedRemoteControlEnabled } from '../../../../desktop/src/main/device-link/settings-store.js';
+import { isSettingsObject } from '../../../../desktop/src/main/maker-host/settings-inspection.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 
 function denied(): never {
@@ -22,6 +24,7 @@ function assertOfficialProfile() {
 
 export function captureCatalogPolicy(profile: string) {
   assertOfficialProfile();
+  const account = getRemoteControlAccountForSession();
   const file = join(profile, DEVICE_LINK_SETTINGS_FILE);
   const initial = lstatSync(file, { bigint: true });
   if (!initial.isFile() || initial.nlink !== 1n || initial.size > 4_194_304n) denied();
@@ -36,8 +39,7 @@ export function captureCatalogPolicy(profile: string) {
     same(fstatSync(fd, { bigint: true }));
     const settings: unknown = JSON.parse(readFileSync(fd, 'utf8'));
     same(fstatSync(fd, { bigint: true }));
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings) ||
-      !('remoteControlEnabled' in settings) || settings.remoteControlEnabled !== true ||
+    if (!isSettingsObject(settings) || !isPublishedRemoteControlEnabled(settings, account) ||
       ('agentNetOnlyEncrypted' in settings && typeof settings.agentNetOnlyEncrypted !== 'boolean') ||
       ('agentNetPendingSwitch' in settings && settings.agentNetPendingSwitch != null)) denied();
     encryptedOnly = 'agentNetOnlyEncrypted' in settings && settings.agentNetOnlyEncrypted === true;
@@ -53,6 +55,7 @@ export function captureCatalogPolicy(profile: string) {
     closeSync(fd);
   }
   function check() {
+    if (getRemoteControlAccountForSession() !== account) denied();
     same(lstatSync(file, { bigint: true }));
     assertOfficialProfile();
   }

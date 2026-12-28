@@ -1,4 +1,7 @@
-import { classifyModel } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, classifyModel } from '@cindy/model-providers';
+import { stripFlattenedVendor } from '@cindy/model-providers/model-identity';
+
+const bareKimiCodeId = /^k3(?:\.\d+)?(?:-|$)/;
 
 const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^gpt-.*\[1m\]$/, 'longContext'],
@@ -20,7 +23,7 @@ const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^deepseek-/, 'reasoning'],
   [/^qwen(?:\d|[-/])/, 'writingAndCoding'],
   [/^kimi-.*-code(?:-|$)/, 'coding'],
-  [/^k3(?:\.\d+)?(?:-|$)/, 'coding'],
+  [bareKimiCodeId, 'coding'],
   [/^kimi-/, 'readingAndWriting'],
   [/^glm-/, 'writingAndCoding'],
   [/^(?:doubao-)?seed-\d/, 'everydayWork'],
@@ -63,6 +66,16 @@ const categoryKeys: Readonly<Record<string, string>> = {
   realtime: 'realtime', embedding: 'embedding', compression: 'compression',
 };
 
+const xdRouteIds = new Set(
+  BUNDLED_CATALOG.modelRegistry?.models
+    .filter(({ id }) => id.startsWith('xd/'))
+    .flatMap(({ routes }) => routes.map(({ modelId }) => modelId.toLowerCase())),
+);
+
+function familyDescriptionKey(id: string): string | undefined {
+  return families.find(([pattern]) => pattern.test(id))?.[1];
+}
+
 export function modelDescriptionKey(model: { id: string; group?: string; mode?: string }): string | undefined {
   if ((model.id === 'auto' || model.id === 'xd/auto') &&
       (model.mode === undefined || model.mode === 'chat' || model.mode === 'responses')) {
@@ -73,9 +86,16 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
     ? inferredCategory : classifyModel(model);
   if (Object.hasOwn(categoryKeys, category)) return categoryKeys[category];
   if (category === 'other' || category === 'audio' || category === 'decision') return undefined;
-  let id = model.id.toLowerCase().split('/').at(-1) ?? '';
-  if (model.id.startsWith('xd/')) {
-    id = id.replace(/^(?:codex|z-ai|moonshotai|deepseek|tencent|meta)-(?=gpt-|glm-|kimi-|deepseek-|hy\d|muse-)/, '');
+  const id = model.id.toLowerCase().split('/').at(-1) ?? '';
+  const exact = familyDescriptionKey(id);
+  if (exact || !model.id.startsWith('xd/')) return exact;
+  const routed = stripFlattenedVendor(id, (candidate, vendor) =>
+    xdRouteIds.has(`${vendor}/${candidate}`) && familyDescriptionKey(candidate) !== undefined);
+  if (routed !== id) return familyDescriptionKey(routed);
+  const unflattened = stripFlattenedVendor(id, (candidate) => familyDescriptionKey(candidate) !== undefined);
+  if (bareKimiCodeId.test(unflattened)) {
+    const fullKimiId = stripFlattenedVendor(id, (candidate) => candidate === `kimi-${unflattened}`);
+    if (fullKimiId !== id) return familyDescriptionKey(fullKimiId);
   }
-  return families.find(([pattern]) => pattern.test(id))?.[1];
+  return familyDescriptionKey(unflattened);
 }

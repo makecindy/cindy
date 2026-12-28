@@ -7,7 +7,7 @@ import {
 } from '@/session/remoteMedia';
 
 export interface RemoteMediaRequest {
-  adaptivePlayback?: boolean;
+  adaptivePlayback?: boolean | 'stalled';
   kind: 'image' | 'video' | 'audio' | 'file';
   url: string;
   thumbnail?: boolean;
@@ -15,14 +15,16 @@ export interface RemoteMediaRequest {
 }
 
 function requestKeyOf(media: RemoteMediaRequest, source: string): string {
-  const prefix = `${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
-  return (media.adaptivePlayback ? 'adaptive\u0000' : '') + prefix + source;
+  const prefix = `${media.kind === 'file' ? 'file\u0000' : ''}${media.thumbnail ? 'thumb\u0000' : ''}${media.videoCompat ? `compat=${media.videoCompat}\u0000` : ''}`;
+  const playback = media.adaptivePlayback ? media.adaptivePlayback === 'stalled' ? 'stalled\u0000' : 'adaptive\u0000' : '';
+  return playback + prefix + source;
 }
 
 export interface RemoteMediaResolveHooks {
   imageOpen?: MessageImageOpen;
   diskChecked?: boolean;
   onLocalCopy(media: MobileResolvedRemoteMedia): void;
+  onProgress(loaded: number, total: number): void;
 }
 
 export interface RemoteMediaResolveQueueDeps {
@@ -34,6 +36,7 @@ export interface RemoteMediaResolveQueueDeps {
   sourceKey?(url: string): string;
   lookupDiskImage?(media: RemoteMediaRequest): Promise<MobileResolvedRemoteMedia | null>;
   isFresh?(media: MobileResolvedRemoteMedia, now: number): boolean;
+  shouldRevalidate?(request: RemoteMediaRequest): boolean;
   now?(): number;
   onOrphanResolved?(media: MobileResolvedRemoteMedia): void;
 }
@@ -52,6 +55,7 @@ export interface RemoteMediaRequestOptions {
   forceRefresh?: boolean;
   cachedOnly?: boolean;
   imageOpen?: MessageImageOpen;
+  onProgress?(loaded: number, total: number): void;
 }
 
 export interface RemoteMediaResolveQueue {
@@ -75,6 +79,7 @@ interface QueueEntry {
     onAbort?: () => void;
     cachedOnly?: boolean;
     imageOpen?: MessageImageOpen;
+    onProgress?(loaded: number, total: number): void;
   }>;
   inFlight: boolean;
   diskPending?: boolean;
@@ -221,7 +226,12 @@ export function createRemoteMediaResolveQueue(
       void deps.resolve(
         entry.media,
         entry.skipCache ? { skipCache: true } : undefined,
-        { imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local) },
+        {
+          imageOpen, diskChecked: entry.diskChecked, onLocalCopy: (local) => upgradeToLocalCopy(key, local),
+          onProgress: (loaded, total) => {
+            for (const waiter of entry.waiters) waiter.onProgress?.(loaded, total);
+          },
+        },
       )
         .then((resolved) => {
           if (keyOf(entry.media) !== key) {
@@ -302,7 +312,8 @@ export function createRemoteMediaResolveQueue(
     const key = keyOf(media);
     const { imageOpen } = opts;
     const cached = cache.get(key);
-    if (cached && !opts.forceRefresh && isFresh(cached, now())) {
+    if (cached && !opts.forceRefresh && isFresh(cached, now()) &&
+      (opts.cachedOnly || !deps.shouldRevalidate?.(media))) {
       touchCacheEntry(key, cached);
       if (imageOpen) imageOpen.details.cache = 'memory';
       return Promise.resolve(cached.takeStream?.() ?? cached);
@@ -339,7 +350,7 @@ export function createRemoteMediaResolveQueue(
       if (preview || (opts.front && media.kind === 'image' && inFlightCount >= maxConcurrent)) probeDisk(key, entry);
 
       if (imageOpen && entry.inFlight) imageOpen.details.cache = 'shared';
-      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly };
+      const waiter: QueueEntry['waiters'][number] = { resolve, reject, signal: opts.signal, imageOpen, cachedOnly: opts.cachedOnly, onProgress: opts.onProgress };
       if (opts.signal) {
         waiter.onAbort = () => {
           const current = entries.get(key);
@@ -351,7 +362,7 @@ export function createRemoteMediaResolveQueue(
               waiter.reject(abortError());
               return;
             }
-            if (media.kind !== 'image' || !media.thumbnail) return;
+            if (media.kind !== 'file' && (media.kind !== 'image' || !media.thumbnail)) return;
           }
           const idx = current.waiters.indexOf(waiter);
           if (idx >= 0) current.waiters.splice(idx, 1);
@@ -390,9 +401,11 @@ export function createRemoteMediaResolveQueue(
     evict(url) {
       const key = sourceKey(url);
       const cached = deleteCacheEntry(key);
-      const adaptive = keyOf({ kind: 'video', url, adaptivePlayback: true });
-      retire(deleteCacheEntry(adaptive));
-      errorCache.delete(adaptive);
+      for (const adaptivePlayback of [true, 'stalled'] as const) {
+        const adaptive = keyOf({ kind: 'video', url, adaptivePlayback });
+        retire(deleteCacheEntry(adaptive));
+        errorCache.delete(adaptive);
+      }
       retire(cached);
       errorCache.delete(key);
       return cached;

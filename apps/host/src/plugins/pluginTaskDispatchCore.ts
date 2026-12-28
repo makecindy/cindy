@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
+import { readMessageSourcePluginRelay } from '@cindy/maker-shared/message-source';
 import { createPluginMessageAttachmentsDeliverer } from '../../../desktop/src/main/cindy-media/pluginMessageDeliveryCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { isGhostCardModelRouteAvailable } from '../../../desktop/src/main/cindy-brain/ghostModelPicker.js';
 import { clampPluginTaskPermissionMode, readPluginTaskConfig } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
+import { writePluginSessionImChannel } from '../../../desktop/src/main/localDb/pluginSessionImChannelCore.js';
+import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
   createPluginTaskService, PluginTaskError, type PluginTaskService, type PluginTaskServiceDeps,
 } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
@@ -13,6 +16,12 @@ import { isSameSessionExecution, queuedInputBelongsTo, type SessionExecutionIden
 import type { PluginTaskRequest, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
+import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
+import type { HostPluginImProjects } from './pluginImProjectsCore.js';
+import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
+import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
+
+const log = createLogger('plugin-task-dispatch');
 
 const deliverAttachments = createPluginMessageAttachmentsDeliverer({
   blobStore: hostBlobStore,
@@ -108,18 +117,35 @@ export function createPluginTaskDispatch() {
     readSession(id: string): Promise<PluginTaskView | null>;
     readLiveSession: PluginTaskServiceDeps['readLiveSession'];
     modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+    getGhost(id: string): InstalledGhost | null;
+    scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
+    invocations?: HostPluginInvocationPorts;
+    imProjects?: HostPluginImProjects;
+    sessionPatched?(taskId: string, patch: Record<string, unknown>): void;
   }) {
-    const { request, pluginId, client, queue } = input;
-    if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
-      || request.followUps !== undefined || request.invocationId !== undefined))) unavailable();
+    const { request, pluginId, client, queue, invocations } = input;
+    if (request.lane !== undefined || (request.kind === 'send'
+      && (request.followUps !== undefined || (request.invocationId !== undefined && !invocations)))) unavailable();
     input.check();
     const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
     const config = read();
+    const defaults = () => pluginTaskDefaultsOf(input.getGhost(pluginId), read());
+    const projected = defaults();
     const check = () => {
       input.check();
-      if (!isDeepStrictEqual(config, read())) throw new PluginTaskError('PERMISSION_DENIED', 'Task policy changed');
+      if (!isDeepStrictEqual(config, read()) || !isDeepStrictEqual(projected, defaults())) {
+        throw new PluginTaskError('PERMISSION_DENIED', 'Task policy changed');
+      }
     };
     const store = createPluginTaskStore(client);
+    const recordImChannel = async (taskId: string, platform: string) => {
+      try {
+        check();
+        const imChannel = await writePluginSessionImChannel(client.drizzle, taskId, platform);
+        check();
+        if (imChannel) input.sessionPatched?.(taskId, { imChannel });
+      } catch { log.warn('plugin task channel could not be recorded', { taskId }); }
+    };
     const service: PluginTaskService = createPluginTaskService({
       store: {
         ...store,
@@ -139,8 +165,30 @@ export function createPluginTaskDispatch() {
         check();
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
-      readPermissionMode: () => clampPluginTaskPermissionMode(config.permissionMode),
-      readModelPreference: () => config,
+      readPermissionMode: () => {
+        const current = defaults();
+        return current ? clampPluginTaskPermissionMode(current.permissionMode) : undefined;
+      },
+      readModelPreference: () => defaults() ?? {},
+      ...(input.imProjects ? { assertImProjectDispatch: input.imProjects.serviceDeps(check).assertImProjectDispatch } : {}),
+      ...(invocations ? {
+        prepareInvocation(id: string, operationId: string, parentId?: string, operation?: string, sessionId?: string) {
+          check();
+          if (id !== pluginId) unavailable();
+          try { return invocations.prepareInvocation(id, operationId, parentId, operation, sessionId); }
+          catch { throw new PluginTaskError('INVALID_INVOCATION', 'Host invocation is unavailable'); }
+        },
+        acceptInvocation(id: string, invocationId: string, operationId?: string) {
+          if (id === pluginId) invocations.acceptInvocation(id, invocationId, operationId);
+        },
+      } : {}),
+      ...(input.scheduleAutoTitle ? {
+        scheduleAutoTitle(id: string, taskId: string, text: string) {
+          check();
+          if (id !== pluginId) unavailable();
+          input.scheduleAutoTitle!(taskId, text, input.check);
+        },
+      } : {}),
       createSession: unavailable,
       readLiveSession: input.readLiveSession,
       async readSession(id) {
@@ -158,7 +206,10 @@ export function createPluginTaskDispatch() {
         return route;
       },
       async dispatch(id, taskId, clientId, text, items = [], context, relay, contextItems = [], imAdmission) {
-        if (relay || imAdmission) unavailable();
+        if (imAdmission) unavailable();
+        const fromGuest = relay !== undefined && relay.sender.isOwner !== true;
+        const sourceRelay = readMessageSourcePluginRelay(relay)
+          ?? (relay && readMessageSourcePluginRelay({ ...relay, sender: { ...relay.sender, name: relay.sender.id.slice(0, 64) } }));
         check();
         if (id !== pluginId || active.has(clientId)) unavailable();
         const runId = clientId.slice('plugin-task:'.length);
@@ -194,7 +245,7 @@ export function createPluginTaskDispatch() {
           const outcome = await deliverAttachments(items, assertPending, async (files, contextFiles) => {
             assertPending();
             return queue.enqueueInput(taskId, clientId, text, pluginId, validate, {
-              context, files, contextFiles, assertPending,
+              context, files, contextFiles, assertPending, fromGuest, ...(sourceRelay ? { relay: sourceRelay } : {}),
               onQueueAcceptanceStarted() {
                 assertPending();
                 started = true;
@@ -202,6 +253,7 @@ export function createPluginTaskDispatch() {
             });
           }, { sessionId: taskId, contextItems, retainStaged: () => started });
           if (!outcome.ok) forget(clientId, attempt);
+          else if (sourceRelay) await recordImChannel(taskId, sourceRelay.platform);
           return outcome;
         } catch (error) {
           if (!attempt.accepting) forget(clientId, attempt);

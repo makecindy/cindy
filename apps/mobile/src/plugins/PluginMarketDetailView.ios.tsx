@@ -119,7 +119,7 @@ export function PluginMarketDetailView({ detail, market, pageNotice }: PluginMar
               </HStack>
             ) : state.kind !== "conflict" && state.kind !== "installed" ? (
               <Button testID="plugins.market.detailInstall"
-                onPress={() => { if (state.kind === "unknown") void market.checkResult(item); else market.install(item, detail.detail); }}
+                onPress={() => { if (state.kind === "unknown") void market.checkResult(item); else market.install(item, detail.detail, detail.installSource); }}
                 modifiers={[...(state.kind === "unknown" ? secondaryStyle : primaryStyle), frame({ maxWidth: Infinity }),
                   disabled(state.kind === "unknown" ? !online : state.kind === "sourceUnverified" || !online || !market.canInstall),
                   accessibilityLabel(state.kind === "idle" ? t("plugins.market.installAria", { name: item.name }) : primaryLabel)]}>

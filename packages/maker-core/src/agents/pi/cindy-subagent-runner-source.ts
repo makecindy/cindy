@@ -1,6 +1,8 @@
 import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
+import { CINDY_PI_WINDOW_STATUS } from './context-estimate.js';
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from './control-request-marker.js';
+import { fitPiSubagentApprovalPayload, PI_SUBAGENT_APPROVAL_BUDGET_BYTES, PI_SUBAGENT_APPROVAL_TOO_LARGE } from './permission-payload.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
 
@@ -9,6 +11,7 @@ export const CINDY_SUBAGENT_RUNNER_SOURCE = String.raw`'use strict';
 const { spawn, spawnSync } = require('node:child_process');
 const { createHash, createHmac, randomBytes, randomUUID } = require('node:crypto');
 const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
+const fitApprovalPayload = ${fitPiSubagentApprovalPayload.toString()};
 let controlMarkerKey = '';
 const controlRequestMarker = ${createControlRequestMarker.toString()}({
   key: () => controlMarkerKey || undefined,
@@ -210,6 +213,7 @@ function terminateOwnedTree(child, signal) {
         const killed = spawnSync('taskkill', args, {
           windowsHide: true,
           stdio: 'ignore',
+          timeout: 5_000,
         });
         // taskkill fails by exit status, not by throwing, so without this check
         // the fallback below is unreachable on Windows.
@@ -302,6 +306,9 @@ function main() {
     ? Math.floor(config.timeoutMs)
     : 30 * 60 * 1000;
   const concurrency = Math.max(1, Math.min(8, Number.isFinite(config.concurrency) ? Math.floor(config.concurrency) : 4));
+  // Every running child can publish one request, and the Host refuses a
+  // status.json over 2 MiB, so the lanes share one budget.
+  const approvalBudgetBytes = Math.floor(${PI_SUBAGENT_APPROVAL_BUDGET_BYTES} / Math.max(1, Math.min(concurrency, config.tasks.length)));
   const resultBudgetBytes = Math.max(4096, Math.floor(MAX_RESULT_BYTES / Math.max(1, config.tasks.length)));
   const tasks = config.tasks.map(function (task, index) {
     return {
@@ -968,6 +975,7 @@ function main() {
       let settled = false;
       let agentSettled = false;
       let terminalError = '';
+      let windowError = '';
       const cacheInputTracker = createPiCacheInputTracker(text => createHash('sha256').update(text).digest('hex'));
 
       function settle(code, signal, spawnError) {
@@ -989,9 +997,9 @@ function main() {
         } else if (spawnError) {
           task.status = 'failed';
           task.error = String(spawnError && spawnError.message ? spawnError.message : spawnError);
-        } else if (terminalError) {
+        } else if (windowError || terminalError) {
           task.status = 'failed';
-          task.error = terminalError;
+          task.error = windowError || terminalError;
         } else if (agentSettled && code === 0) {
           task.status = 'completed';
         } else if (code === 0) {
@@ -1041,6 +1049,31 @@ function main() {
         }
         safeAppendTranscript(state, { type: 'cindy.subagent.child_event', at: Date.now(), childId: task.childId, event: event });
         if (event.type === 'extension_ui_request') {
+          if (event.method === 'setStatus' && event.statusKey === ${JSON.stringify(CINDY_PI_WINDOW_STATUS)}) {
+            if (event.statusText === 'overflow') {
+              windowError = 'The subagent request may exceed the context window even after shortening tool results. Retry with smaller inputs.';
+            }
+            return;
+          }
+          // The Host decides from this payload, so it must stay valid JSON:
+          // pass it whole, or shorten only the long text inside it.
+          const permission = event.title === 'cindy:permission';
+          const payloadKey = event.method === 'input' ? 'placeholder' : 'message';
+          let payload;
+          if ((permission || event.title === 'cindy:turn-change-capture') && typeof event[payloadKey] === 'string') {
+            payload = fitApprovalPayload(event[payloadKey], approvalBudgetBytes);
+            if (payload === null && permission) {
+              send(task, {
+                type: 'extension_ui_response',
+                id: event.id,
+                ...(event.method === 'input'
+                  ? { value: 'system-deny:' + ${JSON.stringify(PI_SUBAGENT_APPROVAL_TOO_LARGE)} }
+                  : { confirmed: false }),
+              });
+              return;
+            }
+            if (payload === null) payload = '{}';
+          }
           const pending = {
             id: typeof event.id === 'string' ? event.id : 'approval-' + randomUUID(),
             method: typeof event.method === 'string' ? event.method : 'confirm',
@@ -1048,6 +1081,7 @@ function main() {
             message: typeof event.message === 'string' ? event.message.slice(0, 32000) : undefined,
             placeholder: typeof event.placeholder === 'string' ? event.placeholder.slice(0, 32000) : undefined,
           };
+          if (payload !== undefined) pending[payloadKey] = payload;
           // Parallel tool calls raise their approvals in the same turn, so a
           // single replacement slot silently orphaned every request but the
           // last. Queue them instead; the child is blocked on all of them.
@@ -1071,9 +1105,17 @@ function main() {
           scheduleStatus();
           return;
         }
+        if (event.type === 'message_start' && (!event.message || event.message.role === 'assistant')) {
+          const ts = event.message && typeof event.message.timestamp === 'number'
+            && Number.isFinite(event.message.timestamp) && event.message.timestamp > 0
+            ? event.message.timestamp
+            : Date.now();
+          task.lastRequestStartedAt = ts;
+          return;
+        }
         if (event.type === 'message_end' && event.message && event.message.role === 'assistant') {
           const text = textOf(event.message);
-          task.resultReady = event.message.stopReason !== 'toolUse'
+          task.resultReady = !windowError && event.message.stopReason !== 'toolUse'
             && !(Array.isArray(event.message.content) && event.message.content.some(function (block) {
               return block && block.type === 'toolCall';
             }));
@@ -1081,13 +1123,18 @@ function main() {
             terminalError = typeof event.message.errorMessage === 'string' && event.message.errorMessage.trim()
               ? event.message.errorMessage.trim().slice(0, 4000)
               : 'PI child model request failed.';
-          } else if (text.trim()) {
+          } else if (!windowError && text.trim()) {
             terminalError = '';
             const bounded = truncateUtf8(text, resultBudgetBytes);
             task.output = bounded.value;
             task.outputTruncated = bounded.truncated;
           }
           const requestUsage = usageOf(event.message);
+          const requestedAt = typeof task.lastRequestStartedAt === 'number'
+            && Number.isFinite(task.lastRequestStartedAt) && task.lastRequestStartedAt > 0
+            ? task.lastRequestStartedAt
+            : undefined;
+          task.lastRequestStartedAt = undefined;
           addUsage(task.usage, requestUsage);
           task.usageSegments.push({
             id: task.childId + ':' + String(task.usageSegments.length + 1),
@@ -1099,6 +1146,7 @@ function main() {
             cacheRead: requestUsage.cacheRead,
             cacheWrite: requestUsage.cacheWrite,
             cost: requestUsage.cost,
+            ...(requestedAt !== undefined ? { requestedAt: requestedAt } : {}),
           });
           scheduleStatus();
           return;

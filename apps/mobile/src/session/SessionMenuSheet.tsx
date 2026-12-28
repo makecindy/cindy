@@ -2,6 +2,8 @@ import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { useRemoteProjectAliases } from './remoteProjectAliases';
 import { ProjectSettingsSheet } from "./ProjectSettingsSheet";
 import { resolveProjectNotificationsMuted } from "@cindy/maker-shared/project-alias-sync";
+import { parseSessionPluginEngineDisplay, parseSessionRemoteModelDisplay } from "@cindy/maker-shared";
+import { GOOGLE_GEMINI_PROVIDER_NAME, isAntigravityProviderId } from "@cindy/maker-shared/branding";
 import { sessionProjectDirectory } from "@cindy/maker-shared/worktree-paths";
 import {
   sessionAllowsProjectMove,
@@ -12,9 +14,10 @@ import { SessionMenuPrLinks } from "./SessionMenuPrLinks";
 import { CodexResetAutoUseControl } from "./CodexResetAutoUseControl";
 import { TaskTagLabels, TaskTagsPanel } from "./TaskTags";
 import { TaskTagsSheet, useTaskTagsSheet } from "./TaskTagsSheet";
+import { useSheetBodyMounted } from "./useSheetBodyMounted";
 import type { OpenAiAccountProvider } from "./sessionControls";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -101,6 +104,8 @@ import { fontWeight, lineHeight, motionDuration, motionEasing, radius, spacing, 
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 
 const COPY_FEEDBACK_MS = 1500;
+
+type RenamePresentation = { id: number; only: boolean; inference: symbol | null };
 
 export interface SessionExtraDirBrowserState {
   entries: RemoteDirectoryEntry[];
@@ -222,7 +227,9 @@ export function SessionMenuSheet({
   const pendingProjectSettings = useRef(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const pendingArchiveRef = useRef<(() => void) | null>(null);
+  const [bodyMounted, settleBody] = useSheetBodyMounted(visible);
   const handleClosed = useCallback(() => {
+    settleBody();
     const archive = pendingArchiveRef.current;
     pendingArchiveRef.current = null;
     onClosed?.();
@@ -232,14 +239,29 @@ export function SessionMenuSheet({
       setProjectSettingsOpen(true);
     }
     archive?.();
-  }, [onClosed, projectMove.parentClosed]);
+  }, [onClosed, projectMove.parentClosed, settleBody]);
   const pluginEngine = usePluginEngineFor(
     session.deviceLinkDeviceId,
     session.agentKind === 'acp' ? session.providerId : null,
     session.agentKind === 'acp' ? session.agentDeviceId : null,
   );
-  const effectiveProviderName = providerName?.trim() || pluginEngine?.name;
-  const effectiveModelLabel = modelLabel ?? pluginEngineModelName(pluginEngine, session.model) ?? null;
+  const sharedPluginDisplay = !pluginEngine && session.agentKind === 'acp'
+    ? parseSessionPluginEngineDisplay(session.pluginEngineDisplay)
+    : null;
+  const effectiveProviderName = providerName?.trim()
+    || pluginEngine?.name
+    || sharedPluginDisplay?.engineName
+    || (!pluginEngine && session.agentKind === 'acp' && isAntigravityProviderId(session.providerId)
+      ? GOOGLE_GEMINI_PROVIDER_NAME
+      : undefined);
+  const sharedRemoteModelDisplay = session.agentKind !== 'acp'
+    ? parseSessionRemoteModelDisplay(session.remoteModelDisplay)
+    : null;
+  const effectiveModelLabel = modelLabel
+    ?? pluginEngineModelName(pluginEngine, session.model)
+    ?? sharedPluginDisplay?.modelName
+    ?? sharedRemoteModelDisplay?.modelName
+    ?? null;
   const menuUsage = useSessionMenuUsage(
     session,
     usageReader,
@@ -268,16 +290,39 @@ export function SessionMenuSheet({
   );
   const [primarySnap, setPrimarySnap] = useState<ContextSheetSnap>('half');
   const [secondarySnap, setSecondarySnap] = useState<ContextSheetSnap>('half');
-  const [renaming, setRenaming] = useState(false);
-  const [renameOnly, setRenameOnly] = useState(false);
+  const [renamePresentation, setRenamePresentation] = useState<RenamePresentation | null>(null);
+  const activeRename = useRef<RenamePresentation | null>(null);
+  const nextRenamePresentation = useRef(0);
   const renameAllowed = sessionMenuAllowsRename(session, messageOnly);
   const [renameGenerating, setRenameGenerating] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const renamePrefill = projectDraftSessionTitle(session.title, t('session.menu.unnamedTitle'));
-  const [titleDraft, setTitleDraft] = useState(renamePrefill);
+  const [titleDraft, setRenderedTitleDraft] = useState(renamePrefill);
+  const latestTitleDraft = useRef(renamePrefill);
+  const setTitleDraft = useCallback((value: string) => {
+    latestTitleDraft.current = value;
+    setRenderedTitleDraft(value);
+  }, []);
+  const resetRename = useCallback(() => {
+    activeRename.current = null;
+    setRenamePresentation(null);
+    setRenameGenerating(false);
+    setRenameError(null);
+  }, []);
+  const beginRename = useCallback((only: boolean, prefill: string) => {
+    const presentation = { id: ++nextRenamePresentation.current, only, inference: null };
+    activeRename.current = presentation;
+    setRenamePresentation(presentation);
+    setRenameGenerating(false);
+    setRenameError(null);
+    setTitleDraft(prefill);
+  }, [setTitleDraft]);
+  const closeMenu = useCallback(() => {
+    activeRename.current = null;
+    onClose();
+  }, [onClose]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [extraDirsNotice, setExtraDirsNotice] = useState<string | null>(null);
-  const renameSeqRef = useRef(0);
   const secondaryTranslate = useRef(new Animated.Value(windowHeight)).current;
   const animateSecondary = useReduceMotionEnabled() === false;
   const secondaryAnimatingRef = useRef(false);
@@ -297,13 +342,6 @@ export function SessionMenuSheet({
     if (!visible) return;
     setPrimarySnap('half');
     setSecondarySnap('half');
-    renameSeqRef.current += 1;
-    const startRenaming = initialView === 'rename' && renameAllowed && !busy;
-    setRenaming(startRenaming);
-    setRenameOnly(startRenaming);
-    if (startRenaming) setTitleDraft(renamePrefill);
-    setRenameGenerating(false);
-    setRenameError(null);
     setCopiedKey(null);
     setExtraDirsNotice(null);
     secondaryAnimatingRef.current = false;
@@ -311,18 +349,33 @@ export function SessionMenuSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialView, secondaryTranslate]);
 
-  const renameSourceRef = useRef({ id: session.id, prefill: renamePrefill });
-  useEffect(() => {
-    const source = renameSourceRef.current;
-    if (source.id === session.id && source.prefill === renamePrefill) return;
-    renameSourceRef.current = { id: session.id, prefill: renamePrefill };
-    renameSeqRef.current += 1;
-    setTitleDraft(renamePrefill);
-    setRenaming(false);
-    setRenameOnly(false);
-    setRenameGenerating(false);
-    setRenameError(null);
-  }, [session.id, renamePrefill]);
+  const committedRenameScope = useRef<{
+    visible: boolean;
+    initialView: typeof initialView;
+    deviceId: typeof session.deviceLinkDeviceId;
+    sessionId: string;
+    prefill: string;
+  } | null>(null);
+  useLayoutEffect(() => {
+    const previous = committedRenameScope.current;
+    committedRenameScope.current = {
+      visible, initialView, deviceId: session.deviceLinkDeviceId, sessionId: session.id, prefill: renamePrefill,
+    };
+    if (!visible) {
+      activeRename.current = null;
+      return;
+    }
+    const opened = !previous?.visible || previous.initialView !== initialView;
+    const sourceChanged = previous?.deviceId !== session.deviceLinkDeviceId
+      || previous?.sessionId !== session.id || previous?.prefill !== renamePrefill;
+    if (opened && initialView === 'rename' && renameAllowed && !busy) beginRename(true, renamePrefill);
+    else if (opened || sourceChanged) resetRename();
+  }, [beginRename, busy, initialView, renameAllowed, renamePrefill, resetRename, session.deviceLinkDeviceId, session.id, visible]);
+
+  useLayoutEffect(() => () => {
+    activeRename.current = null;
+    committedRenameScope.current = null;
+  }, []);
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
@@ -409,37 +462,45 @@ export function SessionMenuSheet({
     writeDisabled: busy,
   });
 
-  const submitRename = useCallback(() => {
-    renameSeqRef.current += 1;
-    const next = titleDraft.trim();
-    setRenaming(false);
-    setRenameGenerating(false);
-    setRenameError(null);
-    if (renameOnly) onClose();
+  const submitRename = useCallback((nativeTitle?: string) => {
+    if (!renamePresentation || activeRename.current !== renamePresentation) return;
+    const next = (nativeTitle ?? latestTitleDraft.current).trim();
+    resetRename();
+    if (renamePresentation.only) onClose();
     if (!next || next === session.title || next === renamePrefill) {
       setTitleDraft(renamePrefill);
       return;
     }
     onRename(next);
-  }, [onClose, onRename, renameOnly, renamePrefill, session.title, titleDraft]);
+  }, [onClose, onRename, renamePrefill, renamePresentation, resetRename, session.title, setTitleDraft]);
 
   const cancelRename = useCallback(() => {
-    renameSeqRef.current += 1;
-    setRenaming(false);
-    setRenameGenerating(false);
-    setRenameError(null);
+    if (!renamePresentation || activeRename.current !== renamePresentation) return;
+    resetRename();
     setTitleDraft(renamePrefill);
-    if (renameOnly) onClose();
-  }, [onClose, renameOnly, renamePrefill]);
+    if (renamePresentation.only) onClose();
+  }, [onClose, renamePresentation, renamePrefill, resetRename, setTitleDraft]);
+
+  const changeRenameTitle = useCallback((value: string) => {
+    if (!renamePresentation || activeRename.current !== renamePresentation) return;
+    if (renamePresentation.inference !== null) {
+      renamePresentation.inference = null;
+      setRenameGenerating(false);
+    }
+    setTitleDraft(value);
+    setRenameError(null);
+  }, [renamePresentation, setTitleDraft]);
 
   const handleAiRename = useCallback(async () => {
-    if (renameGenerating) return;
-    const seq = renameSeqRef.current;
+    if (!renamePresentation || activeRename.current !== renamePresentation || renamePresentation.inference !== null) return;
+    const inference = Symbol();
+    renamePresentation.inference = inference;
+    const isCurrent = () => activeRename.current === renamePresentation && renamePresentation.inference === inference;
     setRenameGenerating(true);
     setRenameError(null);
     try {
       const { title } = await onRegenerateTitle();
-      if (renameSeqRef.current !== seq) return;
+      if (!isCurrent()) return;
       const trimmed = title?.trim();
       if (trimmed) {
         setTitleDraft(trimmed);
@@ -447,14 +508,18 @@ export function SessionMenuSheet({
         setRenameError(t('session.menu.aiRenameFailed'));
       }
     } catch (err) {
-      if (renameSeqRef.current !== seq) return;
-      setRenameError(aiRenameFailureText(err));
+      if (isCurrent()) setRenameError(aiRenameFailureText(err));
+    } finally {
+      if (isCurrent()) {
+        renamePresentation.inference = null;
+        setRenameGenerating(false);
+      }
     }
-    setRenameGenerating(false);
-  }, [onRegenerateTitle, renameGenerating, t]);
+  }, [onRegenerateTitle, renamePresentation, setTitleDraft, t]);
 
   const confirmDelete = useCallback(() => {
-    Alert.alert(t('session.menu.deleteConfirmTitle'), t('session.menu.deleteConfirmBody'), [
+    const message = t('session.menu.deleteConfirmBody');
+    Alert.alert(t('session.menu.deleteConfirmTitle'), session.orcaRole === 'lead' ? `${message}\n\n${t('session.menu.deleteCollabHint')}` : message, [
       { style: 'cancel', text: t('session.common.cancel') },
       {
         onPress: () => {
@@ -465,15 +530,13 @@ export function SessionMenuSheet({
         text: t('session.common.delete'),
       },
     ]);
-  }, [onClose, onDelete, t]);
+  }, [onClose, onDelete, session.orcaRole, t]);
 
   const handleAction = useCallback((action: SessionMenuAction) => {
     if (action.disabled) return;
     switch (action.id) {
       case 'rename':
-        setTitleDraft(renamePrefill);
-        setRenameError(null);
-        setRenaming(true);
+        beginRename(false, renamePrefill);
         return;
       case 'copyLink':
         copyValue('copyLink', sessionMenuCopyLink(session));
@@ -497,7 +560,7 @@ export function SessionMenuSheet({
       default:
         return;
     }
-  }, [confirmArchive, confirmDelete, copyValue, onArchive, onClose, onRestore, onTogglePinned, renamePrefill, session]);
+  }, [beginRename, confirmArchive, confirmDelete, copyValue, onArchive, onClose, onRestore, onTogglePinned, renamePrefill, session]);
 
   const currentExtraDirs = normalizeExtraDirs(session.extraDirs ?? undefined);
   const addExtraDir = useCallback((path: string) => {
@@ -585,6 +648,7 @@ export function SessionMenuSheet({
     !sharedGuest && !workerMode && sessionInfoShowsExtraDirs(session);
 
   const lifecycleHidden = sharedGuest || session.orcaRole === 'worker';
+  const sideChatEntryLabel = t(session.source === 'side-chat' ? 'session.sideChat.list' : 'session.sideChat.title');
   const sideChatCloseMode = !messageOnly
     && !lifecycleHidden
     && session.source === 'side-chat'
@@ -617,28 +681,21 @@ export function SessionMenuSheet({
   const mixedQuestions = questionsVisible && ownQuestions.length !== myQuestions?.questions.length;
   const filteredQuestions = mixedQuestions && preferMine;
   const visibleQuestions = filteredQuestions ? ownQuestions : myQuestions?.questions ?? [];
-  const showingQuestions = view === 'questions' && !!myQuestions;
+  const showingQuestions = bodyMounted && view === 'questions' && !!myQuestions;
   const questionTitle = t('session.questions.title');
   const questionCount = t(myQuestions?.hasMoreCount ? 'session.questions.countMore' : 'session.questions.count',
     { count: myQuestions?.questions.length ?? 0 });
   const questionHeader = showingQuestions ? <MyQuestionsCount count={visibleQuestions.length} hasMoreCount={myQuestions?.hasMoreCount} mixed={mixedQuestions} filtered={filteredQuestions} onChange={setQuestionFilterPreference} /> : undefined;
   const questionList = showingQuestions ? (scrollProps: Parameters<typeof MyQuestionsList>[0]['scrollProps']) => <MyQuestionsList key={filteredQuestions ? "mine" : "all"} model={{ ...myQuestions!, questions: visibleQuestions }} currentId={myQuestions!.current(visibleQuestions)} scrollProps={scrollProps} /> : undefined;
-  const menuContent = (
+  const menuContent = bodyMounted ? (
     <View style={styles.menuBody} testID="session.menuSheetBody">
-      {renaming ? (
-        <View style={styles.renameBlock} testID="session.renameBlock">
+      {renamePresentation ? (
+        <View key={renamePresentation.id} style={styles.renameBlock} testID="session.renameBlock">
           <View style={styles.renameInputWrap}>
             <TextInput
               autoFocus
-              onChangeText={(value) => {
-                if (renameGenerating) {
-                  renameSeqRef.current += 1;
-                  setRenameGenerating(false);
-                }
-                setTitleDraft(value);
-                setRenameError(null);
-              }}
-              onSubmitEditing={submitRename}
+              onChangeText={changeRenameTitle}
+              onSubmitEditing={({ nativeEvent }) => submitRename(nativeEvent.text)}
               placeholder={t('session.menu.titlePlaceholder')}
               placeholderTextColor={colors.textPlaceholder}
               returnKeyType="done"
@@ -762,9 +819,9 @@ export function SessionMenuSheet({
 
           {onOpenSideChats ? (
             Platform.OS === 'ios' ? <SessionDetailsNativeActions actions={[{
-              icon: MessageSquarePlus, label: t('session.sideChat.title'), onPress: onOpenSideChats, testID: 'session.sideChat.entry',
+              icon: MessageSquarePlus, label: sideChatEntryLabel, onPress: onOpenSideChats, testID: 'session.sideChat.entry',
             }]} /> : <View style={styles.actionGroup}>
-              <MenuActionRow icon={MessageSquarePlus} label={t('session.sideChat.title')} onPress={onOpenSideChats} testID="session.sideChat.entry" />
+              <MenuActionRow icon={MessageSquarePlus} label={sideChatEntryLabel} onPress={onOpenSideChats} testID="session.sideChat.entry" />
             </View>
           ) : null}
           {Platform.OS === 'ios' ? (
@@ -901,9 +958,9 @@ export function SessionMenuSheet({
         </>
       )}
     </View>
-  );
+  ) : null;
 
-  const infoContent = (
+  const infoContent = bodyMounted ? (
     <View style={styles.infoBody} testID="session.infoSheetBody">
       {!sharedGuest && (tagDeviceId ?? session.deviceLinkDeviceId) && <SessionPrLinks key={`${session.id}:${tagDeviceId ?? session.deviceLinkDeviceId}`} sessionId={session.id} deviceId={(tagDeviceId ?? session.deviceLinkDeviceId)!} readOnly={session.source === 'review'} />}
       <SessionUsageSummary modelLabel={effectiveModelLabel} providerName={effectiveProviderName} session={session} usage={menuUsage} mixed={mixedBalance} contextUsage={contextUsage} detail translucent={Platform.OS === 'ios'} />
@@ -1111,14 +1168,15 @@ export function SessionMenuSheet({
       ) : null}
 
     </View>
-  );
+  ) : null;
 
-  const renameFooter = renaming ? (
+  const renameFooter = bodyMounted && renamePresentation ? (
     <MainWindowActionGroup
+      key={renamePresentation.id}
       primaryActions={[{
         accessibilityLabel: t('session.menu.confirmRename'),
         label: t('session.menu.renameSubmit'),
-        onPress: submitRename,
+        onPress: () => submitRename(),
         testID: 'session.renameButton',
         tone: 'primary',
       }]}
@@ -1171,7 +1229,7 @@ export function SessionMenuSheet({
           contentPaddingTop={showingInfo ? undefined : spacing.xs}
           backLabel={t('session.menu.backToMenu')}
           onBack={showingInfo || showingQuestions ? () => setView('menu') : undefined}
-        onClose={onClose}
+        onClose={closeMenu}
         onClosed={tagsSheet.parentClosed}
         footer={showingQuestions ? undefined : renameFooter}
         pinnedTop={questionHeader}
@@ -1192,9 +1250,12 @@ export function SessionMenuSheet({
       backdropTestID="session.settingsBackdrop"
       keyboardAvoiding
       keyboardAvoidingBehavior={keyboardAvoidingBehavior}
-      onBackdropPress={onClose}
+      onBackdropPress={closeMenu}
       onClosed={tagsSheet.parentClosed}
-      onRequestClose={handleRequestClose}
+      onRequestClose={() => {
+        if (settleSessionMenuBack(view).close) activeRename.current = null;
+        handleRequestClose();
+      }}
       visible={tagsSheet.parentVisible}
     >
       <SheetSurface
@@ -1205,7 +1266,7 @@ export function SessionMenuSheet({
         onBack={showingQuestions ? () => setView("menu") : undefined}
         backAccessibilityLabel={t("session.menu.backToMenu")}
         heights={heights}
-        onClose={onClose}
+        onClose={closeMenu}
         onSnapChange={setPrimarySnap}
         snap={primarySnap}
         testID="session.menuSheet"

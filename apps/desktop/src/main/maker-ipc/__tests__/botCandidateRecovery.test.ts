@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import { MODEL_GROUP_LIMITS } from '../../../shared/modelGroups.js';
 import type { AgentEvent } from '@cindy/maker-core';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
-  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
+  canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isConnectionUnreachableError, isModelGroupConnectionOutOfCredit,
+  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -27,11 +29,16 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
-import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { readTerminalTurnErrorSignals, recoveryStopForError } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
   message: '模型输出了格式错误的工具调用块,未能解析为结构化调用,本轮工具未执行,可重新发送重试。',
+} as const;
+
+const unexecutedToolMarkup = {
+  reason: 'unexecuted-tool-markup',
+  message: '模型把工具调用写成了文本，无法确认执行结果，本轮未完成。',
 } as const;
 
 function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<InterruptedTurnAutoResumeHookPorts<object>, 'sleepGate' | 'isLocalSleepExecution'>) {
@@ -389,8 +396,6 @@ describe('Bot candidate recovery', () => {
 
   const budgetExceeded = '429: {"message":"ExceededBudget: User=[REDACTED] over budget. Spend=0.0, Budget=0.0","type":"budget_exceeded","code":"429"}';
   it.each([
-    { errorStatus: 429, message: budgetExceeded },
-    { reason: 'turn-failed', errorStatus: 429, message: budgetExceeded },
     { sdkError: 'rate_limit', message: 'Request failed: budget_exceeded' },
     { errorStatus: 429, message: 'You exceeded your current quota, please check your plan and billing details.' },
     { message: 'insufficient_quota' },
@@ -400,7 +405,24 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
-  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+  it.each([
+    { errorStatus: 429, message: budgetExceeded },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error"}}' },
+    { message: '429: {"error":{"type":"insufficient_balance_error","message":"Insufficient balance"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"insufficient_quota"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error","code":"credit_balance_exhausted"}}' },
+    { reason: 'request_budget_exceeded', errorStatus: 429, message: 'This request exceeds the available budget.' },
+    { sdkError: 'rate_limit', errorStatus: 429, message: 'API Error: Request rejected (429) · Quota exceeded: this request exceeds the available budget.' },
+  ])('stops model group and companion recovery on a gateway budget rejection: %j', (signals) => {
+    const h = harness();
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('allows companion fallback on a legacy request budget signal without a known HTTP status', () => {
     const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const companion = harness();
     const ordinary = harness(false);
@@ -417,7 +439,7 @@ describe('Bot candidate recovery', () => {
   });
 
   it.each(['switched', 'exhausted', 'unchanged', 'failed'])('requires a different route after quota exhaustion: %s', async (outcome) => {
-    const signals = { errorStatus: 429, message: budgetExceeded };
+    const signals = { errorStatus: 429, message: 'insufficient_quota' };
     const ordinary = harness(false);
     expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
     const h = harness();
@@ -654,6 +676,22 @@ describe('model group failure handling', () => {
   ] as const;
 
   it.each([
+    'Your entire account has exhausted its quota.',
+    'The provider group has exhausted its quota.',
+    'The plugin engine account has reached its usage limit.',
+  ])('excludes and cools the whole ACP connection for %s', (message) => {
+    const signals = { reason: 'acp-usage-limit', usageLimit: true, message };
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+    expect(modelGroupFailureCooldown(signals)?.kind).toBe('connection');
+  });
+
+  it('cools only the failed ACP model for a quota error with no connection-wide evidence', () => {
+    const signals = { reason: 'acp-usage-limit', usageLimit: true,
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };
+    expect(modelGroupFailureCooldown(signals)).toEqual({ kind: 'model' });
+  });
+
+  it.each([
     ['a gateway 503', { errorStatus: 503 }, 'transient'],
     ['an embedded 410 number in an upstream message', { reason: 'turn-failed', message: 'The provider reports 410 generated tokens.' }, 'transient'],
     ['a leading token count', { message: '410 tokens remaining' }, 'transient'],
@@ -685,6 +723,14 @@ describe('model group failure handling', () => {
     ['a Claude account on hold', { sdkError: 'account_on_hold',
       message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted" }, 'connection'],
     ['an unauthorized key', { errorStatus: 401 }, 'connection'],
+    ['an ACP model or pool quota', { reason: 'acp-usage-limit', usageLimit: true,
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' }, 'model'],
+    ['an ACP request failure with explicit quota exhaustion', { reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' }, 'model'],
+    ['an ACP account quota', { reason: 'acp-usage-limit', message: 'Account quota exhausted' }, 'connection'],
+    ['an ACP billing failure classified as quota', { reason: 'acp-usage-limit', message: '402 Payment Required' }, 'connection'],
+    ['an ACP login failure classified as quota', { reason: 'acp-usage-limit', errorStatus: 401 }, 'connection'],
+    ['an ACP unreachable connection classified as quota', { reason: 'acp-usage-limit', message: 'connect ECONNREFUSED' }, 'connection'],
     ['an ACP agent quota', { reason: 'acp-usage-limit' }, 'connection'],
     ['a dead key reported only as text', { sdkError: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}',
       message: '401: {"code":"","message":"Invalid token (request id: x)","type":"AgnesAI_error"}' }, 'connection'],
@@ -852,6 +898,25 @@ describe('model group failure handling', () => {
     expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
   });
 
+  it.each([false, true])('does not automatically resubmit Codex’s final tool-call warning (observed progress: %s)', async progress => {
+    const h = groupHarness();
+    if (progress) h.noteProgress();
+    const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+    const queue = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({ threadId: 't', turnId: 'u', willRetry: false, error: { message, codexErrorInfo: 'other' } },
+      queue, { rt: newCodexRuntimeState(), log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
+    queue.end();
+    const events: AgentEvent[] = [];
+    for await (const event of queue) events.push(event);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'error', source: 'codex', data: { message, isTerminal: true, willRetry: false } });
+    const parsed = readTerminalTurnErrorSignals(events[0], events[0]);
+    expect(await h.fail({ message: parsed.message, ...parsed.signals })).toBeNull();
+    expect(h.resume).not.toHaveBeenCalled();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.delays).toEqual([]);
+  });
+
   it('keeps the retry count through malformed text and starts fresh after switching sources', async () => {
     const h = groupHarness();
     for (const attempt of [1, 2, 3, 1, 2, 3]) {
@@ -886,6 +951,57 @@ describe('model group failure handling', () => {
     expect(h.resume).toHaveBeenCalledWith('s', 1);
   });
 
+  it('recovers a Pi turn that wrote a tool call as plain text in a model group', async () => {
+    const logger: Parameters<typeof createPiTranslateContext>[0] = {
+      trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
+    };
+    const ctx = createPiTranslateContext(logger);
+    const queue = createAsyncQueue<AgentEvent>();
+    const markup = '<｜DSML｜ calls><｜DSML｜ invoke name="Read"><｜DSML｜ parameter name="path" string="true">a.txt</｜DSML｜ parameter></｜DSML｜ invoke></｜DSML｜ calls>';
+    const text = `先读取文件。\n${markup}`;
+    try {
+      translatePiEvent({ type: 'agent_start' }, queue, ctx);
+      translatePiEvent({ type: 'message_start', message: { role: 'assistant' } }, queue, ctx);
+      translatePiEvent({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } }, queue, ctx);
+      translatePiEvent({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop',
+        content: [{ type: 'text', text }], usage: { input: 10, output: 5 } } }, queue, ctx);
+      translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+      queue.end();
+      const errors = (await Array.fromAsync(queue)).filter(event => event.type === 'error');
+      expect(errors).toHaveLength(1);
+      const data = errors[0].data as { reason?: string; message?: string };
+      expect(data).toMatchObject(unexecutedToolMarkup);
+      expect(modelGroupFailureScope(data)).toBe('transient');
+      expect(isInterruptedTurnError(data)).toBe(true);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('keeps Pi unexecuted tool markup through visible text and starts fresh after switching sources', async () => {
+    const h = groupHarness();
+    for (const attempt of [1, 2, 3, 1, 2, 3]) {
+      const switching = attempt === 3;
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: switching ? 'switched' : 'unchanged' });
+      expect(await h.failAfterText(unexecutedToolMarkup)).toMatchObject({
+        progress: { attempt, recoveryAction: switching ? 'switch-source' : 'retry-source' },
+        requireRouteChange: switching,
+      });
+    }
+    expect(h.delays).toEqual([3000, 6000, 0, 3000, 6000, 0]);
+  });
+
+  it('keeps Pi unexecuted tool markup on the existing non-model-group retry budget', async () => {
+    const h = harness(false);
+    expect(isBotCandidateUnavailable(unexecutedToolMarkup)).toBe(false);
+    expect(h.isResumableTurnErrorCandidate(unexecutedToolMarkup, h.item)).toBe(true);
+    expect(h.onResumableTurnError('s', unexecutedToolMarkup, h.item)).toMatchObject({
+      recoveryAction: 'retry', attempt: 1, maxAttempts: 5,
+    });
+    await h.run();
+    expect(h.resume).toHaveBeenCalledWith('s', 1);
+  });
+
   it('gives the same source a fresh retry after substantive output', async () => {
     const h = groupHarness();
     const signals = { errorStatus: 503 };
@@ -898,6 +1014,7 @@ describe('model group failure handling', () => {
 
   it.each([
     ['an unclassified provider error', { message: 'weird upstream boom' }, 'failed'],
+    ['a transient ACP request failure', { reason: 'acp-request-failed', message: 'Temporary upstream failure' }, 'failed'],
     ['translator-classified malformed tool markup', malformedToolMarkup, 'failed'],
     ['an interrupted stream', { reason: 'upstream-stream-interrupted', message: 'Response API in-stream error' }, 'failed'],
     ['a verified upstream server error', { reason: 'upstream-server-error', message: 'The upstream model service returned a server error.' }, 'overload'],
@@ -914,6 +1031,42 @@ describe('model group failure handling', () => {
     expect(h.resume.mock.calls.at(-1)).toEqual(['s', 3, {
       agentSwitch: { from: 'Model · A', to: 'Model · B', cause: expectedCause },
     }]);
+  });
+
+  it('releases only the final route evaluation after two ACP retries', async () => {
+    const h = groupHarness();
+    const quota = { reason: 'acp-usage-limit', message: 'ACP session/prompt failed (-32003): Quota exceeded: 429 个人额度已耗尽' };
+    const transient = { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Internal error: OpenCode Go is active. Switch to an OpenCode Go model to keep going.' };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    const first = await h.fail(quota);
+    for (const attempt of [1, 2]) {
+      expect(await h.fail(transient, true)).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt } });
+    }
+    expect(h.finalize).not.toHaveBeenCalled();
+    const modelGroupRecoveryStop = {
+      stop: 'candidates-exhausted', candidates: [{ modelName: 'one', reason: 'limited' }, { modelName: 'two', reason: 'retryLimit' }],
+    };
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'exhausted', modelGroupRecoveryStop });
+    const last = await h.fail(transient, true);
+    expect(h.finalize).toHaveBeenCalledExactlyOnceWith('s', 4, { surfaceBanner: true, modelGroupRecoveryStop });
+    expect(first?.recovery).toMatchObject({ failureReason: 'limited', accountUnavailable: false });
+    expect(last?.recovery).toMatchObject({ failureReason: 'retryLimit', accountUnavailable: false });
+    expect(h.resume).toHaveBeenCalledTimes(3);
+  });
+
+  it('records budget exhaustion before trying another model-group candidate', async () => {
+    const h = groupHarness();
+    const quota = { reason: 'acp-usage-limit', message: 'Quota exceeded: 429 个人额度已耗尽' };
+    const budget = MODEL_GROUP_LIMITS.candidates * 3;
+    for (let index = 0; index < budget; index++) {
+      h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+      expect(await h.fail(quota)).toMatchObject({ requireRouteChange: true, recovery: { accountUnavailable: false } });
+    }
+    expect(await h.fail(quota)).toBeNull();
+    expect(h.fallback).toHaveBeenCalledTimes(budget);
+    expect(recoveryStopForError(quota)).toEqual({ stop: 'recovery-budget-exhausted', budget: 'episode' });
+    expect(h.log.debug).toHaveBeenCalledWith('interrupted-turn auto-resume not granted',
+      expect.objectContaining({ stop: 'recovery-budget-exhausted', budget: 'episode' }));
   });
 
   it('recognizes upstream-server-error for companion bot fallback and bounds disabled-group consecutive retries to 2', async () => {
@@ -1589,3 +1742,42 @@ it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', '
     expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
   },
 );
+
+it.each(['AWS CodePipeline', 'Tools 503', 'ENOTFOUND', 'authentication failed', 'quota exceeded'])(
+  'does not cool down or switch a provider for an MCP setup failure (%s)',
+  (label) => {
+    const diagnostic = `ACP session/new failed (-32603): [ACP_MCP_SETUP_FAILED] MCP server "${label}" could not initialize or sync tools, so this task did not start. Check this connection in Settings → Tools → External tools, then retry.`;
+    for (const reason of ['LAZY_CREATE_FAILED', 'REHYDRATE_FAILED', 'agent-start-failed']) {
+      const failure = { reason, message: `${reason}: ${diagnostic}` };
+      expect(isConnectionUnreachableError(failure)).toBe(false);
+      expect(isModelGroupConnectionOutOfCredit(failure)).toBe(false);
+      expect(isBotCandidateUnavailable(failure)).toBe(false);
+      expect(modelGroupFailureScope(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure)).toBeNull();
+      expect(modelGroupFailureCooldown(failure, 'connection')).toBeNull();
+      expect(modelGroupSwitchCause(failure, null)).toBe('failed');
+    }
+  },
+);
+
+it('classifies connection-unreachable, billing depletion, and revoked-key errors as connection failures', () => {
+  for (const signals of [
+    { reason: 'LAZY_CREATE_FAILED', message: '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out' },
+    { reason: 'turn-failed', message: 'fetch failed: getaddrinfo ENOTFOUND api.openai.com' },
+    { reason: 'turn-failed', message: 'connect ECONNREFUSED 127.0.0.1:7890' },
+    { reason: 'turn-failed', message: 'TLS handshake timeout connecting to upstream' },
+    { reason: 'turn-failed', message: 'You exceeded your current quota, please check your plan and billing details' },
+    { reason: 'turn-failed', message: 'Billing hard limit has been reached' },
+    { reason: 'turn-failed', message: 'API key has been revoked' },
+  ]) {
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+  }
+  expect(modelGroupFailureScope({ reason: 'turn-failed', codexErrorInfo: 'sessionBudgetExceeded', message: 'spending limit reached' })).toBeNull();
+  for (const localGateMessage of [
+    '[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target window unverified',
+  ]) {
+    expect(modelGroupFailureScope({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+    expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+  }
+});

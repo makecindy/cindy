@@ -339,16 +339,14 @@ describe('discord server channel lanes', () => {
     expect(adapter.blocksLocalTaskAccess?.('9876543210')).toBe(false);
   });
 
-  it('attaches a confirmation policy to lane turns but not DMs, and only the owner turn may skip it under Full Access', () => {
-    const owner = adapter.turnPermissionPolicyFor!(event(LANE))!;
+  it('leaves owner lane turns unrestricted while attaching a confirmation policy to guest lane turns', () => {
+    const owner = adapter.turnPermissionPolicyFor?.(event(LANE));
     const member = adapter.turnPermissionPolicyFor!(event(LANE, false))!;
-    expect(owner).toMatchObject({ origin: { kind: 'im', channel: 'discord' }, confirmationSurface: 'channel' });
-    expect(owner.autoReviewContext).toMatchObject({ requesterAuthority: 'owner' });
+    expect(owner).toBeUndefined();
+    expect(member).toMatchObject({ origin: { kind: 'im', channel: 'discord' }, confirmationSurface: 'channel' });
     expect(member.autoReviewContext).toMatchObject({ requesterAuthority: 'guest' });
     expect(adapter.turnPermissionPolicyFor?.({ ...event('9876543210'), speaker: undefined })).toBeUndefined();
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', owner)).toBe(true);
     expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', member)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('auto', owner)).toBe(false);
   });
 
   it('limits history retrieval to the lane (no cross-lane or DM access)', () => {

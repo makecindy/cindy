@@ -2,6 +2,7 @@ import { repairMermaidSource } from '@cindy/maker-shared/mermaid-autofix';
 
 import { darkColors, lightColors } from '@/theme/tokens';
 import { i18n } from '@/i18n';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 export { MOBILE_MERMAID_VERSION } from '@/session/richContentAssets.generated';
 
@@ -152,6 +153,13 @@ function serializeMermaidRuntime(runtimeJs: string): string {
   serializedMermaidRuntime = serializeForScript(runtimeJs);
   return serializedMermaidRuntime;
 }
+
+export function clearMermaidWebViewHtmlCache(): void {
+  cachedMermaidSource = undefined;
+  serializedMermaidRuntime = undefined;
+}
+
+registerMemoryPressureReleaser('mermaid-webview-html', clearMermaidWebViewHtmlCache);
 
 export function buildMermaidLoaderJs(
   onReadyJs: string,
@@ -352,7 +360,7 @@ export function buildMermaidWebViewHtml(
       var vertices = diagram && diagram.db && diagram.db.getVertices ? diagram.db.getVertices() : null;
       if (!vertices) return diagramSource;
       var dbTypes = { cylinder: true, cyl: true, db: true, database: true };
-      var idPattern = /^[\\p{L}\\p{N}\\p{M}_.-]+$/u;
+      var idPattern = /^[\\p{L}\\p{N}\\p{M}_.:/-]+$/u;
       var ids = [];
       vertices.forEach(function (vertex) {
         if (

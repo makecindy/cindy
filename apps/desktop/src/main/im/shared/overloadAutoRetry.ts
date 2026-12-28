@@ -8,7 +8,7 @@ import {
   parseAgentErrorCode,
 } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
-import { isClaudeUsageLimitMessage, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
+import { isClaudeUsageLimitMessage, isGatewayBudgetRejection, isProviderSpendLimitError } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
@@ -17,6 +17,7 @@ import {
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
   isAcpTransientModelCatalogError,
+  isAcpUnreadableMediaError,
   isInterruptedTurnError,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
@@ -286,6 +287,7 @@ export function extractChannelTurnErrorSignals(
       ...(reason ? { reason } : {}),
       ...(sdkError || mediaRequestFailure ? { sdkError: sdkError ?? 'invalid_request' } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(record.unreadableMedia === true ? { unreadableMedia: true } : {}),
       ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
       ...(usageLimit || mediaRequestFailure ? { usageLimit } : {}),
       ...(mediaRequestFailure ? { mediaRequestFailure: true } : {}),
@@ -320,7 +322,9 @@ function isNonFallbackControlError(err: unknown): boolean {
 }
 
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
-  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals);
+  return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON
+    || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)
+    || isGatewayBudgetRejection(signals) || isAcpUnreadableMediaError(signals);
 }
 
 export function isChannelFallbackCandidateError(
@@ -433,6 +437,32 @@ export function requiresAcpTransientRuntimeRebuild(
   ) !== undefined;
 }
 
+export function poisonedAcpCloseWarning(
+  stage: 'closeSessionIfCurrent' | 'closeSession',
+  error: unknown,
+): string {
+  let code = 'unknown';
+  if (error instanceof Error && error.message === 'ACP endpoint did not exit') {
+    code = 'endpoint_exit_timeout';
+  } else if (error && typeof error === 'object' && 'code' in error) {
+    if (error.code === 'ERR_IPC_CHANNEL_CLOSED') code = 'ipc_channel_closed';
+    if (error.code === 'EPIPE') code = 'broken_pipe';
+  }
+  return `Failed to retire poisoned Antigravity runtime after catalog error (stage=${stage} code=${code})`;
+}
+
+export function isPoisonedAcpRuntimeCatalogError(
+  errorData: unknown,
+  errorReason?: string | null,
+  fallbackProviderId?: string | null,
+): boolean {
+  const signals = signalsWithProviderFallback(errorData, errorReason, fallbackProviderId);
+  return (
+    autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON &&
+    acpTransientRebuildMaxAttempts(signals) !== undefined
+  );
+}
+
 export function isAcpTransientRetryableChannelError(
   errorData: unknown,
   errorReason?: string | null,
@@ -493,7 +523,8 @@ export function decideChannelFallbackRecovery(input: {
   const resumeReason = autoResumeReasonForSignals(signals);
   const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
-    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
+    input.hasOutput || (!input.fromStartupFailure
+      && (resumeReason === 'remote_agent_restarted' || isContinuationOnlyAutoResumeReason(resumeReason)));
 
   if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);

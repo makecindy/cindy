@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { PROTOCOL_VERSION, TASK_MIGRATION_CHANNEL } from '@cindy/device-link';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.js';
 import { createHostDeviceLink, type HostDeviceLinkPorts } from '../device-link.js';
+import { createMaintenanceDrain, type MaintenanceActivity } from '../maintenance-drain.js';
 
 type Envelope = { kind: string; id?: string; dst?: string; payload?: unknown };
 type Decision = 'forward' | 'drop';
@@ -98,8 +99,19 @@ export async function startCopyRelay(after: (step: () => unknown) => void, owner
   return relay;
 }
 
+export function copyMaintenance() {
+  const idle = new Proxy({}, { get: () => () => 0 }) as MaintenanceActivity;
+  const drain = createMaintenanceDrain(idle, () => {}, { now: () => 0, schedule: () => undefined as never, clear() {} });
+  let window: AbortController | undefined;
+  return {
+    drain,
+    begin() { window = new AbortController(); void drain.prepare(window.signal).result; },
+    end() { window?.abort(); },
+  };
+}
+
 export async function startCopyLink(after: (step: () => unknown) => void, profileDir: string, deviceId: string, url: string,
-  state: { held: boolean; generation: number }, relayEvents: () => string[] = () => []) {
+  state: { held: boolean; generation: number }, relayEvents: () => string[] = () => [], maintenance = copyMaintenance().drain) {
   await fs.writeFile(path.join(profileDir, 'device-link-settings.json'), JSON.stringify({
     remoteControlEnabled: true, revokedControllers: [], disabledControlDeviceIds: [],
   }));
@@ -109,7 +121,7 @@ export async function startCopyLink(after: (step: () => unknown) => void, profil
     invoke: async () => assert.fail('unexpected IPC fallback'), subscribe: () => () => {},
     disableShareAvailability: async () => {}, piSubagent: { getLiveSession: () => null }, worktree: {},
     isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
-    onProjectTaskStatus() {}, isSessionClaimed: async () => false,
+    onProjectTaskStatus() {}, isSessionClaimed: async () => false, maintenance,
   } as unknown as HostDeviceLinkPorts);
   after(() => host.stop());
   const began = Date.now();

@@ -63,9 +63,18 @@ async function assertBeforeWrite(beforeWrite?: () => Promise<void> | void): Prom
 export interface GroupMessageWriteGuard {
   prepare?: () => Promise<void> | void;
   check?: () => void;
+  acceptResponse?: () => boolean;
+}
+
+export interface GroupAvatarPorts {
+  api: ChatRequest;
+  upload(image: { type: 'set'; data: Uint8Array; mimeType: string }, check: () => void, signal: AbortSignal): Promise<string>;
+  patch<T>(route: string, method: string, data: unknown, actor: string | undefined, guard: GroupMessageWriteGuard): Promise<T>;
+  changed(roomId: string): void;
 }
 
 export interface ChatServerAgentToolsPorts {
+  groupAvatar?: Pick<GroupAvatarPorts, 'upload' | 'patch'>;
   ensureReady(): Promise<void>;
   selfId(): string;
   supportsMessageSearch(): boolean;
@@ -136,6 +145,7 @@ export type GroupActorTargetLookup =
     };
 
 export interface GroupChatAgentService {
+  groupAvatar?: GroupAvatarPorts;
   defaultGroupForSession(sessionId: string): string | undefined;
   canPostAsGroupBuddy?(actorId: string, botId: string): boolean;
   resolveSessionGroupBinding(sessionId: string): { groupId: string; threadRootId?: string; sender: 'assistant' } | undefined;
@@ -690,6 +700,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
   }
 
   return {
+    ...(ports.groupAvatar ? { groupAvatar: { ...ports.groupAvatar, api: ports.api, changed: ports.changed } } : {}),
     defaultGroupForSession,
     canPostAsGroupBuddy,
     resolveSessionGroupBinding,
@@ -1378,8 +1389,12 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
             `目标消息 ${targetId} 不存在、已删除或是系统通知，无法在其上发起或回复话题。`,
           );
         }
-        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0;
         const rootId = target.threadRootId ?? target.id;
+        const createdNewThread = target.threadRootId === null && (target.replyCount ?? 0) === 0
+          && ports.projection.shownMessages(
+            s.messages.filter(message => message.threadRootId === rootId && !message.deleted && message.origin !== 'system'),
+            s.members, s.room.assistant_device_id ?? null,
+          ).length === 0;
         if (target.threadRootId !== null) {
           const root = await readSingleMessage(roomId, rootId);
           if (!root || root.deleted) {
@@ -1463,6 +1478,7 @@ export function createChatServerAgentTools(ports: ChatServerAgentToolsPorts): Gr
           ...(posted.seq ? { seq: posted.seq } : {}),
           created_new_thread: createdNewThread,
           author_actor_id: authorActorId,
+          ...(postActorId && input.mentionActorIds?.length ? teammateMentionReceipt(s, recipients) : {}),
           ...(input.alsoShareToMain
             ? {
                 shared_to_main: sharedToMain,

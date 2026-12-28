@@ -1,6 +1,8 @@
+import { isMediaProtocol, readDirectoryMediaModel, type DirectoryMediaModel } from './mediaDirectory.js';
 import type { ModelCatalogEntry as ModelAccessGatewayModel } from "./modelAccessBean.js";
 import { parseListModelsResponse } from "./modelAccessValidator.js";
 
+export const BYOK_MEDIA_PASSTHROUGH_CAPABILITY = "byok_media_passthrough";
 export const BYOK_PLUGIN_ENGINES_CAPABILITY = "byok_plugin_engines";
 export const BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY = "byok_upstream_guide_copy";
 export const BYOK_PROVIDERS_V3_PATH =
@@ -64,7 +66,35 @@ export interface ByokPluginEngineBinding {
   name: string;
 }
 
+export interface ByokMediaModel extends DirectoryMediaModel {
+  nativeApi: string;
+  inputCostPerToken?: number;
+  currency?: 'CNY' | 'USD';
+  costDiscount?: number;
+  paused?: true;
+}
+
+function readByokMediaModel(value: unknown, cached: boolean): ByokMediaModel | undefined {
+  if (!record(value) || !isMediaProtocol(value.nativeApi) ||
+      ['openai-images', 'anthropic-messages', 'openai-completions', 'openai-responses', 'openai-chat'].includes(value.nativeApi)) return;
+  if (!cached && (!Array.isArray(value.agents) || value.agents.length ||
+      (value.perAgent !== undefined && (!record(value.perAgent) || Object.keys(value.perAgent).length)))) return;
+  const model = readDirectoryMediaModel(value);
+  if (!model || model.id.length > 256) return;
+  const slash = model.id.indexOf('/');
+  if (slash < 0 || !isByokProviderId(model.id.slice(0, slash)) || slash === model.id.length - 1) return;
+  const { inputCostPerToken: price, currency, costDiscount } = value;
+  return {
+    ...model, nativeApi: value.nativeApi,
+    ...(typeof price === 'number' && Number.isFinite(price) && price > 0 ? { inputCostPerToken: price } : {}),
+    ...(currency === 'CNY' || currency === 'USD' ? { currency } : {}),
+    ...(typeof costDiscount === 'number' && costDiscount >= 0 && costDiscount <= 1 ? { costDiscount } : {}),
+    ...(value.paused === true ? { paused: true as const } : {}),
+  };
+}
+
 export interface ByokProvider {
+  mediaModels?: ByokMediaModel[];
   pluginEngine?: ByokPluginEngineBinding;
   invalidPluginEngine?: { ghostId?: string; pluginId?: string; name?: string };
   id: string;
@@ -192,8 +222,9 @@ export function parseByokProvidersResponse(
     return fail("Invalid BYOK provider directory");
   }
   const echoedCapabilities = value.schemaVersion === 3 && Array.isArray(value.capabilities) ? value.capabilities : [];
-  const confirmedCapabilities = [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY].filter(capability =>
+  const confirmedCapabilities = [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_MEDIA_PASSTHROUGH_CAPABILITY].filter(capability =>
     capabilities.includes(capability) && echoedCapabilities.includes(capability));
+  const mediaConfirmed = confirmedCapabilities.includes(BYOK_MEDIA_PASSTHROUGH_CAPABILITY);
   const guideCopyConfirmed = confirmedCapabilities.includes(BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY);
   const ids = new Set<string>();
   const providers: ByokProvider[] = [];
@@ -205,7 +236,8 @@ export function parseByokProvidersResponse(
       !text(item.name, 128) ||
       !revision(item.connectionRevision) ||
       !Array.isArray(item.models) ||
-      (item.models.length === 0 && !(cached && record(item.invalidPluginEngine))) ||
+      (item.models.length === 0 && !(cached && (record(item.invalidPluginEngine) ||
+        (mediaConfirmed && Array.isArray(item.mediaModels) && item.mediaModels.length > 0 && item.mediaModels.length <= 2000)))) ||
       item.models.length > 2000
     ) {
       return fail("Invalid or duplicate BYOK provider");
@@ -239,7 +271,15 @@ export function parseByokProvidersResponse(
       ...(typeof hints.pluginId === "string" && /^c[a-z0-9]{24}$/.test(hints.pluginId) ? { pluginId: hints.pluginId } : {}),
       ...(text(hints.name, 128) ? { name: hints.name } : {}),
     } : undefined;
-    const modelInputs = item.models;
+    const mediaModels: ByokMediaModel[] = [];
+    const modelInputs: unknown[] = [];
+    const mediaInputs: unknown[] = cached && mediaConfirmed && Array.isArray(item.mediaModels) ? item.mediaModels.slice(0, 2000) : [];
+    for (const model of item.models) {
+      if (!cached && mediaConfirmed && record(model) && model.mode !== undefined && model.mode !== 'chat' &&
+          !(isByokImageMode(model.mode) && (model.nativeApi === undefined || model.nativeApi === 'openai-images'))) {
+        mediaInputs.push(model);
+      } else modelInputs.push(model);
+    }
     const declaredPluginModel = (model: Record<string, unknown>) =>
       negotiated && (Object.hasOwn(model, "pluginEngine") || (cached && invalid && model.invalidPluginEngineModel === true));
     const pluginOnlyIds = new Set<string>();
@@ -313,6 +353,12 @@ export function parseByokProvidersResponse(
         if (typeof model.id === "string")
           transports.set(agent + ":" + model.id, protocol as ByokWireProtocol);
       }
+    }
+    for (const value of mediaInputs) {
+      const media = readByokMediaModel(value, cached);
+      if (!media || modelIds.has(media.id)) continue;
+      modelIds.add(media.id);
+      mediaModels.push(media);
     }
     const models = parseListModelsResponse({
       schemaVersion: 4,
@@ -393,7 +439,7 @@ export function parseByokProvidersResponse(
       ? item.upstreamAccess
       : undefined;
     const guide = access && guideCopyConfirmed ? readUpstreamGuide(item.upstreamGuide) : undefined;
-    if (!parsedModels.length && !invalidPluginEngine) continue;
+    if (!parsedModels.length && !mediaModels.length && !invalidPluginEngine) continue;
     providers.push({
       ...(icon ? { icon } : {}),
       id: item.id,
@@ -402,6 +448,7 @@ export function parseByokProvidersResponse(
       ...(pluginEngine ? { pluginEngine } : {}),
       ...(invalidPluginEngine ? { invalidPluginEngine } : {}),
       models: parsedModels,
+      ...(mediaModels.length ? { mediaModels } : {}),
       ...(imageBinding ? { imageBinding } : {}),
       ...(guide ? { upstreamGuide: guide } : {}),
       ...(access

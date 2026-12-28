@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownRight, Sparkles } from 'lucide-react-native';
 import { GlassView } from 'expo-glass-effect';
@@ -62,7 +62,8 @@ export function PromptRecommendation({ prompt, onAccept, onDismiss, inline = fal
   const animatedStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translation.value }] }));
   const suffix = inline && relatedNumber ? /\s+(?:PR|MR)\s*([#!]\d+)\s*$/i.exec(prompt) : null;
   const preview = suffix && suffix[1] === relatedNumber ? prompt.slice(0, suffix.index) || prompt : prompt;
-  const Icon = inline ? ArrowDownRight : Sparkles;
+  const frameless = inline || Platform.OS === 'ios';
+  const Icon = frameless ? ArrowDownRight : Sparkles;
   const content = (
     <Pressable
       accessibilityRole="button"
@@ -71,17 +72,17 @@ export function PromptRecommendation({ prompt, onAccept, onDismiss, inline = fal
       onAccessibilityAction={({ nativeEvent }) => { if (nativeEvent.actionName === 'dismiss') onDismiss(); }}
       onAccessibilityEscape={onDismiss}
       onPress={() => { if (!dismissing.value) onAccept(); }}
-      style={({ pressed }) => [styles.action, inline && styles.inlineAction, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.action, frameless && styles.inlineAction, pressed && styles.pressed]}
       testID="session.promptRecommendationAction"
     >
       <Icon color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />
-      <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.text, inline && styles.preview]}>{preview}</Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" style={[styles.text, frameless && styles.preview]}>{preview}</Text>
     </Pressable>
   );
   return (
     <GestureDetector gesture={gesture}>
       <Animated.View style={[inline ? styles.inline : styles.root, animatedStyle]} testID="session.promptRecommendation">
-        {inline ? content : glass ? (
+        {frameless ? content : glass ? (
           <GlassView colorScheme={mode} glassEffectStyle="regular" isInteractive={false} style={styles.glass}>
             {content}
           </GlassView>

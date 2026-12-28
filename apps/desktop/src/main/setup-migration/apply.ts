@@ -1,6 +1,7 @@
 import type { SetupSnapshot, SetupSnapshotMarketSource } from '@cindy/device-link';
 
 import type { GhostManifest } from '../../shared/ghost.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
 import {
   ghostInstallConsentKey,
   type GhostInstallConsentFacts,
@@ -12,8 +13,10 @@ import type {
   SetupMigrationResult,
 } from '../../shared/setupMigration.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
+import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import type { SetupPreviewSkill } from './setupLocalSkillPortsCore.js';
 import { reconcileSetupSelection } from './setupReconciliationCore.js';
 import { splitSettingsValues } from './plan.js';
 import {
@@ -55,7 +58,7 @@ export interface SetupApplyDeps {
   windowPrompt: GhostInstallConsentPrompt;
   installSkill(name: string, catalogScope: 'market' | 'team' | null, writer?: SetupWriter): Promise<{ absolutePath: string }>;
   setSkillEnabled(absolutePath: string, enabled: boolean, writer?: SetupWriter): Promise<void>;
-  findSkill(name: string): Promise<{
+  findSkill(name: string, wanted?: SetupPreviewSkill): Promise<{
     absolutePath: string; enabled: boolean; version?: string | null; catalogScope?: string | null;
   } | null>;
   settingsGroup(id: string): PortableOverrideSettings | null;
@@ -100,7 +103,7 @@ export async function applySetupPlan(
   deps: SetupApplyDeps,
 ): Promise<{ results: SetupMigrationResult[]; checklist: SetupMigrationChecklistItem[]; handledKeys: string[] }> {
   const { plan, snapshot } = input;
-  const { keys, results, targets } = await reconcileSetupSelection(input, deps);
+  const { keys, results, targets, resumedSettings } = await reconcileSetupSelection(input, deps);
   const handled = results.filter(item => isRendererOwnedKey(item.key)).map(item => item.key);
   const plugins = plan.plugins.filter((item) => keys.has(item.key) && item.state === 'ready');
   const skills = plan.skills.filter(
@@ -228,7 +231,7 @@ export async function applySetupPlan(
         skillResults[idx] = await run(
           item.key,
           async () => {
-            const local = await deps.findSkill(item.name);
+            const local = await deps.findSkill(item.name, snapshot.skills.find((candidate) => candidate.name === item.name));
             await execution?.check();
             deps.assertCurrent();
             if (local) {
@@ -258,14 +261,34 @@ export async function applySetupPlan(
       const group = deps.settingsGroup(item.id);
       const values = snapshot.settings.find((candidate) => candidate.id === item.id)?.values;
       if (!group || !values) return 'skipped';
-      const written = await effect(item.key, (...writer) => group.applyPatch(
-        customizedHere => {
+      const readBack = resumedSettings.get(item.key);
+      const previous = Object.keys(readBack ?? {});
+      const outcome = await effect(item.key, async (...writer) => {
+        let accepted: readonly string[] | undefined;
+        let changedSinceReadback = false;
+        const changed = await group.applyPatch(customizedHere => {
+          if (readBack) {
+            const { apply, kept } = splitSettingsValues(readBack, customizedHere);
+            changedSinceReadback = Object.keys(apply).length > 0 || kept.length > 0;
+            if (changedSinceReadback) return {};
+          }
           const { apply } = splitSettingsValues(values, customizedHere);
-          writer[0]?.recordWritten(Object.keys(apply));
+          writer[0]?.recordWritten(item.id === 'appShortcuts' ? previous : [...previous, ...Object.keys(apply)]);
           return apply;
-        }, deps.assertCurrent, writer[0]?.publishLocked,
-      ));
-      return written ? 'done' : 'skipped';
+        }, deps.assertCurrent, writer[0]?.publishLocked, names => {
+          accepted = names;
+          if (item.id === 'appShortcuts') writer[0]?.recordWritten([...previous, ...names]);
+        }).catch((error: unknown) => {
+          if (item.id !== 'appShortcuts' || !(error instanceof ShortcutReservationError)) throw error;
+          accepted = [];
+          return error;
+        });
+        if (changedSinceReadback) throw createIpcError('PRECONDITION_FAILED', 'Previously migrated setting changed');
+        if (accepted) writer[0]?.recordWritten([...previous, ...accepted]);
+        return changed;
+      });
+      if (outcome instanceof ShortcutReservationError) throw outcome;
+      return outcome ? 'done' : 'skipped';
     });
   }
 

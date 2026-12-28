@@ -29,7 +29,9 @@ import { setSessionProvider, getSessionProvider, clearSessionProvider } from '..
 import { createHostSessionUpdate } from './session-update.ts';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { createHostService } from '../service.mjs';
+import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import { createInputQueue } from './input-queue.mjs';
+import { runHostRequest } from './profile-hold.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createEventHub } from '../events.mjs';
 import { createHostDeviceLink } from '../device-link.ts';
@@ -52,9 +54,13 @@ import { ARCHIVE_CANDIDATE_SELECT, IDLE_ARCHIVE_GUARD_SQL, taskArchiveKeepReason
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { withSendToSessionLock, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.ts';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.ts';
 import { createHostRuntimeSelection } from './runtime-selection.ts';
 import { readAcpSessionRuntimeProfiles } from '../../../desktop/src/main/maker-ipc/sessionRuntimeSelectionLanding.ts';
-import { Maker } from '@cindy/maker-core';
+import { Maker, PiByomRouteAbsentError } from '@cindy/maker-core';
+import { createMainI18n } from '../../../desktop/src/main/i18n.ts';
+import { ColdPiRehydrationError } from '../../../desktop/src/main/maker-ipc/coldPiRehydrationFailure.ts';
+import { createCustomProvider, deleteCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.ts';
 import { getSessionLastLiveUsage, _resetSessionLastLiveUsageForTests } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 
 const WINDOWS = { big: 200_000, small: 100_000, huge: 300_000 };
@@ -113,7 +119,8 @@ async function fixture(t, opts = {}) {
       return window(previous) !== window(next);
     },
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: opts.scheduledQuotaOrigin ?? (() => undefined),
+      sessionDbAgentKind: () => opts.dbAgentKind ?? 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -228,6 +235,46 @@ function recordingRuntime(f, id) {
     session[name] = async value => { session.calls.push([name, value]); };
   }
   return session;
+}
+
+for (const during of [true, false]) {
+  test(`task changes that waited for the task lock ${during ? 'into' : 'across'} a hold are refused, and new ones are saved`, { timeout: 30_000 }, async t => {
+    const f = await fixture(t, { providerViews: [...VIEWS, { ...VIEWS[0], id: 'prov-codex', agents: ['codex'],
+      routing: { codex: {} }, models: { codex: [model('gpt-x')] } }] });
+    const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} } });
+    t.after(() => queue.dispose());
+    const deleted = [];
+    const changes = {
+      title: id => f.update(id, { title: 'waited' }),
+      pin: id => f.update(id, { pinnedAt: new Date().toISOString() }),
+      archive: id => f.update(id, { status: 'archived' }),
+      fast: id => f.selection.setFastMode(id, true),
+      scheduled: id => f.selection.setEffort(id, 'low'),
+      agent: id => f.selection.switchAgent({ sessionId: id, targetAgentKind: 'codex', model: 'gpt-x', providerId: 'prov-codex' }),
+      delete: lockSessionRoute(async id => { deleted.push(id); }),
+    };
+    for (const id of Object.keys(changes)) await f.task(id);
+    await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: JSON.stringify({ scopeId: 'schedule', agentKind: 'claude-code',
+      model: 'big', providerId: 'prov-a', effort: 'high', fastMode: false }) }).where(eq(sessions.id, 'scheduled'));
+    const before = Object.fromEntries(await Promise.all(Object.keys(changes).map(async id => [id, await f.row(id)])));
+    const unlock = Promise.withResolvers();
+    const locks = Object.keys(changes).map(id => withSendToSessionLock(id, () => unlock.promise));
+    const waiting = Promise.allSettled(Object.entries(changes).map(([id, change]) => runHostRequest(() => change(id))));
+    queue.holdForDesktop('desktop owns the profile');
+    if (!during) assert.equal(await queue.releaseDesktopHold(), true);
+    unlock.resolve();
+    await Promise.all(locks);
+    assert.deepEqual((await waiting).map(result => result.reason?.reason), Object.keys(changes).map(() => 'HOST_REQUEST_INTERRUPTED'));
+    for (const id of Object.keys(changes)) assert.deepEqual(await f.row(id), before[id], id);
+    assert.deepEqual([deleted, f.selection.projectIntent('agent') ?? null], [[], null]);
+
+    if (during) assert.equal(await queue.releaseDesktopHold(), true);
+    for (const [id, change] of Object.entries(changes)) await runHostRequest(() => change(id));
+    const after = Object.fromEntries(await Promise.all(Object.keys(changes).map(async id => [id, await f.row(id)])));
+    assert.deepEqual([after.title.title, after.archive.status, after.fast.fastMode, after.pin.pinnedAt !== null, deleted],
+      ['waited', 'archived', true, true, ['delete']]);
+    assert.deepEqual([JSON.parse(after.scheduled.scheduledModelBaseline).effort, f.selection.projectIntent('agent')?.model], ['low', 'gpt-x']);
+  });
 }
 
 test('runtime settings: /sessions/update refuses each one, naming its entry, and changes nothing', { timeout: 30_000 }, async t => {
@@ -403,12 +450,30 @@ test('restore: the task list and a send make an archived task active through the
     assert.ok(row.updatedAt > 1, 'the transaction stamps updated_at');
   }
   assert.deepEqual(f.events.map(e => [e.sessionId, e.patch]), [
-    ['restore-list', { status: 'active', title: 'Back', archivedAt: null, snoozedUntil: null, snoozedAt: null }],
-    ['restore-send', { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null }],
+    ['restore-list', { status: 'active', title: 'Back', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }],
+    ['restore-send', { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }],
   ]);
   assert.deepEqual(f.restoreCalls, [['task list', 'restore-list']]);
   await f.taskRestore.restoreArchivedSessionForSend('restore-send');
   assert.equal(f.events.length, 2);
+});
+
+test('restore: clearing a silent turn policy is announced to clients', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await archivedTask(f, 'restore-silent');
+  await f.database.drizzle.update(sessions).set({ lastTurnInboxPolicy: 'silent' }).where(eq(sessions.id, 'restore-silent'));
+  await f.update('restore-silent', { status: 'active' });
+  assert.equal((await f.row('restore-silent')).lastTurnInboxPolicy, null);
+  assert.deepEqual(f.events.filter(e => e.type === 'session_changed' && e.sessionId === 'restore-silent').map(e => e.patch),
+    [{ status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null }]);
+
+  await archivedTask(f, 'restore-send-silent');
+  await f.database.drizzle.update(sessions).set({ lastTurnInboxPolicy: 'silent' }).where(eq(sessions.id, 'restore-send-silent'));
+  f.events.length = 0;
+  await f.taskRestore.restoreArchivedSessionForSend('restore-send-silent');
+  assert.equal((await f.row('restore-send-silent')).lastTurnInboxPolicy, null);
+  assert.deepEqual(f.events.filter(e => e.type === 'session_changed' && e.sessionId === 'restore-send-silent').map(e => e.patch),
+    [{ status: 'active', snoozedUntil: null, snoozedAt: null, archivedAt: null, lastTurnInboxPolicy: null }]);
 });
 
 test('restore: both routes record the restore, so later idle archiving keeps the task', { timeout: 30_000 }, async t => {
@@ -429,6 +494,28 @@ test('restore: both routes record the restore, so later idle archiving keeps the
     assert.equal(decide(restoredAt[id]), 'restored');
     assert.equal(decide(undefined), null, 'the same row without the record is archived');
   }
+});
+
+test('restore: an update whose write authority ends before the status write leaves the task archived', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('restore-revoked');
+  await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+  let checks = 0;
+  const revoked = Object.assign(new Error('revoked'), { code: 'PERMISSION_DENIED' });
+  const assertAllowed = limit => () => { if (++checks > limit) throw revoked; };
+  await f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(Infinity));
+  const full = checks;
+  for (let limit = 0; limit < full; limit += 1) {
+    await f.database.drizzle.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'restore-revoked'));
+    checks = 0;
+    await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, assertAllowed(limit)), { code: 'PERMISSION_DENIED' });
+    assert.equal((await f.row('restore-revoked')).status, 'archived', `after ${limit} of ${full} checks`);
+  }
+  const before = f.restoreCalls.length;
+  await assert.rejects(f.update('restore-revoked', { status: 'active' }, undefined, () => {
+    if (f.restoreCalls.length > before) throw revoked;
+  }), { code: 'PERMISSION_DENIED' });
+  assert.equal((await f.row('restore-revoked')).status, 'archived', 'authority lost once the restore itself has begun');
 });
 
 test('restore: a deleted task stays deleted on both routes', { timeout: 30_000 }, async t => {
@@ -515,7 +602,7 @@ function closeFixture(t) {
     resolveConfiguredContextWindow: () => null, readStoredSessionContextWindowBudget: () => null,
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
-    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
+    inputQueue: { contextRecoveryRollover: () => null, accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
       isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
@@ -590,6 +677,168 @@ test('model change: a non-scheduled task on another computer is refused as remot
     error.code === 'UNSUPPORTED_CAPABILITY' && /remote execution/.test(error.message));
   assert.equal((await f.row('on-device')).model, 'big');
   assert.equal(intentOf(f), undefined);
+});
+
+test('deleted custom provider: Node Host recovers explicit user switch on cold Pi with real SQLite customProviders table', { timeout: 30_000 }, async t => {
+  const oldProviderId = 'host-deleted-conn';
+  const nextProviderId = 'host-healthy-conn';
+  const providerViews = [{
+    id: nextProviderId,
+    name: 'Healthy Host Provider',
+    source: 'user',
+    connected: true,
+    agents: ['pi'],
+    routing: { pi: {} },
+    models: {
+      pi: [{
+        id: 'small',
+        name: 'Small Pi',
+        contextWindow: 100_000,
+        contextWindowVerified: true,
+        efforts: [],
+        defaultEffort: null,
+        piApi: 'openai-responses',
+      }],
+    },
+  }];
+  const f = await fixture(t, { providerViews });
+  await createCustomProvider({
+    id: oldProviderId,
+    name: 'Old Host Provider',
+    runtimes: { pi: { baseUrl: 'https://old.example.invalid/v1', models: [{ id: 'big', name: 'Big' }] } },
+  });
+  await createCustomProvider({
+    id: nextProviderId,
+    name: 'Healthy Host Provider',
+    runtimes: { pi: { baseUrl: 'https://new.example.invalid/v1', models: [{ id: 'small', name: 'Small', contextWindow: 100_000 }] } },
+  });
+  await deleteCustomProvider(oldProviderId);
+
+  const id = 'host-pi-deleted-conn';
+  await f.task(id, { agentKind: 'pi', model: 'big', contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: oldProviderId,
+    sdkSessionId: 'pi-native-1',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, id));
+  setSessionProvider(id, oldProviderId);
+
+  const handoffs = [];
+  let rehydrateCalls = 0;
+  const rollover = createContextOverflowRollover({
+    getSessionRow: async sid => f.row(sid),
+    listMessages: async () => [{ role: 'user', content: 'Resume task on host', clientId: 'u1', createdAt: 1 }],
+    findLatestRebuildMeta: async () => null,
+    getLiveSession: () => undefined,
+    rehydrateColdPiRuntimeForWindowVerification: async sid => {
+      rehydrateCalls += 1;
+      throw new ColdPiRehydrationError('bootstrap-failed', `session ${sid} bootstrap failed`, {
+        cause: new PiByomRouteAbsentError(oldProviderId, 'route absent'),
+      });
+    },
+    closeSession: async () => {},
+    drainPersistQueue: async () => {},
+    commitRebuild: async (sid, handoff) => {
+      handoffs.push(handoff);
+      await f.database.drizzle.update(sessions).set({ sdkSessionId: null, contextTokens: 0 }).where(eq(sessions.id, sid));
+    },
+    setPendingHandoff: () => {},
+    replayUserMessage: async () => ({ accepted: true }),
+    withCloseSuppressed: async (_sid, fn) => fn(),
+    log: quiet,
+  });
+
+  const published = [];
+  const selection = createHostRuntimeSelection({
+    getMaker: () => ({
+      getSession: () => undefined,
+      getSessionMeta: async () => ({ id, agentKind: 'pi', model: 'big' }),
+      closeSession: async () => {},
+      listActiveSessions: () => [],
+    }),
+    getMakerIfReady: () => ({ getSession: () => undefined }),
+    publish: event => published.push(event),
+    createDbMessage: async () => {},
+    pendingHandoff: { set() {}, readGeneration: () => 0 },
+    listProviderViews: async () => providerViews,
+    resolveConfiguredContextWindow: (_catalog, _agentKind, pid, modelId) =>
+      pid === nextProviderId && modelId === 'small' ? 100_000 : null,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => rollover,
+      accountSelectionReplay: () => undefined, scheduledQuotaOrigin: () => undefined,
+      sessionDbAgentKind: () => 'pi',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+      startPorts: () => ({
+        buildCreateOptsWithStderr: opts => opts,
+        checkWorkDirExists: async () => true,
+        synthesizeOrcaVendorOptionsFromDb: async () => {},
+        readSessionExtraDirsFromDb: async () => [],
+        bootstrapSession: async () => {
+          rehydrateCalls += 1;
+          throw new PiByomRouteAbsentError(oldProviderId, 'route absent');
+        },
+      }),
+    },
+    log: quiet,
+  });
+
+  const staged = await selection.setModel(id, 'small', nextProviderId, undefined, undefined);
+  assert.equal(staged.pendingUntilSend, true);
+  await selection.applyPendingAgentSwitch(id, { bootstrapAfterSwitch: false });
+  assert.equal(rehydrateCalls, 1);
+  assert.equal(handoffs.length, 1);
+  assert.match(handoffs[0], /Resume task on host/);
+  const updated = await f.row(id);
+  assert.equal(updated.providerId, nextProviderId);
+  assert.equal(updated.model, 'small');
+  assert.equal(updated.sdkSessionId, null);
+  assert.ok(published.some(event =>
+    event.type === 'session_changed' && event.sessionId === id &&
+    event.patch?.contextTokens === 0 && event.patch?.contextWindow === 100_000));
+
+  const storedId = 'host-still-stored-conn';
+  await createCustomProvider({
+    id: storedId,
+    name: 'Still Stored Provider',
+    runtimes: { pi: { baseUrl: 'https://stored.example.invalid/v1', models: [{ id: 'big', name: 'Big' }] } },
+  });
+  const blockedId = 'host-pi-stored-conn';
+  await f.task(blockedId, { agentKind: 'pi', model: 'big', contextTokens: 0 });
+  await f.database.drizzle.update(sessions).set({
+    providerId: storedId,
+    sdkSessionId: 'pi-native-2',
+    contextTokens: 0,
+    contextWindow: 200_000,
+    lastTurnEndedAt: Date.now(),
+  }).where(eq(sessions.id, blockedId));
+  setSessionProvider(blockedId, storedId);
+  await selection.setModel(blockedId, 'small', nextProviderId, undefined, undefined);
+  await assert.rejects(
+    selection.applyPendingAgentSwitch(blockedId, { bootstrapAfterSwitch: false }),
+    error => error.code === 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  );
+  assert.equal((await f.row(blockedId)).providerId, storedId);
+});
+
+test('model change: a control caller lands the pending pick at once, but not after its authority ended', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.task('control-pick');
+  f.runtime('control-pick', { usage: { contextTokens: 0, contextWindow: 200_000 } });
+  await f.update('control-pick', { model: 'small' });
+  await assert.rejects(f.selection.applyPendingAgentSwitchForControl('control-pick', () => { throw new Error('revoked'); }), /revoked/);
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')?.model], ['big', 'small']);
+  await f.selection.applyPendingAgentSwitchForControl('control-pick', () => {});
+  assert.deepEqual([(await f.row('control-pick')).model, f.selection.projectIntent('control-pick')], ['small', null]);
 });
 
 test('effort: with no pick pending, the change applies to the task\'s runtime and row at once', { timeout: 30_000 }, async t => {
@@ -1018,6 +1267,30 @@ test('archive and soft-delete use terminal transaction, guard deleteTarget, stop
   assert.equal((await f.row('del')).status, 'deleted');
 });
 
+test('desktop contract deletes a follow-up and its independent task, and refuses the wrong target', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const invoke = createHostService({ updateSession: f.update });
+  const contract = HOST_CONTRACT_CHANNELS.find(channel => channel.desktopChannel === 'local-db:sessions:update');
+  const remove = (id, deleteTarget) => invoke(contract.hostPath,
+    JSON.parse(JSON.stringify(contract.body([id, { status: 'deleted', deleteTarget }]))));
+  for (const id of ['parent', 'follow-up', 'promoted']) await f.task(id);
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: false }).where(eq(sessions.id, 'follow-up'));
+  await f.database.drizzle.update(sessions).set({ parentSessionId: 'parent', source: 'side-chat', sideChatPromoted: true }).where(eq(sessions.id, 'promoted'));
+
+  await assert.rejects(remove('parent', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('promoted', 'side-chat'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(remove('parent', 'other'), { code: 'INVALID_PARAMS' });
+  for (const id of ['parent', 'follow-up', 'promoted']) assert.equal((await f.row(id)).status, 'active');
+
+  for (const [id, target] of [['follow-up', 'side-chat'], ['promoted', 'task']]) {
+    const { status, body } = await remove(id, target);
+    assert.equal(status, 200);
+    assert.equal(body.status, 'deleted');
+    assert.equal((await f.row(id)).status, 'deleted');
+  }
+  assert.equal((await f.row('parent')).status, 'active');
+});
+
 test('soft delete releases the route lock before draining and isolates parent cleanup failure', { timeout: 10_000 }, async t => {
   const cleaned = [];
   const diagnostics = [];
@@ -1330,6 +1603,22 @@ test('soft delete receipts settle through the Host and Device Link without repla
   });
 });
 
+test('Host reports a failed reset projection without exposing database details', async t => {
+  const f = await fixture(t);
+  const id = 'host-reset-projection';
+  await f.task(id);
+  assert.equal(bindModelGroupSession(id, { type: 'route', id: 'fixture-route' }, 'fixture-model'), true);
+  const warn = t.mock.method(quiet, 'warn');
+  t.mock.method(f.database.drizzle, 'select', () => {
+    throw new Error('private database details');
+  }, { times: 1 });
+  f.selection.publishPendingSwitchCleared(id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['IM lane reset runtime projection failed', { code: 'RUNTIME_PROJECTION_FAILED' }],
+  ]);
+});
+
 test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
   const binding = { selection: { type: 'route', id: 'fixture' }, routeName: 'Fixture', autoSwitch: true };
   let projectedBinding = binding;
@@ -1372,6 +1661,44 @@ test('scheduled baseline clear on Host forwards publishRowRoute and publishes ex
   assert.equal(Object.hasOwn(f.selection.sessionRuntimeProjector(await f.row(id)), 'modelGroupBinding'), false);
 });
 
+test('a task an automation left on another model returns to its own before a person sends, unless they picked one', { timeout: 30_000 }, async t => {
+  const f = await fixture(t, { scheduledQuotaOrigin: (_id, clientId) => clientId === 'automation-resumed' ? { kind: 'scheduler' } : undefined });
+  const baseline = JSON.stringify({ scopeId: 'automation', agentKind: 'claude-code', agentDeviceId: null, model: 'big',
+    providerId: 'prov-a', effort: 'high', fastMode: false });
+  for (const [id, inputs, pick, expected] of [
+    ['automation-input', [{ scheduled: true, clientId: 'automation' }, { clientId: 'automation-resumed' }], undefined, ['small', 'prov-b', baseline]],
+    ['person-input', [{ clientId: 'person' }], undefined, ['big', 'prov-a', null]],
+    ['person-input-without-id', [undefined], undefined, ['big', 'prov-a', null]],
+    ['person-pick', [{ clientId: 'person' }], { model: 'huge', providerId: 'prov-b' }, ['huge', 'prov-b', null]],
+    ['person-pick-saved-first', [{ clientId: 'person' }], { model: 'huge', providerId: 'prov-b' }, ['huge', 'prov-b', null]],
+  ]) {
+    await f.task(id, { model: 'small' });
+    if (id === 'person-pick-saved-first') {
+      await f.update(id, pick);
+      assert.ok((await f.row(id)).pendingModelChoice, 'the pick is saved to the task');
+    }
+    await f.database.drizzle.update(sessions).set({ providerId: 'prov-b', effort: 'high', scheduledModelBaseline: baseline }).where(eq(sessions.id, id));
+    setSessionProvider(id, 'prov-b');
+    f.runtime(id, { model: 'small', usage: { contextTokens: 0, contextWindow: 100_000 } });
+    if (pick && id === 'person-pick') await f.update(id, pick);
+    for (const input of inputs) await f.selection.applyPendingAgentSwitch(id, input);
+    const row = await f.row(id);
+    assert.deepEqual([row.model, row.providerId, row.scheduledModelBaseline], expected, id);
+    assert.equal(getSessionProvider(id), expected[1], id);
+  }
+});
+
+test('an automation cannot move a plugin-engine companion to another model', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'plugin-companion';
+  await f.task(id);
+  await f.database.drizzle.update(sessions).set({ source: 'bot', agentKind: 'acp', providerId: 'acp-plugin:fixture:engine' }).where(eq(sessions.id, id));
+  const before = await f.row(id);
+  await assert.rejects(f.selection.useScheduledModel(id, { agentKind: 'claude-code', model: 'small', providerId: 'prov-b', effort: 'low', fastMode: false },
+    { check() {} }), { message: createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]).t('logic.errors.scheduleBoundModelPluginCompanion') });
+  assert.deepEqual(await f.row(id), before);
+});
+
 test('Host smart-route recovery normalizes an offline scheduled baseline permission for the landed engine', { timeout: 30_000 }, async t => {
   const id = 'host-sched-permission';
   const rawBaseline = JSON.stringify({ scopeId: 'scheduled-permission', agentKind: 'claude-code',
@@ -1386,8 +1713,9 @@ test('Host smart-route recovery normalizes an offline scheduled baseline permiss
     modelGroups: readTask => ({
       projectBinding: () => null,
       readBeforeSendSessionRow: readTask,
-      evaluateTurnRouting: async (_sessionId, current) => {
+      evaluateTurnRouting: async (_sessionId, current, turn) => {
         assert.equal(current.agentDeviceId, 'remote-mac');
+        if (turn?.hardDisabledOnly) return { action: 'keep', reason: 'no-alternative' };
         return { action: 'switch', cause: 'preflight-unavailable', selection: { type: 'route', id: 'recover' },
           groupName: 'Recover', fromLabel: 'Claude', toLabel: 'Codex', crossEngine: true, crossLocation: true,
           target: { agentKind: 'codex', providerId: 'prov-a', model: 'big', agentDeviceId: null } };
@@ -1479,6 +1807,35 @@ test('Host can recover an ACP companion task to a built-in engine without enabli
   assert.equal(row.agentDeviceId, null);
 });
 
+test('a rejected Codex tool switch reports unknown usage once and leaves the original session available', async t => {
+  const id = 'codex-tool-switch';
+  const f = await fixture(t, { dbAgentKind: 'codex', providerViews: VIEWS.map(view => ({
+    ...view, agents: ['codex'], routing: { codex: {} }, models: { codex: [model('big'), model('small')] },
+  })) });
+  await f.task(id, { agentKind: 'codex' });
+  const live = f.runtime(id, { agentKind: 'codex', inTurn: true, usage: { contextTokens: 0, contextWindow: WINDOWS.big } });
+  await f.database.drizzle.update(sessions).set({
+    sdkSessionId: 'native-history', lastTurnEndedAt: Date.now(), contextWindow: WINDOWS.big,
+  }).where(eq(sessions.id, id));
+  const staged = await f.selection.setSessionRuntimeForControl({
+    targetSessionId: id, expectedGeneration: 0,
+    patch: { harness: 'codex', model: 'small', providerId: 'prov-b' },
+  }, () => {});
+  assert.equal(staged.ok, true, JSON.stringify(staged));
+  assert.equal(f.selection.pendingSwitches.get(id)?.runtimeSource, 'agent');
+  live.isTurnRunning = () => false;
+  await assert.rejects(f.selection.applyPendingAgentSwitch(id), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+  assert.equal(f.selection.pendingSwitches.get(id), undefined);
+  assert.equal(intentOf(f), null);
+  await f.selection.applyPendingAgentSwitch(id);
+  const row = await f.row(id);
+  assert.equal(row.model, 'big');
+  assert.equal(row.providerId, 'prov-a');
+  assert.equal(row.sdkSessionId, 'native-history');
+  assert.equal(f.liveSession(id), live);
+  assert.deepEqual(live.setModelCalls, []);
+});
+
 test('Host Worker runtime writes cannot stage a switch from an ACP source observed after admission', { timeout: 30_000 }, async t => {
   const id = 'worker-source-changed';
   const f = await fixture(t);
@@ -1524,10 +1881,44 @@ test('idle archive protects Slack Hook sessions with a desktop source at scan an
   await archivedTask(f, id, { status: 'active' });
   await f.database.drizzle.update(sessions).set({ lastActivityAt: 1, source: 'desktop', imChannel: null })
     .where(eq(sessions.id, id));
-  const guard = () => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, Date.now()]);
+  const guard = () => {
+    const now = Date.now();
+    return f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+  };
   assert.ok(await guard());
   await f.database.drizzle.update(sessions).set({ imChannel: 'slack' }).where(eq(sessions.id, id));
   const row = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
   assert.ok(row.attached);
   assert.ok(!await guard());
+});
+
+test('idle archive protects active snoozed sessions at scan and commit while allowing expired snoozes', async t => {
+  const f = await fixture(t);
+  const id = 'idle-snoozed';
+  await archivedTask(f, id, { status: 'active' });
+  const idle = { ready: true, viewed: new Set(), drafts: new Set(), remoteUnknown: false };
+  const indefinite = Date.parse('9999-12-31T23:59:59.999Z');
+  const guard = now => f.database.queryOne(IDLE_ARCHIVE_GUARD_SQL, [id, now, now]);
+
+  await f.database.drizzle.update(sessions)
+    .set({ lastActivityAt: 1, snoozedUntil: indefinite, snoozedAt: 100, userSendAt: 50, source: 'desktop' })
+    .where(eq(sessions.id, id));
+  const now = Date.now();
+  const indefiniteRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(indefiniteRow, { now, days: 7, protection: idle, busy: false }), 'snoozed');
+  assert.ok(!await guard(now));
+
+  await f.database.drizzle.update(sessions)
+    .set({ snoozedUntil: now + 60_000, snoozedAt: 100, userSendAt: null })
+    .where(eq(sessions.id, id));
+  const timedRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(timedRow, { now, days: 7, protection: idle, busy: false }), 'snoozed');
+  assert.ok(!await guard(now));
+
+  await f.database.drizzle.update(sessions)
+    .set({ snoozedUntil: now - 1, snoozedAt: 100, userSendAt: null })
+    .where(eq(sessions.id, id));
+  const expiredRow = await f.database.queryOne(`${ARCHIVE_CANDIDATE_SELECT} WHERE s.id = ?`, [id]);
+  assert.equal(taskArchiveKeepReason(expiredRow, { now, days: 7, protection: idle, busy: false }), null);
+  assert.ok(await guard(now));
 });

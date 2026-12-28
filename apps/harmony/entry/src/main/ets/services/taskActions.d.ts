@@ -1,6 +1,6 @@
 export interface TaskOption { id: string; title: string; detail?: string; selected?: boolean }
 export interface ProjectDir { path: string; access: string }
-export interface ProjectProfile { name: string; defaultName: string; icon: string; icons: string[]; directories: ProjectDir[]; allowDirectories: boolean; allowAddDirectory: boolean }
+export interface ProjectProfile { allowMute: boolean; notificationsMuted: boolean; name: string; defaultName: string; icon: string; icons: string[]; directories: ProjectDir[]; allowDirectories: boolean; allowAddDirectory: boolean }
 export interface SharingState { active: boolean; link?: string; id?: string; members?: TaskOption[] }
 export interface ResetOffer { key:string; count:number }
 export interface UsageLine { label: string; value: string }
@@ -24,7 +24,7 @@ export function snoozePresets(locale?: string): SnoozePresets;
 export function normalizeExtraDirs(value: string[] | undefined): string[];
 export interface ProjectEditor {
   project(): Promise<ProjectProfile>;
-  saveProject(name: string, icon: string, directories: ProjectDir[]): Promise<void>;
+  saveProject(name: string, icon: string, directories: ProjectDir[], notificationsMuted?: boolean): Promise<void>;
 }
 export interface TaskPluginItem {
   id: string;
@@ -71,7 +71,7 @@ export class TaskActions {
   resetQuota(key:string):Promise<string>;
   sharing(action: string, memberId?:string, expectedId?:string): Promise<SharingState>;
   project(): Promise<ProjectProfile>;
-  saveProject(name: string, icon: string, directories: ProjectDir[]): Promise<void>;
+  saveProject(name: string, icon: string, directories: ProjectDir[], notificationsMuted?: boolean): Promise<void>;
   suggestTitle():Promise<string>;
   prLinks(action?:string,value?:string):Promise<PrList>;
   workerAgents(device:string):Promise<string[]>;

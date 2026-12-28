@@ -259,3 +259,41 @@ it('silences WebRTC offers and retries in background or inactive state and resum
   rtc.dispose();
   expect(fake.relayListeners.size).toBe(0);
 });
+
+it('advertises supportsIceTransportPolicy only when native exposes rtcOfferWithPolicy and forwards relay policy and network-failed closes', async () => {
+  const oldBinary = runtime();
+  expect(oldBinary.supportsIceTransportPolicy).toBe(false);
+  const oldSession = oldBinary.create('desktop', events());
+  await expect(
+    oldSession.offer(
+      [credentials('tls')],
+      { iceTransportPolicy: 'relay' },
+    ),
+  ).rejects.toThrow('RTC_ICE_TRANSPORT_POLICY_UNSUPPORTED');
+  oldSession.close();
+  oldBinary.dispose();
+
+  const rtcOfferWithPolicy = vi.fn(async (_id: string, _servers: unknown, _policy: string) => 'unit-relay-offer');
+  fake.module.rtcOfferWithPolicy = rtcOfferWithPolicy;
+  try {
+    const modern = runtime();
+    expect(modern.supportsIceTransportPolicy).toBe(true);
+    const peerEvents = events();
+    const session = modern.create('desktop', peerEvents);
+    const sdp = await session.offer([credentials('tls')], { iceTransportPolicy: 'relay' });
+    expect(sdp).toBe('unit-relay-offer');
+    expect(rtcOfferWithPolicy).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      [credentials('tls')],
+      'relay',
+    );
+    expect(native.rtcOffer).not.toHaveBeenCalled();
+
+    const handle = rtcOfferWithPolicy.mock.calls[0][0];
+    emit({ id: handle, type: 'closed', reason: 'network-failed' });
+    expect(peerEvents.closed).toHaveBeenCalledExactlyOnceWith('network-failed');
+    modern.dispose();
+  } finally {
+    delete fake.module.rtcOfferWithPolicy;
+  }
+});

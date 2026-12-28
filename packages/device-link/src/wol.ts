@@ -3,6 +3,7 @@ export const WOL_PROTOCOL_VERSION = 1;
 export const WOL_DEFAULT_PORT = 9 as const;
 export const WOL_ALLOWED_PORTS = [7, 9] as const;
 export const WOL_WAKE_TIMEOUT_MS = 15_000;
+export const WOL_PROBE_TIMEOUT_MS = 6_000;
 export const WOL_MAGIC_PACKET_BYTES = 102;
 export const WOL_MAX_INTERFACES_PER_DEVICE = 8;
 
@@ -14,7 +15,28 @@ export const WOL_RATE_LIMIT_CONTROLLER_MAX_IN_WINDOW = 10;
 export const WOL_POWER_COOLDOWN_MS = 30_000;
 
 export type WolPort = (typeof WOL_ALLOWED_PORTS)[number];
-export type WolPowerAction = 'sleep' | 'restart';
+export type WolPowerAction = 'sleep' | 'restart' | 'shutdown';
+export const WOL_LEGACY_POWER_ACTIONS: readonly WolPowerAction[] = ['sleep', 'restart'];
+export const WOL_ALL_POWER_ACTIONS: readonly WolPowerAction[] = ['sleep', 'restart', 'shutdown'];
+
+export function isWolPowerAction(value: unknown): value is WolPowerAction {
+  return value === 'sleep' || value === 'restart' || value === 'shutdown';
+}
+
+export function resolveSupportedWolPowerActions(
+  remotePowerEnabled: boolean,
+  supported?: readonly WolPowerAction[],
+): WolPowerAction[] {
+  if (!remotePowerEnabled) return [];
+  if (!supported) return [...WOL_LEGACY_POWER_ACTIONS];
+  const deduped: WolPowerAction[] = [];
+  for (const action of supported) {
+    if (isWolPowerAction(action) && !deduped.includes(action)) {
+      deduped.push(action);
+    }
+  }
+  return deduped;
+}
 
 export interface WolInterfaceTarget {
   mac: string;
@@ -38,6 +60,7 @@ export interface WolProfileReply {
   version: number;
   interfaces: WolInterfaceTarget[];
   remotePowerEnabled: boolean;
+  supportedPowerActions?: WolPowerAction[];
 }
 
 export interface WolProbeReply {
@@ -45,6 +68,7 @@ export interface WolProbeReply {
   selfSubnets: string[];
   wakeableTargets: WolWakeableTargetSummary[];
   remotePowerEnabled: boolean;
+  supportedPowerActions?: WolPowerAction[];
 }
 
 export interface WolWakeReply {
@@ -417,10 +441,21 @@ export function parseWolRequest(value: unknown): WolRequest | null {
       : { op: 'wake', targetDeviceId };
   }
   if (root.op === 'power') {
-    if (root.action !== 'sleep' && root.action !== 'restart') return null;
+    if (!isWolPowerAction(root.action)) return null;
     return { op: 'power', action: root.action };
   }
   return null;
+}
+
+function parseSupportedPowerActionsField(raw: unknown): WolPowerAction[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const actions: WolPowerAction[] = [];
+  for (const item of raw) {
+    if (isWolPowerAction(item) && !actions.includes(item)) {
+      actions.push(item);
+    }
+  }
+  return actions;
 }
 
 export function parseWolProfileReply(value: unknown): WolProfileReply | null {
@@ -437,10 +472,12 @@ export function parseWolProfileReply(value: unknown): WolProfileReply | null {
     interfaces.push(parsed);
     if (interfaces.length >= WOL_MAX_INTERFACES_PER_DEVICE) break;
   }
+  const supportedPowerActions = parseSupportedPowerActionsField(root.supportedPowerActions);
   return {
     version: typeof root.version === 'number' ? root.version : WOL_PROTOCOL_VERSION,
     interfaces,
     remotePowerEnabled: root.remotePowerEnabled === true,
+    ...(supportedPowerActions !== undefined ? { supportedPowerActions } : {}),
   };
 }
 
@@ -483,11 +520,13 @@ export function parseWolProbeReply(value: unknown): WolProbeReply | null {
     wakeableTargets.push({ deviceId, subnetCidrs: cidrs, updatedAt });
   }
 
+  const supportedPowerActions = parseSupportedPowerActionsField(root.supportedPowerActions);
   return {
     version: typeof root.version === 'number' ? root.version : WOL_PROTOCOL_VERSION,
     selfSubnets,
     wakeableTargets,
     remotePowerEnabled: root.remotePowerEnabled === true,
+    ...(supportedPowerActions !== undefined ? { supportedPowerActions } : {}),
   };
 }
 
@@ -526,7 +565,7 @@ export function parseWolWakeReply(value: unknown): WolWakeReply | null {
 export function parseWolPowerReply(value: unknown): WolPowerReply | null {
   const root = asRecord(value);
   if (!root) return null;
-  if (root.action !== 'sleep' && root.action !== 'restart') return null;
+  if (!isWolPowerAction(root.action)) return null;
   if (root.accepted !== true) return null;
   const scheduledAt =
     typeof root.scheduledAt === 'number' && Number.isFinite(root.scheduledAt) && root.scheduledAt >= 0

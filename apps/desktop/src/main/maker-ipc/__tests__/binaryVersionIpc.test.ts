@@ -32,6 +32,9 @@ vi.mock('../../manifestService.js', () => ({
   fetchManifest: h.fetchManifest,
   getPlatformKey: () => 'darwin-arm64',
 }));
+vi.mock('../../agent-binaries/windows-local.js', () => ({
+  localEngine: () => undefined,
+}));
 vi.mock('../../agent-binaries/index.js', () => ({
   getReadyBinaryPath: (kind: string) => `/managed/${kind}`,
   getCachedBinaryStatus: () => ({ binaryReady: false, binaryPath: null }),

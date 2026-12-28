@@ -15,18 +15,64 @@ test('provider-group:command stays out of the production Host registry: 读写�
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support')
       && file !== path.join('ipc-bindings', 'provider-group.ts') && file !== path.join('agent', 'provider-group-runtime.ts')
       && file !== path.join('agent', 'provider-share-received.ts') && file !== path.join('assembly', 'provider-group-command.ts')
-      && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts'));
+      && file !== path.join('assembly', 'provider-group-wiring.ts') && file !== path.join('agent', 'wave4', 'providerGroup', 'hostRuntimeCore.ts')
+      && file !== path.join('agent', 'wave4', 'providerGroup', 'hostInputsCore.ts')
+      && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts')
+      && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('assembly', 'provider-share-guest-cross-region.ts')
+      && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts')
+      && file !== path.join('assembly', 'provider-share-command.ts') && file !== path.join('assembly', 'provider-group-share-read.ts')
+      && file !== path.join('assembly', 'provider-group', 'provider-group-host.ts') && file !== path.join('assembly', 'provider-group-owner.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
+  const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
+  const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');
+  const sessionPieces = ['provider-share-session-hooks.ts', 'provider-share-local-domain.ts'].map(file => path.join('assembly', file));
+  const shareEntry = path.join('assembly', 'provider-share-entry.ts');
+  const readSource = (file: string) => {
+    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    if (file === shareEntry) {
+      return source.replace("import { createProviderGuestCatalog, type ProviderGuestCatalogSources } from '../agent/wave4/providerGuestCatalog.js';", '')
+        .replace('const openGuest = () => createProviderGuestCatalog({', '');
+    }
+    return sessionPieces.includes(file) ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
+      .replace('ReturnType<typeof createHostProviderShareGuestCrossRegionLive>', '') : source;
+  };
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
   const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;
   const users = production.filter(file => {
-    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    const source = readSource(file);
     if (file === path.join('assembly', 'provider-share-lifecycle.ts')) {
       return groupWiring.test(source.replaceAll('createHostShareSnapshot', '').replace('provider-share-snapshot.js', '')) || guestWiring.test(source);
+    }
+    if (file === liveAssembly || file === jointAssembly) {
+      return groupWiring.test(source) || guestWiring.test(source.replaceAll('createHostProviderShareGuestCrossRegion', ''));
     }
     return groupWiring.test(source) || (file !== guestCatalog && guestWiring.test(source));
   });
   assert.deepEqual(users, [], '切换包前禁止接入 provider-group 或启动分享轮询；仅来宾目录内部可引用轮询器，生产入口也不能通过来宾目录间接启动它');
+  const jointCore = path.join('agent', 'wave4', 'providerShareGuestJointCore.ts');
+  const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly && file !== jointAssembly && file !== jointCore)
+    .filter(file => /provider-share-guest-cross-region-live|createHostProviderShareGuestCrossRegionLive|provider-share-guest-joint|providerShareGuestJointCore|createHostShareGuestJoint/.test(readSource(file)));
+  const entryImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== shareEntry)
+    .filter(file => /provider-share-entry|createHostProviderShareEntry/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(entryImporters, [], '分享入口休眠装配在切换包前不得被任何生产模块引用，生产入口不能经它启动来宾目录');
+  assert.deepEqual(liveImporters, [], '跨区来宾长连与整链休眠装配在切换包前不得被任何生产模块引用');
+  const dormantOwner = new Set([
+    path.join('agent', 'wave4', 'providerGroup', 'executionGateCore.ts'),
+    path.join('assembly', 'provider-group-account-facts.ts'),
+    path.join('assembly', 'provider-group-account-ports.ts'),
+    path.join('assembly', 'provider-group-execution.ts'),
+    path.join('assembly', 'provider-group-owner.ts'),
+    path.join('assembly', 'provider-group-session-switch.ts'),
+    path.join('assembly', 'provider-group', 'owner-lifecycle.ts'),
+    path.join('assembly', 'provider-group', 'provider-group-host.ts'),
+    path.join('assembly', 'provider-group', 'provider-group.ts'),
+  ]);
+  const ownerImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && !dormantOwner.has(file))
+    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-account-ports|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupAccountPorts|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+  assert.deepEqual(ownerImporters, [], '分组属主与执行休眠装配在切换包前不得被任何生产模块引用');
 });
 
 test('every Host read action answers during a profile hold and writes nothing', async t => {

@@ -43,6 +43,7 @@ import { createOfficialBindingControl, type OfficialBindingManager } from '../..
 import { listTelegramKnownGroupsForStableBinding } from '../../../../desktop/src/main/hook-control/groupWindow.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../../desktop/src/main/appSessionState.js';
 import { captureRegionalLive, regionalLiveOperations } from '../im-teammate-sources.js';
+import type { ImportedImBotPorts } from '../../../../desktop/src/main/bot-import/imBotConnectionsCore.js';
 import { createHostTeammateRuntime } from '../im-teammate-runtime.js';
 import { createHostImSources } from '../im-host-sources.js';
 import { captureImOwnerDatabase } from '../im-personal-sources.js';
@@ -132,7 +133,10 @@ import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
 import { assembleTaskCopySource } from '../../assembly/task-copy.js';
 import type { TaskArrival } from './taskArrivalCore.js';
+import type { TaskBindingOwners } from './taskBindingsCore.js';
+import type { TaskTurns } from './taskWaitingCore.js';
 import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -220,6 +224,8 @@ interface OwnerPorts extends DeviceInputs {
   signedOut?: () => Promise<AccountInputs>;
   captureDocument(req: Request, lease: { assertCurrent(): void }): RequestDocumentScope | null;
 }
+
+const IMPORT_TURN_MS = 30_000;
 
 function retired(): never {
   throw new Error('[PRECONDITION_FAILED] Original Host runtime unavailable');
@@ -924,6 +930,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
     },
+    setupMarketLifecycle(runtime: unknown) {
+      verify();
+      return input.market ? marketInstall().setupLifecycle(runtime) : null;
+    },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
       return market().pendingIdleUpgradeCount();
@@ -971,11 +981,14 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupPreviewSkills: Parameters<typeof createSetupMigrationHost>[0]['previewSkills'];
   setupExecution?: SetupHostExecutor;
   taskLink?(): TaskCopyReceiverLink | null;
   taskVersion?(): string | undefined;
   drainTaskHistories?(): Promise<void>;
   taskArrival?: TaskArrival;
+  taskBindings?(): TaskBindingOwners | null | undefined;
+  taskTurns?: TaskTurns;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1285,13 +1298,16 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let im: ReturnType<typeof createIm> | undefined;
   let queue = Promise.resolve();
+  function serial<T>(run: () => Promise<T>) {
+    const work = queue.then(run);
+    queue = work.then(() => {}, () => {});
+    return work;
+  }
   function enqueue<T>(grant: Wave4Scope, run: () => Promise<T>) {
-    const work = queue.then(() => {
+    return serial(() => {
       grant.assertBeforeCommit();
       return imScope.run(grant, run);
     });
-    queue = work.then(() => {}, () => {});
-    return work;
   }
   let started: Promise<void> | undefined;
   function regionalGrant(grant: Wave4Scope): Wave4Scope {
@@ -1331,6 +1347,31 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         });
       },
     };
+  }
+  function importedImBot(check: () => void): ImportedImBotPorts {
+    const term = captureTerm();
+    const instance = ensureTeam();
+    const bot = instance.importedBot(() => {
+      writer();
+      check();
+      term?.assertCurrent();
+      if (teammate !== instance) retired();
+    });
+    return { ...bot, add(input, options) {
+      let expired = false;
+      const shouldProceed = () => {
+        if (expired) return false;
+        clearTimeout(timer);
+        return options.shouldProceed?.() ?? true;
+      };
+      const { promise, reject } = Promise.withResolvers<never>();
+      const timer = setTimeout(() => { expired = true; reject(new Error('IM_CONNECTIONS_BUSY')); }, IMPORT_TURN_MS);
+      const added = serial(() => {
+        if (expired) retired();
+        return bot.add(input, { ...options, shouldProceed });
+      });
+      return Promise.race([added, promise]).finally(() => clearTimeout(timer));
+    } };
   }
   async function registration(kind: string, cancel: boolean, args: unknown[], req: Request, grant: Wave4Scope,
     run: () => Promise<unknown> | unknown) {
@@ -1430,7 +1471,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
   const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
-    execute: input.setupExecution });
+    previewSkills: wanted => input.setupPreviewSkills(wanted), execute: input.setupExecution });
   const copies = new Set<Promise<unknown>>();
   const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
     signal: lifetime,
@@ -1488,7 +1529,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
-        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant);
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant).catch(taskCopyWindowFailure);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
@@ -1564,7 +1605,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'credentials' && name === 'maker:llamacpp:files') return value => files[name](args(value), ctx);
     return null;
   }
-  return { bind, teammateView, startTeam, retireDocument: collaboration.retireDocument, async close() {
+  return { bind, teammateView, importedImBot, startTeam, retireDocument: collaboration.retireDocument, async close() {
     collaboration.close();
     android?.retire();
     team?.retire();
@@ -2579,6 +2620,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     return {
       capture,
       registerOwnerPorts,
+      importedImBot: (check: () => void) => (mounted() ?? retired()).importedImBot(check),
       publication: () => (third ? third.publication : null),
       contribution: () => (third ? third.contribution : null),
       reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
@@ -2596,6 +2638,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       onMarketWriteAuthorityResumed() {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
+      },
+      setupMarketLifecycle(runtime: unknown) {
+        verify();
+        if (!inputs?.market) return null;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.setupMarketLifecycle(runtime);
       },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
@@ -2720,6 +2768,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
+    importedImBot(check: () => void) { return (active ?? retired()).importedImBot(check); },
     reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
       if (!active) retired();
       return active.reconcileMarketRemovals(options);
@@ -2729,6 +2778,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    setupMarketLifecycle(runtime: unknown) {
+      return active?.setupMarketLifecycle(runtime) ?? null;
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

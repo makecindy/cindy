@@ -9,11 +9,11 @@ import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending 
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
-import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
+import { isProviderShareInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
-import type { ProviderShareMemberCommit } from './agentNetSharing.js';
+import { ownedProviderShareSource, type ProviderShareMemberCommit } from './agentNetSharing.js';
 import {
   delegatedProviderShareGuestAccess,
   delegatedProviderShareGuestDenial,
@@ -28,13 +28,14 @@ import {
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { ownedSharePollDelay, revokeChangedShareMembers, checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
-  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess } from './providerShareOwnedSnapshotCore.js';
+  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess,
+  applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
+} from './providerShareOwnedSnapshotCore.js';
 
 export { PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS } from './providerShareApprovalWindows.js';
 
 const log = createLogger('provider-share:host');
 
-const HOT_AFTER_LINK_MS = 6 * 60_000;
 const ON_DEMAND_MIN_INTERVAL_MS = 5_000;
 export type { OwnedProviderShareGuestDenial, ProviderShareGuestAccess } from './providerShareOwnedSnapshotCore.js';
 
@@ -443,8 +444,9 @@ const ownedPorts: OwnedShareSnapshotPorts<Runtime> = {
     }
   },
   remoteControlEnabled: () => readDeviceLinkSettings(false, 60_000).remoteControlEnabled,
-  providerRemote: providerId => pluginEngineKeyFromProviderId(providerId)
-    ? isPluginEngineOfferedToGuests(providerId) : isRemoteProviderInvocationAllowed(providerId),
+  providerRemote: (providerId, shareId) => pluginEngineKeyFromProviderId(providerId)
+    ? isPluginEngineOfferedToGuests(providerId)
+    : isProviderShareInvocationAllowed(providerId, () => ownedProviderShareSource(shareId)),
   warn: (message, data) => log.warn(message, data),
 };
 
@@ -454,7 +456,7 @@ function notifyAccessChange(): void {
   }
 }
 
-export function markProviderShareHostActive(durationMs = HOT_AFTER_LINK_MS): void {
+export function markProviderShareHostActive(durationMs = OWNED_SHARE_HOT_AFTER_LINK_MS): void {
   const rt = runtime;
   if (!rt) return;
   rt.hotUntil = Math.max(rt.hotUntil, Date.now() + durationMs);
@@ -648,41 +650,13 @@ export async function ensureProviderSharePeerKnown(controller: string): Promise<
 }
 
 export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit): void {
-  const rt = runtime;
-  if (!rt || proof && (!proof.member || !proof.isCurrent())) return;
-  const identity = proof?.member;
-  const mayResume = !proof || proof.allowsResume();
-  let unblocked = false, statusChanged = false;
-  const next = rt.shares.map((share) => identity && (rt.shareAuthorities.get(share.shareId) !== identity.sourceKey
-    || share.shareId !== identity.shareId || share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId) ? share : ({
-    ...share,
-    members: share.members.flatMap((member) => {
-      if (member.memberId !== memberId || identity && member.joinedAt !== identity.joinedAt || status === 'active' && !mayResume) return [member];
-      statusChanged ||= member.status !== status;
-      if (status === 'active') {
-        const key = JSON.stringify([share.shareId, memberId]);
-        unblocked = rt.blockedMembers.delete(key) || unblocked;
-        unblocked = rt.authorityRevokedMembers.delete(key) || unblocked;
-      }
-      return status === 'removed' ? [] : [{ ...member, status }];
-    }),
-  }));
-  const completenessChanged = !!proof && rt.complete;
-  if (proof) rt.complete = false;
-  applySnapshot(rt, next, false, completenessChanged);
-  if (unblocked && !statusChanged) { accessRevision++; notifyAccessChange(); }
+  if (runtime) applyOwnedShareMemberChange(ownedPorts, runtime, memberId, status, proof);
 }
 
 export function applyLocalRequestDecision(requestId: string): void {
-  const rt = runtime;
-  if (!rt) return;
-  applySnapshot(rt, rt.shares.map((share) => ({ ...share, requests: share.requests.filter((item) => item.requestId !== requestId) })));
+  if (runtime) applyOwnedShareRequestDecision(ownedPorts, runtime, requestId);
 }
 
 export function applyLocalLinkRevocation(linkId: string): void {
-  const rt = runtime;
-  if (!rt) return;
-  applySnapshot(rt, rt.shares.map((share) => share.links
-    ? { ...share, links: share.links.filter((item) => item.linkId !== linkId) }
-    : share));
+  if (runtime) applyOwnedShareLinkRevocation(ownedPorts, runtime, linkId);
 }

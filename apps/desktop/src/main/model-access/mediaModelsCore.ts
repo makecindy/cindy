@@ -17,10 +17,10 @@ import {
   parseResolvedMediaInvocationGuide,
   type ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
-import { supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
+import { isGuideDeclaredOnlyCapability, supportsMediaCapability } from '../cindy-media/mediaCapabilities.js';
 import { listSharedImageModels } from '../cindy-media/sharedImageCatalog.js';
 import { supportsLegacyMediaInput } from '../cindy-media/legacyMediaInvocation.js';
-import { listProviderMediaModels, providerMediaGuideScope, providerMediaGuideProtocol, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
+import { listProviderMediaModels, providerMediaGuideOfficialOnly, providerMediaGuideScope, providerMediaGuideProtocol, providerMediaGuideTarget } from '../cindy-media/providerMediaRuntime.js';
 import { resolveMediaGuide, type MediaGuideSource } from '../cindy-media/guideResolver.js';
 import { createLocalGuideStore, type MediaGuideTarget } from '../cindy-media/localGuideStore.js';
 import { activeDataOwnerId, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
@@ -69,7 +69,7 @@ export async function getMediaGuide(target: MediaGuideTarget, source: MediaGuide
   const connectionScope = providerMediaGuideScope(target);
   if (!connectionScope) throw new Error('MEDIA_DECLARATION_REQUIRED');
   const protocol = providerMediaGuideProtocol(target) ?? 'gateway';
-  const resolved = await resolveMediaGuide(source, {
+  const resolved = await resolveMediaGuide(providerMediaGuideOfficialOnly(target) ? 'official' : source, {
     readCustom: () => localMediaGuides.read(target, connectionScope)?.guide ?? null,
     readOfficial: async () => (await readPublicGuide(target.modelId, protocol))?.guide ?? null,
   });
@@ -447,11 +447,17 @@ function parseResolvedGuidePayload(
   }
   const parsed = parseResolvedMediaInvocationGuide(payload);
   if (!parsed.ok) {
-    throw new MediaGuideCompatibilityError(
-      'GUIDE_INVALID',
-      '该模型的调用说明当前不可用，请更换模型或稍后重试。',
-      parsed.error,
-    );
+    throw parsed.code === 'CLIENT_UPGRADE_REQUIRED'
+      ? new MediaGuideCompatibilityError(
+        'CLIENT_UPGRADE_REQUIRED',
+        '当前 Cindy 版本不支持该模型的调用协议，请升级客户端或更换模型。',
+        parsed.error,
+      )
+      : new MediaGuideCompatibilityError(
+        'GUIDE_INVALID',
+        '该模型的调用说明当前不可用，请更换模型或稍后重试。',
+        parsed.error,
+      );
   }
   if (parsed.value.modelId !== modelId) {
     throw new MediaGuideCompatibilityError(
@@ -608,7 +614,12 @@ async function buildExecutableMediaSnapshot(
           .map((operation) => operation.capability),
       );
       if (operations.size === 0) {
-        unavailableByModel.set(model.id, {
+        unavailableByModel.set(model.id, resolvedGuide.guide.unsupportedCapabilities?.length ? {
+          modelId: model.id,
+          errorCode: 'CLIENT_UPGRADE_REQUIRED',
+          message: '当前 Cindy 版本不支持该模型的调用协议，请升级客户端或更换模型。',
+          retryable: false,
+        } : {
           modelId: model.id,
           errorCode: 'CAPABILITY_NOT_SUPPORTED',
           message: '该模型当前没有客户端可执行的媒体能力。',
@@ -750,8 +761,10 @@ export async function listExecutableMediaModels(
   } = {},
 ): Promise<ExecutableMediaModelsResult> {
   const includeSharedImages = options.includeSharedImages ?? true;
-  const providerModels =
-    includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
+  const guideDeclaredOnly = capabilities.some(isGuideDeclaredOnlyCapability);
+  const providerModels = guideDeclaredOnly
+    ? []
+    : includeSharedImages && capabilities.every((capability) => capability === 'image.generate')
       ? await availableProviderMediaModels(capabilities, true)
       : mapProviderMediaModels(listProviderMediaModels(capabilities), capabilities);
   if (options.skipGateway || (!options.includeDisabled && isProviderDisabled(readModelDisableOverrides(), CINDY_AI_PROVIDER_ID)))
@@ -789,6 +802,7 @@ export async function listExecutableMediaModels(
       gatewayModels.push({ ...model, providerId: CINDY_AI_PROVIDER_ID });
       continue;
     }
+    if (guideDeclaredOnly) continue;
     unavailable.push(
       snapshot.unavailableByModel.get(model.id) ?? {
         modelId: model.id,
@@ -802,6 +816,6 @@ export async function listExecutableMediaModels(
   return {
     models,
     unavailable,
-    candidateCount: candidates.length + providerModels.length,
+    candidateCount: gatewayModels.length + unavailable.length + providerModels.length,
   };
 }

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "InvalidParameter",
+    "message": "Input Prompt and ImageUrl is empty."
+  },
+  "request_id": "00000000-0000-4000-8000-000000000018"
+}
