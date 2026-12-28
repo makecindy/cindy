@@ -11356,6 +11356,7 @@
         "heroUsage": "累計利用回数",
         "heroWeeklyUsage": "過去7日間の呼び出し",
         "heroWeeklyUsageExplanation": "過去7日間に Cindy が記録した全バージョンのプラグイン機能の呼び出し回数です。自動実行と失敗した呼び出しも含みます。",
+        "pendingUpdate": "新しいバージョン {{value}} をダウンロードしました。プラグインは使用中のため、処理が中断されないよう、使用が終わると自動的に更新されます。",
         "heroInstalledVersion": "インストール済みバージョン",
         "heroListedVersion": "公開中のバージョン",
         "heroLatestUpdate": "最終更新",
