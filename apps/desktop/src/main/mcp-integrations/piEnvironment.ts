@@ -318,7 +318,7 @@ async function getPiExtraSpawnConfig(
     tokens.splice(index, 1);
     if (tokens.length > 0) return;
     instanceTokens!.delete(sessionCtx.sessionInstanceId);
-    if (closeIfLast) bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+    if (closeIfLast) bridge.closeSessionInstance(sessionCtx.sessionInstanceId, 'task');
   };
   const closeOwnedSessionInstance = (): void => {
     releaseInstanceRegistrationToken(true);

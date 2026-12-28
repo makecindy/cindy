@@ -1566,6 +1566,15 @@ describe('normalizeRemoteMessages', () => {
     expect(items[1].rawError).toBe('something exploded');
   });
 
+  it('keeps the original error behind a persisted provider rate limit', () => {
+    const rawError = 'HTTP 429: {"error":{"code":"rate_limit_exceeded","message":"budget_exceeded"}}';
+    const items = normalizeRemoteMessages([message({
+      id: 'rate-limit', role: 'error',
+      content: JSON.stringify({ message: rawError, reason: 'turn-failed' }),
+    })]);
+    expect(items[0]).toMatchObject({ body: i18n.t('session.tail.providerRateLimited'), rawError });
+  });
+
   it('localizes a persisted output limit in message history', () => {
     const items = normalizeRemoteMessages([message({
       id: 'output-limit', role: 'error',

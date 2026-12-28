@@ -1,3 +1,4 @@
+import childProcess from 'node:child_process';
 import { mkdtemp, mkdir, realpath, rm, readFile as fsReadFile, writeFile as fsWriteFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
@@ -243,12 +244,30 @@ describe('file-browser device-op', () => {
     });
   });
 
+  it('writeFile:另一台设备保存 Linux 本地文件时，ACL 查询失败保留原内容', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const exec = vi.spyOn(childProcess, 'execFile');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      exec.mockImplementation(((_bin: string, _args: string[], done: (err: Error) => void) => {
+        done(Object.assign(new Error('denied'), { code: 'EACCES' }));
+      }) as never);
+      const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/a.ts', content: 'changed\n' });
+      expect(saved).toMatchObject({ ok: false, message: expect.stringContaining('FILE_ACCESS_ACL') });
+      expect(await fsReadFile(path.join(workdir, 'src/a.ts'), 'utf8')).toBe('export const a = 1;\n');
+    } finally {
+      exec.mockRestore();
+      Object.defineProperty(process, 'platform', platform);
+    }
+  });
+
   it('writeFile:另一台设备保存非 UTF-8 文件时拒绝，原字节不变', async () => {
     const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
     await fsWriteFile(path.join(workdir, 'src/gbk.txt'), gbk);
     const opened = (await handleRemoteOp({ op: 'readFile', workdir, relPath: 'src/gbk.txt' })) as {
-      data: { content: string };
+      data: { content: string; notUtf8: boolean };
     };
+    expect(opened.data.notUtf8).toBe(true);
     const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/gbk.txt',
       content: `${opened.data.content}edited\n` });
     expect(await fsReadFile(path.join(workdir, 'src/gbk.txt'))).toEqual(gbk);

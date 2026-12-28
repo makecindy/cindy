@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { ProviderShareReceived } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
+import type { ProviderShareInsights, ProviderShareQuotaAccount } from '../../../shared/providerShareInsights';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
@@ -1608,6 +1610,44 @@ describe('Claude two-window quota', () => {
       [expect.closeTo(0.8, 5), expect.closeTo(0.4, 5)],
     ]);
   });
+
+  it('passes both windows for a single-account Claude share without changing pooled or other shares', () => {
+    const share = (providerId: string, providerLabel: string): ProviderShareReceived => ({
+      shareId: 'one', memberId: 'member', providerId, providerLabel,
+      deviceName: 'Cindy', hostDeviceId: 'not-disclosed', owner: { displayName: 'Owner', avatarUrl: null, region: 'global' },
+      status: 'active', hostOnline: true, hostCapable: true,
+    });
+    const account = (weekRemaining: number, shortRemaining: number): ProviderShareQuotaAccount => ({
+      state: 'ready', updatedAt: NOW, balance: null, windows: [
+        { kind: 'week', remainingPercent: weekRemaining, resetsAt: NOW + 3 * DAY, windowMinutes: 10_080, label: null },
+        { kind: 'session', remainingPercent: shortRemaining, resetsAt: NOW + 2 * HOUR, windowMinutes: 300, label: null },
+      ],
+    });
+    const insights = (accounts: ProviderShareQuotaAccount[]): ProviderShareInsights => ({
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: accounts.length > 1, partial: false, accounts },
+    });
+
+    const single = sharedSubscription(share('anthropic', 'Claude'), insights([account(60, 5)]), NOW)!;
+    const singleView = buildMenubarView(input([single]));
+    expect(singleView.sources[0]).toMatchObject({ value: '60', fill: 0.6 });
+    expect(singleView.sources[0]?.shortFill).toBeCloseTo(0.05, 5);
+    expect(singleView.sources[0]?.weekFill).toBeCloseTo(0.6, 5);
+    const singleWidget = buildUsageWidgetSnapshot(singleView, NOW, () => null)?.sources[0];
+    expect(singleWidget?.shortFill).toBeCloseTo(0.05, 5);
+    expect(singleWidget?.weekFill).toBeCloseTo(0.6, 5);
+
+    const pooled = sharedSubscription(share('anthropic', 'Claude'), insights([account(40, 5), account(60, 20)]), NOW)!;
+    const pooledView = buildMenubarView(input([pooled]));
+    expect(pooledView.sources[0]?.shortFill).toBeUndefined();
+    expect(pooledView.sources[0]?.weekFill).toBeUndefined();
+    expect(buildUsageWidgetSnapshot(pooledView, NOW, () => null)?.sources[0]?.shortFill).toBeUndefined();
+
+    const openai = sharedSubscription(share('openai', 'Codex'), insights([account(60, 5)]), NOW)!;
+    const openaiView = buildMenubarView(input([openai]));
+    expect(openaiView.sources[0]?.shortFill).toBeUndefined();
+    expect(openaiView.sources[0]?.weekFill).toBeUndefined();
+  });
 });
 
 describe('buildMenubarView routing tree', () => {
@@ -1677,6 +1717,24 @@ describe('buildMenubarView routing tree', () => {
     expect(cell).toMatchObject({ value: String((soonLeft + laterLeft) / 2), accountCount: 2,
       resetsAtMs: NOW + (unused ? laterResetMs : HOUR), whenLevel: unused ? 'warn' : 'normal' });
     expect(cell.unusedAtReset).toBe(unused ? true : undefined);
+  });
+
+  it('computes the next recovery fact from the whole shared pool instead of one synthetic member', () => {
+    const accounts = Array.from({ length: 10 }, (_, index) => ({
+      state: 'ready' as const, updatedAt: NOW, balance: null,
+      windows: [{ kind: 'week' as const, remainingPercent: 20, resetsAt: NOW + (index === 0 ? DAY : 5 * DAY),
+        windowMinutes: 10_080, label: null }],
+    }));
+    const source = sharedSubscription({
+      shareId: 'recovery', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', deviceName: 'device', hostDeviceId: 'remote',
+      owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+    }, {
+      version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+      quota: { group: true, partial: false, accounts },
+    }, NOW)!;
+    const view = buildMenubarView(input([source]));
+    expect(view.details[source.id]?.facts.find(fact => fact.label === 'Next recovery'))
+      .toMatchObject({ value: '+8% resets', sub: 'in 1 day' });
   });
 
   it.each([

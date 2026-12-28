@@ -2,6 +2,9 @@
   "string": [
     { "name": "feedback_invalid_pr_url", "value": "Enter a valid PR or MR URL" },
     { "name": "feedback_duplicate_picture", "value": "The draft already contains the same image" },
+    {"name": "feedback_resume_neutral", "value": "Reconnect"},
+    {"name": "feedback_resume_succeeded", "value": "Reconnected"},
+    {"name": "feedback_resume_failed", "value": "Reconnect failed"},
     { "name": "feedback_action_unavailable", "value": "This action is unavailable for this computer or task" },
     {
       "name": "feedback_push_enabled",

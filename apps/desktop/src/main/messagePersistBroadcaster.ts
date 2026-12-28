@@ -68,6 +68,8 @@ import {
   recoverHostMcpPresentationResult,
 } from './mcp-integrations/hostMcpPresentationStore.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
+import { readModelGroupRecoveryStop } from '../shared/modelGroupRecoveryStop.js';
+import { recoveryStopForError } from './maker-ipc/terminalTurnErrorSignals.js';
 import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
@@ -81,10 +83,31 @@ import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-obser
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { getSessionProvider } from './maker-host/session-provider-store.js';
 import type { AgentMeta, Message } from '../renderer/lib/ccAgent.types';
-import { parseToolLoopErrorDetails, type ToolLoopErrorDetails } from '@cindy/maker-core';
+import { parseToolLoopErrorDetails, type ToolLoopErrorDetails, type UserMessageEventData } from '@cindy/maker-core';
 
 function stripNulChars(text: string): string {
   return text.includes('\u0000') ? text.replace(/\u0000/g, '') : text;
+}
+
+function parseBashTerminalExitCode(summary: string | undefined): string | undefined {
+  const text = summary?.trimEnd();
+  if (!text) return undefined;
+  const plain = text.match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i);
+  if (plain) return plain[1];
+
+  const end = text.endsWith('.') ? text.length - 2 : text.length - 1;
+  if (text[end] !== ')') return undefined;
+  let depth = 1;
+  for (let i = end - 1; i >= 0; i--) {
+    if (text[i] === ')') {
+      depth++;
+      if (depth > 2) return undefined;
+    } else if (text[i] === '(') {
+      depth--;
+      if (depth === 0) return text.slice(i + 1).match(/^\s*exit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4}):/i)?.[1];
+    }
+  }
+  return undefined;
 }
 
 export interface MessagePersistencePorts {
@@ -599,6 +622,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const lastAssistantPersistIdBySession = new Map<string, string>();
   const lastTopLevelAssistantPersistIdBySession = new Map<string, string>();
+  const lastStreamRowAtBySession = new Map<string, number>();
   const EMPTY_TOOL_USE_IDS: ReadonlySet<string> = new Set<string>();
 
   function consumeLastAssistantPersistId(sessionId: string): string | undefined {
@@ -838,6 +862,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     onPersisted?: () => void,
   ): void {
     const stamped = withAgentKindStamp(sessionId, body);
+    if (body.role !== 'ask_user' && body.role !== 'plan_review' && typeof body.createdAt === 'number') {
+      lastStreamRowAtBySession.set(sessionId, Math.max(body.createdAt, lastStreamRowAtBySession.get(sessionId) ?? 0));
+    }
     enqueueWrite(sessionId, label, async (ownerScope) => {
       const result = await createVisibleDbMessage(sessionId, stamped, ownerScope);
       onPersisted?.();
@@ -1007,9 +1034,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     input: unknown,
     isSnapshot = false,
     mcpToolName?: string,
+    acpKind?: string,
   ): void {
     const map = getOrCreateSessionMap(toolUseInfoBySession, sessionId);
-    const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, input);
+    const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, input, acpKind);
     const resolvedHistoryToolName = resolveHistoryToolName(toolName, input);
     map.set(toolUseId, {
       toolName,
@@ -1152,7 +1180,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const { parentToolUseId, taskId } = update;
       if (update.provider !== 'claude-code' || !parentToolUseId || !status) return false;
       const clearBoundary = clearBoundaryBySession.get(sessionId);
-      const exitCode = update.summary?.trimEnd().match(/\bexit(?:ed with)?\s+code[:\s]\s*(-?\d{1,4})\)?\.?$/i)?.[1];
+      const exitCode = parseBashTerminalExitCode(update.summary);
       enqueueWrite(sessionId, 'background_bash_terminal', async (ownerScope) => {
         const current = () => isOwnerScopeCurrent(ownerScope) && clearBoundaryBySession.get(sessionId) === clearBoundary;
         if (!current()) return;
@@ -1253,7 +1281,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     toolUseCreatedAt: Map<string, number>;
     toolUseInfo?: Map<string, { toolName: string; mcpToolName?: string; input?: unknown; commandImages?: CommandImageScope }>;
     toolResultIdByToolUseId: Map<string, string>;
-    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number; isError?: boolean }>;
+    pendingFullTextByToolUseId: Map<string, { text: string; createdAt: number; isError?: boolean; hasOutput: boolean }>;
     toolResultContentByClientId: Map<string, string>;
   }
 
@@ -1492,11 +1520,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const acpPlan = acpTool && isSnapshot && toolName === 'update_plan' && toolUseId.startsWith('plan:');
     if (acpPlan && settledAcpPlanKeysBySession.get(sessionId)?.has(toolUseId)) return undefined;
     const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
+    const acpKind = acpTool && typeof data.acpKind === 'string' ? data.acpKind : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
     const content = {
       toolUseId, toolName, input: persistedInput,
       ...(mcpToolName ? { mcpToolName } : {}),
-      ...(acpTool && typeof data.acpKind === 'string' ? { acpKind: data.acpKind } : {}),
+      ...(acpKind ? { acpKind } : {}),
       ...(acpTool && Array.isArray(data.acpLocations) ? { acpLocations: data.acpLocations } : {}),
     };
 
@@ -1505,7 +1534,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       if (!persistId || (scope === 'background' && backgroundTurnPredatesSessionClear(sessionId, backgroundTurnStartedAt))) {
         return undefined;
       }
-      const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
+      const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput, acpKind);
       const resolvedHistoryToolName = resolveHistoryToolName(toolName, persistedInput);
       const patchedInfo = {
         toolName,
@@ -1554,7 +1583,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         return undefined;
       }
       if (toolUseId && !isSnapshot) {
-        const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput);
+        const commandImages = mcpToolName ? undefined : readCommandImageScope(toolName, persistedInput, acpKind);
         const state: BackgroundTurnPersistState = {
           createdAt,
           agentMeta,
@@ -1595,7 +1624,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (toolUseId) {
       rememberToolUseId(sessionId, toolUseId, createdAt);
-      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName);
+      rememberToolUseInfo(sessionId, toolUseId, toolName, persistedInput, isSnapshot, mcpToolName, acpKind);
     }
     const existingPersistId =
       acpPlan
@@ -1914,21 +1943,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   const toolResultIdByToolUseId = new Map<string, Map<string, string>>();
   const pendingFullTextByToolUseId = new Map<
     string,
-    Map<string, { text: string; createdAt: number; isError?: boolean }>
+    Map<string, { text: string; createdAt: number; isError?: boolean; hasOutput: boolean }>
   >();
   const MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION = 64;
   const MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS = 64 * 1024;
   const toolResultContentByClientId = new Map<string, Map<string, string>>();
   const toolResultMetaByContentMap = new WeakMap<
     Map<string, string>,
-    Map<string, { fullLength: number; fullHash: string; capped: string; isError?: boolean }>
+    Map<string, ToolResultContentMeta>
   >();
 
   function hashToolResultText(text: string): string {
     return createHash('sha256').update(text).digest('hex');
   }
 
-  type ToolResultContentMeta = { fullLength: number; fullHash: string; capped: string; isError?: boolean };
+  type ToolResultContentMeta = { fullLength: number; fullHash: string; capped: string; isError?: boolean; hasOutput?: boolean };
 
   function getToolResultMetaMap(
     contentMap: Map<string, string>,
@@ -1947,6 +1976,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     fullText: string,
     capped: string,
     explicitIsError?: boolean,
+    hasOutput = false,
   ): void {
     const retained =
       fullText.length <= MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? fullText : capped;
@@ -1961,6 +1991,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       fullHash: fullText.length > MAX_TOOL_RESULT_CONTENT_ENTRY_CHARS ? hashToolResultText(fullText) : '',
       capped,
       ...(isError !== undefined ? { isError } : {}),
+      hasOutput,
     });
     while (contentMap.size > MAX_TOOL_RESULT_CONTENT_ENTRIES_PER_SESSION) {
       const oldestKey = contentMap.keys().next().value;
@@ -2076,15 +2107,21 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     let createdAt = Date.now();
     let usedBufferedContent = false;
     let bufferedIsError: boolean | undefined;
+    let bufferedHasOutput = false;
+    const isSingleTool = ids.length === 1;
 
     let content = summary;
     for (const id of ids) {
       const buffered = pending.get(id);
-      if (buffered && buffered.text.length > content.length) {
+      const isLonger = buffered !== undefined && buffered.text.length > content.length;
+      if (buffered && (isLonger || (isSingleTool && buffered.hasOutput))) {
         content = buffered.text;
-        createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
-        usedBufferedContent = true;
+        if (isLonger) {
+          createdAt = clampAfterToolUse(sessionId, id, buffered.createdAt, createdAtMap);
+          usedBufferedContent = true;
+        }
         bufferedIsError = buffered.isError;
+        bufferedHasOutput = buffered.hasOutput;
       }
       pending.delete(id);
     }
@@ -2118,7 +2155,12 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const statusField = nextStatus !== undefined ? { toolResultIsError: nextStatus } : {};
       const prevLength = prevMeta?.fullLength ?? prev?.length;
-      if (prevLength === undefined || content.length <= prevLength) {
+      const keepsOutput = isSingleTool && prevMeta?.hasOutput === true;
+      if (prevLength === undefined || content.length <= prevLength || keepsOutput) {
+        if (keepsOutput && prev !== undefined && content.length > prevMeta.fullLength) {
+          contentMap.delete(existing);
+          contentMap.set(existing, prev);
+        }
         if (backgroundState) releaseBackgroundStateForToolUses(sessionId, backgroundState, ids);
         if (
           prev === undefined ||
@@ -2134,7 +2176,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       }
       const cappedPrev = prevMeta?.capped ?? capToolResultTextForPersist(prev!);
       const capped = persistableToolResultContent(sessionId, content);
-      storeToolResultContent(contentMap, existing, content, capped, bufferedIsError);
+      storeToolResultContent(contentMap, existing, content, capped, bufferedIsError, bufferedHasOutput);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_update:${sessionId}:${existing}`, () =>
           updateDbMessageContent(
@@ -2157,7 +2199,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     for (const id of ids) idMap.set(id, persistId);
     if (usedBufferedContent) releaseToolUseInputOnResult(sessionId, ids);
     const capped = persistableToolResultContent(sessionId, content);
-    storeToolResultContent(contentMap, persistId, content, capped, bufferedIsError);
+    storeToolResultContent(contentMap, persistId, content, capped, bufferedIsError, bufferedHasOutput);
     enqueueVisibleDbMessage(`tool_result:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_result',
@@ -2279,6 +2321,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         isError,
       }) ?? rawText;
     const fullText = markFailedToolResultText(recoveredText, isError);
+    const hasOutput = /\S/.test(recoveredText);
     const idMap =
       backgroundState?.toolResultIdByToolUseId ??
       getOrCreateSessionMap(toolResultIdByToolUseId, sessionId);
@@ -2299,7 +2342,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         releaseToolUseInputOnResult(sessionId, [toolUseId]);
         pending.delete(toolUseId);
         const capped = persistableToolResultContent(sessionId, fullText);
-        storeToolResultContent(contentMap, persistId, fullText, capped, explicitIsError);
+        storeToolResultContent(contentMap, persistId, fullText, capped, explicitIsError, hasOutput);
         enqueueVisibleDbMessage(`tool_result_eager:${sessionId}:${persistId}`, sessionId, {
           clientId: persistId,
           role: 'tool_result',
@@ -2330,6 +2373,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         text: fullText,
         createdAt,
         ...(explicitIsError !== undefined ? { isError: explicitIsError } : {}),
+        hasOutput,
       });
       return null;
     }
@@ -2346,6 +2390,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         prevMeta.fullHash !== '' &&
         prevMeta.fullLength === fullText.length &&
         prevMeta.fullHash === hashToolResultText(fullText));
+    if (isSameContent && hasOutput && prevMeta) prevMeta.hasOutput = true;
     if (isSameContent && !statusChanged && !commandImages) return null;
     if (isSameContent) {
       if (statusChanged && explicitIsError !== undefined) updateToolResultExplicitIsError(contentMap, target, explicitIsError);
@@ -2353,7 +2398,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       const cappedPrev =
         prevMeta?.capped ?? (prev === undefined ? undefined : capToolResultTextForPersist(prev));
       const capped = persistableToolResultContent(sessionId, fullText);
-      storeToolResultContent(contentMap, target, fullText, capped, nextStatus);
+      storeToolResultContent(contentMap, target, fullText, capped, nextStatus, hasOutput);
       if (capped !== cappedPrev) {
         enqueueWrite(sessionId, `tool_result_full:${sessionId}:${target}`, () =>
           updateDbMessageContent(
@@ -2620,12 +2665,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       text: string,
       createdAt: number,
       explicitIsError?: boolean,
+      hasOutput = false,
     ): void => {
       const persistId = createId();
       idMap.set(toolUseId, persistId);
       releaseToolUseInputOnResult(sessionId, [toolUseId]);
       const capped = persistableToolResultContent(sessionId, text);
-      storeToolResultContent(contentMap, persistId, text, capped, explicitIsError);
+      storeToolResultContent(contentMap, persistId, text, capped, explicitIsError, hasOutput);
       enqueueVisibleDbMessage(`tool_result_orphan:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_result',
@@ -2640,7 +2686,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const pending = pendingFullTextByToolUseId.get(sessionId);
     if (pending && pending.size > 0) {
       for (const [toolUseId, fullText] of pending) {
-        persistOrphan(toolUseId, fullText.text, fullText.createdAt, fullText.isError);
+        persistOrphan(toolUseId, fullText.text, fullText.createdAt, fullText.isError, fullText.hasOutput);
       }
       pending.clear();
     }
@@ -2723,6 +2769,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       createdAt: Date.now(),
     });
     return persistId;
+  }
+
+  function onEngineUserMessage(sessionId: string, { text, receivedAt, sourcePlugin }: UserMessageEventData): void {
+    const persistId = createId();
+    enqueueVisibleDbMessage(`engine_user_message:${sessionId}:${persistId}`, sessionId, {
+      clientId: persistId,
+      role: 'user',
+      content: { text, images: [], files: [] },
+      agentMeta: { sourcePlugin, engineReported: true },
+      createdAt: Math.max(receivedAt, lastStreamRowAtBySession.get(sessionId) ?? 0),
+    });
   }
 
   function onAssistantTextEvent(
@@ -3375,6 +3432,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
     }
+    const stop = data && readModelGroupRecoveryStop(recoveryStopForError(data));
+    if (stop) content.modelGroupRecoveryStop = stop;
     Object.assign(content, snapshotTurnStallDiagnostics(data));
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
@@ -3480,6 +3539,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   }
 
   function clearSessionPersistState(sessionId: string): void {
+    lastStreamRowAtBySession.delete(sessionId);
     samplingRuntimeIds.delete(sessionId);
     assistantItemPersistIds.delete(sessionId);
     pendingSamplingItems.delete(sessionId);
@@ -3565,6 +3625,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     flushOrphanToolResults,
     resetTurnPersistState,
     onStandaloneTextEvent,
+    onEngineUserMessage,
     onAssistantTextEvent,
     promotePluginProgress,
     flushAssistantBlock,

@@ -222,7 +222,7 @@ export interface ProviderGroupService {
     model: string;
     startRow?: ProviderGroupSessionRow;
   }): Promise<ProviderGroupStartContext | null>;
-  nextAfterStartFailure(context: ProviderGroupStartContext, error: unknown): Promise<ProviderGroupStartContext | null>;
+  nextAfterStartFailure(context: ProviderGroupStartContext, error: unknown, options?: { resuming: boolean }): Promise<ProviderGroupStartContext | null>;
   resolveSwitchTarget(
     sessionId: string,
     target: {
@@ -1351,6 +1351,10 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     const current = await verifyBinding(sessionId, source, binding, config, row);
     if (!current) return false;
     if (!lease) return true;
+    if (current.kind === 'share' && !current.paused && isAccountCause(cause)) {
+      if (await guestFailover(sessionId, signals, token, lease, run, cause, hooks, directRecovery, row)) return true;
+      if (run.superseded || !deps.isLeaseCurrent(sessionId, lease) || !(run.isCurrent?.() ?? true)) return true;
+    }
     const boundRow = { ...row, model: row.model };
     let result: boolean | number = true;
     await withSwitchRun(sessionId, signals, token, lease, run, hooks, async (isCurrent, handBack, setAccountSwitchChecked) => {
@@ -1573,13 +1577,14 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
     cause: ProviderGroupFailureCause,
     hooks: ProviderGroupTurnErrorHooks | undefined,
     directRecovery: DirectGuestRecovery | null | undefined,
+    eligibleRow?: ProviderGroupSessionRow,
   ): Promise<boolean> {
     const guestSwitch = deps.guestSwitch;
     if (!guestSwitch) return false;
-    const row = await deps.readSessionRow(sessionId);
+    const row = eligibleRow ?? await deps.readSessionRow(sessionId);
     const shareRoute = row?.agentDeviceId;
     if (!row?.model || row.remoteHostId || !shareRoute || !isProviderShareAgentDeviceId(shareRoute)) return false;
-    if (!(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason }))) return false;
+    if (!eligibleRow && !(await deps.isFailoverEligible(sessionId, { kind: 'failure', token, lease, reason: signals.reason }))) return false;
     if (!guestSwitch.claim(sessionId)) {
       const direct = directRecovery === undefined ? deps.directGuestSession?.(sessionId) : directRecovery;
       const directIsCurrent = () => directRecovery ? directRecovery.isCurrent()
@@ -2010,7 +2015,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       };
     },
 
-    async nextAfterStartFailure(context, error) {
+    async nextAfterStartFailure(context, error, options) {
+      if (context.member.kind === 'share') deps.guestSwitch?.release(context.sessionId);
       const signals = providerGroupFailureSignals(error);
       const decision = decide(context.sessionId, signals, 'start', context.member.key);
       const source = sourceFor(context.groupDeviceId);
@@ -2028,6 +2034,11 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
         return null;
       }
       if (!config?.autoSwitch) return null;
+      if (context.member.kind === 'share' && isAccountCause(cause) && deps.guestSwitch?.hasOffer(context.sessionId)
+        && config.members.some(member => member.key === context.member.key && !member.paused)) {
+        if (options?.resuming) return null;
+        if (deps.guestSwitch.claim(context.sessionId)) return { ...context, config };
+      }
       const askAccounts = (cause === 'usage-limit' || cause === 'auth' || cause === 'overload') && deps.readAccountSwitch !== undefined;
       const accountSwitch = askAccounts ? await readAccountSwitch(context.sessionId) : null;
       if (decision.cool && !accountSwitch) {
@@ -2142,6 +2153,8 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
       return Boolean(
         config?.autoSwitch && !config.localAccountIds?.length && current
           && (config.members.some((m) => m.key !== current.key) || localAccountFailure
+            || (current.kind === 'share' && !current.paused && isAccountCause(decision.cause)
+              && (deps.guestSwitch?.hasOffer(sessionId) || deps.directGuestSession?.(sessionId)))
             || (decision.cause === 'usage-limit' && deps.readAccountSwitch !== undefined)),
       );
     },
@@ -2630,6 +2643,14 @@ export function createProviderGroupService(deps: ProviderGroupServiceDeps): Prov
           const token = await recovery.requestSwitch().catch(() => undefined);
           if (!token || !isCurrent()) return null;
           deps.guestSwitch?.offer(sessionId, token);
+        }
+        const binding = deps.readBinding(sessionId);
+        if (binding && !isPluginGroupProviderId(binding.providerId) && deps.guestSwitch?.hasOffer(sessionId)) {
+          const bound = await withTimeout(loadBound(sessionId), PROVIDER_GROUP_ADOPT_TIMEOUT_MS);
+          const current = deps.readBinding(sessionId);
+          if (!bound?.config?.autoSwitch || current?.memberKey !== binding.memberKey
+            || current.providerId !== binding.providerId || current.groupDeviceId !== binding.groupDeviceId
+            || !bound.config.members.some(m => m.key === binding.memberKey && m.kind === 'share' && !m.paused)) return null;
         }
         if (!isCurrent() || !deps.guestSwitch?.claim(sessionId)) return null;
         claimed = true;

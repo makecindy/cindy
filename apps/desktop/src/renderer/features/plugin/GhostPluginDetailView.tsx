@@ -70,6 +70,7 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost';
 import { type GhostPluginDetail } from './lib/ghostPluginViewModel';
+import { oauthReconnectSuggestionText, type OauthReconnectSuggestion } from './lib/oauthReconnectSuggestion';
 import {
   hasPluginPlacementMemory,
   useGlobalTabs,
@@ -225,6 +226,7 @@ export function GhostPluginDetailView({
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
+  const reconnectSuggested = !remote && enabled ? detail.oauthReauthorizationSuggested : undefined;
   const primaryEnabled =
     enabled && !restartRequired &&
     (primaryAction === 'panel' ||
@@ -520,9 +522,10 @@ export function GhostPluginDetailView({
               </p>
             </div>
           ) : null}
-          {!remote && (authorizationExpired || (detail.hasSettingsUi && ghost?.oauthScopeStale)) ? (
+          {!remote && (authorizationExpired || reconnectSuggested || (detail.hasSettingsUi && ghost?.oauthScopeStale)) ? (
             <div className="mt-3 flex flex-wrap gap-2">
               {authorizationExpired ? <OauthScopeStaleBadge expired /> : null}
+              {reconnectSuggested ? <OauthReconnectSuggestedBadge suggestion={reconnectSuggested} /> : null}
               {detail.hasSettingsUi && ghost?.oauthScopeStale ? <OauthScopeStaleBadge /> : null}
             </div>
           ) : null}
@@ -747,7 +750,7 @@ export function GhostPluginDetailView({
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
           {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} /> : null}
-          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={enabled} /> : null}
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={detail.enabled && !needsReapproval} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
@@ -770,13 +773,22 @@ export function GhostPluginDetailView({
 
 export function OauthScopeStaleBadge({ expired = false }: { expired?: boolean } = {}) {
   const { t } = useTranslation();
+  return <OauthWarningBadge>{t(expired ? 'settings.ghosts.page.oauthAuthorizationExpired' : 'settings.ghosts.detail.oauthScopeStale')}</OauthWarningBadge>;
+}
+
+function OauthReconnectSuggestedBadge({ suggestion }: { suggestion: OauthReconnectSuggestion }) {
+  const { t } = useTranslation();
+  return <OauthWarningBadge>{oauthReconnectSuggestionText(t, suggestion)}</OauthWarningBadge>;
+}
+
+function OauthWarningBadge({ children }: { children: string }) {
   return (
     <div
       role="status"
       className="flex w-fit max-w-full items-center gap-1.5 rounded-full bg-[var(--warning-bg-soft)] px-3 py-1.5 text-12 leading-[1.667] text-[var(--text-secondary)]"
     >
       <AlertTriangle size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden="true" />
-      <span>{t(expired ? 'settings.ghosts.page.oauthAuthorizationExpired' : 'settings.ghosts.detail.oauthScopeStale')}</span>
+      <span>{children}</span>
     </div>
   );
 }

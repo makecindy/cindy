@@ -33,6 +33,7 @@ import { acquirePageTextAccess } from '@/lib/pageTextAccess';
 import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { clearBotGroupDetails, preloadBotGroupDetail } from '../botGroupDetailCache';
 import { BotGroupChatView } from '../BotGroupChatView';
+import zhCN from '../../../i18n/locales/zh-CN/common.json';
 import { ChatThreadPanel } from '../ChatThreadPanel';
 import { RightSidebarHostProvider, type RightSidebarHostBridge } from '@/features/right-sidebar/lib/rightSidebarHostContext';
 import { GroupMaskContext, type GroupMaskPresentation } from '../groupMaskPresentation';
@@ -893,6 +894,77 @@ describe('BotGroupChatView', () => {
     expect(mask.markMentionsRead).not.toHaveBeenCalled();
   });
 
+  it.each(['a loaded mention', 'jump to bottom'] as const)('keeps automatic mention reads working after an older mention locate is abandoned by %s', async action => {
+    const first = msg({ id: 'older-unread', sequence: 1, isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@Me older' });
+    const second = msg({ id: 'newer-unread', sequence: 68, isSelf: false, authorName: 'Nana', authorBotId: 'nana', content: '@Me newer' });
+    const base = detail({ serverBacked: true, hasMoreBefore: true, pageOldestSequence: 68, readSequence: '70',
+      messages: [second, msg({ id: 'latest', sequence: 70 })] });
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    let paging = 0;
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => {
+      if (!options?.beforeSequence) return { ok: true, group: base };
+      if (paging++ === 0) await gate;
+      return { ok: true, group: { ...base, pageOldestSequence: 1, hasMoreBefore: false, messages: [first] } };
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.botGroupMessageId === second.id ? new DOMRect(0, 30, 200, 40) : new DOMRect();
+    });
+    const viewportHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500);
+    const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const observers = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private element?: Element;
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+      disconnect() { if (this.element && observers.get(this.element) === this.callback) observers.delete(this.element); }
+    });
+    onTestFinished(() => { bounds.mockRestore(); viewportHeight.mockRestore(); focused.mockRestore(); visible.mockRestore(); vi.useRealTimers(); });
+    const markMentionsRead = vi.fn();
+    const mask = { groupId: 'g1', status: 'off', self: { id: 'self', name: 'Me' }, companions: [], attributions: {},
+      settings: { companionId: null, enabled: false, trigger: 'manual', start: '09:00', end: '18:00', timeZone: 'UTC', resumeMinutes: 30, collectTodos: false, digest: 'manual' },
+      unreadMentions: [first, second].map(message => ({ messageId: message.id, sequence: String(message.sequence), authorName: 'Nana', text: message.content })),
+      markMentionsRead, saving: false } as unknown as GroupMaskPresentation;
+    const view = render(<Tooltip.Provider><FeatureSidebarSlotProvider isCollapsed={false}><GroupMaskContext.Provider value={mask}>
+      <HeaderSlot /><BotGroupChatView />
+    </GroupMaskContext.Provider></FeatureSidebarSlotProvider></Tooltip.Provider>);
+    await screen.findByText('@Me newer');
+    const findObserver = (messageId: string) => {
+      const row = view.container.querySelector<HTMLElement>(`[data-bot-group-message-id="${messageId}"]`)!;
+      return [...observers].find(([element]) => row.contains(element) || element.contains(row));
+    };
+    const selectMention = (messageId: string) => {
+      fireEvent.click(screen.getByTestId('bot-group-mentions-button'));
+      fireEvent.click(document.querySelector(`[data-mention-message="${messageId}"]`)!);
+    };
+    selectMention(first.id);
+    await waitFor(() => expect(paging).toBe(1));
+    if (action === 'a loaded mention') {
+      selectMention(second.id);
+    } else {
+      const timeline = screen.getByTestId('bot-group-timeline');
+      Object.defineProperties(timeline, {
+        scrollHeight: { configurable: true, value: 2000 },
+        clientHeight: { configurable: true, value: 500 },
+      });
+      timeline.scrollTo = vi.fn();
+      timeline.scrollTop = 100;
+      fireEvent.scroll(timeline);
+      fireEvent.click(screen.getByRole('button', { name: 'chat.jumpToBottom' }));
+    }
+    await act(async () => { finish(); await gate; });
+    await waitFor(() => expect(findObserver(second.id)).toBeDefined());
+    const [element, callback] = findObserver(second.id)!;
+    vi.useFakeTimers();
+    act(() => callback([{
+      target: element, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 },
+      boundingClientRect: { height: 40 }, rootBounds: { height: 200 },
+    } as IntersectionObserverEntry], {} as IntersectionObserver));
+    act(() => vi.advanceTimersByTime(800));
+    expect(markMentionsRead).toHaveBeenCalledExactlyOnceWith([second.id]);
+  });
+
   it.each(['main', 'thread'] as const)('marks a visible %s personal mention read automatically without requiring timeline clicks even when composer is focused', async pane => {
     const threadId = pane === 'thread' ? 'auto-read-thread' : undefined;
     const groupId = 'g1';
@@ -1367,6 +1439,31 @@ describe('BotGroupChatView', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: /inviteFriendsItem/ }));
     await screen.findByRole('button', { name: 'bots.groupChat.server.copyLink' });
     expect(mocks.createInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it('locks buddy invites and shows the join policy summary from the header invite menu', async () => {
+    const base = detail();
+    const group = detail({
+      serverBacked: true,
+      canInvite: true,
+      canInviteBots: false,
+      supportsJoinControl: true,
+      joinScope: 'org_only',
+      joinVerification: 'approval_required',
+      members: [
+        { ...base.members[0]!, actorId: 'self', actorKind: 'human', role: 'member', isSelf: true, isOwned: false, external: true },
+        base.members[1]!,
+      ],
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    fireEvent.keyDown(await screen.findByTestId('chat-group-invite'), { key: 'Enter' });
+    const botsItem = await screen.findByRole('menuitem', { name: /inviteBotsItem/ });
+    expect(botsItem.getAttribute('aria-disabled')).toBe('true');
+    expect(within(botsItem).getByText('bots.groupChat.server.settings.inviteBotsLockedExternal')).toBeTruthy();
+    fireEvent.click(screen.getByRole('menuitem', { name: /inviteFriendsItem/ }));
+    await screen.findByRole('dialog');
+    expect(screen.getByText('bots.groupChat.server.policyOrgOnlySummary · bots.groupChat.server.policyApprovalSummary')).toBeTruthy();
   });
 
   it('clears the selected route when an authoritative personal hide unmounts settings', async () => {
@@ -2674,7 +2771,7 @@ describe('BotGroupChatView', () => {
       select(from, to);
       const formats = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+        clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
       });
       return formats.get('text/plain');
     }
@@ -2728,14 +2825,14 @@ describe('BotGroupChatView', () => {
       });
       const partial = new Map<string, string>();
       fireEvent.copy(input, {
-        clipboardData: { clearData: () => partial.clear(), setData: (type: string, text: string) => partial.set(type, text) },
+        clipboardData: { clearData: () => partial.clear(), getData: (type: string) => partial.get(type) ?? '', setData: (type: string, text: string) => partial.set(type, text) },
       });
       expect(partial.get('text/plain')).toBe('irst\n\nsec');
     }
     act(() => { editor.commands.selectAll(); });
     const formats = new Map<string, string>();
     fireEvent.copy(input, {
-      clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+      clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) },
     });
     expect(formats.get('text/plain')).toBe(draft);
     paste(formats.get('text/plain')!);
@@ -3043,6 +3140,28 @@ describe('BotGroupChatView', () => {
     expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
   });
 
+  it('keeps the committed 80-code-point title through composition, draft restore and send', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    const view = renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    const input = screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement;
+    expect(input.hasAttribute('maxlength')).toBe(false);
+    const prefix = '🚀'.repeat(40) + 'a'.repeat(39);
+    fireEvent.change(input, { target: { value: prefix } });
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: prefix + 'zhong' } });
+    expect(input.value).toBe(prefix + 'zhong');
+    fireEvent.compositionEnd(input, { target: { value: prefix + '中文' } });
+    expect(input.value).toBe(prefix + '中');
+    view.unmount();
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe(prefix + '中');
+    fireEvent.change(screen.getAllByRole('textbox').at(-1)!, { target: { value: 'body' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ title: prefix + '中', text: 'body' })));
+  });
+
   it('keeps surrounding text and restores the complete folded draft', async () => {
     const view = renderView();
     const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
@@ -3082,6 +3201,68 @@ describe('BotGroupChatView', () => {
       mocks.voiceBusy = false;
       mocks.stopVoice.mockClear();
     }
+  });
+
+  it.each([
+    ['@所有人 帮忙', []],
+    ['@所有人 @张三 帮忙', ['zhang']],
+  ] as const)('explains a people-only broadcast for %s after enabling both broadcasts without reopening the group', async (value, botIds) => {
+    const labels = new Map(Object.entries(zhCN.bots.groupChat.mention).map(([key, label]) => [`bots.groupChat.mention.${key}`, label]));
+    const original = mocks.t;
+    const translate = vi.spyOn(mocks, 't').mockImplementation((key, options) => labels.get(key) ?? original(key, options));
+    onTestFinished(() => { translate.mockRestore(); });
+    const buddy = { ...detail().members[0]!, actorKind: 'bot' as const };
+    const group = detail({
+      serverBacked: true, assistantEnabled: true, supportsMentionAudiences: true, supportsMemberMentionAll: true,
+      allowMemberMentionAll: false, allowMentionAllBots: false, messages: [],
+      members: [
+        { ...buddy, botId: 'self', name: '群主', actorKind: 'human', isSelf: true, role: 'owner' },
+        ...(botIds.length ? [{ ...buddy, botId: 'zhang', name: '张三', actorKind: 'human' as const, isOwned: false }] : []),
+        { ...buddy, botId: 'assistant', name: 'Cindy', assistant: true },
+        ...Array.from({ length: 6 }, (_, index) => ({ ...buddy, botId: `bot-${index}`, name: `伙伴${index}` })),
+      ],
+    });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group });
+    renderView();
+    const input = await screen.findByRole('textbox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
+    await screen.findByRole('option', { name: /所有人/ });
+    expect(screen.queryByRole('option', { name: /所有伙伴/ })).toBeNull();
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, allowMemberMentionAll: true, allowMentionAllBots: true } });
+    act(() => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'updated' })));
+    await screen.findByRole('option', { name: /所有伙伴/ });
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledOnce());
+    expect(lastSend().mentions).toEqual({ all: true, botIds });
+    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('@所有人 只提醒真人。要唤醒所有伙伴，请用 @所有伙伴。', expect.anything());
+  });
+
+  it.each([
+    ['@bots 帮忙', { all: false, allBots: true, botIds: [] }, 0],
+    ['@咪咪 帮忙', { all: false, botIds: ['mimi'] }, 0],
+    ['@所有人 @咪咪 帮忙', { all: true, botIds: ['mimi'] }, 0],
+    ['@所有人 @bots 帮忙', { all: true, allBots: true, botIds: [] }, 0],
+    ['@所有人 帮忙', { all: true, botIds: [] }, 1],
+    ['@张三 帮忙', { all: false, botIds: ['zhang'] }, 0],
+    ['@所有人 @张三 帮忙', { all: true, botIds: ['zhang'] }, 1],
+    ['@所有人 @张三 @咪咪 帮忙', { all: true, botIds: ['zhang', 'mimi'] }, 0],
+  ] as const)('only explains people-only broadcasts in thread replies for %s', async (value, mentions, notices) => {
+    const group = detail({
+      serverBacked: true, supportsMentionAudiences: true, allowMentionAllBots: true,
+      members: [
+        ...detail().members,
+        { ...detail().members[0]!, botId: 'zhang', name: '张三', actorKind: 'human', isOwned: false },
+      ],
+    });
+    render(<Tooltip.Provider><ChatThreadPanel group={group} rootId="u1" onClose={vi.fn()} /></Tooltip.Provider>);
+    const input = await screen.findByRole('textbox');
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.server.sendReply' }));
+    await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+    expect(mocks.reply.mock.calls[0]![0].mentions).toEqual(mentions);
+    expect(mocks.toastInfo).toHaveBeenCalledTimes(notices);
   });
 
   it('lists local buddies before Everyone with recent speaker first and inserts the chosen buddy', async () => {
@@ -3617,6 +3798,65 @@ describe('BotGroupChatView', () => {
       expect(screen.getAllByText('@咪咪 慢一点')).toHaveLength(1);
       expect(screen.getByText('@咪咪 慢一点').closest('[data-bot-group-message-id]')).toBe(row);
       expect(screen.queryByText('bots.groupChat.outbox.sending')).toBeNull();
+    });
+
+    it('keeps the sending status screen-reader only during an ordinary slow send', async () => {
+      const send = pendingSend();
+      renderView();
+      const input = await screen.findByRole('textbox');
+      fireEvent.change(input, { target: { value: '稍等一下' } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      for (const elapsed of [700, 800]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(elapsed); });
+        const status = within(row).getByRole('status');
+        expect.soft(status.classList.contains('sr-only')).toBe(true);
+        expect.soft(status.textContent).toBe('bots.groupChat.outbox.sending');
+      }
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['standard', 'topic'] as const)('shows pending delivery and clears the busy state on receipt before history arrives (%s)', async chatMode => {
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode, topicPostPermission: 'all' }) });
+      const send = pendingSend();
+      renderView();
+      if (chatMode === 'topic') {
+        fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+        fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: '进度' } });
+      }
+      const input = (await screen.findAllByRole('textbox')).at(-1)!;
+      const text = chatMode === 'topic' ? '@咪咪 收到吗' : '收到吗';
+      fireEvent.change(input, { target: { value: text } });
+      vi.useFakeTimers();
+      onTestFinished(() => { vi.useRealTimers(); });
+      if (chatMode === 'topic') fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+      else fireEvent.keyDown(input, { key: 'Enter' });
+      const row = screen.getByTestId('bot-group-outbox');
+      expect(row.getAttribute('aria-busy')).toBe('true');
+      expect(within(row).queryByRole('status')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+      expect.soft(within(row).getByRole('status').classList.contains('sr-only')).toBe(true);
+      expect.soft(within(row).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const status = within(row).getByRole('status');
+      expect.soft(status.closest('.sr-only')).toBeNull();
+      expect.soft(within(status).queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();
+      expect(within(row).queryByRole('button')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
+
+      mocks.getBotGroup.mockImplementation(() => new Promise(() => {}));
+      await send.resolve({ ok: true, messageId: 'confirmed' });
+      expect(row.getAttribute('data-status')).toBe('sent');
+      expect(within(row).queryByRole('status')).toBeNull();
+      expect.soft(row.getAttribute('aria-busy')).toBeNull();
+      expect.soft(within(row).getByText(text).closest('.opacity-60')).toBeNull();
+      expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1);
     });
 
     it('does not show the message twice when a push re-read lands before the receipt', async () => {
@@ -4347,6 +4587,25 @@ describe('BotGroupChatView', () => {
         const quote = await screen.findByTestId('bot-group-selection-quote');
         expect(quote.textContent).toBe('小满: <div>**原样**</div>\n@咪咪');
         expect(quote.parentElement!.querySelector('[data-selection-quote-body]')!.textContent).toBe('收到');
+      });
+
+      it('copies a sent fragment the way it is shown, without the stored quote markers', async () => {
+        const writeText = vi.fn(async () => {});
+        const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        try {
+          mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({ id: 'mine', sequence: 1,
+            isSelf: true, authorName: 'Ann', content: formatBotGroupSelectionQuotes([{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }], '就这班') })] }) });
+          renderView();
+          await screen.findByTestId('bot-group-selection-quote');
+          const article = screen.getByTestId('bot-group-self-bubble').closest('article')!;
+          fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' }));
+          await waitFor(() => expect(writeText).toHaveBeenCalledWith('小满: @咪咪 周六 8:10 有票\n\n就这班'));
+        } finally {
+          if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+          else delete (navigator as { clipboard?: unknown }).clipboard;
+        }
       });
 
       it('keeps topic fragments in the topic composer', async () => {
@@ -5605,6 +5864,98 @@ it('opens at the cached NEW divider and keeps the reading position after refresh
   } finally { height.mockRestore(); rect.mockRestore(); mocks.cachedGroup = null; }
 });
 
+it('restores a partially visible message only in the same group and history, then forgets it at the bottom', async () => {
+  const messages = ['old', 'unread', 'reading', 'latest'].map((id, index) =>
+    msg({ id, sequence: index + 1, content: id, authorKind: 'bot' }));
+  const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(2000);
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'bot-group-timeline') return new DOMRect(0, 100, 500, 400);
+    const top = this.dataset.testid === 'bot-group-new-messages' ? 500 : this.dataset.botGroupMessageId === 'reading' ? 850 : 0;
+    const scroller = this.closest<HTMLElement>('[data-testid="bot-group-timeline"]');
+    return new DOMRect(0, 100 + top - (scroller?.scrollTop ?? 0), 500, 80);
+  });
+  const open = async (id = 'g1', historyRevision = 'rev-a') => {
+    mocks.groupId = id;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ id, historyRevision, messages, serverBacked: true, readSequence: '1' }) });
+    const view = renderView();
+    const scroller = await screen.findByTestId('bot-group-timeline');
+    return { scroller, leave: view.unmount };
+  };
+  try {
+    const first = await open();
+    expect(first.scroller.scrollTop).toBe(500);
+    first.scroller.scrollTop = 873;
+    fireEvent.scroll(first.scroller);
+    first.leave();
+    const other = await open('g2');
+    expect(other.scroller.scrollTop).toBe(500);
+    other.leave();
+    const owner = mocks.ownerGeneration;
+    mocks.ownerGeneration = { dataOwnerId: 'account-b', generation: owner.generation + 1 };
+    const otherAccount = await open();
+    expect(otherAccount.scroller.scrollTop).toBe(500);
+    otherAccount.leave();
+    mocks.ownerGeneration = owner;
+    messages.push(msg({ id: 'arrival', sequence: 5, content: 'Arrived while away', authorKind: 'bot' }));
+    const resumed = await open();
+    expect(resumed.scroller.scrollTop).toBe(873);
+    resumed.scroller.scrollTop = 1600;
+    fireEvent.scroll(resumed.scroller);
+    resumed.leave();
+    const cleared = await open();
+    expect(cleared.scroller.scrollTop).toBe(500);
+    cleared.scroller.scrollTop = 873;
+    fireEvent.scroll(cleared.scroller);
+    cleared.leave();
+    const changed = await open('g1', 'rev-b');
+    expect(changed.scroller.scrollTop).toBe(500);
+  } finally {
+    mocks.groupId = 'g1';
+    height.mockRestore();
+    client.mockRestore();
+    rect.mockRestore();
+  }
+});
+
+it.each(['history', 'latest'])('does not move NEW to the reply after my saved message in a partial %s page', async source => {
+  const row = (sequence: number, isSelf = false) => msg({
+    id: 'm' + sequence, sequence, isSelf, authorKind: isSelf ? 'user' : 'bot', content: 'Message ' + sequence,
+  });
+  const group = (messages: BotGroupMessageView[], more = true) => detail({
+    serverBacked: true, readSequence: '200', hasMoreBefore: more, pageOldestSequence: messages[0]?.sequence, messages,
+  });
+  const saved = [row(289, true), row(290)];
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: group([row(200), row(201), ...saved], false) });
+  const first = renderView();
+  const timeline = await screen.findByTestId('bot-group-timeline');
+  Object.defineProperties(timeline, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+  timeline.getBoundingClientRect = () => new DOMRect(0, 0, 500, 400);
+  timeline.querySelector<HTMLElement>('[data-bot-group-message-id="m289"]')!.getBoundingClientRect = () => new DOMRect(0, -20, 500, 80);
+  timeline.scrollTop = 900;
+  fireEvent.scroll(timeline);
+  first.unmount();
+  clearBotGroupDetails();
+
+  mocks.getBotGroup.mockImplementation(async (_id, options) => {
+    if (options?.beforeSequence === 289) return { ok: true, group: group([row(239, true), row(240)]) };
+    if (options?.beforeSequence === 239) return { ok: true, group: group([row(200), row(201)], false) };
+    if (options?.afterSequence === '288') return { ok: true, group: { ...group(saved), forwardCursor: '290' } };
+    return { ok: true, group: group(source === 'latest' ? saved : [row(1101)]) };
+  });
+  renderView();
+  await screen.findByText('Message 290');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  const earlier = () => fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+  earlier();
+  await screen.findByText('Message 240');
+  expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
+  earlier();
+  await screen.findByText('Message 201');
+  const divider = screen.getByTestId('bot-group-new-messages');
+  expect(divider.nextElementSibling?.getAttribute('data-bot-group-message-id')).toBe('m201');
+});
+
 it('shows the NEW unread divider on the main timeline for local groups, keeps it after read acknowledgement, and breaks author continuation', async () => {
   const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   resetBotReadStateForTests();
@@ -5689,6 +6040,61 @@ it('shows the NEW unread divider for server groups from readSequence across stal
     await screen.findByText('Live reply');
     expect(screen.queryByTestId('bot-group-new-messages')).toBeNull();
   } finally { mocks.cachedGroup = null; focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+it('does not acknowledge cached unread messages when the live detail read fails', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  const manage = vi.fn().mockResolvedValue({ ok: true });
+  window.electronAPI.maker.chatServer.manage = manage;
+  mocks.cachedGroup = detail({
+    serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true,
+    pageOldestSequence: 10, serverUnread: { count: 5, mentioned: false },
+    messages: [msg({ id: 'm10', sequence: 10, serverSequence: '10', content: 'Cached 10' }), msg({ id: 'm11', sequence: 11, serverSequence: '11', content: 'Cached 11' })],
+  });
+  let fail!: () => void;
+  mocks.getBotGroup.mockImplementation((_groupId: string, options?: { afterSequence?: string }) => options?.afterSequence !== undefined
+    ? Promise.resolve({ ok: true, group: detail({
+        serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true, pageOldestSequence: 10, forwardCursor: '2',
+        messages: [msg({ id: 'm2', sequence: 2, serverSequence: '2', content: 'Unread 2' })],
+      }) })
+    : new Promise((_resolve, reject) => { fail = () => reject(new Error('offline')); }));
+  try {
+    renderView();
+    await waitFor(() => expect(fail).toBeTypeOf('function'));
+    await act(async () => fail());
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(manage).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-bot-group-message-id="m11"]')).toBeNull();
+  } finally { mocks.cachedGroup = null; focus.mockRestore(); resetBotReadStateForTests(); }
+});
+
+it('prefetches the unread window instead of flashing cached tail messages while the live detail read is pending', async () => {
+  const cached = detail({
+    serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true,
+    pageOldestSequence: 10, serverUnread: { count: 5, mentioned: false },
+    messages: [msg({ id: 'm10', sequence: 10, serverSequence: '10', content: 'Cached 10' }), msg({ id: 'm11', sequence: 11, serverSequence: '11', content: 'Cached 11' })],
+  });
+  mocks.cachedGroup = cached;
+  let finishLive!: (value: unknown) => void;
+  let finishForward!: (value: unknown) => void;
+  mocks.getBotGroup.mockImplementation((_groupId: string, options?: { afterSequence?: string }) => options?.afterSequence !== undefined
+    ? new Promise(resolve => { finishForward = resolve; })
+    : new Promise(resolve => { finishLive = resolve; }));
+  try {
+    renderView();
+    await waitFor(() => expect(finishForward).toBeTypeOf('function'));
+    expect(mocks.getBotGroup.mock.calls.filter(([, options]) => (options as { afterSequence?: string } | undefined)?.afterSequence === '1')).toHaveLength(1);
+    expect(screen.queryByText('Cached 11')).toBeNull();
+    expect(screen.queryByText('Cached 10')).toBeNull();
+    await act(async () => finishForward({ ok: true, group: detail({
+      serverBacked: true, historyRevision: 'rev-a', readSequence: '1', hasMoreBefore: true, pageOldestSequence: 10,
+      forwardCursor: '2', messages: [msg({ id: 'm2', sequence: 2, serverSequence: '2', content: 'Unread 2' })],
+    }) }));
+    await act(async () => finishLive({ ok: true, group: cached }));
+    expect(await screen.findByText('Unread 2')).toBeTruthy();
+    expect(screen.queryByText('Cached 11')).toBeNull();
+    expect(mocks.getBotGroup.mock.calls.filter(([, options]) => (options as { afterSequence?: string } | undefined)?.afterSequence === '1')).toHaveLength(1);
+  } finally { mocks.cachedGroup = null; resetBotReadStateForTests(); }
 });
 
 it('does not mark messages already read on another device as NEW when reopening from cache', async () => {
@@ -8051,6 +8457,45 @@ it('sends a rich control without a mention when its author has left the group', 
   await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick A', mentions: { all: false, botIds: [] } })));
 });
 
+it('sends a rich control without a mention when its author is a disabled group assistant', async () => {
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'send', kind: 'button', props: { label: 'Disabled assistant rich submit', send: 'Pick B' } }) + '\n```';
+  const assistant = { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ supportsGroupAssistant: true, assistantEnabled: false, members: [...detail().members, assistant],
+    messages: [msg({ id: 'rich-disabled-assistant', authorKind: 'bot', authorBotId: 'cindy', content })] }) });
+  renderView();
+  fireEvent.click(await screen.findByRole('button', { name: 'Disabled assistant rich submit' }));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick B', mentions: { all: false, botIds: [] } })));
+});
+
+it('disables card replies in a locked thread and restores them after unlock', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Confirm schedule', send: 'Confirm my schedule' } }) + '\n```';
+  const thread = (locked: boolean) => ({
+    ok: true, root: msg({ id: 'u1', content: 'Thread root', locked }), hasMore: false,
+    replies: [msg({ id: 'lockable-thread-card', authorKind: 'bot', authorBotId: 'mimi', content })],
+  });
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true }) });
+  mocks.thread.mockResolvedValue(thread(true));
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'lockable-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = within(screen.getByRole('complementary'));
+  await panel.findByTestId('bot-group-thread-locked-notice');
+  const submit = () => panel.getByRole('button', { name: 'Confirm schedule' }) as HTMLButtonElement;
+  const lockedButton = await panel.findByRole('button', { name: 'Confirm schedule' }) as HTMLButtonElement;
+  await act(async () => { fireEvent.click(lockedButton); });
+  expect(mocks.reply).not.toHaveBeenCalled();
+  expect(lockedButton.disabled).toBe(true);
+
+  mocks.thread.mockResolvedValue(thread(false));
+  await act(async () => mocks.pushes.forEach(push => push({ groupId: 'g1', change: 'messages' })));
+  await waitFor(() => expect(submit().disabled).toBe(false));
+  fireEvent.click(submit());
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledTimes(1));
+  expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'u1', text: 'Confirm my schedule' }));
+  expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+});
+
 it('sends a rich control only to its thread and keeps the thread draft and main-share choice', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Rich thread submit', send: 'Reply from the card' } }) + '\n```';
@@ -8085,6 +8530,22 @@ it('sends a rich thread control without a mention when its author has left the g
   const panel = screen.getByRole('complementary');
   fireEvent.click(await within(panel).findByRole('button', { name: 'Departed thread submit' }));
   await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick A',
+    mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
+});
+
+it('sends a rich thread control without a mention when its author is a disabled group assistant', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Disabled assistant thread submit', send: 'Pick C' } }) + '\n```';
+  const assistant = { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, supportsGroupAssistant: true, assistantEnabled: false, members: [...detail().members, assistant] }) });
+  mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
+    replies: [msg({ id: 'rich-thread-disabled-assistant', authorKind: 'bot', authorBotId: 'cindy', content })] });
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = screen.getByRole('complementary');
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Disabled assistant thread submit' }));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick C',
     mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
 });
 
@@ -12173,8 +12634,12 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   const input = { groupId: 'g1', clientId: 'waiting', text: 'waiting', mentions: { all: false, botIds: [] } };
   await enqueueBotGroupSend({ input, signature: 'waiting', draft: 'waiting', tracked: [], files: [],
     attachmentScope: botGroupAttachmentScope('g1') });
+  vi.useFakeTimers();
+  onTestFinished(() => { vi.useRealTimers(); });
   renderView();
-  const hint = await screen.findByText('bots.groupChat.outbox.waitingForFailed', {}, { timeout: 2000 });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  const hint = screen.getByText('bots.groupChat.outbox.waitingForFailed');
   const [failed, waiting] = screen.getAllByTestId('bot-group-outbox');
   expect(waiting!.contains(hint)).toBe(true);
   expect(within(waiting!).getByRole('status').contains(hint)).toBe(true);
@@ -12191,12 +12656,45 @@ it.each(['standard', 'topic'] as const)('explains a group message held behind a 
   expect(faded(waitingBody)).not.toBeNull();
   expect(faded(faded(waitingBody)!.parentElement)).toBeNull();
   expect(faded(within(failed!).getByTestId(waitingBody.dataset.testid!))).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(within(waiting!).getByText('bots.groupChat.outbox.waitingForFailed')).toBeTruthy();
   await act(async () => discardFailedBotGroupSend(getBotGroupOutbox('g1')[0]!, mocks.ownerGeneration));
-  await waitFor(() => expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull());
+  expect(screen.queryByText('bots.groupChat.outbox.waitingForFailed')).toBeNull();
   expect(screen.getByTestId('bot-group-outbox').getAttribute('aria-busy')).toBe('true');
   expect(screen.getByText('bots.groupChat.outbox.sending')).toBeTruthy();
   expect(faded(body())).not.toBeNull();
   expect(faded(faded(body())!.parentElement)).toBeNull();
   expect(faded(screen.getByText('bots.groupChat.outbox.sending'))).toBe(faded(body()));
   expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+  const status = () => within(screen.getByTestId('bot-group-outbox')).getByRole('status');
+  expect(status().classList.contains('sr-only')).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+  expect(status().classList.contains('sr-only')).toBe(true);
+  expect(screen.queryByText('bots.groupChat.outbox.awaitingConfirmation')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(status().classList.contains('sr-only')).toBe(false);
+  expect(within(status()).getByText('bots.groupChat.outbox.awaitingConfirmation')).toBeTruthy();
+});
+
+it('keeps the pasted ordered list start when the document has content outside the selected list', async () => {
+  const draft = '7. first item\n8. second item\n尾注';
+  saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+  renderView();
+  const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+  const items = Array.from(input.querySelectorAll('ol > li > p'), p => p.firstChild!);
+  expect(items).toHaveLength(2);
+  const { editor } = input;
+  const firstFrom = editor.view.posAtDOM(items[0]!, 0);
+  const secondFrom = editor.view.posAtDOM(items[1]!, 0);
+  const secondTo = secondFrom + 'second item'.length;
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: secondFrom, to: secondTo }); });
+  const formats = new Map<string, string>();
+  fireEvent.copy(input, { clipboardData: { clearData: () => formats.clear(), getData: (type: string) => formats.get(type) ?? '', setData: (type: string, text: string) => formats.set(type, text) } });
+  expect(formats.get('text/plain')).toBe('8. second item');
+  act(() => { input.focus(); editor.commands.setTextSelection({ from: firstFrom, to: secondTo }); });
+  fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? formats.get('text/plain')! : '' } });
+  expect(input.querySelector('ol')?.getAttribute('start')).toBe('8');
+  expect(input.querySelector('ol > li')?.textContent).toBe('second item');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe('8. second item\n尾注'));
 });

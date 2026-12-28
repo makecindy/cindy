@@ -478,7 +478,7 @@ export function PluginEngineUsageChip({
   const sessionTokens = useSessionTokens(visibleTaskSessionId, sessionInitialTokens);
   const usageDetails = useUsageCostDetails(taskSessionId, popoverOpen);
   const costDetails = usageDetails?.rows;
-  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, latestTurnUsage } = useSessionQuotaInsights({
+  const { routingInfo, switchNotice, consumptionSummary, sessionTokenTotal, sessionCacheHitRateText, latestTurnUsage } = useSessionQuotaInsights({
     sessionId: taskSessionId,
     enabled: popoverOpen,
     routingContext,
@@ -505,6 +505,7 @@ export function PluginEngineUsageChip({
       (amounts?.length ? amounts : [fallback]).map((money) => formatTurnCostMoney(money)).join(' + ');
     return {
       costText: totalMoney?.amount ? formatTurnCostMoney(totalMoney) : null,
+      cacheHitRateText: sessionCacheHitRateText,
       tokensText: positiveTokens !== null ? formatCompactTokens(positiveTokens) : null,
       costIsEstimate:
         totalMoney?.kind === 'value-estimate' ||
@@ -515,7 +516,7 @@ export function PluginEngineUsageChip({
         ? { estimatedValueText: formatAmounts(estimatedAmounts, estimatedValueMoney) }
         : {}),
     };
-  }, [taskSessionId, sessionUsage, sessionTokenTotal]);
+  }, [taskSessionId, sessionUsage, sessionTokenTotal, sessionCacheHitRateText]);
 
   const chipRef = useRef<HTMLDivElement | null>(null);
   const segmentElsRef = useRef<Record<string, HTMLSpanElement | null>>({});

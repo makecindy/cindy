@@ -7,10 +7,14 @@ import type { InterruptedTurnAutoResumeGuard } from './interruptedTurnAutoResume
 import type { SilentStopAutoResumeGuard } from './silentStopAutoResume.js';
 
 type CreateDbMessage = typeof createDbMessageType;
-type UserMessageDurableWrite = (
+export type UserMessageDurableWriteOptions = NonNullable<Parameters<CreateDbMessage>[2]> & {
+  ownReconnectRecoverySignal?: AbortSignal;
+  skipTurnLifecycle?: true;
+};
+export type UserMessageDurableWrite = (
   sessionId: Parameters<CreateDbMessage>[0],
   message: Parameters<CreateDbMessage>[1],
-  opts?: NonNullable<Parameters<CreateDbMessage>[2]> & { ownReconnectRecoverySignal?: AbortSignal },
+  opts?: UserMessageDurableWriteOptions,
 ) => ReturnType<CreateDbMessage>;
 type DurableWriteOwnerScope = NonNullable<Parameters<CreateDbMessage>[2]>['broadcastOwnerScope'];
 
@@ -45,32 +49,34 @@ export function createUserMessageDurableWrite({
   autoResumeBookkeeping, silentStopAutoResumeGuard, interruptedTurnAutoResumeGuard, usageLimitAutoResume, startFallbackTurn,
   getProviderGroupService, enqueueDurableWrite, getLastAssistantTranscriptUuid, getSessionDbAgentKind, createDbMessage,
 }: UserMessageDurableWritePorts): UserMessageDurableWrite {
-  return async (sessionId, message, { ownReconnectRecoverySignal, ...opts } = {}) => {
-    if (isAutoResumeUserMessage(message.agentMeta)) {
-      const attemptToken = autoResumeAttemptTokenFromAgentMeta(message.agentMeta);
-      if (attemptToken !== null) {
-        autoResumeBookkeeping.registerPendingOutcome(sessionId, attemptToken, message.clientId);
-      }
-    } else {
-      const origin =
-        message.agentMeta && typeof message.agentMeta === 'object'
-          ? (message.agentMeta as { origin?: unknown }).origin
-          : undefined;
-      const originKind =
-        origin && typeof origin === 'object' ? (origin as { kind?: unknown }).kind : undefined;
-      const isAutomaticPrompt = isAutomaticInputOriginKind(originKind);
-      startFallbackTurn(sessionId);
-      silentStopAutoResumeGuard.noteUserSend(sessionId);
-      if (isAutomaticPrompt) {
-        interruptedTurnAutoResumeGuard.noteAutomaticTurn(sessionId);
+  return async (sessionId, message, { ownReconnectRecoverySignal, skipTurnLifecycle, ...opts } = {}) => {
+    if (!skipTurnLifecycle) {
+      if (isAutoResumeUserMessage(message.agentMeta)) {
+        const attemptToken = autoResumeAttemptTokenFromAgentMeta(message.agentMeta);
+        if (attemptToken !== null) {
+          autoResumeBookkeeping.registerPendingOutcome(sessionId, attemptToken, message.clientId);
+        }
       } else {
-        interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
-        usageLimitAutoResume.noteUserAction(sessionId);
-        getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal, { preserveModelUnavailable: true });
+        const origin =
+          message.agentMeta && typeof message.agentMeta === 'object'
+            ? (message.agentMeta as { origin?: unknown }).origin
+            : undefined;
+        const originKind =
+          origin && typeof origin === 'object' ? (origin as { kind?: unknown }).kind : undefined;
+        const isAutomaticPrompt = isAutomaticInputOriginKind(originKind);
+        startFallbackTurn(sessionId);
+        silentStopAutoResumeGuard.noteUserSend(sessionId);
+        if (isAutomaticPrompt) {
+          interruptedTurnAutoResumeGuard.noteAutomaticTurn(sessionId);
+        } else {
+          interruptedTurnAutoResumeGuard.noteUserSend(sessionId);
+          usageLimitAutoResume.noteUserAction(sessionId);
+          getProviderGroupService()?.noteUserAction(sessionId, ownReconnectRecoverySignal, { preserveModelUnavailable: true });
+        }
       }
     }
     const releasePendingOutcomeOnFailure = () => {
-      if (!isAutoResumeUserMessage(message.agentMeta)) return;
+      if (skipTurnLifecycle || !isAutoResumeUserMessage(message.agentMeta)) return;
       const attemptToken = autoResumeAttemptTokenFromAgentMeta(message.agentMeta);
       if (attemptToken !== null) {
         autoResumeBookkeeping.releasePendingOutcome(sessionId, attemptToken, message.clientId);
@@ -81,7 +87,7 @@ export function createUserMessageDurableWrite({
         const hasTranscriptParent =
           typeof message.agentMeta?.transcriptParentUuid === 'string' &&
           message.agentMeta.transcriptParentUuid.length > 0;
-        const transcriptParentUuid = hasTranscriptParent
+        const transcriptParentUuid = hasTranscriptParent || skipTurnLifecycle
           ? undefined
           : getLastAssistantTranscriptUuid(sessionId)
             ?? await Promise.resolve().then(() => findLatestAssistantTranscriptUuid(sessionId)).catch(() => undefined);

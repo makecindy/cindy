@@ -13,7 +13,8 @@ import type { parseMcpAppCindyLink, openMcpAppCindyLink } from './cindyLinks.js'
 const id = z.string().min(1).max(256);
 type ParseCindyLink = typeof parseMcpAppCindyLink;
 export const mcpAppOperationSchema = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('open'), clientId: id, openId: id.optional(), sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(), context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional(), files: z.literal(1).optional() }),
+  z.object({ op: z.literal('open'), clientId: id, openId: id.optional(), sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(), context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional(), files: z.literal(1).optional(),
+    htmlCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional() }),
   z.object({ op: z.literal('open-session'), openId: id.optional(),
     sdkCacheHashes: z.array(z.string().regex(/^[a-f0-9]{64}$/)).max(8).optional(),
     context: McpUiHostContextSchema.default({}), viewPackage: z.literal(1).optional() }).strict(),
@@ -25,7 +26,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
     messageActionId: id.optional(),
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
-  }), openId: id.optional(), context: McpUiHostContextSchema.default({}) }),
+  }), openId: id.optional(), deviceId: z.string().min(1).max(2048).optional(), context: McpUiHostContextSchema.default({}) }),
   z.object({ op: z.literal('cancel-open'), openId: id }),
   z.object({ op: z.literal('message'), viewId: id, message: z.unknown() }),
   z.object({ op: z.literal('poll'), viewId: id, after: z.number().int().nonnegative().default(0) }),
@@ -46,8 +47,8 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('open-link'), viewId: id, url: z.string().max(8192) }),
 ]);
 interface LocalViewDeps {
-  supply(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
-  resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string): Promise<McpAppResourceBinding>;
+  supply?(document: McpAppDocument, caller: string, hostContext: Record<string, unknown>): void;
+  resource?(source: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open-resource' }>['source'], openId?: string, deviceId?: string): Promise<McpAppResourceBinding>;
 }
 export async function handleMcpAppFrameOperation(
   host: McpAppsHost, caller: string, sessionId: string | null, viewId: string, raw: unknown,
@@ -94,6 +95,7 @@ export async function handleMcpAppOperation(
   const parsed = mcpAppOperationSchema.safeParse(raw);
   if (!parsed.success) throw new Error('MCP_APP_INVALID_REQUEST');
   const input = parsed.data;
+  const framed = !!local?.supply;
   switch (input.op) {
     case 'open-session':
     case 'open': {
@@ -104,14 +106,20 @@ export async function handleMcpAppOperation(
           const hash = createHash('sha256').update(mcpAppSdkCacheText(sdk)).digest('hex');
           return input.sdkCacheHashes!.includes(hash) ? hash : undefined;
         } : undefined;
+      const htmlCacheHashes = !local && input.op === 'open' ? input.htmlCacheHashes : undefined;
+      const htmlRefArgs: [] | [(html: string) => string | undefined] = htmlCacheHashes?.length
+        ? [html => {
+          const hash = createHash('sha256').update(html).digest('hex');
+          return htmlCacheHashes.includes(hash) ? hash : undefined;
+        }] : [];
       const acceptsViewPackage = sameAccountRemote && input.viewPackage === 1;
       const acceptsFiles = !local && sameAccountRemote && input.op === 'open' && input.files === 1;
       const document = input.op === 'open-session'
         ? await host.openResource(caller, sessionId, await sessionPage!(sessionId), context, input.openId, resolveSdkRef, acceptsViewPackage)
-        : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles);
+        : await host.open(caller, sessionId, input.clientId, context, input.openId, resolveSdkRef, acceptsViewPackage, acceptsFiles, ...htmlRefArgs);
       if (parseCindyLink && (local || cindyLinks === true))
         host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
-      if (!local) return document;
+      if (!local?.supply) return document;
       local.supply(document, caller, context);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder,
         ...(document.readyWhen ? { readyWhen: document.readyWhen } : {}) } satisfies McpAppSandboxView;
@@ -122,16 +130,17 @@ export async function handleMcpAppOperation(
       return host.viewPackageOperation(caller, sessionId, input.viewId, input.ticket,
         input.op === 'package-read' ? input.offset : undefined);
     case 'file-read':
-      assertMcpAppOwnerCapability(!local && sameAccountRemote && sessionId !== null);
+      assertMcpAppOwnerCapability(local ? !framed : sameAccountRemote && sessionId !== null);
       return host.readRemoteFile(caller, sessionId, input.viewId, input.token, input.offset);
     case 'open-resource': {
       if (!local?.resource) throw new Error('MCP_APP_OWNER_ONLY');
       if (input.source.composerAction && !input.openId) throw new Error('MCP_APP_INVALID_REQUEST');
       const binding = input.source.composerAction
-        ? await local.resource(input.source, input.openId)
-        : await local.resource(input.source);
+        ? await local.resource(input.source, input.openId, input.deviceId)
+        : await local.resource(input.source, undefined, input.deviceId);
       const document = await host.openResource(caller, sessionId, binding, input.context, input.openId);
       if (parseCindyLink) host.allowCindyLinks(caller, sessionId, document.viewId, url => parseCindyLink(url)?.url);
+      if (!local.supply) return document;
       local.supply(document, caller, input.context as Record<string, unknown>);
       return { viewId: document.viewId, transport: 'sandbox', prefersBorder: document.prefersBorder } satisfies McpAppSandboxView;
     }
@@ -139,11 +148,11 @@ export async function handleMcpAppOperation(
       await host.cancelOpen(caller, sessionId, input.openId);
       return {};
     case 'message':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       await host.dispatch(caller, sessionId, input.viewId, input.message);
       return {};
     case 'poll':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       return await host.poll(caller, sessionId, input.viewId, input.after);
     case 'context':
       host.context(caller, sessionId, input.viewId, input.context);
@@ -167,10 +176,10 @@ export async function handleMcpAppOperation(
       host.displayMode(caller, sessionId, input.viewId, input.mode);
       return {};
     case 'authorize-link':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       return await host.authorizeLink(caller, sessionId, input.viewId, input.linkId);
     case 'link-result':
-      if (local) throw new Error('MCP_APP_FRAME_REQUIRED');
+      if (framed) throw new Error('MCP_APP_FRAME_REQUIRED');
       host.linkResult(caller, sessionId, input.viewId, input.linkId, input.success);
       return {};
     case 'mount-remote':

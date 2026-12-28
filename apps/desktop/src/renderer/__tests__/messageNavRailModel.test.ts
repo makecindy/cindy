@@ -53,6 +53,36 @@ function ask(clientId: string, extra: Partial<ChatMessage> = {}): ChatMessage {
     askUserAnswers: { color: 'Blue' }, ...extra });
 }
 
+describe('goal verdict excerpts', () => {
+  it('does not show the hidden goal verdict block in the navigation excerpt', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Finish the task' }),
+      msg({
+        clientId: 'reply',
+        role: 'assistant',
+        content: 'Done.\n{"goal_status":"complete","reason":"ok"}',
+      }),
+    ]);
+    expect(entries).toMatchObject([{ id: 'prompt', answerExcerpt: 'Done.' }]);
+  });
+
+  it('keeps an ordinary JSON reply in the navigation excerpt', () => {
+    const entries = deriveNavRailEntries([
+      msg({ clientId: 'prompt', role: 'user', content: 'Finish the task' }),
+      msg({
+        clientId: 'reply',
+        role: 'assistant',
+        content: 'Payload:\n{"name":"demo","count":2}',
+      }),
+    ]);
+    expect(entries).toMatchObject([{
+      id: 'prompt',
+      answerExcerpt: 'Payload: {"name":"demo","count":2}',
+    }]);
+  });
+
+});
+
 describe('answered question navigation', () => {
   it('keeps a standalone IM guest card out of personal navigation without hiding legacy answers', () => {
     const entries = deriveNavRailEntries([
@@ -201,6 +231,14 @@ describe('deriveNavRailEntries', () => {
       msg({ role: 'user', clientId: 'long', content: '长'.repeat(200) }),
     ]);
     expect(entries.map(e => e.preview)).toEqual(['第一问 第二问 补充', '第一问', '长'.repeat(160)]);
+  });
+
+  it('本人长提问的预览在 emoji 边界截断，不留下半个字符', () => {
+    const prefix = '字'.repeat(159);
+    const [entry] = deriveNavRailEntries([
+      msg({ role: 'user', clientId: 'emoji', content: `${prefix}😀 后面的字` }),
+    ]);
+    expect(entry.preview).toBe(prefix);
   });
 
   it('空输入返回空数组', () => {
@@ -629,6 +667,20 @@ describe('normalizeExcerpt', () => {
 
   it('截断到摘要上限', () => {
     expect(normalizeExcerpt('长'.repeat(500))).toHaveLength(NAV_RAIL_EXCERPT_MAX_CHARS);
+  });
+
+  it('截断长回答摘要时不切断 emoji', () => {
+    const prefix = '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1);
+    expect(normalizeExcerpt(`${prefix}😀 后面`)).toBe(prefix);
+    expect(normalizeExcerpt(`${prefix}😀${'x'.repeat(2000)}`)).toBe(prefix);
+  });
+
+  it('长回答超过快路径阈值且 emoji 跨在阈值边界时不留半个字符', () => {
+    const prefix = '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1);
+    expect(normalizeExcerpt(' '.repeat(824) + prefix + '😀' + 'x'.repeat(50))).toBe(prefix);
+    expect(normalizeExcerpt('a'.repeat(198) + ' '.repeat(825) + '😀' + 'x'.repeat(50)))
+      .toBe(`${'a'.repeat(198)} `);
+    expect(normalizeExcerpt('*'.repeat(824) + prefix + '😀' + 'x'.repeat(50))).toBe(prefix);
   });
 });
 

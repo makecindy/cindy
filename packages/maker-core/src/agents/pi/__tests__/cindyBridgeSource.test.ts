@@ -710,7 +710,8 @@ function compiledBridgeModule(): string {
   return compiledBridgeModuleCode;
 }
 
-async function loadRejectedRequestHooks(): Promise<{
+async function loadRejectedRequestHooks(env: Record<string, string> = {}): Promise<{
+  tools: Map<string, { description: string; parameters: unknown }>;
   hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
   fire: (name: string, event: any, ctx: any) => Promise<any>;
   commands: Map<string, (args: string, ctx: any) => unknown>;
@@ -735,11 +736,12 @@ async function loadRejectedRequestHooks(): Promise<{
       return nodeRequire(id);
     },
     process: {
-      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
+      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home', ...env },
       cwd: () => '/work', platform: process.platform, version: process.version,
     },
     performance,
   });
+  const tools = new Map<string, { description: string; parameters: unknown }>();
   const pi = {
     on: (name: string, handler: (event: any, ctx: any) => unknown) => {
       const list = hooks.get(name) ?? [];
@@ -749,7 +751,7 @@ async function loadRejectedRequestHooks(): Promise<{
     registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
       commands.set(name, definition.handler);
     },
-    registerTool: () => undefined,
+    registerTool: (tool: { name: string; description: string; parameters: unknown }) => tools.set(tool.name, tool),
     appendEntry: () => undefined,
     getSettings: () => undefined,
   };
@@ -759,8 +761,24 @@ async function loadRejectedRequestHooks(): Promise<{
     for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
     return result;
   };
-  return { hooks, fire, commands };
+  return { hooks, fire, commands, tools };
 }
+
+it('explains desktop actions in the snapshot worktree tool and blocked calls without adding a purpose', async () => {
+  const { fire, tools } = await loadRejectedRequestHooks({
+    CINDY_PI_REVIEW_ONLY: '1', CINDY_PI_IM_PROJECT_QUERY: '1',
+    CINDY_PI_TURN_TOOL_POLICY: 'instance', CINDY_PI_IM_QUERY_TOOLS: 'snapshot',
+  });
+  const tool = tools.get('cindy_request_worktree');
+  expect(tool?.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+  expect.soft(tool?.description).toContain('explicitly requested desktop actions');
+  expect.soft(tool?.description).not.toContain('external_read');
+  for (const toolName of ['bash', 'ghost_call', 'desktop_click']) {
+    expect.soft(await fire('tool_call', { toolName, input: {} }, {})).toMatchObject({
+      block: true, reason: expect.stringMatching(/cindy_request_worktree.*desktop actions/),
+    });
+  }
+});
 
 it('inspects input item limits in the registered Pi retry command', async () => {
   const { commands } = await loadRejectedRequestHooks();
@@ -774,6 +792,8 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     [limit, true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['API Error: 400 Invalid input: maximum of 256 items allowed in input.', true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
     ['429: ' + limit, false],
     [limit + 'images.', false],
@@ -877,6 +897,16 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   });
   return tool;
 }
+
+it('keeps reserved question titles out of internal dispatch', async () => {
+  const question = 'cindy:tool-lifecycle';
+  const input = vi.fn().mockResolvedValueOnce('allow').mockResolvedValueOnce('回答');
+  const result = await loadQuestionTool().execute('id', { questions: [{ question }] }, undefined, undefined, { ui: { input } });
+  const title = input.mock.calls[1]![0] as string;
+  expect(title.startsWith('cindy:')).toBe(false);
+  expect(title.trim()).toBe(question);
+  expect(result.details.answers).toEqual({ [question]: '回答' });
+});
 
 function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
@@ -1636,6 +1666,17 @@ describe('cindy-bridge extension source', () => {
             command: `cd ${nestedDir} <ordinary-link.txt && cat <${nestedOrdinaryReadName}`,
           }),
         )).toEqual([]);
+        for (const command of [
+          `echo $'\\''; cat <${secretLink} #'`,
+          `echo $'\\'; cat <${secretLink} #'`,
+          `echo $$'\\''; cat <${secretLink} #'`,
+          `echo $$'\\'; cat <${secretLink} #'`,
+        ]) {
+          expect(context.bashInputReadEvidence?.({ command }), command)
+            .toEqual({ targets: [secretLink], unresolved: false });
+        }
+        expect(context.bashInputReadEvidence?.({ command: "echo $'it\\'s'; cat notes.txt" }))
+          .toEqual({ targets: [], unresolved: false });
         const readWriteSecretCommand = `cat 3<>${secretLink}`;
         expect(context.parseShellInputRedirections?.(readWriteSecretCommand)).toEqual({
           command: readWriteSecretCommand,
@@ -2558,6 +2599,147 @@ describe('cindy-bridge extension source', () => {
     expect(JSON.stringify(resolvedByAssistant.messages)).not.toContain('The previous');
   });
 
+  it('fits the whole continuation without changing saved calls, results or later small requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 65536 };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const calls = Array.from({ length: 4 }, (_, i) => ({
+      id: 'read_' + i, type: 'function', function: { name: 'read', arguments: '{}' },
+    }));
+    const results = calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: '界'.repeat(8000) }));
+    const payload = {
+      messages: [{ role: 'system', content: 's'.repeat(4000) }, { role: 'assistant', tool_calls: calls }, ...results],
+      tools: [{ type: 'function', function: { name: 'read', description: 'x'.repeat(8000) } }],
+      max_tokens: 39766,
+    };
+    const saved = JSON.stringify(payload);
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    const next = await prepare(payload);
+    expect(next.messages.slice(0, 2)).toEqual(payload.messages.slice(0, 2));
+    expect(next.messages.slice(2).map((m: typeof results[number]) => m.tool_call_id)).toEqual(calls.map(c => c.id));
+    expect(next.tools).toBe(payload.tools);
+    for (const row of next.messages.slice(2)) expect(row.content).toMatch(/^界+.*\n\[Tool output shortened/);
+    const wire = JSON.stringify([next.messages, next.tools]);
+    const units = Array.from(wire).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 2 : 0.25), 0);
+    expect(units + next.max_tokens).toBeLessThanOrEqual(model.contextWindow);
+    expect(next.max_tokens).toBeGreaterThanOrEqual(4096);
+    expect(await prepare(JSON.parse(saved))).toEqual(next);
+    expect(await prepare(next)).toBe(next);
+    expect(JSON.stringify(payload)).toBe(saved);
+    model.contextWindow = 1_048_576;
+    expect(await prepare(payload)).toBe(payload);
+    model.contextWindow = 0;
+    expect(await prepare(payload)).toBe(payload);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('reserves answer room for fixed thinking budgets after a tool continuation shrinks the output limit', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', contextWindow: 8192, samplingParams: { thinking_token_budget: 7000 } };
+    const ctx = { model, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(1500) },
+    ];
+    for (const field of ['max_tokens', 'max_completion_tokens']) {
+      const payload = { messages, [field]: 8192, thinking_token_budget: 7000 };
+      const next = await fire('before_provider_request', { payload }, ctx);
+      expect(next[field]).toBeLessThan(7000);
+      expect(next.thinking_token_budget).toBe(next[field] - 1024);
+      expect(payload.thinking_token_budget).toBe(7000);
+      expect(await fire('before_provider_request', { payload: { ...payload, [field]: 1024 } }, ctx))
+        .not.toHaveProperty('thinking_token_budget');
+    }
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('keeps all results when only the output ceiling and JSON separators exceed the window', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const ctx = { model: { api: 'openai-completions', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [
+      { role: 'assistant', tool_calls: [{ id: 'a', type: 'function', function: { name: 'read', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'a', content: '界'.repeat(5000) },
+    ];
+    const tools = Array.from({ length: 80 }, (_, i) => ({
+      type: 'function', function: { name: 'read' + i, parameters: { type: 'object', properties: {} } },
+    }));
+    const payload = { messages, tools, max_completion_tokens: 55000 };
+    const next = await fire('before_provider_request', { payload }, ctx);
+    const spaced = JSON.stringify([messages, tools]).replace(/[:,]/g, '$& ');
+    const input = Math.ceil((spaced.length - 5000) / 4) + 10000;
+    expect(next.max_completion_tokens + input).toBeLessThanOrEqual(ctx.model.contextWindow);
+    expect(next.max_completion_tokens).toBeGreaterThan(4096);
+    expect(next.messages).toBe(messages);
+    expect(next.tools).toBe(tools);
+    expect(payload.max_completion_tokens).toBe(55000);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Anthropic output ceiling above fixed thinking or aborts before sending', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const ctx = { model: { api: 'anthropic-messages', contextWindow: 65536 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const thinking = { type: 'enabled', budget_tokens: 16384 };
+    const result = { type: 'tool_result', tool_use_id: 'a', content: '界'.repeat(8000) };
+    const messages = [{ role: 'user', content: [result] }];
+    const payload = { system: '界'.repeat(19000), messages, max_tokens: 32000, thinking };
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    const next = await prepare(payload);
+    expect(next.thinking).toBe(thinking);
+    expect(next.max_tokens).toBeGreaterThan(thinking.budget_tokens);
+    expect(next.max_tokens).toBeLessThanOrEqual(ctx.model.contextWindow - payload.system.length * 2);
+    expect(next.messages[0].content[0].content).toContain('Tool output shortened');
+    expect(result.content).toBe('界'.repeat(8000));
+    expect(await prepare(next)).toBe(next);
+    const adaptive = await prepare({ ...payload, thinking: { type: 'adaptive' } });
+    expect(adaptive.messages).toBe(messages);
+    expect(adaptive.max_tokens).toBeLessThan(thinking.budget_tokens);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    await prepare({ ...payload, system: '界'.repeat(25000) });
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts instructions, schemas, images and output while retaining structured result parts', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const image = { type: 'input_image', image_url: 'data:image/png;base64,' + 'a'.repeat(100000) };
+    const text = '😀'.repeat(1000);
+    const ctx = { model: { api: 'openai-responses', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const payload = {
+      input: [{ type: 'function_call_output', call_id: 'a', output: [{ type: 'input_text', text }, image] }],
+      instructions: 'a'.repeat(4000), tools: [{ description: 'x'.repeat(4000) }], max_output_tokens: 1024,
+    };
+    const prepare = (request: object) => fire('before_provider_request', { payload: request }, ctx);
+    expect(await prepare({ ...payload, tools: [] })).toEqual({ ...payload, tools: [] });
+    const next = await prepare(payload);
+    expect(next.input[0].output[1]).toBe(image);
+    expect(next.input[0].output[0].text).toMatch(/^(?:😀)+\n\[Tool output shortened/);
+    expect(ctx.abort).not.toHaveBeenCalled();
+    await prepare({ ...payload, instructions: 'a'.repeat(40000) });
+    expect(ctx.ui.setStatus).toHaveBeenCalledWith('cindy:request-window', 'overflow');
+    expect(ctx.abort).toHaveBeenCalledTimes(1);
+    expect(payload.input[0]!.output[0]).toEqual({ type: 'input_text', text });
+  });
+
+  it('shortens only tool text in Anthropic and Google requests', async () => {
+    const { fire } = await loadRejectedRequestHooks();
+    const text = '界'.repeat(5000);
+    const ctx = { model: { api: 'anthropic-messages', contextWindow: 8192 }, abort: vi.fn(), ui: { setStatus: vi.fn() } };
+    const messages = [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'a', content: [{ type: 'text', text }] }, { type: 'text', text: 'continue' },
+    ] }];
+    const result = await fire('before_provider_request', { payload: { messages } }, ctx);
+    expect(result.messages[0].content[0].content[0].text).toContain('Tool output shortened');
+    expect(result.messages[0].content[1]).toEqual(messages[0]!.content[1]);
+    ctx.model.api = 'google-generative-ai';
+    const config = { maxOutputTokens: 8192, abortSignal: {} };
+    const contents = [{ role: 'user', parts: [{ functionResponse: { name: 'read', response: { output: text } } }] }];
+    const google = await fire('before_provider_request', { payload: { contents, config } }, ctx);
+    expect(google.contents[0].parts[0].functionResponse.response.output).toContain('Tool output shortened');
+    expect(google.config.abortSignal).toBe(config.abortSignal);
+    expect(google.config.maxOutputTokens).toBeLessThan(config.maxOutputTokens);
+    expect(ctx.abort).not.toHaveBeenCalled();
+  });
+
   it('disables incompatible Luna Chat reasoning only for function tools on the first request', async () => {
     const live = await loadRejectedRequestHooks();
     const model = { api: 'openai-completions', provider: 'custom', id: 'gpt-6-luna' };
@@ -2582,6 +2764,32 @@ describe('cindy-bridge extension source', () => {
       { ...payload, model: 'gpt-6-luna-preview' },
     ]) expect(await prepare(request)).toEqual(request);
     expect(await prepare(payload, { ...model, api: 'openai-responses' })).toEqual(payload);
+  });
+
+  it('disables incompatible Luna Chat reasoning for uppercase and dot-prefixed model IDs', async () => {
+    const live = await loadRejectedRequestHooks();
+    const base = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ type: 'function', function: { name: 'lookup' } }],
+      reasoning_effort: 'max',
+    };
+    const prepare = (request: object, id: string) =>
+      live.fire('before_provider_request', { payload: request }, {
+        model: { api: 'openai-completions', provider: 'custom', id },
+        ui: { notify: vi.fn() },
+      });
+    for (const id of [
+      'GPT-6-Luna',
+      'openai/GPT-6-Luna[1m]',
+      'openai.gpt-6-luna',
+      'us.openai.gpt-6-luna',
+      'global.openai.gpt-6-luna',
+    ]) {
+      expect(await prepare({ ...base, model: id }, id)).toEqual({ ...base, model: id, reasoning_effort: 'none' });
+      expect(await prepare({ ...base, model: undefined }, id)).toEqual({ ...base, model: undefined, reasoning_effort: 'none' });
+    }
+    expect(await prepare({ ...base, model: 'my-gpt-6-luna' }, 'my-gpt-6-luna'))
+      .toEqual({ ...base, model: 'my-gpt-6-luna', reasoning_effort: 'max' });
   });
 
   it('repairs Google thoughtSignature and merges adjacent turns in before_provider_request after context filtering (pi#12150)', async () => {
@@ -2647,6 +2855,62 @@ describe('cindy-bridge extension source', () => {
       content: [{ type: 'text', text: 'plain\n\t\x1b[0m' }, image],
     };
     expect(await live.fire('tool_result', clean, ctx)).toBeUndefined();
+  });
+
+  it('bounds a retained Pi tool result on every request without changing the transcript or system patches', async () => {
+    const live = await loadRejectedRequestHooks();
+    const text = '界'.repeat(147_895) + 'a'.repeat(630_565);
+    const result = { role: 'toolResult', toolCallId: 'original', content: [{ type: 'text', text }] };
+    const messages = [
+      { role: 'system', content: 'head' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'original' }] },
+      result,
+      { role: 'system', content: 'patch' },
+    ];
+    const project = (contextWindow: number, history = messages) =>
+      live.fire('context_with_system', { messages: history }, { model: { contextWindow } });
+    const first = await project(65_536);
+    const preview = first.messages[2];
+    expect(preview.toolCallId).toBe('original');
+    expect(preview.content[0].text).toBe('界'.repeat(8144));
+    expect(preview.content[1].text).toContain('[0, 8144) of 778460');
+    expect(preview.content[1].text).toContain('smaller range');
+    for (const i of [0, 1, 3]) expect(first.messages[i]).toBe(messages[i]);
+    expect(result.content).toEqual([{ type: 'text', text }]);
+    expect((await project(65_536, structuredClone(messages))).messages[2]).toEqual(preview);
+    expect(await project(65_536, first.messages)).toBeUndefined();
+    expect((await project(131_072)).messages[2].content[0].text.length).toBeGreaterThan(8144);
+  });
+
+  it('shares the text budget across blocks and keeps images and whole Unicode characters in both summary inputs', async () => {
+    const live = await loadRejectedRequestHooks();
+    const ctx = { model: { contextWindow: 65_536 } };
+    const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' };
+    const first = { type: 'text', text: '界'.repeat(8143) };
+    const result = { role: 'toolResult', isError: true, content: [
+      first, image, { type: 'text', text: '😃'.repeat(100) }, image, { type: 'text', text: 'omitted' },
+    ] };
+    const original = [result];
+    const preparation = { messagesToSummarize: original, turnPrefixMessages: original };
+    await live.fire('session_before_compact', { preparation }, ctx);
+    const { messages } = await live.fire('context_with_system', { messages: original }, ctx);
+    expect(preparation.messagesToSummarize).toEqual(messages);
+    expect(preparation.turnPrefixMessages).toEqual(messages);
+    expect(messages[0].isError).toBe(true);
+    expect(messages[0].content.slice(0, 3)).toEqual([first, image, image]);
+    expect(messages[0].content[3].text).toContain('[0, 8143) of 8350');
+    expect(original[0].content).toHaveLength(5);
+  });
+
+  it('leaves ordinary results, non-tool text and results fitting a larger window alone', async () => {
+    const live = await loadRejectedRequestHooks();
+    const text = 'x'.repeat(100_000);
+    const ordinary = { role: 'toolResult', content: [{ type: 'text', text: '界'.repeat(17) }] };
+    const messages = [ordinary, { role: 'user', content: text }, { role: 'assistant', content: text }];
+    const large = { role: 'toolResult', content: [{ type: 'text', text }] };
+    expect(await live.fire('context_with_system', { messages }, { model: { contextWindow: 65_536 } })).toBeUndefined();
+    expect(await live.fire('context_with_system', { messages: [large] }, { model: { contextWindow: 200_000 } })).toBeUndefined();
+    expect(await live.fire('context_with_system', { messages: [large] }, { model: {} })).toBeUndefined();
   });
 
   it('strips NUL in the context hook from string content and text blocks', async () => {
@@ -3017,6 +3281,8 @@ describe('cindy-bridge extension source', () => {
       "printf '%s\\0' 'pi remove npm:context-mode' | parallel",
       'find . -exec env -u PI_CODING_AGENT_DIR pi install npm:context-mode +',
       'echo safe && pi install npm:context-mode',
+      "echo $'\\''; pi install npm:context-mode #'",
+      "echo $'\\'; pi install npm:context-mode #'",
     ];
     for (const command of commands) {
       expect(mutatesPiPackages({ command }), command).toBe(true);

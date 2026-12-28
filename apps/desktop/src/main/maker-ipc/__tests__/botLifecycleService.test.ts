@@ -461,6 +461,23 @@ describe('Bot lifecycle coordinator', () => {
     );
   });
 
+  it('forwards expectedActorId to onDeleted when deleting via a cloud actor alias', async () => {
+    const onDeleted = vi.fn();
+    await service({ onDeleted }).run({
+      botId: 'bot-1',
+      action: 'delete',
+      keepLocalProject: false,
+    }, undefined, { expectedActorId: 'actor-1' });
+    expect(onDeleted).toHaveBeenCalledWith(
+      'bot-1',
+      expect.any(Function),
+      expect.objectContaining({
+        keepLocalProject: false,
+        expectedActorId: 'actor-1',
+      }),
+    );
+  });
+
   it.each(['database busy', 'transient lock', 'persistent lock'])('preserves the project and sessions through %s', async (failure) => {
     const owner = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-keep-project-'));
     onTestFinished(() => fs.rm(owner, { recursive: true, force: true }));
@@ -691,7 +708,11 @@ describe('Bot lifecycle coordinator', () => {
     if (scenario === 'host') {
       const stopped: string[] = [];
       const suspendInput = vi.fn((ids: string[]) => { expect([...ids].sort()).toEqual(taskIds); });
+      const imports = { prepare: vi.fn(async () => {}), finish: vi.fn(async () => {}) };
+      const closeMemory = vi.fn();
       const retire = createHostCompanionRemoval({
+        imports,
+        closeMemory,
         captureOwner: () => ({ client: getDbClient(), userDataDir: owner, assertCurrent: () => {} }),
         deleteProjectSchedules: async (_directory, cleanup) => { await cleanup?.finish(); return 0; },
         stopTask: async (id) => { stopped.push(id); },
@@ -701,6 +722,9 @@ describe('Bot lifecycle coordinator', () => {
         onProjectChanged: vi.fn(),
       });
       await retire('bot-1', 'purge', () => {});
+      expect(imports.prepare).toHaveBeenCalledWith('bot-1');
+      expect(closeMemory).toHaveBeenCalledWith(path.join(owner, 'bots', 'bot-1'));
+      expect(imports.finish).toHaveBeenCalledWith(owner, 'bot-1', expect.any(Function));
       expect(suspendInput).toHaveBeenCalledOnce();
       expect(stopped.sort()).toEqual(taskIds);
     } else {
