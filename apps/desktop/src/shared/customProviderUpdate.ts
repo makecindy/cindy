@@ -4,7 +4,11 @@ import { extractIpcError } from './ipcError';
 
 export type CodexImageGenerationRestartPolicy = 'interrupt';
 
-export type CustomProviderEndpoints = Partial<Record<AgentKind, ReturnType<typeof connectionSettings>>>;
+type ConnectionSettings = ReturnType<typeof connectionSettings>;
+type ProtocolSnapshotFields = 'modelApis' | 'protocolCapabilities';
+
+export type CustomProviderEndpoints = Partial<Record<AgentKind,
+  Omit<ConnectionSettings, ProtocolSnapshotFields> & Partial<Pick<ConnectionSettings, ProtocolSnapshotFields>>>>;
 export const PROVIDER_CONNECTION_CHANGED = 'provider-connection-changed';
 export function isProviderConnectionChanged(error: unknown) {
   const ipc = extractIpcError(error);
@@ -34,6 +38,13 @@ export function connectionSettings(runtime: Runtime, agent: AgentKind) {
     routes: Object.fromEntries(models.map(({ id, route }) => [id, route ? {
       baseUrl: writtenAddress(route.baseUrl), wireProtocol: route.wireProtocol, requestPath: route.requestPath ?? '',
     } : null] as const)),
+    modelApis: Object.fromEntries(models.map(({ id, api, piApi, interfaceId }) => [id, {
+      ...(api ? { api } : {}), ...(piApi ? { piApi } : {}), ...(interfaceId ? { interfaceId } : {}),
+    }] as const)),
+    protocolCapabilities: {
+      supportsDeferredTools: runtime.supportsDeferredTools === true,
+      supportsImageGeneration: runtime.supportsImageGeneration === true,
+    },
   };
 }
 

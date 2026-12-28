@@ -11,7 +11,9 @@ import { subscriptionAccountKind } from '../../../desktop/src/main/maker-host/su
 import { getProviderRouteCredentialRevision } from '../../../desktop/src/main/maker-host/provider-route.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
-import { isProviderCredentialsNotWritten, PROVIDER_CREDENTIALS_NOT_WRITTEN } from '../../../desktop/src/shared/customProviderUpdate.js';
+import {
+  isProviderConnectionChanged, isProviderCredentialsNotWritten, PROVIDER_CONNECTION_CHANGED, PROVIDER_CREDENTIALS_NOT_WRITTEN,
+} from '../../../desktop/src/shared/customProviderUpdate.js';
 import { createIpcError, isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { isManagedSidecarProviderId } from '../../../desktop/src/shared/localModelRuntime.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -138,6 +140,7 @@ export function providerCustomIpcBindings(
       if (isProviderCredentialsNotWritten(error)) {
         throw createIpcError('PRECONDITION_FAILED', PROVIDER_CREDENTIALS_NOT_WRITTEN);
       }
+      if (isProviderConnectionChanged(error)) throw createIpcError('PRECONDITION_FAILED', PROVIDER_CONNECTION_CHANGED);
       if (isIpcError(error)) throw createIpcError(error.code, 'Provider change was not applied');
       throw new Error('Provider change failed');
     }

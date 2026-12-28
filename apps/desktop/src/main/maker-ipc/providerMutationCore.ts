@@ -6,7 +6,9 @@ import { z } from 'zod';
 
 import {
   buildUserProvider,
+  canonicalProviderEndpoint,
   isByokProviderId,
+  PI_MODEL_APIS,
   runtimeCustomProviderId,
   storedCustomProviderId,
   type AgentKind,
@@ -67,6 +69,14 @@ const routeSchema = z.strictObject({
 });
 const endpointSchema = z.partialRecord(z.enum(['claude-code', 'codex', 'pi']), routeSchema.extend({
   modelsUrl: z.string(), routes: z.record(z.string(), routeSchema.nullable()),
+  modelApis: z.record(z.string(), z.strictObject({
+    api: z.enum(PI_MODEL_APIS).optional(),
+    piApi: z.enum(PI_MODEL_APIS).optional(),
+    interfaceId: z.string().trim().min(1).max(256).optional(),
+  })).optional(),
+  protocolCapabilities: z.strictObject({
+    supportsDeferredTools: z.boolean(), supportsImageGeneration: z.boolean(),
+  }).optional(),
 }));
 
 export function parseCustomProviderUpdateOptions(input: unknown, creating = false): CustomProviderUpdateOptions | null {
@@ -123,9 +133,10 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
 
 function keepUneditedEndpoints(
   config: CustomProviderConfig, previous: CustomProviderConfig, originals: CustomProviderEndpoints, keys: RuntimeKeys,
-  replacedHeaders: ReadonlySet<AgentKind>, shown: ReturnType<typeof buildUserProvider>['routing'],
+  replacedHeaders: ReadonlySet<AgentKind>, presets: readonly ProviderPreset[],
 ): CustomProviderConfig {
   const next = structuredClone(config);
+  const shown = buildUserProvider(previous, { presets }).routing;
   const agents = VALID_AGENTS as readonly AgentKind[];
   const googleKey = agents.some(agent => keys[agent]?.trim() && isGeminiChatEndpoint(config.runtimes[agent]?.baseUrl));
   for (const agent of agents) {
@@ -135,13 +146,33 @@ function keepUneditedEndpoints(
       || (googleKey && isGeminiChatEndpoint(saved.baseUrl));
     const current = connectionSettings(saved, agent);
     const submitted = connectionSettings(runtime, agent);
-    const displayed = { ...current, baseUrl: writtenAddress(shown[agent]?.upstream), modelsUrl: writtenAddress(shown[agent]?.modelsUrl) };
+    const shownRuntime = shown[agent];
+    const displayed = {
+      ...current,
+      baseUrl: writtenAddress(shownRuntime?.upstream),
+      modelsUrl: writtenAddress(shownRuntime?.modelsUrl),
+      protocolCapabilities: {
+        supportsDeferredTools: shownRuntime?.supportsDeferredTools === true,
+        supportsImageGeneration: shownRuntime?.supportsImageGeneration === true,
+      },
+    };
     const ids = Object.keys(original.routes).filter(id => Object.hasOwn(submitted.routes, id));
-    const comparable = ({ routes, ...settings }: typeof current) =>
-      ({ ...settings, routes: ids.map(id => Object.hasOwn(routes, id) ? routes[id] : null) });
-    const same = (a: typeof current, b: typeof current) => isDeepStrictEqual(comparable(a), comparable(b));
+    const presetBase = presets.find(preset => preset.id === saved.catalogPresetId)?.runtimes[agent]?.baseUrl;
+    const routeAt = (routes: typeof current.routes, id: string) => Object.hasOwn(routes, id) ? routes[id] : null;
+    const displayedRoute = (route: ReturnType<typeof routeAt>) => route && presetBase
+      ? { ...route, baseUrl: canonicalProviderEndpoint(presetBase, route.baseUrl) ?? route.baseUrl }
+      : route;
+    type Snapshot = NonNullable<CustomProviderEndpoints[AgentKind]>;
+    const comparable = ({ routes, modelApis, protocolCapabilities, ...settings }: Snapshot) => ({
+      ...settings,
+      routes: ids.map(id => displayedRoute(routeAt(routes, id))),
+      ...(original.modelApis && { modelApis: ids.map(id => modelApis && Object.hasOwn(modelApis, id) ? modelApis[id] : {}) }),
+      ...(original.protocolCapabilities && { protocolCapabilities }),
+    });
+    const same = (a: Snapshot, b: Snapshot) => isDeepStrictEqual(comparable(a), comparable(b));
     const changed = !same(displayed, original);
-    if (receivesCredential && (changed || current.baseUrl !== original.baseUrl)) continue;
+    if (receivesCredential && (changed || current.baseUrl !== original.baseUrl ||
+      ids.some(id => !isDeepStrictEqual(routeAt(current.routes, id), routeAt(original.routes, id))))) continue;
     if (!changed) {
       if (submitted.baseUrl === original.baseUrl) runtime.baseUrl = saved.baseUrl;
       if (submitted.modelsUrl === original.modelsUrl) runtime.modelsUrl = saved.modelsUrl;
@@ -155,12 +186,12 @@ function keepUneditedEndpoints(
     runtime.modelsUrl = saved.modelsUrl;
     runtime.requestPath = saved.requestPath;
     runtime.wireProtocol = saved.wireProtocol;
+    runtime.supportsDeferredTools = saved.supportsDeferredTools;
+    runtime.supportsImageGeneration = saved.supportsImageGeneration;
     runtime.models = models.map(model => {
       if (!Object.hasOwn(original.routes, model.id)) return model;
-      const route = savedModels.get(model.id)?.route;
-      if (route) return { ...model, route };
-      const { route: _removed, ...rest } = model;
-      return rest;
+      const latest = savedModels.get(model.id);
+      return { ...model, route: latest?.route, api: latest?.api, piApi: latest?.piApi, interfaceId: latest?.interfaceId };
     });
   }
   return next;
@@ -1017,7 +1048,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
             new Set(effectiveProviderHeaderMutations(config.id,
               planProviderHeaderMutations(config, separated.headers, 'update', previous)
                 .filter(mutation => mutation.replacement !== null)).map(mutation => mutation.agent)),
-            buildUserProvider(previous, { presets: deps.listPresets() }).routing);
+            deps.listPresets());
           const latestValidation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!latestValidation.ok) throwIpcError(latestValidation.code, latestValidation.message);
           separated = splitCustomProviderHeaders(config);

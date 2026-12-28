@@ -7883,6 +7883,24 @@ describe('saving a connection keeps the addresses the user did not edit', () => 
     expect(keys.get('codex')).toBe('fake-typed-key');
   });
 
+  it('recognizes the displayed model route when a preset added /v1 to the stored route', async () => {
+    const host = 'https://relay.example.test';
+    const runtime = stored('sub2api', host, `${host}/own-models`);
+    const initial = { ...runtime, models: runtime.models.map(model => ({
+      ...model, route: { baseUrl: host, wireProtocol: 'openai-responses' as const },
+    })) };
+    const { keys, opened, save, saved } = await openEditor(initial);
+    const projected = buildUserProvider(await saved(), { presets: BUNDLED_CATALOG.presets });
+    const route = projected.models.codex![0]!.route!;
+    expect(route.baseUrl).toBe(`${host}/v1`);
+    const shown = structuredClone(opened);
+    shown.runtimes.codex!.models[0]!.route = route;
+    await expect(save({ requestPath: '/model/responses', models: shown.runtimes.codex!.models },
+      {}, customProviderEndpoints(shown))).resolves.toEqual({ ok: true });
+    expect((await saved()).runtimes.codex).toMatchObject({ baseUrl: host, requestPath: '/model/responses' });
+    expect(keys.get('codex')).toBe('fake-old-key');
+  });
+
   it('does not copy a new Gemini key to a runtime moved onto Gemini elsewhere', async () => {
     mountDb();
     const binding = await import('../../maker-host/gemini-image-connection.js');
@@ -7952,7 +7970,7 @@ describe('saving a connection from a stale editor', () => {
     models: [{ id: 'my-model', name: 'My model', route: { baseUrl: routeUrl, wireProtocol: 'openai-responses' } }],
   });
 
-  async function openEditor(initial: Runtime) {
+  async function openEditor(initial: Runtime, agent: 'codex' | 'claude-code' | 'pi' = 'codex') {
     mountDb();
     const keys = new Map<string, string>();
     const headers = new Map<string, Record<string, string>>();
@@ -7966,12 +7984,12 @@ describe('saving a connection from a stale editor', () => {
       removeCustomProviderHeaders: (_id, agent) => { headers.delete(agent); return { success: true }; },
     }));
     const write = (channel: string, runtime: Runtime, newKeys: Record<string, string> = {}) =>
-      harness.invoke(channel, { id: 'mine', name: 'Mine', runtimes: { codex: runtime } }, newKeys);
+      harness.invoke(channel, { id: 'mine', name: 'Mine', runtimes: { [agent]: runtime } }, newKeys);
     await write(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, initial);
     const row = async () => (await getCustomProvider('mine'))!;
     const current = await row();
-    const view = buildUserProvider({ ...current, runtimes: { codex: {
-      ...current.runtimes.codex!, ...(headers.get('codex') ? { headers: headers.get('codex') } : {}),
+    const view = buildUserProvider({ ...current, runtimes: { [agent]: {
+      ...current.runtimes[agent]!, ...(headers.get(agent) ? { headers: headers.get(agent) } : {}),
     } } }, {});
     const opened = providerViewToCustomProviderConfig(withoutProviderHeaderCredentials({ ...view, connected: true } as ProviderView));
     return {
@@ -7981,13 +7999,62 @@ describe('saving a connection from a stale editor', () => {
       save: (edit: Partial<Runtime> = {}, newKeys: Record<string, string> = {}) => {
         const request = structuredClone(opened);
         request.name = 'Renamed';
-        Object.assign(request.runtimes.codex!, edit);
+        Object.assign(request.runtimes[agent]!, edit);
         return harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, request, newKeys,
           { source: 'manual-settings', originalEndpoints: customProviderEndpoints(opened) });
       },
-      row, saved: async () => (await row()).runtimes.codex!,
+      row, saved: async () => (await row()).runtimes[agent]!,
     };
   }
+
+  it.each(['api', 'piApi'] as const)('keeps a concurrent model protocol and route selected by %s', async field => {
+    const agent = field === 'api' ? 'codex' : 'pi';
+    const oldRoute = { baseUrl: `${relay}/before`, wireProtocol: 'openai-responses' as const };
+    const initial = runtimeAt(relay, {
+      wireProtocol: 'openai-responses',
+      models: [{ id: 'my-model', name: 'Old model', [field]: 'openai-responses', route: oldRoute }],
+    });
+    const { elsewhere, save, saved, row } = await openEditor(initial, agent);
+    const updatedRoute = { baseUrl: `${relay}/after`, wireProtocol: 'openai-chat' as const };
+    await elsewhere({ ...initial, models: [{ ...initial.models[0]!, [field]: 'openai-completions', route: updatedRoute }] });
+    await expect(save()).resolves.toEqual({ ok: true });
+
+    const provider = buildUserProvider(await row());
+    expect(provider.models[agent]![0]!.route).toMatchObject(updatedRoute);
+    expect((await saved()).models[0]).toMatchObject({ [field]: 'openai-completions', route: updatedRoute });
+  });
+
+  it.each([
+    ['codex', 'supportsImageGeneration', 'openai-responses'],
+    ['claude-code', 'supportsDeferredTools', 'anthropic-messages'],
+  ] as const)('keeps a concurrent %s protocol together with %s eligibility', async (agent, capability, wireProtocol) => {
+    const initial = runtimeAt(relay, { wireProtocol, [capability]: true });
+    const { elsewhere, save, saved } = await openEditor(initial, agent);
+    await elsewhere({ ...initial, wireProtocol: 'openai-chat', [capability]: false });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect(await saved()).toMatchObject({ wireProtocol: 'openai-chat' });
+    expect((await saved())[capability]).not.toBe(true);
+  });
+
+  it('accepts a deliberate API-only edit and detects concurrent API-only edits on an inherited route', async () => {
+    const model = { id: 'my-model', name: 'My model', api: 'openai-responses' as const };
+    const initial = runtimeAt(relay, { wireProtocol: 'openai-responses', models: [model] });
+    const { elsewhere, save, saved } = await openEditor(initial);
+    await expect(save({ models: [{ ...model, api: 'openai-completions' }] })).resolves.toEqual({ ok: true });
+    expect((await saved()).models[0]).toMatchObject({ api: 'openai-completions' });
+
+    await elsewhere({ ...initial, models: [{ ...model, api: 'google-generative-ai' }] });
+    await expect(save({ models: [{ ...model, api: 'openai-completions' }] })).rejects.toThrow(/provider-connection-changed/);
+    expect((await saved()).models[0]).toMatchObject({ api: 'google-generative-ai' });
+  });
+
+  it('keeps a switch turned off elsewhere even when the protocol was not changed', async () => {
+    const initial = runtimeAt(relay, { wireProtocol: 'openai-responses', supportsImageGeneration: true });
+    const { elsewhere, save, saved } = await openEditor(initial);
+    await elsewhere({ ...initial, supportsImageGeneration: false });
+    await expect(save()).resolves.toEqual({ ok: true });
+    expect((await saved()).supportsImageGeneration).not.toBe(true);
+  });
 
   it.each(['Authorization', 'x-api-key', 'api-key'])(
     'never stores a new %s header against an address changed elsewhere', async (name) => {

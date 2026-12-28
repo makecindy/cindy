@@ -539,6 +539,26 @@ test('24. a save keeps the addresses the user did not edit and clears the key on
   assert.deepEqual(stored(), { baseUrl: relay, modelsUrl: shown, key: null });
 });
 
+test('preserves the fixed concurrent connection conflict through Host IPC', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const f = await createFixture(t);
+  const initial = connection();
+  const opened = { originalEndpoints: { codex: {
+    baseUrl: initial.runtimes.codex.baseUrl,
+    modelsUrl: '', requestPath: '', wireProtocol: 'openai-responses',
+    routes: { 'fixture-model': null },
+  } } };
+  await f.invoke('maker:provider:custom:create', initial, { codex: KEY_1 });
+  const edit = (requestPath: string) => ({ ...initial, runtimes: { codex: { ...initial.runtimes.codex, requestPath } } });
+  await f.invoke('maker:provider:custom:update', edit('/another/responses'));
+  const before = f.rows();
+  const error = await captureErrors(f.invoke('maker:provider:custom:update', edit('/here/responses'), {}, opened));
+  assert.equal(error.code, 'PRECONDITION_FAILED');
+  assert.equal(error.message, '[PRECONDITION_FAILED] provider-connection-changed');
+  assert.equal(f.rows(), before);
+  assert.equal(f.key(), KEY_1);
+  f.assertNoSecretIn(error);
+});
+
 test('8. invalid input answers INVALID_PARAMS without echoing it and writes nothing', { timeout: TEST_TIMEOUT_MS }, async t => {
   const f = await createFixture(t);
   const errors: unknown[] = [];
