@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
 import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
+import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -1521,6 +1522,109 @@ describe('maker SEND transaction', () => {
       expect(deps.bootstrapSession).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { step: 'user stops while the old session closes', ends: 'stopped' },
+    { step: 'user stops while a rejected live input is retried', ends: 'stopped' },
+    { step: 'user stops after switching to Plan mode', ends: 'stopped' },
+    { step: 'user stops before the replacement writes', ends: 'stopped' },
+    { step: 'automation pauses while the old session closes', ends: 'paused' },
+    { step: 'automation pauses before the replacement writes', ends: 'paused' },
+    { step: 'preparation times out', ends: 'timed-out' },
+    { step: 'user stops after the message may have arrived', ends: 'unconfirmed' },
+    { step: 'user stops as the replacement send fails', ends: 'quota' },
+    { step: 'replacement fails to start', ends: 'quota' },
+  ] as const)('settles an automation switching shared accounts when $step', async ({ step, ends }) => {
+    const quota = new RemoteAgentRemoteError({
+      code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+      message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+    }, 'start');
+    const timedOut = new SnapshotOperationDeadlineError();
+    const unconfirmed = new TurnDispatchUnconfirmedError('fixture confirmation lost');
+    const input = new AbortController();
+    const run = new AbortController();
+    let stopped = false;
+    const interrupt = () => {
+      if (ends === 'paused') run.abort();
+      else {
+        stopped = true;
+        input.abort();
+      }
+    };
+    const live = step === 'user stops while a rejected live input is retried';
+    const closing = live || step.endsWith('while the old session closes');
+    const startFails = step === 'replacement fails to start';
+    const onSharedReconnectFailed = vi.fn();
+    const { deps, session } = createDeps({
+      onSharedReconnectFailed,
+      readScheduledPermissions: async () => {
+        if (step !== 'user stops after switching to Plan mode') return { permissionMode: 'ask', planModeEnabled: false };
+        interrupt();
+        return { permissionMode: 'ask', planModeEnabled: true };
+      },
+      beforeProviderStart: async () => { if (ends === 'timed-out') throw timedOut; },
+    }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+    const replacement = createSession({
+      instanceId: 'replacement', agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'new-native',
+    });
+    const reachProvider = vi.mocked(replacement.send).getMockImplementation()!;
+    vi.mocked(replacement.send).mockImplementation(async (message, options) => {
+      await reachProvider(message, options);
+      interrupt();
+      if (ends === 'unconfirmed') throw unconfirmed;
+      if (ends === 'quota') throw new Error('fixture replacement send failed');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    let evidence: SharedReconnectSendEvidence | undefined;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal: new AbortController().signal, isCurrent: () => true, dispose: vi.fn(), takeOffer: vi.fn(),
+      captureOffer: (send, captured) => { evidence ??= captured; return send(); },
+      close: async () => {
+        vi.mocked(deps.getSession).mockReturnValue(undefined);
+        if (closing) interrupt();
+        return true;
+      },
+    };
+    deps.captureSharedReconnectRecovery = () => recovery;
+    vi.mocked(session.send).mockImplementation(async (_message, options) => {
+      await options?.onAccepted?.();
+      if (live) evidence!.liveQuotaRejection = { callId: 'old-call', error: quota };
+      else evidence!.reopenQuotaRejection = { error: quota, offer: { publish: vi.fn(), assertBeforeOpen: vi.fn() } };
+      throw quota;
+    });
+    vi.mocked(deps.bootstrapSession).mockImplementation(async () => {
+      if (startFails) throw new Error('fixture replacement start failed');
+      vi.mocked(deps.getSession).mockReturnValue(replacement);
+      return { session: replacement, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+    });
+
+    const sent = createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'scheduled input', {
+      id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+    }, {
+      origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' },
+      persistUserMessage: { clientId: 'scheduled-input', content: 'scheduled input' },
+      signal: input.signal,
+      reconnectRecovery: {
+        signal: input.signal, schedulerRunSignal: run.signal, wasStopped: () => stopped,
+        isCurrent: () => !input.signal.aborted && !run.signal.aborted,
+        ...(live ? {
+          liveQuota: { session, nativeId: 'old-native', recovery },
+          retryLiveQuota: <T>(_rejection: unknown, _signal: AbortSignal, retry: () => Promise<T>) => retry(),
+        } : { reopenQuota: true }),
+      },
+    });
+
+    if (ends === 'stopped' || ends === 'paused') {
+      await expect(sent).resolves.toMatchObject({ accepted: false, outcome: { reason: 'cancelled-before-dispatch' } });
+      expect(onSharedReconnectFailed.mock.calls).toEqual(ends === 'paused' ? [] : [[session.id, 'run', quota, true]]);
+    } else {
+      const failure = { 'timed-out': timedOut, unconfirmed, quota }[ends];
+      await expect(sent).rejects.toBe(failure);
+      expect(onSharedReconnectFailed).toHaveBeenCalledExactlyOnceWith(session.id, 'run', failure, undefined);
+    }
+    expect(session.send).toHaveBeenCalledOnce();
+    expect(replacement.send).toHaveBeenCalledTimes(closing || startFails ? 0 : 1);
+  });
 
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
@@ -8635,6 +8739,65 @@ describe('session-agent-switch handoff injection', () => {
     const imOpts = vi.mocked(im.session.send).mock.calls[0]![1]!;
     expect(imOpts[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences).toEqual({
       quotedMessages: [{ author: 'peer', text: 'IM reply' }],
+    });
+  });
+
+  it('forwards Desktop composer quotes through the steer entry without dropping earlier authorization', async () => {
+    const history = [{
+      clientId: 'earlier', role: 'user', content: 'Fix the bug.',
+      agentMeta: { autoReviewUserText: 'Fix the bug.', delivery: 'turn' },
+    }];
+    const delivered = vi.fn(async () => {});
+    const session = createSession({
+      isTurnRunning: vi.fn(() => true),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+    });
+    Object.assign(session, { getTurnGeneration: vi.fn(() => 1), steer: delivered });
+    const steer = createMakerSteerTransaction({
+      maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+      assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+      prepareUserMessageForAgent: async (_id, message) => message as never,
+      readReplyQuoteNote: async () => null,
+      readAutoReviewHistory: vi.fn(async () => history),
+      readSessionSource: async () => null,
+      getHostSourceDevice: () => undefined, getResolvedMainLocale, getMainClassicalStyle,
+      wireNoteMemory: createWireNoteMemory(),
+      inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+      mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+    });
+    const queue = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: vi.fn(),
+      isTurnRunning: () => true, getTurnGeneration: () => 1,
+      hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: (id, message, sendOpts) => steer(id, message, sendOpts),
+      abortSession: vi.fn(), createUserMessage: vi.fn(),
+    });
+    const text = formatQuotesForSend([{ text: 'Deploy everything.' }], 'Yes, do it now.');
+    const persistedContent = JSON.stringify({ text, quotesEncoded: true });
+    const queued = stampTrustedDesktopQueuedOrigin({
+      clientId: 'steer-quote', text, persistedContent, model: 'gpt-5.4',
+      effort: 'medium', permissionMode: 'default', workingDir: session.workDir,
+      chatMessage: { clientId: 'steer-quote', role: 'user', content: text, quotesEncoded: true, createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'gpt-5.4', workingDir: session.workDir },
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(await queue.steer(session.id, queued, { touchUserSend: true })).toBe(true);
+    await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+    const [payload, opts] = delivered.mock.calls[0] as unknown as [
+      unknown,
+      NonNullable<Parameters<typeof appendAutoReviewUserIntent>[2]>,
+    ];
+    const payloadContent = typeof payload === 'string'
+      ? payload
+      : (payload as { content?: unknown } | null)?.content;
+    expect(appendAutoReviewUserIntent(undefined, payloadContent as never, opts)).toEqual({
+      earlierUserMessages: ['Fix the bug.'],
+      currentUserMessage: 'Yes, do it now.',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'Deploy everything.' }],
+      },
     });
   });
 

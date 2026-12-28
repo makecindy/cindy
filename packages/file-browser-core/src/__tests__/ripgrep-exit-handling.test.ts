@@ -157,6 +157,13 @@ describe('listAllFiles error handling', () => {
     expect(result.files).toEqual(['file1.ts', 'file2.js']);
   });
 
+  it.skipIf(process.platform === 'win32')('keeps literal backslashes distinct from POSIX path separators', async () => {
+    spawnHandler = () => createFakeChild(0, ['./docs\\report.txt', './docs/report.txt'], '\0');
+    const { listAllFiles } = await import('../listAllFiles.js');
+    const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' });
+    expect(result.files).toEqual(['docs\\report.txt', 'docs/report.txt']);
+  });
+
   it('preserves newlines and split UTF-8 characters in NUL-delimited file names', async () => {
     const child = createSigtermIgnoringChild();
     spawnHandler = (_, args) => {

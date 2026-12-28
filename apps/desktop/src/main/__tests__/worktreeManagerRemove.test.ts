@@ -772,7 +772,7 @@ describe('removeWorktreeForSession', () => {
     });
 
     expect(gitExecMock).toHaveBeenCalledWith(
-      ['rev-list', '--count', `${meta.sourceBranch}..${meta.branch}`],
+      ['rev-list', '--count', `refs/heads/${meta.sourceBranch}..refs/heads/${meta.branch}`],
       BASE_REPO,
     );
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
@@ -787,6 +787,7 @@ describe('removeWorktreeForSession', () => {
     expect(gitOperations.filter((op) => op !== 'config')).toEqual([
       'symbolic-ref',
       'worktree',
+      'rev-parse',
       'rev-parse',
       'rev-list',
       'for-each-ref',

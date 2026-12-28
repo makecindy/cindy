@@ -92,6 +92,7 @@ const HANDOFF_CONTEXT_FRACTION = 0.30;
 const OVERFLOW_RESERVED_WINDOW_FRACTION = 0.35;
 const PARKED_USABLE_WINDOW_FRACTION = 0.70;
 const PARKED_DELTA_REMAINING_FRACTION = 0.50;
+const PARKED_UNKNOWN_REMAINING_FRACTION = 0.35;
 export const PARKED_MIN_REMAINING_TOKENS = 24_000;
 const TOKEN_UNITS = 10;
 const ASCII_TOKEN_UNITS = 4;
@@ -156,6 +157,15 @@ export function shouldDowngradeParkedToFresh(
   return remaining < PARKED_MIN_REMAINING_TOKENS;
 }
 
+function parkedRemainingTokens(opts: BuildHandoffOptions, window: number): number | undefined {
+  const parked = opts.parkedContextTokens;
+  if (typeof parked === 'number' && Number.isFinite(parked) && parked > 0) {
+    return Math.max(0, Math.floor(window * PARKED_USABLE_WINDOW_FRACTION) - parked);
+  }
+  if (opts.reason !== 'agent-switch' || parked === undefined) return undefined;
+  return Math.min(PARKED_MIN_REMAINING_TOKENS, Math.floor(window * PARKED_UNKNOWN_REMAINING_FRACTION));
+}
+
 function handoffTokenBudget(
   opts: BuildHandoffOptions,
   effectiveMode: 'full' | 'delta',
@@ -169,19 +179,17 @@ function handoffTokenBudget(
       : typeof opts.nextInputChars === 'number' && Number.isFinite(opts.nextInputChars) && opts.nextInputChars >= 0
         ? Math.ceil(opts.nextInputChars)
         : undefined;
-  const knownInputBudget = reservedNextInput === undefined
+  let knownInputBudget = reservedNextInput === undefined
     ? fractionBudget
     : Math.max(0, Math.floor(window * (1 - OVERFLOW_RESERVED_WINDOW_FRACTION)) - reservedNextInput);
   let cap = isCrossEngineHandoff(opts) ? HANDOFF_MAX_TOKENS_CROSS_ENGINE : HANDOFF_MAX_TOKENS;
   if (opts.compactMode === true) cap = Math.min(cap, HANDOFF_MAX_TOKENS_COMPACT);
-  if (
-    effectiveMode === 'delta' &&
-    typeof opts.parkedContextTokens === 'number' &&
-    Number.isFinite(opts.parkedContextTokens) &&
-    opts.parkedContextTokens > 0
-  ) {
-    const remaining = Math.max(0, Math.floor(window * PARKED_USABLE_WINDOW_FRACTION) - opts.parkedContextTokens);
-    cap = Math.min(cap, Math.floor(remaining * PARKED_DELTA_REMAINING_FRACTION));
+  const parkedRemaining = effectiveMode === 'delta' ? parkedRemainingTokens(opts, window) : undefined;
+  if (parkedRemaining !== undefined) {
+    cap = Math.min(cap, Math.floor(parkedRemaining * PARKED_DELTA_REMAINING_FRACTION));
+    if (opts.reason === 'agent-switch' && reservedNextInput !== undefined) {
+      knownInputBudget = Math.min(knownInputBudget, Math.max(0, parkedRemaining - reservedNextInput));
+    }
   }
   return Math.min(fractionBudget, cap, knownInputBudget);
 }
@@ -1338,7 +1346,7 @@ function isUserReplayRole(role: string): boolean {
 function replayBudgetClass(rawMeta: unknown, meta: Record<string, unknown> | undefined,
   input: string | Record<string, unknown>): ReplayBudgetClass | undefined {
   if ((rawMeta != null && !meta) || meta?.invalidHandoffMetadata === true) return;
-  if (meta?.autoResume === true || meta?.channelGuestInput === true || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
+  if (meta?.autoResume === true || (meta?.channelGuestInput === true && !meta.sourcePlugin) || meta?.sharedTaskAuthor || meta?.inputNotice === 'oversized-input-skipped') return;
   const sender = messageSourceSenderFromMeta(meta);
   if (meta?.sourcePlugin || sender?.kind === 'plugin' || meta?.botTaskCoordinationInput) return 'background';
   const receipt = meta?.autoReviewUserText;
@@ -1890,7 +1898,8 @@ function buildHandoffWithReplayUser(
     }
   }
 
-  if (!isRebuildReason(opts.reason) && effectiveMode !== 'delta' && entries.length === 0 && workLedgerCount === 0 && !opts.sqlTruncated) {
+  const hasHistory = entries.length > 0 || workLedgerCount > 0 || opts.sqlTruncated === true;
+  if (!isRebuildReason(opts.reason) && effectiveMode !== 'delta' && !hasHistory) {
     return {
       handoff: '',
       handoffCoverage: 'complete',
@@ -1927,6 +1936,7 @@ function buildHandoffWithReplayUser(
     effectiveCharScale,
     unitLimit,
     byteLimit,
+    hasHistory,
   );
 
   const handoff = built.handoff.toWellFormed();
@@ -1972,6 +1982,7 @@ function buildHandoffJointBudget(
   effectiveCharScale: number,
   unitLimit: number,
   byteLimit: number,
+  hasHistory: boolean,
 ): { handoff: string; handoffCoverage: HandoffCoverage } {
   const before = [...framing.before];
   if (before[1]) {
@@ -2052,6 +2063,8 @@ function buildHandoffJointBudget(
   if (fitsAll(text)) {
     return { handoff: text, handoffCoverage: 'condensed' };
   }
+  const engineSwitch = opts.reason === 'agent-switch';
+  if (engineSwitch && !hasHistory) return { handoff: '', handoffCoverage: 'complete' };
   const terminator = handoffTerminator(opts);
   const compact = [
     opts.reason === 'idle-gap' ? 'Follow the new topic. Recall earlier threads only on request.' : '',
@@ -2064,8 +2077,8 @@ function buildHandoffJointBudget(
   if (fitsAll(compact)) {
     return { handoff: compact, handoffCoverage: 'condensed' };
   }
-  const minimum = `Earlier records omitted.\n\n${terminator}`;
-  if (fitsAll(minimum)) {
+  const minimum = omittedHistoryNotice(terminator);
+  if (fitsAll(minimum) || (engineSwitch && utf8Bytes(minimum) <= byteLimit)) {
     return { handoff: minimum, handoffCoverage: 'condensed' };
   }
   return { handoff: fitsAll(terminator) ? terminator : '', handoffCoverage: 'condensed' };
@@ -2121,6 +2134,10 @@ export function formatIdleGapForHandoff(ms: number): string {
   const rest = hours % 24;
   const dayPart = `${days} day${days === 1 ? '' : 's'}`;
   return rest > 0 ? `${dayPart} ${rest} hour${rest === 1 ? '' : 's'}` : dayPart;
+}
+
+function omittedHistoryNotice(terminator: string): string {
+  return `Earlier records omitted.\n\n${terminator}`;
 }
 
 function handoffTerminator(opts: BuildHandoffOptions): string {
@@ -2322,6 +2339,7 @@ export function composeForkOriginHandoff(
   pendingHandoff: string | null,
 ): string {
   if (!pendingHandoff) return buildForkOriginHandoff(parentSessionId);
+  if (pendingHandoff === omittedHistoryNotice(HANDOFF_TERMINATOR)) return pendingHandoff;
   const fact = forkOriginFactLine(parentSessionId);
   const composed = `${fact}\n\n${pendingHandoff}`;
   const fits = (text: string) => text.length <= HANDOFF_MAX_CHARS && estimateHandoffTokens(text) <= HANDOFF_MAX_TOKENS;
@@ -2503,10 +2521,13 @@ export function createAgentHandoffPendingRegistry(
           if (genOf(sessionId) !== gen) return null;
           if (loadOf(sessionId) !== load) continue;
           if (pending.get(sessionId) !== entry) return null;
+          const keepEmptyReplay = entry.replay?.text === '' && entry.text === omittedHistoryNotice(HANDOFF_TERMINATOR);
           const composed: Entry = {
             ...entry,
             text: decorate ? decorate(entry.text) : entry.text,
-            replay: entry.replay && decorate ? { ...entry.replay, text: decorate(entry.replay.text) } : entry.replay,
+            replay: entry.replay && decorate && !keepEmptyReplay
+              ? { ...entry.replay, text: decorate(entry.replay.text) }
+              : entry.replay,
             decorated: true,
           };
           pending.set(sessionId, composed);

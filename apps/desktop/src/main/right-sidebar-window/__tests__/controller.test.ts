@@ -442,6 +442,122 @@ describe('open / close (hide-reuse)', () => {
   });
 });
 
+describe('native restore queued commands', () => {
+  function readyVisibleDetached() {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    h.controller.prewarm();
+    const win = h.windows[0];
+    markReady(h.controller, win);
+    h.controller.open();
+    h.sends.length = 0;
+    h.sendTargets.length = 0;
+    return { h, win };
+  }
+
+  function commandPayloads(h: ReturnType<typeof makeHarness>) {
+    return h.sends
+      .filter((entry) => entry.channel === 'cmd-channel')
+      .map((entry) => entry.payload);
+  }
+
+  it('delivers a queued passive command once when a minimized window is restored', async () => {
+    const { h, win } = readyVisibleDetached();
+    const close = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+
+    await expect(h.controller.routeCommand({ command: close, allowOpen: false })).resolves.toBe('queued');
+    expect(commandPayloads(h)).toEqual([]);
+
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([close]);
+  });
+
+  it('delivers multiple queued commands in order when a minimized window is restored', async () => {
+    const { h, win } = readyVisibleDetached();
+    const register = {
+      type: 'ensure-orca-workers-tab' as const,
+      sessionId: 's1',
+      focusWorkerSessionId: 'worker-s1',
+      focusTab: false,
+    };
+    const close = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+
+    await expect(h.controller.routeCommand({ command: register, allowOpen: false })).resolves.toBe('queued');
+    await expect(h.controller.routeCommand({ command: close, allowOpen: false })).resolves.toBe('queued');
+
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([register, close]);
+  });
+
+  it('does not resend delivered commands across repeated minimize and restore cycles', async () => {
+    const { h, win } = readyVisibleDetached();
+    const first = { type: 'open-terminal' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+    await expect(h.controller.routeCommand({ command: first, allowOpen: false })).resolves.toBe('queued');
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([first]);
+
+    win.emitWindowEvent('restore');
+    win.emitWindowEvent('minimize');
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([first]);
+
+    const second = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+    await expect(h.controller.routeCommand({ command: second, allowOpen: false })).resolves.toBe('queued');
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([first, second]);
+  });
+
+  it('waits for renderer presentation readiness on restore, then delivers once', async () => {
+    const { h, win } = readyVisibleDetached();
+    const cmd = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+    win.emitWebContentsEvent(
+      'did-start-navigation',
+      {},
+      'http://localhost:5173/?sidebarWindow=1#/sidebar-window',
+      false,
+      true,
+    );
+
+    await expect(h.controller.routeCommand({ command: cmd, allowOpen: false })).resolves.toBe('queued');
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([]);
+
+    markReady(h.controller, win);
+    expect(commandPayloads(h)).toEqual([cmd]);
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([cmd]);
+  });
+
+  it('keeps another task queued on restore and flushes after switching back', async () => {
+    const { h, win } = readyVisibleDetached();
+    const cmd = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+    await expect(h.controller.routeCommand({ command: cmd, allowOpen: false })).resolves.toBe('queued');
+
+    h.controller.setContext({ ...ctx, sessionId: 's2' });
+    win.emitWindowEvent('restore');
+    expect(commandPayloads(h)).toEqual([]);
+
+    h.controller.setContext(ctx);
+    expect(commandPayloads(h)).toEqual([cmd]);
+  });
+
+  it('delivers once through the normal showWindow path after minimize', async () => {
+    const { h, win } = readyVisibleDetached();
+    const cmd = { type: 'close-orca-workers-tab' as const, sessionId: 's1' };
+    win.emitWindowEvent('minimize');
+    await expect(h.controller.routeCommand({ command: cmd, allowOpen: false })).resolves.toBe('queued');
+
+    h.controller.open();
+    expect(commandPayloads(h)).toEqual([cmd]);
+  });
+});
+
 describe('renderer navigation lifecycle', () => {
   it('ignores same-document main-frame navigation such as hash routing', () => {
     const h = makeHarness({ detached: true });
