@@ -10,6 +10,7 @@ import { replaceFile } from '../utils/replaceFile.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { providerShareRosterMemberStatus } from '../../shared/providerShare.js';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareApi } from './providerShareApi.js';
 import { providerShareMemberNotes } from './providerShareMemberNotes.js';
@@ -41,7 +42,7 @@ async function readRoster(providerId: string, capturedAt: string, assertCaller: 
   const lines = ['share_id,member_id,display_name,note,status,captured_at'];
   for (const share of shares) {
     for (const member of share.members) {
-      lines.push([share.shareId, member.memberId, member.displayName, notes[member.memberId] ?? '', member.status, capturedAt]
+      lines.push([share.shareId, member.memberId, member.displayName, notes[member.memberId] ?? '', providerShareRosterMemberStatus(member), capturedAt]
         .map(cell).join(','));
     }
   }

@@ -51,6 +51,7 @@ export interface ProviderShareQuotaAccountPorts {
   claudeSubscriptionUsage: typeof readClaudeSubscriptionUsageSnapshotForDeviceLink;
   xaiSubscriptionUsage: typeof readXaiSubscriptionUsageSnapshotForDeviceLink;
   codexRateLimits: typeof readCodexRateLimitsForHost;
+  codexCachedUsage?(providerId: string): Promise<CodexAccountUsagePayload | null>;
   personalCloudMember(): boolean;
   creditUsage(): Promise<unknown>;
   refreshClaudeAccountUsage(force: boolean): Promise<void>;
@@ -201,11 +202,15 @@ function routingWindowAppliesToModel(
   return pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes);
 }
 
+export interface ProviderShareQuotaReadOptions {
+  cacheOnly?: boolean;
+}
+
 export interface ProviderShareQuotaAccounts {
   captureScope(): ProviderShareQuotaScope;
   readonly reader: MetadataContinuityReader;
-  account(providerId: string): Promise<ProviderShareQuotaAccount>;
-  accounts(providerId: string): Promise<ProviderShareQuotaAccount[]>;
+  account(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount>;
+  accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]>;
   result(providerId: string): Promise<ProviderShareQuotaAccountResult>;
 }
 
@@ -234,10 +239,13 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     return tilde > 0 && ports.pluginEngineSuspended(key.slice(0, tilde));
   }
 
-  async function readPluginEngineQuotaAccounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
+  async function readPluginEngineQuotaAccounts(
+    providerId: string,
+    options?: ProviderShareQuotaReadOptions,
+  ): Promise<ProviderShareQuotaAccount[]> {
     const assertCurrent = ports.captureManagement();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
-    const entries = await ports.pluginEnginePoolUsages(providerId);
+    const entries = await ports.pluginEnginePoolUsages(providerId, options?.cacheOnly ? { cacheOnly: true } : undefined);
     assertCurrent();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
     if (entries === 'unsupported') return [empty('unsupported')];
@@ -270,15 +278,18 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     });
   }
 
-  async function readAccount(provider: ProviderView): Promise<ProviderShareQuotaAccount> {
+  async function readAccount(provider: ProviderView, cacheOnly = false): Promise<ProviderShareQuotaAccount> {
     if (!provider.connected || provider.removed || provider.suspended) return empty('unavailable');
     const source = providerWeeklyQuotaSource(provider);
     if (source === 'kimi' || source === 'opencode-go') return empty('unsupported');
     if (source) {
       const now = ports.now();
       if (source === 'claude') {
-        let value = claudeSource(provider, await ports.claudeSubscriptionUsage(provider.id), now);
-        if (value.windows.length === 0) {
+        const snapshot = cacheOnly
+          ? await ports.claudeSubscriptionUsage(provider.id, { background: true })
+          : await ports.claudeSubscriptionUsage(provider.id);
+        let value = claudeSource(provider, snapshot, now);
+        if (!cacheOnly && value.windows.length === 0) {
           value = claudeSource(provider, await ports.claudeSubscriptionUsage(provider.id, { fresh: true }), ports.now());
         }
         return windowsAccount(value);
@@ -286,7 +297,13 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
       const value =
         source === 'xai'
           ? xaiSource(provider, await ports.xaiSubscriptionUsage(provider.id), now)
-          : codexSource(provider, (await ports.codexRateLimits(provider.id))?.rateLimits ?? null, now);
+          : codexSource(
+              provider,
+              cacheOnly
+                ? (ports.codexCachedUsage ? await ports.codexCachedUsage(provider.id) : null)
+                : (await ports.codexRateLimits(provider.id))?.rateLimits ?? null,
+              now,
+            );
       return windowsAccount(value);
     }
     if (provider.id !== 'xd') return empty('unsupported');
@@ -312,7 +329,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
         },
       };
     }
-    await ports.refreshClaudeAccountUsage(false);
+    if (!cacheOnly) await ports.refreshClaudeAccountUsage(false);
     const snapshot = ports.claudeAccountUsage();
     if (!snapshot) return empty(ports.claudeAccountQuotaClear()?.quotaState === 'unlimited' ? 'unlimited' : 'unavailable');
     return {
@@ -329,9 +346,9 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     };
   }
 
-  async function account(providerId: string): Promise<ProviderShareQuotaAccount> {
+  async function account(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount> {
     if (pluginEngineKeyFromProviderId(providerId)) {
-      const accounts = await readPluginEngineQuotaAccounts(providerId);
+      const accounts = await readPluginEngineQuotaAccounts(providerId, options);
       return accounts[0] ?? empty('unavailable');
     }
     const scope = captureQuotaScope();
@@ -339,6 +356,11 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     const provider = (await ports.listProviders()).find((item) => item.id === providerId);
     assertCurrent();
     if (!provider) return empty('unavailable');
+    if (options?.cacheOnly) {
+      const result = await readAccount(provider, true).catch(() => empty('unavailable'));
+      assertCurrent();
+      return result;
+    }
     const key = JSON.stringify(provider);
     const { value: result } = await quotaReader.read(
       {
@@ -360,12 +382,12 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     return JSON.stringify(latest) === key ? result : empty('unavailable');
   }
 
-  async function accounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
-    if (pluginEngineKeyFromProviderId(providerId)) return readPluginEngineQuotaAccounts(providerId);
+  async function accounts(providerId: string, options?: ProviderShareQuotaReadOptions): Promise<ProviderShareQuotaAccount[]> {
+    if (pluginEngineKeyFromProviderId(providerId)) return readPluginEngineQuotaAccounts(providerId, options);
     const assertCurrent = ports.captureManagement();
-    const pooled = await ports.subscriptionPoolUsages(providerId);
+    const pooled = await ports.subscriptionPoolUsages(providerId, options?.cacheOnly ? { cacheOnly: true } : undefined);
     assertCurrent();
-    if (pooled === undefined) return [await account(providerId)];
+    if (pooled === undefined) return [await account(providerId, options)];
     const provider = (await ports.listProviders()).find((item) => item.id === providerId);
     assertCurrent();
     if (!provider?.connected || provider.removed || provider.suspended) return [empty('unavailable')];

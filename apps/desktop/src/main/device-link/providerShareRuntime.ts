@@ -48,7 +48,11 @@ import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc.js';
 import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../remote-agent/host/limitsStore.js';
 import { remoteAgentLimitUsage, revalidateRemoteModelAccess } from './dispatch.desktop.js';
 import { app, ipcMain } from 'electron';
-import { providerShareDesktopNotify } from '../host-window-adapters/providerShareDesktopNotify.js';
+import {
+  isProviderShareAppInForeground,
+  providerShareDesktopNotify,
+} from '../host-window-adapters/providerShareDesktopNotify.js';
+import { createProviderShareInvitationNotifier } from './providerShareInvitationNotifyCore.js';
 import { createProviderShareLegacyControl } from './providerShareLegacyControlCore.js';
 
 import {
@@ -89,7 +93,7 @@ import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './p
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
-import { focusMainWindow } from '../deepLink.js';
+import { focusMainWindow, openMainWindowVoiceSettings } from '../deepLink.js';
 
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
@@ -116,7 +120,9 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { tapWindowBroadcast } from './broadcast-tap.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { broadcast as broadcastLocal } from './index.js';
-import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareApi, providerShareLinkFor, providerShareOwnerKey, setProviderShareForceLegacyPredicate } from './providerShareApi.js';
+import { createDesktopProviderShareCustodyService, startDesktopProviderShareCustody, stopDesktopProviderShareCustody } from './providerShareCustody.js';
+import { executeProviderShareCustodyCommand, parseProviderShareCustodyCommand } from './providerShareCustodyCore.js';
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
@@ -125,6 +131,7 @@ import {
   getReceivedShares,
   isReceivedSharesReady,
   getReceivedSharesSnapshot,
+  acceptProviderShareInvitation,
   leaveProviderShare,
   notifyReceivedShareCatalogChanged,
   previewProviderShare,
@@ -146,7 +153,7 @@ import {
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
 } from './providerShareGuestPrefs.js';
-import { parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
+import { parseProviderShareAcceptInvitationCommand, parseProviderShareGuestRequestCommand } from './providerShareGuestRequestCore.js';
 import { createProviderShareGuestReads, parseProviderShareGuestReadCommand } from './providerShareGuestReadCore.js';
 import {
   applyLocalLinkRevocation,
@@ -187,6 +194,23 @@ type Broadcast = (channel: string, payload: unknown) => void;
 type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void }) => Promise<InvokeResultPayload>;
 
 const legacyControl = createProviderShareLegacyControl();
+const invitationNotifier = createProviderShareInvitationNotifier({
+  isAppInForeground: isProviderShareAppInForeground,
+  formatSingle: (invitation) => ({
+    title: format(t('providerShare.notification.invitationTitle'), {
+      name: invitation.owner.displayName,
+      provider: invitation.providerLabel,
+    }),
+    body: t('providerShare.notification.invitationBody'),
+  }),
+  formatMultiple: (count) => ({
+    title: format(t('providerShare.notification.invitationMultipleTitle'), { count: String(count) }),
+    body: t('providerShare.notification.invitationBody'),
+  }),
+  notify: (title, body) => {
+    void providerShareDesktopNotify(title, body, () => openMainWindowVoiceSettings('providers'));
+  },
+});
 
 let broadcastFn: Broadcast | null = null;
 let shareInvoke: ShareInvoke | null = null;
@@ -500,6 +524,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   const readInvoke = options.invoke;
   running = true;
   void retryDirectForgets();
+  startDesktopProviderShareCustody(custodyService);
   setProviderShareReshareEvents(reshareEvents);
   startProviderShareHost({
     async prepareSnapshot(shares) {
@@ -636,6 +661,9 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
         log.warn('moving received shares to Agent-Net failed', { error: error instanceof Error ? error.message : String(error) });
       }
     },
+    invitationsChanged(invitations) {
+      invitationNotifier.observe(providerShareOwnerKey(), invitations);
+    },
     settled(state, preview) {
       emit(PROVIDER_SHARE_IPC.SETTLED, { state, preview });
       if (state.status !== 'approved' && state.status !== 'rejected') return;
@@ -661,6 +689,7 @@ export function stopProviderShareRuntime(): void {
   directForgetTimer = null;
   shareInvoke = null;
   setProviderShareReshareEvents(null);
+  stopDesktopProviderShareCustody(custodyService);
   stopProviderShareHost();
   stopProviderShareGuest();
   emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
@@ -740,6 +769,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
     case 'leave':
     case 'set-credential-consent':
       return parseProviderShareGuestRequestCommand(value);
+    case 'accept-invitation':
+      return parseProviderShareAcceptInvitationCommand(value);
+    case 'get-custody':
+    case 'set-custody':
+      return parseProviderShareCustodyCommand(value);
     default:
       throwIpcError('INVALID_PARAMS', 'Unknown command');
   }
@@ -795,6 +829,12 @@ const fastPolicyPorts: ProviderShareFastPolicyPorts = {
 
 export { trimProviderUsageHistory };
 
+const custodyService = createDesktopProviderShareCustodyService({
+  requireRunning: () => requireRunning(),
+  ownedChanged: () => emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null),
+});
+setProviderShareForceLegacyPredicate(providerId => custodyService.isEverHosted(providerId));
+
 const createLinkPorts: ProviderShareCreateLinkPorts = {
   requireRunning: () => requireRunning(),
   remoteControlEnabled: () => readDeviceLinkSettings().remoteControlEnabled,
@@ -803,6 +843,7 @@ const createLinkPorts: ProviderShareCreateLinkPorts = {
   pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   deviceId: () => getDeviceId(),
+  forceV1ForProvider: (providerId, assertCurrent) => custodyService.shouldForceV1(providerId, assertCurrent),
   createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
   markActive: () => markProviderShareHostActive(),
   refresh: reason => refreshProviderShareHost(reason),
@@ -1021,11 +1062,16 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       case 'withdraw':
         await withdrawProviderShareRequest(command.requestId);
         return { ok: true };
+      case 'accept-invitation':
+        return acceptProviderShareInvitation(command.memberId);
       case 'leave':
         await leaveProviderShare(command.memberId);
         return { ok: true };
       case 'set-credential-consent':
         return setReceivedShareCredentialConsent(command.shareId, command.skip);
+      case 'get-custody':
+      case 'set-custody':
+        return executeProviderShareCustodyCommand(command, custodyService, assertLive);
     }
   });
 }

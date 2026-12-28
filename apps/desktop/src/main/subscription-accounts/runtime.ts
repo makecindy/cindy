@@ -3327,6 +3327,7 @@ export async function readSubscriptionPoolResetAt(
 }
 export async function readSubscriptionPoolAccountUsages(
   providerId: string,
+  options?: { cacheOnly?: boolean },
 ): Promise<Array<{
   kind: SubscriptionProvider; usage: Usage | undefined;
   account?: Pick<AccountSnapshot['auth'], 'plan' | 'planTier' | 'planDisplayName' | 'planType'>;
@@ -3336,6 +3337,62 @@ export async function readSubscriptionPoolAccountUsages(
   const { kind: provider } = found;
   const state = currentRuntime();
   const accounts = servingAccounts(found).filter((account) => !account.paused);
+  if (options?.cacheOnly === true) {
+    const cachedEntries = await Promise.all(
+      accounts.map(async (account) => {
+        const cached = state.cache.get(keyOf(provider, account.id));
+        if (cached) {
+          return cached.auth.authenticated
+            ? {
+                id: account.id,
+                usage: cached.usage,
+                auth: cached.auth,
+                accountKey: !cached.unavailable ? cached.accountKey : undefined,
+              }
+            : null;
+        }
+        const saved = await readSavedUsage(provider, account.id);
+        if (!saved) return null;
+        const usage: Usage = provider === 'anthropic'
+          ? { claudeUsage: saved as unknown as NonNullable<Usage['claudeUsage']> }
+          : {
+              codexUsage: providerGroupCodexUsageSnapshot(saved),
+              codexCredits: saved.credits as Usage['codexCredits'],
+              codexPlan: typeof saved.planType === 'string' ? saved.planType : undefined,
+            };
+        const auth: AccountSnapshot['auth'] = provider === 'anthropic'
+          ? {
+              authenticated: true,
+              plan: typeof saved.subscriptionType === 'string' ? saved.subscriptionType : undefined,
+              planTier: typeof saved.planTier === 'string' ? saved.planTier : undefined,
+              planDisplayName: typeof saved.planDisplayName === 'string' ? saved.planDisplayName : undefined,
+            }
+          : {
+              authenticated: true,
+              planType: typeof saved.planType === 'string' ? saved.planType : undefined,
+            };
+        return {
+          id: account.id,
+          usage,
+          auth,
+          accountKey: typeof saved.accountFingerprint === 'string' ? saved.accountFingerprint : undefined,
+        };
+      }),
+    );
+    assertOwner(state);
+    const latestFound = poolFor(providerId);
+    if (!latestFound || latestFound.off || latestFound.ref.apiKey || latestFound.kind !== provider) return [];
+    const latestServing = new Set(
+      servingAccounts(latestFound).filter((account) => !account.paused).map((account) => account.id),
+    );
+    const available = cachedEntries.filter((entry): entry is NonNullable<typeof entry> =>
+      entry !== null && latestServing.has(entry.id));
+    return accountProfileGroups(state, provider, available, account => account.accountKey).map(([{ usage, auth }]) => ({
+      kind: provider,
+      usage,
+      account: { plan: auth.plan, planTier: auth.planTier, planDisplayName: auth.planDisplayName, planType: auth.planType },
+    }));
+  }
   const infos = await Promise.all(
     accounts.map((a) => snapshot(state, provider, a.id, false, false, 'read', 'attended')),
   );

@@ -1,4 +1,5 @@
 import type {
+  ProviderShareAcceptResult,
   ProviderShareInvitationIntent,
   ProviderShareLinkPreview,
   ProviderShareReceived,
@@ -46,6 +47,12 @@ export function parseProviderShareGuestRequestCommand(value: Readonly<Record<str
   }
 }
 
+export function parseProviderShareAcceptInvitationCommand(
+  value: Readonly<Record<string, unknown>>,
+): { action: 'accept-invitation'; memberId: string } {
+  return { action: 'accept-invitation', memberId: requiredText(value.memberId, 'memberId', 128) };
+}
+
 export interface ProviderShareGuestRequestApi {
   preview(invitation: string): Promise<ProviderShareLinkPreview>;
   sendRequest(invitation: string, identityCard: string): Promise<ProviderShareRequestState>;
@@ -64,6 +71,7 @@ export interface ProviderShareGuestRequestSources {
   api: ProviderShareGuestRequestApi & {
     getRequest(requestId: string): Promise<ProviderShareRequestState>;
     withdraw(requestId: string): Promise<void>;
+    acceptInvitation?(memberId: string): Promise<ProviderShareAcceptResult>;
     leave(memberId: string): Promise<void>;
   };
   identityCard(invitation: string): Promise<string>;
@@ -418,6 +426,21 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     return { skip: sources.prefs.credentialConsentSkipped(shareId) };
   }
 
+  async function acceptInvitation(memberId: string, guard: () => void = noGuard): Promise<ProviderShareAcceptResult> {
+    const session = sources.session();
+    live(session, guard);
+    if (!sources.api.acceptInvitation) {
+      throwIpcError('INVALID_PARAMS', 'Invitation acceptance is not available');
+    }
+    const result = await sources.api.acceptInvitation(memberId);
+    if (session.current()) {
+      const changed = session.dropInvitation?.(memberId);
+      const refreshed = sources.refreshReceivedAfterCurrent('accepted-invitation').catch(() => undefined);
+      await Promise.all([changed, refreshed]);
+    }
+    return result;
+  }
+
   async function execute(command: ProviderShareGuestRequestCommand, guard: () => void = noGuard): Promise<unknown> {
     switch (command.action) {
       case 'preview':
@@ -437,7 +460,7 @@ export function createProviderShareGuestRequests(sources: ProviderShareGuestRequ
     }
   }
 
-  return { preview, send, get, withdraw, leave, setCredentialConsent, execute, receiveRemote };
+  return { preview, send, get, withdraw, acceptInvitation, leave, setCredentialConsent, execute, receiveRemote };
 }
 
 export type ProviderShareGuestRequests = ReturnType<typeof createProviderShareGuestRequests>;

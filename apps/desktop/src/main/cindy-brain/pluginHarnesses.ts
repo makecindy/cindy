@@ -128,6 +128,7 @@ export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
   onWorkerFailure?(): void;
   force?: boolean;
+  cacheOnly?: boolean;
   staleWhileRevalidate?: boolean;
   treatAsActive?: boolean;
   onTimeout?(): void;
@@ -467,10 +468,11 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const currentGen = usageGenerations.get(cacheKey) ?? 0;
       const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
         && (usageGenerations.get(cacheKey) ?? 0) === currentGen && !!find();
+      const cacheOnly = options?.cacheOnly === true;
       const swr = options?.staleWhileRevalidate === true && options?.force !== true;
       let entry = usageCache.get(cacheKey);
       const existingFlight = usageInFlight.get(cacheKey);
-      if (existingFlight && existingFlight.generation === currentGen) {
+      if (!cacheOnly && existingFlight && existingFlight.generation === currentGen) {
         if (swr && entry?.hasValue && !entry.workerFailure) {
           return entry.value;
         }
@@ -497,6 +499,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             entry = hydrated;
           }
         }
+      }
+      if (cacheOnly) {
+        if (!entry || entry.workerFailure) return null;
+        return entry.value;
       }
       const now = nowFn();
       const shouldRefresh = options?.force === true
@@ -761,8 +767,18 @@ export function invalidatePluginHarnessUsage(key: string, accountDir?: string): 
   registry.invalidateUsage(key, accountDir);
 }
 
+const harnessActivityListeners = new Set<(key: string) => void>();
+
+export function onPluginHarnessActivity(listener: (key: string) => void): () => void {
+  harnessActivityListeners.add(listener);
+  return () => { harnessActivityListeners.delete(listener); };
+}
+
 export function recordPluginHarnessActivity(key: string, accountDir?: string): void {
   registry.recordActivity(key, accountDir);
+  for (const listener of harnessActivityListeners) {
+    try { listener(key); } catch { }
+  }
 }
 
 export interface PluginEngineTurnProbe {

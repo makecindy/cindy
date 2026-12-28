@@ -1907,8 +1907,38 @@ interface PluginEnginePoolAccountUsage {
   routing?: { admissible: boolean; supportedModels?: string[]; coolingScopes: Record<string, number> };
 }
 
+async function readCachedUsage(
+  state: RuntimeState,
+  ref: { engineKey: string; ghostId: string; harnessId: string },
+  accountId: string,
+): Promise<GhostHarnessUsage | null> {
+  if (!liveEngine(ref.engineKey)?.reportsUsage) return null;
+  const key = accountKey(ref.engineKey, accountId);
+  const status = state.status.get(key);
+  if (blocksUsage(status)) return null;
+  const cached = state.usage.get(key);
+  if (cached) return cached.usage;
+  if (canReadPersistedUsageSnapshots()) {
+    const persistKey = usagePersistenceKey('plugin-pool-usage', [ref.engineKey, accountId]);
+    const persisted = await readPersistedUsageSnapshot<GhostHarnessUsage>(persistKey, {
+      validate: (value) => parseGhostHarnessUsage(value) ?? null,
+    });
+    if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+    const latest = state.usage.get(key);
+    if (latest) return blocksUsage(state.status.get(key)) ? null : latest.usage;
+    if (persisted && !blocksUsage(state.status.get(key))) {
+      state.usage.set(key, { usage: persisted.data, at: persisted.savedAt, timedOut: false });
+      return persisted.data;
+    }
+  }
+  const harnessCached = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), { cacheOnly: true }).catch(() => null);
+  if (runtime !== state || state.owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) return null;
+  return blocksUsage(state.status.get(key)) ? null : harnessCached;
+}
+
 export async function readPluginEnginePoolAccountUsages(
   providerId: string,
+  options?: { cacheOnly?: boolean },
 ): Promise<'unsupported' | PluginEnginePoolAccountUsage[] | undefined> {
   if (!parsePluginEngineProviderId(providerId)) return undefined;
   const ref = resolvePluginEngineProvider(providerId);
@@ -1916,9 +1946,10 @@ export async function readPluginEnginePoolAccountUsages(
   const engine = liveEngine(ref.engineKey);
   if (!engine || engine.availability.state === 'unavailable') return [];
   if (!engine.reportsUsage) return 'unsupported';
+  const cacheOnly = options?.cacheOnly === true;
   if (!engine.accounts?.methods.length) {
     const owner = activeOwnerScopeKey();
-    const usage = await readPluginHarnessUsage(ref.engineKey).catch(() => null);
+    const usage = await readPluginHarnessUsage(ref.engineKey, undefined, cacheOnly ? { cacheOnly: true } : undefined).catch(() => null);
     if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) {
       throw new Error('Subscription account owner changed');
     }
@@ -1933,6 +1964,11 @@ export async function readPluginEnginePoolAccountUsages(
   if (accounts.length === 0) return [];
   const reads = await Promise.all(
     accounts.map(async (account) => {
+      if (cacheOnly) {
+        const status = state.status.get(accountKey(ref.engineKey, account.id));
+        const usage = await readCachedUsage(state, ref, account.id).catch(() => null);
+        return { account, status, usage };
+      }
       const [status, usage] = await Promise.all([
         readStatus(state, ref, account.id).catch(() => undefined),
         readUsage(state, ref, account.id).catch(() => null),
@@ -1959,7 +1995,11 @@ export async function readPluginEnginePoolAccountUsages(
   return reads
     .filter((entry) => {
       const latestAccount = latestServing.get(entry.account.id);
-      return latestAccount !== undefined && admissibleFor(entry.status, latestAccount);
+      if (latestAccount === undefined) return false;
+      if (cacheOnly && entry.status === undefined) {
+        return !latestAccount.reloginIdentity && (latestAccount.id === 'default' || entry.usage !== null);
+      }
+      return admissibleFor(entry.status, latestAccount);
     })
     .map((entry) => {
       const key = accountKey(latestRef.engineKey, entry.account.id);

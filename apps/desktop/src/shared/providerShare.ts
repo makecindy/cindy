@@ -8,6 +8,8 @@ import type { RemoteAgentLimits, RemoteAgentLimitsView } from './remoteAgentLimi
 import type { RemoteModelAccessView, RemoteModelSelection } from './remoteModelAccess';
 
 import type {
+  ProviderShareAcceptResult,
+  ProviderShareInvitation,
   ProviderShareLinkPreview,
   ProviderShareMember,
   ProviderShareReceived,
@@ -16,6 +18,7 @@ import type {
   ProviderShareUnusedLink,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from './dataOwnerPush';
+import type { ProviderShareCustodyView } from './providerShareCustody';
 import type { ProviderShareInsights, ProviderShareQuotaAccountResult, ProviderShareVisibility } from './providerShareInsights';
 
 export const SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE =
@@ -26,6 +29,7 @@ export interface ProviderShareReceivedSnapshot {
   ownerStamp: DataOwnerPushStamp;
   confirmedRegions: readonly ProviderShareReceived['owner']['region'][];
   received: readonly ProviderShareReceived[];
+  invitations?: readonly ProviderShareInvitation[];
   leftMemberIds?: readonly string[];
   leftMemberRevision?: number;
   active?: boolean;
@@ -202,9 +206,12 @@ export type ProviderShareCommand =
   | { action: 'send-request'; link: string }
   | { action: 'get-request'; requestId: string }
   | { action: 'withdraw'; requestId: string }
+  | { action: 'accept-invitation'; memberId: string }
   | { action: 'leave'; memberId: string }
   | { action: 'get-credential-consent'; shareId: string }
-  | { action: 'set-credential-consent'; shareId: string; skip: boolean };
+  | { action: 'set-credential-consent'; shareId: string; skip: boolean }
+  | { action: 'get-custody'; providerId: string }
+  | { action: 'set-custody'; providerId: string; enabled: boolean };
 
 export interface ProviderShareCredentialConsentView {
   skip: boolean;
@@ -244,9 +251,12 @@ export interface ProviderShareCommandResult {
   'send-request': ProviderShareRequestState;
   'get-request': ProviderShareRequestState;
   withdraw: { ok: true };
+  'accept-invitation': ProviderShareAcceptResult;
   leave: { ok: true };
   'get-credential-consent': ProviderShareCredentialConsentView;
   'set-credential-consent': ProviderShareCredentialConsentView;
+  'get-custody': ProviderShareCustodyView;
+  'set-custody': ProviderShareCustodyView;
 }
 
 export const PROVIDER_SHARE_AGENT_DEVICE_PREFIX = 'share:';
@@ -266,4 +276,15 @@ export function isRemoteAgentDeviceSource(value: string | null | undefined): boo
   if (!value || value.trim() !== value) return false;
   if (!isProviderShareAgentDeviceId(value)) return true;
   return PROVIDER_SHARE_ID_PATTERN.test(providerShareIdOfAgentDeviceId(value) ?? '');
+}
+
+export function providerShareRosterMemberStatus(member: {
+  status: string;
+  pendingAcceptance?: boolean;
+  ownerPaused?: boolean;
+}): string {
+  if (member.pendingAcceptance === true) {
+    return member.ownerPaused === true ? 'pending_acceptance_paused' : 'pending_acceptance';
+  }
+  return member.status;
 }

@@ -1500,6 +1500,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         dirtyRowKeys.add(key);
       }
       scheduleFlush();
+      if (usage.providerId) notifyProviderShareUsageRecorded(usage.providerId);
     },
 
     query(shareIds: ReadonlySet<string>, range: ProviderShareUsageRange): ProviderShareMemberUsage[] {
@@ -1582,6 +1583,19 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 }
 
 export type ProviderShareUsageStore = ReturnType<typeof createProviderShareUsageStore>;
+
+const shareUsageRecordedListeners = new Set<(providerId: string) => void>();
+
+export function onProviderShareUsageRecorded(listener: (providerId: string) => void): () => void {
+  shareUsageRecordedListeners.add(listener);
+  return () => { shareUsageRecordedListeners.delete(listener); };
+}
+
+function notifyProviderShareUsageRecorded(providerId: string): void {
+  for (const listener of shareUsageRecordedListeners) {
+    try { listener(providerId); } catch { }
+  }
+}
 
 let store: ProviderShareUsageStore | null = null;
 

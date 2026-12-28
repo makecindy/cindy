@@ -28,11 +28,12 @@ export interface ProviderShareAliasPorts {
   deviceId(): string;
   sha256Hex(value: string): string;
   captureScope(): { isCurrent(): boolean };
+  forceLegacyProvider?(providerId: string): boolean;
 }
 
 type CreateLink = ProviderShareApi['createLink'];
 type SetMember = ProviderShareApi['setMember'];
-type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
+type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string; forceLegacy?: boolean };
 
 export type ProviderShareAliasApi = Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
   createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
@@ -83,13 +84,18 @@ export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): Pro
     ...ports.legacy,
     async createLink(input, assertCurrent) {
       const scope = ports.captureScope();
-      const route = ports.selectedRoute();
-      if (!route && ports.active()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Agent-Net is not ready');
+      const { forceLegacy, ...linkInput } = input;
+      const forceV1 = forceLegacy === true || ports.forceLegacyProvider?.(linkInput.providerId) === true;
+      if (forceV1 && !ports.allowsLegacy()) {
+        throwIpcError('REMOTE_AGENT_SHARE_LEGACY_DISABLED', 'PROVIDER_SHARE_CUSTODY_LEGACY_DISABLED');
+      }
+      const route = forceV1 ? null : ports.selectedRoute();
+      if (!forceV1 && !route && ports.active()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Agent-Net is not ready');
       const identityCard = route?.v === 3 ? PRIVATE_PROVIDER_SHARE_IDENTITY_CARD
-        : input.identityCard ?? await ports.identityCard('share-link', ports.sha256Hex(`${ports.deviceId()}:${input.providerId}`));
+        : linkInput.identityCard ?? await ports.identityCard('share-link', ports.sha256Hex(`${ports.deviceId()}:${linkInput.providerId}`));
       if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
       assertCurrent?.();
-      const payload = { ...input, identityCard };
+      const payload = { ...linkInput, identityCard };
       if (!route) return ports.legacy.createLink(payload);
       ports.rememberService(route);
       const result = await ports.scoped(route).createLink(payload);
@@ -132,6 +138,9 @@ export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): Pro
       const proof = commit(result.status);
       return { ...result, authorityCommit: { ...proof,
         isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
+    },
+    async acceptInvitation(id) {
+      return aliasApi('members', id, { allowLegacyOnUnreadableVault: true }).api.acceptInvitation(id);
     },
     async leave(id) {
       const { route, api } = aliasApi('members', id, { allowLegacyOnUnreadableVault: true });

@@ -79,6 +79,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
+  forgetAgentNetProviderShareMember,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
   agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
@@ -4836,4 +4837,89 @@ it('keeps a joined guest task listed while its origin list request fails and fal
   expect(pending.authorityIncomplete).toBe(true);
   expect(pending.sharedTasks).toEqual([]);
   expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
+});
+
+it('preserves remaining cached invitations after forgetting one declined invitation when the next refresh fails', async () => {
+  const invitedAt = '2026-12-28T00:00:00.000Z';
+  const invA = {
+    shareId: 'share-inv-a',
+    memberId: 'mem-inv-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  const invB = {
+    shareId: 'share-inv-b',
+    memberId: 'mem-inv-b',
+    providerId: 'openai',
+    providerLabel: 'OpenAI B',
+    hostDeviceId: 'host-b',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Bob', avatarUrl: null, region: 'cn' as const },
+    invitedAt,
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let failLegacy = false;
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (failLegacy) throw Object.assign(new Error('network down'), { status: 503 });
+      return { shares: [], invitations: [invA, invB] };
+    }
+    return { shares: [] };
+  });
+
+  const initial = await providerShareApi.listReceived();
+  expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-a', 'mem-inv-b']);
+
+  forgetAgentNetProviderShareMember('mem-inv-a', null);
+  failLegacy = true;
+  const fallback = await providerShareApi.listReceived();
+  expect(fallback.invitations?.map((item) => item.memberId)).toEqual(['mem-inv-b']);
+});
+
+it('omits invitations when offline past the 120s authority grace window and restores authoritative empty lists on reconnect', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const invA = {
+    shareId: 'share-offline-a',
+    memberId: 'mem-offline-a',
+    providerId: 'anthropic',
+    providerLabel: 'Claude A',
+    hostDeviceId: 'host-a',
+    deviceName: 'Cindy',
+    owner: { displayName: 'Alice', avatarUrl: null, region: 'cn' as const },
+    invitedAt: '2026-12-28T00:00:00.000Z',
+    ownerPaused: false,
+  };
+  state.allowLegacy = true;
+  state.agentNetEnabled = false;
+  let mode: 'initial' | 'offline' | 'old-server-empty' = 'initial';
+  state.card.mockImplementation(async (endpoint: string) => {
+    if (endpoint === '/api/device-link/provider-shares/received') {
+      if (mode === 'offline') throw Object.assign(new Error('network down'), { status: 503 });
+      if (mode === 'old-server-empty') return { shares: [] };
+      return { shares: [], invitations: [invA] };
+    }
+    return { shares: [] };
+  });
+  try {
+    const initial = await providerShareApi.listReceived();
+    expect(initial.invitations?.map((item) => item.memberId)).toEqual(['mem-offline-a']);
+
+    mode = 'offline';
+    await vi.advanceTimersByTimeAsync(150_000);
+    const expired = await providerShareApi.listReceived();
+    expect(expired.invitations).toBeUndefined();
+
+    mode = 'old-server-empty';
+    const recovered = await providerShareApi.listReceived();
+    expect(recovered.invitations).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

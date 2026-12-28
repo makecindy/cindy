@@ -15,13 +15,14 @@ import {
   readClaudeAccountQuotaClear,
   triggerClaudeAccountUsageRefresh,
 } from '../usage/claudeAccountUsage.js';
+import { readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import {
   readClaudeSubscriptionUsageSnapshotForDeviceLink,
   readXaiSubscriptionUsageSnapshotForDeviceLink,
   readCodexRateLimitsForHost,
 } from '../maker-ipc/usage.js';
 import { remoteBackgroundInvoke } from './index.js';
-import { createProviderShareQuotaAccounts } from './providerShareQuotaAccountCore.js';
+import { createProviderShareQuotaAccounts, type ProviderShareQuotaReadOptions } from './providerShareQuotaAccountCore.js';
 import { createProviderShareGroupQuotaReader } from './providerShareGroupQuotaCore.js';
 
 const quotaAccounts = createProviderShareQuotaAccounts({
@@ -30,11 +31,12 @@ const quotaAccounts = createProviderShareQuotaAccounts({
     getClientEndpoint('deviceLinkApiBaseUrl'), getClientEndpoint('modelAccessApiBaseUrl')]),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   pluginEngineSuspended: (key) => readPluginEnginePrefs(key).suspended === true,
-  pluginEnginePoolUsages: (providerId) => readPluginEnginePoolAccountUsages(providerId),
-  subscriptionPoolUsages: (providerId) => readSubscriptionPoolAccountUsages(providerId),
+  pluginEnginePoolUsages: (providerId, options) => readPluginEnginePoolAccountUsages(providerId, options),
+  subscriptionPoolUsages: (providerId, options) => readSubscriptionPoolAccountUsages(providerId, options),
   claudeSubscriptionUsage: (...input) => readClaudeSubscriptionUsageSnapshotForDeviceLink(...input),
   xaiSubscriptionUsage: (providerId) => readXaiSubscriptionUsageSnapshotForDeviceLink(providerId),
   codexRateLimits: (providerId) => readCodexRateLimitsForHost(providerId),
+  codexCachedUsage: (providerId) => readCodexAccountUsageSnapshot(providerId),
   personalCloudMember: () => {
     const auth = getAuthState();
     return auth.mode === 'cloud' && auth.user?.membershipKind === 'personal';
@@ -54,8 +56,11 @@ export function readProviderShareQuotaAccount(providerId: string): Promise<Provi
   return quotaAccounts.account(providerId);
 }
 
-export function readProviderShareQuotaAccounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
-  return quotaAccounts.accounts(providerId);
+export function readProviderShareQuotaAccounts(
+  providerId: string,
+  options?: ProviderShareQuotaReadOptions,
+): Promise<ProviderShareQuotaAccount[]> {
+  return quotaAccounts.accounts(providerId, options);
 }
 
 export function readProviderShareQuotaAccountResult(providerId: string): Promise<ProviderShareQuotaAccountResult> {

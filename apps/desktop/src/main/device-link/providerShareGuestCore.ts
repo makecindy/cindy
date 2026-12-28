@@ -5,6 +5,7 @@ import {
   PROVIDER_SHARE_AUTHORITY_GRACE_MS,
   isProviderAccessDeniedError,
   providerShareHostPeer,
+  type ProviderShareInvitation,
   type ProviderShareLinkPreview,
   type ProviderShareListing,
   type ProviderShareReceived,
@@ -47,6 +48,7 @@ type Region = 'cn' | 'global';
 export interface ProviderShareGuestEvents {
   catalogChanged?(agentDeviceId: string): void;
   changed(received: readonly ProviderShareReceived[], changed: boolean): void;
+  invitationsChanged?(invitations: readonly ProviderShareInvitation[]): void;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
 }
 
@@ -143,6 +145,7 @@ export interface ProviderShareGuestSession {
   shareOfMember(memberId: string): string | null;
   noteLeft(shareId: string, memberId: string): void;
   dropMember(memberId: string): Promise<void> | void;
+  dropInvitation?(memberId: string): Promise<void> | void;
 }
 
 interface Runtime {
@@ -157,6 +160,7 @@ interface Runtime {
   events: ProviderShareGuestEvents;
   scope: string | null;
   received: ProviderShareReceived[];
+  invitations: ProviderShareInvitation[];
   unavailable: ReadonlySet<string>;
   authorityIncomplete: boolean;
   listConfirmed: boolean;
@@ -542,6 +546,14 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
               }
             }
             rt.received = received;
+            if (received.invitations !== undefined) {
+              rt.invitations = [...received.invitations];
+              try {
+                rt.events.invitationsChanged?.(rt.invitations);
+              } catch (error) {
+                log.warn('received invitations listener failed', { error: String(error) });
+              }
+            }
             if (!rt.authorityIncomplete) {
               const present = new Set(receivedIds);
               for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
@@ -596,6 +608,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
                 void emitChanged(rt);
               } else if (isAuthoritativeShareListDenial(error)) {
                 rt.received = [];
+                rt.invitations = [];
                 rt.listUnavailable = false;
                 rt.unavailable = new Set();
                 rt.authorityIncomplete = false;
@@ -680,6 +693,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       refreshMembership: () => refreshReceivedSharesAfterCurrent('already-member', rt),
       settled: (state, preview) => rt.events.settled(state, preview),
       shareOfMember: memberId => allReceived(rt).find(share => share.memberId === memberId)?.shareId
+        ?? rt.invitations.find(invitation => invitation.memberId === memberId)?.shareId
         ?? [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
         rt.leftShareIds.add(shareId);
@@ -689,6 +703,11 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       },
       dropMember(memberId) {
         rt.received = rt.received.filter((share) => share.memberId !== memberId);
+        rt.invitations = rt.invitations.filter((invitation) => invitation.memberId !== memberId);
+        return emitChanged(rt);
+      },
+      dropInvitation(memberId) {
+        rt.invitations = rt.invitations.filter((invitation) => invitation.memberId !== memberId);
         return emitChanged(rt);
       },
     };
@@ -882,6 +901,7 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         events,
         scope,
         received: [],
+        invitations: [],
         fetchedAt: 0,
         viewAnchor: null,
         confirmedShareViews: new Map(),
@@ -1020,12 +1040,14 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
         }
       }
       const received = valid ? allReceived(rt) : [];
+      const invitations = valid && rt.invitations.length > 0 ? [...rt.invitations] : undefined;
       const unavailable = [...unavailableSet];
       return {
         ownerStamp,
         receivedChangeSequence,
         confirmedRegions: loadedRegions,
         received,
+        ...(invitations ? { invitations } : {}),
         ...(departure ? { leftMemberIds: [...departure.ids], leftMemberRevision: departure.revision } : {}),
         ...(unavailable.length ? { unavailableShareIds: unavailable } : {}),
         active: valid,
