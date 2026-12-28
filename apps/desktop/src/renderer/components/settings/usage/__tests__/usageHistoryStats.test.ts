@@ -256,6 +256,32 @@ describe('actual gateway ACP costs', () => {
       acpMissingPrice: true,
     });
   });
+
+  it('keeps fully discounted zero actual costs priced through range filtering', () => {
+    const zeroActual = { ...actualMoney, amount: 0 };
+    const zeroEstimate = { ...actualMoney, amount: 0, approximate: true, kind: 'value-estimate' as const };
+    const row = {
+      day: '2026-08-22',
+      agentKind: 'acp' as const,
+      model: 'discounted-model',
+      providerId: 'acp-plugin:dsh:cli',
+      acpHasEstimate: false,
+      acpMissingPrice: false,
+      money: zeroActual,
+      apiMoney: zeroActual,
+      subscriptionEstimateMoney: zeroEstimate,
+      tokens: 1100,
+      inputTokens: 1000,
+      outputTokens: 100,
+    };
+    const filtered = filterUsageHistoryPayload(payload({ modelDaily: [row] }), 'today')!;
+    expect(filtered.modelDaily[0]).toMatchObject({ acpMissingPrice: false });
+    expect(filtered.models[0]).toMatchObject({ acpMissingPrice: false, money: zeroActual });
+    expect(buildModelRows(filtered)[0]).toMatchObject({
+      actualCost: zeroActual,
+      acpMissingPrice: false,
+    });
+  });
 });
 
 describe('buildAgentRows', () => {

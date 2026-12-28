@@ -146,6 +146,68 @@ describe('daily ledger multi-currency rows', () => {
     } finally { harness.close(); }
   });
 
+  it('keeps XD actual-cost kind when currency inference made the charge approximate', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      setActiveLedgerCurrency('USD');
+      const providerId = 'acp-plugin:_ns__local__dsh-acp:dsh@xd';
+      await incrementDailyModelUsage({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId,
+        money: { amount: 0.25, currency: 'USD', approximate: true, kind: 'actual-cost', estimateReasons: ['inferred-currency'] },
+        inputTokensDelta: 100,
+        outputTokensDelta: 20,
+        cacheReadTokensDelta: 0,
+        cacheCreateTokensDelta: 0,
+      });
+      await incrementDailyModelUsage({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId,
+        money: usd(0.75),
+        inputTokensDelta: 100,
+        outputTokensDelta: 20,
+        cacheReadTokensDelta: 0,
+        cacheCreateTokensDelta: 0,
+      });
+      const rows = await getModelUsageSince('0000-01-01');
+      expect(rows).toEqual([expect.objectContaining({
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId,
+        acpMissingPrice: false,
+        money: expect.objectContaining({ amount: 1, currency: 'USD', kind: 'actual-cost', approximate: true }),
+      })]);
+    } finally { harness.close(); }
+  });
+
+  it('keeps a fully discounted priced-zero ACP charge as actual cost', async () => {
+    const harness = createHarness();
+    try {
+      harness.sqlite.exec(await readFile(new URL('../../../../drizzle/0151_opposite_nightcrawler.sql', import.meta.url), 'utf8'));
+      setActiveLedgerCurrency('USD');
+      await incrementDailyModelUsage({
+        agentKind: 'acp',
+        model: 'discounted-model',
+        providerId: 'acp-plugin:_ns__local__dsh-acp:dsh@xd',
+        money: { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' },
+        inputTokensDelta: 100,
+        outputTokensDelta: 20,
+        cacheReadTokensDelta: 0,
+        cacheCreateTokensDelta: 0,
+      });
+      const rows = await getModelUsageSince('0000-01-01');
+      expect(rows).toEqual([expect.objectContaining({
+        agentKind: 'acp',
+        model: 'discounted-model',
+        acpMissingPrice: false,
+        money: expect.objectContaining({ amount: 0, currency: 'USD', kind: 'actual-cost', approximate: false }),
+      })]);
+    } finally { harness.close(); }
+  });
+
   it('never overwrites an existing day total when the ledger currency flips', async () => {
     const harness = createHarness();
     try {

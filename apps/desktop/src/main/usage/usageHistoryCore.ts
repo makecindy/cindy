@@ -591,7 +591,8 @@ export async function readUsageHistoryWith(
         bucket.requestCount = (bucket.requestCount ?? 0) + row.requestCount;
       }
     }
-    if (row.money.kind === 'actual-cost' && row.money.amount > 0) {
+    if (row.money.kind === 'actual-cost' &&
+      (row.money.amount > 0 || row.acpMissingPrice === false)) {
       bucket.apiMonies.push(row.money);
     }
     const isEstimateRow =
@@ -617,7 +618,7 @@ export async function readUsageHistoryWith(
         : bucket.estimateMonies.length > 0
           ? addOrZero(bucket.estimateMonies, 'value-estimate')
           : zeroEstimate();
-    const money = apiMoney.amount > 0 ? apiMoney : subscriptionEstimateMoney;
+    const money = bucket.apiMonies.length > 0 ? apiMoney : subscriptionEstimateMoney;
     return {
       ...(bucket.agentKind === 'acp'
         ? { acpHasEstimate: bucket.acpHasEstimate, acpMissingPrice: bucket.acpMissingPrice }

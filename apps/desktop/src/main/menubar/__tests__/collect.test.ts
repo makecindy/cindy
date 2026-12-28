@@ -2216,6 +2216,17 @@ it('keeps missing-price warnings while booking partially priced actual ACP costs
   expect(scope.daily[0]).toMatchObject({ paid: 0.25, acpMissingPrice: true });
 });
 
+it('keeps fully discounted priced-zero ACP usage priced in the menubar scope', () => {
+  const zeroActual = { amount: 0, currency: 'USD', approximate: false, kind: 'actual-cost' } as const;
+  const payload = { modelDaily: [
+    { day: '2026-10-11', agentKind: 'acp', model: 'discounted', tokens: 300, money: zeroActual,
+      apiMoney: zeroActual, subscriptionEstimateMoney: zeroActual, acpHasEstimate: false, acpMissingPrice: false },
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, ['2026-10-11'], []);
+  expect(scope.daily[0]).toMatchObject({ paid: 0, acpMissingPrice: false });
+  expect(scope.daily[0].acpEstimate).toBeUndefined();
+});
+
 it('labels usage with catalog display names and folds route variants together', () => {
   const money = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' }) as const;
   const days = dayKeysEndingAt('2026-10-11', 1);
