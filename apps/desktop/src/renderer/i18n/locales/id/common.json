@@ -19579,7 +19579,6 @@
       "steerNotSent": "Tidak terkirim. Penyisipan pesan sementara tidak tersedia; drafmu tetap disimpan",
       "credentialSwitchApplied": "Pengalihan sumber model sudah berlaku.",
       "credentialSwitchFailed": "Pengalihan sumber model gagal. Pilih model lagi.",
-      "sharedAntigravityMemoryHint": "Antigravity yang dibagikan tidak otomatis mengakses memori proyek di komputer ini. Untuk menggunakannya, beralihlah ke model lokal yang mendukung memori Cindy.",
       "credentialSwitchKeptSettings": "Pergantian kali ini tidak selesai; tugas tetap memakai pengaturan sebelumnya.",
       "modelSwitchContextGuard": {
         "warnToast": "Percakapan ini sudah memakai {{used}}, sekitar {{pct}}% dari kapasitas model baru ({{total}})",

@@ -19843,7 +19843,6 @@
       "steerNotSent": "Mensagem não enviada. O encaminhamento está temporariamente indisponível; o rascunho foi mantido.",
       "credentialSwitchApplied": "A mudança de fornecedor de modelos já está em vigor.",
       "credentialSwitchFailed": "A mudança de fornecedor de modelos falhou. Escolha novamente o modelo.",
-      "sharedAntigravityMemoryHint": "O Antigravity partilhado não acede automaticamente à memória local do projeto. Para a utilizar, mude para um modelo local compatível com a memória da Cindy.",
       "credentialSwitchKeptSettings": "A alteração não foi concluída. A tarefa continuará a usar as definições anteriores.",
       "modelSwitchContextGuard": {
         "warnToast": "Esta conversa já utiliza {{used}} — cerca de {{pct}}% da capacidade de {{total}} do novo modelo",

@@ -19509,7 +19509,6 @@
       "steerNotSent": "未发送，暂时无法插话，草稿已保留",
       "credentialSwitchApplied": "模型来源切换已生效。",
       "credentialSwitchFailed": "模型来源切换失败，请重新选择。",
-      "sharedAntigravityMemoryHint": "共享的 Antigravity 不会自动接入本机项目记忆。如需使用，请切换到本机支持 Cindy 记忆的模型。",
       "credentialSwitchKeptSettings": "本次切换未完成，任务会继续使用原来的设置。",
       "modelSwitchContextGuard": {
         "warnToast": "这段对话已经用了 {{used}}，换过去大约会占新模型容量（{{total}}）的 {{pct}}%",
