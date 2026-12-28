@@ -577,6 +577,16 @@ describe('makerChatStore text delta batching', () => {
     } finally { unsubscribe(); }
   });
 
+  it('preserves raw diagnostic array payloads when a terminal event has the generic turn-failed reason', () => {
+    const unsubscribe = makerChatStore.subscribeLight(SESSION_ID, vi.fn());
+    try {
+      const message = '[{"message":"internal diagnostic"}]';
+      onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code',
+        data: { isTerminal: true, message, reason: 'turn-failed' } } });
+      expect(makerChatStore.getLightSnapshot(SESSION_ID).error).toBe(message);
+    } finally { unsubscribe(); }
+  });
+
   it('restores the active error row ID from a snapshot without replaying its terminal event', () => {
     const notify = vi.fn();
     const unsubscribe = makerChatStore.subscribeLight(SESSION_ID, notify);

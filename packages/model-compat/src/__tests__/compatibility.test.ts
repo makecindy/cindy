@@ -623,7 +623,8 @@ describe('request-owned Responses compatibility', () => {
       const restoredEvent = frames.find(frame => frame.type === 'response.custom_tool_call_input.done');
       expect(restoredEvent?.input).toBe(input);
       expect(restoredEvent?.item_id).toBe(itemId || argumentId ? 'ctc_a' : undefined);
-      expect(frames.some(frame => frame.type.startsWith('response.function_call_arguments.'))).toBe(false);
+      expect(frames.filter(frame => frame.type === 'response.function_call_arguments.delta')).toHaveLength(2);
+      expect(frames.some(frame => frame.type === 'response.function_call_arguments.done')).toBe(false);
     } else {
       expect(frames).toContainEqual(events[2]);
       expect(frames).toContainEqual(events[3]);

@@ -4410,6 +4410,13 @@ function hostErrorReceiptRequired(sessionId: string): boolean {
   return typeof window !== 'undefined' && window.electronAPI?.hostClientMode === true && !isRemoteSessionSticky(sessionId);
 }
 
+function markStaleDeferredErrorPersistId(sessionId: string, persistId: string | null | undefined): void {
+  if (!persistId) return;
+  const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
+  stale.add(persistId);
+  _staleDeferredErrorPersistIds.set(sessionId, stale);
+}
+
 function persistTurnErrorDeferredTracked(
   sessionId: string,
   errData: Record<string, unknown> | null,
@@ -4431,9 +4438,7 @@ function persistTurnErrorDeferredTracked(
       const id = scopeCurrent && matchesRequestedError && typeof persistId === 'string' && persistId ? persistId : undefined;
       if (id && (!hostReceipt || sessions.get(sessionId)?.errorInstanceId === instance)) {
         if ((_liveErrorEpoch.get(sessionId) ?? 0) !== epoch) {
-          const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
-          stale.add(id);
-          _staleDeferredErrorPersistIds.set(sessionId, stale);
+          markStaleDeferredErrorPersistId(sessionId, id);
         }
         bindLiveErrorPersistId(sessionId, id, epoch);
       }
@@ -4470,12 +4475,14 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
     else if (state.historyLoaded) setState(sessionId, s => ({ ...s, historyLoaded: false }));
     return;
   }
+  const staleIds = _staleDeferredErrorPersistIds.get(sessionId);
+  const isStale = Boolean(persistId && staleIds?.has(persistId));
   if (
     persistId &&
     !state.errorPersistId &&
     state.error &&
     !_deferredTurnErrorPersist.has(sessionId) &&
-    !_staleDeferredErrorPersistIds.get(sessionId)?.has(persistId) &&
+    !isStale &&
     !disposedIntentCoversLiveError(sessionId, state)
   ) {
     bindLiveErrorPersistId(sessionId, persistId);
@@ -4485,8 +4492,12 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
     if (!_activeViewSessions.has(sessionId) && latest.historyLoaded) {
       setState(sessionId, (s) => (s.historyLoaded ? { ...s, historyLoaded: false } : s));
     }
-    if (!_staleDeferredErrorPersistIds.get(sessionId)?.has(persistId)) {
+    if (!isStale) {
       claimDisposedLiveErrorRow(sessionId, persistId);
+    }
+    if (isStale && staleIds) {
+      staleIds.delete(persistId);
+      if (staleIds.size === 0) _staleDeferredErrorPersistIds.delete(sessionId);
     }
     return;
   }
@@ -4861,6 +4872,30 @@ function getOrCreateState(sessionId: string): SessionChatState {
   return state;
 }
 
+function transientBannerErrorPatch(message: string): Partial<SessionChatState> {
+  return {
+    error: message,
+    errorSdkError: null,
+    usageLimitRecovery: null,
+    errorSourceProviderId: undefined,
+    errorReason: null,
+    errorCanContinue: false,
+    actionRequired: undefined,
+    reconnectHandoff: undefined,
+    toolLoop: null,
+    outputLimit: null,
+    recoverableError: null,
+    hiddenFailure: undefined,
+    projectedFailureId: undefined,
+    errorRetryText: null,
+    errorPersistId: null,
+    errorInstanceId: undefined,
+    hostErrorTailRecoveryId: undefined,
+    usageLimitWait: null,
+    networkRecoveryWait: null,
+  };
+}
+
 function setState(
   sessionId: string,
   updater: (prev: SessionChatState) => SessionChatState,
@@ -4878,11 +4913,38 @@ function setState(
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
   }
-  if (!next.error && (next.errorInstanceId || next.hostErrorTailRecoveryId)) {
-    next = { ...next, errorInstanceId: undefined, hostErrorTailRecoveryId: undefined };
-  }
-  if (!next.error && (next.errorSourceProviderId || next.errorSdkError != null)) {
-    next = { ...next, errorSourceProviderId: undefined, errorSdkError: null };
+  if (!next.error) {
+    if (
+      next.errorInstanceId !== undefined ||
+      next.hostErrorTailRecoveryId !== undefined ||
+      next.errorSourceProviderId !== undefined ||
+      next.errorSdkError != null ||
+      next.actionRequired !== undefined ||
+      next.reconnectHandoff !== undefined ||
+      next.toolLoop !== null ||
+      next.outputLimit !== null ||
+      next.errorPersistId !== null
+    ) {
+      next = {
+        ...next,
+        errorInstanceId: undefined,
+        hostErrorTailRecoveryId: undefined,
+        errorSourceProviderId: undefined,
+        errorSdkError: null,
+        actionRequired: undefined,
+        reconnectHandoff: undefined,
+        toolLoop: null,
+        outputLimit: null,
+        errorPersistId: null,
+      };
+    }
+    if (!next.recoverableError && (next.errorReason !== null || next.usageLimitRecovery !== null)) {
+      next = {
+        ...next,
+        errorReason: null,
+        usageLimitRecovery: null,
+      };
+    }
   }
   if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
@@ -7431,7 +7493,9 @@ export function handleStreamEvent(
             ? null
             : typeof event.persistId === 'string' && event.persistId
                 ? event.persistId
-                : state.errorPersistId,
+                : state.error && liveErrorTextMatchesRow(state.error, errMsg, reason)
+                  ? state.errorPersistId
+                  : null,
         isStreaming: false,
         activeTurnRetryText: null,
         continuationTurnClientId: null,
@@ -12999,26 +13063,6 @@ async function dispatchRemoteOptimisticSend(
   }
 }
 
-function inputFailureState(error: unknown) {
-  return {
-    error: remoteErrorMessageForBanner(error),
-    errorSdkError: null,
-    errorPersistId: null,
-    errorInstanceId: undefined,
-    hostErrorTailRecoveryId: undefined,
-    errorSourceProviderId: undefined,
-    errorReason: null,
-    errorCanContinue: false,
-    usageLimitRecovery: null,
-    actionRequired: undefined,
-    reconnectHandoff: undefined,
-    toolLoop: null,
-    outputLimit: null,
-    recoverableError: null,
-    errorRetryText: null,
-  };
-}
-
 function settleRemoteOptimisticFailure(sessionId: string, clientId: string, error?: unknown): void {
   traceRemoteSendDropped(clientId);
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
@@ -13055,7 +13099,9 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
     messages: s.messages.filter(
       (message) => !(message.clientId === clientId && message.isPendingPersist),
     ),
-    ...(error !== undefined ? inputFailureState(error) : {}),
+    ...(error !== undefined
+      ? transientBannerErrorPatch(remoteErrorMessageForBanner(error))
+      : {}),
   }));
 }
 
@@ -16874,7 +16920,7 @@ async function sendMessageCore(
       }
       setState(sessionId, (s) => ({
         ...s,
-        ...(!imageUnsupported && inputFailureState(err)),
+        ...(!imageUnsupported && transientBannerErrorPatch(remoteErrorMessageForBanner(err))),
         pendingQueue: s.pendingQueue.filter(
           (item) => !(item.clientId === queued.clientId && item.isPendingEnqueue === true),
         ),
@@ -16922,7 +16968,11 @@ function compactSession(
     )
       .then(({ projection }) => projection.error === null)
       .catch((err) => {
-        setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
+        const message = remoteErrorMessageForBanner(err);
+        setState(sessionId, (s) => ({
+          ...s,
+          ...transientBannerErrorPatch(message),
+        }));
         return false;
       })
   );
@@ -17256,7 +17306,10 @@ async function steerMessageCore(
       }
       rollbackOptimisticSteer();
       if (imageUnsupported) return false;
-      setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
+      setState(sessionId, (s) => ({
+        ...s,
+        ...transientBannerErrorPatch(remoteErrorMessageForBanner(err)),
+      }));
       return false;
     });
 }
@@ -17386,7 +17439,13 @@ function steerQueuedMessage(sessionId: string, clientId: string): Promise<boolea
             toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
             return false;
           }
-          setState(sessionId, (s) => ({ ...s, ...inputFailureState(err) }));
+          const message = remoteErrorMessageForBanner(
+            err instanceof Error ? err.message : String(err),
+          );
+          setState(sessionId, (s) => ({
+            ...s,
+            ...transientBannerErrorPatch(message),
+          }));
           return false;
         });
     },
@@ -17548,11 +17607,19 @@ function matchesRetriedInput(
 }
 
 function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<boolean> {
+  const dataOwner = getDataOwnerGeneration();
   setState(sessionId, (s) =>
     s.disposedErrorPersistId === clientId ? s : { ...s, disposedErrorPersistId: clientId },
   );
+  const incarnation = sessionIncarnations.get(sessionId);
   return dismissErrorTailMessage(sessionId, clientId).then((persisted) => {
-    if (!persisted && sessions.get(sessionId)?.disposedErrorPersistId === clientId) {
+    if (
+      !persisted &&
+      isDataOwnerGenerationCurrent(dataOwner) &&
+      sessions.has(sessionId) &&
+      sessionIncarnations.get(sessionId) === incarnation &&
+      sessions.get(sessionId)?.disposedErrorPersistId === clientId
+    ) {
       setState(sessionId, (s) =>
         s.disposedErrorPersistId === clientId ? { ...s, disposedErrorPersistId: null } : s,
       );
@@ -17612,8 +17679,11 @@ function disposedIntentCoversLiveError(sessionId: string, state: SessionChatStat
 function claimDisposedLiveErrorRow(sessionId: string, persistId: string): void {
   const intent = _disposedLiveErrorIntents.get(sessionId);
   if (!intent) return;
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
   void listMessagesFor(sessionId)
     .then((rows) => {
+      if (!isDataOwnerGenerationCurrent(dataOwner) || sessionIncarnations.get(sessionId) !== incarnation) return;
       if (_disposedLiveErrorIntents.get(sessionId) !== intent) return;
       const row = rows.find((m) => m.clientId === persistId);
       const mapped = row ? mapServerMessages([row])[0] : undefined;
@@ -17810,20 +17880,34 @@ function continueAfterSilentStop(sessionId: string): void {
 
 function dismissErrorTailMessage(sessionId: string, clientId: string): Promise<boolean> {
   if (!sessionId || !clientId) return Promise.resolve(false);
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
   const setDismissed = (dismissed: boolean): void => {
-    setState(sessionId, (s) => ({
-      ...s,
-      messages: s.messages.map((m) =>
-        m.clientId === clientId && m.role === 'error' ? { ...m, errorDismissed: dismissed } : m,
-      ),
-    }));
+    if (!sessions.has(sessionId)) return;
+    setState(sessionId, (s) => {
+      let changed = false;
+      const nextMessages = s.messages.map((m) => {
+        if (m.clientId === clientId && m.role === 'error' && m.errorDismissed !== dismissed) {
+          changed = true;
+          return { ...m, errorDismissed: dismissed };
+        }
+        return m;
+      });
+      return changed ? { ...s, messages: nextMessages } : s;
+    });
   };
   setDismissed(true);
   return dismissErrorMessageFor(sessionId, clientId).then(
     () => true,
     (err: unknown) => {
       log.warn('persist error dismiss failed, rolling back optimistic dismiss:', err);
-      setDismissed(false);
+      if (
+        isDataOwnerGenerationCurrent(dataOwner) &&
+        sessions.has(sessionId) &&
+        sessionIncarnations.get(sessionId) === incarnation
+      ) {
+        setDismissed(false);
+      }
       return false;
     },
   );
@@ -17926,6 +18010,9 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     forceRemovePersisted: Boolean(remoteDeviceId),
   });
   invalidateRemoteMessageCache(sessionId, remoteDeviceId);
+  const preClearState = sessions.get(sessionId);
+  const preClearErrorPersistId = preClearState?.errorPersistId;
+  const preClearDisposedErrorPersistId = preClearState?.disposedErrorPersistId;
   let guardTimeoutId: ReturnType<typeof setTimeout> | undefined;
   let guardResult:
     | { kind: 'projection'; projection: AgentInputProjection }
@@ -17983,7 +18070,15 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
     if (remoteDeviceId) scheduleRemoteClearRetry(sessionId);
   }
 
+  const priorSessionState = sessions.get(sessionId);
+  markStaleDeferredErrorPersistId(sessionId, preClearErrorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, preClearDisposedErrorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, priorSessionState?.errorPersistId);
+  markStaleDeferredErrorPersistId(sessionId, priorSessionState?.disposedErrorPersistId);
   _lastViewedAt.delete(sessionId);
+  _pendingErrorClearOnLeave.delete(sessionId);
+  _deferredTurnErrorPersist.delete(sessionId);
+  _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   discardPendingTextDelta(sessionId);
   const closePromise = clearOperation.api
     .closeSession(sessionId, { preserveWorkspace: true })
@@ -18020,12 +18115,21 @@ async function clearSessionAfterGuardImpl(sessionId: string, clearedAt: string):
       error: null,
       usageLimitRecovery: null,
       errorReason: null,
+      actionRequired: undefined,
       reconnectHandoff: undefined,
       toolLoop: null,
       outputLimit: null,
       recoverableError: null,
+      hiddenFailure: undefined,
+      projectedFailureId: undefined,
       activeTurnRetryText: null,
       errorRetryText: null,
+      errorPersistId: null,
+      disposedErrorPersistId: null,
+      inputRecovery: null,
+      usageLimitWait: null,
+      networkRecoveryWait: null,
+      credentialSwitchWait: null,
       ...permissionCards([]),
       pendingAppPermissions: [],
       pendingAskUser: null,

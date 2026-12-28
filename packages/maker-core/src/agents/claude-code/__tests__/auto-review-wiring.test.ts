@@ -2293,6 +2293,187 @@ describe('Auto-review wiring: confirmation answers last for the whole user reque
     await handle.close();
   });
 
+  describe('file reads', () => {
+    async function openRead(mode: PermissionMode = 'auto', deviceHosted?: DeviceHostedSession) {
+      const base = await makeTempDir();
+      const real = path.join(base, 'real');
+      await fs.mkdir(real);
+      await fs.symlink(real, path.join(base, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+      for (const name of ['notes.txt', 'other.txt', 'book.ipynb']) await fs.writeFile(path.join(real, name), 'one');
+      const session = await open(mode, deviceHosted);
+      let reads = 0;
+      const read = (input: Record<string, unknown>, toolName = 'Read') => {
+        reads += 1;
+        return session.run({ description: `Attempt ${reads}`, ...input }, toolName);
+      };
+      const declineRead = async (input: Record<string, unknown>, toolName = 'Read') => {
+        if (mode === 'auto') session.verdicts.push('ask');
+        session.answers.push(async () => deny('User denied'));
+        expect((await read(input, toolName)).behavior).toBe('deny');
+        expect(session.prompts()).toBe(1);
+        if (mode !== 'auto') await session.handle.setPermissionMode!('auto');
+      };
+      return { ...session, base, file: path.join(real, 'notes.txt'), read, declineRead };
+    }
+
+    it.each((['ask', 'auto'] as const).flatMap((mode) => (['range', 'relative path', 'path spelling', 'real location'] as const)
+      .map((variant) => [mode, variant] as const)))('matches a file read by its location (%s, %s)', async (mode, variant) => {
+      const { handle, base, file, workingDir, read, declineRead, prompts, oneTimePrompts } = await openRead(mode);
+      await declineRead({ file_path: file });
+      await read({ file_path: path.join(path.dirname(file), 'other.txt') });
+      expect(prompts()).toBe(1);
+      const input = {
+        range: { file_path: file, offset: 10, limit: 5 },
+        'relative path': { file_path: path.relative(workingDir, file) },
+        'path spelling': { file_path: `${path.dirname(file)}${path.sep}x${path.sep}..${path.sep}notes.txt` },
+        'real location': { file_path: path.join(base, 'linked', 'notes.txt') },
+      }[variant];
+      expect((await read(input)).behavior).toBe('allow');
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('matches a notebook read by its location', async () => {
+      const { handle, base, read, declineRead, oneTimePrompts } = await openRead();
+      await declineRead({ notebook_path: path.join(base, 'real', 'book.ipynb') }, 'NotebookRead');
+      await read({ notebook_path: path.join(base, 'linked', 'book.ipynb'), cell_id: 'a' }, 'NotebookRead');
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it.each([['Read', 'NotebookRead'], ['NotebookRead', 'Read']] as const)('matches one file across read tools (%s then %s)', async (first, second) => {
+      const { handle, base, read, declineRead, oneTimePrompts } = await openRead();
+      const input = (toolName: string) => ({ [toolName === 'Read' ? 'file_path' : 'notebook_path']: path.join(base, 'real', 'book.ipynb') });
+      await declineRead(input(first), first);
+      await read(input(second), second);
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('still matches a read by its path after the folder link changes', async () => {
+      const { handle, base, read, declineRead, oneTimePrompts } = await openRead();
+      const linked = path.join(base, 'linked');
+      await declineRead({ file_path: path.join(linked, 'notes.txt') });
+      await fs.mkdir(path.join(base, 'next'));
+      await fs.writeFile(path.join(base, 'next', 'notes.txt'), 'two');
+      await fs.rm(linked, { recursive: true });
+      await fs.symlink(path.join(base, 'next'), linked, process.platform === 'win32' ? 'junction' : 'dir');
+      await read({ file_path: path.join(linked, 'notes.txt'), limit: 5 });
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('keeps an answer for a workspace file after switching to Auto', async () => {
+      const { handle, workingDir, read, declineRead, prompts, oneTimePrompts } = await openRead('ask');
+      for (const name of ['notes.txt', 'other.txt']) await fs.writeFile(path.join(workingDir, name), 'one');
+      await declineRead({ file_path: path.join(workingDir, 'notes.txt') });
+      expect((await read({ file_path: path.join(workingDir, 'other.txt') })).behavior).toBe('allow');
+      expect(prompts()).toBe(1);
+      await read({ file_path: path.join(workingDir, 'notes.txt'), limit: 5 });
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it.each(['through the workspace', 'directly'] as const)('matches the file shown on the confirmation card (first read %s)', async (first) => {
+      const { handle, base, file, workingDir, canUseTool, seen, read, declineRead, answers, prompts, oneTimePrompts } = await openRead('ask');
+      const next = path.join(base, 'next');
+      await fs.mkdir(next);
+      await fs.writeFile(path.join(next, 'notes.txt'), 'two');
+      await fs.symlink(next, path.join(workingDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+      const throughWorkspace = () => canUseTool('Read', { file_path: path.join(workingDir, 'linked', 'notes.txt') }, { toolUseID: 'linked', blockedPath: file });
+      if (first === 'directly') {
+        await declineRead({ file_path: file });
+      } else {
+        answers.push(async () => deny('User denied'));
+        expect((await throughWorkspace()).behavior).toBe('deny');
+        expect(permissionRequests(seen)[0]?.input).toEqual({ file_path: file });
+        await handle.setPermissionMode!('auto');
+      }
+      expect((await read({ file_path: path.join(next, 'notes.txt') })).behavior).toBe('allow');
+      expect(prompts()).toBe(1);
+      const result = first === 'directly' ? await throughWorkspace() : await read({ file_path: file, limit: 5 });
+      expect(result.behavior).toBe('allow');
+      expect(oneTimePrompts()).toBe(1);
+      if (first === 'through the workspace') {
+        await read({ file_path: path.join(workingDir, 'linked', 'notes.txt'), limit: 5 });
+        expect(oneTimePrompts()).toBe(2);
+      }
+      await handle.close();
+    });
+
+    it('matches a read by its path in a hosted session', async () => {
+      const { handle, read, declineRead, prompts, oneTimePrompts } = await openRead('ask', {
+        workingDir: '/repo', extraDirs: [], writableDirs: [], platform: 'darwin', shell: '/bin/zsh',
+        isGitRepo: true, tunnelUrl: 'http://127.0.0.1:1', tunnelToken: 'test-only', mcpServers: [],
+      });
+      await declineRead({ file_path: '/data/notes.txt' }, 'mcp__cindy_exec__Read');
+      await read({ file_path: '/data/other.txt' }, 'mcp__cindy_exec__Read');
+      expect(prompts()).toBe(1);
+      await read({ file_path: '../data/notes.txt', limit: 5 }, 'mcp__cindy_exec__Read');
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('matches the file shown on the confirmation card in a hosted session', async () => {
+      const { handle, canUseTool, seen, answers, read, prompts, oneTimePrompts } = await openRead('ask', {
+        workingDir: '/repo', extraDirs: [], writableDirs: [], platform: 'darwin', shell: '/bin/zsh',
+        isGitRepo: true, tunnelUrl: 'http://127.0.0.1:1', tunnelToken: 'test-only', mcpServers: [],
+      });
+      answers.push(async () => deny('User denied'));
+      await expect(canUseTool('mcp__cindy_exec__Read', { file_path: '/srv/linked.txt' }, { toolUseID: 'outside', blockedPath: '/data/notes.txt' }))
+        .resolves.toMatchObject({ behavior: 'deny' });
+      expect(permissionRequests(seen)[0]?.input).toEqual({ file_path: '/data/notes.txt' });
+      await handle.setPermissionMode!('auto');
+      await read({ file_path: '/data/other.txt' }, 'mcp__cindy_exec__Read');
+      expect(prompts()).toBe(1);
+      await read({ file_path: '/data/notes.txt', limit: 5 }, 'mcp__cindy_exec__Read');
+      expect(oneTimePrompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('leaves a reported file alone when the confirmation is for another file', async () => {
+      const { handle, file, workingDir, canUseTool, seen, answers, read, prompts } = await openRead('ask');
+      const inside = path.join(workingDir, 'inside.txt');
+      await fs.writeFile(inside, 'one');
+      answers.push(async () => deny('User denied'));
+      await expect(canUseTool('Read', { file_path: file }, { toolUseID: 'reported', blockedPath: inside })).resolves.toMatchObject({ behavior: 'deny' });
+      expect(permissionRequests(seen)[0]?.input).toEqual({ file_path: file });
+      await handle.setPermissionMode!('auto');
+      expect((await read({ file_path: inside })).behavior).toBe('allow');
+      expect(prompts()).toBe(1);
+      await handle.close();
+    });
+
+    it.each([['Read', 'Write'], ['Write', 'Read']] as const)('tracks reads and writes separately (%s then %s)', async (first, second) => {
+      const { handle, file, read, declineRead, prompts } = await openRead();
+      await declineRead({ file_path: file }, first);
+      expect((await read({ file_path: file }, second)).behavior).toBe('allow');
+      expect(prompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('returns to automatic review after an approved read with no earlier refusal', async () => {
+      const { handle, file, verdicts, read, prompts } = await openRead();
+      verdicts.push('ask');
+      expect((await read({ file_path: file })).behavior).toBe('allow');
+      expect((await read({ file_path: file, limit: 5 })).behavior).toBe('allow');
+      expect(prompts()).toBe(1);
+      await handle.close();
+    });
+
+    it('starts over for reads once a new user message is delivered', async () => {
+      const { handle, file, read, declineRead, prompts, oneTimePrompts } = await openRead();
+      await handle.send({ type: 'user', content: 'Set up the project.' });
+      await declineRead({ file_path: file });
+      await read({ file_path: file, limit: 5 });
+      expect(oneTimePrompts()).toBe(1);
+      await handle.send({ type: 'user', content: 'Go ahead.' });
+      expect((await read({ file_path: file, limit: 9 })).behavior).toBe('allow');
+      expect(prompts()).toBe(2);
+      await handle.close();
+    });
+  });
+
   it('keeps reviewer blocks and Full access unchanged after a refusal', async () => {
     const { handle, verdicts, run, prompts, declineOnce } = await open();
     await declineOnce();
