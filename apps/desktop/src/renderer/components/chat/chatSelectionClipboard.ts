@@ -1,4 +1,9 @@
 import type { ClipboardEvent } from 'react';
+import {
+  SHARE_DEFERRED_IMAGE_SRC_ATTR,
+  SHARE_PENDING_IMAGE_ATTR,
+  sanitizeDeferredImageSrc,
+} from '@/lib/shareConversationImage';
 
 export const CHAT_SELECTION_EXCLUDE_SELECTOR = '.sr-only, [data-chat-video-preview], [data-chat-copy-exclude]';
 
@@ -21,6 +26,19 @@ const SEMANTIC_CONTAINER_SELECTOR = 'a, strong, b, em, i, u, s, del, code, pre, 
 function isEditable(node: Node): boolean {
   const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
   return Boolean(element?.closest(EDITABLE_SELECTOR));
+}
+
+function resolveRestorableImageSrc(element: Element): string | null {
+  if (!element.matches('img')) return null;
+  const deferredSrc = element.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+  if (deferredSrc !== null) {
+    return sanitizeDeferredImageSrc(deferredSrc);
+  }
+  if (element.hasAttribute(SHARE_PENDING_IMAGE_ATTR)) {
+    const currentSrc = element.getAttribute('src')?.trim() ?? '';
+    return currentSrc ? currentSrc : null;
+  }
+  return null;
 }
 
 export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
@@ -103,6 +121,15 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     if (preservesWhitespace(whitespace)) copy.setAttribute('style', `white-space: ${whitespace};`);
     const decoration = (element as HTMLElement).style.textDecorationLine;
     if (decoration) (copy as HTMLElement).style.textDecorationLine = decoration;
+    if (element.matches('img')) {
+      copy.removeAttribute(SHARE_PENDING_IMAGE_ATTR);
+      copy.removeAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+      const deferredSrc = element.getAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR);
+      if (deferredSrc !== null) {
+        const safeSrc = sanitizeDeferredImageSrc(deferredSrc);
+        if (safeSrc) copy.setAttribute('src', safeSrc);
+      }
+    }
     if (element.matches('img:not([data-gallery-src]):not([data-chat-audio-cover])') &&
         !element.closest('[data-chat-image-preview]')) {
       const image = element as HTMLImageElement;
@@ -225,7 +252,10 @@ export function copyChatSelection(event: ClipboardEvent<HTMLElement>): void {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const element = node as Element;
-    if (styleOf(element).display === 'none' || styleOf(element).contentVisibility === 'hidden') return null;
+    const restoredImageSrc = resolveRestorableImageSrc(element);
+    if (styleOf(element).contentVisibility === 'hidden') return null;
+    if (styleOf(element).display === 'none' && !restoredImageSrc) return null;
+    if (element.matches('img') && element.hasAttribute(SHARE_DEFERRED_IMAGE_SRC_ATTR) && !restoredImageSrc) return null;
     if (styleOf(element).opacity === '0') {
       needsRenderedPlainText = true;
       return null;

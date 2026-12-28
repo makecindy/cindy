@@ -120,7 +120,7 @@ const DEFERRED_IMAGE_SRC_META_MAP: Record<string, string> = {
   '"': '%22',
 };
 
-function sanitizeDeferredImageSrc(value: string): string | null {
+export function sanitizeDeferredImageSrc(value: string): string | null {
   const trimmed = value.trim();
   if (!isSafeDeferredImageSrc(trimmed)) return null;
   return trimmed.replace(/[<">]/g, (ch) => DEFERRED_IMAGE_SRC_META_MAP[ch] ?? ch);

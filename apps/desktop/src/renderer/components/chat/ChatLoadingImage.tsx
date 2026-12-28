@@ -83,6 +83,7 @@ function ImageLoad({ onLoad, style, className, src, placeholderClassName, ...pro
       {!loaded && (
         <span
           ref={placeholderRef}
+          data-chat-copy-exclude
           {...{ [SHARE_EXCLUDE_ATTR]: '' }}
           role="status"
           aria-label={t('chat.imageMissing.loading')}
