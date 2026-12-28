@@ -5670,6 +5670,19 @@ describe('Bot adapters in the shared event pipeline', () => {
     await h.dispose();
   });
 
+  it('leaves a group turn without a recorded input to the accepted-turn fallback', async () => {
+    const h = harness();
+    const settleLaneTurn = vi.fn(async (_terminal: BotGroupLaneTerminal) => true);
+    (h.deps as unknown as { botGroupChatServiceHolder: unknown }).botGroupChatServiceHolder = { settleLaneTurn };
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientId.mockReturnValue(null);
+    h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+    h.emit(event('done', { result: 'answer' }));
+    await microtasks();
+    expect(settleLaneTurn).toHaveBeenCalledOnce();
+    expect(settleLaneTurn.mock.calls[0]![0]).toMatchObject({ activeInputClientId: null, activeInputClientIds: undefined });
+    await h.dispose();
+  });
+
   it.each(['max_tokens', 'max_turn_requests'] as const)('settles ACP group-lane %s as an error', async stopReason => {
     const h = harness();
     const settleLaneTurn = vi.fn(async () => true);
