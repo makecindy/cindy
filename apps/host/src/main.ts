@@ -2057,7 +2057,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         },
         share: async id => (await prepareMarketShare({
           serverError: ServerApiError, request: serverApi, token: () => currentSessionToken, refresh: refreshAuthSession,
-          realm: pluginMarketRealm, region: pluginMarketRealm() === 'global' ? 'global' : 'cn',
+          realm: pluginMarketRealm, region: pluginMarketRealm(),
           baseUrl: () => readAuthEndpoints(pluginMarketRealm()).shareBaseUrl ?? '',
           session: () => ({ mode: getActiveAppSession().mode, ownerGeneration: getActiveAppSession().generation,
             isAuthenticated: account.authenticated }),
@@ -3914,7 +3914,7 @@ const hostAuxiliaryModels = createHostAuxiliaryModels({
 });
 
 const ipcLog = createLogger('host-ipc');
-const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
+const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : hostPackageRegion();
 const pluginMarketBaseUrl = () => {
   try {
     const realm = pluginMarketRealm();
