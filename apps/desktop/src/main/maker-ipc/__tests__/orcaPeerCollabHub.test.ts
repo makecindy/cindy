@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { XdtHelperToolRegistry } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperToolRegistry.js';
 import { registerListSessionQueueTool } from '../../../../../../packages/lizi-mcps/src/xdt-helper/list_session_queue.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
@@ -51,11 +51,21 @@ function drizzleDir(): string {
   return path.resolve(process.cwd(), 'drizzle');
 }
 
+let sharedTemplateDir: string | null = null;
+let sharedTemplateDbPath: string | null = null;
+
 function createMigratedSqlite(filePath: string) {
+  const copiedFromTemplate =
+    !fs.existsSync(filePath) && sharedTemplateDbPath !== null && fs.existsSync(sharedTemplateDbPath);
+  if (copiedFromTemplate) {
+    fs.copyFileSync(sharedTemplateDbPath!, filePath);
+  }
   const rawDb = new Database(filePath);
   loadSqliteVec(rawDb);
   rawDb.pragma('foreign_keys = ON');
-  runMigrationReplay(rawDb, { drizzleDir: drizzleDir() });
+  if (!copiedFromTemplate) {
+    runMigrationReplay(rawDb, { drizzleDir: drizzleDir() });
+  }
   const orm = drizzle(rawDb, { schema });
   const client: DbClient = createDbClientForHandle({
     db: rawDb,
@@ -482,6 +492,27 @@ async function readMessageRecord(
   if (!res.ok) throw new Error(`getMessageById failed: ${res.errorCode} ${res.message}`);
   return { message: res.message };
 }
+
+beforeAll(() => {
+  sharedTemplateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-pr3-desktop-template-'));
+  sharedTemplateDbPath = path.join(sharedTemplateDir, 'template.sqlite');
+  const templateDb = new Database(sharedTemplateDbPath);
+  try {
+    loadSqliteVec(templateDb);
+    templateDb.pragma('foreign_keys = ON');
+    runMigrationReplay(templateDb, { drizzleDir: drizzleDir() });
+  } finally {
+    templateDb.close();
+  }
+});
+
+afterAll(() => {
+  if (sharedTemplateDir) {
+    fs.rmSync(sharedTemplateDir, { recursive: true, force: true });
+    sharedTemplateDir = null;
+    sharedTemplateDbPath = null;
+  }
+});
 
 afterEach(async () => {
   while (activeDisposers.length > 0) {
