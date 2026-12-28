@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -164,6 +165,17 @@ describe.skipIf(!fs.existsSync(CODEX))('native exec-server HTTP requests', () =>
       expect((await http(`${origin}/moved`, { redirectPolicy })).result?.status).toBe(307);
     }
     expect(seen.map((item) => item.url)).toEqual(['/moved', '/moved']);
+  });
+
+  it('changes no file before the connection is initialized', { timeout: 30_000 }, async () => {
+    const { relay, messages } = await connect('full');
+    const target = path.join(project, 'early.txt');
+    const send = (message: unknown) => relay.handle({ t: 'ws', connId: 'c2', kind: 'message', data: JSON.stringify(message) });
+    relay.handle({ t: 'ws', connId: 'c2', kind: 'open', path: '/ws/exec-server' });
+    send({ id: 101, method: 'initialize', params: { clientName: 'cindy-test', clientVersion: '1' } });
+    send({ id: 102, method: 'fs/writeFile', params: { path: pathToFileURL(target).href, dataBase64: '', sandbox: null } });
+    await expect.poll(() => messages.find((item) => item.id === 102)?.error, { timeout: 10_000 }).toBeDefined();
+    expect(fs.existsSync(target)).toBe(false);
   });
 
   it('applies the stricter configuration after a change', { timeout: 30_000 }, async () => {

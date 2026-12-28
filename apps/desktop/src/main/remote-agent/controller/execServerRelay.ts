@@ -491,7 +491,7 @@ export class ExecServerRelay {
   private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly unsupportedMethods = new Set<string>();
-  private initialServers?: Promise<ConfiguredHttpServer[] | null>;
+  private initialServers?: ConfiguredHttpServer[];
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
   constructor(private readonly deps: ExecServerRelayDeps) {}
@@ -700,10 +700,10 @@ export class ExecServerRelay {
       if (read) read.phase = 'awaiting-child-reply';
       const params = mapExecServerFileData(message.params, this.deps.workspace, message.method);
       connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
-      if (message.method === 'initialized') void this.readInitialServers(connection);
     };
     if (connection.queue) {
       this.enqueue(connection, () => this.deliver(connId, connection, id, write, actions));
+      if (message.method === 'initialized') this.holdForInitialServers(connection);
       return;
     }
     for (const [index, action] of actions.entries()) {
@@ -718,12 +718,15 @@ export class ExecServerRelay {
       return;
     }
     write();
+    if (message.method === 'initialized') this.holdForInitialServers(connection);
   }
 
   private async forwardHttpRequest(connId: string, connection: Connection, message: ForwardedMessage): Promise<void> {
-    const [initial, current] = await Promise.all([this.readInitialServers(connection), this.readConfiguredServers(connection)]);
+    if (!this.initialServers) await connection.queue;
     if (connection.closed) return;
-    const servers = (current ?? []).filter((server) => initial?.some(({ url, tokenVariable }) => (
+    const current = await this.readConfiguredServers(connection);
+    if (!current) return;
+    const servers = current.filter((server) => this.initialServers?.some(({ url, tokenVariable }) => (
       url === server.url && tokenVariable === server.tokenVariable
     )));
     const params = configuredHttpRequest(message.params, servers);
@@ -736,12 +739,13 @@ export class ExecServerRelay {
     connection.child.stdin.write(JSON.stringify({ ...message, params }) + '\n');
   }
 
-  private readInitialServers(connection: Connection): Promise<ConfiguredHttpServer[] | null> {
-    this.initialServers ??= this.readConfiguredServers(connection).then((servers) => {
-      if (!servers) this.initialServers = undefined;
-      return servers;
+  private holdForInitialServers(connection: Connection): void {
+    if (this.initialServers) return;
+    this.enqueue(connection, async () => {
+      if (connection.closed) return;
+      const servers = await this.readConfiguredServers(connection);
+      if (servers) this.initialServers ??= servers;
     });
-    return this.initialServers;
   }
 
   private async readConfiguredServers(connection: Connection): Promise<ConfiguredHttpServer[] | null> {
@@ -759,7 +763,7 @@ export class ExecServerRelay {
       return configuredHttpServers(reply.result);
     } catch {
       this.deps.log?.warn('remote agent: exec-server MCP configuration could not be read');
-      return null;
+      return [];
     }
   }
 
