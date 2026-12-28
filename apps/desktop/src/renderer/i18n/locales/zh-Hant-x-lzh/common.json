@@ -30642,6 +30642,7 @@
     "localRevoked": "本機已撤與彼電腦之遙訪授命，請於本機 Cindy 設定重授。"
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "記憶體不足，差事之窗已閉。騰出記憶體後，可自行重開。",
     "close": "關之",
     "message": "視窗因記憶體不足已自動恢復，正在執行的工作已保留。",
     "return": "返回原差事"

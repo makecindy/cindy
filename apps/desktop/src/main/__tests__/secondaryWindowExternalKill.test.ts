@@ -21,6 +21,7 @@ interface FakeApp extends EventEmitter {
 const state = vi.hoisted(() => ({
   app: undefined as unknown,
   windows: [] as unknown[],
+  notify: vi.fn(),
   spawn: vi.fn(() => ({ unref: vi.fn() })),
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -33,6 +34,7 @@ vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
   const app = Object.assign(new Emitter(), {
     isPackaged: false,
+    name: 'Cindy',
     isReady: () => true,
     quit: vi.fn(),
     exit: vi.fn(),
@@ -92,6 +94,14 @@ vi.mock('electron', async () => {
   return {
     app,
     BrowserWindow: SyntheticWindow,
+    Notification: class extends Emitter {
+      static isSupported() { return true; }
+      constructor(readonly options: { title: string; body: string }) { super(); }
+      show() {
+        state.notify(this.options);
+        this.emit('close');
+      }
+    },
     crashReporter: { start: vi.fn() },
     ipcMain: { on: vi.fn(), handle: vi.fn() },
     nativeTheme: { shouldUseDarkColors: false },
@@ -101,6 +111,7 @@ vi.mock('electron', async () => {
     utilityProcess: { fork: vi.fn() },
   };
 });
+vi.mock('../i18n.desktop.js', () => ({ t: (key: string) => key }));
 vi.mock('../logger', () => ({
   createLogger: () => state.log,
   disableDevTerminalMirror: vi.fn(),
@@ -133,7 +144,7 @@ const gone = (win: FakeWindow, reason = 'killed') =>
   win.webContents.emit('render-process-gone', {}, { reason, exitCode: 15 });
 const nextTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
-describe('external kill of a secondary session window', () => {
+describe('secondary session window renderer exits', () => {
   let listenersBefore: Map<string, unknown[]>;
   let resetSecondary: () => void;
 
@@ -341,13 +352,80 @@ describe('external kill of a secondary session window', () => {
     expectAlive();
   });
 
-  it('keeps the shutdown policy for oom', async () => {
-    const { open, fatal } = await boot();
+  it('closes only the out-of-memory session window and lets the user reopen it', async () => {
+    const { main, open, secondary, expectAlive } = await boot();
+    const target = open('synthetic-a');
+    const other = open('synthetic-b');
+    gone(target, 'oom');
+    expect(target.isDestroyed()).toBe(false);
+    await nextTurn();
+    expectAlive();
+    expect(target.destroyCalls).toBe(1);
+    expect(target.webContents.reload).not.toHaveBeenCalled();
+    expect(main.webContents.reload).not.toHaveBeenCalled();
+    expect(other.isDestroyed()).toBe(false);
+    expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-a' })).toBeNull();
+    expect(secondary.findSecondaryWindowForSession({ sessionId: 'synthetic-b' })?.window).toBe(other);
+    expect(state.notify).toHaveBeenCalledExactlyOnceWith({
+      title: 'Cindy',
+      body: 'rendererOomRecovery.secondaryClosed',
+      silent: true,
+    });
+    const reopened = open('synthetic-a');
+    expect(reopened).not.toBe(target);
+    expect(reopened.isDestroyed()).toBe(false);
+  });
+
+  it('isolates consecutive out-of-memory failures without repeated notifications', async () => {
+    const { open, expectAlive } = await boot();
+    const targets = [open('synthetic-a'), open('synthetic-b'), open('synthetic-c')];
+    for (const target of targets) gone(target, 'oom');
+    await nextTurn();
+    for (const target of targets) expect(target.destroyCalls).toBe(1);
+    expect(state.notify).toHaveBeenCalledOnce();
+    expectAlive();
+  });
+
+  it('still reports a session window retired by another listener without destroying it twice', async () => {
+    const { open, expectAlive } = await boot();
+    const target = open('synthetic-a');
+    target.webContents.once('render-process-gone', () => target.destroy());
+    gone(target, 'oom');
+    await nextTurn();
+    expect(target.destroyCalls).toBe(1);
+    expect(state.notify).toHaveBeenCalledOnce();
+    expectAlive();
+  });
+
+  it('keeps OOM containment independent of notification availability', async () => {
+    const { open, expectAlive } = await boot();
+    state.notify.mockImplementationOnce(() => { throw new Error('unavailable'); });
     const target = open('synthetic-a');
     gone(target, 'oom');
-    expect(fatal.mock.calls).toEqual([['render-process-gone:oom']]);
-    await vi.waitFor(() => expect(app().exit).toHaveBeenCalledWith(1));
-    expect(target.destroyCalls).toBe(0);
+    await nextTurn();
+    expect(target.destroyCalls).toBe(1);
+    expect(state.log.warn).toHaveBeenCalledWith('failed to show secondary window OOM notice');
+    expectAlive();
+  });
+
+  it('limits automatic replacement of failing hidden spares without prompting the user', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { secondary, expectAlive } = await boot();
+    secondary.prewarmSecondaryWindow();
+    const first = lastWindow();
+    gone(first, 'oom');
+    await nextTurn();
+    expect(first.destroyCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const replacement = lastWindow();
+    expect(replacement).not.toBe(first);
+    gone(replacement, 'oom');
+    await nextTurn();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(replacement.destroyCalls).toBe(1);
+    expect(lastWindow()).toBe(replacement);
+    expect(state.notify).not.toHaveBeenCalled();
+    expectAlive();
   });
 
   it('keeps the shutdown policy for a killed window that is not a session window', async () => {

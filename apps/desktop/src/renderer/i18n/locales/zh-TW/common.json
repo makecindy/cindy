@@ -30637,6 +30637,7 @@
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "任務視窗因記憶體不足而關閉。釋放記憶體後，可以手動重新開啟。",
     "close": "關閉",
     "message": "視窗因記憶體不足已自動復原，正在執行的工作已保留。",
     "return": "返回原任務"

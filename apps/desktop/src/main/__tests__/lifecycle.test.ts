@@ -21,6 +21,7 @@ vi.mock('electron', () => ({
     getVersion: () => '0.0.0-test',
   },
   BrowserWindow: { getAllWindows: () => [] },
+  Notification: { isSupported: () => false },
   crashReporter: { start: vi.fn() },
 }));
 
@@ -1091,8 +1092,8 @@ describe('installQuitHandler render-process-gone', () => {
     }
   });
 
-  it('logs sanitized diagnostics with a secondary window fatal crash', async () => {
-    const { handler, app, restore } = await installAndGrabHandler();
+  it('logs sanitized diagnostics when only the secondary window closes after OOM', async () => {
+    const { handler, app, fatal, restore } = await installAndGrabHandler();
     try {
       const registry = await import('../secondaryWindowRegistry');
       const contents = {
@@ -1105,6 +1106,7 @@ describe('installQuitHandler render-process-gone', () => {
       };
       const win = Object.assign(new EventEmitter(), {
         webContents: contents,
+        destroy: vi.fn(),
         isDestroyed: () => false,
       });
       registry.registerSecondaryAppWindow(win as unknown as Electron.BrowserWindow, {
@@ -1112,10 +1114,13 @@ describe('installQuitHandler render-process-gone', () => {
         bootDeviceId: null,
       });
       handler(undefined, contents, { reason: 'oom', exitCode: 9 });
-      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      await new Promise<void>((resolve) => { setImmediate(resolve); });
+      expect(win.destroy).toHaveBeenCalledOnce();
+      expect(fatal).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
       const logged = mocks.logger.error.mock.calls.at(-1)?.[0] as string;
       expect(logged).toBe(
-        `render-process-gone: reason=oom exitCode=9 role=secondary webContentsId=501 rendererPid=5150 electron=${expectedElectronVersion()}`,
+        `render-process-gone: reason=oom exitCode=9 role=secondary webContentsId=501 rendererPid=5150 electron=${expectedElectronVersion()} — closing secondary window`,
       );
       expect(logged).not.toContain('sensitive.invalid');
       expect(logged).not.toContain('secret');

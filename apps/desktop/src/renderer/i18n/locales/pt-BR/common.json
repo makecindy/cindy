@@ -31252,6 +31252,7 @@
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "Uma janela de tarefa foi fechada por falta de memória. Você pode reabri-la depois de liberar memória.",
     "close": "Fechar",
     "message": "A janela foi recuperada automaticamente após ficar sem memória. As tarefas em andamento foram mantidas.",
     "return": "Voltar à tarefa original"

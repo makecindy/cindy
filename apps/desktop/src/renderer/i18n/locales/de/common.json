@@ -30854,6 +30854,7 @@
     "localRevoked": "Dieser Computer hat den Fernzugriff für den Zielcomputer widerrufen. Autorisiere ihn in den Cindy-Einstellungen auf diesem Gerät erneut."
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "Das Fenster einer Aufgabe wurde wegen Speichermangels geschlossen. Sobald wieder Arbeitsspeicher frei ist, kannst du es erneut öffnen.",
     "close": "Schließen",
     "message": "Das Fenster wurde nach einem Speicherüberlauf automatisch wiederhergestellt. Laufende Aufgaben wurden beibehalten.",
     "return": "Zur ursprünglichen Aufgabe zurückkehren"

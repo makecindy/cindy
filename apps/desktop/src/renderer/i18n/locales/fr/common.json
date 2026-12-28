@@ -31251,6 +31251,7 @@
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "Une fenêtre de tâche s’est fermée par manque de mémoire. Vous pouvez la rouvrir après avoir libéré de la mémoire.",
     "close": "Fermer",
     "message": "La fenêtre a été restaurée automatiquement après un manque de mémoire. Les tâches en cours ont été conservées.",
     "return": "Revenir à la tâche d'origine"

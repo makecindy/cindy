@@ -30765,6 +30765,7 @@
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "Jendela tugas ditutup karena memori tidak cukup. Anda dapat membukanya kembali setelah mengosongkan sebagian memori.",
     "close": "Tutup",
     "message": "Jendela dipulihkan secara otomatis setelah kehabisan memori. Tugas yang sedang berjalan tetap dipertahankan.",
     "return": "Kembali ke tugas asli"

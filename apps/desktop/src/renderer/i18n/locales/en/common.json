@@ -30852,6 +30852,7 @@
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
   },
   "rendererOomRecovery": {
+    "secondaryClosed": "A session window closed because it ran out of memory. You can reopen it after freeing up memory.",
     "close": "Close",
     "message": "The window recovered automatically after an out-of-memory error. Work in progress was kept.",
     "return": "Return to original work"
