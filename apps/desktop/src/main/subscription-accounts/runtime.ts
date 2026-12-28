@@ -4774,6 +4774,7 @@ export async function runSubscriptionAccountCommand(
       if (abort.signal.aborted) throw new Error('login_cancelled');
       const legacy = accountId === 'default' && legacyCodexDefault(provider);
       const renewClaude = provider === 'anthropic' && command.action === 'login';
+      const renewCodex = provider === 'openai' && command.action === 'login' && isFileBackedCodexCredentialStore(directory);
       const currentAuth =
         (adding && accountId === 'default') || (provider === 'openai' && !legacy) || renewClaude
           ? await (legacy
@@ -4825,6 +4826,7 @@ export async function runSubscriptionAccountCommand(
           await loginLegacyCodexAccount(abort.signal);
         else if (renewClaude)
           await loginNativeAccount(provider, directory, abort.signal, { renew: true, expectedEmail });
+        else if (renewCodex) await loginNativeAccount(provider, directory, abort.signal, { renew: true });
         else await loginNativeAccount(provider, directory, abort.signal);
       }
       assertOwner(state);
