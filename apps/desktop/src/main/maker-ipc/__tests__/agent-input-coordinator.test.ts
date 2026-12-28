@@ -19788,7 +19788,7 @@ describe('AgentInputCoordinator crash-recovery queue snapshots (issue #761)', ()
   it('keeps an interrupted startup dispatch paused across restarts until manual resume resets it', async () => {
     const sid = 'startup-dispatch';
     const sqlite = new Database(':memory:');
-    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');
+    sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT)');
     setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'startup-dispatch');
     const open = async () => {
       const h = createHarness();
