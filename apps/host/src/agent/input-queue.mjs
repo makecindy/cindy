@@ -1871,6 +1871,7 @@ export function createInputQueue(deps) {
             assertLive();
             await coordinator.enqueueAndFlushSnapshot(id, prepared.item, undefined, undefined, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
+              registerPendingRemoteCleanup(state, clientId, prepared.allowRemoteCleanup);
             });
             assertLive();
             if (!coordinator.hasPendingQueueItem(id, clientId)) throw new Error('Group input was cancelled');
@@ -2209,8 +2210,8 @@ export function createInputQueue(deps) {
             }, undefined, () => {
               accepted = true;
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
+              registerPendingRemoteCleanup(state, item.clientId, prepared.allowRemoteCleanup);
             });
-            registerPendingRemoteCleanup(state, item.clientId, prepared.allowRemoteCleanup);
             await flushed(id);
             if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await confirmAttachmentsDurable(id, state, item.clientId, prepared);
