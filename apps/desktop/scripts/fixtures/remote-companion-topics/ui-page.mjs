@@ -32,7 +32,7 @@ export default {
   async check(page, ui) {
     await ui.capture('chat');
     const list = page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.openIndex'), exact: true });
-    const panel = page.getByRole('complementary', { name: await ui.t('bots.groupChat.server.thread.indexTitle'), exact: true });
+    const panel = page.locator('aside.thread-panel:not([data-dm-thread-panel])');
     if (ui.case.startsWith('empty')) {
       await list.click();
       await panel.getByText(await ui.t('bots.groupChat.server.thread.indexEmptySearch'), { exact: true }).waitFor();
