@@ -474,6 +474,7 @@ import { createHostScheduleAgentLocation } from './agent/scheduler-agent-locatio
 import { createHostTaskAgentLocation } from './agent/agent-location.js';
 import { sessionLeavingShare, type ShareTaskRoute, type ShareTaskSessionChange, type ShareTaskTurnScope } from './agent/shareTaskLeaseCore.js';
 import { createHostSharedModelSource } from './assembly/shared-model-source.js';
+import { withPlacesReturned } from './assembly/shared-model-tasks.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
 import { readClaudeIdleMinutesFrom } from '../../desktop/src/main/maker-host/claudeIdleReleaseSettingsCore.js';
@@ -3830,14 +3831,16 @@ async function withNativeSkillHandoff<T>(transition: () => T, kind: 'owner' | 'p
   return transition();
 }
 async function beginHostOwnerHandoff(): Promise<() => void> {
-  const release = beginAppSessionBoundary();
-  try {
-    await withNativeSkillHandoff(() => {});
-    return release;
-  } catch (error) {
-    release();
-    throw error;
-  }
+  return withPlacesReturned(agentGraph?.sharedModelTasks, 'handoff', async () => {
+    const release = beginAppSessionBoundary();
+    try {
+      await withNativeSkillHandoff(() => {});
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  });
 }
 const reportSkillRecoveryError = () => hostLog.warn('Skill install or uninstall recovery remains pending');
 
@@ -5370,8 +5373,11 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
   stopMultiboxAutoUpdate();
-  const remote = deviceLink;
-  deviceLink = null;
+  const remote = await withPlacesReturned(agentGraph?.sharedModelTasks, 'close', () => {
+    const link = deviceLink;
+    deviceLink = null;
+    return link;
+  });
   hostSettingsObservation.retire();
   retireMaintenanceHolder('deviceLink');
   configureHostComposerDraftAttachmentDownloader(null);
@@ -5435,7 +5441,6 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
     await attempt(() => closingConnections);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
-    await attempt(() => agentGraph?.sharedModelTasks?.dispose());
     await attempt(() => inputQueue.drainHistories());
     await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());

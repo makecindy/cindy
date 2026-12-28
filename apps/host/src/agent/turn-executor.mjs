@@ -149,7 +149,7 @@ export function createTurnExecutor(deps) {
   const assertLocalProvider = (id, facts) => {
     const owned = turns.get(id);
     if (owned?.group && owned.running) return;
-    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+    if (!facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId, facts.agentDeviceId);
   };
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
     isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
