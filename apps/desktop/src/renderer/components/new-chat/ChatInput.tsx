@@ -746,10 +746,11 @@ interface ChatInputProps {
     clearRejections: () => void;
     addFolderPath: (folderPath: string, source?: 'task' | File) => void;
     pendingFoldersVersion: number;
-    consumePendingFolders: () => PendingFolder[];
+    captureFolderDrop?: UseAttachmentsReturn['captureFolderDrop'];
+    consumePendingFolders: UseAttachmentsReturn['consumePendingFolders'];
     addFileMention: (payload: { type: 'file'; relPath: string; name: string }) => void;
     pendingFileMentionsVersion: number;
-    consumePendingFileMentions: () => Array<{ type: 'file'; relPath: string; name: string }>;
+    consumePendingFileMentions: UseAttachmentsReturn['consumePendingFileMentions'];
     removeFile: (id: string) => void;
     updateFile: (id: string, patch: Partial<AttachedFile>) => void;
     discardFiles: () => void;
@@ -4203,18 +4204,21 @@ export function ChatInput({
     }
   }, [folderTransfers.hasPending, folderTransfers.wait]);
 
-  useEffect(() => {
-    if (!editor) return;
-    if (pendingFoldersVersion === 0) return;
-    const paths = consumePendingFolders();
-    if (paths.length === 0) return;
-    for (const pending of paths) folderTransfers.add(pending);
-  }, [editor, consumePendingFolders, pendingFoldersVersion, folderTransfers.add]);
+  const canTakeReferences = useCallback(
+    () => !!editor && !editor.isDestroyed && hasHydratedRef.current && editorStorageKeyRef.current === storageKey,
+    [editor, storageKey],
+  );
 
   useEffect(() => {
-    if (!editor) return;
-    if (pendingFileMentionsVersion === 0) return;
-    const payloads = consumePendingFileMentions();
+    if (pendingFoldersVersion === 0 || !canTakeReferences()) return;
+    const paths = consumePendingFolders(storageKey);
+    if (paths.length === 0) return;
+    for (const pending of paths) folderTransfers.add(pending);
+  }, [canTakeReferences, composerHydrationGeneration, consumePendingFolders, pendingFoldersVersion, folderTransfers.add, storageKey]);
+
+  useEffect(() => {
+    if (!editor || pendingFileMentionsVersion === 0 || !canTakeReferences()) return;
+    const payloads = consumePendingFileMentions(storageKey);
     if (payloads.length === 0) return;
     for (const payload of payloads) {
       appendMentionChip(editor, {
@@ -4223,7 +4227,7 @@ export function ChatInput({
         path: payload.relPath,
       });
     }
-  }, [editor, consumePendingFileMentions, pendingFileMentionsVersion]);
+  }, [canTakeReferences, composerHydrationGeneration, editor, consumePendingFileMentions, pendingFileMentionsVersion, storageKey]);
 
   const panelHoverRef = useRef(false);
   const palettePanelHoverRef = useRef(false);
@@ -9425,6 +9429,7 @@ export function ChatInput({
                 if (storageKey) void attachGhostMediaToSession(ghostMediaUri, storageKey, t);
                 return;
               }
+              const addDroppedFolder = attachmentState.captureFolderDrop?.() ?? addFolderPath;
               const attachDroppedItems = (
                 items: Pick<DroppedFileItems, 'files' | 'directories'>,
               ) => {
@@ -9434,7 +9439,7 @@ export function ChatInput({
                     folderPath = window.electronAPI.getFilePath(directory);
                   } catch {
                   }
-                  if (folderPath) addFolderPath(folderPath, directory);
+                  if (folderPath) addDroppedFolder(folderPath, directory);
                 }
                 if (items.files.length > 0) addFiles(items.files);
               };

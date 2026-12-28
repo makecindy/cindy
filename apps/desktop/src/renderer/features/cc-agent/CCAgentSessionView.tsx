@@ -6863,9 +6863,8 @@ function CCAgentSessionContent({
     if (deferredCreationSendRef.current) return;
     const hasSentUserMessage = sideChatMessages.some(m => m.role === 'user') || pendingQueue.length > 0;
     if (!hasSentUserMessage) return;
-    if (getComposerDraftPresence(draftKeyProp)) return;
+    if (!settleFilePickerDraft(draftKeyProp, confirmedSessionId)) return;
     pendingDraftSettledRef.current = true;
-    settleFilePickerDraft(draftKeyProp, confirmedSessionId);
     onPendingDraftSettled();
   }, [awaitingCreation, confirmedSessionId, draftKeyProp, onPendingDraftSettled, pendingQueue.length, settleFilePickerDraft, sideChatMessages]);
   const timelineMessages = useMemo(
@@ -7589,6 +7588,7 @@ function CCAgentSessionContent({
             if (sessionId) void attachGhostMediaToSession(ghostMediaUri, sessionId, t);
             return;
           }
+          const addDroppedFolder = attachmentState.captureFolderDrop();
           const attachDroppedItems = (items: Pick<DroppedFileItems, 'files' | 'directories'>) => {
             for (const directory of items.directories) {
               let folderPath = '';
@@ -7596,7 +7596,7 @@ function CCAgentSessionContent({
                 folderPath = window.electronAPI.getFilePath(directory);
               } catch {
               }
-              if (folderPath) attachmentState.addFolderPath(folderPath, directory);
+              if (folderPath) addDroppedFolder(folderPath, directory);
             }
             if (items.files.length > 0) attachmentState.addFiles(items.files);
           };

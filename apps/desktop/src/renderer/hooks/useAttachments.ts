@@ -26,6 +26,7 @@ import {
   captureDraftDiscardToken,
   getDraft as getComposerDraft,
   flushDraft,
+  hasDraftAfterPendingSaves,
   isDraftDiscardTokenCurrent,
   isSameAttachmentPluginInput,
   saveDraft as saveComposerDraft,
@@ -102,6 +103,8 @@ export interface AttachmentRejection {
 
 export type PendingFolder = string | { path: string; source: 'task' } | { path: string; source: 'local'; file: File };
 
+type AddFolderPath = (folderPath: string, source?: 'task' | File) => void;
+
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   pendingFiles?: readonly PendingImage[];
@@ -109,18 +112,19 @@ export interface UseAttachmentsReturn {
   hasAttachments: boolean;
   addFiles: (fileList: FileList | readonly File[], options?: { onBeforeCommit?: () => void }) => Promise<void>;
   captureFilePicker: () => (files: readonly File[]) => Promise<void>;
-  settleFilePickerDraft: (draftKey: string, sessionId: string) => void;
+  settleFilePickerDraft: (draftKey: string, sessionId: string) => boolean;
   getAttachmentsCount: () => number;
   addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
   dismissRejection: (id: string) => void;
   clearRejections: () => void;
-  addFolderPath: (folderPath: string, source?: 'task' | File) => void;
+  addFolderPath: AddFolderPath;
+  captureFolderDrop: () => AddFolderPath;
   pendingFoldersVersion: number;
-  consumePendingFolders: () => PendingFolder[];
+  consumePendingFolders: (storageKey: string | undefined) => PendingFolder[];
   addFileMention: (payload: ComposerFileMentionPayload) => void;
   pendingFileMentionsVersion: number;
-  consumePendingFileMentions: () => ComposerFileMentionPayload[];
+  consumePendingFileMentions: (storageKey: string | undefined) => ComposerFileMentionPayload[];
   removeFile: (id: string) => void;
   updateFile: (id: string, patch: Partial<AttachedFile>) => void;
   discardFiles: () => void;
@@ -137,6 +141,11 @@ interface AttachmentDraftScope {
   storageKey: string | undefined;
   dataOwner: DataOwnerGeneration;
   discardToken: ComposerDraftDiscardToken | undefined;
+}
+
+interface QueuedReference<T> {
+  origin: AttachmentDraftScope;
+  value: T;
 }
 
 type AddedAttachmentSources = Uint8Array | ReadonlyMap<string, Blob>;
@@ -194,6 +203,16 @@ function isAttachmentDraftScopeActive(scope: AttachmentDraftScope): boolean {
     isDataOwnerGenerationCurrent(scope.dataOwner) &&
     (scope.discardToken === undefined || isDraftDiscardTokenCurrent(scope.discardToken))
   );
+}
+
+function queueReference<T>(queue: { current: QueuedReference<T>[] }, origin: AttachmentDraftScope, value: T): void {
+  queue.current = [...queue.current.filter((item) => isAttachmentDraftScopeActive(item.origin)), { origin, value }];
+}
+
+function takeReferences<T>(queue: { current: QueuedReference<T>[] }, storageKey: string | undefined): T[] {
+  const active = queue.current.filter((item) => isAttachmentDraftScopeActive(item.origin));
+  queue.current = active.filter((item) => item.origin.storageKey !== storageKey);
+  return active.filter((item) => item.origin.storageKey === storageKey).map((item) => item.value);
 }
 
 function isSameAttachmentOperationScope(
@@ -556,35 +575,56 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     );
   }, [attachments, dataOwner, storageKey]);
 
-  const pendingFoldersRef = useRef<PendingFolder[]>([]);
+  const referenceOriginsRef = useRef(new Map<string | undefined, AttachmentDraftScope>());
+  const captureReferenceOrigin = useCallback((): AttachmentDraftScope => {
+    const { storageKey: originKey } = attachmentOperationScopeRef.current;
+    const known = referenceOriginsRef.current.get(originKey);
+    if (known && isAttachmentDraftScopeActive(known)) return known;
+    const origin: AttachmentDraftScope = {
+      storageKey: originKey,
+      dataOwner: getDataOwnerGeneration(),
+      discardToken: originKey ? captureDraftDiscardToken(originKey) : undefined,
+    };
+    referenceOriginsRef.current.set(originKey, origin);
+    return origin;
+  }, []);
+
+  const pendingFoldersRef = useRef<QueuedReference<PendingFolder>[]>([]);
   const [pendingFoldersVersion, setPendingFoldersVersion] = useState(0);
 
-  const addFolderPath = useCallback((folderPath: string, source?: 'task' | File) => {
-    pendingFoldersRef.current = [...pendingFoldersRef.current,
-      source === 'task' ? { path: folderPath, source }
-        : source ? { path: folderPath, source: 'local', file: source } : folderPath];
-    setPendingFoldersVersion((version) => version + 1);
-  }, []);
+  const captureFolderDrop = useCallback((): AddFolderPath => {
+    const origin = captureReferenceOrigin();
+    return (folderPath, source) => {
+      if (!isAttachmentDraftScopeActive(origin)) return;
+      queueReference(pendingFoldersRef, origin,
+        source === 'task' ? { path: folderPath, source }
+          : source ? { path: folderPath, source: 'local', file: source } : folderPath);
+      setPendingFoldersVersion((version) => version + 1);
+    };
+  }, [captureReferenceOrigin]);
 
-  const consumePendingFolders = useCallback((): PendingFolder[] => {
-    const paths = pendingFoldersRef.current;
-    pendingFoldersRef.current = [];
-    return paths;
-  }, []);
+  const addFolderPath = useCallback<AddFolderPath>(
+    (folderPath, source) => captureFolderDrop()(folderPath, source),
+    [captureFolderDrop],
+  );
 
-  const pendingFileMentionsRef = useRef<ComposerFileMentionPayload[]>([]);
+  const consumePendingFolders = useCallback(
+    (targetKey: string | undefined) => takeReferences(pendingFoldersRef, targetKey),
+    [],
+  );
+
+  const pendingFileMentionsRef = useRef<QueuedReference<ComposerFileMentionPayload>[]>([]);
   const [pendingFileMentionsVersion, setPendingFileMentionsVersion] = useState(0);
 
   const addFileMention = useCallback((payload: ComposerFileMentionPayload) => {
-    pendingFileMentionsRef.current = [...pendingFileMentionsRef.current, payload];
+    queueReference(pendingFileMentionsRef, captureReferenceOrigin(), payload);
     setPendingFileMentionsVersion((version) => version + 1);
-  }, []);
+  }, [captureReferenceOrigin]);
 
-  const consumePendingFileMentions = useCallback((): ComposerFileMentionPayload[] => {
-    const payloads = pendingFileMentionsRef.current;
-    pendingFileMentionsRef.current = [];
-    return payloads;
-  }, []);
+  const consumePendingFileMentions = useCallback(
+    (targetKey: string | undefined) => takeReferences(pendingFileMentionsRef, targetKey),
+    [],
+  );
 
   const readAddedFiles = useCallback(
     async (operationScope: TrackedAttachmentScope, fileList: FileList | readonly File[], onBeforeCommit?: () => void) => {
@@ -1052,12 +1092,18 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     };
   }, [addFilesToScope]);
 
-  const settleFilePickerDraft = useCallback((draftKey: string, sessionId: string) => {
+  const settleFilePickerDraft = useCallback((draftKey: string, sessionId: string): boolean => {
+    if (hasDraftAfterPendingSaves(draftKey)) return false;
+    const settled = { storageKey: sessionId, discardToken: captureDraftDiscardToken(sessionId) };
+    const origins = referenceOriginsRef.current;
+    const origin = origins.get(draftKey);
+    origins.delete(draftKey);
+    if (origin && isAttachmentDraftScopeActive(origin)) origins.set(sessionId, Object.assign(origin, settled));
     const picker = openPickerRef.current;
-    if (picker?.scope.storageKey !== draftKey || !isAttachmentDraftScopeActive(picker.scope)) return;
-    picker.scope = {
-      ...picker.scope, sessionId, storageKey: sessionId, discardToken: captureDraftDiscardToken(sessionId),
-    };
+    if (picker?.scope.storageKey === draftKey && isAttachmentDraftScopeActive(picker.scope)) {
+      picker.scope = { ...picker.scope, ...settled, sessionId };
+    }
+    return true;
   }, []);
 
   const getAttachmentsCount = useCallback(() => attachmentsRef.current.length, []);
@@ -1149,6 +1195,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     dismissRejection,
     clearRejections,
     addFolderPath,
+    captureFolderDrop,
     pendingFoldersVersion,
     consumePendingFolders,
     addFileMention,
