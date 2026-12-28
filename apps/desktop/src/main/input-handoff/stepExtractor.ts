@@ -502,12 +502,9 @@ function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>
   const hasCodeField = formFields.some((control) =>
     !control.multiline &&
     (control.contentType === 'one-time-code' || (hasContactField && /^(?:code|pin|otp|口令)$/i.test(control.label))));
-  if (hasCodeField) {
-    const nonHelper = controls.findIndex((control, i) =>
-      i > lastInput && i < end && isSubmitAction(control) && !SEND_CODE_HELPER_LABEL.test(control.label));
-    if (nonHelper >= 0) return nonHelper;
-  }
-  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+  return controls.findIndex((control, i) =>
+    i > lastInput && i < end && isSubmitAction(control) &&
+    (!hasCodeField || !SEND_CODE_HELPER_LABEL.test(control.label)));
 }
 
 function fieldsOutOfView(controls: ScreenControl[], offscreen: ReadonlySet<string>): Set<string> {

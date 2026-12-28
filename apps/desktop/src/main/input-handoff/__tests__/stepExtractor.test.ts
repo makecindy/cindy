@@ -564,6 +564,21 @@ describe('extractStep', () => {
     ]));
     expect(singleOtpStep.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual(['下一步']);
   });
+
+  it.each([
+    ['验证码', '发送验证码'],
+    ['Verification code', 'Send code'],
+  ])(
+    'leaves primary unset on OTP step %s when only send-code helper %s is present',
+    (codeLabel, helperLabel) => {
+      const step = extractStep(snapshot([
+        node('0', 'AXWebArea', { url: 'https://example.test/verify', frame: [0, 60, 1200, 840] }),
+        node('0.1', 'AXTextField', { title: codeLabel, frame: [100, 200, 300, 30] }),
+        node('0.2', 'AXButton', { title: helperLabel, frame: [420, 200, 120, 30] }),
+      ]));
+      expect(step.controls.flatMap((c) => (c.kind === 'button' && c.primary ? [c.label] : []))).toEqual([]);
+    },
+  );
 });
 
 describe('contentTypeFor', () => {
