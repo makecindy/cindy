@@ -1703,10 +1703,6 @@ function compactSessionToolResults(readyDb, args) {
     "AND json_extract(content, '$.compactedAt') >= 0 THEN 0",
     'ELSE 1 END',
   ].join(' ');
-  const selectArchivedBatch = readyDb.prepare(
-    "SELECT rowid, created_at AS createdAt, content FROM messages WHERE session_id = ? AND created_at >= ? AND (created_at > ? OR rowid > ?) AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1 ORDER BY created_at ASC, rowid ASC LIMIT 100',
-  );
-  const updateArchivedMessage = readyDb.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
   const summarizeCandidates = readyDb.prepare(
     "SELECT COALESCE(SUM(octet_length(content)), 0) AS originalBytes FROM messages WHERE session_id = ? AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1',
   );
@@ -1720,15 +1716,26 @@ function compactSessionToolResults(readyDb, args) {
       return { compactedRows: 0, originalBytes: 0 };
     }
     if (session.status === 'archived') {
+      const hasCreatedAt = readyDb.prepare("PRAGMA table_info('messages')").all().some(col => col.name === 'created_at');
+      const selectArchivedBatch = hasCreatedAt
+        ? readyDb.prepare(
+            "SELECT rowid, created_at AS createdAt, content FROM messages WHERE session_id = ? AND created_at >= ? AND (created_at > ? OR rowid > ?) AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1 ORDER BY created_at ASC, rowid ASC LIMIT 100',
+          )
+        : readyDb.prepare(
+            "SELECT rowid, content FROM messages WHERE session_id = ? AND role = 'tool_result' AND rowid > ? AND (" + uncompactedContentPredicate + ') = 1 ORDER BY rowid ASC LIMIT 100',
+          );
+      const updateArchivedMessage = readyDb.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
       let compactedRows = 0;
       let originalBytes = 0;
       let afterCreatedAt = Number.MIN_SAFE_INTEGER;
       let afterRowid = 0;
       for (;;) {
-        const batch = selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid);
+        const batch = hasCreatedAt
+          ? selectArchivedBatch.all(session.id, afterCreatedAt, afterCreatedAt, afterRowid)
+          : selectArchivedBatch.all(session.id, afterRowid);
         if (batch.length === 0) break;
         for (const row of batch) {
-          afterCreatedAt = row.createdAt;
+          if (hasCreatedAt && typeof row.createdAt === 'number') afterCreatedAt = row.createdAt;
           afterRowid = row.rowid;
           const rowBytes = Buffer.byteLength(row.content, 'utf8');
           const nextContent = compactStoredToolResult(

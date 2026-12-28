@@ -1162,8 +1162,8 @@ describe('db worker tx handlers', () => {
                 batchSqls.push(source);
               }
               return {
-                get: () => undefined,
-                all: () => [],
+                get: () => (/FROM\s+sessions/i.test(source) ? { id: 'arch-plan', status: 'archived' } : undefined),
+                all: () => (/PRAGMA\s+table_info/i.test(source) ? [{ name: 'created_at' }] : []),
                 run: () => ({ changes: 0 }),
               };
             },
@@ -1299,6 +1299,46 @@ describe('db worker tx handlers', () => {
 
         await expect(
           client.tx('toolResults.compactSession', { sessionId: 'arch-paginated', now: 6000 }),
+        ).resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
+      }, { useInlineWorker });
+    },
+  );
+
+  it.each([false, true])(
+    'falls back to rowid pagination for archived compaction when minimal messages table lacks created_at (inline=%s)',
+    async (useInlineWorker) => {
+      await withClient(async (client) => {
+        await client.exec('DROP TABLE messages');
+        await client.exec(
+          'CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL)',
+        );
+        await seedSession(client, 'arch-min');
+        const imageUrl = `cindy-media://blobs/${'9'.repeat(64)}.png`;
+        const rich = JSON.stringify({ ok: true, xdt_image_urls: [imageUrl], output: '图'.repeat(3000) });
+        await client.exec(
+          `INSERT INTO messages (id, session_id, role, content)
+           VALUES ('min-ord', 'arch-min', 'tool_result', 'ORIGINAL'),
+                  ('min-img', 'arch-min', 'tool_result', ?)`,
+          [rich],
+        );
+        await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'arch-min'");
+
+        const result = await client.tx('toolResults.compactSession', { sessionId: 'arch-min', now: 500 });
+        expect(result.compactedRows).toBe(2);
+
+        const rows = await client.query<{ id: string; content: string }>(
+          "SELECT id, content FROM messages WHERE session_id = 'arch-min' ORDER BY id",
+        );
+        const byId = new Map(rows.map((row) => [row.id, row.content]));
+        expect(parseToolResultCompactionMarker(byId.get('min-ord')!)).toMatchObject({
+          type: 'tool_result_compacted',
+          version: 1,
+        });
+        expect(extractPayloadToolResultMedia(byId.get('min-img')!)).toMatchObject([{ kind: 'image', url: imageUrl }]);
+        expect(Buffer.byteLength(byId.get('min-img')!, 'utf8')).toBeLessThan(Buffer.byteLength(rich, 'utf8'));
+
+        await expect(
+          client.tx('toolResults.compactSession', { sessionId: 'arch-min', now: 600 }),
         ).resolves.toEqual({ compactedRows: 0, originalBytes: 0 });
       }, { useInlineWorker });
     },
