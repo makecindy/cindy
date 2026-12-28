@@ -601,8 +601,10 @@ describe('device-link controller mirror — end-to-end scenarios', () => {
           return original(device, channel, args);
         });
         host.hostMessage(s, next);
-        await vi.advanceTimersByTimeAsync(600);
+        await vi.advanceTimersByTimeAsync(599);
         expect(reads()).toBe(readsBefore + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reads()).toBe(readsBefore + 2);
         await vi.advanceTimersByTimeAsync(2_000);
         expect(reads()).toBe(readsBefore + 2);
       } else {

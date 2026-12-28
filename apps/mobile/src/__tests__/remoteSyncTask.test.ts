@@ -227,6 +227,60 @@ describe('remote sync coordinator', () => {
     pendingSub.resolve();
   });
 
+  it('re-arms slow and deadline timers when event-driven timers fire 1ms early with no notifications', async () => {
+    vi.useFakeTimers();
+    const realSetTimeout = globalThis.setTimeout;
+    let shavedSlow = false;
+    let shavedDeadline = false;
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      let delay = timeout;
+      if (!shavedSlow && delay === 500) {
+        shavedSlow = true;
+        delay = 499;
+      } else if (!shavedDeadline && delay === 2000) {
+        shavedDeadline = true;
+        delay = 1999;
+      }
+      return realSetTimeout(handler, delay, ...args);
+    }) as typeof setTimeout);
+    const listeners = new Set<() => void>();
+    const pendingSub = deferred();
+    const controller = new AbortController();
+    const slow = vi.fn();
+    let settled = false;
+    try {
+      const waiting = waitForCachedSubscription(
+        { signal: controller.signal },
+        true,
+        pendingSub.promise,
+        () => false,
+        slow,
+        (listener) => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      ).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(slow).not.toHaveBeenCalled();
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slow).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1499);
+      expect(settled).toBe(false);
+      expect(listeners.size).toBe(1);
+      await vi.advanceTimersByTimeAsync(201);
+      await waiting;
+      expect(settled).toBe(true);
+      expect(slow).toHaveBeenCalledTimes(1);
+      expect(listeners.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      pendingSub.resolve();
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it.each([false, true])('coalesces cached return but preserves an ACK after snapshot start (%s)', async (lateAck) => {
     vi.useFakeTimers();
     const subscription = deferred();
