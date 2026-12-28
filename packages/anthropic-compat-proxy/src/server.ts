@@ -1624,7 +1624,7 @@ function forward(
     const STREAM_GATE_PENDING_CAP_BYTES = 64 * 1024;
     const STREAM_GATE_INFERRED_EVENT_CAP_BYTES = 8 * 1024 * 1024;
     const SSE_EVENT_MARKER_RE = /(^|\r?\n)(event|data):/;
-    const SSE_PREFIX_RE = /^(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
+    const SSE_PREFIX_RE = /^(?:(?::[^\r\n]*|id:[^\0\r\n]*|retry: ?[0-9]+)?\r?\n)*(?:event|data):/;
     const SSE_DATA_FIELD_RE = /(?:^|\r?\n)data:/;
     const streamGateDecoder = gateStreamValidity && !isCompressed && (isSse || canInferSse)
       ? new TextDecoder()
