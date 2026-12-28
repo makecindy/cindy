@@ -63,9 +63,9 @@ function changed(): never {
   throwIpcError('PRECONDITION_FAILED', 'Task history or writer changed');
 }
 
-type DeviceCaller = { assertWritable(): void; underway(): void };
+type RewindCaller = { assertWritable(): void; underway(): void };
 
-function admitDeviceUntilUnderway(source: SessionHistoryWriteCall): { call: SessionHistoryWriteCall; caller: DeviceCaller } {
+function admitUntilUnderway(source: SessionHistoryWriteCall): { call: SessionHistoryWriteCall; caller: RewindCaller } {
   let underway = false;
   const assertCurrent = () => {
     if (underway) return;
@@ -75,7 +75,7 @@ function admitDeviceUntilUnderway(source: SessionHistoryWriteCall): { call: Sess
   return {
     call: { ...source, signal: new AbortController().signal, assertCurrent },
     caller: {
-      assertWritable() { if (!underway) source.assertWritable!(); },
+      assertWritable() { if (!underway) source.assertWritable?.(); },
       underway() { underway = true; },
     },
   };
@@ -103,7 +103,7 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
   };
   let navigate: ReturnType<typeof createHistoryNavigationRuntime> | undefined;
 
-  function commitSource(engine: SessionHistoryWriteEngine, isDocumentCurrent: (document: string) => boolean, caller?: DeviceCaller) {
+  function commitSource(engine: SessionHistoryWriteEngine, isDocumentCurrent: (document: string) => boolean, caller?: RewindCaller) {
     return bindRewindCommitSource({
       admission: () => ports.admission(), readOwner: () => ports.readOwner(),
       isDocumentCurrent, holdGeneration: () => ports.holdGeneration(),
@@ -158,7 +158,7 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
   }
 
   async function rewind(args: readonly unknown[], ctx: HostIpcHandlerContext, isDocumentCurrent: (document: string) => boolean,
-    caller?: DeviceCaller) {
+    caller?: RewindCaller) {
     const id = requireString(args[0], 'sessionId');
     requireString(args[1], 'clientId');
     const engine = ports.engine() ?? unsupported();
@@ -222,15 +222,23 @@ export function createSessionHistoryWrites(ports: SessionHistoryWritePorts) {
     const device = getDeviceLinkInvokeContext();
     const fromDevice = channel === 'maker:rewind:commit' && device?.channel === channel && !device.sharedTask &&
       device.controllerDeviceId === source.document && !!source.assertWritable;
-    const { call, caller } = fromDevice ? admitDeviceUntilUnderway(source) : { call: source, caller: undefined };
+    const { call, caller } = channel === 'maker:rewind:commit' ? admitUntilUnderway(source) : { call: source, caller: undefined };
     if (!isSessionHistoryWriteChannel(channel) || device && !fromDevice || call.request.caller !== 'local' ||
         call.request.callerDocument !== call.document)
       throwIpcError('PERMISSION_DENIED', 'Task history caller changed');
     call.assertCurrent();
     const isDocumentCurrent = documentOf(call);
-    const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent };
+    const assertRecipient = () => { source.signal.throwIfAborted(); source.assertCurrent(); };
+    const ctx = { ...call.request, signal: call.signal, assertCallerAuthorized: call.assertCurrent,
+      registerReplyCheck: (check: () => boolean) => call.request.registerReplyCheck?.(() => {
+        try { assertRecipient(); return check(); } catch { return false; }
+      }) };
     if (channel === 'maker:rewind:commit') {
-      const run = () => rewind(args, ctx, isDocumentCurrent, caller);
+      const run = async () => {
+        const result = await rewind(args, ctx, isDocumentCurrent, caller);
+        assertRecipient();
+        return result;
+      };
       if ((args[2] as { stopIfRunning?: unknown } | undefined)?.stopIfRunning !== true) return run();
       const { write: assertStop } = captureOrigin(ctx, isDocumentCurrent);
       const id = requireString(args[0], 'sessionId');

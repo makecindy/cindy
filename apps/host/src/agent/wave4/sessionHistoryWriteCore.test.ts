@@ -446,7 +446,8 @@ for (const action of ['rewind', 'navigate'] as const) for (const revoke of ['fin
       a[revoke]();
     };
     await assert.rejects(a.write(action));
-    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length], [1, [], 0]);
+    assert.deepEqual([f.state.rewinds + f.state.navigations, f.rewound(), f.events.length],
+      action === 'rewind' ? [1, ['q', 'reply'], 1] : [1, [], 0]);
     assert.equal(a.delivered(), false);
     b!.call.assertCurrent();
     assert.equal(b!.delivered(), true);
@@ -651,16 +652,17 @@ test('a device that loses write access before the native rewind changes nothing'
   assert.deepEqual([f.state.rewinds, f.rewound(), f.events], [0, [], []]);
 });
 
-for (const mode of ['live', 'cold'] as const) {
-  test('a ' + mode + ' rewind whose device disconnects after the native rewind still finishes and stays repeatable', async t => {
+for (const [caller, mode] of [['device', 'live'], ['device', 'cold'], ['window', 'live'], ['window', 'cold']] as const) {
+  test('a ' + mode + ' rewind whose ' + caller + ' goes away after the native rewind still finishes and stays repeatable', async t => {
     const f = await fixture(t, mode);
+    const run = () => caller === 'device' ? f.fromDevice() : f.rewind();
     f.state.afterDispatch = () => { f.state.canWrite = false; f.change('document'); f.change('abort'); };
-    await f.fromDevice().catch(() => {});
+    await run().catch(() => {});
     assert.deepEqual([f.state.rewinds, f.rewound(), f.events.map(event => event.type)], [1, ['q', 'reply'], ['message_deleted']]);
     f.state.canWrite = true;
     f.state.document = 'original';
     f.reconnect();
-    assert.equal((await f.fromDevice() as { id: string }).id, 'source');
+    assert.equal((await run() as { id: string }).id, 'source');
     assert.deepEqual([f.state.rewinds, f.events.length], [1, 1]);
   });
 }
