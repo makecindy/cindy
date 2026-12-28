@@ -127,7 +127,7 @@ function harness(options: {
     markReleased: vi.fn(async (id: string, group: ProviderGroupRef) => {
       released.set(id, group);
     }),
-    readSessionRow: vi.fn(async () => row),
+    readSessionRow: vi.fn<ProviderGroupServiceDeps['readSessionRow']>(async () => row),
     resolveImplicitProvider: vi.fn<ProviderGroupServiceDeps['resolveImplicitProvider']>(async () => 'anthropic'),
     persistRoute: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
       row.agentDeviceId = route.agentDeviceId;
@@ -319,6 +319,27 @@ describe('assigning through a group on another computer', () => {
       expect(h.deps.persistRoute).not.toHaveBeenCalled();
     }
     expect(h.remote.pick).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries from the supplied start row before the new task is persisted', async () => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    h.deps.readSessionRow.mockResolvedValue(null);
+    const context = await h.service.assignBeforeStart({ ...START, startRow: { ...h.row } });
+    expect(context).toMatchObject({ member: SHARED, overrideRoute: true });
+    expect(h.remote.pick).toHaveBeenCalledTimes(2);
+    expect(h.deps.persistRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['removed', 'moved'])('does not fall back to the start row after the task is %s', async change => {
+    const cooling = { model: MODEL, resetAtMs: 1_900_000_000_000 };
+    const h = harness({ picks: [{ kind: 'unavailable', cooling }, SHARED] });
+    h.deps.readSessionRow.mockResolvedValueOnce(change === 'removed' ? h.row : null)
+      .mockResolvedValueOnce(change === 'removed' ? null : { ...h.row, agentDeviceId: 'other' });
+    await expect(h.service.assignBeforeStart({ ...START, startRow: { ...h.row } })).rejects.toMatchObject({ cooling });
+    expect(h.remote.pick).toHaveBeenCalledTimes(1);
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.deps.persistRoute).not.toHaveBeenCalled();
   });
 
   it('abandons the pending group retry when the user changes computers', async () => {
