@@ -10,7 +10,11 @@ import {
   isReadOnlyShellInspectionCommand,
   shellCommandReadsCredentials,
 } from './auto-review.js';
+import * as autoReview from './auto-review.js';
+import { findLinkedReads } from './linked-reads.js';
 import { alternateDollarQuoteReadings } from './shell-input-redirections.js';
+
+vi.mock('./auto-review.js', { spy: true });
 
 const S = String.raw;
 const roots = ['/work/project'];
@@ -22,7 +26,66 @@ const sharedCredentialRead = (command: string) => shellCommandReadsCredentials(c
   gitConfigRead: () => false,
 });
 
+const nest = (command: string, levels: number): string => (levels === 0
+  ? command
+  : nest(`sh -c "${command.replace(/[\\"$`]/g, S`\$&`)}"`, levels - 1));
+
 describe('shell quoted text', () => {
+  it('uses one review limit for every reading of a command', () => {
+    const command = S`cat 'a\b' $'c d'`;
+    const review = (remaining: number) => {
+      const budget = { remaining };
+      return {
+        verdict: classifyShellCommand(command, roots, { budget: { ...budget } }),
+        readOnly: isReadOnlyShellInspectionCommand(command, roots, { budget: { ...budget } }),
+        credentials: shellCommandReadsCredentials(command, roots, { budget: { ...budget } }),
+      };
+    };
+    expect(review(1_000_000)).toEqual({ verdict: 'auto-approve', readOnly: true, credentials: false });
+    expect(review(10)).toEqual({ verdict: 'prompt-each-time', readOnly: false, credentials: true });
+    expect(review(60)).toEqual({ verdict: 'prompt-each-time', readOnly: false, credentials: true });
+  });
+
+  it('keeps ordinary nested commands within the review limit', () => {
+    for (const levels of [0, 1, 2, 3, 4, 5]) {
+      const command = nest(S`echo \"a\"; ls 'b c'`, levels);
+      const budget = { remaining: 2_000_000 };
+      classifyShellCommand(command, roots, { budget });
+      expect(budget.remaining).toBeGreaterThan(2_000_000 - 400 * command.length);
+      expect(deleteReason(command)).toBeUndefined();
+    }
+  });
+
+  it('stops a protected delete check that reaches the review limit', () => {
+    expect(deleteReason(nest(S`echo \"a\"`, 10))).toBeUndefined();
+    expect(deleteReason(nest(S`echo \"a\"`, 17))).toBe('review-limit');
+  });
+
+  it('reports an unconfirmed read when the review limit is reached', () => {
+    const find = () => findLinkedReads({ kind: 'exec', command: S`cat $'a b'` }, {
+      cwd: tmpdir(), workspaceRoots: [tmpdir()], platform: process.platform, resolution: 'host',
+    });
+    expect(find()).toEqual([]);
+    vi.mocked(autoReview.expansionBudget).mockReturnValueOnce({ remaining: 5 });
+    expect(find()).toEqual([{ resolvedPath: tmpdir() }]);
+  });
+
+  it('reads adjacent quoted pieces without rereading the text before them', () => {
+    const pieces = `echo ${`"a"'b'`.repeat(2_000)}`;
+    const endsWith = String.prototype.endsWith;
+    let inspected = 0;
+    const spy = vi.spyOn(String.prototype, 'endsWith').mockImplementation(function (this: string, ...args) {
+      inspected += this.length;
+      return endsWith.apply(this, args);
+    });
+    try {
+      expect(deleteReason(pieces)).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(inspected).toBeLessThan(20 * pieces.length);
+  });
+
   it.each([
     S`cat $'.env'`,
     S`cat .e$'nv'`,

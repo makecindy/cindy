@@ -1034,57 +1034,59 @@ function tokenize(source: string, tokenizeOpts?: ShellQuoteOptions): string[] {
   const tokens: string[] = [];
   let token = '';
   let tokenStarted = false;
+  let endsWithDollar = false;
   let quote: "'" | '"' | null = null;
   let substitutionDepth = 0;
+  const append = (text: string): void => {
+    token += text;
+    tokenStarted = true;
+    endsWithDollar = text.endsWith('$');
+  };
   const flush = (): void => {
     if (!tokenStarted) return;
     tokens.push(token);
     token = '';
     tokenStarted = false;
+    endsWithDollar = false;
   };
   for (let i = 0; i < segment.length; i++) {
     const char = segment[i];
     if (char === '\\' && quote !== "'" && i + 1 < segment.length) {
-      tokenStarted = true;
-      token += char + segment[i + 1];
+      append(char + segment[i + 1]);
       i++;
       continue;
     }
     if (quote) {
       if (tokenizeOpts?.powerShellQuotes && quote === '"' && char === '`' && i + 1 < segment.length) {
-        tokenStarted = true;
-        token += char + segment[i + 1];
+        append(char + segment[i + 1]);
         i++;
         continue;
       }
       if (char === quote) quote = null;
-      else token += char;
+      else append(char);
       tokenStarted = true;
       continue;
     }
     if ((char === '$' || char === '<') && segment[i + 1] === '(') {
-      token += `${char}(`;
-      tokenStarted = true;
+      append(`${char}(`);
       substitutionDepth += 1;
       i++;
       continue;
     }
     if (substitutionDepth > 0) {
-      token += char;
-      tokenStarted = true;
+      append(char);
       if (char === '(') substitutionDepth += 1;
       else if (char === ')') substitutionDepth -= 1;
       continue;
     }
     if (char === "'" || char === '"') {
-      if (char === "'" && token.endsWith('$')) token += char;
+      if (char === "'" && endsWithDollar) append(char);
       quote = char;
       tokenStarted = true;
     } else if (/\s/.test(char)) {
       flush();
     } else {
-      token += char;
-      tokenStarted = true;
+      append(char);
     }
   }
   flush();
@@ -1835,7 +1837,9 @@ function readNestedShellText(command: string): string {
   return out + source.slice(cursor);
 }
 
-function shellQuoteReadings(command: string, opts?: ShellQuoteOptions): string[] {
+function shellQuoteReadings(command: string, budget: ExpansionBudget, opts?: ShellQuoteOptions): string[] | null {
+  if (/\\|\$['"]/.test(command)) budget.remaining -= command.length;
+  if (budget.remaining < 0) return null;
   const readings = new Set(alternateDollarQuoteReadings(command, opts));
   const decoded = decodeShellQuotes(command);
   if (decoded !== command && onlyPrintsOrReads(command)) {
@@ -1846,31 +1850,33 @@ function shellQuoteReadings(command: string, opts?: ShellQuoteOptions): string[]
     readings.add(readNestedShellText(decoded));
   }
   readings.delete(command);
-  return [...readings];
+  for (const reading of readings) budget.remaining -= reading.length;
+  return budget.remaining < 0 ? null : [...readings];
 }
 
-function commandRunsRemoteFetch(command: string, depth = 0): boolean {
+function commandRunsRemoteFetch(command: string, budget: ExpansionBudget, depth = 0): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  if (shellQuoteReadings(command).some((reading) => commandRunsRemoteFetch(reading, depth))) return true;
+  const readings = shellQuoteReadings(command, budget);
+  if (!readings || readings.some((reading) => commandRunsRemoteFetch(reading, budget, depth))) return true;
   for (const { text } of splitExecutableSegments(command)) {
     const tokens = unwrapWrappers(tokenize(text));
     const bin = executableName(tokens[0] ?? '');
     if (bin === 'curl' || bin === 'wget') return true;
     const shellPayload = shellCommandPayload(tokens);
-    if (shellPayload && commandRunsRemoteFetch(shellPayload, depth + 1)) return true;
+    if (shellPayload && commandRunsRemoteFetch(shellPayload, budget, depth + 1)) return true;
     if (bin === 'xargs') {
       const nested = xargsCommandTokens(tokens);
       if (nested === null) {
         if (tokens.slice(1).some((t) => { const e = executableName(t); return e === 'curl' || e === 'wget'; })) return true;
       } else if (nested.length > 0
-        && commandRunsRemoteFetch(serializeArgvForReview(nested), depth + 1)) return true;
+        && commandRunsRemoteFetch(serializeArgvForReview(nested), budget, depth + 1)) return true;
     }
     if (bin === 'parallel') {
       const rest = tokens.slice(1);
       if (rest.some((t) => { const e = executableName(t); return e === 'curl' || e === 'wget'; })) return true;
       const shIdx = rest.findIndex((t) => SHELL_EXECUTORS.has(executableName(t)));
       if (shIdx >= 0
-        && commandRunsRemoteFetch(serializeArgvForReview(rest.slice(shIdx)), depth + 1)) return true;
+        && commandRunsRemoteFetch(serializeArgvForReview(rest.slice(shIdx)), budget, depth + 1)) return true;
     }
   }
   return false;
@@ -1914,11 +1920,16 @@ function serializeArgvForReview(tokens: string[]): string {
   return tokens.map((token) => JSON.stringify(token)).join(' ');
 }
 
-function substitutionRunsRemoteFetch(text: string, _kind: 'command' | 'process', depth = 0): boolean {
+function substitutionRunsRemoteFetch(
+  text: string,
+  _kind: 'command' | 'process',
+  budget: ExpansionBudget,
+  depth = 0,
+): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
   for (const body of substitutionBodies(text)) {
-    if (commandRunsRemoteFetch(body)) return true;
-    if (substitutionRunsRemoteFetch(body, _kind, depth + 1)) return true;
+    if (commandRunsRemoteFetch(body, budget)) return true;
+    if (substitutionRunsRemoteFetch(body, _kind, budget, depth + 1)) return true;
   }
   return false;
 }
@@ -2000,9 +2011,9 @@ function powerShellNeedsConsent(tokens: string[]): boolean {
   return payload !== null && POWERSHELL_DANGER_PATTERNS.some((re) => re.test(payload as string));
 }
 
-function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
-  if (shellQuoteReadings(command)
-    .some((reading) => highImpactExecutionNeedsConsent(reading, depth))) return true;
+function highImpactExecutionNeedsConsent(command: string, budget: ExpansionBudget, depth = 0): boolean {
+  const readings = shellQuoteReadings(command, budget);
+  if (!readings || readings.some((reading) => highImpactExecutionNeedsConsent(reading, budget, depth))) return true;
   let pipeCarriesRemoteContent = false;
   for (const { text, fromPipe, separatorAfter } of splitExecutableSegments(command)) {
     const normalized = text.replace(/['"\\]/g, '');
@@ -2028,30 +2039,30 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
     if (substitutionBodies(text).some(
       (body) => depth + 1 >= MAX_EXEC_REVIEW_DEPTH
-        || highImpactExecutionNeedsConsent(body, depth + 1))) return true;
+        || highImpactExecutionNeedsConsent(body, budget, depth + 1))) return true;
     if (powerShellNeedsConsent(rawTokens)) return true;
     const payload = shellCommandPayload(rawTokens);
-    if (payload && (substitutionRunsRemoteFetch(payload, 'command')
+    if (payload && (substitutionRunsRemoteFetch(payload, 'command', budget)
       || depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(payload, depth + 1))) return true;
+      || highImpactExecutionNeedsConsent(payload, budget, depth + 1))) return true;
     const cmdInner = cmdCommandPayload(rawTokens);
     if (cmdInner && (depth >= MAX_EXEC_REVIEW_DEPTH
-      || highImpactExecutionNeedsConsent(cmdInner, depth + 1))) return true;
+      || highImpactExecutionNeedsConsent(cmdInner, budget, depth + 1))) return true;
     const inlineCode = interpreterInlineCodePayload(rawTokens);
-    if (inlineCode !== null && substitutionRunsRemoteFetch(inlineCode, 'command')) return true;
+    if (inlineCode !== null && substitutionRunsRemoteFetch(inlineCode, 'command', budget)) return true;
     if (executableName(rawTokens[0] ?? '') === 'xargs') {
       const nested = xargsCommandTokens(rawTokens);
       if (nested === null) {
         if (rawTokens.slice(1).some((token) => SHELL_EXECUTORS.has(executableName(token)))) return true;
       } else if (nested.length > 0 && (depth >= MAX_EXEC_REVIEW_DEPTH || highImpactExecutionNeedsConsent(
-        serializeArgvForReview(nested), depth + 1))) {
+        serializeArgvForReview(nested), budget, depth + 1))) {
         return true;
       }
     }
     if ((bin === 'source' || bin === '.' || isPipeExecutor(bin))
-      && (substitutionRunsRemoteFetch(text, 'process')
-        || substitutionRunsRemoteFetch(text, 'command'))) return true;
-    const segmentFetchesRemoteContent = commandRunsRemoteFetch(text);
+      && (substitutionRunsRemoteFetch(text, 'process', budget)
+        || substitutionRunsRemoteFetch(text, 'command', budget))) return true;
+    const segmentFetchesRemoteContent = commandRunsRemoteFetch(text, budget);
     pipeCarriesRemoteContent = separatorAfter === 'pipe'
       && (pipeCarriesRemoteContent || segmentFetchesRemoteContent);
   }
@@ -2067,7 +2078,10 @@ type ShellReviewOptions = {
   startupFileWrites?: Map<string, boolean>;
   gitContentRead?: (read: GitRead) => boolean;
   gitConfigRead?: (read: GitRead) => boolean;
+  budget?: ExpansionBudget;
 };
+
+type Budgeted<Options> = Options & { budget: ExpansionBudget };
 
 export interface ReadOnlyShellInspectionOptions extends ShellReviewOptions {
   readonly allowReadOnlyGitFetch?: boolean;
@@ -2790,12 +2804,13 @@ function braceBlockPayloads(command: string): { payloads: string[]; unbalanced: 
 function scopedDestructionReadingNeedsConsent(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions,
+  opts: Budgeted<ShellReviewOptions>,
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
   const powerShellQuotes = (opts.platform ?? process.platform) === 'win32';
-  if (shellQuoteReadings(command, { powerShellQuotes }).some((reading) =>
+  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes });
+  if (!readings || readings.some((reading) =>
     scopedDestructionNeedsConsent(reading, workspaceRoots, opts, depth, scanPowerShellDotNet))) return true;
   const blocks = braceBlockPayloads(normalizeDollarQuotes(command, { powerShellQuotes }));
   if (blocks.payloads.length > 0 || blocks.unbalanced) {
@@ -2816,7 +2831,7 @@ function scopedDestructionReadingNeedsConsent(
     const unwrapped = unwrapCommand(tokenize(segment, { powerShellQuotes }), currentCwd, currentCwdUnknown);
     const tokens = unwrapped.tokens;
     if (unwrapped.wrapperUnresolved) return true;
-    const segmentOpts: ShellReviewOptions = {
+    const segmentOpts: Budgeted<ShellReviewOptions> = {
       ...opts,
       cwd: unwrapped.cwd,
       cwdUnknown: unwrapped.cwdUnknown,
@@ -2944,7 +2959,7 @@ function shellCommandReadings(command: string, platform: NodeJS.Platform | undef
 function scopedDestructionNeedsConsent(
   command: string,
   workspaceRoots: string[],
-  opts: ShellReviewOptions,
+  opts: Budgeted<ShellReviewOptions>,
   depth = 0,
   scanPowerShellDotNet = true,
 ): boolean {
@@ -4855,12 +4870,12 @@ function inlinePayloadMentionsCredentialPath(payload: string): boolean {
 function shellReadingReadsDotenv(
   command: string,
   workspaceRoots: string[],
-  opts: CredentialCommandOptions,
+  opts: Budgeted<CredentialCommandOptions>,
   depth = 0,
 ): boolean {
   if (depth >= MAX_EXEC_REVIEW_DEPTH) return true;
-  if (shellQuoteReadings(command)
-    .some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
+  const readings = shellQuoteReadings(command, opts.budget);
+  if (!readings || readings.some((reading) => shellCommandReadsDotenv(reading, workspaceRoots, opts, depth))) return true;
   const credentialText = opts.credentialTextTransform ?? ((text: string) => text);
   const selectorMatcher = opts.sourceFileSelectors ? shareSelectorCouldMatchCredential : selectorCouldMatchCredential;
   const selectorCouldMatch = (value: string) => selectorMatcher(credentialText(value));
@@ -5040,7 +5055,7 @@ function shellReadingReadsDotenv(
 function shellCommandReadsDotenv(
   command: string,
   workspaceRoots: string[],
-  opts: CredentialCommandOptions,
+  opts: Budgeted<CredentialCommandOptions>,
   depth = 0,
 ): boolean {
   const readings = opts.fileReadRequiresConsent
@@ -5110,13 +5125,15 @@ function matchesAnyVariant(patterns: readonly CommandScanPattern[], variants: Re
 export function shellCommandReadsCredentials(
   command: string,
   workspaceRoots: string[],
-  opts: CredentialCommandOptions = {},
+  options: CredentialCommandOptions = {},
   depth = 0,
 ): boolean {
   if (typeof command !== 'string' || command.trim().length === 0) return false;
+  const opts = withExpansionBudget(options, command);
   if (command.length > 256 * 1024) return true;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts, depth)) return true;
-  return [command, ...shellQuoteReadings(command)].some((reading) => {
+  const readings = shellQuoteReadings(command, opts.budget);
+  return !readings || [command, ...readings].some((reading) => {
     const variants = deterministicScanVariants(opts.credentialTextTransform?.(reading) ?? reading);
     return matchesAnyVariant(CREDENTIAL_ALWAYS_ASK_PATTERNS, variants) || fetchesCloudMetadata(variants.quotesOnly);
   });
@@ -5291,18 +5308,18 @@ const TRUSTED_SYSTEM_BIN_PATH = /^\/(?:usr\/(?:local\/)?s?bin|opt\/homebrew\/bin
 function isReadOnlyShellReading(
   command: string,
   workspaceRoots: string[],
-  opts: ReadOnlyShellInspectionOptions = {},
+  opts: Budgeted<ReadOnlyShellInspectionOptions>,
 ): boolean {
   if (typeof command !== 'string') return false;
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return false;
   if (command.trim().length === 0) return false;
-  if (shellQuoteReadings(command)
-    .some((reading) => hasUndecodedText(reading)
+  const readings = shellQuoteReadings(command, opts.budget);
+  if (!readings || readings.some((reading) => hasUndecodedText(reading)
       || !isReadOnlyShellInspectionCommand(reading, workspaceRoots, opts))) return false;
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return false;
   const variants = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
-    .some((variant) => highImpactExecutionNeedsConsent(variant))) return false;
+    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget))) return false;
   if (matchesAnyVariant(ALWAYS_ASK_PATTERNS, variants)) return false;
   if (fetchesCloudMetadata(variants.quotesOnly)) return false;
   if (scopedDestructionNeedsConsent(command, workspaceRoots, opts)) return false;
@@ -5402,8 +5419,9 @@ function isReadOnlyShellReading(
 export function isReadOnlyShellInspectionCommand(
   command: string,
   workspaceRoots: string[],
-  opts: ReadOnlyShellInspectionOptions = {},
+  options: ReadOnlyShellInspectionOptions = {},
 ): boolean {
+  const opts = withExpansionBudget(options, command);
   return shellCommandReadings(command, opts.platform)
     .every((reading) => isReadOnlyShellReading(reading, workspaceRoots, opts));
 }
@@ -5411,19 +5429,21 @@ export function isReadOnlyShellInspectionCommand(
 function classifyShellReading(
   command: string,
   workspaceRoots: string[],
-  options: ShellReviewOptions = {},
+  options: Budgeted<ShellReviewOptions>,
 ): ReviewVerdict {
   const opts = { ...options, startupFileWrites: options.startupFileWrites ?? new Map<string, boolean>() };
   if (typeof command !== 'string') return 'prompt';
   if (command.length > MAX_AUTO_REVIEW_STATIC_TEXT_CHARS) return 'prompt';
   if (command.trim().length === 0) return 'prompt';
-  const alternateVerdicts = shellQuoteReadings(command)
+  const readings = shellQuoteReadings(command, opts.budget);
+  if (!readings) return 'prompt-each-time';
+  const alternateVerdicts = readings
     .map((reading) => classifyShellCommand(reading, workspaceRoots, opts));
   if (alternateVerdicts.includes('prompt-each-time')) return 'prompt-each-time';
   if (shellCommandReadsDotenv(command, workspaceRoots, opts)) return 'prompt-each-time';
   const { deEscaped, quotesOnly, deGlobbed, deExpanded, deExpandedGlob, deSubstituted } = deterministicScanVariants(command);
   if ([command, stripExpansions(command), substituteDefaults(command)]
-    .some((variant) => highImpactExecutionNeedsConsent(variant))) return 'prompt-each-time';
+    .some((variant) => highImpactExecutionNeedsConsent(variant, opts.budget))) return 'prompt-each-time';
   for (const re of ALWAYS_ASK_PATTERNS) {
     if (re.test(deEscaped) || re.test(quotesOnly) || re.test(deGlobbed) || re.test(deExpanded) || re.test(deExpandedGlob) || re.test(deSubstituted)) return 'prompt-each-time';
   }
@@ -5480,8 +5500,9 @@ export function classifyShellCommand(
   workspaceRoots: string[],
   options: ShellReviewOptions = {},
 ): ReviewVerdict {
+  const opts = withExpansionBudget(options, command);
   const verdicts = shellCommandReadings(command, options.platform)
-    .map((reading) => classifyShellReading(reading, workspaceRoots, options));
+    .map((reading) => classifyShellReading(reading, workspaceRoots, opts));
   if (verdicts.includes('prompt-each-time')) return 'prompt-each-time';
   return verdicts.includes('prompt') ? 'prompt' : 'auto-approve';
 }
@@ -5551,6 +5572,7 @@ export type CatastrophicDeleteReason =
   | 'workspace-ancestor'
   | 'system-path'
   | 'users-root'
+  | 'review-limit'
   | 'home-dir'
   | 'home-critical-subdir'
   | 'unreadable-text';
@@ -6148,6 +6170,26 @@ function parseXargsInvocation(
   return { command: tokens.slice(i), replaceStr };
 }
 
+type ExpansionBudget = { remaining: number };
+
+const MIN_EXPANSION_BUDGET = 2_000_000;
+const MAX_EXPANSION_BUDGET = 8_000_000;
+const EXPANSION_BUDGET_PER_CHARACTER = 64;
+
+const REVIEW_LIMIT_REACHED: CatastrophicDeleteMatch = { target: '…', resolvedPath: '…', reason: 'review-limit' };
+
+export function expansionBudget(command: string): ExpansionBudget {
+  const scaled = Math.max(MIN_EXPANSION_BUDGET, command.length * EXPANSION_BUDGET_PER_CHARACTER);
+  return { remaining: Math.min(MAX_EXPANSION_BUDGET, scaled) };
+}
+
+function withExpansionBudget<Options extends { budget?: ExpansionBudget }>(
+  options: Options,
+  command: string,
+): Budgeted<Options> {
+  return { ...options, budget: options.budget ?? expansionBudget(command) };
+}
+
 function pipelineProducedTargets(
   bin: string,
   tokens: string[],
@@ -6398,12 +6440,21 @@ function subshellBoundaryCounts(segment: string): { opens: number; closes: numbe
 function scanCatastrophicDeleteReading(
   command: string,
   workspaceRoots: readonly string[],
-  opts: { cwd?: string; cwdUnknown?: boolean; platform: NodeJS.Platform; homeDir: string; shellKind: CatastrophicDeleteShell },
+  opts: {
+    cwd?: string;
+    cwdUnknown?: boolean;
+    platform: NodeJS.Platform;
+    homeDir: string;
+    shellKind: CatastrophicDeleteShell;
+    budget: ExpansionBudget;
+  },
   depth: number,
 ): CatastrophicDeleteMatch | null {
   if (depth > MAX_EXEC_REVIEW_DEPTH) return null;
   const powerShellQuotes = opts.platform === 'win32';
-  for (const reading of shellQuoteReadings(command, { powerShellQuotes })) {
+  const readings = shellQuoteReadings(command, opts.budget, { powerShellQuotes });
+  if (!readings) return REVIEW_LIMIT_REACHED;
+  for (const reading of readings) {
     const hit = scanCatastrophicDeleteCommand(reading, workspaceRoots, opts, depth);
     if (hit) return hit;
   }
@@ -6651,5 +6702,6 @@ export function findCatastrophicDeleteTarget(
     platform,
     homeDir,
     shellKind: opts.shell ?? 'posix',
+    budget: expansionBudget(command),
   }, 0);
 }
