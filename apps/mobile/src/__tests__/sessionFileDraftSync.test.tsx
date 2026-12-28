@@ -1363,4 +1363,79 @@ describe('session file send draft sync', () => {
     expect(host.drafts.get(sessionId)?.text).toBe('foreground unsent edit');
     retained.unmount();
   });
+
+  it('does not restore observation after a foreground write settles when a retained composer polluted the resident cache', async () => {
+    const sessionId = 'dual-mounted-polluted-cache-after-write-settles';
+    const deviceId = 'mac-host';
+    const host = createHostDraftBackend();
+    const oldHostDraft = host.seedDesktopDraft(sessionId, 'old host text');
+
+    let resolveRetainedGet: ((value: unknown) => void) | undefined;
+    const retainedInvoke = vi.fn(async (targetDeviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return new Promise((resolve) => {
+          resolveRetainedGet = resolve;
+        });
+      }
+      return host.invoke(targetDeviceId, channel, args);
+    }) as unknown as RemoteInvoke;
+
+    const retained = await mountSyncedSession(sessionId, host, {}, true, {
+      invoke: retainedInvoke,
+      keepExistingRoot: true,
+    });
+    expect(resolveRetainedGet).toBeDefined();
+
+    const foreground = await mountSyncedSession(sessionId, host, {}, true);
+    expect(foreground.inputText()).toBe('old host text');
+
+    await foreground.typeDocument(textComposerDocument('foreground complete draft'), 0);
+    expect(host.drafts.get(sessionId)?.text).toBe('old host text');
+    expect(readComposerDraftSync(sessionId)).toBe('foreground complete draft');
+
+    await act(async () => {
+      resolveRetainedGet!({
+        sessionKey: sessionId,
+        revision: oldHostDraft.revision,
+        draft: { ...oldHostDraft, attachments: [] },
+      });
+      await Promise.resolve();
+    });
+    await settleAsync();
+    expect(readComposerDraftSync(sessionId)).toBe('old host text');
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    retained.unmount();
+
+    await settleAsync(500);
+    expect(host.drafts.get(sessionId)?.text).toBe('foreground complete draft');
+
+    const settledHostDraft = host.drafts.get(sessionId)!;
+    act(() => {
+      for (const listener of draftPushListeners) {
+        listener(deviceId, {
+          sessionKey: sessionId,
+          op: 'setText',
+          revision: settledHostDraft.revision,
+          updatedAt: settledHostDraft.updatedAt,
+          draft: { ...settledHostDraft, attachments: [] },
+        });
+      }
+    });
+    await settleAsync();
+
+    expect(isSyncedComposerDraftObserved(deviceId, sessionId)).toBe(false);
+
+    host.calls.length = 0;
+    await foreground.longPressChatFile('src/a.ts');
+    await settleAsync(500);
+    expect(host.calls.filter((call) => call.channel === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([]);
+    expect(host.drafts.get(sessionId)?.text).toBe('foreground complete draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('foreground complete draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+
+    mergePathIntoComposerDraft(sessionId, 'src/b.ts', 'file', deviceId);
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.text).toBe('foreground complete draft');
+    expect(readSyncedComposerDraftSync(deviceId, sessionId)?.dirtyText).toBeUndefined();
+  });
 });
