@@ -63,11 +63,14 @@ const MAX_MEMORY_ENTRIES = 128;
 const MAX_MUTATION_EPOCH_ENTRIES = 256;
 const MAX_RECOVERED_SUBMISSIONS = 5;
 
+type PendingDraftTransform = (draft: BotGroupDraft) => BotGroupDraft;
+
 const memoryCache = new Map<string, BotGroupDraft>();
 const activePendingSubmissions = new Map<string, Map<string, BotGroupDraft>>();
 const recoveredSubmissions = new Map<string, BotGroupDraft[]>();
 const pendingComposerPatches = new Map<string, BotGroupComposerDraftPartialPatch>();
 const pendingReplyQuotePatches = new Map<string, BotGroupQuoteView | null>();
+const pendingDraftTransforms = new Map<string, PendingDraftTransform[]>();
 const hydratedKeys = new Set<string>();
 const inFlightReads = new Map<string, Promise<BotGroupDraft | undefined>>();
 const scopeListeners = new Map<string, Set<(draft: BotGroupDraft | undefined) => void>>();
@@ -621,6 +624,51 @@ function flushEntryToStorage(
   });
 }
 
+function flushLatestEntryToStorage(
+  accountKey: string,
+  deviceId: string,
+  groupId: string,
+  topicId: string,
+  expectedResetEpoch: number,
+): Promise<void> {
+  const cKey = makeCacheKey(accountKey, deviceId, groupId, topicId);
+  const sKey = makeStorageKey(accountKey, deviceId, groupId, topicId);
+  return enqueueStorageOperation(cKey, async () => {
+    if (storeResetEpoch !== expectedResetEpoch) {
+      return;
+    }
+    const snapshotEpoch = readEntryMutationEpoch(cKey);
+    const cachedDraft = memoryCache.get(cKey);
+    const validDraft = cachedDraft && hasBotGroupDraftContent(cachedDraft) ? cloneDraft(cachedDraft) : undefined;
+    const validPending = listActivePendingSubmissions(cKey)?.filter((item) => hasBotGroupDraftContent(item));
+    const validRecovered = cloneDraftList(recoveredSubmissions.get(cKey))?.filter((item) => hasBotGroupDraftContent(item));
+    if (
+      !validDraft
+      && (!validPending || validPending.length === 0)
+      && (!validRecovered || validRecovered.length === 0)
+    ) {
+      await AsyncStorage.removeItem(sKey);
+      await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, false);
+      return;
+    }
+    const record: StoredBotGroupDraftRecord = {
+      version: 2,
+      ...(validDraft ? { draft: validDraft } : {}),
+      ...(validPending && validPending.length > 0 ? { pendingSubmissions: validPending } : {}),
+      ...(validRecovered && validRecovered.length > 0 ? { recoveredSubmissions: validRecovered } : {}),
+    };
+    await AsyncStorage.setItem(sKey, JSON.stringify(record));
+    await trackKeyInOwnerIndex(accountKey, deviceId, groupId, topicId, true);
+    if (readEntryMutationEpoch(cKey) === snapshotEpoch) {
+      const timer = persistTimers.get(cKey);
+      if (timer) {
+        clearTimeout(timer);
+        persistTimers.delete(cKey);
+      }
+    }
+  });
+}
+
 function writeNormalizedDraft(
   accountKey: string,
   deviceId: string,
@@ -702,6 +750,7 @@ function resetMemoryState(): void {
   recoveredSubmissions.clear();
   pendingComposerPatches.clear();
   pendingReplyQuotePatches.clear();
+  pendingDraftTransforms.clear();
   hydratedKeys.clear();
   inFlightReads.clear();
   entryMutationEpochs.clear();
@@ -877,8 +926,10 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
       const pendingComposer = pendingComposerPatches.get(cKey);
       const hasPendingReply = pendingReplyQuotePatches.has(cKey);
       const pendingReply = pendingReplyQuotePatches.get(cKey);
+      const pendingTransforms = pendingDraftTransforms.get(cKey);
       pendingComposerPatches.delete(cKey);
       pendingReplyQuotePatches.delete(cKey);
+      pendingDraftTransforms.delete(cKey);
       let merged: BotGroupDraft = diskDraft
         ? cloneDraft(diskDraft)
         : { text: '', updatedAt: Date.now() };
@@ -888,6 +939,13 @@ export async function readBotGroupDraft(scope: BotGroupDraftScope | null | undef
       }
       if (hasPendingReply) {
         merged.replyTo = pendingReply ?? undefined;
+        merged.updatedAt = Date.now();
+        shouldPersistMerged = true;
+      }
+      if (pendingTransforms && pendingTransforms.length > 0) {
+        for (const transform of pendingTransforms) {
+          merged = transform(merged);
+        }
         merged.updatedAt = Date.now();
         shouldPersistMerged = true;
       }
@@ -972,6 +1030,27 @@ export function saveBotGroupComposerDraftFields(
   writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, next, options);
 }
 
+export function queueBotGroupPreHydrationDraftTransform(
+  scope: BotGroupDraftScope | null | undefined,
+  transform: (draft: BotGroupDraft) => BotGroupDraft,
+): void {
+  const accountKey = currentAccountKey();
+  const normalized = normalizeScope(scope);
+  if (!accountKey || !normalized) return;
+  const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
+  bumpFieldMutationEpoch(composerMutationEpochs, cKey);
+  if (!hydratedKeys.has(cKey) && !memoryCache.has(cKey)) {
+    const existing = pendingDraftTransforms.get(cKey) ?? [];
+    existing.push(transform);
+    pendingDraftTransforms.set(cKey, existing);
+    void readBotGroupDraft(normalized);
+    return;
+  }
+  const existing = memoryCache.get(cKey) ?? { text: '', updatedAt: Date.now() };
+  const next = normalizeDraft(transform(cloneDraft(existing)));
+  void writeNormalizedDraft(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId, next, { immediate: true });
+}
+
 export function saveBotGroupReplyQuoteDraft(
   scope: BotGroupDraftScope | null | undefined,
   replyTo: BotGroupQuoteView | null,
@@ -1012,6 +1091,7 @@ export function beginBotGroupPendingSubmission(
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
   pendingComposerPatches.delete(cKey);
   pendingReplyQuotePatches.delete(cKey);
+  pendingDraftTransforms.delete(cKey);
   const composerEpoch = bumpFieldMutationEpoch(composerMutationEpochs, cKey);
   const replyQuoteEpoch = bumpFieldMutationEpoch(replyQuoteMutationEpochs, cKey);
   const normalizedSubmitted = normalizeDraft({
@@ -1055,13 +1135,13 @@ export async function attachBotGroupPendingSubmissionAttempt(
   const clonedAttempt = cloneSendAttempt(attempt);
   if (!clonedAttempt) return;
   activeMap.set(submissionId, cloneDraft({ ...current, sendAttempt: clonedAttempt }));
-  await writeNormalizedDraft(
+  bumpEntryMutationEpoch(cKey);
+  await flushLatestEntryToStorage(
     accountKey,
     normalized.deviceId,
     normalized.groupId,
     normalized.topicId,
-    memoryCache.get(cKey) ?? null,
-    { immediate: true },
+    storeResetEpoch,
   );
 }
 
@@ -1232,6 +1312,7 @@ export function clearBotGroupDraft(scope: BotGroupDraftScope | null | undefined)
   const cKey = makeCacheKey(accountKey, normalized.deviceId, normalized.groupId, normalized.topicId);
   pendingComposerPatches.delete(cKey);
   pendingReplyQuotePatches.delete(cKey);
+  pendingDraftTransforms.delete(cKey);
   activePendingSubmissions.delete(cKey);
   recoveredSubmissions.delete(cKey);
   bumpFieldMutationEpoch(composerMutationEpochs, cKey);
@@ -1240,7 +1321,10 @@ export function clearBotGroupDraft(scope: BotGroupDraftScope | null | undefined)
 }
 
 export async function flushBotGroupDraftWrites(): Promise<void> {
-  if (inFlightReads.size > 0 && (pendingComposerPatches.size > 0 || pendingReplyQuotePatches.size > 0)) {
+  if (
+    inFlightReads.size > 0
+    && (pendingComposerPatches.size > 0 || pendingReplyQuotePatches.size > 0 || pendingDraftTransforms.size > 0)
+  ) {
     await Promise.all([...inFlightReads.values()]);
   }
   const resetEpoch = storeResetEpoch;
@@ -1322,6 +1406,9 @@ export async function clearPersistedBotGroupDrafts(accountKey?: string): Promise
   }
   for (const cKey of [...pendingReplyQuotePatches.keys()]) {
     if (cKey.startsWith(cachePrefix)) pendingReplyQuotePatches.delete(cKey);
+  }
+  for (const cKey of [...pendingDraftTransforms.keys()]) {
+    if (cKey.startsWith(cachePrefix)) pendingDraftTransforms.delete(cKey);
   }
   for (const cKey of [...hydratedKeys]) {
     if (cKey.startsWith(cachePrefix)) hydratedKeys.delete(cKey);

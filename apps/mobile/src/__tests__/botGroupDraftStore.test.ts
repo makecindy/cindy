@@ -423,6 +423,40 @@ describe('botGroupDraftStore', () => {
     });
   });
 
+  it('persists mandatory sendAttempt writes even when a debounced next-draft edit bumps the epoch behind a delayed storage write', async () => {
+    const scope = { deviceId: 'mac-1', groupId: 'g-mandatory-barrier', topicId: '' };
+    let releaseFirstWrite!: () => void;
+    const firstWriteGate = new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await firstWriteGate;
+      disk.set(key, value);
+    });
+
+    const handleA = beginBotGroupPendingSubmission(scope, { text: '在途提交 A' });
+    expect(handleA).not.toBeNull();
+
+    const attachPromise = attachBotGroupPendingSubmissionAttempt(scope, handleA?.submissionId, {
+      text: '在途提交 A',
+      division: false,
+      attachmentIds: [],
+      clientId: 'cid-mandatory-a',
+    });
+
+    saveBotGroupComposerDraft(scope, { text: '下一条草稿 B' });
+    releaseFirstWrite();
+    await attachPromise;
+
+    resetBotGroupDraftStoreForTest();
+    expect((await readBotGroupDraft(scope))?.text).toBe('下一条草稿 B');
+
+    const handleB = beginBotGroupPendingSubmission(scope, { text: '下一条草稿 B' });
+    settleBotGroupPendingSubmission(scope, handleB?.submissionId);
+    expect(readBotGroupDraftSync(scope)).toMatchObject({
+      text: '在途提交 A',
+      sendAttempt: { clientId: 'cid-mandatory-a' },
+    });
+  });
+
   it('ignores corrupted storage JSON gracefully', async () => {
     const scope = { deviceId: 'mac-1', groupId: 'g-bad', topicId: '' };
     saveBotGroupComposerDraft(scope, { text: 'ok' }, { immediate: true });

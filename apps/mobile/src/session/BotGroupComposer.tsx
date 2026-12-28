@@ -75,6 +75,7 @@ import {
   beginBotGroupPendingSubmission,
   failBotGroupPendingSubmission,
   isBotGroupDraftHydrated,
+  queueBotGroupPreHydrationDraftTransform,
   readBotGroupDraft,
   readBotGroupDraftSync,
   saveBotGroupComposerDraft,
@@ -220,10 +221,6 @@ export function BotGroupComposer({
   onClearReplyQuoteRef.current = onClearReplyQuote;
   const onlineRef = useRef(online);
   onlineRef.current = online;
-  const assistantEnabledRef = useRef(assistantEnabled);
-  assistantEnabledRef.current = assistantEnabled;
-  const onParticipateRef = useRef(onParticipate);
-  onParticipateRef.current = onParticipate;
   const conversationKindRef = useRef(conversationKind);
   conversationKindRef.current = conversationKind;
   const [initialDraft] = useState<BotGroupDraft | undefined>(() => readBotGroupDraftSync(draftScope));
@@ -233,10 +230,6 @@ export function BotGroupComposer({
   const draftHydratedRef = useRef(draftHydrated);
   draftHydratedRef.current = draftHydrated;
   const dirtyFieldsRef = useRef<Set<ComposerDraftField>>(new Set());
-  const pendingReplyAuthorRef = useRef<{ queued: boolean; authorId: string | null }>({ queued: false, authorId: null });
-  const pendingSelectionQuotesRef = useRef<BotGroupSelectionQuote[]>([]);
-  const pendingMentionMemberIdsRef = useRef<string[]>([]);
-  const flushPendingPreHydrationEditsRef = useRef<() => void>(() => {});
   const [text, setText] = useState(() => initialDraft?.text ?? '');
   const [selectionQuotes, setSelectionQuotes] = useState<readonly BotGroupSelectionQuote[]>(() => initialDraft?.selectionQuotes ?? []);
   const [title, setTitle] = useState(() => (showTopicTitleControls ? (initialDraft?.title ?? '') : ''));
@@ -422,19 +415,18 @@ export function BotGroupComposer({
     if (!draftScope || initialDraft || isBotGroupDraftHydrated(draftScope)) {
       draftHydratedRef.current = true;
       setDraftHydrated(true);
-      flushPendingPreHydrationEditsRef.current();
       return;
     }
     const owner = draftOwnerRef.current;
     let cancelled = false;
     void readBotGroupDraft(draftScope).then((restored) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      if (restored) {
-        applyRestoredComposerDraft(restored, dirtyFieldsRef.current);
+      const latest = readBotGroupDraftSync(draftScope) ?? restored;
+      if (latest) {
+        applyRestoredComposerDraft(latest, dirtyFieldsRef.current);
       }
       draftHydratedRef.current = true;
       setDraftHydrated(true);
-      flushPendingPreHydrationEditsRef.current();
     });
     return () => { cancelled = true; };
   }, [draftScope, initialDraft]);
@@ -665,65 +657,35 @@ export function BotGroupComposer({
     persistComposerDraft(immediate ? { immediate: true } : undefined);
   };
 
-  const applyMentionMember = (botId: string, immediate = false) => {
-    if (!onlineRef.current) return;
-    const member = mentionCandidatesRef.current.find(candidate => candidate.botId === botId);
-    if (
-      !canMentionBotGroupMember(member, {
-        assistantEnabled: assistantEnabledRef.current,
-        direct: conversationKindRef.current === 'direct',
-      })
-    ) {
-      return;
-    }
-    if (showTopicTitleControlsRef.current) updateTopicComposerOpen(true);
-    onParticipateRef.current?.();
-    const current = textRef.current;
-    const draft = current && !/\s$/.test(current) ? `${current} ` : current;
-    insertMention(
-      { kind: 'member', label: member.name.trim(), member },
-      draft,
-      { start: draft.length, end: draft.length },
-      immediate,
-    );
-  };
-
-  flushPendingPreHydrationEditsRef.current = () => {
-    const queuedQuotes = pendingSelectionQuotesRef.current;
-    if (queuedQuotes.length > 0) {
-      pendingSelectionQuotesRef.current = [];
-      updateSelectionQuotes(current => [...current, ...queuedQuotes], false);
-      dirtyFieldsRef.current.add('selectionQuotes');
-      composerDirtyRef.current = true;
-      persistComposerDraft({ immediate: true });
-    }
-    if (pendingReplyAuthorRef.current.queued) {
-      const { authorId } = pendingReplyAuthorRef.current;
-      pendingReplyAuthorRef.current = { queued: false, authorId: null };
-      applyReplyMentionForAuthor(authorId, true);
-    }
-    const queuedMentions = pendingMentionMemberIdsRef.current;
-    if (queuedMentions.length > 0) {
-      pendingMentionMemberIdsRef.current = [];
-      for (const botId of queuedMentions) {
-        applyMentionMember(botId, true);
-      }
-    }
-  };
-
   useImperativeHandle(ref, () => ({
     addSelectionQuote(quote) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      if (!draftHydratedRef.current) {
-        pendingSelectionQuotesRef.current = [...pendingSelectionQuotesRef.current, quote];
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        dirtyFieldsRef.current.delete('selectionQuotes');
+        queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => ({
+          ...draft,
+          selectionQuotes: [...(draft.selectionQuotes ?? []), quote],
+        }));
         return;
       }
       updateSelectionQuotes(current => [...current, quote]);
     },
     replyToAuthor(authorId) {
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      if (!draftHydratedRef.current) {
-        pendingReplyAuthorRef.current = { queued: true, authorId };
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        if (online && conversationKind !== 'direct') {
+          const author = authorId ? mentionCandidates.find(member => member.botId === authorId) : undefined;
+          dirtyFieldsRef.current.delete('text');
+          queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
+            const next = botGroupReplyMention(draft.text, draft.trackedMentions ?? [], author);
+            if (!next) return draft;
+            return {
+              ...draft,
+              text: next.text,
+              trackedMentions: next.tracked,
+            };
+          });
+        }
         focusFromTimeline(inputRef.current);
         return;
       }
@@ -735,12 +697,37 @@ export function BotGroupComposer({
       const member = mentionCandidates.find(candidate => candidate.botId === botId);
       if (!canMentionBotGroupMember(member, { assistantEnabled, direct: conversationKind === 'direct' })) return;
       if (showTopicTitleControls) updateTopicComposerOpen(true);
-      if (!draftHydratedRef.current) {
-        pendingMentionMemberIdsRef.current = [...pendingMentionMemberIdsRef.current, botId];
+      onParticipate?.();
+      if (!draftHydratedRef.current && draftScope && isMobileAuthOwnerCurrent(draftOwnerRef.current)) {
+        const membersSnapshot = mentionMembers;
+        const allLabelSnapshot = allLabel;
+        const allBotLabelsSnapshot = allBotLabels;
+        dirtyFieldsRef.current.delete('text');
+        queueBotGroupPreHydrationDraftTransform(draftScope, (draft) => {
+          const current = draft.text;
+          const base = current && !/\s$/.test(current) ? `${current} ` : current;
+          const range = { start: base.length, end: base.length };
+          const next = insertBotGroupMention(base, range, member.name.trim());
+          const remaining = retainBotGroupTrackedMentions(base, next.text, {
+            members: membersSnapshot,
+            allLabels: [allLabelSnapshot],
+            allBotLabels: allBotLabelsSnapshot,
+            tracked: draft.trackedMentions ?? [],
+            editStart: range.start,
+            editEnd: range.end,
+          });
+          return {
+            ...draft,
+            text: next.text,
+            trackedMentions: [...remaining, { botId: member.botId, label: member.name.trim(), start: range.start }],
+          };
+        });
         focusFromTimeline(inputRef.current);
         return;
       }
-      applyMentionMember(botId);
+      const current = textRef.current;
+      const draft = current && !/\s$/.test(current) ? `${current} ` : current;
+      insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
       focusFromTimeline(inputRef.current);
     },
   }));
@@ -944,10 +931,10 @@ export function BotGroupComposer({
       );
       submittedAttempt = attempt;
       submittedDraftPatch.sendAttempt = attempt;
+      release = tray.holdForSend(attachmentIds);
       if (pendingSubmission && sendScope && isMobileAuthOwnerCurrent(sendOwner)) {
         await attachBotGroupPendingSubmissionAttempt(sendScope, pendingSubmission.submissionId, attempt);
       }
-      release = tray.holdForSend(attachmentIds);
       const commitHandoff = (adopt?: MobileAttachmentHandoffReleaseOptions['adopt']) => {
         if (!handoff || handoffCommitted) return;
         handoffCommitted = true;

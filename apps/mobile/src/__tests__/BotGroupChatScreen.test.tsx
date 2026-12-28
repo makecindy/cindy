@@ -12194,4 +12194,136 @@ describe('group composer draft persistence', () => {
     expect(byId('botGroup.cancelReply')).not.toBeNull();
     expect(byId('botGroup.quote')?.textContent).toContain('A 的旧引用目标');
   });
+
+  it('holds uploaded attachments before awaiting pending submission attempt persistence so leaving during persistence does not discard them', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const hosted = group({
+      id: 'g-hold-before-persist',
+      serverBacked: true,
+      supportsAttachments: true,
+      openPlan: null,
+      messages: [],
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-hold-before-persist');
+    const photo = {
+      id: 'att-hold-persist',
+      name: 'photo.jpg',
+      path: 'cindy-peer-attach://att-hold-persist',
+      ext: '.jpg',
+      size: 10,
+      category: 'image' as const,
+      mimeType: 'image/jpeg',
+      url: 'cindy-peer-attach://att-hold-persist',
+    };
+    await act(async () => {
+      h.local.setPending([]);
+      h.local.options.onUploaded(
+        photo,
+        { kind: 'image', uri: 'file:///tmp/photo.jpg', name: photo.name, size: 10 },
+        'l-hold',
+      );
+    });
+    await typeDraft('配图消息');
+
+    let releaseAttemptPersist!: () => void;
+    const attemptPersistGate = new Promise<void>((resolve) => { releaseAttemptPersist = resolve; });
+    const realSetItem = vi.mocked(AsyncStorage.setItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.setItem).mockImplementation(async (key: string, value: string) => {
+      if (key.includes('g-hold-before-persist') && value.includes('sendAttempt')) {
+        await attemptPersistGate;
+      }
+      h.storage.set(key, value);
+    });
+    onTestFinished(() => {
+      releaseAttemptPersist?.();
+      vi.mocked(AsyncStorage.setItem).mockImplementation(realSetItem);
+    });
+
+    const sendButton = byId('botGroup.composer.send')!;
+    act(() => { sendButton.click(); });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.chat.act).not.toHaveBeenCalled();
+
+    await remount();
+    expect(h.discarded).toEqual([]);
+
+    await act(async () => {
+      releaseAttemptPersist();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '配图消息',
+      attachments: [photo],
+    }));
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('retains pre-hydration selection quote and avatar mention edits even when the composer unmounts before disk hydration finishes', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const msgId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const msgContent = '这里有一段未水合选段需要引用';
+    const hosted = group({
+      id: 'g-prehydrate-unmount',
+      serverBacked: true,
+      openPlan: null,
+      messages: [
+        message(msgId, 1, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content: msgContent }),
+      ],
+    });
+
+    saveBotGroupComposerDraft(
+      { deviceId: 'mac-1', groupId: 'g-prehydrate-unmount', topicId: '' },
+      { text: '磁盘原有正文' },
+      { immediate: true },
+    );
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+    const realGetItem = vi.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    vi.mocked(AsyncStorage.getItem).mockImplementation(async (key: string) => {
+      if (key.includes('g-prehydrate-unmount')) await readGate;
+      return h.storage.get(key) ?? null;
+    });
+    onTestFinished(() => {
+      releaseRead?.();
+      vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+    });
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-prehydrate-unmount');
+    h.menuText = null;
+    await openTopicMenu(msgId);
+    await click(`botGroup.thread.context.${msgId}.action.selectText`);
+    const fragment = '未水合选段';
+    const start = msgContent.indexOf(fragment);
+    await act(async () => {
+      h.menuText.onTextLayout({ nativeEvent: { lines: [msgContent] } });
+      h.menuText.onMenuAction({ nativeEvent: { target: 1, start, end: start + fragment.length } });
+    });
+    await act(async () => { holdAvatar('mimi'); });
+
+    await remount();
+
+    await act(async () => {
+      releaseRead();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushBotGroupDraftWrites();
+    resetBotGroupDraftStoreForTest();
+    vi.mocked(AsyncStorage.getItem).mockImplementation(realGetItem);
+
+    await render(hosted, 'ready', undefined, 'mac-1', 'g-prehydrate-unmount');
+    await act(async () => { await Promise.resolve(); });
+    expect(h.row.value).toBe('磁盘原有正文 @咪咪 ');
+    expect(all('botGroup.composer.selectionQuote').map(item => item.textContent)).toEqual(['咪咪: 未水合选段']);
+  });
 });
