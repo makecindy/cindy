@@ -27,6 +27,12 @@ import {
   type ComposerDraftRecord,
 } from '@cindy/device-link';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import {
+  captureDraftStagedFileIdentity,
+  isDraftStagedPathInOwner,
+  type FileSystemIdentity,
+  type StagedFileIdentity,
+} from './remoteOutboxStoreCore.js';
 
 export type ComposerDraftCaller = 'local' | 'remote';
 
@@ -44,15 +50,14 @@ export interface MaterializeDraftAttachmentParams {
   ensureOwnerDirectory?: () => Promise<void>;
 }
 
-export interface OwnerDirectoryIdentity {
-  dev: bigint;
-  ino: bigint;
-}
+export type OwnerDirectoryIdentity = FileSystemIdentity;
 
 export interface CleanupMaterializedAttachmentContext {
   ownerDirectory: string;
   profileRoot?: string;
   expectedOwnerDirectory?: OwnerDirectoryIdentity;
+  expectedDraftsDirectory?: FileSystemIdentity;
+  expectedStagedFile?: FileSystemIdentity;
 }
 
 const WINDOWS_RESERVED_SEGMENT = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -79,6 +84,7 @@ export function sanitizeDraftAttachmentSegment(name: string): string {
 export interface MaterializedDraftAttachmentResult {
   mediaUrl?: string;
   stagedPath?: string;
+  stagedIdentity?: StagedFileIdentity;
   mimeType?: string;
   size?: number;
   ext?: string;
@@ -576,15 +582,33 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
   async function cleanupSupersededMaterialized(
     attachment: ComposerDraftAttachment | undefined,
     target: DraftScope,
+    options?: {
+      requireStagedIdentity?: boolean;
+      stagedIdentity?: StagedFileIdentity;
+    },
   ): Promise<void> {
     if (!attachment || attachment.stagedPathShared === true || !deps.cleanupMaterializedAttachment) return;
     const expectedOwnerDirectory = parseExpectedOwnerDirectory(target.directoryIdentity);
     if (!expectedOwnerDirectory || !isDirectoryCurrent(target)) return;
+    const ownerDirectory = path.dirname(target.filePath);
+    if (
+      options?.requireStagedIdentity &&
+      isDraftStagedPathInOwner(attachment.stagedPath, ownerDirectory) &&
+      (!options.stagedIdentity?.draftsDirectory || !options.stagedIdentity?.file)
+    ) {
+      return;
+    }
     try {
       await deps.cleanupMaterializedAttachment(attachment, {
-        ownerDirectory: path.dirname(target.filePath),
+        ownerDirectory,
         profileRoot: target.profileRoot,
         expectedOwnerDirectory,
+        ...(options?.stagedIdentity?.draftsDirectory
+          ? { expectedDraftsDirectory: options.stagedIdentity.draftsDirectory }
+          : {}),
+        ...(options?.stagedIdentity?.file
+          ? { expectedStagedFile: options.stagedIdentity.file }
+          : {}),
       });
     } catch (err) {
       deps.log?.warn('failed to cleanup superseded materialized draft attachment', {
@@ -900,9 +924,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
     input: ComposerDraftAttachmentInput,
     context: ComposerDraftMutationContext,
     timestamp: number,
+    ownerDirectory: string,
     assertCapturedScopeCurrent: () => void,
     ensureOwnerDirectory: () => Promise<void>,
-  ): Promise<ComposerDraftAttachment> {
+  ): Promise<{ attachment: ComposerDraftAttachment; stagedIdentity?: StagedFileIdentity }> {
     const sourceDeviceId = context.sourceDeviceId;
     if (input.remoteRef) {
       if (!isValidComposerDraftRemoteRef(input.remoteRef)) {
@@ -932,20 +957,26 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       if (!mediaUrl && !stagedPath) {
         throwIpcError('INTERNAL', 'Failed to materialize draft attachment');
       }
+      const stagedIdentity = stagedPath
+        ? (materialized.stagedIdentity ?? captureDraftStagedFileIdentity(stagedPath, ownerDirectory))
+        : undefined;
       return {
-        id: input.id,
-        name: materialized.name ?? input.name,
-        mimeType: materialized.mimeType ?? input.mimeType,
-        size: materialized.size ?? input.size,
-        ext: materialized.ext ?? input.ext,
-        category: input.category,
-        ...(mediaUrl ? { mediaUrl } : {}),
-        ...(stagedPath ? { stagedPath } : {}),
-        ...(materialized.originalName ?? input.originalName
-          ? { originalName: materialized.originalName ?? input.originalName }
-          : {}),
-        addedAt: input.addedAt ?? timestamp,
-        ...(sourceDeviceId ? { sourceDeviceId } : {}),
+        attachment: {
+          id: input.id,
+          name: materialized.name ?? input.name,
+          mimeType: materialized.mimeType ?? input.mimeType,
+          size: materialized.size ?? input.size,
+          ext: materialized.ext ?? input.ext,
+          category: input.category,
+          ...(mediaUrl ? { mediaUrl } : {}),
+          ...(stagedPath ? { stagedPath } : {}),
+          ...(materialized.originalName ?? input.originalName
+            ? { originalName: materialized.originalName ?? input.originalName }
+            : {}),
+          addedAt: input.addedAt ?? timestamp,
+          ...(sourceDeviceId ? { sourceDeviceId } : {}),
+        },
+        stagedIdentity,
       };
     }
 
@@ -965,19 +996,21 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
       throwIpcError('INVALID_PARAMS', 'Draft attachment requires valid mediaUrl, stagedPath, or remoteRef');
     }
     return {
-      id: input.id,
-      name: input.name,
-      mimeType: input.mimeType,
-      size: input.size,
-      ext: input.ext,
-      category: input.category,
-      ...(mediaUrl ? { mediaUrl } : {}),
-      ...(stagedPath ? { stagedPath } : {}),
-      ...(input.originalName ? { originalName: input.originalName } : {}),
-      ...(input.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
-      ...(input.stagedPathShared ? { stagedPathShared: true as const } : {}),
-      addedAt: input.addedAt ?? timestamp,
-      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+      attachment: {
+        id: input.id,
+        name: input.name,
+        mimeType: input.mimeType,
+        size: input.size,
+        ext: input.ext,
+        category: input.category,
+        ...(mediaUrl ? { mediaUrl } : {}),
+        ...(stagedPath ? { stagedPath } : {}),
+        ...(input.originalName ? { originalName: input.originalName } : {}),
+        ...(input.cacheUrlShared ? { cacheUrlShared: true as const } : {}),
+        ...(input.stagedPathShared ? { stagedPathShared: true as const } : {}),
+        addedAt: input.addedAt ?? timestamp,
+        ...(sourceDeviceId ? { sourceDeviceId } : {}),
+      },
     };
   }
 
@@ -1005,6 +1038,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         : 0;
 
     let preMaterialized: ComposerDraftAttachment | undefined;
+    let preMaterializedIdentity: StagedFileIdentity | undefined;
     if (parsed.op === 'addAttachment') {
       if (!cachedFor(target)) adoptRead(target, await readDraftFile(target, now()));
       const ensureOwnerDirectory = async () => {
@@ -1020,18 +1054,26 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           }
         });
       };
-      preMaterialized = await materializeIncomingAttachment(
+      const materialized = await materializeIncomingAttachment(
         parsed.sessionKey,
         parsed.attachment,
         { caller: context.caller, sourceDeviceId: effectiveSourceDeviceId },
         parsed.updatedAt ?? timestamp,
+        path.dirname(target.filePath),
         () => assertScopeCurrent(target),
         ensureOwnerDirectory,
       );
+      preMaterialized = materialized.attachment;
+      preMaterializedIdentity = materialized.stagedIdentity;
       try {
         assertScopeCurrent(target);
       } catch (err) {
-        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized, target);
+        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) {
+          await cleanupSupersededMaterialized(preMaterialized, target, {
+            requireStagedIdentity: true,
+            stagedIdentity: preMaterializedIdentity,
+          });
+        }
         throw err;
       }
     }
@@ -1046,7 +1088,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         read = await loadLocked(target);
         state = adoptRead(target, read);
       } catch (err) {
-        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) await cleanupSupersededMaterialized(preMaterialized, target);
+        if (parsed.op === 'addAttachment' && parsed.attachment.remoteRef) {
+          await cleanupSupersededMaterialized(preMaterialized, target, {
+            requireStagedIdentity: true,
+            stagedIdentity: preMaterializedIdentity,
+          });
+        }
         throw err;
       }
       const currentNow = now();
@@ -1280,7 +1327,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
                 parsed.updatedAt !== undefined &&
                 parsed.updatedAt <= existingClearedAt));
         if (clearedWhileMaterializing || supersededByTombstone) {
-          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment, target);
+          if (parsed.attachment.remoteRef) {
+            await cleanupSupersededMaterialized(attachment, target, {
+              requireStagedIdentity: true,
+              stagedIdentity: preMaterializedIdentity,
+            });
+          }
           return {
             applied: false,
             draft: existing ? cloneRecord(existing) : null,
@@ -1294,7 +1346,12 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const existingAttachments = existing ? existing.attachments : [];
         const existingIndex = existingAttachments.findIndex((item) => item.id === attachment.id);
         if (existingIndex < 0 && existingAttachments.length >= COMPOSER_DRAFT_MAX_ATTACHMENTS) {
-          if (parsed.attachment.remoteRef) await cleanupSupersededMaterialized(attachment, target);
+          if (parsed.attachment.remoteRef) {
+            await cleanupSupersededMaterialized(attachment, target, {
+              requireStagedIdentity: true,
+              stagedIdentity: preMaterializedIdentity,
+            });
+          }
           throwIpcError('INVALID_PARAMS', 'draft attachment limit reached');
         }
         const replacedAttachments =
@@ -1336,7 +1393,10 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
           });
         } catch (err) {
           if (!published && parsed.attachment.remoteRef) {
-            await cleanupSupersededMaterialized(attachment, target);
+            await cleanupSupersededMaterialized(attachment, target, {
+              requireStagedIdentity: true,
+              stagedIdentity: preMaterializedIdentity,
+            });
           }
           throw err;
         }
