@@ -1962,6 +1962,20 @@ describe('sessionActiveTurn', () => {
       ['tail-1', 'tail-1', 's-error-tail', 'error', '{"message":"boom"}', bootAt],
     );
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
+
+    await client.exec(
+      'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [
+        'tail-compact',
+        'compact:b-1',
+        's-error-tail',
+        'assistant',
+        '""',
+        JSON.stringify({ compactBoundary: { trigger: 'auto', preTokens: 524080, postTokens: 58565, turnScope: 'background' } }),
+        bootAt + 50,
+      ],
+    );
+    expect(await listErrorTailPendingSessionIds()).toEqual(['s-error-tail']);
   });
 
   it('markSessionTurnEndedIfStarted leaves never-started sessions unstamped while still closing started turns', async () => {
