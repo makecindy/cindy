@@ -1201,6 +1201,8 @@ export class AgentIslandService {
     this.hydratedManualUnreadScopeKey = null;
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     clearTimeout(this.restoredAwaitingTimer);
     this.orcaWorkerLeads.clear();
     this.userPromptRollbackTokens.clear();
@@ -1896,6 +1898,8 @@ export class AgentIslandService {
     const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
     this.restoredAwaitingQuestions.clear();
     this.restoredAwaitingInputs.clear();
+    this.handoffPendingQuestions = null;
+    this.unreadHandoffWritten = false;
     for (const { sessionId, until } of handoff.awaitingQuestions) {
       if (this.archivedSessionIds.has(sessionId)) continue;
       this.restoredAwaitingQuestions.set(sessionId, until);
