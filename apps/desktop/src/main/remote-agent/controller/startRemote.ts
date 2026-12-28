@@ -312,6 +312,7 @@ export function shadowAliases(
   const sameLocalPlatform = (realPath === path.win32) === (process.platform === 'win32');
   const dedicatedAncestorKeys = new Set<string>();
   const equivalentWorkspaceAliases: ExecutorPathAlias[] = [];
+  let homeIsWorkspaceRoot = false;
   if (started.virtualWorkspace && started.mirrorRoot) {
     const native = /^[A-Za-z]:|^\\\\/.test(started.mirrorRoot) ? path.win32 : path.posix;
     for (const [name, target] of [['home', os.homedir()], ['tmp', os.tmpdir()]] as const) {
@@ -328,13 +329,15 @@ export function shadowAliases(
         }
       }
       const isWorkspaceRoot = workspaceAncestor !== undefined && realPath.resolve(workspaceAncestor) === realPath.resolve(workingDir);
+      const keepWorkspaceInbound = isWorkspaceRoot && name === 'tmp';
+      if (name === 'home' && isWorkspaceRoot) homeIsWorkspaceRoot = true;
       const shortRoot = native.join(started.mirrorRoot, name);
       if (workspaceAncestor) {
-        aliases.push({ from: shortRoot, to: workspaceAncestor, ...(isWorkspaceRoot ? { inbound: true as const } : {}) });
+        aliases.push({ from: shortRoot, to: workspaceAncestor, ...(keepWorkspaceInbound ? { inbound: true as const } : {}) });
         if (realPath.resolve(target) !== realPath.resolve(workspaceAncestor)) {
-          aliases.push({ from: shortRoot, to: target, ...(isWorkspaceRoot ? { inbound: true as const } : {}) });
+          aliases.push({ from: shortRoot, to: target, ...(keepWorkspaceInbound ? { inbound: true as const } : {}) });
         }
-        if (isWorkspaceRoot && realPath.resolve(target) !== realPath.resolve(workingDir)) {
+        if (isWorkspaceRoot && name === 'tmp' && realPath.resolve(target) !== realPath.resolve(workingDir)) {
           for (const { dir, ...direction } of workspaces) equivalentWorkspaceAliases.push({ from: dir, to: target, ...direction });
         }
       } else {
@@ -349,7 +352,12 @@ export function shadowAliases(
   for (const { dir, ...direction } of workspaces) {
     let shadow = dir;
     let real = workingDir;
-    aliases.push({ from: shadow, to: real, ...direction });
+    aliases.push({
+      from: shadow,
+      to: real,
+      ...direction,
+      ...(homeIsWorkspaceRoot && realPath.resolve(real) === realPath.resolve(workingDir) ? { inbound: true as const } : {}),
+    });
     for (;;) {
       const nextShadow = parentOf(shadow);
       const nextReal = realPath.dirname(real);

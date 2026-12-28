@@ -408,6 +408,36 @@ describe('shadowAliases', () => {
     }
   });
 
+  it('keeps symlinked home paths out of managed skill overlays when home is the workspace', () => {
+    const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
+    const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
+    const home = path.join(root, 'real-home');
+    const homeLink = path.join(root, 'home-link');
+    const managedSkill = path.join(root, 'managed-skills', 'foo');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(managedSkill, { recursive: true });
+    linkDir(home, homeLink);
+    const homedir = vi.spyOn(os, 'homedir').mockReturnValue(homeLink);
+    try {
+      const workspace = new ExecutorWorkspace({ workingDir: home });
+      workspace.setAliases(shadowAliases(
+        { shadowDir, mirrorRoot, virtualWorkspace: true },
+        home,
+        [{ relative: '.claude/skills/foo', local: managedSkill, managed: true }],
+      ));
+      workspace.setVirtualRoot(mirrorRoot);
+
+      const expected = path.posix.join(mirrorRoot, 'home', '.claude', 'skills', 'foo', 'new.txt');
+      for (const spelling of [homeLink, home]) {
+        const requested = path.join(spelling, '.claude', 'skills', 'foo', 'new.txt');
+        expect(workspace.mapTextForAgent(`Write ${requested}`)).toBe(`Write ${expected}`);
+      }
+      expect(workspace.resolve(expected)).toBe(path.join(home, '.claude', 'skills', 'foo', 'new.txt'));
+    } finally {
+      homedir.mockRestore();
+    }
+  });
+
   it('preserves both short-root projection and working-directory spelling when the workspace is below a symlinked tmpdir', () => {
     const mirrorRoot = '/runs/workspaces/0123456789abcdef/task-1/fs';
     const shadowDir = path.posix.join(mirrorRoot, 'workspace', ...LEGACY_WORKSPACE_SEGMENTS);
