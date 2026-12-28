@@ -78,6 +78,28 @@ it('renders separate batches in the right list and cell, never parses the additi
   expect(container.querySelector('td')?.textContent).toBe('Active');
 });
 
+it('emphasizes only trailing plain text from append actions in the same reply', async () => {
+  const surface = new PluginMessageSurface('s', 'm', text, () => readMessageBlocks(text, true), true);
+  const { container } = mounted(surface);
+  const action = entry(), other = { ...entry('transform'), instanceId: 'local__other' };
+  const { version, blocks } = await surface.prepare(action);
+  const signal = new AbortController().signal;
+  const cell = { block: blocks[5].id, position: 'after' as const, text: 'Cell note' };
+  await act(() => surface.publish(action, { version, items: [cell,
+    { block: blocks[0].id, position: 'after', text: 'Paragraph note' },
+    { block: blocks[0].id, position: 'before', text: 'Prefix' },
+    { block: blocks[0].id, position: 17, text: 'Inline' },
+  ] }, signal));
+  const second = await surface.prepare(other);
+  await act(() => surface.publish(other, { version: second.version, items: [{ ...cell, text: 'Other note' }] }, signal));
+  expect(screen.getByText('Cell note').className).toContain('mt-0.5 text-[var(--text-secondary-mid)]');
+  expect(screen.getByText('Paragraph note').className).toBe(screen.getByText('Cell note').className);
+  expect(screen.getByText('Prefix').className).toContain('mt-1 text-[var(--text-secondary)]');
+  expect(screen.getByText('Other note').className).toBe(screen.getByText('Prefix').className);
+  expect(screen.getByText('Inline').className).toContain('align-super');
+  expect(tableToTsv(container)).toBe('State\tCount\nActive\t3');
+});
+
 it('keeps existing reply controls mounted when streaming ends or an extension is disabled', () => {
   const body = (surface: PluginMessageSurface | null) => <PluginMessageBody surface={surface}>
     <input defaultValue="Card" />

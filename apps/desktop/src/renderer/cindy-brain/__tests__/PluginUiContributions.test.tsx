@@ -165,16 +165,35 @@ it('renders an icon only on assistant replies and reads the chosen reply only on
   });
   expect((buttons[2] as HTMLButtonElement).disabled).toBe(true);
   expect(buttons[2].getAttribute('aria-label')).toBe('New lookup');
+  expect(buttons[2].getAttribute('aria-busy')).toBe('true');
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ title: 'Reading more',
+      message: { version: actions()[2].version, busy: true,
+        items: [{ block: '0.0', position: 'after', text: 'First note' }] } }), target);
+  });
+  const progress = await screen.findByRole('button', { name: 'Reading more' });
+  expect(progress.getAttribute('aria-busy')).toBe('true');
+  expect(progress.getAttribute('aria-expanded')).toBe('true');
+  expect((progress as HTMLButtonElement).disabled).toBe(false);
+  expect(buttons[0].hasAttribute('aria-expanded')).toBe(false);
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version,
       items: [{ block: '0.0', position: 'after', text: 'New note' }] } }), target);
   });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-busy')).toBe('false'));
+  expect(buttons[2].getAttribute('aria-expanded')).toBe('true');
   await waitFor(() => expect(edited[2].snapshot().size).toBe(1));
   await act(async () => {
     await api.ui.updateContribution('lookup', () => ({ visible: false,
       message: { version: actions()[0].version, items: [] } }), target);
   });
   expect(edited[2].snapshot().size).toBe(1);
+  await act(async () => {
+    await api.ui.updateContribution('lookup', () => ({ message: { version: actions()[2].version, items: [] } }), target);
+  });
+  await waitFor(() => expect(buttons[2].getAttribute('aria-expanded')).toBe('false'));
+  expect(edited[2].snapshot().size).toBe(0);
+  expect(read).toHaveBeenCalledTimes(3);
 });
 
 it('reveals only configured header slots and rejects stale actions across clearing, switching and reopening', async () => {
