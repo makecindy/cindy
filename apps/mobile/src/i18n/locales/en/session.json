@@ -447,6 +447,7 @@
     "localStorageFull": "Cindy's local storage on this phone is full, so the message couldn't be saved. Try again.",
     "commandWaitsForSession": "The session is still being created — this command needs the session to be ready. Try again shortly.",
     "locateMessageNotFound": "Couldn't find the message to jump to.",
+    "locateMessageTimedOut": "Couldn't locate the message right now. Try again.",
     "shareNoLocalImage": "Couldn't get the local image file",
     "shareFailedTitle": "Share Failed",
     "shareImageFailed": "Couldn't create or open the share image. Try again.",
