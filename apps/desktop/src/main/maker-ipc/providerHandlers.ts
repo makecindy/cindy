@@ -1171,7 +1171,6 @@ export function registerProviderHandlers(
       enqueue: enqueueDisableWrite,
       withAvailabilityPolicyMutation,
       execute: run,
-      log,
     });
   };
   registry.handle(MAKER_INVOKE.MODEL_DISABLE_SET, async (event, input: unknown) => {

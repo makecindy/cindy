@@ -791,7 +791,6 @@ export function makerModelSettingsIpcBindings(
         enqueue: enqueueDisableWrite,
         withAvailabilityPolicyMutation: deps.withAvailabilityPolicyMutation,
         execute: run,
-        log,
       });
     },
 

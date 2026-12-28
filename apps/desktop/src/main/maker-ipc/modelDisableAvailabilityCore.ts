@@ -1,6 +1,3 @@
-import { ServerApiError } from '../serverApiClient.js';
-import { describeErrorChain } from '../utils/errorChain.js';
-
 export type ModelDisableWriteKind = 'model' | 'provider' | 'provider-hidden' | 'reset';
 
 export interface ModelDisableAvailabilityRequest {
@@ -10,10 +7,6 @@ export interface ModelDisableAvailabilityRequest {
   disabled?: boolean;
   modelIds?: readonly string[];
   remoteDeviceId?: string;
-}
-
-export interface ModelDisableAvailabilityLogger {
-  warn(message: string, meta?: Record<string, unknown>): void;
 }
 
 export interface ModelDisableWriteContext {
@@ -30,26 +23,6 @@ export function requiresStandbyAvailabilityRevocation(
     (request.kind === 'provider' || request.kind === 'model') &&
     request.disabled === true
   );
-}
-
-function isAlreadyLoggedServerApiError(error: unknown): boolean {
-  return error instanceof ServerApiError && error.code !== 'EMPTY_RESPONSE';
-}
-
-function readControlledErrorFields(error: unknown): { code?: string; statusCode?: number } {
-  if (!error || typeof error !== 'object') return {};
-  const candidate = error as { code?: unknown; statusCode?: unknown; status?: unknown };
-  const code = typeof candidate.code === 'string' && candidate.code.length > 0 ? candidate.code : undefined;
-  const statusCode =
-    typeof candidate.statusCode === 'number'
-      ? candidate.statusCode
-      : typeof candidate.status === 'number'
-        ? candidate.status
-        : undefined;
-  return {
-    ...(code !== undefined ? { code } : {}),
-    ...(statusCode !== undefined ? { statusCode } : {}),
-  };
 }
 
 export function createModelDisableAvailabilityGate() {
@@ -90,9 +63,8 @@ export function createModelDisableAvailabilityGate() {
     enqueue: <R>(work: () => R | Promise<R>) => Promise<R>;
     withAvailabilityPolicyMutation: <R>(providerId: string, work: () => Promise<R>) => Promise<R>;
     execute: (context: ModelDisableWriteContext) => Promise<T>;
-    log?: ModelDisableAvailabilityLogger;
   }): Promise<T> => {
-    const { request, enqueue, withAvailabilityPolicyMutation, execute, log } = args;
+    const { request, enqueue, withAvailabilityPolicyMutation, execute } = args;
     const entrySeq = ++nextSeq;
 
     if (!requiresStandbyAvailabilityRevocation(request)) {
@@ -120,11 +92,9 @@ export function createModelDisableAvailabilityGate() {
     }
 
     inFlightRevocations += 1;
-    let enteredWork = false;
     try {
-      return await withAvailabilityPolicyMutation(request.disableKey, () => {
-        enteredWork = true;
-        return enqueue(() => {
+      return await withAvailabilityPolicyMutation(request.disableKey, () =>
+        enqueue(() => {
           const activeModelIds =
             request.kind === 'model'
               ? computeRemainingModelIds(request.providerId, request.modelIds ?? [], entrySeq)
@@ -143,18 +113,8 @@ export function createModelDisableAvailabilityGate() {
             isSuperseded,
             commitSupersede: () => undefined,
           });
-        });
-      });
-    } catch (error) {
-      if (!enteredWork && log && !isAlreadyLoggedServerApiError(error)) {
-        log.warn('model disable standby availability revocation failed', {
-          providerId: request.providerId,
-          kind: request.kind,
-          ...readControlledErrorFields(error),
-          error: describeErrorChain(error),
-        });
-      }
-      throw error;
+        }),
+      );
     } finally {
       inFlightRevocations -= 1;
       clearIfIdle();

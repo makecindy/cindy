@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createServerApiClient, ServerApiError } from '../../serverApiClient.js';
+import { createServerApiClient } from '../../serverApiClient.js';
 import {
   createModelDisableAvailabilityGate,
   requiresStandbyAvailabilityRevocation,
@@ -225,61 +225,10 @@ describe('modelDisableAvailabilityCore', () => {
     ]);
   });
 
-  it('logs preflight revocation failures once without re-logging ServerApiError transport failures or execute errors', async () => {
+  it('propagates revocation failures fail-closed with single-owner logging and resets in-flight state', async () => {
     const gate = createModelDisableAvailabilityGate();
     const enqueue = createSerialQueue();
-    const warn = vi.fn();
-
-    const preflightError = Object.assign(new Error('Shared standby permissions are busy'), {
-      code: 'EBUSY',
-    });
-    await expect(
-      gate.run({
-        request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
-        enqueue,
-        withAvailabilityPolicyMutation: async () => {
-          throw preflightError;
-        },
-        execute: async () => ({ ok: true }),
-        log: { warn },
-      }),
-    ).rejects.toBe(preflightError);
-
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      'model disable standby availability revocation failed',
-      expect.objectContaining({
-        providerId: 'openai',
-        kind: 'provider',
-        code: 'EBUSY',
-        error: expect.stringContaining('Shared standby permissions are busy'),
-      }),
-    );
-
-    warn.mockClear();
-    const emptyResponseError = new ServerApiError('EMPTY_RESPONSE', 200, '响应体为空');
-    await expect(
-      gate.run({
-        request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
-        enqueue,
-        withAvailabilityPolicyMutation: async () => {
-          throw emptyResponseError;
-        },
-        execute: async () => ({ ok: true }),
-        log: { warn },
-      }),
-    ).rejects.toBe(emptyResponseError);
-
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      'model disable standby availability revocation failed',
-      expect.objectContaining({
-        providerId: 'openai',
-        kind: 'provider',
-        code: 'EMPTY_RESPONSE',
-        statusCode: 200,
-      }),
-    );
-
-    warn.mockClear();
+    const execute = vi.fn(async () => ({ ok: true }));
     const apiLog = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const fetchMock = vi
       .fn<typeof globalThis.fetch>()
@@ -316,27 +265,48 @@ describe('modelDisableAvailabilityCore', () => {
             });
             return work();
           },
-          execute: async () => ({ ok: true }),
-          log: { warn },
+          execute,
         }),
       ).rejects.toMatchObject({ name: 'ServerApiError', statusCode: expectedStatus });
     }
     expect(apiLog.error).toHaveBeenCalledTimes(1);
     expect(apiLog.warn).toHaveBeenCalledTimes(1);
-    expect(warn).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
 
-    warn.mockClear();
+    const registryError = new Error('Shared standby registrations could not be read');
     await expect(
       gate.run({
         request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
         enqueue,
-        withAvailabilityPolicyMutation: async (_providerId, work) => work(),
-        execute: async () => {
-          throw new Error('local persist failed');
+        withAvailabilityPolicyMutation: async () => {
+          throw registryError;
         },
-        log: { warn },
+        execute,
       }),
-    ).rejects.toThrow('local persist failed');
-    expect(warn).not.toHaveBeenCalled();
+    ).rejects.toBe(registryError);
+    expect(execute).not.toHaveBeenCalled();
+
+    let supersededOnFollowup = true;
+    await gate.run({
+      request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: false },
+      enqueue,
+      withAvailabilityPolicyMutation: async () => {
+        throw new Error('unexpected revocation');
+      },
+      execute: async (context) => {
+        context.commitSupersede();
+        return { ok: true };
+      },
+    });
+    await gate.run({
+      request: { kind: 'provider', providerId: 'openai', disableKey: 'openai', disabled: true },
+      enqueue,
+      withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+      execute: async (context) => {
+        supersededOnFollowup = context.isSuperseded();
+        return { ok: true };
+      },
+    });
+    expect(supersededOnFollowup).toBe(false);
   });
 });
