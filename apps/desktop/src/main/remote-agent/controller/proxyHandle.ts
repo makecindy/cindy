@@ -26,6 +26,8 @@ import type {
   ManualCompactReading,
   ModelCompactionPolicy,
   SendOptions,
+  TurnContinuationCancellationReason,
+  TurnContinuationState,
   UsageSnapshot,
   UserMessage,
 } from '@cindy/maker-core';
@@ -106,7 +108,12 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   private readonly items: Array<AgentEvent | (() => AgentEvent[])> = [];
   private waiter: (() => void) | null = null;
   private ended = false;
-  private finalEvent: (() => AgentEvent | undefined) | undefined;
+  private finalEvents: (() => AgentEvent[]) | undefined;
+  private readonly onYielded?: (event: AgentEvent) => void;
+
+  constructor(onYielded?: (event: AgentEvent) => void) {
+    this.onYielded = onYielded;
+  }
 
   push(event: AgentEvent | (() => AgentEvent[])): void {
     if (this.ended) return;
@@ -115,8 +122,8 @@ class EventQueue implements AsyncIterable<AgentEvent> {
     this.waiter = null;
   }
 
-  end(finalEvent?: () => AgentEvent | undefined): void {
-    this.finalEvent = finalEvent;
+  end(finalEvents?: () => AgentEvent[]): void {
+    this.finalEvents = finalEvents;
     this.ended = true;
     this.waiter?.();
     this.waiter = null;
@@ -126,14 +133,23 @@ class EventQueue implements AsyncIterable<AgentEvent> {
     for (;;) {
       if (this.items.length) {
         const item = this.items.shift()!;
-        if (typeof item === 'function') yield* item();
-        else yield item;
+        if (typeof item === 'function') {
+          for (const event of item()) {
+            try { yield event; } finally { this.onYielded?.(event); }
+          }
+        } else {
+          try { yield item; } finally { this.onYielded?.(item); }
+        }
         continue;
       }
       if (this.ended) {
-        const event = this.finalEvent?.();
-        this.finalEvent = undefined;
-        if (event) yield event;
+        const events = this.finalEvents?.();
+        this.finalEvents = undefined;
+        if (events) {
+          for (const event of events) {
+            try { yield event; } finally { this.onYielded?.(event); }
+          }
+        }
         return;
       }
       await new Promise<void>((resolve) => {
@@ -369,7 +385,73 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   let activeRunScope = normalizeRunScope(deps.runId) ?? normalizeRunScope(deps.client?.runId) ?? 'epoch-0';
   let imessageSendContext = started.imessageSendContext === true;
   const link = deps.link ?? fixedRemoteAgentLink(deps.client!);
-  const queue = new EventQueue();
+  type RemoteContinuationClaim = {
+    id: number;
+    state: TurnContinuationState;
+    pendingBoundaryEvents: number;
+    settled: boolean;
+  };
+  const continuationClaims = new Map<number, RemoteContinuationClaim>();
+  const continuationCancellationReasons = new Map<number, TurnContinuationCancellationReason>();
+  const continuationListeners = new Set<(
+    continuationId: number,
+    state: TurnContinuationState,
+    reason?: TurnContinuationCancellationReason,
+  ) => void>();
+  let activeContinuationId: number | null = null;
+  const releaseSettledContinuationClaim = (claim: RemoteContinuationClaim) => {
+    if (!claim.settled || claim.pendingBoundaryEvents > 0) return;
+    continuationClaims.delete(claim.id);
+    if (activeContinuationId === claim.id) activeContinuationId = null;
+  };
+  const notifyContinuationChange = (
+    continuationId: number,
+    nextState: TurnContinuationState,
+    reason?: TurnContinuationCancellationReason,
+  ) => {
+    for (const listener of [...continuationListeners]) {
+      try {
+        listener(continuationId, nextState, reason);
+      } catch {
+      }
+    }
+  };
+  const activateAwaitingContinuation = () => {
+    if (activeContinuationId === null) return;
+    const claim = continuationClaims.get(activeContinuationId);
+    if (!claim || claim.state !== 'awaiting') return;
+    claim.state = 'active';
+    notifyContinuationChange(claim.id, 'active');
+  };
+  const settleActiveContinuation = () => {
+    if (activeContinuationId === null) return;
+    const claim = continuationClaims.get(activeContinuationId);
+    activeContinuationId = null;
+    if (!claim) return;
+    claim.settled = true;
+    releaseSettledContinuationClaim(claim);
+  };
+  const cancelActiveContinuation = (reason: TurnContinuationCancellationReason) => {
+    if (activeContinuationId === null) return;
+    const claim = continuationClaims.get(activeContinuationId);
+    activeContinuationId = null;
+    if (!claim || claim.state === 'cancelled') return;
+    claim.state = 'cancelled';
+    claim.settled = true;
+    continuationCancellationReasons.set(claim.id, reason);
+    while (continuationCancellationReasons.size > MAX_REMEMBERED_SEND_CALLBACKS) {
+      continuationCancellationReasons.delete(continuationCancellationReasons.keys().next().value as number);
+    }
+    notifyContinuationChange(claim.id, 'cancelled', reason);
+    releaseSettledContinuationClaim(claim);
+  };
+  const queue = new EventQueue((event) => {
+    if (typeof event.turnContinuationId !== 'number') return;
+    const claim = continuationClaims.get(event.turnContinuationId);
+    if (!claim) return;
+    claim.pendingBoundaryEvents = Math.max(0, claim.pendingBoundaryEvents - 1);
+    releaseSettledContinuationClaim(claim);
+  });
   const projection = new RemoteEventProjection(deps.workspace);
   let state: Record<string, unknown> = { ...started.state };
   const eventSource: AgentKind | undefined = started.agentKind === 'acp' ? undefined : started.agentKind;
@@ -429,16 +511,77 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       || (typeof data?.message === 'string' && data.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]'));
   };
 
+  const releaseRemoteBackgroundTasks = (closeReason: string): AgentEvent[] => {
+    const remoteTasks = Array.isArray(state.backgroundTasks)
+      ? (state.backgroundTasks as BackgroundTaskSnapshot[])
+      : [];
+    if (remoteTasks.length > 0 || (typeof state.pendingWake === 'number' && state.pendingWake > 0)) {
+      state = { ...state, backgroundTasks: [], pendingWake: 0 };
+    }
+    return remoteTasks.map((task) => {
+      const isNonSubagent = task.taskType === 'local_bash' || task.taskType === 'local_workflow';
+      const provider = task.provider ?? started.agentKind;
+      return {
+        type: 'agent_task_update',
+        source: eventSource,
+        data: {
+          taskId: task.taskId,
+          status: 'failed',
+          ...(task.taskType ? { taskType: task.taskType } : {}),
+          ...(task.toolUseId ? { toolUseId: task.toolUseId, parentToolUseId: task.toolUseId } : {}),
+          ...(task.title ? { title: task.title, description: task.title } : {}),
+          provider,
+          summary: `Remote run ended (${closeReason})`,
+          ...(!isNonSubagent
+            ? {
+                subagentObservation: {
+                  kind: 'terminal' as const,
+                  logicalSubagentId: task.taskId,
+                  ...(task.toolUseId ? { parentToolUseId: task.toolUseId } : {}),
+                },
+              }
+            : {}),
+        },
+      };
+    });
+  };
+
   const deliverRemoteEvent = (input: AgentEvent): void => {
     if (disposed) return;
     let typed = input;
     const currentTerminal = terminalOwnership.observe(typed);
     const productProgress = startsRemoteProductTurn(typed);
+    const continuationId = typed.type === 'done'
+      && typed.turnScope !== 'background'
+      && typeof typed.turnContinuationId === 'number'
+      ? typed.turnContinuationId
+      : undefined;
     if (productProgress && liveQuotaProgress) liveQuotaProgress.observed = true;
     if (terminalEventDelivered && productProgress) {
       abortRequested = false;
       terminalEventDelivered = false;
       activeTurn = true;
+    }
+    if (continuationId !== undefined) {
+      if (activeContinuationId !== null && activeContinuationId !== continuationId) {
+        settleActiveContinuation();
+      }
+      const existing = continuationClaims.get(continuationId);
+      if (existing && existing.state !== 'cancelled') {
+        activeContinuationId = continuationId;
+      } else {
+        continuationClaims.set(continuationId, {
+          id: continuationId,
+          state: 'awaiting',
+          pendingBoundaryEvents: 0,
+          settled: false,
+        });
+        activeContinuationId = continuationId;
+      }
+    } else if (productProgress) {
+      activateAwaitingContinuation();
+    } else if (currentTerminal) {
+      settleActiveContinuation();
     }
     if (currentTerminal) terminalEventDelivered = true;
     if (typed.type === 'image' && typed.source === 'codex'
@@ -447,41 +590,61 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
     if (currentTerminal) activeTurn = false;
     if (currentTerminal && typed.type === 'done') rewindPending = false;
-    for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) queue.push(projected);
+    for (const projected of projection.project(deps.mapEvent ? deps.mapEvent(typed) : typed)) {
+      if (typeof projected.turnContinuationId === 'number') {
+        const claim = continuationClaims.get(projected.turnContinuationId);
+        if (claim) claim.pendingBoundaryEvents += 1;
+      }
+      queue.push(projected);
+    }
   };
 
-  const dispose = (finalEvent?: () => AgentEvent | undefined): Promise<void> => {
+  const dispose = (finalEvents?: () => AgentEvent[]): Promise<void> => {
     if (disposal) return disposal;
     disposed = true;
     capabilityListeners.clear();
     activeTurn = false;
-    state = { ...state, turnRunning: false, preparing: false };
+    state = { ...state, turnRunning: false, preparing: false, backgroundTasks: [], pendingWake: 0 };
     for (const projected of projection.flush()) queue.push(projected);
     queue.end(() => {
-      try { return finalEvent?.(); }
-      finally { sendOwnerOptions = undefined; }
+      try {
+        cancelActiveContinuation('bridge_aborted');
+        return finalEvents?.() ?? [];
+      } finally {
+        sendOwnerOptions = undefined;
+        continuationListeners.clear();
+      }
     });
     disposal = Promise.resolve().then(() => deps.dispose());
     return disposal;
   };
 
   const endSharedTurn = (reason: SharedAccessTeardown['sharedAccessEnd']) => {
-    if (disposed || !hasActiveProductTurn()) return;
+    if (disposed) return;
+    const terminalTaskUpdates = releaseRemoteBackgroundTasks(reason);
+    if (!hasActiveProductTurn()) {
+      return terminalTaskUpdates.length > 0 ? () => terminalTaskUpdates : undefined;
+    }
     const owner = sendOwnerOptions;
     const wasTerminal = terminalEventDelivered;
     interruption += 1;
     lastCloseDiagnostic = { reason, recoveryReason: REMOTE_RUN_MANUAL_RECOVERY_REASON };
-    return (): AgentEvent | undefined => {
+    return (): AgentEvent[] => {
       const observed = readSessionSendTerminalStatus(owner);
-      if (abortRequested || observed === 'settled' || (observed === undefined && wasTerminal)) return;
+      if (abortRequested || observed === 'settled' || (observed === undefined && wasTerminal)) {
+        return terminalTaskUpdates;
+      }
       terminalEventDelivered = true;
-      return markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: {
-        message: reason === 'shared-grant-expired'
-          ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
-          : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
-        reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
-        sdkError: `Shared task interrupted (${reason})`,
-      } });
+      return [
+        ...terminalTaskUpdates,
+        markSessionSendTerminal(owner, { type: 'error', source: eventSource, data: {
+          message: reason === 'shared-grant-expired'
+            ? '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task authorization expired. Check existing results before continuing.'
+            : '[REMOTE_AGENT_SHARE_UNAVAILABLE] Shared task access changed. Check existing results before continuing.',
+          reason: REMOTE_RUN_MANUAL_RECOVERY_REASON, isTerminal: true, remoteCloseReason: reason,
+          sdkError: `Shared task interrupted (${reason})`,
+        } }),
+      ];
     };
   };
 
@@ -908,6 +1071,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     steer: (message, opts) => sendLikeTracked('steer', message, opts),
     abort: async () => {
       terminalOwnership.abort();
+      cancelActiveContinuation('user_stop');
       if (claude && liveQuotaProgress) liveQuotaProgress.cancelled = true;
       abortRequested = true;
       activeTurn = false;
@@ -962,6 +1126,18 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       return remote.find((task) => task.taskId === taskId)?.outputFile;
     },
     countPendingWakeContinuations: () => (typeof state.pendingWake === 'number' ? state.pendingWake : 0),
+    beginTurnContinuationWait: (continuationId?: number) => {
+      if (continuationId === undefined) return null;
+      return continuationClaims.get(continuationId)?.state ?? null;
+    },
+    getTurnContinuationCancellationReason: (continuationId: number) =>
+      continuationCancellationReasons.get(continuationId),
+    onTurnContinuationChange: (listener) => {
+      continuationListeners.add(listener);
+      return () => {
+        continuationListeners.delete(listener);
+      };
+    },
     requiresRuntimeRecycleForExtraDirs: () => {
       if (typeof state.requiresRuntimeRecycleForExtraDirs === 'boolean') {
         return state.requiresRuntimeRecycleForExtraDirs;
@@ -1115,6 +1291,8 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       runEpoch += 1;
       activeRunScope = normalizeRunScope(runId) ?? `epoch-${runEpoch}`;
       terminalOwnership = new RemoteTurnTerminalOwnership();
+      settleActiveContinuation();
+      continuationCancellationReasons.clear();
       imessageSendContext = next.imessageSendContext === true;
       const methodsChanged = syncOptionalMethods(next.methods);
       const previousUsage = state.usage;
@@ -1219,20 +1397,31 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const running = hasActiveProductTurn();
       activeTurn = false;
       state = { ...state, turnRunning: false, preparing: false };
-      if (!running) return;
+      const terminalTaskUpdates = teardownRequested ? [] : releaseRemoteBackgroundTasks(reason);
+      if (!running) {
+        if (terminalTaskUpdates.length > 0 || activeContinuationId !== null) {
+          queue.push(() => {
+            cancelActiveContinuation('bridge_aborted');
+            return teardownRequested ? [] : terminalTaskUpdates;
+          });
+        }
+        return;
+      }
       const interruptionReason = endedRun === 'native' ? REMOTE_RUN_ENDED_REASON
         : endedRun === 'manual' ? REMOTE_RUN_MANUAL_RECOVERY_REASON : 'remote_agent_restarted';
       if (endedRun) lastCloseDiagnostic = { reason, runId, recoveryReason: interruptionReason };
       interruption += 1;
       for (const projected of projection.flush()) queue.push(projected);
       queue.push(() => {
+        cancelActiveContinuation('bridge_aborted');
+        const taskEvents = teardownRequested ? [] : terminalTaskUpdates;
         const observed = readSessionSendTerminalStatus(ownerOptions);
         if (teardownRequested || abortRequested || sendOwnerOptions !== ownerOptions
           || wasAborted || observed === 'settled'
-          || (observed === undefined && (!wasActive || wasTerminal))) return [];
+          || (observed === undefined && (!wasActive || wasTerminal))) return taskEvents;
         onUnsettled?.();
         if (sendOwnerOptions === ownerOptions) terminalEventDelivered = true;
-        return [markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
+        return [...taskEvents, markSessionSendTerminal(ownerOptions, { type: 'error', source: eventSource, data: {
           message: endedRun === 'manual' || endedRun === 'unclaimed'
             ? '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended. Continue the conversation when the other computer is reachable.'
             : '[REMOTE_AGENT_UNAVAILABLE] The remote run is no longer available; reconnecting to the original conversation.',
@@ -1255,17 +1444,21 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       const wasActive = activeTurn;
       const wasTerminal = terminalEventDelivered;
       const wasAborted = abortRequested;
-      const finalEvent = (): AgentEvent | undefined => {
+      const terminalTaskUpdates = teardownRequested || reason === 'detached'
+        ? []
+        : releaseRemoteBackgroundTasks(reason);
+      const finalEvents = (): AgentEvent[] => {
         const observed = readSessionSendTerminalStatus(ownerOptions);
         const unfinished = !wasAborted && !abortRequested && (observed === 'unsettled' || (observed === undefined && wasActive));
         const settled = observed === 'settled' || (observed === undefined && wasTerminal);
         const normalClose = reason === 'closed' || reason === 'detached' || reason === 'ended';
+        const taskEvents = teardownRequested ? [] : terminalTaskUpdates;
         if (!teardownRequested && unfinished && !settled && reason === 'superseded') {
-          return markSessionSendTerminal(ownerOptions, { type: 'done', source: eventSource, data: { status: 'cancelled', reason,
-            remoteCloseReason: reason, ...(runId ? { remoteRunId: runId } : {}) } });
+          return [...taskEvents, markSessionSendTerminal(ownerOptions, { type: 'done', source: eventSource, data: { status: 'cancelled', reason,
+            remoteCloseReason: reason, ...(runId ? { remoteRunId: runId } : {}) } })];
         } else if (!teardownRequested && !wasAborted && !abortRequested && !settled && reason !== 'superseded'
           && (unfinished || !normalClose)) {
-          return markSessionSendTerminal(ownerOptions, {
+          return [...taskEvents, markSessionSendTerminal(ownerOptions, {
             type: 'error',
             data: {
               message: pendingAccountMessage ?? message ?? `[REMOTE_AGENT_UNAVAILABLE] The agent on the other computer stopped (${reason}).`,
@@ -1277,11 +1470,11 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
                 : reason === 'unreachable' ? 'remote_agent_lost' : 'remote_agent_closed'),
             },
             source: eventSource,
-          });
+          })];
         }
-        return undefined;
+        return taskEvents;
       };
-      void dispose(finalEvent).catch((error) => {
+      void dispose(finalEvents).catch((error) => {
         deps.log?.warn('remote agent: local resource cleanup failed', { error: String(error) });
       });
     },

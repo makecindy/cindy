@@ -1398,6 +1398,30 @@ export class AgentIslandService {
     if (released) this.publish();
   }
 
+  reconcileSessionIdle(sessionId: string): boolean {
+    const releasedHold = this.silencedRelayHolds.release(sessionId);
+    const session = this.state.sessions.get(sessionId);
+    if (
+      !session ||
+      session.sourceDeviceId !== null ||
+      session.phase !== 'running' ||
+      !session.running ||
+      session.backgroundWork ||
+      session.pendingInteractionIds.size > 0
+    ) {
+      if (releasedHold) this.publish();
+      return releasedHold;
+    }
+    this.clearSilencedRunForSession(sessionId);
+    this.sessionHadAttentionAtRunStart.delete(sessionId);
+    this.deferredCompletions.delete(sessionId);
+    this.clearDeferredRemoteAuthError(sessionId);
+    this.deletePermissionRequestsForSession(sessionId);
+    removeAgentIslandSession(this.state, sessionId);
+    this.publish();
+    return true;
+  }
+
   handleScheduleEvent(event: SchedulerEvent): void {
     if (event.type === 'changed' || event.type === 'skipped') {
       if (this.inboxFacts.markAllStale()) this.notifyTaskOverview();

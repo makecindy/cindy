@@ -5927,6 +5927,40 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('defers a queued cross-task session message waiting for idle bot route and dispatches once when idle returns', async () => {
+    const h = createHarness();
+    const sid = 'session-origin-route-wait';
+    let routeIdle = false;
+    h.sendToAgent.mockImplementation(async (sessionId, _message, _createOpts, sendOpts) => {
+      if (!routeIdle) throw new BotRouteWaitingForIdleError(() => routeIdle);
+      sendOpts.onVendorTurnReserved?.(0);
+      await persistQueuedUserMessage(sessionId, sendOpts);
+      h.setRunning(true);
+      return sendSuccess();
+    });
+
+    h.coordinator.enqueue(sid, {
+      ...makeItem('session-route-waiting', 'cross-task follow-up'),
+      origin: { kind: 'session', senderSessionId: 'caller-task', displayText: 'cross-task follow-up' },
+    });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      error: null,
+      recovery: null,
+      pendingQueue: [expect.objectContaining({ clientId: 'session-route-waiting' })],
+    });
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+
+    routeIdle = true;
+    h.coordinator.onBotRouteIdleBoundary(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1][3].persistUserMessage?.clientId).toBe('session-route-waiting');
+    expect(h.onDispatchedUserTurn).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  });
+
   it('reports queue stall and dispatches on resume for a user message behind a held head during refresh wait', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     try {

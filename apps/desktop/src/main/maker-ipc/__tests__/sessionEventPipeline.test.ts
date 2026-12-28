@@ -7127,4 +7127,57 @@ describe('queued turns whose terminal arrives late', () => {
       await t.dispose();
     }
   });
+
+  it('clears stale island running state and list activity when reconciling a live idle session', () => {
+    const reconcileSessionIdle = vi.fn(() => true);
+    const listEnd = vi.fn();
+    const setSessionInTurn = vi.fn();
+    const liveSession = {
+      instanceId: 'inst-1',
+      isTurnRunning: () => false,
+      getTurnGeneration: () => 4,
+      reconcileStaleIdleTurnBoundary: vi.fn(),
+    };
+    const noop = () => {};
+    const reconcile = compileReconcile({
+      lookupStableSessionForTurnBoundary: () => ({ status: 'found', session: liveSession }),
+      sessionTurnActivityTracker: {
+        isSessionInTurn: () => true,
+        isSessionTurnDispatchBoundaryBusy: () => false,
+        setSessionInTurn,
+        deleteSession: noop,
+      },
+      sessionListActivityTracker: { end: listEnd, deleteSession: noop },
+      turnNotificationRegistry: { clearSession: noop },
+      getAgentIslandService: () => ({ reconcileSessionIdle, releaseSilentTurnHold: noop }),
+      sessionTurnLeaseTracker: { markTurnEnded: async () => {} },
+      notifyGoalIdleAfterTurnSettled: noop,
+      clearHeldTurnEndForAutoResume: noop,
+      markTurnEndedAfterPersistDrain: noop,
+      noteClaudeSessionTurnState: noop,
+      settlePendingCredentialSwitch: noop,
+      settlePendingSessionRuntimeControlHolder: null,
+      deferredCodexRestartHolder: null,
+      gatewayCodexRestartHolder: null,
+      agentInputCoordinatorHolder: null,
+      refreshRemoteCodexMcpOnTurnSettledHolder: null,
+      hasPendingAgentInteractionForSession: () => false,
+      cleanupPendingAgentInteractionsForSession: noop,
+      sealAssistantBlockForLateFinal: noop,
+      consumeLastAssistantPersistId: () => null,
+      consumeLastTopLevelAssistantPersistId: () => null,
+      flushOrphanToolResults: noop,
+      pendingFailedTurnAssistantPersistId: new Map(),
+      markAssistantTurnFailed: async () => {},
+      clearCodexPlanRowsForSession: noop,
+      resetTurnPersistState: noop,
+      attemptBotCompactRuntimeRefresh: noop,
+      log: { info: noop, warn: noop },
+    });
+
+    expect(reconcile('stale-session', 'stop-no-active-turn')).toBe(true);
+    expect(setSessionInTurn).toHaveBeenCalledWith('stale-session', false);
+    expect(listEnd).toHaveBeenCalledWith('stale-session', { identity: 'inst-1:4' });
+    expect(reconcileSessionIdle).toHaveBeenCalledWith('stale-session');
+  });
 });

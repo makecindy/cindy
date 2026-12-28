@@ -11170,3 +11170,48 @@ describe('Leads with running Workers on the phone', () => {
     expect('getPhoneTaskOverview' in service ? (service as { getPhoneTaskOverview(): { sessionId: string }[] }).getPhoneTaskOverview().map((row) => row.sessionId) : []).toContain('lead');
   });
 });
+
+describe('AgentIslandService.reconcileSessionIdle', () => {
+  it('clears a stale running local session without suppressing future turns', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const meta = { sessionId: 'stale-run', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(meta, 'first prompt');
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1 });
+
+    expect(service.reconcileSessionIdle('stale-run')).toBe(true);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, unreadCount: 0 });
+    expect(service.getLocalTaskActivitySnapshots().find((row) => row.sessionId === 'stale-run')).toBeUndefined();
+
+    service.handleUserPrompt(meta, 'second prompt');
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1 });
+    service.handleAgentEvent(meta, textEvent('Finished cleanly.', true));
+    service.handleAgentEvent(meta, doneEvent());
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 0, unreadCount: 1 });
+  });
+
+  it('preserves terminal error, completed, and background-work sessions during idle reconciliation', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const errMeta = { sessionId: 'err-task', agentKind: 'claude-code' as const };
+    service.handleUserPrompt(errMeta, 'will fail');
+    service.handleAgentEvent(errMeta, {
+      type: 'error',
+      source: 'claude-code',
+      data: { message: 'boom', isTerminal: true },
+    } as AgentEvent);
+    expect(service.reconcileSessionIdle('err-task')).toBe(false);
+    expect(service.getLocalTaskActivitySnapshots().find((row) => row.sessionId === 'err-task')?.phase).toBe('error');
+
+    const bgMeta = { sessionId: 'bg-task', agentKind: 'claude-code' as const };
+    service.setSessionBackgroundWork(bgMeta, true);
+    expect(service.reconcileSessionIdle('bg-task')).toBe(false);
+    expect(service.getForegroundTaskActivity()).toMatchObject({ runningCount: 1 });
+  });
+});

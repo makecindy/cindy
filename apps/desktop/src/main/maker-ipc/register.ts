@@ -19862,7 +19862,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (!isSameSessionExecution(readExecution(taskId), execution)) { stopped = true; return; }
             resetAutomaticRecoveryForExplicitStop(taskId);
             contextOverflowRolloverHolder?.cancelRecovery(taskId);
-            const outcome = await sessionControlService.stopSessionTurn({ targetSessionId: taskId });
+            const outcome = await stopSessionTurnWithIdleReconcile({ targetSessionId: taskId });
             if (!outcome.ok) throw new PluginTaskError('UNSUPPORTED_CAPABILITY', 'Execution does not support stopping');
             stopped = outcome.status === 'no-active-turn';
           },
@@ -23890,12 +23890,21 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     readOther: (params) => getSessionRuntimeForControl(params),
   });
+  const stopSessionTurnWithIdleReconcile = async (
+    params: Parameters<typeof sessionControlService.stopSessionTurn>[0],
+  ) => {
+    const result = await sessionControlService.stopSessionTurn(params);
+    if (result.ok && result.status === 'no-active-turn') {
+      reconcileSessionTurnIdle(params.targetSessionId, 'stop-no-active-turn');
+    }
+    return result;
+  };
   handoffSessionControl = {
     getSessionRuntime: readSessionRuntimeWithAcp,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     getSessionContextWindow: (params) => sessionControlService.getSessionContextWindow(params),
     setSessionContextWindow: (params) => sessionControlService.setSessionContextWindow(params),
-    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    stopSessionTurn: stopSessionTurnWithIdleReconcile,
     controlSession: (params) => sessionControlService.controlSession(params),
     listSessionQueue: listSessionQueueForControl,
     steerSession: (params) => sessionControlService.steerSession(params),
@@ -23939,7 +23948,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     steerControlInput: (sessionId, item, expectedTurn) =>
       inputCoordinator.steerControlInput(sessionId, { item, touchUserSend: true }, expectedTurn),
     dispatchBotSessionMessage,
-    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    stopSessionTurn: stopSessionTurnWithIdleReconcile,
     updateQueuedMessageText: (sessionId, expected, text, finalize) => {
       if (
         !inputCoordinator.hasQueuedItemWhere(sessionId, (item) => item === expected) ||
@@ -24027,7 +24036,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     holdSessionQueuedMessage: (params) => sessionControlService.holdQueuedMessage(params),
     releaseSessionQueueHold: (params) => sessionControlService.releaseQueueHold(params),
     steerSession: (params) => sessionControlService.steerSession(params),
-    stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
+    stopSessionTurn: stopSessionTurnWithIdleReconcile,
     getSessionRuntime: getSessionRuntimeForControl,
     setSessionRuntime: (params) => sessionControlService.setSessionRuntime(params),
     getSessionContextWindow: (params) => sessionControlService.getSessionContextWindow(params),
@@ -26258,7 +26267,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sessionTurnActivityTracker.deleteSession(sessionId);
       sessionListActivityTracker.deleteSession(sessionId);
       turnNotificationRegistry.clearSession(sessionId);
-      getAgentIslandService()?.releaseSilentTurnHold(sessionId);
+      const island = getAgentIslandService();
+      if (island?.reconcileSessionIdle) island.reconcileSessionIdle(sessionId);
+      else island?.releaseSilentTurnHold(sessionId);
       void sessionTurnLeaseTracker.markTurnEnded(sessionId);
       notifyGoalIdleAfterTurnSettled(sessionId);
       try {
@@ -26315,8 +26326,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     }
     sessionTurnActivityTracker.setSessionInTurn(sessionId, false);
+    sessionListActivityTracker.end?.(sessionId, {
+      identity: `${endedTurn.sessionInstanceId}:${endedTurn.sessionTurnGeneration}`,
+    });
     turnNotificationRegistry.clearSession(sessionId);
-    getAgentIslandService()?.releaseSilentTurnHold(sessionId);
+    const island = getAgentIslandService();
+    if (island?.reconcileSessionIdle) island.reconcileSessionIdle(sessionId);
+    else island?.releaseSilentTurnHold(sessionId);
     void sessionTurnLeaseTracker.markTurnEnded(sessionId);
     notifyGoalIdleAfterTurnSettled(sessionId);
     try {

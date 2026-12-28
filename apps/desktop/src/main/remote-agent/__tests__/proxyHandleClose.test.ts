@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { REMOTE_AGENT_INVOKE_TIMEOUT_MS } from '@cindy/device-link';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { AgentNotAuthenticatedError, Session, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { routinePermissionSnapshot } from '../../maker-host/routinePermission';
@@ -1213,6 +1214,306 @@ describe('remote codex usage segment run scoping', () => {
       expect(new Set([ids[0]![0], ids[2]![0], ids[3]![0]]).size).toBe(3);
     } finally {
       await f.session.close();
+    }
+  });
+});
+
+describe('shared provider revocation during continuation and background tasks', () => {
+  function remoteSubagentFixture(localTasks: Array<{ taskId: string; taskType?: string; title?: string }> = []) {
+    const onUnsettled = vi.fn();
+    let currentClient!: RemoteAgentRunClient;
+    const deliver = (item: unknown) => currentClient.onData(Buffer.from(JSON.stringify(item) + '\n'), false);
+    const makeClient = () => {
+      const invoke = vi.fn(async (args: unknown[], options?: { beforeDispatch?: () => void }) => {
+        options?.beforeDispatch?.();
+        const request = args[0] as { op: string; callId: string };
+        if (request.op === 'call') deliver({ t: 'result', callId: request.callId, ok: true });
+        if (request.op === 'close') deliver({ t: 'closed', reason: 'closed' });
+        return {};
+      });
+      const created = new RemoteAgentRunClient(randomUUID(), {
+        invoke,
+        unregister: vi.fn(),
+      } as unknown as RemoteAgentPoller, {
+        onEvent: (event) => controller.onEvent(event),
+        onState: (state) => controller.onState(state),
+        onClosed: (reason, error) => {
+          if (reason === 'access-revoked') {
+            controller.onInterrupted({ reason, runId: created.runId, endedRun: 'manual' }, onUnsettled);
+          } else if (reason === 'provider-restarting') {
+            controller.onInterrupted({ reason, runId: created.runId, endedRun: 'native' }, onUnsettled);
+          } else {
+            controller.onClosed(reason, error?.message, created.runId);
+          }
+        },
+        onRequest: async () => ({ type: 'callback' }),
+        onWs() {},
+      }, randomUUID);
+      return created;
+    };
+    currentClient = makeClient();
+    const link: RemoteAgentLink = {
+      live: async () => currentClient,
+      begin: () => () => {},
+      ensure: async () => currentClient,
+      close: (mode, reason) => currentClient.close(mode, reason),
+    };
+    const controller = createRemoteAgentHandle({
+      client: currentClient,
+      link,
+      started: {
+        id: 'claude-remote-1',
+        agentKind: 'claude-code',
+        model: 'claude-opus-4-6',
+        shadowDir: '',
+        methods: [],
+        state: {},
+      },
+      workspace: new ExecutorWorkspace({ workingDir: os.tmpdir() }),
+      recordApproval() {},
+      newId: randomUUID,
+      dispose: vi.fn(async () => undefined),
+      listLocalBackgroundTasks: () => localTasks,
+      sendDiagnosticHop: 'local-to-host',
+    });
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const session = new Session({
+      id: randomUUID(),
+      agentKind: 'claude-code',
+      workDir: os.tmpdir(),
+      handle: controller.handle,
+      capabilities: {} as never,
+      logger,
+      turnStallMs: 0,
+    });
+    const seen: AgentEvent[] = [];
+    session.onEvent((event) => seen.push(event));
+    const reconnect = () => {
+      currentClient = makeClient();
+      controller.onReconnected(
+        {
+          id: 'claude-remote-2',
+          agentKind: 'claude-code',
+          model: 'claude-opus-4-6',
+          shadowDir: '',
+          methods: [],
+          state: {},
+        },
+        currentClient.runId,
+      );
+    };
+    return {
+      controller,
+      get client() { return currentClient; },
+      session,
+      seen,
+      deliver,
+      onUnsettled,
+      reconnect,
+    };
+  }
+
+  it('settles turn, cancels continuation, and clears remote background tasks on access-revoked after continuation done', async () => {
+    const f = remoteSubagentFixture([{ taskId: 'local-bash-1', taskType: 'local_bash', title: 'dev server' }]);
+    const changes: Array<[number, string, string | undefined]> = [];
+    const unsubscribe = f.session.onTurnContinuationChange((id, state, reason) => {
+      changes.push([id, state, reason]);
+    });
+    try {
+      expect(await f.session.send('run subagent')).toMatchObject({ accepted: true });
+      f.deliver({
+        t: 'state',
+        state: {
+          turnRunning: false,
+          pendingWake: 1,
+          backgroundTasks: [
+            {
+              taskId: 'sub-1',
+              taskType: 'local_agent',
+              toolUseId: 'tool-1',
+              title: 'background analyst',
+              provider: 'claude-code',
+            },
+          ],
+        },
+      });
+      f.deliver({
+        t: 'event',
+        event: { type: 'done', source: 'claude-code', turnContinuationId: 7, data: { status: 'completed' } },
+      });
+      await vi.waitFor(() => expect(f.seen.some((e) => e.type === 'done' && e.turnContinuationId === 7)).toBe(true));
+      expect(f.session.beginTurnContinuationWait(7)).toBe('awaiting');
+      expect(f.session.getObservedCurrentTurnTerminal()).toEqual({ kind: 'none' });
+      expect(f.controller.hasActiveTurn()).toBe(true);
+      expect(f.controller.isQuiet()).toBe(false);
+
+      f.deliver({ t: 'closed', reason: 'access-revoked' });
+
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'done' && e.turnContinuationId === undefined)).toBe(true),
+      );
+      expect(changes).toContainEqual([7, 'cancelled', 'bridge_aborted']);
+      expect(f.session.getTurnContinuationCancellationReason(7)).toBe('bridge_aborted');
+      expect(f.onUnsettled).toHaveBeenCalledOnce();
+      expect(f.seen).toContainEqual(
+        expect.objectContaining({
+          type: 'agent_task_update',
+          data: expect.objectContaining({
+            taskId: 'sub-1',
+            status: 'failed',
+            parentToolUseId: 'tool-1',
+            subagentObservation: expect.objectContaining({
+              kind: 'terminal',
+              logicalSubagentId: 'sub-1',
+              parentToolUseId: 'tool-1',
+            }),
+          }),
+        }),
+      );
+      expect(f.seen).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          data: expect.objectContaining({
+            isTerminal: true,
+            reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+            remoteCloseReason: 'access-revoked',
+            remoteRunId: f.client.runId,
+          }),
+        }),
+      );
+      expect(f.controller.handle.listBackgroundTasks?.()).toEqual([
+        { taskId: 'local-bash-1', taskType: 'local_bash', title: 'dev server' },
+      ]);
+      expect(f.controller.handle.countPendingWakeContinuations?.()).toBe(0);
+      expect(f.controller.isQuiet()).toBe(true);
+      expect(f.controller.hasActiveTurn()).toBe(false);
+      expect(f.session.isTurnRunning()).toBe(false);
+
+      f.reconnect();
+      expect(await f.session.send('new turn after reconnect')).toMatchObject({ accepted: true });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', data: { status: 'completed' } } });
+      await vi.waitFor(() =>
+        expect(f.seen.filter((e) => e.type === 'done' && e.turnContinuationId === undefined)).toHaveLength(2),
+      );
+    } finally {
+      unsubscribe();
+      await f.session.close();
+    }
+  });
+
+  it('settles turn when continuation done and access-revoked arrive in the same transport chunk', async () => {
+    const f = remoteSubagentFixture();
+    try {
+      expect(await f.session.send('single chunk race')).toMatchObject({ accepted: true });
+      const chunk = [
+        {
+          t: 'state',
+          state: {
+            turnRunning: false,
+            pendingWake: 1,
+            backgroundTasks: [{ taskId: 'sub-chunk', taskType: 'local_agent', toolUseId: 'tool-chunk' }],
+          },
+        },
+        { t: 'event', event: { type: 'done', source: 'claude-code', turnContinuationId: 9, data: {} } },
+        { t: 'closed', reason: 'access-revoked' },
+      ];
+      f.client.onData(Buffer.from(chunk.map((item) => JSON.stringify(item) + '\n').join('')), false);
+
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'done' && e.turnContinuationId === undefined)).toBe(true),
+      );
+      expect(f.seen).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          data: expect.objectContaining({
+            isTerminal: true,
+            reason: REMOTE_RUN_MANUAL_RECOVERY_REASON,
+            remoteCloseReason: 'access-revoked',
+          }),
+        }),
+      );
+      expect(f.controller.handle.listBackgroundTasks?.()).toEqual([]);
+      expect(f.controller.isQuiet()).toBe(true);
+    } finally {
+      await f.session.close();
+    }
+  });
+
+  it('keeps normal continuation completion and recoverable provider-restarting intact', async () => {
+    const f = remoteSubagentFixture();
+    const changes: Array<[number, string, string | undefined]> = [];
+    const unsubscribe = f.session.onTurnContinuationChange((id, state, reason) => {
+      changes.push([id, state, reason]);
+    });
+    try {
+      expect(await f.session.send('normal continuation')).toMatchObject({ accepted: true });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', turnContinuationId: 11, data: {} } });
+      await vi.waitFor(() => expect(f.seen.some((e) => e.turnContinuationId === 11)).toBe(true));
+      expect(f.session.beginTurnContinuationWait(11)).toBe('awaiting');
+      f.deliver({ t: 'event', event: { type: 'text', source: 'claude-code', data: { text: 'continuation reply' } } });
+      f.deliver({ t: 'event', event: { type: 'done', source: 'claude-code', data: { status: 'completed' } } });
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'done' && e.turnContinuationId === undefined)).toBe(true),
+      );
+      expect(changes).toContainEqual([11, 'active', undefined]);
+      expect(f.seen.filter((e) => e.type === 'error')).toEqual([]);
+
+      expect(await f.session.send('recoverable restart')).toMatchObject({ accepted: true });
+      f.deliver({
+        t: 'state',
+        state: {
+          turnRunning: true,
+          pendingWake: 1,
+          backgroundTasks: [{ taskId: 'sub-restart', taskType: 'local_agent', toolUseId: 'tool-restart' }],
+        },
+      });
+      f.deliver({ t: 'closed', reason: 'provider-restarting' });
+      await vi.waitFor(() =>
+        expect(f.seen.some((e) => e.type === 'error' && (e.data as { reason?: string }).reason === REMOTE_RUN_ENDED_REASON)).toBe(true),
+      );
+      expect(f.controller.handle.listBackgroundTasks?.()).toEqual([]);
+      expect(f.controller.handle.countPendingWakeContinuations?.()).toBe(0);
+    } finally {
+      unsubscribe();
+      await f.session.close();
+    }
+  });
+
+  it('clears dead remote tasks on unexpected close and idle interruption without failing tasks on detach', async () => {
+    const fIdle = remoteSubagentFixture([{ taskId: 'local-keep', taskType: 'local_bash' }]);
+    try {
+      fIdle.deliver({
+        t: 'state',
+        state: {
+          turnRunning: false,
+          pendingWake: 1,
+          backgroundTasks: [{ taskId: 'sub-idle', taskType: 'local_agent', toolUseId: 'tool-idle' }],
+        },
+      });
+      fIdle.deliver({ t: 'closed', reason: 'access-revoked' });
+      await vi.waitFor(() =>
+        expect(fIdle.seen.some((e) => e.type === 'agent_task_update' && (e.data as { taskId?: string }).taskId === 'sub-idle')).toBe(true),
+      );
+      expect(fIdle.controller.handle.listBackgroundTasks?.()).toEqual([{ taskId: 'local-keep', taskType: 'local_bash' }]);
+      expect(fIdle.controller.isQuiet()).toBe(true);
+    } finally {
+      await fIdle.session.close();
+    }
+
+    const fDetach = remoteSubagentFixture();
+    try {
+      fDetach.deliver({
+        t: 'state',
+        state: {
+          turnRunning: false,
+          backgroundTasks: [{ taskId: 'sub-detach', taskType: 'local_agent', toolUseId: 'tool-detach' }],
+        },
+      });
+      fDetach.deliver({ t: 'closed', reason: 'detached' });
+      await vi.waitFor(() => expect(fDetach.session.getStatus()).toBe('closed'));
+      expect(fDetach.seen.filter((e) => e.type === 'agent_task_update')).toEqual([]);
+    } finally {
+      await fDetach.session.close();
     }
   });
 });
