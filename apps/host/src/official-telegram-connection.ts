@@ -25,6 +25,7 @@ import { createLogger } from '../../desktop/src/main/logger.js';
 import type { SlackHookView, TelegramHookView } from '../../desktop/src/shared/hookControlIpc.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
+import { adoptPreviousOfficialAccount } from './official-account-identity.js';
 import { createHostOfficialFeishuControl } from './official-feishu-control.js';
 import { createHostOfficialDiscordControl } from './official-discord-control.js';
 import {
@@ -43,6 +44,7 @@ interface OfficialTelegramConnectionPorts extends Pick<HookControlManagerDeps,
   getWecomUrl?(): string;
   getDingtalkUrl?(): string;
   accountFingerprint: string;
+  previousAccountFingerprint?: string;
   isCurrent(): boolean;
   assertWritable(): void;
   onStatusChanged?(view: SlackHookView): void;
@@ -126,6 +128,19 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
     notifyObservers();
     return false;
   };
+  function adoptPreviousAccount(assertCurrent: () => void) {
+    const { previousAccountFingerprint: from, accountFingerprint: to, ownerRoot } = ports;
+    if (!from || from === to) return;
+    try {
+      const adopted = adoptPreviousOfficialAccount({ ownerRoot, settingsFile, from, to, assertCurrent });
+      if (adopted.settings || adopted.conversations || adopted.requests) logger.info('Adopted the previous official IM account records', adopted);
+    } catch (error) {
+      logger.warn('Official IM stays off until the previous account records can be adopted', {
+        code: (error as NodeJS.ErrnoException)?.code ?? 'UNKNOWN',
+      });
+      throw error;
+    }
+  }
   let feishu: ReturnType<typeof createHostOfficialFeishuControl> | undefined;
   let discord: ReturnType<typeof createHostOfficialDiscordControl> | undefined;
   function initializeRuntime() {
@@ -720,7 +735,10 @@ export function createHostOfficialTelegramConnection(ports: OfficialTelegramConn
           return;
         }
         startupAdmission.assertCurrent();
-        if (!runtimeReady) initializeRuntime();
+        if (!runtimeReady) {
+          adoptPreviousAccount(startupAdmission.assertCurrent);
+          initializeRuntime();
+        }
         settingsReady = true;
         activate();
       }).catch(() => log.warn()).finally(() => {

@@ -415,7 +415,8 @@ import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
 import { createHostGhostManager } from './plugins-installed.ts';
 import { initializeHostPluginRemoteAuthorization } from './plugins/remote-authorization.js';
-import { dataOwnerStorageKey, ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.js';
+import { resolveHostOfficialAccount } from './official-account-identity.js';
 import { createPersistedInboxBinding, registerPersistedInboxBinding } from '../../desktop/src/main/hook-control/persistedInboxBinding.js';
 import { dialogueWorkspaceRoots } from '../../desktop/src/main/dialogue-workspace-settings.js';
 import { hostAppContext } from './plugins/app-context.js';
@@ -2703,6 +2704,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const readOfficialEndpoints = () => officialEndpoints ??=
       readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global');
     const officialLease = sessionControlAdmission?.current();
+    const officialAccount = resolveHostOfficialAccount(ownerId, Boolean(officialLease));
+    if (!officialAccount) console.warn('[host] official IM channels are unavailable: this Host does not know its package region.');
     telegram = await initializeHostTelegramRuntime({
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
@@ -2729,14 +2732,14 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       pendingHandoff, createMessage: insertSessionMessage,
       sessionCreated: sessionDraftPorts.emitSessionCreated,
       publish: event => eventHub.publish(event),
-      ...(telegramStorage && officialIdentity && { official: {
+      ...(telegramStorage && officialIdentity && officialAccount && { official: {
         admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
         onStatusChanged: view => eventHub.publish({
           type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED,
           ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
         }),
-        accountFingerprint: dataOwnerStorageKey(ownerId),
+        ...officialAccount,
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',

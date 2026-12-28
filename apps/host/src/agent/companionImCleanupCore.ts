@@ -12,6 +12,7 @@ import { createOwnerScopedImSecretStore } from '../../../desktop/src/main/im/own
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
 import { withBotProfileLocks } from '../../../desktop/src/main/maker-ipc/botProfileLock.js';
 import type { BotImConnectionRecord } from '../../../desktop/src/shared/botImConnection.js';
+import { resolveHostOfficialAccount } from '../official-account-identity.js';
 import { OFFICIAL_SETTINGS_FILE } from '../official-settings-file.js';
 import { serializeTeammateChange } from './im-teammate-sources.js';
 
@@ -243,11 +244,13 @@ export const hasOfficialCompanionAssignmentInState = (
 ) => Boolean(companionBotIds && OFFICIAL_COMPANION_PROVIDERS.some(provider => companionBotIds[provider] === botId));
 function readOfficialCompanionBotIdsOnDisk(ownerRoot: string, ownerId: string): string[] | null {
   const filePath = path.join(ownerRoot, OFFICIAL_SETTINGS_FILE);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath) || !ownerId) return [];
   try {
-    const ids = createSlackHookStore({
-      filePath, defaultUrl: () => '', getAccountFingerprint: () => ownerId ? dataOwnerStorageKey(ownerId) : null, log: { info() {}, warn() {} },
-    }).get().companionBotIds ?? {};
+    const account = resolveHostOfficialAccount(ownerId, true);
+    if (!account) return null;
+    const store = createSlackHookStore({ filePath, defaultUrl: () => '', log: { info() {}, warn() {} } });
+    const ids = (store.readInbox(account.accountFingerprint) ??
+      store.readInbox(account.previousAccountFingerprint!))?.companionBotIds ?? {};
     return OFFICIAL_COMPANION_PROVIDERS.flatMap(provider => typeof ids[provider] === 'string' && ids[provider] ? [ids[provider]!] : []);
   } catch { return null; }
 }
