@@ -88,7 +88,7 @@ function decode(bytes: Buffer, charset: string | null): string {
 
 function htmlCharset(bytes: Buffer): string | null {
   const head = bytes.subarray(0, 4096).toString('latin1');
-  return /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1] ?? null;
+  return /<meta(?=[\t\n\f\r /])[^>]+charset[\t\n\f\r ]*=[\t\n\f\r ]*["']?([\w-]+)/i.exec(head)?.[1] ?? null;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -124,8 +124,8 @@ function decodeEntities(text: string): string {
   });
 }
 
-const HREF_ATTRIBUTE = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const ALT_ATTRIBUTE = /\salt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const HREF_ATTRIBUTE = / href *= *(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+))/i;
+const ALT_ATTRIBUTE = / alt *= *(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+))/i;
 
 function attribute(tag: string, pattern: RegExp): string | null {
   const match = pattern.exec(tag);
@@ -144,8 +144,8 @@ function replaceTags(html: string, pattern: RegExp, render: (tag: string, group:
 }
 
 function replaceElements(html: string, name: 'head' | 'title' | 'pre', render: (inner: string) => string): string {
-  const open = new RegExp(`<${name}\\b`, 'gi');
-  const close = new RegExp(`</${name}\\s*>`, 'gi');
+  const open = new RegExp(`<${name}(?=[\\t\\n\\f\\r />])`, 'gi');
+  const close = new RegExp(`</${name}[\\t\\n\\f\\r ]*>`, 'gi');
   let out = '';
   let kept = 0;
   for (let start = open.exec(html); start; start = open.exec(html)) {
@@ -175,7 +175,7 @@ function commentEnd(html: string, start: number): number {
 }
 
 function scriptClose(html: string, from: number): number {
-  const marker = /<!--|-->|<(\/?)script(?=[\s/>]|$)/gi;
+  const marker = /<!--|-->|<(\/?)script(?=[\t\n\f\r />]|$)/gi;
   marker.lastIndex = from;
   let commented = false;
   let nested = false;
@@ -210,10 +210,44 @@ function escapeAngles(value: string): string {
   return value.replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+type Namespace = 'html' | 'svg' | 'math';
+
+interface Opening {
+  name: string;
+  start: number;
+  children: Namespace;
+  parent?: Opening;
+  previous?: Opening;
+}
+
+const HTML_BREAKOUT = new Set([
+  'b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt', 'em', 'embed',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing', 'menu', 'meta',
+  'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike', 'sub', 'sup', 'table', 'tt', 'u', 'ul', 'var',
+]);
+const SVG_HTML_POINTS = new Set(['foreignobject', 'desc', 'title']);
+const MATH_TEXT_POINTS = new Set(['mi', 'mo', 'mn', 'ms', 'mtext']);
+
+function isHtmlIntegrationPoint(space: Namespace, name: string, tag: string): boolean {
+  if (space === 'svg') return SVG_HTML_POINTS.has(name);
+  if (space !== 'math') return false;
+  if (MATH_TEXT_POINTS.has(name)) return true;
+  if (name !== 'annotation-xml') return false;
+  const encoding = attribute(tag, /[\t\n\f\r ]encoding[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >]+))/i);
+  return /^(?:text\/html|application\/xhtml\+xml)$/i.test(encoding ?? '');
+}
+
+function popOpening(current: Opening, latest: Map<string, Opening>): Opening | undefined {
+  if (current.previous) latest.set(current.name, current.previous);
+  else latest.delete(current.name);
+  return current.parent;
+}
+
 function dropHidden(html: string, xhtml: boolean): string {
   const marker = /<!--|<!\[CDATA\[|<(\/?)([a-zA-Z][^\t\n\f\r />]*)/g;
   const output: string[] = [];
-  const openings = new Map<string, number[]>();
+  const latest = new Map<string, Opening>();
+  let top: Opening | undefined;
   let kept = 0;
   for (let match = marker.exec(html); match; match = marker.exec(html)) {
     output.push(html.slice(kept, match.index));
@@ -223,8 +257,9 @@ function dropHidden(html: string, xhtml: boolean): string {
       kept = marker.lastIndex = end < 0 ? html.length : end;
       continue;
     }
+    const space: Namespace = top?.children ?? 'html';
     if (match[0] === '<![CDATA[') {
-      if (xhtml || openings.get('svg')?.length || openings.get('math')?.length) {
+      if (xhtml || space !== 'html') {
         const end = html.indexOf(']]>', marker.lastIndex);
         output.push(escapeAngles(html.slice(marker.lastIndex, end < 0 ? html.length : end)));
         kept = marker.lastIndex = end < 0 ? html.length : end + 3;
@@ -238,9 +273,17 @@ function dropHidden(html: string, xhtml: boolean): string {
     const end = tagEnd(html, marker.lastIndex);
     kept = marker.lastIndex = end;
     const closing = !!match[1];
-    const foreign = openings.get('svg')?.length || openings.get('math')?.length;
-    const empty = html[end - 2] === '/' && (xhtml || foreign || name === 'svg' || name === 'math');
-    if (!closing && !xhtml && !foreign && RAW_TEXT_ELEMENTS.has(name)) {
+    const tag = html.slice(match.index, end);
+    if (!xhtml && space !== 'html' && (closing ? name === 'p' || name === 'br' : HTML_BREAKOUT.has(name))) {
+      while (top && top.children !== 'html') {
+        output.length = top.start;
+        top = popOpening(top, latest);
+      }
+      output.push(' ');
+    }
+    const root = name === 'svg' || name === 'math';
+    const empty = html[end - 2] === '/' && (xhtml || space !== 'html' || root);
+    if (!closing && !xhtml && space === 'html' && RAW_TEXT_ELEMENTS.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\t\\n\\f\\r />]|$)`, 'gi');
       closer.lastIndex = end;
       const close = name === 'script' ? scriptClose(html, end) : closer.exec(html)?.index ?? -1;
@@ -251,28 +294,37 @@ function dropHidden(html: string, xhtml: boolean): string {
       else output.push(' ');
       continue;
     }
-    if (HIDDEN_ELEMENTS.has(name)) {
-      if (empty) continue;
-      if (closing) {
-        const start = openings.get(name)?.pop();
-        if (start !== undefined) {
-          output.length = Math.min(output.length, start);
+    if (closing) {
+      const opening = latest.get(name);
+      if (opening) {
+        while (top) {
+          const current: Opening = top;
+          top = popOpening(current, latest);
+          if (current === opening) break;
+        }
+        if (HIDDEN_ELEMENTS.has(name)) {
+          output.length = opening.start;
           output.push(' ');
         }
-      } else {
-        const starts = openings.get(name) ?? [];
-        starts.push(output.length);
-        openings.set(name, starts);
+        continue;
       }
-      continue;
+      if (HIDDEN_ELEMENTS.has(name)) continue;
+    } else {
+      const integration = !xhtml && isHtmlIntegrationPoint(space, name, tag);
+      if (HIDDEN_ELEMENTS.has(name) || integration) {
+        if (!empty) {
+          const children: Namespace = integration ? 'html' : root ? name : space;
+          top = { name, children, start: output.length, parent: top, previous: latest.get(name) };
+          latest.set(name, top);
+        }
+        continue;
+      }
     }
-    const tag = html.slice(match.index, end);
     output.push(tag.endsWith('>') && /[<>]/.test(tag.slice(1, -1)) ? `<${escapeAngles(tag.slice(1, -1))}>` : tag);
   }
   output.push(html.slice(kept));
-  for (const name of HIDDEN_WHEN_UNCLOSED) {
-    const start = openings.get(name)?.[0];
-    if (start !== undefined) output.length = Math.min(output.length, start);
+  for (let opening: Opening | undefined = top; opening; opening = opening.parent) {
+    if (HIDDEN_WHEN_UNCLOSED.has(opening.name)) output.length = opening.start;
   }
   return output.join('');
 }
@@ -307,12 +359,12 @@ export function htmlToText(html: string, baseUrl?: URL, xhtml = false): { title:
 
   const blocks: string[] = [];
   source = replaceElements(source, 'pre', (inner) => {
-    blocks.push(stripTags(inner.replace(/<br\s*\/?>/gi, '\n')).replace(/^\n+/, '').trimEnd());
+    blocks.push(stripTags(inner.replace(/<br[\t\n\f\r ]*\/?>/gi, '\n')).replace(/^\n+/, '').trimEnd());
     return `<div>${PRE_MARK}${blocks.length - 1}${PRE_MARK}</div>`;
   });
 
   let linkChars = 0;
-  source = replaceTags(source.replace(/\s+/g, ' '), /<a\b[^>]*>/gi, (tag) => {
+  source = replaceTags(source.replace(/[\t\n\f\r ]+/g, ' '), /<a(?=[ />])[^>]*>/gi, (tag) => {
     const href = attribute(tag, HREF_ATTRIBUTE);
     if (!href || /^\s*(?:javascript|data|vbscript):/i.test(href) || href.startsWith('#')) return LINK_OPEN + LINK_HREF_END;
     let resolved = href.trim();
@@ -322,19 +374,19 @@ export function htmlToText(html: string, baseUrl?: URL, xhtml = false): { title:
       linkChars += (baseUrl?.href.length ?? 0) + Math.max(written, resolved.length);
     }
     return `${LINK_OPEN}${resolved}${LINK_HREF_END}`;
-  }).replace(/<\/a\s*>/gi, LINK_CLOSE);
-  source = replaceTags(source, /<h([1-6])\b[^>]*>/gi, (_tag, level) => `\n\n${'#'.repeat(Number(level))} `)
-    .replace(/<\/h[1-6]\s*>/gi, '\n\n');
-  source = replaceTags(source, /<li\b[^>]*>/gi, () => '\n- ')
-    .replace(/<br\s*\/?>/gi, '\n');
-  source = replaceTags(source, /<hr\b[^>]*>/gi, () => '\n\n---\n\n')
-    .replace(/<\/(?:td|th)\s*>/gi, ' | ');
-  source = replaceTags(source, new RegExp(`</?(?:${BLOCK_TAGS})\\b[^>]*>`, 'gi'), () => '\n');
-  source = replaceTags(source, /<img\b[^>]*>/gi, (tag) => {
+  }).replace(/<\/a *>/gi, LINK_CLOSE);
+  source = replaceTags(source, /<h([1-6])(?=[ />])[^>]*>/gi, (_tag, level) => `\n\n${'#'.repeat(Number(level))} `)
+    .replace(/<\/h[1-6] *>/gi, '\n\n');
+  source = replaceTags(source, /<li(?=[ />])[^>]*>/gi, () => '\n- ')
+    .replace(/<br *\/?>/gi, '\n');
+  source = replaceTags(source, /<hr(?=[ />])[^>]*>/gi, () => '\n\n---\n\n')
+    .replace(/<\/(?:td|th) *>/gi, ' | ');
+  source = replaceTags(source, new RegExp(`</?(?:${BLOCK_TAGS})(?=[ />-])[^>]*>`, 'gi'), () => '\n');
+  source = replaceTags(source, /<img(?=[ />])[^>]*>/gi, (tag) => {
     const alt = attribute(tag, ALT_ATTRIBUTE)?.trim();
     return alt ? ` [image: ${alt}] ` : ' ';
   });
-  let text = stripTags(source)
+  let text = stripTags(source.replace(/[^\S\n]+/g, ' '))
     .replace(new RegExp(`${LINK_OPEN}([^${LINK_OPEN}${LINK_HREF_END}]*)${LINK_HREF_END}([^${LINK_OPEN}${LINK_CLOSE}]*)${LINK_CLOSE}`, 'g'),
       (_whole, href: string, label: string) => {
         const shown = label.trim();
@@ -426,7 +478,7 @@ export async function fetchWebPage(fetchImpl: GuardedFetch, request: WebFetchReq
           return textResult(`${current.href} is ${type}, not a text page. WebFetch returns text only; download it with a command if you need the file.`, true);
         }
         const { bytes, cut } = await readBody(response);
-        const sniffedHtml = !type && /^\s*(?:<!doctype html|<html|<head|<body)/i.test(bytes.subarray(0, 512).toString('latin1'));
+        const sniffedHtml = !type && /^\s*(?:<!doctype html|<html|<head|<body)(?=[\t\n\f\r />]|$)/i.test(bytes.subarray(0, 512).toString('latin1'));
         let title: string | null = null;
         let text: string;
         if (isHtml || sniffedHtml) {

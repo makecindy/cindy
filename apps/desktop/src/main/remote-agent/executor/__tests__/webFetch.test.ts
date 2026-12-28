@@ -110,6 +110,45 @@ describe('htmlToText', () => {
     expect(htmlToText(`${nested}Article<script/>Tail<script>hidden</script>`, undefined, true).text).toBe('ArticleTail');
   });
 
+  it('uses HTML text rules at SVG and MathML integration points', () => {
+    const script = '<script>const s = "<!--";</script>';
+    for (const [root, child] of [
+      ['svg', 'foreignObject'], ['svg', 'desc'], ['svg', 'title'],
+      ['math', 'mtext'], ['math', 'mi'], ['math', 'annotation-xml encoding="text/html"'],
+    ]) {
+      const html = `<${root}><${child}>${script}</${child.split(' ')[0]}></${root}><p>Article</p>`;
+      expect(htmlToText(html).text).toBe('Article');
+    }
+    const nested = '<svg><foreignObject><svg><script/></svg></foreignObject><![CDATA[<!--]]></svg>';
+    expect(htmlToText(`${nested}<p>Article</p>`).text).toBe('Article');
+  });
+
+  it('forgets descendant openings when their hidden parent closes', () => {
+    const page = '<object><canvas>fallback</object><p>Article</p></canvas><p>Tail</p>';
+    expect(htmlToText(page).text).toBe('Article\n\nTail');
+    expect(htmlToText('<svg><template>fallback</svg><p>Article</p>').text).toBe('Article');
+    expect(htmlToText('<template><object><template></object>hidden</template>Tail').text).toBe('Tail');
+    expect(htmlToText('<canvas><math></canvas></math><script>"<!--"</script>Tail').text).toBe('Tail');
+  });
+
+  it('returns to HTML at a paragraph outside a nested foreign root', () => {
+    for (const name of ['svg', 'math']) {
+      const page = `<${name}><canvas><${name}></${name}><p>Article</p></canvas><p>Tail</p>`;
+      expect(htmlToText(page).text).toBe('Article\n\nTail');
+      expect(htmlToText(page, undefined, true).text).toBe('Tail');
+    }
+    expect(htmlToText('<template><svg><p>hidden</p></template>Tail').text).toBe('Tail');
+  });
+
+  it('only treats ASCII whitespace as a tag separator', () => {
+    for (const space of ['\u00a0', '\u2003', '\u000b']) {
+      expect(htmlToText(`<script>const s = "<!--<script${space}>";</script><p>Article</p>`).text).toBe('Article');
+      expect(htmlToText(`<script>"</script${space}>" hidden</script>Tail`).text).toBe('Tail');
+      expect(htmlToText(`<head${space}>Article</head>`).text).toBe('Article');
+      expect(htmlToText(`<style>body{content:"</style${space}>"}</style>Tail`).text).toBe('Tail');
+    }
+  });
+
   it('keeps unfinished scripts, styles, templates and comments out of the text', () => {
     for (const open of ['<script>', '<script src="x">', '<style>', '<template>', '<!--', '<SCRIPT\n']) {
       expect(htmlToText(`<p>before</p>${open} secret <b>secret</b>`).text).toBe('before');
@@ -130,6 +169,9 @@ describe('htmlToText', () => {
       `${fill('<p')}<a>`,
       `<pre>${fill(' ')}x</pre>`,
       fill('<a href="http://[&lt;">'),
+      fill('<svg><foreignObject><template></svg></template>'),
+      fill('<object><canvas></object></canvas>'),
+      fill('<svg></canvas>'),
       fill('<div title="a > b">'),
       fill('<div title="unfinished>'),
       fill('<template><template><script>ok</script></template></template>'),
