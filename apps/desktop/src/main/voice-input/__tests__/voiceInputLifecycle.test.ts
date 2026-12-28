@@ -31,7 +31,7 @@ const m = vi.hoisted(() => {
     offlineEnabled: false, offlineAlwaysLocal: false, offlineReady: false, offlineSupported: true, cloud: true, serviceReady: true,
     localEngine: null as null | { warm: ReturnType<typeof vi.fn>; transcribe: ReturnType<typeof vi.fn> },
     warmOffline: null as null | ReturnType<typeof vi.fn>,
-    refinerReadinessGate: null as null | ReturnType<typeof deferred>,
+    refinerReadinessGate: null as null | { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> },
     cancelOfflineDownload: vi.fn(), releaseOfflineEngine: vi.fn(),
     settingsUpdated: null as null | ((before: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }, after: { offlineAsrEnabled: boolean; offlineAsrAlwaysLocal: boolean }) => void),
     supportedContextFields: [] as string[],
@@ -82,7 +82,10 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({ isProviderModelRout
 vi.mock('../../maker-host/index.js', () => ({ getMaker: vi.fn() }));
 vi.mock('../../maker-host/auth-adapters.js', () => ({ desktopCodexAuthAdapter: {
   getState: async () => {
-    if (m.refinerReadinessGate) await m.refinerReadinessGate.promise;
+    if (m.refinerReadinessGate) {
+      m.refinerReadinessGate.entered.resolve();
+      await m.refinerReadinessGate.release.promise;
+    }
     return { authenticated: true };
   },
 }, readOwnerScopedXdGatewayKey: () => m.gatewayKey }));
@@ -125,7 +128,7 @@ vi.mock('../CindyVoiceSessionClient.js', () => ({ CINDY_MANAGED_REFINER_PROVIDER
     supportsRefinementContextField(field: string) { return m.supportedContextFields.includes(field); }
   }, isCindyVoiceServiceReady: () => m.serviceReady }));
 vi.mock('../VoiceInputModelSelection.js', () => ({
-  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', serviceMode: 'cindy', customAsr: m.customAsr }),
+  getVoiceInputModelSelection: () => ({ asrProvider: m.selectCustomAsr ? 'custom-realtime-asr' : 'litellm-volcengine-sauc-asr', refinerProvider: 'codex-gpt-5.4-mini', refinerProviderChain: ['codex-gpt-5.4-mini'], serviceMode: 'cindy', customAsr: m.customAsr }),
   voiceInputModelSelectionSignature: () => 'fixed', effectiveVoiceInputServiceMode: () => m.cloud ? 'cindy' : 'byok',
   voiceInputAsrChainForServiceMode: () => m.selectCustomAsr
     ? ['custom-realtime-asr', 'litellm-batch'] : ['litellm-volcengine-sauc-asr'],
@@ -1144,30 +1147,40 @@ describe('dictation that must stay on this computer', () => {
     m.gatewayKey = 'gateway-test-key';
     m.offlineEnabled = offlineEnabled;
     m.offlineReady = offlineReady;
-    m.refinerReadinessGate = m.deferred();
-    const pending = start(windowEvent());
-    await Promise.resolve();
-    m.offlineAlwaysLocal = true;
-    m.settingsUpdated!({ offlineAsrEnabled, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled, offlineAsrAlwaysLocal: true });
-    m.refinerReadinessGate.resolve();
-    await expect(pending).resolves.toEqual({ ok: false, error: 'Voice input mode changed while starting.' });
-    expect(m.providers).toHaveLength(0);
-    expect(m.outboundFetch).not.toHaveBeenCalled();
+    m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
+    const pending = invoke('start', windowEvent(), { refinementEnabled: true });
+    await m.refinerReadinessGate.entered.promise;
+    try {
+      m.offlineEnabled = true;
+      m.offlineAlwaysLocal = true;
+      m.offlineReady = true;
+      m.settingsUpdated!({ offlineAsrEnabled: offlineEnabled, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
+      m.refinerReadinessGate.release.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, error: 'Voice input mode changed while starting.' });
+      expect(m.providers).toHaveLength(0);
+      expect(m.outboundFetch).not.toHaveBeenCalled();
+    } finally {
+      m.refinerReadinessGate.release.resolve();
+    }
   });
 
   it('stops with the local-model message if providers finish preparing after local-only becomes blocked', async () => {
     m.cloud = false;
     m.gatewayKey = 'gateway-test-key';
-    m.refinerReadinessGate = m.deferred();
-    const pending = start(windowEvent());
-    await Promise.resolve();
-    m.offlineEnabled = true;
-    m.offlineAlwaysLocal = true;
-    m.offlineReady = false;
-    m.settingsUpdated!({ offlineAsrEnabled: false, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
-    m.refinerReadinessGate.resolve();
-    await expect(pending).resolves.toEqual({ ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE });
-    expect(m.providers).toHaveLength(0);
+    m.refinerReadinessGate = { entered: m.deferred(), release: m.deferred() };
+    const pending = invoke('start', windowEvent(), { refinementEnabled: true });
+    await m.refinerReadinessGate.entered.promise;
+    try {
+      m.offlineEnabled = true;
+      m.offlineAlwaysLocal = true;
+      m.offlineReady = false;
+      m.settingsUpdated!({ offlineAsrEnabled: false, offlineAsrAlwaysLocal: false }, { offlineAsrEnabled: true, offlineAsrAlwaysLocal: true });
+      m.refinerReadinessGate.release.resolve();
+      await expect(pending).resolves.toEqual({ ok: false, error: VOICE_INPUT_LOCAL_MODEL_UNAVAILABLE_MESSAGE });
+      expect(m.providers).toHaveLength(0);
+    } finally {
+      m.refinerReadinessGate.release.resolve();
+    }
   });
 
   it.each([
