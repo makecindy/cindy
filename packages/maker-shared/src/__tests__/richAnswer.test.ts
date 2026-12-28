@@ -331,6 +331,102 @@ it("ignores model backgrounds and color values and keeps borders on the host bor
   expect(richVisualStyle(card)).toEqual({ padding: 20, borderWidth: 1 });
 });
 
+it("ignores Object.prototype keys in style without throwing", () => {
+  const rawSource =
+    '{"version":1,"seq":1,"op":"create","id":"styled","kind":"text","props":{"text":"Safe","style":{"constructor":"x","toString":"y","valueOf":"z","hasOwnProperty":"w","prototype":"p","__proto__":{"polluted":true},"textAlign":"center","fontWeight":600,"padding":12}}}\n' +
+    '{"seq":2,"op":"create","id":"topStyle","kind":"text","style":{"constructor":"x","toString":"y","__proto__":{"polluted":true},"flexDirection":"row"},"props":{"text":"Top"}}\n';
+  const doc = new RichAnswerStream().update(rawSource, true);
+  expect(doc.issues).toBe(0);
+  const styledVisual = richVisualStyle(doc.nodes.get("styled")!, palette);
+  expect(styledVisual).toEqual({ textAlign: "center", fontWeight: "600", padding: 12 });
+  expect(Object.getPrototypeOf(styledVisual)).toBe(Object.prototype);
+  expect(richVisualStyle(doc.nodes.get("topStyle")!, palette)).toEqual({ flexDirection: "row" });
+
+  const directStyle = JSON.parse(
+    '{"constructor":"x","toString":"y","valueOf":"z","hasOwnProperty":"w","__proto__":{"polluted":true},"borderStyle":"dashed"}',
+  ) as Record<string, unknown>;
+  const directVisual = richVisualStyle(
+    { id: "direct", kind: "text", props: { style: directStyle }, children: [] },
+    palette,
+  );
+  expect(directVisual).toEqual({ borderStyle: "dashed", borderWidth: 1, borderColor: "B" });
+  expect(Object.getPrototypeOf(directVisual)).toBe(Object.prototype);
+});
+
+it("strips prototype-reserved keys from props.style during parsing and layout", async () => {
+  const { richLaidOut } = await import("../richAnswer");
+  const rawSource =
+    '{"version":1,"seq":1,"op":"create","id":"styled","kind":"text","props":{"text":"Safe","style":{"constructor":"x","prototype":"p","__proto__":{"polluted":true},"padding":12}}}\n';
+  const doc = new RichAnswerStream().update(rawSource, true);
+  const parsedStyle = doc.nodes.get("styled")!.props.style as Record<string, unknown>;
+  expect(Object.hasOwn(parsedStyle, "__proto__")).toBe(false);
+  expect(Object.hasOwn(parsedStyle, "constructor")).toBe(false);
+  expect(Object.hasOwn(parsedStyle, "prototype")).toBe(false);
+  expect(parsedStyle).toEqual({ padding: 12 });
+
+  const dynamicStyle = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":"x","prototype":"p","padding":{"op":"add","args":[4,8]}}',
+  ) as Record<string, unknown>;
+  const laidOut = richLaidOut(
+    { id: "dyn", kind: "stack", props: { style: dynamicStyle }, children: [] },
+    {},
+  );
+  const laidOutStyle = laidOut.props.style as Record<string, unknown>;
+  expect(Object.hasOwn(laidOutStyle, "__proto__")).toBe(false);
+  expect(Object.hasOwn(laidOutStyle, "constructor")).toBe(false);
+  expect(Object.hasOwn(laidOutStyle, "prototype")).toBe(false);
+  expect(Object.getPrototypeOf(laidOutStyle)).toBe(Object.prototype);
+  expect(richVisualStyle(laidOut, palette)).toEqual({ padding: 12 });
+});
+
+it("ignores non-primitive style and vector values without throwing", () => {
+  const brokenPrimitive = { toString: "x" };
+  const visual = richVisualStyle(
+    {
+      id: "obj",
+      kind: "text",
+      props: {
+        style: {
+          textAlign: brokenPrimitive,
+          fontWeight: brokenPrimitive,
+          padding: 8,
+        },
+      },
+      children: [],
+    },
+    palette,
+  );
+  expect(visual).toEqual({ padding: 8 });
+
+  const vector = richVector(
+    {
+      id: "vec",
+      kind: "svg",
+      props: {
+        viewBox: brokenPrimitive,
+        shapes: [
+          {
+            type: "text",
+            x: 10,
+            y: 20,
+            text: brokenPrimitive,
+            textAnchor: brokenPrimitive,
+            fontWeight: brokenPrimitive,
+            strokeLinecap: brokenPrimitive,
+            strokeLinejoin: brokenPrimitive,
+          },
+        ],
+      },
+      children: [],
+    },
+    palette,
+  );
+  expect(vector).toEqual({
+    viewBox: "0 0 640 360",
+    shapes: [{ type: "text", props: { x: 10, y: 20 }, text: "" }],
+  });
+});
+
 it('resolves only bounded message text and keeps local actions independent', async () => {
   const { richSendText, richSendPreview, richAction } = await import('../richAnswer');
   const node = { id: 'send', kind: 'button' as const, children: [], props: {
